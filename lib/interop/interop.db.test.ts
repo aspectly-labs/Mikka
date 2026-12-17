@@ -128,6 +128,57 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.deepEqual(await runInteropTool(asTeammateBot, 'read_bot_chat', { botId: ownerBot }), notFound)
   })
 
+  await t.test('authorized peers can message across Environments without starting work; other Workspaces cannot', async t => {
+    const senderBot = randomUUID(), targetBot = randomUUID()
+    const senderEnvironment = randomUUID(), targetEnvironment = randomUUID(), threadId = randomUUID(), live = randomUUID()
+    t.after(async () => {
+      await pool.query('DELETE FROM agent_runs WHERE id=$1', [live])
+      await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
+      await pool.query('DELETE FROM bots WHERE id=ANY($1::uuid[])', [[senderBot, targetBot]])
+      await pool.query('DELETE FROM workspace_environments WHERE id=ANY($1::uuid[])', [[senderEnvironment, targetEnvironment]])
+    })
+    await pool.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy")
+      VALUES ($1,$3,'Peer sender','{}',$4,$4),($2,$3,'Peer recipient','{}',$5,$5)`,
+      [senderEnvironment, targetEnvironment, team.id, teammate, owner])
+    await pool.query(`INSERT INTO bots(id,"workspaceId","ownerId",name,"environmentId")
+      VALUES ($1,$3,$4,'Sender',$6),($2,$3,$5,'Recipient',$7)`,
+      [senderBot, targetBot, team.id, teammate, owner, senderEnvironment, targetEnvironment])
+    await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,bot_id,environment_id,kind)
+      VALUES ($1,$2,$3,$4,$5,'work')`, [threadId, team.id, owner, targetBot, targetEnvironment])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",thread_id,status)
+      VALUES ($1,$2,$3,$4,$5,$6,'running')`, [live, owner, agent, team.id, targetBot, threadId])
+
+    const sender = await botPrincipal(teammate, senderBot)
+    const botNote = { botId: targetBot, text: 'Take a look at the notes', key: 'cross-env-bot' }
+    const threadNote = { runId: threadId, text: 'The notes are ready', key: 'cross-env-thread' }
+    const counts = async () => (await pool.query(`SELECT
+      (SELECT count(*) FROM agent_runs WHERE "workspaceId"=$1) AS runs,
+      (SELECT count(*) FROM threads WHERE workspace_id=$1) AS threads,
+      (SELECT count(*) FROM factory_tasks WHERE "workspaceId"=$1) AS work,
+      (SELECT count(*) FROM coordinator_events WHERE "botId"=$2 AND kind='user_message') AS "ownerRequests"`,
+    [team.id, targetBot])).rows[0]
+    const before = await counts()
+    assert.deepEqual(await runInteropTool(sender, 'send_to_bot', botNote), notFound)
+    assert.deepEqual(await runInteropTool(sender, 'send_to_thread', threadNote), notFound)
+    for (const [kind, id] of [['bot', targetBot], ['thread', live]] as const) {
+      await grant(kind, id, 'bot', senderBot, ['canSteer'])
+      await grant(kind, id, 'bot', outsiderBot, ['canSteer'])
+    }
+    assert.deepEqual(await runInteropTool(asOutsiderBot, 'send_to_bot', botNote), notFound)
+    assert.deepEqual(await runInteropTool(asOutsiderBot, 'send_to_thread', threadNote), notFound)
+
+    const sent = await runInteropTool(sender, 'send_to_bot', botNote) as { eventId: string; duplicate: boolean }
+    assert.equal(sent.duplicate, false)
+    assert.deepEqual(await runInteropTool(sender, 'send_to_thread', threadNote), { threadId, runId: live, continued: false })
+    assert.deepEqual((await pool.query('SELECT kind,payload FROM coordinator_events WHERE "botId"=$1', [targetBot])).rows, [{
+      kind: 'run_report', payload: { text: botNote.text, source: 'peer', from: { kind: 'bot', id: senderBot } },
+    }])
+    assert.deepEqual((await pool.query('SELECT origin,text FROM run_messages WHERE "runId"=$1', [live])).rows, [
+      { origin: 'peer', text: `[From bot ${senderBot}]\n${threadNote.text}` },
+    ])
+    assert.deepEqual(await counts(), before, 'peer messages add neither a run, a thread, nor a Factory request')
+  })
+
   await t.test('Drive: a Bot shares its own folder by version; others need the ACL', async () => {
     const listed = await runInteropTool(asTeammateBot, 'drive_list', { scope: 'bot', scopeId: teammateBot }) as { volume: null; volumes: unknown[] }
     assert.deepEqual([listed.volume, listed.volumes], [null, []])
