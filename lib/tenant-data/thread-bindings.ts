@@ -1,5 +1,5 @@
 import { and, eq, sql } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
+import { alias, PgDialect } from 'drizzle-orm/pg-core'
 import { foldChains, selectAttempts } from '../threads/attempt-projection'
 import { agentRuns, threads } from '../db/schema'
 import { interactiveHistory, ORIGIN } from '../threads/history-sql'
@@ -59,8 +59,8 @@ type Query = { query(text: string, values?: unknown[]): Promise<{ rows: Record<s
 
 // Execution receipts and historical links are read on the caller's connection,
 // including uncommitted bindings in a dispatch or billing transaction.
-function ownedRuns(owner: Owner) {
-  return and(eq(agentRuns.userId, owner.ownerId), eq(agentRuns.workspaceId, owner.workspaceId))
+function ownedRuns(owner: Owner, runs: Pick<typeof agentRuns, 'userId' | 'workspaceId'> = agentRuns) {
+  return and(eq(runs.userId, owner.ownerId), eq(runs.workspaceId, owner.workspaceId))
 }
 
 export async function executionBinding(q: Query, owner: Owner, runId: string) {
@@ -75,10 +75,12 @@ export async function billableExecution(q: Query, owner: Owner, runId: string) {
   return (await q.query(statement.sql, statement.params)).rows[0]
 }
 
+const interactiveRun = alias(agentRuns, 'r')
+
 export async function threadAnchor(q: Query, owner: Owner, reference: string) {
-  const statement = dialect.sqlToQuery(sql`SELECT id FROM ${agentRuns}
-    WHERE ${ownedRuns(owner)} AND ${sql.raw(interactiveHistory("agent_runs"))} AND (id=${reference} OR thread_id=${reference})
-    ORDER BY (id=${reference}) DESC, id LIMIT 1`)
+  const statement = dialect.sqlToQuery(sql`SELECT r.id FROM ${agentRuns} r
+    WHERE ${ownedRuns(owner, interactiveRun)} AND ${sql.raw(interactiveHistory('r'))} AND (r.id=${reference} OR r.thread_id=${reference})
+    ORDER BY (r.id=${reference}) DESC, r.id LIMIT 1`)
   return (await q.query(statement.sql, statement.params)).rows[0]?.id
 }
 
@@ -91,9 +93,9 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
       HAVING count(*)=${ids.length} AND count(DISTINCT thread_id)<=1
     )
     SELECT binding.id FROM binding WHERE NOT EXISTS (
-      SELECT 1 FROM ${agentRuns} WHERE ${ownedRuns(owner)} AND ${sql.raw(interactiveHistory("agent_runs"))}
-        AND (thread_id=binding.id OR thread_id=${reference} OR ${agentRuns.id}=${reference})
-        AND ${agentRuns.id}<>ALL(${sql.param(ids)}::uuid[])
+      SELECT 1 FROM ${agentRuns} r WHERE ${ownedRuns(owner, interactiveRun)} AND ${sql.raw(interactiveHistory('r'))}
+        AND (r.thread_id=binding.id OR r.thread_id=${reference} OR r.id=${reference})
+        AND r.id<>ALL(${sql.param(ids)}::uuid[])
     )`)
   return (await q.query(statement.sql, statement.params)).rows[0]
 }
