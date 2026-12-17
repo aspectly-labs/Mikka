@@ -143,8 +143,8 @@ export async function listOwnerBots(ownerId: string, workspaceId: string) {
   return rows.map(projectOwnerBotRow)
 }
 
-/** Whether this bot is the person's Coordinator (in any workspace). */
-export async function isCoordinatorBot(query: Pick<Pool, 'query'>, ownerId: string, botId: string): Promise<boolean> {
+/** Historical custody only. This marker does not grant present-day Bot authority. */
+async function isCoordinatorBot(query: Pick<Pool, 'query'>, ownerId: string, botId: string): Promise<boolean> {
   return Boolean((await query.query('SELECT 1 FROM coordinator_bots WHERE "ownerId"=$1 AND "botId"=$2', [ownerId, botId])).rowCount)
 }
 
