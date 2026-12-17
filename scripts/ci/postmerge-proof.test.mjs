@@ -15,9 +15,16 @@ const run = { id: 43, run_attempt: 2, workflow_id: 39, path: '.github/workflows/
   event: 'pull_request', actor: { login: 'mergify[bot]' }, head_branch: 'mergify/merge-queue/q',
   head_sha: 'e'.repeat(40), status: 'completed', conclusion: 'success' }
 const target = { repo, base: 'a'.repeat(40), tree: 'b'.repeat(40),
-  plan: { core: 'true', integration: 'true', db: 'true', units: ['core', 'integration'], suites: ['test:primary-db', 'test:other-db'], shards: ['1/2', '2/2'] } }
+  plan: { full: 'true', core: 'true', integration: 'true', db: 'true', units: ['core', 'integration'], suites: ['test:primary-db', 'test:other-db'], shards: ['1/2', '2/2'] } }
 const receipt = { version: 1, ...target, run: run.id, attempt: run.run_attempt, head: run.head_sha }
-const jobs = requiredJobs(target.plan).map(name => ({ name, status: 'completed', conclusion: 'success', head_sha: run.head_sha }))
+const steps = {
+  'CI OK': 'Require every selected CI job; accept only selected skips',
+  'Integration': 'Run selected integration tasks through Nx Core',
+  'Core': 'Run selected core tasks through Nx Core',
+  'Database': 'Required DB suites (temporary Postgres 17, no skips)',
+}
+const jobs = requiredJobs(target.plan).map(name => ({ name, status: 'completed', conclusion: 'success', head_sha: run.head_sha,
+  steps: [{ name: steps[Object.keys(steps).find(key => name.startsWith(key))], status: 'completed', conclusion: 'success' }] }))
 
 test('only successful authenticated same-repo Mergify CI runs qualify', () => {
   assert.equal(matchingRun(run, repo, 39), true)
@@ -44,10 +51,12 @@ test('a different SHA may have the same tested tree and exact planned coverage; 
     { plan: { ...target.plan, suites: ['test:primary-db'] } },
     { plan: { ...target.plan, shards: ['1/1'] } },
     { plan: { ...target.plan, units: ['core'] } },
+    { plan: { ...target.plan, full: 'false' } },
   ]) assert.equal(qualifies({ ...receipt, ...changes }, target, run, jobs), false)
   for (const [i, job] of jobs.entries()) {
     assert.equal(qualifies(receipt, target, run, jobs.filter((_, j) => i !== j)), false)
     assert.equal(qualifies(receipt, target, run, [...jobs, job]), false)
+    assert.equal(qualifies(receipt, target, run, jobs.map((j, index) => i === index ? { ...j, steps: [] } : j)), false)
     for (const result of ['failure', 'skipped', 'cancelled'])
       assert.equal(qualifies(receipt, target, run, jobs.map((j, index) => i === index ? { ...j, conclusion: result } : j)), false)
   }
@@ -90,7 +99,7 @@ test('CLI records the real checkout, accepts a verified Actions receipt, and fai
       ...process.env, GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/42/merge',
       GITHUB_REPOSITORY: repo, GITHUB_RUN_ID: '43', GITHUB_RUN_ATTEMPT: '2', RUNNER_TEMP: dir,
       GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary,
-      CI_PREVIOUS_CORE: 'true', CI_PREVIOUS_INTEGRATION: 'true', CI_PREVIOUS_DB: 'true',
+      CI_PREVIOUS_POLICY: base, CI_PREVIOUS_FULL: 'true', CI_PREVIOUS_CORE: 'true', CI_PREVIOUS_INTEGRATION: 'true', CI_PREVIOUS_DB: 'true',
       CI_PREVIOUS_UNITS: JSON.stringify(target.plan.units), CI_PREVIOUS_SUITES: JSON.stringify(target.plan.suites),
       CI_PREVIOUS_MATRIX: JSON.stringify({ shard: target.plan.shards }),
     }
@@ -136,6 +145,9 @@ test('CLI records the real checkout, accepts a verified Actions receipt, and fai
     failShard = true
     assert.equal(await check(), '')
     failShard = false
+    env.CI_PREVIOUS_POLICY = 'd'.repeat(40)
+    assert.equal(await check(), '')
+    env.CI_PREVIOUS_POLICY = base
     wrongGitTree = true
     assert.equal(await check(), '')
   } finally {

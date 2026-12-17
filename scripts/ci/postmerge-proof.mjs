@@ -35,6 +35,13 @@ export function requiredJobs(plan) {
   return names
 }
 
+function expectedStep(name) {
+  if (name.startsWith('Core unit checks')) return 'Run selected core tasks through Nx Core'
+  if (name === 'Integration unit checks') return 'Run selected integration tasks through Nx Core'
+  if (name.startsWith('Database checks')) return 'Required DB suites (temporary Postgres 17, no skips)'
+  return 'Require every selected CI job; accept only selected skips'
+}
+
 export function qualifies(receipt, target, run, jobs) {
   if (receipt?.version !== 1 || receipt.repo !== target.repo
     || receipt.base !== target.base || receipt.tree !== target.tree
@@ -44,19 +51,21 @@ export function qualifies(receipt, target, run, jobs) {
     const matches = jobs.filter(job => job.name === name)
     return matches.length === 1 && matches[0].head_sha === run.head_sha && matches[0].status === 'completed'
       && matches[0].conclusion === 'success'
+      && matches[0].steps?.some(step => step.name === expectedStep(name) && step.status === 'completed' && step.conclusion === 'success')
   })
 }
 
 function planFromEnv(env) {
   return {
-    core: env.CI_PREVIOUS_CORE, integration: env.CI_PREVIOUS_INTEGRATION, db: env.CI_PREVIOUS_DB,
+    full: env.CI_PREVIOUS_FULL, core: env.CI_PREVIOUS_CORE, integration: env.CI_PREVIOUS_INTEGRATION, db: env.CI_PREVIOUS_DB,
     units: JSON.parse(env.CI_PREVIOUS_UNITS), suites: JSON.parse(env.CI_PREVIOUS_SUITES),
     shards: JSON.parse(env.CI_PREVIOUS_MATRIX).shard,
   }
 }
 
 function targetFor(env, base) {
-  if (!sha.test(base) || !['true', 'false'].includes(env.CI_PREVIOUS_CORE)
+  if (!sha.test(base) || env.CI_PREVIOUS_POLICY !== base || !['true', 'false'].includes(env.CI_PREVIOUS_FULL)
+    || !['true', 'false'].includes(env.CI_PREVIOUS_CORE)
     || !['true', 'false'].includes(env.CI_PREVIOUS_INTEGRATION) || !['true', 'false'].includes(env.CI_PREVIOUS_DB))
     throw new Error('no trusted selection')
   return { repo: env.GITHUB_REPOSITORY, base, tree: git('rev-parse', 'HEAD^{tree}'), plan: planFromEnv(env) }

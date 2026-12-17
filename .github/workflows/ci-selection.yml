@@ -90,6 +90,8 @@ jobs:
         id: proof
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.workflow == 'CI' || github.event_name == 'pull_request' && github.workflow == 'CI' && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
         env:
+          CI_PREVIOUS_POLICY: ${{ steps.select.outputs.policy_sha }}
+          CI_PREVIOUS_FULL: ${{ steps.select.outputs.full }}
           CI_PREVIOUS_CORE: ${{ steps.select.outputs.core }}
           CI_PREVIOUS_INTEGRATION: ${{ steps.select.outputs.integration }}
           CI_PREVIOUS_DB: ${{ steps.select.outputs.db }}
