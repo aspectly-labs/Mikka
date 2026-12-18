@@ -1,4 +1,5 @@
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
+import { templateModelsFixture } from '../../tests/support/template-models'
 import { REGISTRATION_COMPLETE } from '../computer/registration-command'
 // Thread-level filesystem snapshots: one image per task machine, only after a
 // native safe point; restore only for the same queued task, owner, workspace,
@@ -39,6 +40,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
     ['E2B_CODEX_TEMPLATE', process.env.E2B_CODEX_TEMPLATE], ['MIKKA_THREAD_SNAPSHOTS', process.env.MIKKA_THREAD_SNAPSHOTS],
     ['MIKKA_CLOUD_WORKER_URL', process.env.MIKKA_CLOUD_WORKER_URL], ['MIKKA_CLOUD_WORKER_SHA', process.env.MIKKA_CLOUD_WORKER_SHA],
   ];
+  const templates = templateModelsFixture();
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: Pool | undefined;
   try {
@@ -46,10 +48,8 @@ test("thread filesystem snapshots park once and restore only the same task machi
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
       await pool.query(await readFile(new URL(f, dir), "utf8"));
     process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
-    process.env.E2B_CODEX_TEMPLATE = 'codex';
     process.env.MIKKA_THREAD_SNAPSHOTS = '1';
     process.env.MIKKA_CLOUD_WORKER_URL = 'https://worker.example.invalid/mikka';
-    process.env.MIKKA_CLOUD_WORKER_SHA = 'a'.repeat(40);
     const db = await import("../db");
     appPool = db.pool;
     const { ensureThreadMachine, parkThreadMachine, restoreThreadMachineFromSnapshot, threadMachineAction, threadMachineArchiveProvider, threadMachineProvider } = await import("./thread-machines");
@@ -85,9 +85,10 @@ test("thread filesystem snapshots park once and restore only the same task machi
       await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,'Thread computer','cloud',true)`, [device, owner]);
       await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,'v2/github.com/acme/app','https://github.com/acme/app.git')`, [machineRepo, device, owner]);
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId","templateKind","filesystemSnapshotId","snapshotState","snapshotTakenAt")
-        VALUES ($1,$2,$3,$4,$5,$6,'codex',$7,$8,$9,$10,$11,$12,$13,$14)`,
+        VALUES ($1,$2,$3,$4,$5,$6,$15,$7,$8,$9,$10,$11,$12,$13,$14)`,
       [runId, workspaceId, owner, botId, issueId, sandboxId, randomUUID(), opts.state ?? 'paused', device, machineRepo,
-        opts.templateKind ?? 'codex', opts.snapshotId ?? null, opts.snapshotState ?? 'none', opts.snapshotId ? new Date() : null]);
+        opts.templateKind ?? 'codex', opts.snapshotId ?? null, opts.snapshotState ?? 'none', opts.snapshotId ? new Date() : null,
+        templates.templates.codex.templateId]);
       return { runId, device, machineRepo, sandboxId };
     };
     const recordingSandbox = (sandboxId: string, onBootstrap?: (bootstrap: { deviceId: string; credential: string }) => Promise<void>) => {
@@ -267,7 +268,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
         create: async (template: string) => { created.push(template); throw new Error('fixture template sandbox'); } });
       await assert.rejects(ensureThreadMachine(pool, actor, foreign.runId, provider));
       assert.deepEqual(restored, [], 'foreign task snapshot must not restore');
-      assert.deepEqual(created, ['codex']);
+      assert.deepEqual(created, [templates.templates.codex.templateId]);
       // Same task, different harness template: the snapshot is refused before I/O.
       const issueId = await task(), mismatch = await seeded(issueId, { sandboxId: 'gone-vm', snapshotId: 'snap-template', snapshotState: 'ready', templateKind: 'claude', status: 'queued' });
       await assert.rejects(ensureThreadMachine(pool, actor, mismatch.runId, provider), /Retained task machine unavailable/);
@@ -294,6 +295,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
       for (const [name, value] of savedEnv) {
         if (value === undefined) delete process.env[name]; else process.env[name] = value;
       }
+      templates.restore();
     }
   }
 });
