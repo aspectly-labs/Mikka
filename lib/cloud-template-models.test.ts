@@ -45,6 +45,17 @@ test('only an exact additive catalogue identifies a preinstalled runtime', () =>
   delete (partial.templates.claude as { preinstalled?: boolean }).preinstalled
   assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(partial) }), null)
 })
+test('a bare official machine variant is not additive provenance', () => {
+  const machineVariants = [
+    { kind: 'desktop', size: 'medium', templateId: 'desktop1', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'claude', size: 'medium', templateId: 'claude1', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'medium', templateId: 'codex1', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'small', templateId: 'codex', cpuCount: 1, memoryMB: 4096 },
+  ]
+  const withBareVariant = { ...additive, machineVariants }
+  assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(withBareVariant) }), null)
+})
+
 test('the previous release remains identifiable without accepting an unbound catalogue', () => {
   const rollbackEnv = { MIKKA_CLOUD_RUNTIME_PREVIOUS: JSON.stringify({ version: 1, configuration: additiveEnv }) }
   assert.deepEqual(cloudTemplateOrigin('codex1', rollbackEnv), { kind: 'codex', preinstalled: true })

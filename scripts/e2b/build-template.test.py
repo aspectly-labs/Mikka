@@ -752,6 +752,30 @@ with fixture.root_file_metadata():
         with self.assertRaisesRegex(ValueError, 'release_conservation_invalid desktop'):
             bt.verify_release_evidence(invalid)
 
+    def test_release_gate_rejects_bare_official_template_ids(self):
+        proof = {'entries': 4, 'sha256': 'f' * 64}
+        def conservation(kind):
+            return {'before': proof.copy(), 'after': proof.copy(), 'finalization': {
+                'kind': kind, 'policySha256': bt.official_files_guard().finalization_policy(kind)[1],
+                'before': proof.copy(), 'after': proof.copy(), 'originalBefore': proof.copy(),
+                'originalAfter': proof.copy(), 'providerChanges': []}}
+        report = {'sourceCommit': 'a' * 40, 'workerSha': 'b' * 40, 'templates': {
+            kind: {'templateId': 'tpl-' + kind, 'buildId': 'build-' + kind, 'baseTemplate': kind, 'preinstalled': True,
+                   'machineSize': 'medium', 'cpuCount': 2, 'memoryMB': 8192, 'conservation': conservation(kind)} for kind in bt.KINDS}}
+        bare_medium = json.loads(json.dumps(report))
+        bare_medium['templates']['codex']['templateId'] = 'codex'
+        with self.assertRaisesRegex(ValueError, 'release_template_invalid codex'):
+            bt.verify_release_evidence(bare_medium)
+        bare_variant = json.loads(json.dumps(report))
+        bare_variant['machineVariants'] = []
+        for kind in ('claude', 'codex'):
+            row = dict(bare_variant['templates'][kind])
+            row.update({'machineSize': 'small', 'cpuCount': 1, 'memoryMB': 4096})
+            bare_variant['machineVariants'].append(row)
+        bare_variant['machineVariants'][0]['templateId'] = 'claude'
+        with self.assertRaisesRegex(ValueError, 'release_template_invalid claude'):
+            bt.verify_release_evidence(bare_variant)
+
     def test_release_machine_sizes_require_quota_and_observed_hardware(self):
         self.assertEqual(bt.available_sizes('claude', 8), ['small', 'medium'])
         self.assertEqual(bt.available_sizes('codex', 16), ['small', 'medium', 'large'])
