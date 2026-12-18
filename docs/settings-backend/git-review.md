@@ -80,6 +80,24 @@ Turning `prAutoMerge` off prevents requests that have not yet been accepted
 by GitHub. It does not revoke an already accepted GitHub auto-merge request.
 Use the provider's existing PR controls to cancel such a request.
 
+## Merge when ready in a thread
+
+The thread owner can arm a merge for a published PR and a specific head SHA.
+Cancellation accepts the repository and PR number even if the SHA is missing.
+It returns `cancelled` only if it clears an armed intent. An in-flight merge
+holds the intent lock until settlement. Setting, cancelling and settling the
+intent wake open thread panels through the existing `thread` event.
+Listing the thread's PRs reads saved state. Arming tries once,
+then verified GitHub events trigger fresh checks. The existing reconciliation
+sweep retries overdue intents after missed deliveries. Clients can also
+request a sync. Closing the thread view has no effect on the intent.
+
+Background attempts require active workspace membership, the owner's GitHub
+access and a clean merge verdict. A failed check keeps the intent waiting.
+The direct merge action handles explicit confirmation of failed checks.
+Changing the head ends the old intent. Cancelling covers earlier publications
+of the same PR in the thread, up to the point the merge is submitted.
+
 ## Workspace review configuration
 
 | Key | Allowed value | Product default |

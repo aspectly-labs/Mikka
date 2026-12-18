@@ -6,8 +6,9 @@ import { ACCOUNT_DELETIONS_DUE_SQL } from './account-deletions-due'
 import { ARTIFACT_RETIREMENT_DUE_SQL } from './artifacts/retirement'
 import { AUDIT_OUTBOX_DUE_SQL, AUDIT_RETENTION_DUE_SQL } from './audit-retention-due'
 import { WRITE_RECEIPTS_DUE_SQL } from './operations/write-receipt-due'
+import { PULL_MERGE_DUE_SQL } from './thread-pull-recovery'
 
-export type ReconcileDue = { wakes: boolean; schedules: boolean; recovery: boolean; deletions: boolean; artifactRetirements: boolean; audit: boolean; pushReceipts: boolean; workspaceEphemera: boolean; writeReceipts: boolean; billingEntitlements: boolean }
+export type ReconcileDue = { wakes: boolean; schedules: boolean; recovery: boolean; deletions: boolean; artifactRetirements: boolean; audit: boolean; pushReceipts: boolean; workspaceEphemera: boolean; writeReceipts: boolean; billingEntitlements: boolean; pullMerges: boolean }
 
 /**
  * The one safety-net check (#1371), every 15 minutes: which event-driven jobs
@@ -42,9 +43,10 @@ export async function reconcileDue(pool: Pick<Pool, 'query'>, options: { factory
     (EXISTS (SELECT 1 FROM coding_workspace_requests WHERE "expiresAt"<=now())
       OR EXISTS (SELECT 1 FROM coding_workspace_mentions WHERE "expiresAt"<=now())) AS "workspaceEphemera",
     EXISTS (${WRITE_RECEIPTS_DUE_SQL}) AS "writeReceipts",
+    EXISTS (SELECT 1 FROM thread_pull_merge_intents WHERE ${PULL_MERGE_DUE_SQL}) AS "pullMerges",
     EXISTS (SELECT 1 FROM billing_entitlement_outbox WHERE "deliveredAt" IS NULL) AS "billingEntitlements"`,
   runRecoveryDueParams(options.factoryLifecycle))
-  const due = rows[0] ?? { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false }
+  const due = rows[0] ?? { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false, pullMerges: false }
   if (!due.audit && options.workspace) {
     const outbox = await options.workspace.query<{ due: boolean }>(`SELECT coalesce((SELECT min(at) FROM (${AUDIT_OUTBOX_DUE_SQL}) o) <= now(), false) AS due`)
     due.audit = Boolean(outbox.rows[0]?.due)

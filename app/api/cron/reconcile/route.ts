@@ -9,7 +9,7 @@ import { armDueTimer, replaceStaleDueTimers } from '@/lib/due-timer'
 export const maxDuration = 300
 const headers = { 'cache-control': 'no-store' }
 
-const domains = ['wakes', 'schedules', 'deletions', 'audit', 'recovery', 'pushReceipts', 'workspaceEphemera', 'writeReceipts', 'artifactRetirements', 'billingEntitlements'] as const
+const domains = ['wakes', 'schedules', 'deletions', 'audit', 'recovery', 'pushReceipts', 'workspaceEphemera', 'writeReceipts', 'artifactRetirements', 'billingEntitlements', 'pullMerges'] as const
 type Domain = typeof domains[number]
 type DomainOutcome = 'completed' | 'failed' | 'skipped' | 'deferred'
 
@@ -141,6 +141,9 @@ const handleGET = defineRoute(
       if (due.billingEntitlements) {
         const billingEntitlements = await runDomain('billingEntitlements', 'billing-entitlements', async () => (await import('@/lib/billing/entitlement-outbox')).drainBillingEntitlements())
         if (billingEntitlements !== undefined) counts.billingEntitlements = billingEntitlements
+      }
+      if (due.pullMerges) {
+        await runDomain('pullMerges', null, async () => (await import('@/lib/thread-pull-recovery')).recoverThreadPullMerges(pool))
       }
 
       const body = { ...counts, domainOutcomes }
