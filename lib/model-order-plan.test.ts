@@ -307,6 +307,14 @@ test('a place in the 运行位置 chain says why it cannot take a run: 参与调
   assert.equal(placeStage(device('box', { harnesses: [] }), [], 'claude_code'), 'notInstalled')
 })
 
+test('device readiness never borrows another Agent when the selected Agent has no usable model', () => {
+  const codexOnly = device('box', { harnesses: [{ harness: 'codex', installed: true, subscriptionBroker: true, models: [second.model] }] })
+  assert.equal(placeStage(codexOnly, [first, second], 'claude_code'), 'notInstalled')
+  assert.equal(placeStage(codexOnly, [second], 'claude_code'), 'notInstalled')
+  const selected = effectiveAgentHarness([second], 'claude_code')
+  assert.equal(placeStage(codexOnly, [], selected), 'ready')
+})
+
 test('order view serializes supplied heartbeat times without changing its display snapshot', async t => {
   t.mock.module('./execution-settings.ts', { namedExports: { ExecutionSettings: class { async modelCandidates() { return [] } } } })
   t.mock.module('./personal-policy.ts', { namedExports: { pooledOwners: async () => [] } })
