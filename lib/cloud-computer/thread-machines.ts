@@ -675,7 +675,7 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
     ORDER BY m."lastActiveAt" DESC LIMIT 1`)
   if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
   const { rows: [previous] } = await db.execute<{
-    runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
+    runId: string; state: 'paused' | 'running'; epoch: number; issueId: string | null; snapshotId: string; templateKind: string | null
     sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
     snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
   }>(sql`SELECT m.* FROM thread_machines m
