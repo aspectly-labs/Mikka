@@ -31,10 +31,11 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     await park(database, actor, runId, existing)
   }
   const real = { ...machines.threadMachineProvider }
-  type TemplateRows = typeof catalogue.templates
-  const writeTemplates = (templates: TemplateRows) => {
+  type TemplateRow = Omit<(typeof catalogue.templates)['desktop'], 'buildId'> & { buildId?: string }
+  type TemplateRows = { desktop: TemplateRow; claude: TemplateRow; codex: TemplateRow }
+  const writeTemplates = (templates: TemplateRows, includeMachineVariants = true) => {
     const ids: Record<string, string> = { desktop: templates.desktop.templateId, claude: templates.claude.templateId, codex: templates.codex.templateId }
-    const machineVariants = catalogue.machineVariants?.map(row => ({ ...row, templateId: ids[row.kind] ?? row.templateId }))
+    const machineVariants = includeMachineVariants ? catalogue.machineVariants?.map(row => ({ ...row, templateId: ids[row.kind] ?? row.templateId })) : undefined
     Object.assign(process.env, {
       MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify({ version: 1, workerSha: catalogue.sha, templates, machineVariants }),
       E2B_BYO_COMPUTER_TEMPLATE: templates.desktop.templateId,
@@ -42,10 +43,14 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
       E2B_CODEX_TEMPLATE: templates.codex.templateId,
     })
   }
+  const officialTemplate = (kind: 'desktop' | 'claude' | 'codex') => {
+    const { buildId: _buildId, ...row } = catalogue.templates[kind]
+    return { ...row, templateId: kind, preinstalled: false }
+  }
   const officialTemplates: TemplateRows = {
-    desktop: { ...catalogue.templates.desktop, templateId: 'desktop', preinstalled: false },
-    claude: { ...catalogue.templates.claude, templateId: 'claude', preinstalled: false },
-    codex: { ...catalogue.templates.codex, templateId: 'codex', preinstalled: false },
+    desktop: officialTemplate('desktop'),
+    claude: officialTemplate('claude'),
+    codex: officialTemplate('codex'),
   }
   let beforeRegistration: (() => Promise<void>) | undefined
   let beforeRegistrationAck: ((worker: { deviceId: string; token: string }) => Promise<void>) | undefined
@@ -142,7 +147,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     get workerBootstraps() { return workerBootstraps },
     get kills() { return [...kills] },
     useAdditiveTemplates() { writeTemplates(catalogue.templates) },
-    useOfficialTemplates() { writeTemplates(officialTemplates) },
+    useOfficialTemplates() { writeTemplates(officialTemplates, false) },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
     park: (actor: { userId: string; workspaceId: string }, runId: string) => park(pool, actor, runId),

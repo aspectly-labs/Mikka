@@ -820,6 +820,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
       [randomUUID(), settlementWorkspaceId, randomUUID()],
     )
     const { hostedUsage } = await import('../abuse/runtime')
+    const { recordE2BComputeSandbox } = await import('./e2b-compute-billing')
     const { killSandboxWithRetry } = await import('./sandbox-kill-custody')
     const { retrySandboxKills } = await import('./workspace-teardown')
     const operation = randomUUID()
