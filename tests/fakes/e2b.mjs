@@ -18,7 +18,7 @@ const canonicalize = value => Array.isArray(value)
 const canonicalJson = value => JSON.stringify(canonicalize(value))
 
 /** e2b@2.61 control API + envd HTTP/Connect JSON protocol, not a Sandbox mock. */
-export function createE2BFake({ now = () => Date.now(), templates = ['base', 'desktop', 'claude', 'codex'], limit = 8, commands = {}, processes, domain = 'localhost', geometry = { cpuCount: 1, memoryMB: 512 }, initialFiles = {} } = {}) {
+export function createE2BFake({ now = () => Date.now(), templates = ['base', 'desktop', 'claude', 'codex'], builds = {}, limit = 8, commands = {}, processes, domain = 'localhost', geometry = { cpuCount: 1, memoryMB: 512 }, initialFiles = {} } = {}) {
   const requests = [], sandboxes = new Map(), snapshots = new Map(), idempotency = new Map()
   let sequence = 0, pid = 100
   const state = { limit, templates: new Set(templates), commands, createError: null,
@@ -44,12 +44,6 @@ export function createE2BFake({ now = () => Date.now(), templates = ['base', 'de
       if (request.headers['x-api-key'] !== LOCAL_E2B_KEY) return json(response, { code: 401, message: 'Invalid API key' }, 401)
       if (path === '/v2/sandboxes' && method === 'POST') {
         if (state.createError) return json(response, { code: state.createError, message: 'Scripted create failure' }, state.createError)
-        const exactTemplate = state.templates.has(body.templateID) || snapshots.has(body.templateID)
-        const buildBase = !exactTemplate && typeof body.templateID === 'string' && body.templateID.includes(':')
-          ? body.templateID.slice(0, body.templateID.indexOf(':')) : null
-        const template = exactTemplate ? body.templateID : buildBase && state.templates.has(buildBase) ? buildBase : null
-        if (!template) return json(response, { code: 404, message: 'Template not found' }, 404)
-        if (body.timeout !== undefined && (!Number.isInteger(body.timeout) || body.timeout <= 0)) return json(response, { code: 400, message: 'Invalid timeout' }, 400)
         const key = request.headers['idempotency-key']
         if (key && idempotency.has(key)) {
           const receipt = idempotency.get(key)
@@ -57,6 +51,14 @@ export function createE2BFake({ now = () => Date.now(), templates = ['base', 'de
           const previous = current(receipt.id)
           return previous ? json(response, view(previous), 201) : missing(response)
         }
+        const exactTemplate = state.templates.has(body.templateID) || snapshots.has(body.templateID)
+        const buildBase = !exactTemplate && typeof body.templateID === 'string' && body.templateID.includes(':')
+          ? body.templateID.slice(0, body.templateID.indexOf(':')) : null
+        const buildReference = buildBase ? body.templateID.slice(buildBase.length + 1) : null
+        const template = exactTemplate ? body.templateID
+          : buildBase && state.templates.has(buildBase) && builds[buildBase]?.includes(buildReference) ? buildBase : null
+        if (!template) return json(response, { code: 404, message: 'Template not found' }, 404)
+        if (body.timeout !== undefined && (!Number.isInteger(body.timeout) || body.timeout <= 0)) return json(response, { code: 400, message: 'Invalid timeout' }, 400)
         if ([...sandboxes.values()].filter(sandbox => current(sandbox.id)).length >= state.limit)
           return json(response, { code: 429, message: 'Concurrent sandbox limit reached' }, 429)
         const id = `local-sandbox-${++sequence}`

@@ -961,7 +961,8 @@ def verify_release_evidence(report):
         if (template.get('baseTemplate') != kind or template.get('preinstalled') is not True
                 or not re.fullmatch(r'[A-Za-z0-9_-]+', template.get('templateId', ''))
                 or template.get('templateId') in KINDS
-                or template['templateId'] in ids or not template.get('buildId')
+                or template['templateId'] in ids or not isinstance(template.get('buildId'), str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]+', template['buildId'])
                 or template['buildId'] in build_ids):
             raise ValueError(f'release_template_invalid {kind}')
         ids.add(template['templateId'])

@@ -132,6 +132,11 @@ test('publication emits every verified task hardware tier and refuses inconsiste
   const duplicateBuild = structuredClone(releaseEvidence)
   duplicateBuild.machineVariants[0].buildId = duplicateBuild.templates.claude.buildId
   assert.throws(() => assertReleaseEvidence({ ...input, releaseEvidence: duplicateBuild }), /runtime_release_template_invalid/)
+  for (const buildId of ['build/claude', 123]) {
+    const malformedBuild = structuredClone(releaseEvidence)
+    malformedBuild.machineVariants[0].buildId = buildId
+    assert.throws(() => assertReleaseEvidence({ ...input, releaseEvidence: malformedBuild }), /runtime_release_template_invalid/)
+  }
   releaseEvidence.machineVariants[0].memoryMB = 8192
   assert.throws(() => assertReleaseEvidence(input), /variant_hardware_invalid/)
   releaseEvidence.machineVariants.pop()

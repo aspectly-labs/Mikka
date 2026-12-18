@@ -404,6 +404,11 @@ test(
     const services = await startExternalServices({
       e2b: {
         templates: ['base', 'desktop', 'claude', 'codex', catalogTemplates.desktop.templateId, catalogTemplates.claude.templateId, templateId],
+        builds: {
+          [catalogTemplates.desktop.templateId]: [catalogTemplates.desktop.buildId],
+          [catalogTemplates.claude.templateId]: [catalogTemplates.claude.buildId],
+          [templateId]: [buildId],
+        },
         initialFiles: { '/opt/mikka/worker-source-sha': sha },
         commands(command: string) {
           if (command.startsWith('bash -s -- '))

@@ -777,7 +777,7 @@ with fixture.root_file_metadata():
             with self.assertRaisesRegex(ValueError, 'release_template_invalid claude'):
                 bt.verify_release_evidence(bare_variant)
 
-    def test_release_gate_rejects_reused_build_ids(self):
+    def test_release_gate_rejects_invalid_build_ids(self):
         proof = {'entries': 4, 'sha256': 'f' * 64}
         def conservation(kind):
             return {'before': proof.copy(), 'after': proof.copy(), 'finalization': {
@@ -796,6 +796,11 @@ with fixture.root_file_metadata():
         report['machineVariants'][0]['buildId'] = report['templates']['claude']['buildId']
         with self.assertRaisesRegex(ValueError, 'release_template_invalid claude'):
             bt.verify_release_evidence(report)
+        for build_id in ('build/claude', 123):
+            malformed = json.loads(json.dumps(report))
+            malformed['machineVariants'][0]['buildId'] = build_id
+            with self.assertRaisesRegex(ValueError, 'release_template_invalid claude'):
+                bt.verify_release_evidence(malformed)
 
     def test_release_machine_sizes_require_quota_and_observed_hardware(self):
         self.assertEqual(bt.available_sizes('claude', 8), ['small', 'medium'])

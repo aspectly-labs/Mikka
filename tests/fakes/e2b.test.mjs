@@ -24,16 +24,17 @@ test('real E2B SDK creates, reconnects, streams commands, reads/writes files and
   assert.ok(services.e2b.requests.every(request => !Object.hasOwn(request.headers, 'x-api-key')))
 })
 
-test('the fake control plane resolves an exact build reference to its template identity', async t => {
-  const services = await startExternalServices({ e2b: {} })
+test('the fake control plane resolves only an attested exact build reference to its template identity', async t => {
+  const services = await startExternalServices({ e2b: { builds: { claude: ['build-claude'] } } })
   t.after(() => services.close())
   const sandbox = await Sandbox.create('claude:build-claude', services.e2bOptions)
   assert.equal((await Sandbox.getInfo(sandbox.sandboxId, services.e2bOptions)).templateId, 'claude')
   await sandbox.kill()
+  await assert.rejects(Sandbox.create('claude:build-other', services.e2bOptions), error => error instanceof SandboxError && error.statusCode === 404)
 })
 
 test('the fake control plane rejects an idempotency-key retry with different create parameters', async t => {
-  const services = await startExternalServices({ e2b: {} })
+  const services = await startExternalServices({ e2b: { builds: { claude: ['build-one'] } } })
   t.after(() => services.close())
   const options = { ...services.e2bOptions, idempotencyKey: 'fixture-create-conflict' }
   await Sandbox.create('claude:build-one', options)
