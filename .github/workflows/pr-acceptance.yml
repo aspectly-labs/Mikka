@@ -9,13 +9,14 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: pr-acceptance-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   declaration:
     name: Inspect PR acceptance
+    # A late edit on a closed PR must not cancel a check after reopening.
+    if: github.event.action != 'edited' || github.event.pull_request.state != 'closed'
+    concurrency:
+      group: pr-acceptance-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     permissions:
