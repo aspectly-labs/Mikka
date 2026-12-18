@@ -7,7 +7,7 @@ import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from '../../tests/
 import { cleanupOwnedCloudMachines, type AccountCloudProvider } from './cloud-cleanup'
 import { acquireAccountDeletionLock } from './deletion-lock'
 
-test('workspace grant migration covers former members and refuses another job', { skip: !dbUrl }, async t => {
+test('workspace grant migration covers former-member runs and keeps machines owner-scoped', { skip: !dbUrl }, async t => {
   const admin = new Pool({ connectionString: dbUrl }), schema = `cloud_guard_${randomUUID().replaceAll('-', '')}`
   await admin.query(`CREATE SCHEMA "${schema}"`)
   const workspace = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},pg_catalog` })
@@ -41,9 +41,13 @@ test('workspace grant migration covers former members and refuses another job', 
     await lease.client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [`mikka-account-cloud-cleanup:${job}:${grant}`])
     await child.query('BEGIN')
     await child.query("SELECT set_config('mikka.account_cloud_cleanup_grant',$1,true)", [grant])
-    assert.equal((await child.query(`UPDATE cloud_machines SET state='error' WHERE "workspaceId"=$1`, [ws])).rowCount, 2, 'the deletion job can fence machines left by a former workspace member')
+    assert.equal((await child.query(`UPDATE cloud_machines SET state='error' WHERE "workspaceId"=$1 AND "ownerId"=$2`, [ws, owner])).rowCount, 1, 'the deletion job can fence the deleting owner machine')
     assert.equal((await child.query(`UPDATE agent_runs SET status='stopped' WHERE "workspaceId"=$1`, [ws])).rowCount, 2, 'the deletion job can stop runs left by a former workspace member')
     await child.query('COMMIT')
+    await child.query('BEGIN')
+    await child.query("SELECT set_config('mikka.account_cloud_cleanup_grant',$1,true)", [grant])
+    await assert.rejects(child.query(`UPDATE cloud_machines SET state='error' WHERE "workspaceId"=$1 AND "ownerId"=$2`, [ws, formerOwner]), { code: '55000', message: 'account_deletion_pending' })
+    await child.query('ROLLBACK')
     await child.query('BEGIN')
     await child.query("SELECT set_config('mikka.account_cloud_cleanup_grant',$1,true)", [grant])
     await assert.rejects(child.query(`UPDATE cloud_machines SET state='error' WHERE "workspaceId"=$1`, [otherWs]), { code: '55000', message: 'account_deletion_pending' })
