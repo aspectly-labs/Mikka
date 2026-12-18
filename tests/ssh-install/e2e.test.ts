@@ -1,16 +1,15 @@
 import assert from 'node:assert/strict'
-import { test, mock } from 'node:test'
+import { test } from 'node:test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { runInNewContext } from 'node:vm'
-import type { MikkaBridge } from '@mikka/protocol/bridge'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { SshInstaller, runProcess } from '../../apps/desktop/src/main/ssh-install'
+import { createSshBridge } from '@mikka/desktop/test/ssh-bridge'
+import { SshInstaller, runProcess } from '@mikka/desktop/test/ssh-install'
 
 // The fixture speaks the device session protocol (decision 2026-11-17-2215):
 // a gateway ticket, one WebSocket that answers pings and pushes `work`, and
@@ -121,30 +120,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     await once(server, 'listening')
     const port = (server.address() as { port: number }).port
     const installer = new SshInstaller('http://127.0.0.1:34991/mikka', async () => { return `orv_${'g'.repeat(43)}` }, () => {}, runProcess, home, process.env.MIKKA_SSH_TEST_INSTALL_COMMAND ?? 'npm install --global /tmp/mikka.tgz', config)
-    const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
-    mock.module(createRequire(new URL('../../apps/desktop/package.json', import.meta.url)).resolve('electron'), { namedExports: {
-      ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => handlers.set(channel, handler) },
-      webContents: { getAllWebContents: () => [] },
-    } })
-    const { registerBridge } = await import('../../apps/desktop/src/main/bridge')
-    const appUrl = 'https://app.example.test/mikka'
-    registerBridge({ appUrl, mintEnrollment: async () => '', openExternal: async () => {}, localDevice: async () => ({}), quota: async () => ({}), notifications: {}, consumePendingClick: () => null } as unknown as Parameters<typeof registerBridge>[0], installer)
-    let bridge!: MikkaBridge
-    // The hardened preload checks the complete URL and top-frame identity.
-    const preloadWindow: { location: URL; top?: unknown } = { location: new URL(appUrl) }
-    preloadWindow.top = preloadWindow
-    runInNewContext(await readFile(new URL('../../apps/desktop/dist/preload.cjs', import.meta.url), 'utf8'), {
-      window: preloadWindow,
-      document: { documentElement: { dataset: {} } },
-      process: { platform: 'linux', argv: [`--mikka-app-origin=${new URL(appUrl).origin}`] },
-      require: () => ({
-        contextBridge: { exposeInMainWorld: (_name: string, value: MikkaBridge) => { bridge = value } },
-        ipcRenderer: {
-          invoke: async (channel: string, ...args: unknown[]) => handlers.get(channel)!({ senderFrame: { parent: null, url: appUrl } }, ...args),
-          on: () => {}, removeListener: () => {},
-        },
-      }),
-    })
+    const { bridge, handlers } = await createSshBridge(installer)
     assert.throws(() => handlers.get('mikka:ssh:begin')!({ senderFrame: { parent: null, url: 'https://evil.test' } }, 'fixture'), /untrusted/)
     const hosts = await bridge.ssh!.hosts()
     assert.deepEqual(hosts.map(host => ({ ...host })), [{ alias: 'fixture', user: 'root', hostName: '127.0.0.1', port: 22491 }])

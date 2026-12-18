@@ -68,70 +68,6 @@
       "count": 1
     },
     {
-      "file": "lib/desktop-rpc/features.test.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "@/apps/desktop/src/renderer/client-configuration",
-      "access": "alias",
-      "count": 1
-    },
-    {
-      "file": "lib/drive/organization-archive-http.db.test.mjs",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/main/bundled-auth.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/drive/organization-archive-http.db.test.mjs",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/main/bundled-protocol.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/drive/organization-archive-http.db.test.mjs",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/main/session-vault.ts",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "lib/web-connection/client.test.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/renderer/rpc",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/local-installer-macos.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/main/local-install",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/local-installer-macos.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/main/ssh-install",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/acceptance/run-read-cache.mjs",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/test/production-application.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "scripts/e2b/publish-template-env.test.mjs",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
@@ -156,66 +92,10 @@
       "count": 1
     },
     {
-      "file": "scripts/test-accounts/docker-gateway.test.mjs",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/test/docker-environment.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "scripts/ui-api-routes.test.mjs",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../apps/desktop/scripts/renderer-requests.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/desktop-native-resources.db.test.mjs",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../apps/desktop/test/native-resources.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/e2e/site-search.spec.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/test/production-application.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
       "file": "tests/environment-snapshots.db.test.ts",
       "importer": "<root>",
       "target": "cloudflare/api/ingress",
       "spec": "../cloudflare/api/ingress/environment.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/factory-activity-http.db.test.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../apps/desktop/test/production-application.mjs",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/ssh-install/e2e.test.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/main/bridge",
-      "access": "relative",
-      "count": 1
-    },
-    {
-      "file": "tests/ssh-install/e2e.test.ts",
-      "importer": "<root>",
-      "target": "apps/desktop",
-      "spec": "../../apps/desktop/src/main/ssh-install",
       "access": "relative",
       "count": 1
     }

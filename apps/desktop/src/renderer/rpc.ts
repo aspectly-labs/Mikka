@@ -5,7 +5,7 @@ import { isSnapshotReadAction } from '@/lib/client-runtime/snapshot-reads'
 import { localeOf } from './location'
 import { enqueueRead } from './read-batch'
 
-export { callRemoteAction, DesktopTransportError } from '@/lib/client-runtime/rpc'
+export { DesktopTransportError } from '@/lib/client-runtime/rpc'
 export { resetReadBatchScope } from './read-batch'
 
 const nativeTransport = { endpoint: '/api/desktop/rpc', credentials: 'omit', header: 'x-mikka-desktop-protocol' } as const

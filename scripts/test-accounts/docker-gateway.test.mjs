@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer, request } from 'node:http'
 import test from 'node:test'
-import { assertDockerBuild, closeDockerResources } from '../../apps/desktop/test/docker-environment.mjs'
+import { assertDockerBuild, closeDockerResources } from '@mikka/desktop/test/docker-environment'
 import { dockerGatewayRequest, proxyDockerGateway, proxyDockerGatewayUpgrade } from './docker-gateway.mjs'
 
 const channel = 'a'.repeat(64)
