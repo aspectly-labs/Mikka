@@ -610,7 +610,7 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
         AND r."stopRequestedAt" IS NULL AND r.report->'safePoint'->>'session'='exited'
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
-        AND i.status NOT IN ('done','canceled','duplicate') AND ${deletedAtSql.i} IS NULL
+        AND i.status NOT IN ('done','canceled','duplicate') AND ${sql.raw(deletedAtSql.i)} IS NULL
         AND EXISTS (SELECT 1 FROM ${agentRuns} n JOIN computer_run_bindings b ON b."runId"=n.id
           WHERE n.id=${nextRunId} AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued'
             AND ${taskMachineContinuationSource(sql`n."continuesRunId"`, sql`n.thread_id`)}
