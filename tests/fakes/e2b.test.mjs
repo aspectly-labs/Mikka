@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Sandbox, SandboxNotFoundError, SandboxError, RateLimitError, AuthenticationError } from 'e2b'
+import { E2B, Sandbox, SandboxNotFoundError, SandboxError, RateLimitError, AuthenticationError } from 'e2b'
 import { startExternalServices } from './external-services.mjs'
 
 test('real E2B SDK creates, reconnects, streams commands, reads/writes files and kills over HTTP', async t => {
@@ -32,7 +32,7 @@ test('real E2B SDK list pagination and metadata filters use the control API cont
     wanted.push(await Sandbox.create('base', { ...options, metadata: { application: 'mikka-thread', ordinal: String(index) } }))
   }
   await Sandbox.create('base', { ...options, metadata: { application: 'other' } })
-  const paginator = Sandbox.list({ ...options, limit: 2, query: { metadata: { application: 'mikka-thread' }, state: ['running', 'paused'] } })
+  const paginator = new E2B(options).Sandbox.list({ limit: 2, query: { metadata: { application: 'mikka-thread' }, state: ['running', 'paused'] } })
   const first = await paginator.nextItems()
   assert.equal(first.length, 2)
   assert.equal(paginator.hasNext, true)

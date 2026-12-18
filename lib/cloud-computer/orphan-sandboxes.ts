@@ -8,7 +8,7 @@ import { bindE2BResource, e2bCreateAccount } from '@/lib/secrets/e2b-resource'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { teardownKill } from './workspace-teardown'
 import { killSandboxWithRetry } from './sandbox-kill-custody'
-import { Sandbox } from 'e2b'
+import { E2B } from 'e2b'
 import { agentRuns } from '../db/schema'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -29,7 +29,7 @@ export type ListSandboxes = (apiKey: string, nextToken?: string) => Promise<{ it
  * The SDK owns control-plane serialization, retry classification and the API URL. */
 const listPage = async (apiKey: string, nextToken: string | undefined, env: EnvMap): Promise<{ items: ListedSandbox[]; next: string | null }> => {
   try {
-    const pages = Sandbox.list({
+    const client = new E2B({
       apiKey,
       apiUrl: env.E2B_API_URL,
       sandboxUrl: env.E2B_SANDBOX_URL,
@@ -37,6 +37,8 @@ const listPage = async (apiKey: string, nextToken: string | undefined, env: EnvM
       requestTimeoutMs: 15_000,
       retries: 0,
       httpVersion: env.E2B_HTTP_VERSION as '1.1' | '2' | undefined,
+    })
+    const pages = client.Sandbox.list({
       limit: 100,
       nextToken,
       order: 'asc',
@@ -93,18 +95,22 @@ function threadOperationCandidate(item: ListedSandbox): ThreadOperationCandidate
  * prerequisites. Missing rows therefore mean the create is superseded, while a
  * present but mismatched row remains report-only rather than a kill decision. */
 async function threadOperationOwnerships(database: Pick<Pool, 'query'>, candidates: ThreadOperationCandidate[]) {
-  if (!candidates.length) return new Map<string, ThreadOperationOwnership>()
-  const statement = new PgDialect().sqlToQuery(sql`SELECT input."sandboxId",a."ownerId",a.scope,
-      r.id AS "existingRunId",r."workspaceId" AS "runWorkspaceId",m."workspaceId" AS "machineWorkspaceId",
-      m."operationId" AS "currentOperationId",m."sandboxId" AS "currentSandboxId",m.state AS "currentState"
-    FROM unnest(${sql.param(candidates.map(candidate => candidate.item.sandboxID))}::text[],${sql.param(candidates.map(candidate => candidate.operationId))}::text[],
-      ${sql.param(candidates.map(candidate => candidate.runId))}::text[]) AS input("sandboxId","operationId","runId")
-    LEFT JOIN e2b_resource_accounts a ON a.kind='operation' AND a.id=input."operationId"
-    LEFT JOIN ${agentRuns} r ON r.id=input."runId"::uuid AND r."userId"=a."ownerId"
-    LEFT JOIN thread_machines m ON m."runId"=input."runId"::uuid AND m."ownerId"=a."ownerId"
-      AND (r.id IS NULL OR m."workspaceId"=r."workspaceId")`)
-  const rows = (await database.query<ThreadOperationOwnership>(statement.sql, statement.params)).rows
-  return new Map(rows.map(row => [row.sandboxId, row]))
+  const owned = new Map<string, ThreadOperationOwnership>()
+  for (let offset = 0; offset < candidates.length; offset += 500) {
+    const batch = candidates.slice(offset, offset + 500)
+    const statement = new PgDialect().sqlToQuery(sql`SELECT input."sandboxId",a."ownerId",a.scope,
+        r.id AS "existingRunId",r."workspaceId" AS "runWorkspaceId",m."workspaceId" AS "machineWorkspaceId",
+        m."operationId" AS "currentOperationId",m."sandboxId" AS "currentSandboxId",m.state AS "currentState"
+      FROM unnest(${sql.param(batch.map(candidate => candidate.item.sandboxID))}::text[],${sql.param(batch.map(candidate => candidate.operationId))}::text[],
+        ${sql.param(batch.map(candidate => candidate.runId))}::text[]) AS input("sandboxId","operationId","runId")
+      LEFT JOIN e2b_resource_accounts a ON a.kind='operation' AND a.id=input."operationId"
+      LEFT JOIN ${agentRuns} r ON r.id=input."runId"::uuid AND r."userId"=a."ownerId"
+      LEFT JOIN thread_machines m ON m."runId"=input."runId"::uuid AND m."ownerId"=a."ownerId"
+        AND (r.id IS NULL OR m."workspaceId"=r."workspaceId")`)
+    const rows = (await database.query<ThreadOperationOwnership>(statement.sql, statement.params)).rows
+    for (const row of rows) owned.set(row.sandboxId, row)
+  }
+  return owned
 }
 
 /** A listed thread sandbox whose operation no longer owns a live machine row can
@@ -195,13 +201,17 @@ export async function reportOrphanSandboxes(database: Pick<Pool, 'query'>, optio
   const mikka = listed.filter(item => MIKKA_APPLICATIONS.has(item.metadata?.application ?? ''))
   const candidates = mikka.filter(item => now - Date.parse(item.startedAt) > GRACE_MS).map(item => item.sandboxID)
   const inventoryIds = mikka.map(item => item.sandboxID)
-  const known = new Set(inventoryIds.length ? (await database.query<{ sandboxId: string }>(`
-    SELECT "sandboxId" FROM thread_machines WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM cloud_machines WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM thread_machine_sessions WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM coding_review_sessions WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM environment_snapshots WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM sandbox_kill_retries WHERE "sandboxId"=ANY($1::text[])`, [inventoryIds])).rows.map(row => row.sandboxId) : [])
+  const known = new Set<string>()
+  for (let offset = 0; offset < inventoryIds.length; offset += 1000) {
+    const rows = (await database.query<{ sandboxId: string }>(`
+      SELECT "sandboxId" FROM thread_machines WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM cloud_machines WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM thread_machine_sessions WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM coding_review_sessions WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM environment_snapshots WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM sandbox_kill_retries WHERE "sandboxId"=ANY($1::text[])`, [inventoryIds.slice(offset, offset + 1000)])).rows
+    for (const row of rows) known.add(row.sandboxId)
+  }
   const cleanup = await retireSupersededThreadOrphans(database,
     mikka.filter(item => item.metadata?.application === 'mikka-thread' && !known.has(item.sandboxID)))
   const retiredSet = new Set(cleanup.retired)
