@@ -38,10 +38,10 @@ async function prepare(env) {
   const checks = await waitForReleaseChecks({ ...identity, sha: production.sha }, { token })
   const source = join(env.RUNNER_TEMP, 'cron-source')
   const clean = { PATH: env.PATH, HOME: env.HOME, CI: 'true', WRANGLER_SEND_METRICS: 'false' }
-  execFileSync('git', ['worktree', 'add', '--quiet', '--detach', source, production.sha], { env: clean, stdio: 'pipe' })
+  execFileSync('/usr/bin/git', ['worktree', 'add', '--quiet', '--detach', source, production.sha], { env: clean, stdio: 'pipe' })
   // Earlier releases have a self-contained Worker. Workspace imports must resolve against their own lockfile.
   if (existsSync(join(source, 'cloudflare/suggestions-cron/package.json'))) {
-    execFileSync('pnpm', ['install', '--frozen-lockfile', '--ignore-scripts'], { cwd: source, env: clean, stdio: 'pipe', timeout: 300_000 })
+    execFileSync(join(env.PNPM_HOME, 'pnpm'), ['install', '--frozen-lockfile', '--ignore-scripts'], { cwd: source, env: clean, stdio: 'pipe', timeout: 300_000 })
   }
   execFileSync(process.execPath, ['--test', 'cloudflare/suggestions-cron/src/index.test.mjs'], { cwd: source, env: clean, stdio: 'pipe', timeout: 60_000 })
   const current = bundle(process.cwd(), join(env.RUNNER_TEMP, 'cron-main'), clean)
