@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { watchdogToolResultTypes } from '../../lib/factory/tool-result-types.ts'
 import { assertFlashTestModel } from '../test-model-policy.mjs'
 import { assertOnlineDaemonStatus, beginAutomaticHandoff, daemonStatus, waitForOnlineDaemonStatus } from './factory-handoff-acceptance.mjs'
 import { nativeRunIdentity, nativeTerminationState, ownedDaemonGroups, processTable, suspendNativeRun } from './daemon-fault.mjs'
@@ -22,6 +23,7 @@ export function assertOnlineQuietSample(current, baseline, epoch, now = Date.now
   assert.equal(current.runStatus, 'running', 'The long-running executor must not enter a legal input wait or end early')
   assert.ok(now - time(current.lastSeenAt) < 60_000, 'A lost its real device heartbeat')
   assert.ok(time(current.leaseExpiresAt) > now, 'A lost its real execution lease')
+  assert.ok(Number.isFinite(time(baseline.toolOutputAt)), 'No persisted tool result was observed before suspension')
   assert.equal(time(current.toolOutputAt), time(baseline.toolOutputAt), 'Tool output advanced while the native executor was suspended')
   assert.equal(time(current.checkpointAt), time(baseline.checkpointAt), 'Checkpoint progress advanced during the quiet interval')
   assert.equal(time(current.progressAt), time(baseline.progressAt), 'Persisted task progress advanced during the quiet interval')
@@ -104,14 +106,16 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
     const observe = async () => (await query(`SELECT t."sourceEventId",t.status AS "taskStatus",t.stage,r.status AS "runStatus",
       r."stopRequestedAt",r."finishedAt",r."leaseExpiresAt",r."stopReason",d."lastSeenAt",
       a.output->'watchdog' AS watchdog,cp."updatedAt" AS "checkpointAt",cp.files,cp."unavailableReason",
-      (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output') AS "toolOutputAt",
+      tool."toolOutputAt",
       GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
-        (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output')) AS "progressAt"
+        tool."toolOutputAt") AS "progressAt"
       FROM factory_tasks t JOIN factory_attempts a ON a.id=$2 AND a."taskId"=t.id
       JOIN agent_runs r ON r.id=$3 AND r."userId"=t."userId" JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=t."userId"
       LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
       LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId"
-      WHERE t.id=$1 AND t."userId"=$4`, [task.id, task.attemptId, original.id, ownerId]))[0]
+      LEFT JOIN LATERAL (SELECT max(ch."createdAt") AS "toolOutputAt" FROM run_chunks ch
+        WHERE ch."runId"=r.id AND ch.chunk->>'type'=ANY($5::text[])) tool ON true
+      WHERE t.id=$1 AND t."userId"=$4`, [task.id, task.attemptId, original.id, ownerId, watchdogToolResultTypes]))[0]
     const local = await until(async () => {
       const state = await observe()
       assert.equal(state.runStatus, 'running', 'A stopped or waited before its checkpoint')

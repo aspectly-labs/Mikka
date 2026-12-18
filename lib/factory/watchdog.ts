@@ -10,6 +10,7 @@ import { FactoryError } from './contract'
 import { ActionFailureError } from '../action-error'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
+import { watchdogToolResultTypes } from './tool-result-types'
 import { factoryEventId } from './event-id'
 import { factoryBinding } from './dispatch'
 import { persistFactoryHandoff } from './handoff'
@@ -155,7 +156,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
             AND previous.report->'modelFallback'->>'nextDefinitionDigest'=r."agentDefinition"->>'definitionDigest'))) AS "providerPending",
         r."questionContinuation" IS NOT NULL AS "originalSessionOnly",
         GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
-          (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output')) AS "progressAt",
+          (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'=ANY($2::text[]))) AS "progressAt",
         EXISTS(SELECT 1 FROM factory_attempts prior JOIN agent_runs active ON active.id=prior."runId"
           WHERE prior."taskId"=t.id AND active.status IN ('queued','preparing','running','paused','waiting_input','finishing')) AS "activeRun",
         (EXISTS(SELECT 1 FROM factory_publications p WHERE p."taskId"=t.id AND p.status IN ('reserved','uncertain'))
@@ -171,7 +172,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
             AND source.report->'modelFallback'->>'retryRunId'=r.id::text LIMIT 1) provider_check ON r."retryOf" IS NULL
         LEFT JOIN agent_runs previous ON previous.id=COALESCE(r."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
         LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-        LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId" WHERE t.id=$1`, [task.id])
+        LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId" WHERE t.id=$1`, [task.id, watchdogToolResultTypes])
       if (!state) { await commitFactoryTransaction(tx); return }
       const action = factoryWatchdogDecision({ task, ...state }, now)
       const eventId = factoryEventId('task-watchdog', `${task.attemptId}:${task.sourceEventId}`)

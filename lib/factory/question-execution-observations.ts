@@ -2,6 +2,7 @@ import type { PoolClient } from 'pg'
 import type { FactoryTask } from './store'
 import { digest, redactArtifact } from './evidence'
 import { factoryEventId } from './event-id'
+import { nativeToolResultTypes } from './tool-result-types'
 import { completedQuestionExecution } from './resumed-command-observations'
 
 type Query = Pick<PoolClient, 'query'>
@@ -36,7 +37,7 @@ export function executionObservationWatermark(value: unknown): value is Executio
 // New/unclassified formats must remain visible as incomplete evidence.
 const passiveTypes = ['start', 'finish', 'text-start', 'text-delta', 'text-end', 'reasoning-start', 'reasoning-delta', 'reasoning-end',
   'data-computer', 'data-run-stage', 'data-run-state', 'data-usage', 'data-publish']
-const toolTypes = ['tool-input-available', 'tool-output-available', 'tool-output-error']
+const toolTypes = ['tool-input-available', ...nativeToolResultTypes]
 // Recognized for enumeration only, including tools with side effects. This
 // classification neither grants tool access nor verifies what a call changed.
 const knownTools = new Set(['bash', 'shell', 'write', 'mcp__mikka__verify_command', 'toolsearch', 'mcp__mikka__submit',
