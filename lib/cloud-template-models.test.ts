@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cloudModelSupport, cloudTemplateModels, cloudTemplateOrigin, threadMachineTemplateKind } from './cloud-template-models'
+import { cloudModelSupport, cloudTemplateModels, cloudTemplateOrigin, cloudTemplateReference, threadMachineTemplateKind } from './cloud-template-models'
 const report = (harness: 'claude_code' | 'codex') => ({ harness, installed: true, version: null, models: ['fixture-slot'], modelSlots: [{ slot: 'fixture-slot', model: 'fixture-resolved', name: 'Fixture' }] })
 const catalogue = { version: 1, workerSha: 'a'.repeat(40), templates: {
   desktop: { templateId: 'desktop1', models: [report('claude_code'), report('codex')] },
@@ -27,6 +27,7 @@ test('all credential models need only the measured installed Agent', () => {
 const additive = { ...catalogue, templates: Object.fromEntries(Object.entries(catalogue.templates)
   .map(([kind, row]) => [kind, { ...row, baseTemplate: kind, preinstalled: true }])) }
 const additiveEnv = { ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(additive) }
+type Catalogue = NonNullable<ReturnType<typeof cloudTemplateModels>>
 test('only an exact additive catalogue identifies a preinstalled runtime', () => {
   assert.deepEqual(cloudTemplateOrigin('claude1', additiveEnv), { kind: 'claude', preinstalled: true })
   assert.deepEqual(cloudTemplateOrigin('desktop', {}), { kind: 'desktop', preinstalled: false })
@@ -45,6 +46,58 @@ test('only an exact additive catalogue identifies a preinstalled runtime', () =>
   delete (partial.templates.claude as { preinstalled?: boolean }).preinstalled
   assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(partial) }), null)
 })
+test('a bare official machine variant is not additive provenance', () => {
+  const machineVariants = [
+    { kind: 'desktop', size: 'medium', templateId: 'desktop1', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'claude', size: 'medium', templateId: 'claude1', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'medium', templateId: 'codex1', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'small', templateId: 'codex', cpuCount: 1, memoryMB: 4096 },
+  ]
+  for (const templateId of ['codex', 'claude']) {
+    machineVariants[3].templateId = templateId
+    const withBareVariant = { ...additive, machineVariants }
+    assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(withBareVariant) }), null)
+  }
+})
+
+test('release catalogue build IDs pin the exact provider build when one is attested', () => {
+  const pinned = structuredClone(additive) as Catalogue
+  pinned.templates.desktop.buildId = 'build-desktop-medium'
+  pinned.templates.claude.buildId = 'build-claude-medium'
+  pinned.templates.codex.buildId = 'build-codex-medium'
+  pinned.machineVariants = [
+    { kind: 'desktop', size: 'medium', templateId: 'desktop1', buildId: 'build-desktop-medium', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'claude', size: 'medium', templateId: 'claude1', buildId: 'build-claude-medium', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'medium', templateId: 'codex1', buildId: 'build-codex-medium', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'small', templateId: 'codex-small', buildId: 'build-codex-small', cpuCount: 1, memoryMB: 4096 },
+  ]
+  const pinnedEnv = { ...additiveEnv, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(pinned) }
+  assert.equal(cloudTemplateReference('codex1', pinnedEnv), 'codex1:build-codex-medium')
+  assert.equal(cloudTemplateReference('codex-small', pinnedEnv), 'codex-small:build-codex-small')
+  assert.equal(cloudTemplateReference('codex', pinnedEnv), 'codex')
+  assert.equal(cloudTemplateReference('unknown-template', pinnedEnv), 'unknown-template')
+})
+
+test('release catalogue build IDs cannot be reused across templates or hardware tiers', () => {
+  const duplicate = structuredClone(additive) as Catalogue
+  duplicate.templates.desktop.buildId = 'build-desktop-medium'
+  duplicate.templates.claude.buildId = 'build-claude-medium'
+  duplicate.templates.codex.buildId = 'build-codex-medium'
+  duplicate.machineVariants = [
+    { kind: 'desktop', size: 'medium', templateId: 'desktop1', buildId: 'build-desktop-medium', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'claude', size: 'medium', templateId: 'claude1', buildId: 'build-claude-medium', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'medium', templateId: 'codex1', buildId: 'build-codex-medium', cpuCount: 2, memoryMB: 8192 },
+    { kind: 'codex', size: 'small', templateId: 'codex-small', buildId: 'build-codex-medium', cpuCount: 1, memoryMB: 4096 },
+  ]
+  assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(duplicate) }), null)
+})
+
+test('release catalogue build IDs cannot be reused when hardware tiers are absent', () => {
+  const duplicate = structuredClone(additive) as Catalogue
+  for (const row of Object.values(duplicate.templates)) row.buildId = 'build-reused'
+  assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(duplicate) }), null)
+})
+
 test('the previous release remains identifiable without accepting an unbound catalogue', () => {
   const rollbackEnv = { MIKKA_CLOUD_RUNTIME_PREVIOUS: JSON.stringify({ version: 1, configuration: additiveEnv }) }
   assert.deepEqual(cloudTemplateOrigin('codex1', rollbackEnv), { kind: 'codex', preinstalled: true })

@@ -18,15 +18,15 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
 
   const workerSha = 'a'.repeat(40)
   const templates = {
-    desktop: { templateId: 'verified-desktop', models: [], baseTemplate: 'desktop', preinstalled: true },
-    claude: { templateId: 'verified-claude', models: [], baseTemplate: 'claude', preinstalled: true },
-    codex: { templateId: 'verified-codex', models: [], baseTemplate: 'codex', preinstalled: true },
+    desktop: { templateId: 'verified-desktop', buildId: 'build-verified-desktop', models: [], baseTemplate: 'desktop', preinstalled: true },
+    claude: { templateId: 'verified-claude', buildId: 'build-verified-claude', models: [], baseTemplate: 'claude', preinstalled: true },
+    codex: { templateId: 'verified-codex', buildId: 'build-verified-codex', models: [], baseTemplate: 'codex', preinstalled: true },
   }
   const env = { MIKKA_EDITION: 'cloud', E2B_API_KEY: 'synthetic-fixture-key', E2B_TEAM_ID: 'fixture', MIKKA_CLOUD_WORKER_SHA: workerSha,
     E2B_BYO_COMPUTER_TEMPLATE: templates.desktop.templateId, E2B_CLAUDE_TEMPLATE: templates.claude.templateId,
     E2B_CODEX_TEMPLATE: templates.codex.templateId, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify({
       version: 1, workerSha, templates, machineVariants: Object.entries(templates).map(([kind, template]) => ({
-        kind, size: 'medium', templateId: template.templateId, cpuCount: 2, memoryMB: 8192,
+        kind, size: 'medium', templateId: template.templateId, buildId: template.buildId, cpuCount: 2, memoryMB: 8192,
       })),
     }) }
   const savedEnv = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
@@ -338,7 +338,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
 
   // Use the real ComputerStore and pinned E2B SDK on an APP pool with one
   // connection. Policy uses raw GET plus the existing envd bearer token.
-  const policyFixture = await startExternalServices({ e2b: { commands: () => ({ exitCode: 0, stdout: '' }) } })
+  const policyFixture = await startExternalServices({ e2b: { builds: { [templates.desktop.templateId]: [templates.desktop.buildId] }, commands: () => ({ exitCode: 0, stdout: '' }) } })
   const savedProviderEnv = { E2B_API_KEY: process.env.E2B_API_KEY, E2B_API_URL: process.env.E2B_API_URL,
     E2B_SANDBOX_URL: process.env.E2B_SANDBOX_URL, E2B_HTTP_VERSION: process.env.E2B_HTTP_VERSION }
   Object.assign(process.env, { E2B_API_KEY: LOCAL_E2B_KEY, E2B_API_URL: policyFixture.e2bOptions.apiUrl,
@@ -409,6 +409,9 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     try {
       const created = await createComputer(createdWorkspace, createdOperation)
       const allocation = policyFixture.e2b.sandboxes.get(created.sandboxId)!
+      const createRequest = policyFixture.e2b.requests.find(request => request.method === 'POST' && request.path.endsWith('/v2/sandboxes')
+        && request.body?.metadata?.operationId === createdOperation)
+      assert.equal(createRequest?.body.templateID, templates.desktop.templateId + ':' + templates.desktop.buildId)
       assert.equal(allocation.metadata.workerSha, workerSha, 'the production create writes the verified worker to E2B')
       await fixture.query('UPDATE cloud_machines SET "sandboxId"=$1 WHERE "operationId"=$2', [created.sandboxId, createdOperation])
       allocation.state = 'paused'

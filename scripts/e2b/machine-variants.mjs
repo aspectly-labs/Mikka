@@ -16,6 +16,7 @@ export function releaseTemplateRows(report) {
   const seen = new Set()
   for (const {kind,suffix,row} of entries) {
     const expected = sizes[row?.machineSize]
+    if (kinds.includes(row?.templateId)) throw Error('runtime_report_variant_template_invalid')
     if (!expected || seen.has(suffix) || row.baseTemplate !== kind || (suffix === kind) !== (row.machineSize === 'medium')
         || row.cpuCount !== expected.cpuCount || row.memoryMB !== expected.memoryMB) throw Error('runtime_report_variant_hardware_invalid')
     seen.add(suffix)

@@ -69,7 +69,7 @@ const EVIDENCE = { sourceCommit: COMMIT, workerSha: SHA, acceptanceScope: { acco
     mcpHttpTiming: mcpTiming(`run-${kind}`, harness), observedProviderEvents: 1, officialDelivery: 'best_effort_not_a_complete_call_count' },
   ownerScope: { ...OWNER },
 }])) }
-const STORED = Object.fromEntries(pairEnv({ templates: TEMPLATES, sourceSha: SHA, sourceCommit: COMMIT, models: MODELS }).map(row => [row.key, row.value]))
+const STORED = Object.fromEntries(pairEnv({ templates: TEMPLATES, sourceSha: SHA, sourceCommit: COMMIT, models: MODELS, releaseEvidence: EVIDENCE }).map(row => [row.key, row.value]))
 STORED.MIKKA_CLOUD_WORKER_SOURCE_COMMIT = COMMIT
 const OLD_STORED = Object.fromEntries(pairEnv({ templates: TEMPLATES, sourceSha: OTHER, sourceCommit: OTHER, models: MODELS }).map(row => [row.key, row.value]))
 OLD_STORED.MIKKA_CLOUD_WORKER_SOURCE_COMMIT = OTHER
@@ -114,18 +114,29 @@ test('publication emits every verified task hardware tier and refuses inconsiste
     Object.assign(row, { machineSize: 'medium', cpuCount: 2, memoryMB: 8192 })
   }
   releaseEvidence.machineVariants = ['claude', 'codex'].map(kind => ({
-    ...releaseEvidence.templates[kind], templateId: `tpl-${kind}-small`, machineSize: 'small', cpuCount: 1, memoryMB: 4096,
+    ...releaseEvidence.templates[kind], templateId: `tpl-${kind}-small`, buildId: `build-${kind}-small`, machineSize: 'small', cpuCount: 1, memoryMB: 4096,
   }))
   const input = { releaseEvidence, templates: TEMPLATES, models: MODELS, sourceSha: SHA, sourceCommit: COMMIT }
   assert.doesNotThrow(() => assertReleaseEvidence(input))
   const env = Object.fromEntries(pairEnv(input).map(({ key, value }) => [key, value]))
   const catalogue = JSON.parse(env.MIKKA_CLOUD_TEMPLATE_MODELS)
+  assert.equal(catalogue.templates.codex.buildId, 'build-codex')
   assert.deepEqual(catalogue.machineVariants.find(row => row.kind === 'codex' && row.size === 'small'),
-    { kind: 'codex', size: 'small', templateId: 'tpl-codex-small', cpuCount: 1, memoryMB: 4096 })
+    { kind: 'codex', size: 'small', templateId: 'tpl-codex-small', buildId: 'build-codex-small', cpuCount: 1, memoryMB: 4096 })
   assert.equal(catalogue.machineVariants.length, 5)
-  releaseEvidence.machineVariants[0].templateId = 'claude'
-  assert.throws(() => assertReleaseEvidence(input), /runtime_release_template_invalid claude/)
-  releaseEvidence.machineVariants[0].templateId = 'tpl-claude-small'
+  for (const bareTemplateId of [releaseEvidence.machineVariants[0].baseTemplate, 'desktop']) {
+    const bareVariant = structuredClone(releaseEvidence)
+    bareVariant.machineVariants[0].templateId = bareTemplateId
+    assert.throws(() => assertReleaseEvidence({ ...input, releaseEvidence: bareVariant }), /variant_template_invalid/)
+  }
+  const duplicateBuild = structuredClone(releaseEvidence)
+  duplicateBuild.machineVariants[0].buildId = duplicateBuild.templates.claude.buildId
+  assert.throws(() => assertReleaseEvidence({ ...input, releaseEvidence: duplicateBuild }), /runtime_release_template_invalid/)
+  for (const buildId of ['build/claude', 123]) {
+    const malformedBuild = structuredClone(releaseEvidence)
+    malformedBuild.machineVariants[0].buildId = buildId
+    assert.throws(() => assertReleaseEvidence({ ...input, releaseEvidence: malformedBuild }), /runtime_release_template_invalid/)
+  }
   releaseEvidence.machineVariants[0].memoryMB = 8192
   assert.throws(() => assertReleaseEvidence(input), /variant_hardware_invalid/)
   releaseEvidence.machineVariants.pop()
@@ -417,7 +428,15 @@ test('pair validation still rejects short worker SHA, odd or missing template ID
 test('only a complete matching runtime tuple returns the current worker hash', async () => {
   assert.equal(await currentWorkerSha({ token: 'vercel-fixture', fetchImpl: fixture({ unchanged: true }).fetchImpl }), SHA)
   assert.equal(await currentWorkerSha({ token: 'vercel-fixture', fetchImpl: fixture({ stored: {} }).fetchImpl }), '')
+  const catalogMutation = (mutate) => {
+    const catalogue = JSON.parse(STORED.MIKKA_CLOUD_TEMPLATE_MODELS)
+    mutate(catalogue)
+    return { ...STORED, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(catalogue) }
+  }
   for (const partial of [
+    catalogMutation(catalogue => { catalogue.templates.codex.buildId = catalogue.templates.claude.buildId }),
+    catalogMutation(catalogue => { catalogue.machineVariants = [{ templateId: catalogue.templates.codex.templateId, buildId: 'build-other' }] }),
+    catalogMutation(catalogue => { catalogue.templates.codex.buildId = 'build/codex' }),
     { ...STORED, E2B_CODEX_TEMPLATE: 'other-template' },
     { ...STORED, MIKKA_CLOUD_WORKER_SHA: OTHER },
     { ...STORED, MIKKA_CLOUD_WORKER_SOURCE_COMMIT: OTHER },

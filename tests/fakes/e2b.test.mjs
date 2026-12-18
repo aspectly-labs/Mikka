@@ -7,8 +7,9 @@ test('real E2B SDK creates, reconnects, streams commands, reads/writes files and
   const services = await startExternalServices({ e2b: { commands: { 'printf hello': { stdout: 'hello' }, 'exit 7': { exitCode: 7, stderr: 'refused' } } } })
   t.after(() => services.close())
   const options = services.e2bOptions
-  const sandbox = await Sandbox.create('codex', { ...options, idempotencyKey: 'fixture-create-1', metadata: { application: 'mikka' } })
-  assert.equal((await Sandbox.create('codex', { ...options, idempotencyKey: 'fixture-create-1' })).sandboxId, sandbox.sandboxId)
+  const create = { ...options, idempotencyKey: 'fixture-create-1', metadata: { application: 'mikka' } }
+  const sandbox = await Sandbox.create('codex', create)
+  assert.equal((await Sandbox.create('codex', create)).sandboxId, sandbox.sandboxId)
   assert.equal((await Sandbox.getInfo(sandbox.sandboxId, options)).metadata.application, 'mikka')
   const connected = await Sandbox.connect(sandbox.sandboxId, options)
   await connected.files.write('/home/user/example.txt', 'fixture bytes')
@@ -18,9 +19,28 @@ test('real E2B SDK creates, reconnects, streams commands, reads/writes files and
   assert.deepEqual(chunks, ['hello'])
   await assert.rejects(connected.commands.run('exit 7'), error => error.exitCode === 7 && error.stderr === 'refused')
   assert.equal(await Sandbox.kill(sandbox.sandboxId, options), true)
+  assert.equal((await Sandbox.create('codex', create)).sandboxId, sandbox.sandboxId,
+    'a matching retry inside the provider idempotency window replays the original creation receipt even after the sandbox is gone')
   await assert.rejects(Sandbox.connect(sandbox.sandboxId, options), SandboxNotFoundError)
   assert.ok(services.e2b.requests.some(request => request.path.endsWith('/process.Process/Start') && request.body.process.args.at(-1) === 'printf hello'))
   assert.ok(services.e2b.requests.every(request => !Object.hasOwn(request.headers, 'x-api-key')))
+})
+
+test('the fake control plane resolves only an attested exact build reference to its template identity', async t => {
+  const services = await startExternalServices({ e2b: { builds: { claude: ['build-claude'] } } })
+  t.after(() => services.close())
+  const sandbox = await Sandbox.create('claude:build-claude', services.e2bOptions)
+  assert.equal((await Sandbox.getInfo(sandbox.sandboxId, services.e2bOptions)).templateId, 'claude')
+  await sandbox.kill()
+  await assert.rejects(Sandbox.create('claude:build-other', services.e2bOptions), error => error instanceof SandboxError && error.statusCode === 404)
+})
+
+test('the fake control plane rejects an idempotency-key retry with different create parameters', async t => {
+  const services = await startExternalServices({ e2b: { builds: { claude: ['build-one'] } } })
+  t.after(() => services.close())
+  const options = { ...services.e2bOptions, idempotencyKey: 'fixture-create-conflict' }
+  await Sandbox.create('claude:build-one', options)
+  await assert.rejects(Sandbox.create('claude:build-two', options), error => error instanceof SandboxError && error.statusCode === 409)
 })
 
 test('real E2B SDK list pagination and metadata filters use the control API contract', async t => {

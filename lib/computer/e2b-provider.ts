@@ -1,7 +1,7 @@
 import 'server-only'
 import { createPrepaidE2B, releaseInterruptedE2BCreation, E2B_TIMEOUT_REQUEST_BUDGET_MS, e2bCreationTimeout, e2bInitialAllocationNeedsRecovery, settleE2BAwakeInterval, withE2BProviderTime, observeMissingE2BAllocation, verifyE2BAllocation } from '@/lib/cloud-computer/e2b-compute-billing'
 import { isCloudEdition } from '@/lib/edition'
-import { releasedDesktopWorker } from '@/lib/cloud-template-models'
+import { cloudTemplateReference, releasedDesktopWorker } from '@/lib/cloud-template-models'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/secrets/e2b-resource'
 import { createHash, createHmac } from 'node:crypto'
@@ -160,7 +160,7 @@ export async function createComputer(workspaceId: string, operationId: string) {
   }
   base.timeoutMs = await e2bCreationTimeout(owner, account.scope, operationId, template, { workspaceId, runId: null }, lifetime)
   if (isCloudEdition()) armDueTimerSoon('run-recovery')
-  const sandbox = await createPrepaidE2B(owner, operationId, () => withE2BErrors(owner, true, () => Sandbox.create(template, { ...base, retries: 0, idempotencyKey: operationId,
+  const sandbox = await createPrepaidE2B(owner, operationId, () => withE2BErrors(owner, true, () => Sandbox.create(cloudTemplateReference(template), { ...base, retries: 0, idempotencyKey: operationId,
     metadata,
     lifecycle: { onTimeout: 'pause', autoResume: false },
   })))

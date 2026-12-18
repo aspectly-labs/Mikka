@@ -612,14 +612,15 @@ export async function cleanupOwnedRuntime(journal, sourceCommit, opsSource, sdk,
 export function candidateIdentity(report, sourceCommit) {
   check(report?.sourceCommit === sourceCommit && SHA.test(sourceCommit) && SHA.test(report.workerSha ?? '')
     && report.templates && Object.keys(report.templates).length === 2, 'candidate')
-  const ids = new Set()
+  const ids = new Set(), buildIds = new Set()
   for (const kind of ['claude', 'codex']) {
     const row = report.templates[kind], proof = row?.conservation
     check(row?.baseTemplate === kind && row.preinstalled === true && row.privateVerified === true
-      && ID.test(row.templateId ?? '') && ID.test(row.buildId ?? '') && !ids.has(row.templateId)
+      && ID.test(row.templateId ?? '') && ID.test(row.buildId ?? '') && !ids.has(row.templateId) && !buildIds.has(row.buildId)
       && Number.isSafeInteger(proof?.before?.entries) && proof.before.entries > 0 && DIGEST.test(proof.before.sha256 ?? '')
       && JSON.stringify(proof.before) === JSON.stringify(proof.after), 'candidate')
     ids.add(row.templateId)
+    buildIds.add(row.buildId)
   }
   return report
 }
@@ -668,7 +669,7 @@ async function main(args) {
       templateId: row.templateId, kind, stage: 'create', passed: false }
     try {
       journal.creationRequested = true; await atomic(path, journal)
-      const sandbox = await sdk.Sandbox.create(row.templateId, { ...apiOptions, timeoutMs: 480_000,
+      const sandbox = await sdk.Sandbox.create(row.templateId + ':' + row.buildId, { ...apiOptions, timeoutMs: 480_000,
         network: { allowPublicTraffic: true }, lifecycle: { onTimeout: 'kill', autoResume: false }, metadata: metadata(journal) })
       check(ID.test(sandbox.sandboxId ?? ''), 'scope')
       journal.sandboxId = sandbox.sandboxId; await atomic(path, journal)

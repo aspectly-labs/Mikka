@@ -948,7 +948,7 @@ def verify_release_evidence(report):
         if kind not in ('claude', 'codex') or size == 'medium':
             raise ValueError('release_variant_kind_invalid')
         rows.append((kind, size, template))
-    seen, ids = set(), set()
+    seen, ids, build_ids = set(), set(), set()
     confirmed = int(os.environ.get('MIKKA_E2B_CONFIRMED_MEMORY_GIB') or '8')
     for kind, size, template in rows:
         if 'machineVariants' in report:
@@ -960,9 +960,13 @@ def verify_release_evidence(report):
             seen.add((kind, size))
         if (template.get('baseTemplate') != kind or template.get('preinstalled') is not True
                 or not re.fullmatch(r'[A-Za-z0-9_-]+', template.get('templateId', ''))
-                or template['templateId'] in ids or not template.get('buildId')):
+                or template.get('templateId') in KINDS
+                or template['templateId'] in ids or not isinstance(template.get('buildId'), str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]+', template['buildId'])
+                or template['buildId'] in build_ids):
             raise ValueError(f'release_template_invalid {kind}')
         ids.add(template['templateId'])
+        build_ids.add(template['buildId'])
         proof = template.get('conservation', {})
         try:
             official_files_guard().validate_receipt(proof, kind)

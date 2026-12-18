@@ -397,10 +397,12 @@ test(
     t.after(() => catalogue.restore())
     const sha = catalogue.sha,
       commit = 'c'.repeat(40),
-      templateId = catalogue.templates.codex.templateId
+      templateId = catalogue.templates.codex.templateId,
+      buildId = catalogue.templates.codex.buildId
     const services = await startExternalServices({
       e2b: {
         templates: Object.values(catalogue.templates).map(row => row.templateId),
+        builds: Object.fromEntries(Object.values(catalogue.templates).map(row => [row.templateId, [row.buildId]])),
         initialFiles: { '/opt/mikka/worker-source-sha': sha },
         commands(command: string) {
           if (command === 'prepare-dependencies') return { files: { '/fixture/dependency': 'prepared' } }
@@ -494,6 +496,8 @@ test(
     assert.equal(bootstraps.length, 0, 'the verified additive image is never re-bootstrapped')
     const creates = services.e2b.requests.filter(item => item.method === 'POST' && item.path.endsWith('/v2/sandboxes'))
     assert.equal(creates.length,4)
+    assert.equal(creates[0].body.templateID, templateId + ':' + buildId)
+    assert.equal(creates[3].body.templateID, templateId + ':' + buildId)
     assert.doesNotMatch(JSON.stringify(creates.map(item => item.body)), /mikka-local-e2b|E2B_API_KEY|E2B_TEAM_ID|sdk-team/)
     const captures = services.e2b.requests.filter((item) => item.path.endsWith('/snapshots') && item.method === 'POST')
     assert.deepEqual(
