@@ -27,12 +27,13 @@ type Pending = PendingSandboxKill
  * (retrySandboxKills). `exceptOwner` skips machines an earlier step already
  * cleaned up for that person (lib/account/runtime-cleanup.ts).
  */
-export async function teardownWorkspaceMachines(database: Pool, workspaceId: string, options: { exceptOwner?: string; kill?: KillSandbox } = {}) {
+export async function teardownWorkspaceMachines(database: Pool, workspaceId: string, options: { exceptOwner?: string; kill?: KillSandbox; cleanupGrant?: string } = {}) {
   const except = options.exceptOwner ?? null
   const client = await database.connect()
   let pending: Pending[]
   try {
     await client.query('BEGIN')
+    if (options.cleanupGrant) await client.query("SELECT set_config('mikka.account_cloud_cleanup_grant',$1,true)", [options.cleanupGrant])
     const threads = (await client.query<{ runId: string; ownerId: string; sandboxId: string | null; deviceId: string | null }>(
       'SELECT "runId","ownerId","sandboxId","deviceId" FROM thread_machines WHERE "workspaceId"=$1 AND ($2::text IS NULL OR "ownerId"<>$2) FOR UPDATE', [workspaceId, except])).rows
     const computers = (await client.query<{ ownerId: string; sandboxId: string | null; deviceId: string | null }>(

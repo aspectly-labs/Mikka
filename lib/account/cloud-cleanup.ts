@@ -1,7 +1,7 @@
 import 'server-only'
 import { bindE2BResource, e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { isExternalE2BResource, killExternalSandbox } from './e2b-external-custody'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { observePoolCommits } from '@/lib/db/commit-effects'
 import { machineChanged } from '@/lib/live/computer-state'
@@ -44,13 +44,20 @@ const ownerProvider = (ownerId: string): AccountCloudProvider => ({
   },
 })
 
+/** Hold the deletion job's cleanup grant while another backend connection
+ * writes through the workspace deletion guard. The random grant is never a
+ * capability by itself: the guard also requires the job's advisory lock. */
+export async function withAccountCloudCleanupGrant<T>(job: { id: string; client: PoolClient }, work: (grant: string) => Promise<T>): Promise<T> {
+  const grant = randomUUID(), key = 'mikka-account-cloud-cleanup:' + job.id + ':' + grant
+  await job.client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key])
+  try { return await work(grant) }
+  finally { await job.client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]) }
+}
+
 /** Main Bot computers are keyed by workspace AND owner (20261029080001), never workspace alone. */
 export async function cleanupOwnedCloudMachines(ownerId: string, database: Pool, runtime = ownerProvider(ownerId), { job, blockerErrors = {} }: AccountCleanupOptions = {}): Promise<string[]> {
   if (!job) return drain(ownerId, database, runtime, blockerErrors)
-  const grant = randomUUID(), key = 'mikka-account-cloud-cleanup:' + job.id + ':' + grant
-  await job.client.query('SELECT pg_advisory_lock(hashtextextended($1,0))', [key])
-  try { return await drain(ownerId, database, runtime, blockerErrors, grant) }
-  finally { await job.client.query('SELECT pg_advisory_unlock(hashtextextended($1,0))', [key]) }
+  return withAccountCloudCleanupGrant(job, grant => drain(ownerId, database, runtime, blockerErrors, grant))
 }
 
 async function drain(ownerId: string, database: Pool, runtime: AccountCloudProvider, blockerErrors: Record<string, string>, grant?: string): Promise<string[]> {

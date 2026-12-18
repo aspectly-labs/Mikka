@@ -1788,7 +1788,6 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     }
     const again = (await client.query('SELECT status,"stopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, actor.userId])).rows[0]
     if (exactQuestionMachine && again?.stopRequestedAt) throw new ComputerError(409, 'Thread stopped')
-    if (retainedSandboxId && !refreshRuntime && (again?.status !== 'queued' || again.stopRequestedAt)) throw new ComputerError(409, 'Retained task runtime is no longer queued')
     if (again?.status === 'queued' && again.stopRequestedAt) {
       const stale = await endStopRequestedRun(client, actor, runId)
       await afterRunEnded(actor.userId, runId)
@@ -1799,6 +1798,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       }
       throw new ComputerError(409, 'Thread stopped')
     }
+    if (retainedSandboxId && !refreshRuntime && again?.status !== 'queued') throw new ComputerError(409, 'Retained task runtime is no longer queued')
     await client.query('COMMIT')
     // A fresh bare official image recovered before registration may never have
     // received its worker. Re-run the receipt-verified installer only for that

@@ -13,6 +13,7 @@ import { cleanupErrorIdentifier, type AccountCleanupReport } from './cleanup-res
 import { cleanupAccountConnections } from './external-cleanup'
 import { AccountDeletionBusy, AccountDeletionLockLost, acquireAccountDeletionLock } from './deletion-lock'
 import { teardownWorkspaceMachines } from '@/lib/cloud-computer/workspace-teardown'
+import { withAccountCloudCleanupGrant } from './cloud-cleanup'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { GovernanceError } from '@/lib/governance/errors'
 import { lockAccountOrganizationOwnership } from '@/lib/governance/organization-ownership'
@@ -208,11 +209,13 @@ export async function resumeAccountDeletion(id: string, options: AccountDeletion
       // Machines of anyone else left in a workspace that goes (a former member's Bot computer or thread
       // machines) are fenced and killed before their rows go; the person's own went in the external step.
       // A restore replay never reaches a provider.
-      if (!options.replayPlan) for (const workspaceId of frozen.solo) {
-        assertHeld()
-        await teardownWorkspaceMachines(main, workspaceId, { exceptOwner: job.subjectUserId })
-        assertHeld()
-      }
+      if (!options.replayPlan) await withAccountCloudCleanupGrant({ id, client: lease }, async cleanupGrant => {
+        for (const workspaceId of frozen.solo) {
+          assertHeld()
+          await teardownWorkspaceMachines(main, workspaceId, { exceptOwner: job.subjectUserId, cleanupGrant })
+          assertHeld()
+        }
+      })
       assertHeld()
       const removedOrgIds: string[] = []
       await transaction(workspace, async workspaceClient => {
