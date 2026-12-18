@@ -7,8 +7,9 @@ test('real E2B SDK creates, reconnects, streams commands, reads/writes files and
   const services = await startExternalServices({ e2b: { commands: { 'printf hello': { stdout: 'hello' }, 'exit 7': { exitCode: 7, stderr: 'refused' } } } })
   t.after(() => services.close())
   const options = services.e2bOptions
-  const sandbox = await Sandbox.create('codex', { ...options, idempotencyKey: 'fixture-create-1', metadata: { application: 'mikka' } })
-  assert.equal((await Sandbox.create('codex', { ...options, idempotencyKey: 'fixture-create-1' })).sandboxId, sandbox.sandboxId)
+  const create = { ...options, idempotencyKey: 'fixture-create-1', metadata: { application: 'mikka' } }
+  const sandbox = await Sandbox.create('codex', create)
+  assert.equal((await Sandbox.create('codex', create)).sandboxId, sandbox.sandboxId)
   assert.equal((await Sandbox.getInfo(sandbox.sandboxId, options)).metadata.application, 'mikka')
   const connected = await Sandbox.connect(sandbox.sandboxId, options)
   await connected.files.write('/home/user/example.txt', 'fixture bytes')
@@ -21,6 +22,22 @@ test('real E2B SDK creates, reconnects, streams commands, reads/writes files and
   await assert.rejects(Sandbox.connect(sandbox.sandboxId, options), SandboxNotFoundError)
   assert.ok(services.e2b.requests.some(request => request.path.endsWith('/process.Process/Start') && request.body.process.args.at(-1) === 'printf hello'))
   assert.ok(services.e2b.requests.every(request => !Object.hasOwn(request.headers, 'x-api-key')))
+})
+
+test('the fake control plane resolves an exact build reference to its template identity', async t => {
+  const services = await startExternalServices({ e2b: {} })
+  t.after(() => services.close())
+  const sandbox = await Sandbox.create('claude:build-claude', services.e2bOptions)
+  assert.equal((await Sandbox.getInfo(sandbox.sandboxId, services.e2bOptions)).templateId, 'claude')
+  await sandbox.kill()
+})
+
+test('the fake control plane rejects an idempotency-key retry with different create parameters', async t => {
+  const services = await startExternalServices({ e2b: {} })
+  t.after(() => services.close())
+  const options = { ...services.e2bOptions, idempotencyKey: 'fixture-create-conflict' }
+  await Sandbox.create('claude:build-one', options)
+  await assert.rejects(Sandbox.create('claude:build-two', options), error => error instanceof SandboxError && error.statusCode === 409)
 })
 
 test('real E2B SDK rejects auth, unknown templates, allocation limits, reclaimed sandboxes and timed-out commands', async t => {

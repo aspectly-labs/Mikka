@@ -75,6 +75,18 @@ test('report identities require the concrete build and preinstalled runtime', t 
   }
 })
 
+test('provider build IDs are unique across every release row', t => {
+  const report = fixture()
+  for (const row of Object.values(report.templates)) Object.assign(row, { machineSize: 'medium', cpuCount: 2, memoryMB: 8192 })
+  report.machineVariants = ['claude', 'codex'].map(kind => ({ ...report.templates[kind],
+    name: `mikka-${expected.sourceCommit.slice(0, 12)}-${expected.runId}-${expected.runAttempt}-${kind}-small`,
+    templateId: `${kind}-small-candidate`, buildId: `build-${kind}-small`, machineSize: 'small', cpuCount: 1, memoryMB: 4096,
+  }))
+  report.machineVariants[1].buildId = report.templates.codex.buildId
+  const f = withReport(t, report)
+  assert.throws(() => readRuntimeReport(f.path, f.expected), /runtime_report_candidate_invalid/)
+})
+
 test('accepted and published reports preserve every original candidate field', () => {
   const candidate = fixture(), accepted = { ...structuredClone(candidate), subscriptionAcceptance: { fixture: true } }
   assert.equal(assertCandidatePreserved(accepted, candidate), accepted)

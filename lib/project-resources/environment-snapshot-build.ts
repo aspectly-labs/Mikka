@@ -12,6 +12,7 @@ import { githubRepositoryReadCredential } from '@/lib/github/user-access'
 import { gatedFeatures } from '@/lib/feature-flags'
 import { portableEnvironmentDefinition } from './contracts'
 import { environmentSnapshotTemplate, snapshotConfiguration } from './environment-snapshots'
+import { cloudTemplateReference } from '@/lib/cloud-template-models'
 import { repositorySeed, type SnapshotSeed, type SnapshotState } from './environment-snapshot-contract'
 
 type Build = Omit<SnapshotSeed, 'userId'> & {
@@ -219,7 +220,7 @@ export async function buildEnvironmentSnapshot(
           id,
           progress.join('\n'),
         ])
-        const machine = await Sandbox.create(row.templateId, {
+        const machine = await Sandbox.create(cloudTemplateReference(row.templateId), {
           ...connection,
           idempotencyKey: id,
           timeoutMs: 15 * 60_000,

@@ -140,7 +140,7 @@ test('successful identity still reaches the original guard and creation timeout/
   assert.equal(report.identityDiagnostic, undefined)
   assert.equal(sandbox.calls.length, 3)
   const script = readFileSync(new URL('./workspace-ingress-acceptance.mjs', import.meta.url), 'utf8')
-  assert.match(script, /Sandbox\.create\(row\.templateId, \{ \.\.\.apiOptions, timeoutMs: 480_000,/)
+  assert.match(script, /Sandbox\.create\(row\.templateId \+ ':' \+ row\.buildId, \{ \.\.\.apiOptions, timeoutMs: 480_000,/)
   assert.match(script, /network: \{ allowPublicTraffic: true \}, lifecycle: \{ onTimeout: 'kill', autoResume: false \}, metadata: metadata\(journal\)/)
 })
 
@@ -177,6 +177,8 @@ test('candidate acceptance requires both exact private templates and positive co
   assert.throws(() => candidateIdentity(publicCandidate, source), /workspace_acceptance_candidate/)
   const changed = structuredClone(report); changed.templates.claude.conservation.after.entries--
   assert.throws(() => candidateIdentity(changed, source), /workspace_acceptance_candidate/)
+  const duplicateBuild = structuredClone(report); duplicateBuild.templates.codex.buildId = duplicateBuild.templates.claude.buildId
+  assert.throws(() => candidateIdentity(duplicateBuild, source), /workspace_acceptance_candidate/)
   assert.throws(() => candidateIdentity({ ...report, templates: { claude: row('claude') } }, source), /workspace_acceptance_candidate/)
 })
 

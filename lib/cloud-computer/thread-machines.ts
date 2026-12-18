@@ -30,7 +30,7 @@ import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/s
 import { computerPermission } from '@/lib/computer/permission'
 import { connectComputer, connectRunningComputer, installComputerRuntime, startDesktop, syncDesktopLease } from '@/lib/computer/e2b-provider'
 import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
-import { cloudTemplateOrigin, threadMachineTemplateKind, type CloudTemplateKind } from '@/lib/cloud-template-models'
+import { cloudTemplateOrigin, cloudTemplateReference, threadMachineTemplateKind, type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { computerTemplate, sizedTaskTemplate, withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { bootstrapOfficialInstance, isOfficialE2BTemplate, stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import type { Actor } from './subagents'
@@ -379,7 +379,7 @@ export const threadMachineProvider = {
     const timeoutMs = await e2bCreationTimeout(ownerId, account.scope, operationId, snapshotId, { workspaceId: metadata.workspaceId, runId: metadata.runId }, 15 * 60_000)
     const base = { apiKey: account.apiKey, proxy: readEnv('HTTPS_PROXY') ?? readEnv('https_proxy') }
     const sandbox = await createPrepaidE2B(ownerId, operationId, () => cloudStartupSpan('cloud.sandbox.create', attributes,
-      () => withE2BErrors(ownerId, true, () => Sandbox.create(snapshotId, { ...base, retries: 0, idempotencyKey: operationId, timeoutMs,
+      () => withE2BErrors(ownerId, true, () => Sandbox.create(cloudTemplateReference(snapshotId), { ...base, retries: 0, idempotencyKey: operationId, timeoutMs,
         metadata, lifecycle: { onTimeout: 'pause', autoResume: false } }))))
     await verifyE2BAllocation(ownerId, operationId, sandbox.sandboxId, base)
     await bindE2BResource(ownerId, 'sandbox', sandbox.sandboxId, account.scope)

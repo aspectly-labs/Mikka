@@ -394,8 +394,17 @@ test(
     const { startExternalServices } = await import('./fakes/external-services.mjs')
     const sha = 'd'.repeat(40),
       commit = 'c'.repeat(40)
+    const templateId = 'fixture-codex', buildId = 'build-fixture-codex'
+    const harnessReport = (harness: 'claude_code' | 'codex') => ({ harness, installed: true, version: null, models: ['fixture-model'] })
+    const catalogTemplates = {
+      desktop: { templateId: 'fixture-desktop', buildId: 'build-fixture-desktop', baseTemplate: 'desktop', preinstalled: true, models: [harnessReport('claude_code'), harnessReport('codex')] },
+      claude: { templateId: 'fixture-claude', buildId: 'build-fixture-claude', baseTemplate: 'claude', preinstalled: true, models: [harnessReport('claude_code')] },
+      codex: { templateId, buildId, baseTemplate: 'codex', preinstalled: true, models: [harnessReport('codex')] },
+    }
     const services = await startExternalServices({
       e2b: {
+        templates: ['base', 'desktop', 'claude', 'codex', catalogTemplates.desktop.templateId, catalogTemplates.claude.templateId, templateId],
+        initialFiles: { '/opt/mikka/worker-source-sha': sha },
         commands(command: string) {
           if (command.startsWith('bash -s -- '))
             return {
@@ -423,6 +432,10 @@ test(
       https_proxy: '',
       MIKKA_CLOUD_WORKER_SHA: sha,
       MIKKA_CLOUD_WORKER_SOURCE_COMMIT: commit,
+      E2B_BYO_COMPUTER_TEMPLATE: catalogTemplates.desktop.templateId,
+      E2B_CLAUDE_TEMPLATE: catalogTemplates.claude.templateId,
+      E2B_CODEX_TEMPLATE: templateId,
+      MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify({ version: 1, workerSha: sha, sourceCommit: commit, templates: catalogTemplates }),
       MIKKA_FLAG_OVERRIDES: '{"mikka-environment-snapshots":true}',
     }
     const original = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]))
@@ -450,7 +463,7 @@ test(
       },
     })
     const { enqueueEnvironmentBuild, reserveEnvironmentBuild } = await import('../lib/project-resources/environment-snapshots')
-    const seed = { workspaceId:ws.id,environmentId,revision,userId:user,templateId:'codex',templateKind:'codex' as const,workerSha:sha }
+    const seed = { workspaceId:ws.id,environmentId,revision,userId:user,templateId,templateKind:'codex' as const,workerSha:sha }
     const first = await Promise.all([reserveEnvironmentBuild(seed,'manual'),reserveEnvironmentBuild(seed,'save')])
     assert.equal(first[0].id,first[1].id)
     const scheduled: string[] = []
@@ -485,13 +498,15 @@ test(
     services.e2b.state.filesystemSnapshotsEnabled = false
     const retry = randomUUID()
     await db.query(`INSERT INTO environment_snapshots(id,"workspaceId","environmentId",revision,"requestedBy","providerScope","templateKind","templateId","workerSha",state)
-       VALUES($1,$2,$3,$4,$5,$6,'codex','codex',$7,'building')`,[retry,ws.id,environmentId,revision,user,environmentSnapshotScope(),sha])
+       VALUES($1,$2,$3,$4,$5,$6,'codex',$8,$7,'building')`,[retry,ws.id,environmentId,revision,user,environmentSnapshotScope(),sha,templateId])
     const failed = await build(retry)
     assert.equal(failed.state, 'failed')
     assert.match(failed.logTail, /snapshot/)
     assert.equal(services.e2b.sandboxes.get(failed.sandboxId).state, 'killed')
     const creates = services.e2b.requests.filter(item => item.method === 'POST' && item.path.endsWith('/v2/sandboxes'))
     assert.equal(creates.length,4)
+    assert.equal(creates[0].body.templateID, templateId + ':' + buildId)
+    assert.equal(creates[3].body.templateID, templateId + ':' + buildId)
     assert.doesNotMatch(JSON.stringify(creates.map(item => item.body)), /mikka-local-e2b|E2B_API_KEY|E2B_TEAM_ID|sdk-team/)
     const captures = services.e2b.requests.filter((item) => item.path.endsWith('/snapshots') && item.method === 'POST')
     assert.deepEqual(

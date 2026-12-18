@@ -10,6 +10,13 @@ function connectFrame(value, end = false) {
   return Buffer.concat([header, body])
 }
 
+const canonicalize = value => Array.isArray(value)
+  ? value.map(canonicalize)
+  : value && typeof value === 'object'
+    ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalize(value[key])]))
+    : value
+const canonicalJson = value => JSON.stringify(canonicalize(value))
+
 /** e2b@2.61 control API + envd HTTP/Connect JSON protocol, not a Sandbox mock. */
 export function createE2BFake({ now = () => Date.now(), templates = ['base', 'desktop', 'claude', 'codex'], limit = 8, commands = {}, processes, domain = 'localhost', geometry = { cpuCount: 1, memoryMB: 512 }, initialFiles = {} } = {}) {
   const requests = [], sandboxes = new Map(), snapshots = new Map(), idempotency = new Map()
@@ -37,21 +44,27 @@ export function createE2BFake({ now = () => Date.now(), templates = ['base', 'de
       if (request.headers['x-api-key'] !== LOCAL_E2B_KEY) return json(response, { code: 401, message: 'Invalid API key' }, 401)
       if (path === '/v2/sandboxes' && method === 'POST') {
         if (state.createError) return json(response, { code: state.createError, message: 'Scripted create failure' }, state.createError)
-        if (!state.templates.has(body.templateID) && !snapshots.has(body.templateID)) return json(response, { code: 404, message: 'Template not found' }, 404)
+        const exactTemplate = state.templates.has(body.templateID) || snapshots.has(body.templateID)
+        const buildBase = !exactTemplate && typeof body.templateID === 'string' && body.templateID.includes(':')
+          ? body.templateID.slice(0, body.templateID.indexOf(':')) : null
+        const template = exactTemplate ? body.templateID : buildBase && state.templates.has(buildBase) ? buildBase : null
+        if (!template) return json(response, { code: 404, message: 'Template not found' }, 404)
         if (body.timeout !== undefined && (!Number.isInteger(body.timeout) || body.timeout <= 0)) return json(response, { code: 400, message: 'Invalid timeout' }, 400)
         const key = request.headers['idempotency-key']
         if (key && idempotency.has(key)) {
-          const previous = current(idempotency.get(key))
+          const receipt = idempotency.get(key)
+          if (receipt.body !== canonicalJson(body)) return json(response, { code: 409, message: 'Different sandbox parameters for idempotency key' }, 409)
+          const previous = current(receipt.id)
           return previous ? json(response, view(previous), 201) : missing(response)
         }
         if ([...sandboxes.values()].filter(sandbox => current(sandbox.id)).length >= state.limit)
           return json(response, { code: 429, message: 'Concurrent sandbox limit reached' }, 429)
         const id = `local-sandbox-${++sequence}`
-        const sandbox = { id, template: body.templateID, metadata: body.metadata ?? {}, state: 'running',
-          created: now(), expires: now() + (body.timeout ?? 300) * 1000, access: `local-envd-${sequence}`, files: new Map(snapshots.get(body.templateID)?.files ?? Object.entries(initialFiles).map(([key, value]) => [key, Buffer.from(value)])) }
+        const sandbox = { id, template, metadata: body.metadata ?? {}, state: 'running',
+          created: now(), expires: now() + (body.timeout ?? 300) * 1000, access: `local-envd-${sequence}`, files: new Map(snapshots.get(template)?.files ?? Object.entries(initialFiles).map(([key, value]) => [key, Buffer.from(value)])) }
         sandboxes.set(id, sandbox)
         await processes?.create(sandbox)
-        if (key) idempotency.set(key, id)
+        if (key) idempotency.set(key, { id, body: canonicalJson(body) })
         return json(response, view(sandbox), 201)
       }
       if (path === '/v2/sandboxes' && method === 'GET') return json(response, [...sandboxes.values()].filter(sandbox => current(sandbox.id)).map(view))

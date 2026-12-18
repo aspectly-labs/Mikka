@@ -33,10 +33,11 @@ export function assertReportIdentity(report, { sourceCommit, workerSha, runId, r
     fail('runtime_report_expected_identity_invalid')
   if (report?.sourceCommit !== sourceCommit || report?.workerSha !== workerSha)
     fail('runtime_report_source_mismatch')
-  const ids = new Set()
+  const ids = new Set(), buildIds = new Set()
   for (const {kind,suffix,row} of releaseTemplateRows(report)) {
-    if (row?.preinstalled !== true || typeof row?.buildId !== 'string' || !ID.test(row.buildId))
+    if (row?.preinstalled !== true || typeof row?.buildId !== 'string' || !ID.test(row.buildId) || buildIds.has(row.buildId))
       fail('runtime_report_candidate_invalid')
+    buildIds.add(row.buildId)
     if (row?.baseTemplate !== kind || row.name !== `mikka-${sourceCommit.slice(0, 12)}-${runId}-${runAttempt}-${suffix}`
       || typeof row.templateId !== 'string' || !ID.test(row.templateId) || ids.has(row.templateId))
       fail('runtime_report_attempt_mismatch')
