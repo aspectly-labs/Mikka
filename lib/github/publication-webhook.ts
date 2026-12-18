@@ -81,6 +81,7 @@ SELECT gen_random_uuid(), id, "userId", revision, title, content, status, priori
 const REVIEW_CHECK_MISS_TTL_MS = 5 * 60_000
 const REVIEW_CHECK_MISS_MAX_ENTRIES = 1000
 const reviewCheckMisses = new WeakMap<object, Map<string, number>>()
+let reviewCheckMissGeneration = 0
 
 function reviewCheckMissKey(repository: string, headSha: string) {
   return `${repository.toLowerCase()}\0${headSha.toLowerCase()}`
@@ -107,6 +108,7 @@ function recordReviewCheckMiss(database: object, repository: string, headSha: st
 }
 
 function clearReviewCheckMiss(database: object, repository: string, headSha: string) {
+  reviewCheckMissGeneration += 1
   reviewCheckMisses.get(database)?.delete(reviewCheckMissKey(repository, headSha))
 }
 
@@ -126,6 +128,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     const delta = reviewCheckEvent(event, payload)
     if (!delta) return
     if (isCachedReviewCheckMiss(database, delta.repository, delta.headSha)) return
+    const generation = reviewCheckMissGeneration
     // One atomic update prevents concurrent runs/statuses from losing each
     // other's entries. IDs order reruns, and terminal states never regress on
     // redelivery. Only the exact repository and current PR head can change.
@@ -152,7 +155,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
     SELECT NULL::uuid AS id FROM matched`,
     [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check)])
     if (!rows.length) {
-      recordReviewCheckMiss(database, delta.repository, delta.headSha)
+      if (generation === reviewCheckMissGeneration) recordReviewCheckMiss(database, delta.repository, delta.headSha)
       return
     }
     await Promise.all(rows.flatMap(task => task.id ? [factoryCommitted(task.id)] : []))
@@ -166,7 +169,6 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
   const before = transition?.before?.toLowerCase() ?? null
   const url = `https://github.com/${repository.full_name}/pull/${pr.number}`
   if (pr.html_url !== url) return
-  if (pr.head?.sha) clearReviewCheckMiss(database, repository.full_name, pr.head.sha)
   const key = githubPullRequestKey(url)
   const state = pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.draft ? 'draft' : 'open'
   const lines = pr.additions !== undefined && pr.deletions !== undefined ? { additions: pr.additions, deletions: pr.deletions } : null
@@ -199,6 +201,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
       LEFT JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
     [key, patch, before])
   if (!rows.length) return
+  if (pr.head?.sha) clearReviewCheckMiss(database, repository.full_name, pr.head.sha)
   const tasks = [...new Set(rows.flatMap(row => row.id && row.changed ? [row.id] : []))].map(id => ({ id }))
   // Directory pages subscribe to their existing owner-scoped thread list. No PR payload is broadcast.
   await Promise.all([...new Set(rows.filter(row => row.changed).map(row => row.runId))].map(id => runListChanged(database, id, true)))
