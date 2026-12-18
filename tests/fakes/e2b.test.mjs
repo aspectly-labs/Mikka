@@ -23,6 +23,27 @@ test('real E2B SDK creates, reconnects, streams commands, reads/writes files and
   assert.ok(services.e2b.requests.every(request => !Object.hasOwn(request.headers, 'x-api-key')))
 })
 
+test('real E2B SDK list pagination and metadata filters use the control API contract', async t => {
+  const services = await startExternalServices()
+  t.after(() => services.close())
+  const options = services.e2bOptions
+  const wanted = []
+  for (let index = 0; index < 3; index++) {
+    wanted.push(await Sandbox.create('base', { ...options, metadata: { application: 'mikka-thread', ordinal: String(index) } }))
+  }
+  await Sandbox.create('base', { ...options, metadata: { application: 'other' } })
+  const paginator = Sandbox.list({ ...options, limit: 2, query: { metadata: { application: 'mikka-thread' }, state: ['running', 'paused'] } })
+  const first = await paginator.nextItems()
+  assert.equal(first.length, 2)
+  assert.equal(paginator.hasNext, true)
+  assert.ok(paginator.nextToken)
+  const second = await paginator.nextItems()
+  assert.equal(second.length, 1)
+  assert.equal(paginator.hasNext, false)
+  assert.deepEqual([...first, ...second].map(row => row.sandboxId), wanted.map(row => row.sandboxId))
+  assert.ok(services.e2b.requests.some(request => request.path === '/e2b/api/v2/sandboxes' && request.query.limit === '2'))
+})
+
 test('real E2B SDK rejects auth, unknown templates, allocation limits, reclaimed sandboxes and timed-out commands', async t => {
   const services = await startExternalServices({ e2b: { limit: 1, commands: { 'long command': { timeout: true } } } })
   t.after(() => services.close())

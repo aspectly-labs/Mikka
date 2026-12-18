@@ -8,6 +8,7 @@ import { bindE2BResource, e2bCreateAccount } from '@/lib/secrets/e2b-resource'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { teardownKill } from './workspace-teardown'
 import { killSandboxWithRetry } from './sandbox-kill-custody'
+import { Sandbox } from 'e2b'
 import { agentRuns } from '../db/schema'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -24,15 +25,37 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export interface ListedSandbox { sandboxID: string; state: string; startedAt: string; metadata?: Record<string, string> }
 export type ListSandboxes = (apiKey: string, nextToken?: string) => Promise<{ items: ListedSandbox[]; next: string | null }>
 
-/** One page of GET /v2/sandboxes (docs.e2b.dev/api-reference/sandboxes/list-sandboxes-v2): running and paused, 100 a page. */
-const listPage: ListSandboxes = async (apiKey, nextToken) => {
-  const url = new URL('https://api.e2b.app/v2/sandboxes')
-  url.searchParams.set('state', 'running,paused')
-  url.searchParams.set('limit', '100')
-  if (nextToken) url.searchParams.set('nextToken', nextToken)
-  const response = await fetch(url, { headers: { 'X-API-Key': apiKey }, signal: AbortSignal.timeout(15_000), cache: 'no-store' })
-  if (!response.ok) throw new CodedError('e2b_sandbox_list_failed', { detail: `http_${response.status}` })
-  return { items: await response.json() as ListedSandbox[], next: response.headers.get('x-next-token') || null }
+/** One page through the pinned E2B SDK: running and paused, 100 a page.
+ * The SDK owns control-plane serialization, retry classification and the API URL. */
+const listPage = async (apiKey: string, nextToken: string | undefined, env: EnvMap): Promise<{ items: ListedSandbox[]; next: string | null }> => {
+  try {
+    const pages = Sandbox.list({
+      apiKey,
+      apiUrl: env.E2B_API_URL,
+      sandboxUrl: env.E2B_SANDBOX_URL,
+      proxy: env.HTTPS_PROXY ?? env.https_proxy,
+      requestTimeoutMs: 15_000,
+      retries: 0,
+      httpVersion: env.E2B_HTTP_VERSION as '1.1' | '2' | undefined,
+      limit: 100,
+      nextToken,
+      order: 'asc',
+      query: { state: ['running', 'paused'] },
+    })
+    const items = await pages.nextItems()
+    if (pages.hasNext && !pages.nextToken) throw new Error('missing_next_cursor')
+    return {
+      items: items.map(item => ({
+        sandboxID: item.sandboxId,
+        state: item.state,
+        startedAt: item.startedAt.toISOString(),
+        metadata: item.metadata,
+      })),
+      next: pages.nextToken ?? null,
+    }
+  } catch (error) {
+    throw new CodedError('e2b_sandbox_list_failed', { cause: error })
+  }
 }
 
 type ThreadOperationCandidate = {
@@ -155,7 +178,7 @@ export async function reportOrphanSandboxes(database: Pick<Pool, 'query'>, optio
   const env = options.env ?? runtimeEnv()
   const apiKey = env.E2B_API_KEY?.trim()
   if (!isCloudEdition(env) || !apiKey) return null
-  const list = options.list ?? listPage, now = options.now ?? Date.now()
+  const list = options.list ?? ((key, next) => listPage(key, next, env)), now = options.now ?? Date.now()
   const listedById = new Map<string, ListedSandbox>()
   let next: string | null = null
   const seenTokens = new Set<string>()
