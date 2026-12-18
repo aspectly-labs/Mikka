@@ -1,5 +1,6 @@
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { templateModelsFixture } from '../../tests/support/template-models'
+import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 // #467 follow-up: ensureThreadMachine never starts a machine for a queued run whose stop was
 // requested. Check 1 runs under the first run lock before any provider call; check 2 re-takes
 // the run lock after the sandbox is created and before the worker is started.
@@ -65,7 +66,6 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'bot','cloud')`, [botDevice, owner]);
     await pool.query(`INSERT INTO agents (id,"userId",harness,name,"deviceId") VALUES ($1,$2,'codex','Fixture',$3)`, [agentId, owner, botDevice]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/fixture/repo')`, [repoId, botDevice, owner]);
-    const { seedBoundBot } = await import("../../tests/support/workspace-admin-db");
     await seedBoundBot(pool, workspaceId, owner, { id: botId, name: "Fixture Bot" });
     await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","sandboxId","operationId","runtimeReady",state,"deviceId") VALUES ($1,$2,'sandbox-bot',$3,true,'running',$4)`, [workspaceId, owner, randomUUID(), botDevice]);
     const actor = { userId: owner, workspaceId } as Parameters<typeof ensureThreadMachine>[1];
