@@ -77,8 +77,9 @@ Bot's `monitor.reconcile`, until 50 seconds after the request started. Observed 
 and replays create no new transition. The response carries
 `factoryMonitor: { enabled, scopes, observed, failed, deferred }`. Any failed scope answers 502.
 The backfill and the sweep run independently (`Promise.allSettled`). If either throws, the other still
-finishes and the route answers 502. Each branch reports `ok` or `failed` in `outcome`. A saved GitHub
-scan that needs another pass sets `outcome.suggestions` to `deferred`. Logs include only error names.
+finishes and the route answers 502. In `outcome`, a rejected branch reports `failed`. A fulfilled
+branch reports `ok` unless the GitHub scan saved progress for another pass, in which case
+`outcome.suggestions` reports `deferred`. The backfill logs error names without raw error messages.
 No Worker change, redeploy or new secret is needed: the Worker already calls this fixed path.
 
 ### Official GitHub compatibility relay recovery
