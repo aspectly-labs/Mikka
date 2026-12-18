@@ -82,7 +82,14 @@ jobs:
   preflight:
     # A hand dispatch starts only for a promoter in config/release-promoters.json (actor id, actor and
     # re-run actor), before the policy token or any other secret is read.
-    if: (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && (github.event_name != 'workflow_dispatch' || (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor)))
+    if: >-
+      (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) &&
+      (github.event_name != 'workflow_dispatch' || (contains(fromJSON('["183887963","158243242"]'), github.actor_id) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.actor) && contains(fromJSON('["alexj11324","devin-ai-integration[bot]"]'), github.triggering_actor))) &&
+      (github.event_name != 'workflow_run' ||
+       (github.ref == 'refs/heads/main' &&
+        github.event.workflow_run.path == '.github/workflows/cloudflare-app-deploy.yml' &&
+        github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.id == github.event.repository.id))
     runs-on: ubuntu-latest
     timeout-minutes: 45
     # Replace stale waits for the same release path. A receiptless push or another
