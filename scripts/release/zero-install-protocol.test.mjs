@@ -83,6 +83,7 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
     ['desktop-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
     ['e2b-official-runtime.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
     ['e2b-runtime-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
+    ['factory-visual-evidence-acceptance.yml', 'scripts/acceptance/factory-visual-evidence'],
     ['production-readiness.yml', 'scripts/acceptance/production-readiness.mjs'],
     ['project-decisions-acceptance.yml', 'scripts/acceptance/project-decisions.mjs'],
     ['task-attachment-production.yml', 'scripts/acceptance/task-attachment-release.mjs'],
