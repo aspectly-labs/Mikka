@@ -142,3 +142,8 @@ production database. Its R-66 frame and item-6 handoff are historical.
 `RunSource.pullRequests` supplies owner-filtered output data. New UI evidence
 follows [the design source order](design/README.md), and new GitHub publication
 acceptance follows [the acceptance guide](acceptance.md).
+
+
+### PRs handed in by a standalone Work Thread (#4072)
+
+A normal conversation ends without publishing, even with a repository selected. If the person explicitly asks for a PR, the native agent uses its existing authorized GitHub access. It reports the already-opened PR number and pushed commit through the same submit tool. The host looks up that PR with its existing publication worker; the hint is not proof or permission to create, modify or merge anything. An unavailable PR or revoked binding is not a delivery. Verified receipts belong to the durable Thread and its original Run, with no shadow Task. Existing Task publication and historical data are unchanged.

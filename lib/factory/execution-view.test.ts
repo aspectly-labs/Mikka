@@ -41,7 +41,8 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   const recorded = { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null, declared: true }
   const row = { ...baseRow, recordedRoute: recorded, candidateSha: 'a'.repeat(40), hasMachine: true, computeSeconds: '120',
     evidence: [{ artifact: 'artifact-1', kind: 'log' }, { artifact: 'artifact-2', kind: 'report' }] }
-  const { tx } = fakeTx([row], [{ runId, threadId: rootRunId, depthExceeded: false }], [{ runId, url: 'https://github.com/o/r/pull/7' }])
+  const persistentThreadId = randomUUID()
+  const { tx } = fakeTx([row], [{ runId, rootRunId, persistentThreadId }], [{ runId, url: 'https://github.com/o/r/pull/7' }])
   const view = await projectFactoryExecution(tx, task)
   assert.equal(view.version, FACTORY_EXECUTION_VIEW_VERSION)
   assert.equal(view.task.id, task.id)
@@ -51,6 +52,7 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   assert.equal(execution.attemptId, attemptId)
   assert.equal(execution.runId, runId)
   assert.equal(execution.threadId, rootRunId)
+  assert.equal(execution.persistentThreadId, persistentThreadId)
   assert.equal(execution.routeSource, 'recorded')
   assert.deepEqual(execution.route, recorded)
   assert.equal(execution.executor, 'local_daemon')
@@ -68,7 +70,7 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
 
 test('older attempts derive their route from the persisted run when no receipt exists', async () => {
   const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }],
-    [{ runId, threadId: runId, depthExceeded: false }])
+    [{ runId, rootRunId: runId, persistentThreadId: null, depthExceeded: false }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.routeSource, 'derived')
   assert.equal(execution.route?.routeId, 'cloud.claude_code')
@@ -77,7 +79,7 @@ test('older attempts derive their route from the persisted run when no receipt e
 })
 
 test('unmatched persisted combinations surface as an explicit null route, never a guess', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }], [{ runId, threadId: runId, depthExceeded: false }])
+  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }], [{ runId, rootRunId: runId, persistentThreadId: null, depthExceeded: false }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.route, null)
   assert.equal(execution.routeSource, null)
@@ -104,8 +106,9 @@ test('an unbound or other-owner run is hidden and cost is marked unavailable', a
 })
 
 test('depth-exceeded chains mark threadId unavailable instead of guessing a root', async () => {
-  const { tx } = fakeTx([baseRow], [{ runId, threadId: rootRunId, depthExceeded: true }])
+  const { tx } = fakeTx([baseRow], [{ runId, rootRunId, persistentThreadId: randomUUID(), depthExceeded: true }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.threadId, null)
+  assert.equal(execution.persistentThreadId, null)
   assert.equal(execution.runId, runId)
 })

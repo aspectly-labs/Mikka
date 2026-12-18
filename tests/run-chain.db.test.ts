@@ -18,7 +18,7 @@ if (process.env.REQUIRE_DB === '1' && !connection) throw new Error('Run chain DB
 
 test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { skip: !connection, timeout: 120_000 }, async t => {
   const pool = new Pool({ connectionString: connection, max: 4 })
-  const { listIssueRunChains, readRunChain, resolveStopTargets } = await import('../lib/run-chain')
+  const { listIssueRunChains, readRunChain, readRunChainCheckpoint, resolveStopTargets } = await import('../lib/run-chain')
   const { requestRunStop } = await import('../lib/agent-runs')
   const users: string[] = []
   t.after(async () => {
@@ -209,7 +209,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     await assert.rejects(readRunChain(pool, me.userId, a), /runChainDepthExceeded/)
   })
 
-  await t.test('64 parent links are accepted; a 65th is rejected', async () => {
+  await t.test('only unbound histories reach the 64-link cap, including mixed Task retries and continuations', async t => {
     const me = await owner(), issueId = await me.issue()
     let tail = await run(me, issueId, 'succeeded')
     for (let i = 0; i < 64; i++) tail = await run(me, issueId, 'succeeded', cont(tail))
@@ -217,6 +217,23 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     tail = await run(me, issueId, 'running', cont(tail))
     await assert.rejects(readRunChain(pool, me.userId, tail), /runChainDepthExceeded/)
     await assert.rejects(listIssueRunChains(pool, issueId, [me.userId], 20), /runChainDepthExceeded/)
+
+    const threadId = randomUUID()
+    await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id)
+      SELECT $1,"workspaceId","userId","issueId" FROM agent_runs WHERE id=$2`, [threadId, tail])
+    t.after(async () => { await pool.query('DELETE FROM threads WHERE id=$1', [threadId]) })
+    const retry = await run(me, issueId, 'queued', { retryOf: tail })
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE "issueId"=$2 AND "userId"=$3', [threadId, issueId, me.userId])
+    const chains = await listIssueRunChains(pool, issueId, [me.userId], 1)
+    assert.equal(chains.length, 1)
+    assert.equal(chains[0].threadId, threadId)
+    assert.equal(chains[0].attempts.length, 67)
+    assert.equal(chains[0].latestRunId, retry)
+    const root = chains[0].rootRunId
+    assert.deepEqual(ids(await readRunChain(pool, me.userId, retry)), ids(chains[0]))
+    const checkpoint = await readRunChainCheckpoint(pool, me.userId, root)
+    assert.deepEqual(checkpoint.runIds, ids(chains[0])!.sort())
+    assert.deepEqual(await resolveStopTargets(pool, me.userId, root), { kind: 'stop', runIds: [tail, retry], latestRunId: retry })
   })
 
   await t.test('fork with tied createdAt: latest is the larger uuid, deterministically', async () => {
@@ -280,7 +297,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
         id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"botId" uuid,status text,outcome text,"pauseReason" text,"failureDetails" jsonb,
         "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,
         "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false,
-        "agentDefinition" jsonb, thread_id uuid) ON COMMIT DROP`)
+        "agentDefinition" jsonb, thread_id uuid, kind text NOT NULL DEFAULT 'implement') ON COMMIT DROP`)
       await history.query(`INSERT INTO agent_runs (id,"userId","workspaceId",status,"retryOf","continuesRunId","questionContinuation","createdAt") VALUES
         ($1,$7,$8,'succeeded',NULL,NULL,NULL,now()-interval '10 seconds'),
         ($2,$7,$8,'running',$1,NULL,NULL,now()-interval '5 seconds'),

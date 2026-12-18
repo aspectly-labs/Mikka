@@ -122,7 +122,7 @@ test('workspace usage', { skip: !dbUrl }, async t => {
     }
   })
 
-  await t.test('usage ancestry accepts 64 parent links and refuses a 65th', async () => {
+  await t.test('usage limits unbound ancestry to 64 links and counts a longer persisted Thread once', async () => {
     const bot = await seedBot(pool, ws.id, admin)
     const root = await run(admin, agent, bot, '2026-10-01T09:00:00Z', null, null)
     let previous = root
@@ -135,6 +135,11 @@ test('workspace usage', { skip: !dbUrl }, async t => {
     const over = await run(admin, agent, bot, '2026-10-03T09:00:00Z', null, null)
     await pool.query('update agent_runs set "retryOf"=$2 where id=$1', [over, previous])
     await assert.rejects(listBotRunRoots(pool, [bot], at('2026-10-01'), at('2026-11-01')), /runChainDepthExceeded/)
+    const threadId = crypto.randomUUID()
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES ($1,$2,$3)', [threadId, ws.id, admin])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE "botId"=$2', [threadId, bot])
+    assert.deepEqual((await listBotRunRoots(pool, [bot], at('2026-10-01'), at('2026-11-01'))).map(row => row.rootRunId), [root])
+    assert.deepEqual(await listBotRunRoots(pool, [bot], at('2026-10-03'), at('2026-11-01')), [])
   })
 
   await t.test('the ancestry query seeds only the requested month instead of the entire bot history', async () => {

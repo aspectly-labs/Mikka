@@ -464,12 +464,19 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       const { calls, provider } = fake();
       const { SandboxNotFoundError } = await import("e2b");
       provider.connect = async (id) => { calls.push(`connect:${id}`); throw new SandboxNotFoundError("gone"); };
-      await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), (e: Error) => !(e instanceof SandboxNotFoundError), "it goes on past the lost sandbox");
+      const previousEdition = process.env.MIKKA_EDITION;
+      process.env.MIKKA_EDITION = 'cloud';
+      try {
+        await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), (e: Error) => !(e instanceof SandboxNotFoundError), "it goes on past the lost sandbox");
+      } finally {
+        if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition;
+      }
       assert.deepEqual(calls.slice(0, 2), ["connect:sandbox-gone", "create"], "a lost historical snapshot is replaced by the official template");
-      const machine = (await pool.query('SELECT "sandboxId","operationId","snapshotId" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
+      const machine = (await pool.query('SELECT "sandboxId","operationId","snapshotId",lifecycle FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
       assert.notEqual(machine.operationId, oldOperation, "a new operation, so E2B creates a new sandbox");
       assert.equal(machine.sandboxId, `sandbox-${machine.operationId}`);
       assert.equal(machine.snapshotId, "desktop");
+      assert.equal(machine.lifecycle?.creationProof, 'lease_v1', 'the replacement operation starts with the same lease-gated creation proof');
       assert.equal((await state(runId)).run.status, "queued");
     });
 

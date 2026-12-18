@@ -700,7 +700,8 @@ export const runPublications = pgTable('run_publications', {
   runId: uuid('runId').primaryKey().references(() => agentRuns.id, { onDelete: 'cascade' }),
   /** Historical actor, as on agent_runs; deleting an account cannot erase a kept task's publication receipt. */
   userId: text('userId').notNull(),
-  issueId: uuid('issueId').notNull().references(() => issues.id, { onDelete: 'cascade' }),
+  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'cascade' }),
+  threadId: uuid('thread_id').references(() => threads.id, { onDelete: 'cascade' }),
   scopeVersion: integer('scopeVersion'), issueTitle: text('issueTitle'),
   remoteUrl: text('remoteUrl').notNull(), remoteKey: text('remoteKey').notNull(),
   identifier: text('identifier'), branch: text('branch'), baseBranch: text('baseBranch'),
@@ -716,7 +717,7 @@ export const runPublications = pgTable('run_publications', {
   errorCode: text('errorCode'),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [index('run_publications_issue_repo_idx').on(table.issueId, table.remoteKey), index('run_publications_pending_idx').on(table.status, table.leaseExpiresAt)])
+}, table => [check('run_publications_has_owner', sql`${table.issueId} IS NOT NULL OR ${table.threadId} IS NOT NULL`), index('run_publications_issue_repo_idx').on(table.issueId, table.remoteKey), index('run_publications_pending_idx').on(table.status, table.leaseExpiresAt)])
 
 /** The run's event stream, one row per chunk; `seq` dedupes re-sent batches. */
 export const runChunks = pgTable('run_chunks', {
@@ -1473,21 +1474,24 @@ export const threadPanelStates = pgTable('thread_panel_states', {
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [primaryKey({ columns: [table.userId, table.runId] })])
 
-// Factory #192 uses existing issues, Coordinator events and Harness runs.
+// Factory work is owned by an Issue or a durable Thread; attempts and events are shared.
 export const factoryTasks = pgTable('factory_tasks', {
   id: uuid('id').primaryKey(), userId: text('userId').notNull(),
   workspaceId: uuid('workspaceId'),
   botId: uuid('botId'),
-  issueId: uuid('issueId').notNull().references(() => issues.id, { onDelete: 'cascade' }),
+  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'cascade' }),
+  threadId: uuid('thread_id').references(() => threads.id, { onDelete: 'cascade' }),
   scopeVersion: integer('scopeVersion'),
   sourceEventId: uuid('sourceEventId').notNull(),
-  route: jsonb('route').$type<import('../factory/contract').FactoryRoute>().notNull(),
+  route: jsonb('route').$type<import('../factory/contract').FactoryRoute | import('../factory/thread-work').ThreadFactoryRoute>().notNull(),
   stage: text('stage').$type<import('../factory/contract').FactoryStage>().notNull(),
   status: text('status').$type<import('../factory/contract').FactoryStatus>().notNull(),
   revision: integer('revision').notNull().default(1), attemptId: uuid('attemptId').notNull(), candidateId: uuid('candidateId'),
   reason: text('reason').notNull(), createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [unique('factory_tasks_source_key').on(table.userId, table.issueId, table.sourceEventId), index('factory_tasks_owner_issue_idx').on(table.userId, table.issueId, table.updatedAt)])
+}, table => [unique('factory_tasks_source_key').on(table.userId, table.issueId, table.sourceEventId), index('factory_tasks_owner_issue_idx').on(table.userId, table.issueId, table.updatedAt),
+  uniqueIndex('factory_tasks_thread_source_key').on(table.userId, table.threadId, table.sourceEventId).where(sql`${table.threadId} IS NOT NULL`),
+  check('factory_tasks_single_owner', sql`(${table.issueId} IS NULL) <> (${table.threadId} IS NULL)`)])
 
 export const factoryCandidates = pgTable('factory_candidates', {
   kind: text('kind').$type<'repository' | 'report' | 'deliverable'>().notNull().default('repository'),

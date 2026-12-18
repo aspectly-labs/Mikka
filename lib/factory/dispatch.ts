@@ -32,16 +32,7 @@ export interface FactoryDispatchAdapters {
   replay?: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>>>;
   freeze: (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>;
 }
-export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
-  configure: {
-    spec: async(tx,_task,id)=>{await tx.query("UPDATE agent_runs SET kind='plan' WHERE id=$1",[id]);},
-    execute: factoryRepairBrief, review: configureFactoryCheck, verify: configureFactoryCheck,
-    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),false);},
-  },
-  replay: {
-    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),true);},
-  },
-  freeze: async(tx,task,id)=>{
+export async function freezeQueuedFactoryWorker(tx: PoolClient, task: { userId: string }, id: string) {
     const {rows:[run]}=await tx.query('SELECT r.*,a.harness,a.instructions FROM agent_runs r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."userId" WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE OF r FOR SHARE OF a',[id,task.userId]);
     if(!run)throw new FactoryError('factoryRunMismatch');
     // Stage configuration may replace the task brief. Keep the selected role's
@@ -51,7 +42,17 @@ export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
     if(prompt.length>100000)throw new FactoryError('factoryCheckBindingMismatch');
     const snapshot=run.agentDefinition?retryWorkerDefinition(run.agentDefinition,prompt):freezeWorkerDefinition({harness:run.harness,instructions:run.instructions,prompt,parent:null,executionId:null});
     await tx.query('UPDATE agent_runs SET "agentDefinition"=$2,prompt=$3 WHERE id=$1',[id,JSON.stringify(snapshot),prompt]);
+}
+export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
+  configure: {
+    spec: async(tx,_task,id)=>{await tx.query("UPDATE agent_runs SET kind='plan' WHERE id=$1",[id]);},
+    execute: factoryRepairBrief, review: configureFactoryCheck, verify: configureFactoryCheck,
+    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),false);},
   },
+  replay: {
+    monitor: async(tx,task,id)=>{const {configureFactoryMonitorDispatch,readMonitorDispatchPublication}=await import('./monitor-dispatch');await configureFactoryMonitorDispatch(tx,task,id,await readMonitorDispatchPublication(tx,task),true);},
+  },
+  freeze: freezeQueuedFactoryWorker,
 };
 export interface FactoryDispatchResult extends FactorySnapshot {
   runId: string; replayed: boolean; binding: FactoryBinding;

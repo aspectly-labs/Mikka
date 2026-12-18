@@ -131,8 +131,13 @@ export async function factoryRecoveryHandoff(pool: Pool, run: { id: string; user
   try {
     if (!existing) await tx.query('BEGIN')
     const { factoryClaimTask } = await import('./claim')
-    const identity = await factoryClaimTask(tx, run.id)
-    if (!identity) { if (!existing) await tx.query('COMMIT'); return { ...copyRunPrompt(source), briefing: '' } }
+    const identity = await factoryClaimTask(tx, run.userId, run.id)
+    if (!identity || identity.threadId) {
+      // Thread recovery uses the original native conversation and checkout.
+      // It may adopt that existing lease retry but does not invent an Issue brief.
+      if (!existing) await tx.query('COMMIT')
+      return { ...copyRunPrompt(source), briefing: '' }
+    }
     const { factoryRuntimeForBot } = await import('./runtime')
     const task = await factoryRuntimeForBot(identity.botId).store.lockTask(tx, run.userId, identity.id)
     const handoff = await persistFactoryHandoff(tx, task)

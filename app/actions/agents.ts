@@ -1,6 +1,7 @@
 'use server'
 
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
+import { THREAD_PULL_PAGE_SIZE } from '@/lib/thread-pull-limits'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
 
@@ -70,10 +71,9 @@ async function getWorkspaceReader() {
   return { id: session.user.id, [tokenWorkspace]: context.workspace.id, [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id } }
 }
 
-async function linkedThread(ownerId: string, workspaceId: string, runId: string) {
+async function linkedThread(ownerId: string, workspaceId: string, threadId: string) {
   const { readOwnedThread } = await import('@/lib/thread-lifecycle-owner')
-  const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId })
-  return chain?.threadId === runId.toLowerCase() ? chain : null
+  return readOwnedThread(pool, { ownerId, workspaceId, threadId })
 }
 
 async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string, target: string) => Promise<T>): Promise<T> {
@@ -445,6 +445,7 @@ export interface IssueThreadDetail {
   runtimeCommands?: import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null
   planAvailable?: boolean
   codexPlanEnabled?: boolean
+  factoryWork?: import('@/lib/factory/thread-work').ThreadFactoryWorkView
 }
 
 /**
@@ -747,7 +748,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
   const goalWorkspaceId = row.userId === user.id ? row.workspaceId : null
-  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands] = await Promise.all([
+  const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryWork] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
     // Over the whole chain and the whole brief, so a cursor read reports what a full one does.
@@ -768,6 +769,9 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     }) : undefined,
     row.userId === user.id && history
       ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
+    row.issueId === null && goalWorkspaceId
+      ? import('@/lib/factory/thread-work').then(({ readThreadFactoryWork }) => readThreadFactoryWork(pool, { userId: user.id, workspaceId: goalWorkspaceId, runId: thread.latestRunId }))
+      : null,
   ])
   return {
     readReceipts,
@@ -786,6 +790,7 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
     ...(goalDetails?.goal ? { goal: goalDetails.goal } : {}),
     ...(goalDetails?.goalActions ? { goalActions: goalDetails.goalActions } : {}),
     ...(runtimeCommands !== undefined ? { runtimeCommands } : {}),
+    ...(factoryWork ? { factoryWork } : {}),
     planAvailable,
     ...(row.userId === user.id && (planSelectable || chain?.codexPlanEnabled)
       ? { codexPlanEnabled: Boolean(chain?.codexPlanEnabled) } : {}),
@@ -897,7 +902,13 @@ function safeHttpUrl(value: string) {
   try { const url = new URL(value); return url.protocol === 'https:' ? url.toString() : null } catch { return null }
 }
 
-/** Something a person says in a running thread; the daemon delivers it to the agent. */
+export async function startThread(input: import('@/lib/threads/standalone-input').StartThreadInput) {
+  const reader = await getWorkspaceReader()
+  await requireThreadHumanSession(reader.id)
+  const { startStandaloneThread } = await import('@/lib/threads/standalone')
+  return actAs(reader, () => startStandaloneThread(reader, reader[tokenWorkspace], input))
+}
+
 async function requireThreadHumanSession(userId: string) {
   const requestHeaders = await headers()
   if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
@@ -1317,6 +1328,20 @@ export async function clearThreadGoal(input: GoalActionTarget) {
  * dispatch with no machine or model) returned as its code, so the thread says
  * why instead of 「发送失败」. Other failures still throw.
  */
+type ThreadReplyInput = Omit<Parameters<typeof sendIssueThreadMessage>[0], 'issueId' | 'runId'> & { threadId: string }
+
+export async function replyToThread({ threadId, ...reply }: ThreadReplyInput) {
+  return runAction(async () => {
+    const reader = await getWorkspaceReader()
+    const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
+    if (!chain) throw new ActionFailureError('runNotFound')
+    const { threadReplyTarget } = await import('@/lib/thread-submission')
+    const runId = await threadReplyTarget(pool, reader.id, chain, reply.requestId)
+    const result = await sendIssueThreadMessage({ ...reply, issueId: null, runId })
+    return { sent: true as const, ...result }
+  })
+}
+
 export async function sendIssueThreadReply(input: Parameters<typeof sendIssueThreadMessage>[0]): Promise<ActionResult<{
   sent: true
   runId: string
@@ -1628,11 +1653,20 @@ export async function retryAllQuotaPausedRuns(): Promise<{ runId: string; retrie
  * icon getThreadMachine serves. */
 export async function listThreadPulls(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/pulls', async () => {
+    const pulls = await import('@/lib/thread-pulls')
+    if (!issueId && z.uuid().safeParse(runId).success) {
+      const reader = await getWorkspaceReader()
+      const workspaceId = reader[tokenWorkspace]
+      // A task-free receipt belongs to its persistent Thread even when two runs
+      // have no ancestry edge. Reading siblings must never drain their merge intents.
+      const { readOwnedPullThread } = await import('@/lib/tenant-data/factory-thread-runs')
+      const { rows: [thread] } = await readOwnedPullThread(pool,reader.id,workspaceId,runId)
+      if (thread) return pulls.listThreadPulls(pool, reader.id, { threadId: thread.id, workspaceId })
+    }
     const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
     if (row.userId !== user.id) return null
     const chain = await readRunChain(pool, row.userId, row.id)
     const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
-    const pulls = await import('@/lib/thread-pulls')
     await pulls.drainThreadPullMergeIntents(pool, user.id, runIds)
     return pulls.listThreadPulls(pool, user.id, runIds)
   })
@@ -1671,7 +1705,7 @@ export async function syncThreadPullMerges(issueId: string | null, runId: string
     if (row.userId !== user.id) return null
     const chain = await readRunChain(pool, row.userId, row.id)
     const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
-    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds)
+    return (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, user.id, runIds.slice(-THREAD_PULL_PAGE_SIZE))
   })
 }
 
@@ -1774,6 +1808,14 @@ export async function listThreadGitCheckpoints(issueId: string | null, runId: st
 /** Asks the daemon to stop the run; it repeats until the run has ended. */
 export async function stopRun(runId: string): Promise<{ stoppedRunIds: string[] }> {
   return withOwnWorkspaceRun(runId, requestRunStop)
+}
+
+export async function stopThread({ threadId, expectedLatestRunId }: { threadId: string; expectedLatestRunId: string }) {
+  const reader = await getWorkspaceReader()
+  const chain = await linkedThread(reader.id, reader[tokenWorkspace], threadId)
+  if (!chain) throw new ActionFailureError('runNotFound')
+  if (chain.latestRunId !== expectedLatestRunId.toLowerCase()) throw new ActionFailureError('threadReplaced')
+  return actAs(reader, () => requestRunStop(reader.id, chain.latestRunId, 'exact'))
 }
 
 /** A run paused because its subscription's quota ran out goes on with the person's API key. Owner only; a repeat returns the same run. */

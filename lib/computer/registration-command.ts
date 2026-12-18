@@ -107,6 +107,21 @@ try {
 
 export const quoteShell = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
 
+/** A delayed provider command can arrive after a newer publication. Serialize
+ * the swap on the VM and reject superseded epochs before touching any file. */
+export function fencedPublication(publish: string, epoch: number, runtimeDirectory = '/run') {
+  if (!Number.isSafeInteger(epoch) || epoch < 1) throw new Error('Invalid publication epoch')
+  const marker = quoteShell(runtimeDirectory + '/mikka-thread-epoch')
+  const guarded = `if test -f ${marker}; then
+    read -r previous < ${marker}
+    test "$previous" -lt ${epoch} || exit 1
+  fi
+  echo ${epoch} > ${marker}.next
+  mv ${marker}.next ${marker}
+  ${publish}`
+  return `flock -w 5 ${marker}.lock sh -ec ${quoteShell(guarded)}`
+}
+
 export function registrationCommand(config: RegistrationCommand) {
   if (!Number.isInteger(config.timeoutMs) || config.timeoutMs <= 0 || config.timeoutMs > 30_000 ||
     !/^[a-f0-9]{64}$/.test(config.tokenSha256) || !/^[a-f0-9]{40}$/.test(config.workerSha)) throw new Error('Invalid worker registration wait')

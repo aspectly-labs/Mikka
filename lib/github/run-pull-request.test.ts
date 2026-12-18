@@ -88,6 +88,29 @@ test('requires canonical github.com identity; user-controlled URLs cannot receiv
   for (const key of ['github.com/a/b', 'https://github.com/a/b', 'v2/github.com.evil/a/b', 'v2/github.com/a/b/extra', 'v2/github.com/a/..', 'v2/file/localhost/tmp/origin', 'v2/github.com/Owner/repo']) assert.throws(() => githubRepository(key), PublicationError)
 })
 
+test('standalone receipt adopts only the matching already-opened PR and never mutates GitHub', async () => {
+  const {threadPullIdentity} = await import('@mikka/protocol/run')
+  const threadId='80000000-0000-4000-8000-000000000531', {branch,marker} = threadPullIdentity(threadId)
+  const options={...input, issueId:null, identifier:'', branch, existingOnly:true, allowCreate:false, threadPull:{threadId,number:77}}
+  const native = { ...pr, head:{...pr.head,ref:branch,sha:commit}, body:'A change the person asked for.\n'+marker }
+  const good=stub({branch,existing:[native]}); const got=await openRunPullRequest({...options,fetcher:good.fetcher})
+  assert.equal(got.url,pr.html_url); assert.equal(got.headSha,commit); assert.ok(good.calls.every(c=>c.method==='GET'))
+  assert.ok(!good.calls.some(c => c.path.includes('/git/ref/heads/')))
+  const merged=stub({branch, existing:[native], detailOverride:{state:'closed', merged_at:'2026-12-17T00:00:00Z'}})
+  assert.equal((await openRunPullRequest({...options,fetcher:merged.fetcher})).state,'merged')
+  assert.ok(!merged.calls.some(c => c.path.includes('/git/ref/heads/')))
+  for (const writes of [{draft:true}, {allowCreate:true}]) {
+    const unused=stub()
+    await assert.rejects(openRunPullRequest({...options,...writes,fetcher:unused.fetcher}), {code:'publication_mismatch'})
+    assert.deepEqual(unused.calls,[])
+  }
+  for (const override of [{body:'Another Thread'}, {head:{...native.head,sha:'b'.repeat(40)}}, {number:78}]) {
+    const wrong=stub({branch, existing:[native],detailOverride:override})
+    await assert.rejects(openRunPullRequest({...options,fetcher:wrong.fetcher}),PublicationError)
+    assert.ok(wrong.calls.every(c=>c.method==='GET'))
+  }
+})
+
 test('custom branch/title prefixes preserve the exact task binding and verified drafts describe their preference', async () => {
   const branch = 'engineering/fix/mik-42', { calls, fetcher } = stub({ branch, title: '[Team] MIK-42: Fix redirect' })
   await openRunPullRequest({ ...input, branch, titlePrefix: '[Team]', draft: true, verificationStatus: 'passed', fetcher })
