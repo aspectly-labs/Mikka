@@ -48,8 +48,7 @@ export function createE2BFake({ now = () => Date.now(), templates = ['base', 'de
         if (key && idempotency.has(key)) {
           const receipt = idempotency.get(key)
           if (receipt.body !== canonicalJson(body)) return json(response, { code: 409, message: 'Different sandbox parameters for idempotency key' }, 409)
-          const previous = current(receipt.id)
-          return previous ? json(response, view(previous), 201) : missing(response)
+          return json(response, structuredClone(receipt.response), 201)
         }
         const exactTemplate = state.templates.has(body.templateID) || snapshots.has(body.templateID)
         const buildBase = !exactTemplate && typeof body.templateID === 'string' && body.templateID.includes(':')
@@ -66,8 +65,9 @@ export function createE2BFake({ now = () => Date.now(), templates = ['base', 'de
           created: now(), expires: now() + (body.timeout ?? 300) * 1000, access: `local-envd-${sequence}`, files: new Map(snapshots.get(template)?.files ?? Object.entries(initialFiles).map(([key, value]) => [key, Buffer.from(value)])) }
         sandboxes.set(id, sandbox)
         await processes?.create(sandbox)
-        if (key) idempotency.set(key, { id, body: canonicalJson(body) })
-        return json(response, view(sandbox), 201)
+        const receipt = view(sandbox)
+        if (key) idempotency.set(key, { id, body: canonicalJson(body), response: structuredClone(receipt) })
+        return json(response, receipt, 201)
       }
       if (path === '/v2/sandboxes' && method === 'GET') return json(response, [...sandboxes.values()].filter(sandbox => current(sandbox.id)).map(view))
       const snapshot = /^\/sandboxes\/([^/]+)\/snapshots$/.exec(path)

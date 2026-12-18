@@ -19,6 +19,8 @@ test('real E2B SDK creates, reconnects, streams commands, reads/writes files and
   assert.deepEqual(chunks, ['hello'])
   await assert.rejects(connected.commands.run('exit 7'), error => error.exitCode === 7 && error.stderr === 'refused')
   assert.equal(await Sandbox.kill(sandbox.sandboxId, options), true)
+  assert.equal((await Sandbox.create('codex', create)).sandboxId, sandbox.sandboxId,
+    'a matching retry inside the provider idempotency window replays the original creation receipt even after the sandbox is gone')
   await assert.rejects(Sandbox.connect(sandbox.sandboxId, options), SandboxNotFoundError)
   assert.ok(services.e2b.requests.some(request => request.path.endsWith('/process.Process/Start') && request.body.process.args.at(-1) === 'printf hello'))
   assert.ok(services.e2b.requests.every(request => !Object.hasOwn(request.headers, 'x-api-key')))
