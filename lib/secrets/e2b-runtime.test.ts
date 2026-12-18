@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { AuthenticationError, NotFoundError, RateLimitError, SandboxNotFoundError, ServiceBusyError } from 'e2b'
-import { classifyE2BError, computerTemplate, sizedTaskTemplate, taskTemplate } from './e2b-runtime'
+import { classifyE2BError, computerTemplate, sizedTaskTemplate, taskTemplate, verifiedRuntimeTemplate } from './e2b-runtime'
 
 test('new computers retain the official desktop fallback and refuse unverified replacements', () => {
   assert.equal(computerTemplate({}), 'desktop')
@@ -52,9 +52,22 @@ test('hosted E2B only selects a configured tier attested in the release', () => 
     E2B_CODEX_TEMPLATE: templates.codex.templateId,
   }
   assert.equal(sizedTaskTemplate('codex', 'small', hosted), 'codex-small')
+  assert.equal(verifiedRuntimeTemplate('codex-small', hosted), true)
+  assert.equal(verifiedRuntimeTemplate('derived-codex', hosted), true)
+  assert.equal(verifiedRuntimeTemplate('codex', hosted), false)
+  assert.equal(verifiedRuntimeTemplate('codex', { MIKKA_EDITION: 'community' }), true)
+  assert.equal(verifiedRuntimeTemplate('unknown-template', hosted), false)
   assert.equal(sizedTaskTemplate('codex', undefined, hosted), 'derived-codex')
   assert.equal(sizedTaskTemplate('codex', 'medium', hosted), 'derived-codex')
   assert.throws(() => sizedTaskTemplate('codex', 'medium', { MIKKA_EDITION: 'cloud' }), /e2b_template_unavailable/)
+  assert.throws(() => computerTemplate({ MIKKA_EDITION: 'cloud' }), /e2b_template_unavailable/)
+  assert.throws(() => computerTemplate({ ...hosted, E2B_BYO_COMPUTER_TEMPLATE: 'desktop' }), /e2b_template_unavailable/)
+  assert.throws(() => taskTemplate('codex', { ...hosted, E2B_CODEX_TEMPLATE: 'codex' }), /e2b_template_unavailable/)
+  const bareVariant = structuredClone(catalogue)
+  bareVariant.machineVariants.at(-1)!.templateId = 'codex'
+  assert.throws(() => sizedTaskTemplate('codex', 'small', {
+    ...hosted, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(bareVariant),
+  }), /e2b_template_unavailable/)
   const selfHosted = { ...hosted, MIKKA_EDITION: 'community' }
   assert.equal(sizedTaskTemplate('codex', 'small', selfHosted), 'derived-codex')
   assert.equal(sizedTaskTemplate('codex', 'small', selfHosted, true), 'codex-small')

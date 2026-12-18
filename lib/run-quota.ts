@@ -182,8 +182,8 @@ async function continuationDefinition(run: Run, prompt: string, key: RunApiKey |
   return definition
 }
 
-/** A device run's continuation, in the caller's transaction, after the original ended. */
-async function queueDeviceContinuation(tx: Tx, query: Query, run: Run, key: RunApiKey | null, creditsModel?: string): Promise<string> {
+/** Keep the device and worktree for a local run or a retained Thread machine. */
+async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run: Run, key: RunApiKey | null, creditsModel?: string): Promise<string> {
   await assertRunProjectResources(query, run)
   const id = crypto.randomUUID()
   const copied = quotaContinuationPrompt(run)
@@ -229,7 +229,18 @@ export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding
           .where(and(eq(agentRuns.retryOf, run.id), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
           .orderBy(asc(agentRuns.createdAt)).limit(1)
         if (prior) return prior.id
-        if (!run.issueId || !run.deviceRepoId) throw new ActionFailureError('runInvalid')
+        if (!run.deviceRepoId) throw new ActionFailureError('runInvalid')
+        if (!run.issueId) {
+          // A standalone retry needs its original journal. Only transfer a
+          // machine bound to the same coordinator, tenant and checkout.
+          const { canReuseStandaloneMachine } = await import('./cloud-computer/thread-machines')
+          if (!await canReuseStandaloneMachine(client, { userId: run.userId, workspaceId }, run.id, 'quota'))
+            throw new ActionFailureError('runInvalid')
+          const runId = await queueDeviceContinuation(db, client, run, key, creditsModel)
+          const { bindCloudMachine } = await import('@/lib/computer/queue-run')
+          await bindCloudMachine(client, { userId: run.userId, workspaceId }, runId, cloud.botId, null)
+          return runId
+        }
         const [issue] = await db.select({ title: issues.title, content: issues.content }).from(issues)
           .where(and(eq(issues.id, run.issueId), eq(issues.workspaceId, workspaceId), eq(issues.ownershipState, 'bound'))).limit(1)
         if (!issue) throw new ActionFailureError('issueNotFound')

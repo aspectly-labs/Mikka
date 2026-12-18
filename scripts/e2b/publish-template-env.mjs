@@ -97,9 +97,12 @@ export function runtimeConfigurationSha(configuration, { allowLegacy = false } =
   if (!legacy && catalogue.sourceCommit !== source) return ''
   for (const [kind, key] of Object.entries(TEMPLATE_ENV)) {
     const id = configuration[key], row = catalogue.templates?.[kind]
+    const baseTemplateValid = row?.baseTemplate === kind || (legacy && row?.baseTemplate === undefined)
+    const preinstalledValid = legacy
+      ? row?.preinstalled === undefined || row?.preinstalled === false
+      : id !== kind && row?.preinstalled === true
     if (!/^[A-Za-z0-9_-]+$/.test(id ?? '') || row?.templateId !== id
-      || !(row.baseTemplate === kind || (legacy && row.baseTemplate === undefined))
-      || !(row.preinstalled === (id !== kind) || (legacy && row.preinstalled === undefined))
+      || !baseTemplateValid || !preinstalledValid
       || !hasModels(row.models, REQUIRED_HARNESSES[kind])) return ''
   }
   return sha
@@ -110,7 +113,7 @@ export function assertReleaseEvidence({ releaseEvidence, templates, sourceSha, s
   const ids = new Set()
   for (const {kind,suffix,row} of releaseTemplateRows(releaseEvidence)) {
     if ((suffix === kind && row?.templateId !== templates[kind]) || !/^[A-Za-z0-9_-]+$/.test(row?.templateId ?? '')
-      || ids.has(row.templateId) || row.baseTemplate !== kind || row.preinstalled !== true
+      || row.templateId === kind || ids.has(row.templateId) || row.baseTemplate !== kind || row.preinstalled !== true
       || row.public !== true || row.buildStatus !== 'ready' || !row.buildId) fail(`runtime_release_template_invalid ${kind}`)
     ids.add(row.templateId)
     if (!Array.isArray(row.models) || (suffix === kind ? !isDeepStrictEqual(row.models,models?.[kind]) : !hasModels(row.models, REQUIRED_HARNESSES[kind]))) fail(`runtime_release_models_invalid ${kind}`)
@@ -120,7 +123,7 @@ export function assertReleaseEvidence({ releaseEvidence, templates, sourceSha, s
 
 export function pairEnv({ templates, sourceSha, sourceCommit, models, releaseEvidence }) {
   for (const kind of Object.keys(TEMPLATE_ENV))
-    if (!/^[A-Za-z0-9_-]+$/.test(templates?.[kind] ?? '')) fail(`template_id_invalid ${kind}`)
+    if (!/^[A-Za-z0-9_-]+$/.test(templates?.[kind] ?? '') || templates[kind] === kind) fail(`template_id_invalid ${kind}`)
   if (!/^[0-9a-f]{40}$/.test(sourceSha ?? '')) fail('source_sha_invalid')
   for (const [kind, harnesses] of Object.entries(REQUIRED_HARNESSES)) {
     if (!Array.isArray(models?.[kind])) fail(`template_models_invalid ${kind}`)
@@ -130,7 +133,7 @@ export function pairEnv({ templates, sourceSha, sourceCommit, models, releaseEvi
     }
   }
   const catalogue = { version: 1, workerSha: sourceSha, ...(sourceCommit ? { sourceCommit } : {}), templates: Object.fromEntries(Object.keys(TEMPLATE_ENV).map(kind => [kind, {
-    templateId: templates[kind], baseTemplate: kind, preinstalled: templates[kind] !== kind, models: models[kind],
+    templateId: templates[kind], baseTemplate: kind, preinstalled: true, models: models[kind],
   }])) }
   if (releaseEvidence?.machineVariants !== undefined) catalogue.machineVariants = releaseTemplateRows(releaseEvidence).map(({kind,row}) => ({
     kind, size:row.machineSize,templateId:row.templateId,cpuCount:row.cpuCount,memoryMB:row.memoryMB,

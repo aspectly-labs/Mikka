@@ -1500,19 +1500,37 @@ test('an existing non-test Bot is never interrupted', async () => {
 })
 
 test('worker configuration is pinned before and after every case and never exposes other environment values', async () => {
-  const keys = ['MIKKA_CLOUD_WORKER_SHA', 'MIKKA_CLOUD_WORKER_SOURCE_COMMIT', 'E2B_BYO_COMPUTER_TEMPLATE', 'E2B_CLAUDE_TEMPLATE', 'E2B_CODEX_TEMPLATE']
-  const values = ['a'.repeat(40), 'b'.repeat(40), 'desktop', 'claude', 'codex']
-  const readPaths = []
-  const release = await readProductionWorkerRelease({ token: 'PRIVATE_VERCEL', fetchImpl: async url => {
+  const workerSha = 'a'.repeat(40), sourceCommit = 'b'.repeat(40)
+  const templateIds = { desktop: 'tpl-desktop', claude: 'tpl-claude', codex: 'tpl-codex' }
+  const modelReport = harness => ({ harness, installed: true, version: null, models: ['fixture-model'] })
+  const catalogueModels = {
+    desktop: [modelReport('claude_code'), modelReport('codex')], claude: [modelReport('claude_code')], codex: [modelReport('codex')],
+  }
+  const catalogue = (templates = templateIds, preinstalled = true) => JSON.stringify({ version: 1, workerSha, sourceCommit,
+    templates: Object.fromEntries(Object.entries(catalogueModels).map(([kind, models]) => [kind, {
+      templateId: templates[kind], baseTemplate: kind, preinstalled, models,
+    }])) })
+  const configuration = {
+    MIKKA_CLOUD_WORKER_SHA: workerSha, MIKKA_CLOUD_WORKER_SOURCE_COMMIT: sourceCommit,
+    E2B_BYO_COMPUTER_TEMPLATE: templateIds.desktop, E2B_CLAUDE_TEMPLATE: templateIds.claude, E2B_CODEX_TEMPLATE: templateIds.codex,
+    MIKKA_CLOUD_TEMPLATE_MODELS: catalogue(),
+  }
+  const readConfiguration = async (values, readPaths = []) => readProductionWorkerRelease({ token: 'PRIVATE_VERCEL', fetchImpl: async url => {
     readPaths.push(url.pathname)
-    if (url.pathname.startsWith('/v10/')) return Response.json({ envs: [...keys.map((key, index) => ({ key, id: String(index), target: ['production'] })),
+    if (url.pathname.startsWith('/v10/')) return Response.json({ envs: [...Object.keys(values).map(key => ({ key, id: key, target: ['production'] })),
       { key: 'PRIVATE_UNRELATED_KEY', id: 'do-not-read', target: ['production'] }] })
-    return Response.json({ value: values[Number(url.pathname.split('/').at(-1))] })
+    return Response.json({ value: values[decodeURIComponent(url.pathname.split('/').at(-1))] })
   } })
-  assert.equal(readPaths.length, 6); assert.ok(readPaths.every(path => !path.includes('do-not-read')))
+  const readPaths = []
+  const release = await readConfiguration(configuration, readPaths)
+  assert.equal(readPaths.length, 7); assert.ok(readPaths.every(path => !path.includes('do-not-read')))
   assert.doesNotMatch(JSON.stringify(release), /PRIVATE/)
+  const bareTemplates = { desktop: 'desktop', claude: 'claude', codex: 'codex' }
+  await assert.rejects(readConfiguration({ ...configuration, ...Object.fromEntries(Object.entries(bareTemplates).map(([kind, id]) => [
+    { desktop: 'E2B_BYO_COMPUTER_TEMPLATE', claude: 'E2B_CLAUDE_TEMPLATE', codex: 'E2B_CODEX_TEMPLATE' }[kind], id,
+  ])), MIKKA_CLOUD_TEMPLATE_MODELS: catalogue(bareTemplates, false) }), /startup_worker_configuration_invalid/)
   let checks = 0
-  const io = fixture(), report = await runCloudStartup(options(['--expected-worker-sha', values[0], '--expected-worker-source', values[1]]),
+  const io = fixture(), report = await runCloudStartup(options(['--expected-worker-sha', workerSha, '--expected-worker-source', sourceCommit]),
     { env, ...io, readWorkerRelease: async () => { checks++; return checks >= 4 ? { ...release, workerSha: 'c'.repeat(40) } : release } })
   assert.equal(report.status, 'failed'); assert.equal(io.samples.length, 1, 'a changed release prevents later dispatches')
   assert.equal(report.error, 'startup_worker_release_mismatch')

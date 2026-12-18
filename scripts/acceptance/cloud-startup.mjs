@@ -184,18 +184,22 @@ export function validatePersonalOptions(options) {
  * pins; actual per-run runtime SHA still comes from the startup log evidence. */
 export async function readProductionWorkerRelease({ token, fetchImpl = fetch }) {
   assert(token, 'vercel_token_required')
-  const { api, PROJECT } = await import('../e2b/publish-template-env.mjs')
+  const { api, PROJECT, runtimeConfigurationSha } = await import('../e2b/publish-template-env.mjs')
   const { envs } = await api(`/v10/projects/${PROJECT}/env`, { token, fetchImpl })
-  const keys = ['MIKKA_CLOUD_WORKER_SHA', 'MIKKA_CLOUD_WORKER_SOURCE_COMMIT', 'E2B_BYO_COMPUTER_TEMPLATE', 'E2B_CLAUDE_TEMPLATE', 'E2B_CODEX_TEMPLATE']
-  const values = await Promise.all(keys.map(async key => {
+  const keys = ['MIKKA_CLOUD_WORKER_SHA', 'MIKKA_CLOUD_WORKER_SOURCE_COMMIT', 'E2B_BYO_COMPUTER_TEMPLATE', 'E2B_CLAUDE_TEMPLATE', 'E2B_CODEX_TEMPLATE', 'MIKKA_CLOUD_TEMPLATE_MODELS']
+  const entries = await Promise.all(keys.map(async key => {
     const rows = (envs ?? []).filter(item => item.key === key && item.target?.includes('production') && !item.gitBranch)
     assert(rows.length === 1, 'worker_configuration_missing')
     const { value } = await api(`/v1/projects/${PROJECT}/env/${encodeURIComponent(rows[0].id)}`, { token, fetchImpl })
-    assert(typeof value === 'string' && /^[A-Za-z0-9_-]{1,100}$/.test(value), 'worker_configuration_invalid')
-    return value
+    assert(typeof value === 'string' && (key === 'MIKKA_CLOUD_TEMPLATE_MODELS'
+      ? value.length > 0 && value.length <= 100_000
+      : /^[A-Za-z0-9_-]{1,100}$/.test(value)), 'worker_configuration_invalid')
+    return [key, value]
   }))
-  assert(/^[a-f0-9]{40}$/.test(values[0]) && /^[a-f0-9]{40}$/.test(values[1]), 'worker_configuration_invalid')
-  return { workerSha: values[0], sourceCommit: values[1], templates: { desktop: values[2], claude: values[3], codex: values[4] } }
+  const configuration = Object.fromEntries(entries)
+  assert(runtimeConfigurationSha(configuration) === configuration.MIKKA_CLOUD_WORKER_SHA, 'worker_configuration_invalid')
+  return { workerSha: configuration.MIKKA_CLOUD_WORKER_SHA, sourceCommit: configuration.MIKKA_CLOUD_WORKER_SOURCE_COMMIT,
+    templates: { desktop: configuration.E2B_BYO_COMPUTER_TEMPLATE, claude: configuration.E2B_CLAUDE_TEMPLATE, codex: configuration.E2B_CODEX_TEMPLATE } }
 }
 
 export function createSessionClient(origin, fetchImpl = fetch) {

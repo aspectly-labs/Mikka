@@ -35,6 +35,11 @@ test('an open thread\'s later reads leave its prompt and report in the database 
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats, getThreadInstructions, getThreadName } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
+  const verify = (name: keyof typeof desktopActionOutputSchemas, output: unknown) => {
+    const schema = desktopActionOutputSchemas[name]
+    assert.ok(schema)
+    assert.deepEqual(schema.parse(output), output)
+  }
   const { mergeThreadChunks } = await import('../lib/issue-run-conversation')
   const owner = `thread-detail-${randomUUID()}`
   const agent = randomUUID(), issue = randomUUID(), run = randomUUID()
@@ -53,6 +58,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     for (let seq = 1; seq <= 3; seq++) await chunk(seq)
 
     const first = await measured(() => as(() => getIssueThread(issue, run)))
+    verify('agents.getIssueThread', first.value)
     assert.equal(first.value.thread.prompt, prompt, 'the first read shows the entire recorded user task')
     assert.equal(first.value.thread.detail?.name, 'Fix the checkout rounding')
     assert.equal(first.value.thread.detail?.summary, 'Fixed the rounding.')
@@ -62,17 +68,46 @@ test('an open thread\'s later reads leave its prompt and report in the database 
 
     await t.test('a persisted Thread link opens the same history with or without a Task hint', async () => {
       const threadId = randomUUID()
-      const { findThreadIssue, listThreadPulls, setThreadPullMergeWhenReady, syncThreadPullMerges } = await import('../app/actions/agents')
+      const { findThreadIssue, listThreadPulls, setThreadPullMergeWhenReady, stopThread, syncThreadPullMerges } = await import('../app/actions/agents')
+      await assert.rejects(as(() => stopThread({ threadId: run, expectedLatestRunId: run })), { code: 'runNotFound' })
       await pool.query(`insert into threads(id,workspace_id,owner_id,issue_id)
         select $1,"workspaceId","userId","issueId" from agent_runs where id=$2`, [threadId, run])
       try {
         await pool.query('update agent_runs set thread_id=$1 where id=$2', [threadId, run])
         assert.deepEqual(await as(() => findThreadIssue(threadId)), { issueId: issue })
-        assert.deepEqual(await as(() => listThreadPulls(null, threadId)), [])
-        assert.deepEqual(await as(() => syncThreadPullMerges(null, threadId)), [])
-        assert.deepEqual(await as(() => setThreadPullMergeWhenReady(null, threadId, {
+        await assert.rejects(as(() => stopThread({ threadId, expectedLatestRunId: randomUUID() })), { code: 'threadReplaced' })
+        await assert.rejects(as(() => stopThread({ threadId: run, expectedLatestRunId: run })), { code: 'runNotFound' })
+        const pulls = await as(() => listThreadPulls(null, threadId))
+        const synced = await as(() => syncThreadPullMerges(null, threadId))
+        const changed = await as(() => setThreadPullMergeWhenReady(null, threadId, {
           repo: 'example/missing', number: 7, headSha: 'a'.repeat(40), enabled: false,
-        })), { state: null, outcome: null })
+        }))
+        verify('agents.listThreadPulls', pulls)
+        verify('agents.syncThreadPullMerges', synced)
+        verify('agents.setThreadPullMergeWhenReady', changed)
+        assert.deepEqual(pulls, [])
+        assert.deepEqual(synced, [])
+        assert.deepEqual(changed, { state: null, outcome: null })
+        // This owner has no GitHub account. A failed readiness read must
+        // preserve the publisher identity and allow an explicit cancellation.
+        const target = { repo: 'example/one', number: 42, headSha: 'a'.repeat(40) }
+        const receipt = { url: 'https://github.com/example/one/pull/42', title: 'Review', state: 'open', headSha: target.headSha }
+        await pool.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
+          VALUES ($1,$2,$3,'https://github.com/example/one.git','github.com/example/one','published',$4::jsonb)`,
+        [run, owner, issue, JSON.stringify(receipt)])
+        const published = await as(() => listThreadPulls(null, threadId))
+        verify('agents.listThreadPulls', published)
+        assert.deepEqual(published, [{ ...target, ...receipt, issueId: issue, runId: run, autoMerge: false, mergeIntentState: null }])
+        const arm = await as(() => setThreadPullMergeWhenReady(null, threadId, { ...target, enabled: true }))
+        verify('agents.setThreadPullMergeWhenReady', arm)
+        assert.equal(arm?.state, 'armed')
+        assert.ok(arm.outcome)
+        const pending = await as(() => syncThreadPullMerges(null, threadId))
+        verify('agents.syncThreadPullMerges', pending)
+        assert.deepEqual(pending, [arm.outcome])
+        const cancel = await as(() => setThreadPullMergeWhenReady(null, threadId, { ...target, enabled: false }))
+        verify('agents.setThreadPullMergeWhenReady', cancel)
+        assert.deepEqual(cancel, { state: 'cancelled', outcome: null })
         for (const task of [issue, null]) {
           const detail = await as(() => getIssueThread(task, threadId))
           assert.equal(detail.thread.threadId, threadId)
@@ -87,6 +122,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
 
     await chunk(4)
     const later = await measured(() => as(() => getIssueThread(issue, run, first.value.chunkCursor)))
+    verify('agents.getIssueThread', later.value)
     assert.equal(later.value.chunksAppend, true)
     assert.equal(later.value.promptOmitted, true)
     assert.equal(later.value.thread.prompt, '')
@@ -109,6 +145,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       const messageId = randomUUID()
       await pool.query(`INSERT INTO run_messages(id,"runId","userId",text,"createdAt") VALUES ($1,$2,$3,'latest person message',now())`, [messageId, run, owner])
       const initial = await as(() => getIssueThread(issue, run, { kind: 'history' }))
+      verify('agents.getIssueThread', initial)
       assert.equal(initial.chunks.length + initial.messages.length, 500)
       assert.equal(initial.messages.at(-1)?.id, messageId)
       assert.equal(initial.context, undefined)
@@ -142,6 +179,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
       let before: import('../lib/thread-history').ThreadHistoryPosition | null = initial.historyPage.before
       while (before) {
         const older = await as(() => getOlderIssueThread(issue, run, before!))
+        verify('agents.getOlderIssueThread', older)
         assert.ok(older.chunks.length + older.messages.length <= 500)
         history.unshift(older.chunks)
         before = older.before
@@ -278,6 +316,25 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await seedAnswer({ workspace: otherWorkspace, issueId: otherIssue, origin: otherRun, answerId: foreignAnswerId, questionId: foreignQuestionId, sourceId: foreignSourceId, question: 'A separate question with the same answer.' })
         const original = () => withActivitySession(owner, () => getIssueThread(issue, run, { kind: 'history' }), scope.workspaceId)
         const beforeRefresh = await original(), afterRefresh = await original()
+        const { findThreadReferences, listConversations } = await import('../app/actions/task-runs')
+        const { listThreadPulls, setThreadPullMergeWhenReady, syncThreadPullMerges } = await import('../app/actions/agents')
+        const directory = await withActivitySession(owner, () => listConversations({}), scope.workspaceId)
+        verify('task-runs.listConversations', directory)
+        assert.ok(directory.items.some(item => item.id === run))
+        assert.ok(directory.items.every(item => item.id !== otherRun))
+        const references = await withActivitySession(owner, () => findThreadReferences(scope.workspaceId, '', 'thread'), scope.workspaceId)
+        verify('task-runs.findThreadReferences', references)
+        assert.ok(references.some(item => item.id === run))
+        assert.ok(references.every(item => item.id !== otherRun))
+        await assert.rejects(withActivitySession(owner, () => findThreadReferences(scope.workspaceId, ''), otherWorkspace), { code: 'validationGeneric' })
+        const position = { at: new Date().toISOString(), lane: 0 as const, seq: 1, runId: run, id: randomUUID() }
+        for (const read of [
+          () => getIssueThread(null, run),
+          () => getOlderIssueThread(null, run, position),
+          () => listThreadPulls(null, run),
+          () => syncThreadPullMerges(null, run),
+          () => setThreadPullMergeWhenReady(null, run, { repo: 'example/missing', number: 7, headSha: 'a'.repeat(40), enabled: false }),
+        ]) await assert.rejects(withActivitySession(owner, async () => await read(), otherWorkspace), { code: 'runNotFound' })
         for (const { messages } of [beforeRefresh, afterRefresh]) {
           const accepted = messages.filter(row => row.answer)
           assert.deepEqual(accepted.map(row => [row.id, row.answer, row.text, row.editable]), [

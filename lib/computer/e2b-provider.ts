@@ -136,7 +136,7 @@ export async function observeComputerWorker(workspaceId: string, id: string): Pr
   return knownWorker === workerSha ? 'current' : 'stale'
 }
 
-/** Verified additive desktop image, or the original official base for rollback. */
+/** Verified additive desktop image in Cloud; self-hosted installs retain the official base. */
 export async function createComputer(workspaceId: string, operationId: string) {
   // Flag on: only the public template from E2B_BYO_COMPUTER_TEMPLATE; a 404 becomes e2b_template_unavailable.
   const template = computerTemplate()

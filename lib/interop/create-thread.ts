@@ -9,7 +9,8 @@ import { recordPersonalSubmission } from '@/lib/coordinator-submission'
 import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
 import { taskRunSettingsSchema, type TaskRunSettings } from '@/lib/task-run-settings-schema'
 import { InteropError } from './errors'
-import { admitPrincipal, type InteropPrincipal } from './principal'
+import { admitPrincipal, principalReader, type InteropPrincipal } from './principal'
+import { startThreadInput } from '@/lib/threads/standalone-input'
 
 const normalizedUuid = z.uuid().transform(value => value.toLowerCase())
 
@@ -26,6 +27,12 @@ export const createThreadInputSchema = z.strictObject({
   machine: taskDestinationSchema.optional(),
 })
 export type CreateThreadInput = z.infer<typeof createThreadInputSchema>
+
+// Omitted botId retains the existing Coordinator submission. Explicit null
+// requests a work Thread and requires a replay key, just like the browser.
+const standaloneInput = startThreadInput.omit({ expectedOwnerId: true, expectedWorkspaceId: true })
+  .extend({ botId: z.null(), requestId: normalizedUuid })
+type StandaloneInput = z.infer<typeof standaloneInput>
 
 export const createThreadResultSchema = z.strictObject({
   eventId: z.uuid(),
@@ -47,7 +54,7 @@ export type CreateThreadResult = z.infer<typeof createThreadResultSchema>
 export function extractCreateThreadInput(
   body: Record<string, unknown>,
   idempotencyHeader?: string | null,
-): CreateThreadInput {
+): CreateThreadInput | StandaloneInput {
   const headerKey = typeof idempotencyHeader === 'string' && idempotencyHeader.trim().length > 0
     ? idempotencyHeader.trim()
     : undefined
@@ -61,9 +68,27 @@ export function extractCreateThreadInput(
   const merged = body.requestId === undefined && headerKey !== undefined
     ? { ...body, requestId: headerKey }
     : body
-  const parsed = createThreadInputSchema.safeParse(merged)
+  const parsed = (body.botId === null ? standaloneInput : createThreadInputSchema).safeParse(merged)
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
   return parsed.data
+}
+
+export async function startAccountThread(principal: Extract<InteropPrincipal, { kind: 'account' }>, input: StandaloneInput) {
+  await admitPrincipal(principal)
+  const reader = principalReader(principal)
+  if (!reader) throw new InteropError('interop_scope_required')
+  const { startStandaloneThread } = await import('@/lib/threads/standalone')
+  const { actAs } = await import('@/lib/acting-user')
+  try {
+    return await actAs(reader, () => startStandaloneThread(reader, principal.workspaceId, {
+      ...input, expectedOwnerId: principal.userId, expectedWorkspaceId: principal.workspaceId,
+    }))
+  } catch (cause) {
+    if (!(cause instanceof ActionFailureError)) throw cause
+    if (cause.code === 'submissionConflict' || cause.code === 'validationGeneric')
+      throw new InteropError('interop_invalid_request', { cause })
+    throw new InteropError('interop_send_unavailable', { cause })
+  }
 }
 
 type QueryExecutor = {

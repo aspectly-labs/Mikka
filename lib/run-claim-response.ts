@@ -5,6 +5,7 @@ import { revalidateExecutionIdentity, ExecutionIdentityError, ExecutionMcpAuthor
 import { agentRuns, devices, issues } from '@/lib/db/schema'
 import { McpValidationError } from '@/lib/plugins/contracts'
 import { mayCompleteIssue, withRunWorkspace } from '@/lib/run-completion'
+import { standaloneRunBound } from '@/lib/tenant-data/thread-bindings'
 
 type Run = typeof agentRuns.$inferSelect
 type ClaimTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -42,16 +43,20 @@ async function claimResponseTransaction(userId: string, hint: Pick<Run, 'id' | '
   const client = await pool.connect()
   try {
     return await withDatabaseClient(client, () => db.transaction(async tx => {
-      if (!hint.issueId) return null
-      const [issue] = await tx.select().from(issues).where(eq(issues.id, hint.issueId)).for('update')
-      if (!issue || !await mayCompleteIssue(issue, userId, workspaceId)) { refused?.('revoked'); return null }
+      const threadId = hint.issueId ? undefined : await standaloneRunBound(client, userId, workspaceId, hint.id, true)
+      if (hint.issueId) {
+        const [issue] = await tx.select().from(issues).where(eq(issues.id, hint.issueId)).for('update')
+        if (!issue || !await mayCompleteIssue(issue, userId, workspaceId)) { refused?.('revoked'); return null }
+      } else if (!threadId) { refused?.('revoked'); return null }
       const [row] = await tx.select({ run: agentRuns, enabled: devices.enabled }).from(agentRuns)
         .innerJoin(devices, eq(devices.id, agentRuns.deviceId))
         .where(and(eq(agentRuns.id, hint.id), eq(agentRuns.userId, userId), eq(devices.ownerId, userId)))
         .for('update', { of: agentRuns })
       if (!row) return null
       const run = row.run
-      if (run.workspaceId !== workspaceId || run.issueId !== issue.id || run.deviceId !== hint.deviceId || run.agentId !== hint.agentId || run.deviceRepoId !== hint.deviceRepoId || run.status !== 'preparing' || run.stopRequestedAt || !run.leaseExpiresAt || run.leaseExpiresAt.toISOString() !== leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now()) return null
+      if (run.workspaceId !== workspaceId || run.issueId !== hint.issueId || run.deviceId !== hint.deviceId || run.agentId !== hint.agentId || run.deviceRepoId !== hint.deviceRepoId || run.status !== 'preparing' || run.stopRequestedAt || !run.leaseExpiresAt || run.leaseExpiresAt.toISOString() !== leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now()) return null
+      if (threadId && (run.threadId !== threadId || run.botId || run.deletedAt ||
+        await standaloneRunBound(client, userId, workspaceId, run.id) !== threadId)) { refused?.('revoked'); return null }
       // Scheduling was turned off on the device: the run waits, queued, until it is on again.
       if (!row.enabled) { refused?.('requeue'); return null }
       try {

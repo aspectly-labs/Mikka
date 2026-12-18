@@ -54,7 +54,30 @@ export function createE2BFake({ now = () => Date.now(), templates = ['base', 'de
         if (key) idempotency.set(key, id)
         return json(response, view(sandbox), 201)
       }
-      if (path === '/v2/sandboxes' && method === 'GET') return json(response, [...sandboxes.values()].filter(sandbox => current(sandbox.id)).map(view))
+      if (path === '/v2/sandboxes' && method === 'GET') {
+        const stateFilter = url.searchParams.getAll('state').flatMap(value => value.split(',')).filter(Boolean)
+        const metadataFilter = Object.fromEntries((url.searchParams.get('metadata') ?? '').split('&').filter(Boolean).map(pair => {
+          const index = pair.indexOf('=')
+          return [decodeURIComponent(pair.slice(0, index)), decodeURIComponent(pair.slice(index + 1))]
+        }))
+        let rows = [...sandboxes.values()].filter(sandbox => current(sandbox.id))
+        if (stateFilter.length) rows = rows.filter(sandbox => stateFilter.includes(sandbox.state))
+        for (const [key, value] of Object.entries(metadataFilter)) rows = rows.filter(sandbox => sandbox.metadata?.[key] === value)
+        const template = url.searchParams.get('template')
+        if (template) rows = rows.filter(sandbox => sandbox.template === template)
+        const startedAfter = url.searchParams.get('startedAfter')
+        if (startedAfter) rows = rows.filter(sandbox => new Date(sandbox.created).toISOString() >= startedAfter)
+        if (url.searchParams.get('order') === 'asc') rows.sort((left, right) => left.created - right.created)
+        if (url.searchParams.get('order') === 'desc') rows.sort((left, right) => right.created - left.created)
+        const limitValue = url.searchParams.get('limit')
+        const pageLimit = limitValue === null ? 100 : Number(limitValue)
+        if (!Number.isInteger(pageLimit) || pageLimit <= 0 || pageLimit > 1000) return json(response, { code: 400, message: 'Invalid limit' }, 400)
+        const cursor = url.searchParams.get('nextToken')
+        const offset = cursor === null || cursor === undefined || cursor === '' ? 0 : Number(cursor)
+        if (!Number.isInteger(offset) || offset < 0) return json(response, { code: 400, message: 'Invalid nextToken' }, 400)
+        const page = rows.slice(offset, offset + pageLimit).map(view), end = offset + pageLimit
+        return json(response, page, 200, end < rows.length ? { 'x-next-token': String(end) } : {})
+      }
       const snapshot = /^\/sandboxes\/([^/]+)\/snapshots$/.exec(path)
       if (snapshot && method === 'POST') {
         const sandbox = current(snapshot[1])

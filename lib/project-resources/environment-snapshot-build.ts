@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg'
 import { readEnv } from '@/lib/env/server'
 import { workspacePool } from '@/lib/workspace-db'
 import { withDirectSession } from '@/lib/db/direct-session'
-import { environmentSnapshotApiKey, environmentSnapshotScope } from '@/lib/secrets/e2b-runtime'
+import { environmentSnapshotApiKey, environmentSnapshotScope, verifiedRuntimeTemplate } from '@/lib/secrets/e2b-runtime'
 import { bootstrapOfficialInstance, isOfficialE2BTemplate } from '@/lib/computer/official-runtime'
 import { quoteShell } from '@/lib/computer/registration-command'
 import { serverFlagEnabled } from '@/lib/posthog-server'
@@ -206,6 +206,7 @@ export async function buildEnvironmentSnapshot(
         await client.query("UPDATE environment_snapshots SET state='outdated' WHERE id=$1", [id])
         return row
       }
+      if (!verifiedRuntimeTemplate(row.templateId)) throw new Error('Verified additive runtime template required')
       stage('create')
       const connection = options(row.providerScope)
       // A lost snapshot response is recovered by its unique build name; never
