@@ -169,15 +169,14 @@ test('dispatch_task automations run as their creator through the existing create
     assert.equal(Number((await fixture.query(`SELECT count(*) FROM coordinator_events WHERE "dedupeKey"=$1`, [`schedule_result:${run.id}`])).rows[0].count), 1)
   })
 
-  await t.test('the Coordinator takes the request when no Bot is named', async () => {
+  await t.test('the existing default Bot takes the request when no Bot is named', async () => {
     const { schedule } = await create(definition(null))
     const { occurrence: started } = await runNow(schedule)
     await tick()
     const run = await occurrence(started.id)
     assert.equal(run.status, 'succeeded')
     const event = (await fixture.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [run.result!.eventId])).rows[0]
-    const coordinator = (await fixture.query('SELECT "botId" FROM coordinator_bots WHERE "ownerId"=$1 AND "workspaceId"=$2', [owner, workspace.id])).rows[0]
-    assert.equal(event.botId, coordinator.botId)
+    assert.equal(event.botId, chat, 'the first active Bot is the default when this workspace has no onboarding marker')
   })
 
   await t.test('authority is checked again at each run and a lost one fails the run with its reason', async () => {
@@ -802,9 +801,8 @@ test('dispatch_task automations run as their creator through the existing create
       page<{ schedule: Schedule & { folder: string | null; tags: string[]; webhook_key_set: boolean }; cleared: string[]; replayed: boolean }>(who, bot, { action: 'duplicate', scheduleId: original.id, targetWorkspaceId: target, requestId })
     const requestId = randomUUID()
     const here = await duplicate(workspace.id, requestId)
-    const coordinatorOf = async (workspaceId: string) => (await fixture.query('SELECT "botId" FROM coordinator_bots WHERE "ownerId"=$1 AND "workspaceId"=$2', [owner, workspaceId])).rows[0]?.botId ?? null
     assert.deepEqual([here.replayed, here.cleared, here.schedule.status, here.schedule.owner_id], [false, [], 'active', owner])
-    assert.equal(here.schedule.bot_id, await coordinatorOf(workspace.id), 'reports go to the person’s Coordinator chat there')
+    assert.equal(here.schedule.bot_id, chat, 'reports go to the person’s existing default Bot there')
     assert.deepEqual([here.schedule.folder, here.schedule.tags, here.schedule.webhook_key_set], ['CI', ['nightly'], false], 'organize is kept; the webhook key is not')
     assert.notEqual(here.schedule.id, original.id)
     const again = await duplicate(workspace.id, requestId)
@@ -818,7 +816,7 @@ test('dispatch_task automations run as their creator through the existing create
     assert.equal(copied.workspace_id, other.id)
     assert.equal(copied.definition.environmentId, undefined)
     assert.equal((copied.definition.task as { botId: string | null }).botId, null)
-    assert.equal(away.schedule.bot_id, await coordinatorOf(other.id), 'reports go to the person’s chat in the target workspace')
+    assert.equal(away.schedule.bot_id, (await fixture.query('SELECT id FROM bots WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL', [owner,other.id])).rows[0].id, 'reports go to the person’s chat in the target workspace')
 
     const foreign = await seedWorkspace(fixture, member, [{ userId: member, role: 'admin' }])
     await assert.rejects(duplicate(foreign.id), /scheduleWorkspaceAccessDenied/, 'only a workspace the person is an active member of')

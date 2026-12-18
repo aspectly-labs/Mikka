@@ -58,7 +58,7 @@ test('a draft PR fails the aggregate before it reads any result', () => {
   assert.match(draft.run, /exit 1/)
 })
 
-const outputs = { docs_only: 'false', core: 'true', integration: 'true', source: 'true', daemon: 'true', desktop: 'true', analytics: 'true', db: 'true' }
+const outputs = { docs_only: 'false', core: 'true', integration: 'true', source: 'true', daemon: 'true', desktop: 'true', analytics: 'true', db: 'true', reused_run: '' }
 const context = (event, extra = {}) => ({
   github: { event_name: event, base_ref: event === 'pull_request' ? 'main' : '', ref: event === 'pull_request' ? 'refs/pull/1/merge' : 'refs/heads/main',
     repository_id: '1427517699', repository: 'aspectly-labs/Mikka', repository_owner_id: '359279274', event: { pull_request: { draft: false } } },
@@ -93,6 +93,18 @@ test('a Mergify batch draft requires combined-candidate proof and rejects each m
     for (const result of ['failure', 'cancelled', 'skipped']) {
       assert.match(problems({ ...needs, [job]: { result } }, env).join('\n'), new RegExp(`^${job}: ${result}`, 'm'))
     }
+  }
+})
+
+test('only a positive trusted docs-only decision skips Node runtime in a Mergify batch', () => {
+  for (const [docsOnly, expected] of [['true', 'skipped'], ['false', 'success'], ['', 'success']]) {
+    const ctx = context('pull_request', { mergify_batch: 'true', docs_only: docsOnly })
+    ctx.github.event.pull_request.draft = true
+    const { needs, env } = simulate(ctx)
+    assert.equal(needs['runtime-compatibility-checks'].result, expected)
+    assert.equal(problems(needs, env).length, 0)
+    assert.equal(needs['candidate-checks'].result, 'success')
+    assert.equal(needs['browser-tests-full'].result, 'success')
   }
 })
 
@@ -139,4 +151,23 @@ test('the command line exits non-zero on a problem and writes the summary', () =
   const unreadable = spawnSync(process.execPath, [script], { env: { PATH: process.env.PATH, CI_OK_NEEDS: 'not json' }, encoding: 'utf8' })
   assert.equal(unreadable.status, 1)
   assert.match(report({ changes: { result: 'success' } }, { CI_OK_EXPECT_CHANGES: 'true' }).summary, /\| changes \| yes \| success \|/)
+})
+
+test('a valid reuse receipt only replaces duplicate lanes on main push', () => {
+  const lanes = ['ui-policy-full', 'ui-policy-integrations', 'browser-tests-full']
+  const push = simulate(context('push', { reused_run: '43' }))
+  for (const lane of lanes) assert.equal(push.needs[lane].result, 'skipped')
+  assert.equal(push.needs['cloud-secret-access'].result, 'success')
+  assert.equal(push.needs['source-checks'].result, 'success')
+  assert.equal(push.needs['daemon-checks'].result, 'success')
+  assert.equal(push.needs['browser-tests'].result, 'success')
+  assert.deepEqual(problems(push.needs, push.env), [])
+  const noProof = simulate(context('push', { reused_run: '' }))
+  for (const lane of lanes) assert.equal(noProof.needs[lane].result, 'success')
+  assert.deepEqual(problems(noProof.needs, noProof.env), [])
+  for (const evt of ['pull_request', 'merge_group', 'schedule']) {
+    const fallback = simulate(context(evt, { reused_run: '43', mergify_batch: evt === 'pull_request' ? 'true' : '' }))
+    for (const lane of lanes) assert.equal(fallback.needs[lane].result, 'success')
+    assert.deepEqual(problems(fallback.needs, fallback.env), [])
+  }
 })

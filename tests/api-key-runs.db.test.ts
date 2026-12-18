@@ -15,7 +15,7 @@ import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRON
 import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { apiKeyHarnesses } from '../lib/model-api-key-providers'
-import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
@@ -94,7 +94,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
     workspaces.push(ws.id)
     await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\')', [ws.id])
-    const botId = await seedBot(pool, ws.id, id)
+    const botId = await seedBoundBot(pool, ws.id, id)
     const issueId = await task(id, ws.id)
     const remote = `https://github.com/mikka-ci/api-key-runs-${randomUUID()}.git`
     // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
@@ -109,7 +109,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     return { id, workspaceId: ws.id, botId, issueId, remote, deviceId, agents, token }
   }
   const definition = async (runId: string) => (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])).rows[0].agentDefinition
-  const claim = (deviceId: string, runId: string, token: string, credentialHeader = true, environmentHeader = false, origin = 'https://mikka.test', loopbackCapability = true, extraHeaders: Record<string, string> = {}) => claimRoute.POST(new Request(`${origin}/v1/devices/${deviceId}/runs/${runId}/claim`, {
+  const claim = (deviceId: string, runId: string, token: string, credentialHeader = true, environmentHeader = true, origin = 'https://mikka.test', loopbackCapability = true, extraHeaders: Record<string, string> = {}) => claimRoute.POST(new Request(`${origin}/v1/devices/${deviceId}/runs/${runId}/claim`, {
     method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${token}`, [REPO_ORIGIN_HEADER]: '1', ...(credentialHeader ? { [MODEL_CREDENTIAL_HEADER]: '1' } : {}), ...(loopbackCapability ? { [MODEL_GATEWAY_LOOPBACK_HEADER]: '1' } : {}), ...(environmentHeader ? { [PROJECT_ENVIRONMENT_HEADER]: '1' } : {}), ...extraHeaders },
   }), { params: Promise.resolve({ deviceId, runId }) })
   const assertGatewayCredential = async (assignment: Pick<RunAssignment, 'runId' | 'model' | 'modelCredential'>, protocol: 'anthropic' | 'openai', secret: string, origin = 'https://mikka.test') => {
@@ -160,9 +160,9 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const control = { kind: 'plan', task: 'Sketch the check' }
     await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='device_lost',"finishedAt"=now(),
       "agentDefinition"=jsonb_set("agentDefinition",'{followUpControl}',$2::jsonb) WHERE id=$1`, [first.runId, JSON.stringify(control)])
-    const retry = await queueRun(p.id, params, p.botId)
+    const retry = await queueRun(p.id, { ...params, threadRunId: first.runId }, p.botId)
     await pool.query(`UPDATE agent_runs SET "retryOf"=$2,"continuesRunId"=NULL WHERE id=$1`, [retry.runId, first.runId])
-    const response = await claim(p.deviceId, retry.runId, p.token, true, false, undefined, true, { [RECOVERY_WORKTREE_HEADER]: '1' })
+    const response = await claim(p.deviceId, retry.runId, p.token, true, true, undefined, true, { [RECOVERY_WORKTREE_HEADER]: '1' })
     assert.equal(response.status, 200, await response.clone().text())
     const assignment = runAssignmentSchema.parse(await response.json())
     assert.deepEqual(assignment.followUpControl, control)
@@ -348,7 +348,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await (await import('../lib/resource-access/projects')).registerProjectAccess(p.id, projectId, p.workspaceId)
       await seedProjectTasks(pool, projectId, [p.issueId, changedIssue, revokedIssue])
       await assignTaskEnvironment(pool, p.id, p.workspaceId, [p.issueId, changedIssue, revokedIssue], environment.id)
-      const queue = (issueId: string) => queueRun(p.id, { issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, p.botId)
+      const environmentBot = await seedBoundBot(pool, p.workspaceId, p.id, { environmentId: environment.id })
+      const queue = (issueId: string) => queueRun(p.id, { issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, environmentBot)
       const persisted = async (runId: string) => ({
         run: (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [runId])).rows[0],
         tokens: (await pool.query('SELECT * FROM run_tokens WHERE "runId"=$1 ORDER BY id', [runId])).rows,
@@ -459,7 +460,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.ok(rows.every(row => row.botId === null), 'backfill never rewrites a frozen execution identity, even in its own tenant')
     assert.deepEqual(new Set(rows.map(row => row.workspaceId)), new Set([p.workspaceId, personal]))
     await assert.rejects(pool.query(`update agent_runs set "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,workspaceId}',to_jsonb($2::text)) where id=$1`, [runId, personal]), /taskWorkspaceMismatch/)
-    const foreignBot = await seedBot(pool, personal, p.id)
+    const foreignBot = await seedBoundBot(pool, personal, p.id)
     await assert.rejects(queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, foreignBot), { code: 'runInvalid' })
     assert.equal((await pool.query('select count(*)::int as n from agent_runs where "userId"=$1', [p.id])).rows[0].n, 2)
     const accepted = await claim(p.deviceId, runId, p.token)
@@ -598,12 +599,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         const key = await addKey(p.id, 'anthropic', secret, ['key-model-a'])
         const { runId } = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a', apiKeyId: key.id }, p.botId)
         if (allowed) {
-          const old = await claim(p.deviceId, runId, p.token, true, false, origin, false)
+          const old = await claim(p.deviceId, runId, p.token, true, true, origin, false)
           assert.equal(old.status, 409)
           assert.equal((await old.json()).code, 'daemonUpgradeRequired')
           assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runId])).rows[0].status, 'queued')
         }
-        const response = await claim(p.deviceId, runId, p.token, true, false, origin), body = await response.text()
+        const response = await claim(p.deviceId, runId, p.token, true, true, origin), body = await response.text()
         assert.ok(!body.includes(secret))
         if (allowed) {
           assert.equal(response.status, 200, body)
@@ -630,7 +631,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const savedOrigin = process.env.BETTER_AUTH_URL
     try {
       process.env.BETTER_AUTH_URL = 'http://127.0.0.1:3000'
-      const response = await claim(thread.deviceId, runId, thread.token, true, false, process.env.BETTER_AUTH_URL)
+      const response = await claim(thread.deviceId, runId, thread.token, true, true, process.env.BETTER_AUTH_URL)
       assert.equal(response.status, 409)
       const body = await response.text()
       assert.equal(JSON.parse(body).code, 'apiKeyUnavailable')

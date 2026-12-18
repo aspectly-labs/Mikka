@@ -1,0 +1,81 @@
+import 'server-only'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { PoolClient, QueryResultRow } from 'pg'
+import type { WorkVisibility } from '@mikka/protocol/work-visibility'
+import { agentRuns, bots, issues, coordinatorMessages } from '../db/schema'
+
+type Query = Pick<PoolClient, 'query'>
+type Actor = {userId: string; workspaceId: string}
+type Owner = {ownerId: string; workspaceId: string}
+const dialect = new PgDialect()
+function rows<T extends QueryResultRow>(q: Query, statement: SQL) {
+  const compiled = dialect.sqlToQuery(statement)
+  return q.query<T>(compiled.sql, compiled.params)
+}
+
+// The caller supplies the same authenticated scope and, when locking, the same
+// transaction as the write. No Bot name or first-Bot marker confers authority.
+
+export function archiveBotInScope(q: Query, owner: Owner, botId: string, archived: boolean) {
+  return rows<{id: string}>(q, sql`UPDATE ${bots} SET "archivedAt"=CASE WHEN ${archived}::boolean THEN COALESCE("archivedAt", now()) ELSE NULL END, "updatedAt"=now()
+      WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid
+      RETURNING id`)
+}
+
+export function lockOwnedBot(q: Query, owner: Owner, botId: string) {
+  return rows<{id: string}>(q, sql`SELECT id FROM ${bots} WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid FOR UPDATE`)
+}
+
+export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: string) {
+  const { rows: [bot] } = await rows<{environmentId: string | null}>(q, sql`SELECT "environmentId" FROM ${bots}
+    WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid AND "archivedAt" IS NULL`)
+  return bot
+}
+
+export function readDefaultBot(q: Query, actor: Actor) {
+  return rows<{botId: string}>(q, sql`SELECT b.id AS "botId" FROM ${bots} b
+    LEFT JOIN coordinator_bots c ON c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId"
+    WHERE b."ownerId"=${actor.userId} AND b."workspaceId"=${actor.workspaceId} AND b."archivedAt" IS NULL
+    ORDER BY (c."botId" IS NOT NULL) DESC, b."createdAt", b.id LIMIT 1`)
+}
+
+export function lockFreshBotOrRootThreadVisibility(q: Query, actor: Actor, resource: {kind: 'bot' | 'thread'; id: string}) {
+  return rows<{visibility: WorkVisibility}>(q, sql`SELECT p.visibility FROM resource_access_policies p
+    WHERE p.kind=${resource.kind} AND p.id=${resource.id} AND p."ownerId"=${actor.userId} AND p."workspaceId"=${actor.workspaceId}
+      AND p.provenance='created' AND p.revision=1 AND p."createdAt"=transaction_timestamp()
+      AND p.visibility IN ('private','shared') AND p."parentKind" IS DISTINCT FROM 'thread'
+      AND ((p.kind='bot' AND EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=p.id AND b."ownerId"=p."ownerId" AND b."workspaceId"=p."workspaceId"))
+        OR (p.kind='thread' AND EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r.id=p.id AND r."userId"=p."ownerId" AND r."workspaceId"=p."workspaceId"
+          AND r.kind='implement' AND r."retryOf" IS NULL AND r."continuesRunId" IS NULL)))
+    FOR UPDATE OF p`)
+}
+
+export function readBotsKeptAfterDeletion(q: Query, userId: string, solo: string[]) {
+  return rows<{id: string}>(q, sql`select b.id from ${bots} b where b."ownerId" = ${userId} and not (b."workspaceId" = any(${sql.param(solo)}::uuid[]))
+     order by b.id`)
+}
+
+export function lockRunsKeptAfterDeletion(q: Query, userId: string, solo: string[], keptIssueIds: string[], keptBotIds: string[]) {
+  return rows<{id: string; agentId: string}>(q, sql`select r.id,r."agentId" from ${agentRuns} r
+     where r."issueId" = any(${sql.param(keptIssueIds)}::uuid[])
+        or (r."userId" = ${userId} and r."workspaceId" is not null and not (r."workspaceId" = any(${sql.param(solo)}::uuid[])))
+        or r."botId" = any(${sql.param(keptBotIds)}::uuid[])
+     order by r.id for update of r`)
+}
+
+export function readProjectedBotOutcome<T extends QueryResultRow>(q: Query, scope: {ownerId: string; workspaceId: string; botId: string | null}, input: {sessionId: string; turnId: string}, streamId: string) {
+  return rows<T>(q, sql`SELECT e.id AS "sourceId",e.kind,e.tier,e."runId",e."issueId",
+      jsonb_build_object('telegram', e.payload->'telegram', 'verificationCode', e.payload#>'{assessment,verificationCode}') AS payload,m.message,
+      i."userId" AS "issueOwner",i."workspaceId" AS "issueWorkspace",i."ownershipState",
+      jsonb_build_object('type', 'doc', 'attrs', i.content->'attrs') AS "issueContent"
+      FROM eve_sessions s JOIN ${bots} b ON b.id=s.bot_id AND b."ownerId"=s.owner_id AND b."workspaceId"=s.workspace_id
+      JOIN eve_turn_sources t ON t.session_id=s.session_id AND t.turn_id=${input.turnId}
+      JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=s.owner_id AND e."botId"=s.bot_id AND e."deliveredAt" IS NOT NULL
+        AND e.payload->>'source' IS DISTINCT FROM 'schedule_due'
+      JOIN eve_projection_receipts p ON p.session_id=s.session_id AND p.event_key=t.turn_id
+      JOIN ${coordinatorMessages} m ON m."userId"=s.owner_id AND m."botId"=s.bot_id AND m.message->>'mikkaStreamId'=${streamId} AND m.message->>'role'='assistant'
+      LEFT JOIN ${issues} i ON i.id=e."issueId"
+      WHERE s.session_id=${input.sessionId} AND s.owner_id=${scope.ownerId} AND s.bot_id=${scope.botId} AND s.workspace_id=${scope.workspaceId} AND s.surface='web'
+      ORDER BY m.position DESC LIMIT 1`)
+}

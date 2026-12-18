@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {afterEach, before, beforeEach, mock, test} from 'node:test'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { cloudCheckout, cloudRunInsert, legacyThreadBot, queueSql, type QueueQuery } from '../../tests/support/cloud-queue-sql'
+import { cloudCheckout, cloudRunInsert, cloudWorkThread, queueSql, type QueueQuery } from '../../tests/support/cloud-queue-sql'
 import type { PoolClient } from 'pg'
 import {defaultRunPolicy} from '@mikka/protocol/agent-policy'
 import {REPO_ORIGIN_HEADER, CUSTOM_TASK_BRANCH_HEADER, RUN_CREDENTIALS_HEADER} from '@mikka/protocol/device'
@@ -277,6 +277,7 @@ const assertCliPolicy=(body:{policy:ReturnType<typeof defaultRunPolicy>;policyRe
 const queueRepository={repoPath:'v2/gitlab.com/example/repo',remoteUrl:'https://gitlab.com/example/repo.git',baseBranch:'main'}
 function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown>) {
  const calls:{sql:string;args:unknown[]}[]=[]
+ const thread=cloudWorkThread({botId,workspaceId:workspace,ownerId:owner,issueId,environmentId:randomUUID()})
  let insertedDefinition:string|undefined
  let connected=false,transactionOpen=false,insertedRunId:string|undefined,connections=0,releases=0
  const client={
@@ -329,9 +330,9 @@ function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown
     assert.deepEqual(args,[repoId,owner]);assert.equal(queueRepository.repoPath.startsWith('v2/github.com/'),false)
     return fixtureRows([])
    }
-   const bot=legacyThreadBot(raw,args,botId,workspace)
-   if(bot)return bot
-   const run=cloudRunInsert(sql,args)
+   const work=thread.query(raw,args)
+   if(work)return work
+   const run=cloudRunInsert(sql,args,thread.id)
    if(run){
     assert.equal(insertedRunId,undefined);assert.equal(args.length,19);assert.match(String(run.id),/^[0-9a-f-]{36}$/)
     assert.deepEqual([run.userId,run.issueId,run.agentId,run.deviceId,run.deviceRepoId,run.baseBranch],[owner,issueId,agentId,deviceId,repoId,queueRepository.baseBranch])

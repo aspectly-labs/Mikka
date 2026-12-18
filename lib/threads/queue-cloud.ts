@@ -100,11 +100,12 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
     (repo.remoteUrl ? !repositoryBindingMatches(repo.repoPath, repo.remoteUrl) || repo.repoPath !== snapshot.repositoryKey
       : snapshot.repositoryKey !== null || repo.localPath !== null || repo.repoPath !== `thread:${input.threadId}`))
     throw new ActionFailureError('threadCannotContinue')
-  const { canReuseStandaloneMachine } = await import('@/lib/cloud-computer/thread-machines')
-  if (!await canReuseStandaloneMachine(client, input, sourceId, 'followup')) throw new ActionFailureError('threadCannotContinue')
+  const { reusableStandaloneMachineBot } = await import('@/lib/cloud-computer/thread-machines')
+  const runtimeBotId = await reusableStandaloneMachineBot(client, input, sourceId, 'followup')
+  if (!runtimeBotId) throw new ActionFailureError('threadCannotContinue')
   const identity = await revalidateExecutionIdentity(client, run)
   if (identity?.workspaceId !== input.workspaceId) throw new ActionFailureError('threadCannotContinue')
-  return { run, repo, definition, snapshot }
+  return { run, repo, definition, snapshot, runtimeBotId }
 }
 
 async function firstCheckout(client: PoolClient, input: StandaloneAdmission, deviceId: string, key: string | null) {
@@ -130,12 +131,12 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
   return withDatabaseClient(client, async () => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
     await lockExecutionThread(input)
-    const botId = input.botId ?? await ensureCoordinatorBot(pool, input, client).catch((cause: unknown) => {
+    const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
+    const botId = previous?.runtimeBotId ?? input.botId ?? await ensureCoordinatorBot(pool, input, client).catch((cause: unknown) => {
       if (!input.sourceRun && !input.review && cause instanceof ActionFailureError && cause.code === 'projectResourceConflict')
         throw new StandaloneCloudEnvironmentRequired(cause)
       throw cause
     })
-    const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
     const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
       previous || input.review ? inArray(agentRuns.status, UNFINISHED_RUN_STATUSES) : undefined,

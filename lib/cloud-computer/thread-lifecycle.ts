@@ -376,7 +376,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       if (!row.operationId) throw new Error('Missing machine operation')
       const { failUnclaimedCloudStart } = await import('../run-leases')
       const ended = await failUnclaimedCloudStart(actor, runId, new Error('Cloud machine unavailable'), {
-        epoch: row.epoch, reconcileId: token, sandboxId: row.sandboxId, operationId: row.operationId,
+        kind: 'missing', epoch: row.epoch, reconcileId: token, sandboxId: row.sandboxId, operationId: row.operationId,
       })
       return ended ? false : finish(observed, deps.now() + CLAIM_MS)
     }

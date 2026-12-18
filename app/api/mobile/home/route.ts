@@ -65,7 +65,7 @@ export const GET = defineRoute(
       workspaces: workspace.choices,
       bots: botRows.map(bot => ({ ...bot, line: homeLine(chats[bot.id]?.line), at: chats[bot.id]?.at ?? null, working: chats[bot.id]?.working ?? false,
         unreadCount: (chats[bot.id]?.unreadCount ?? 0) + (sidebar[bot.id]?.unreadCount ?? 0),
-        pinned: preferences[bot.id]?.pinned ?? bot.coordinator, waiting: waiting.get(bot.id) ?? 0, ...own(bot.id) })),
+        pinned: preferences[bot.id]?.pinned ?? false, waiting: waiting.get(bot.id) ?? 0, ...own(bot.id) })),
       // The person's own state for each group chat they changed on the home list, by conversation id.
       groupPreferences: Object.fromEntries(Object.entries(preferences).filter(([key]) => !botIds.has(key) && /^[0-9a-f-]{36}$/i.test(key))
         .map(([key, preference]) => [key, { pinned: preference.pinned, ...own(key) }])),

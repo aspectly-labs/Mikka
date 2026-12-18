@@ -557,14 +557,16 @@ test('forkNote resolves web-submitted user messages by submissionId and cuts off
   // Branch from web-submitted user message (identified by submissionId UUID, even when caller anchors on run2).
   const fromUserNote = await forkNote(pool, owner.id, chain, { runId: run2, itemId: req1Id }, 'full', 'Take another route')
   assert.ok(fromUserNote, 'forkNote must resolve user message by submissionId across multi-attempt chain')
-  assert.match(fromUserNote, /User follow-up in attempt 1/)
-  assert.doesNotMatch(fromUserNote, /Attempt 2 secret later reply/)
+  assert.equal(fromUserNote.sourceRunId, run1)
+  assert.match(fromUserNote.note, /User follow-up in attempt 1/)
+  assert.doesNotMatch(fromUserNote.note, /Attempt 2 secret later reply/)
 
   // Branch from attempt 1 agent message (scoped with run1 UUID even when caller passes run2).
   const fromAgentNote = await forkNote(pool, owner.id, chain, { runId: run2, itemId: `text:${run1}:r1-a1` }, 'full', 'Try alternative fix')
   assert.ok(fromAgentNote, 'forkNote must resolve run-scoped earlier attempt agent message')
-  assert.match(fromAgentNote, /Attempt 1 reply/)
-  assert.doesNotMatch(fromAgentNote, /Attempt 2 secret later reply/)
+  assert.equal(fromAgentNote.sourceRunId, run1)
+  assert.match(fromAgentNote.note, /Attempt 1 reply/)
+  assert.doesNotMatch(fromAgentNote.note, /Attempt 2 secret later reply/)
 })
 
 test('deviceWork correlates run_messages to owner coordinator_events without dropping control or bleeding across tenants', async () => {

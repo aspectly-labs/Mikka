@@ -6,7 +6,7 @@ import yaml from 'js-yaml'
 const readWorkflow = name => readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8')
 const parseWorkflow = name => yaml.load(readWorkflow(name))
 
-test('desktop.yml caches pnpm store, native debs, Playwright headless shell and Electron without PR cache writes or orphaned backend archive', () => {
+test('desktop.yml caches pnpm store, Playwright headless shell and Electron without PR cache writes or orphaned backend archive', () => {
   const source = readWorkflow('desktop.yml')
   const workflow = parseWorkflow('desktop.yml')
 
@@ -29,7 +29,6 @@ test('desktop.yml caches pnpm store, native debs, Playwright headless shell and 
       `desktop.yml smoke must restore ${prefix}`,
     )
   }
-  assert.ok(smokeSteps.some(s => s.uses?.startsWith('actions/cache/restore@') && s.with?.path === '~/native-debs'))
 
   // Every cache save in desktop.yml must be gated to main or merge_group (no per-PR cache writes).
   for (const step of [...checksSteps, ...smokeSteps]) {
@@ -41,16 +40,31 @@ test('desktop.yml caches pnpm store, native debs, Playwright headless shell and 
   const sysDeps = smokeSteps.find(s => s.name === 'Install Chromium and desktop X11 system dependencies')
   assert.ok(sysDeps)
   assert.ok(sysDeps['timeout-minutes'] <= 8, 'system dependency apt step must have a bounded timeout')
+  assert.ok(!source.includes('native-debs'), 'do not replay system packages from the cache on the desktop smoke runner')
+  assert.match(sysDeps.run, /playwright install-deps chromium/)
+  assert.match(sysDeps.run, /apt-get .* install -y --no-install-recommends/)
   assert.match(sysDeps.run, /Acquire::Retries=3/)
   assert.match(sysDeps.run, /Acquire::http::Timeout=10/)
   assert.match(sysDeps.run, /Acquire::https::Timeout=10/)
-  assert.match(sysDeps.run, /--no-install-recommends/)
-  assert.match(sysDeps.run, /dpkg -i/)
 
   const shellStep = smokeSteps.find(s => s.name === 'Install Playwright Chromium headless shell')
   assert.ok(shellStep)
   assert.match(shellStep.run, /playwright install --only-shell chromium/)
   assert.ok(!shellStep.run.includes('--with-deps'), 'headless shell step must not re-run apt')
+})
+
+test('desktop E2E setup owns the one tracked migration application before real Electron acceptance', () => {
+  const workflow = parseWorkflow('desktop.yml')
+  const steps = workflow.jobs.smoke.steps
+  assert.equal(steps.some(step => step.run?.trim() === 'pnpm migrate'), false)
+  const setupSteps = steps.filter(step => step.run === 'pnpm test:e2e:setup')
+  assert.equal(setupSteps.length, 1)
+  const setup = steps.indexOf(setupSteps[0])
+  const build = steps.findIndex(step => step.run === 'pnpm build:app')
+  assert.ok(setup >= 0 && setup < build)
+  const source = readFileSync(new URL('../setup-e2e-db.mjs', import.meta.url), 'utf8')
+  assert.match(source, /execFileSync\(process.execPath, \['scripts\/migrate.mjs'\]/)
+  assert.match(source, /assert.deepEqual\(applied, expected,/)
 })
 
 test('candidate-checks apt-get jobs cache native debs with bounded timeouts and retry/timeout options', () => {

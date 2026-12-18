@@ -5,7 +5,7 @@ import type { UsableApiKey } from './model-api-keys'
 import { ActionFailureError } from './action-error'
 import type { ProjectExecutionSnapshot } from './project-resources/contracts'
 import type { ProjectExecutionInput } from './project-resources/store'
-import { cloudCheckout, cloudRunInsert, legacyThreadBot, queueSql, type QueueQuery } from '../tests/support/cloud-queue-sql'
+import { cloudCheckout, cloudRunInsert, cloudWorkThread, queueSql, type QueueQuery } from '../tests/support/cloud-queue-sql'
 
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const key = (n: number, models: string[], provider: UsableApiKey['provider'] = 'anthropic'): UsableApiKey => ({ id: id(n), ownerId: 'alice', mine: true, provider, name: null, last4: '1234', baseUrl: null, protocol: 'anthropic', responsesApi: true, models, modelsError: null })
@@ -186,6 +186,7 @@ test('an exhausted shared subscription respects disabled paid fallback', async (
 /** Real queue admission and credential selection; only storage reads/writes are replaced. */
 function cloudQueueFixture() {
   const calls: { sql: string; args: unknown[] }[] = []
+  const thread = cloudWorkThread({ botId: scope.botId, workspaceId: id(2), ownerId: scope.ownerId, issueId: id(20), environmentId: id(24) })
   let definition: string | undefined
   let released = false
   const client = {
@@ -194,9 +195,9 @@ function cloudQueueFixture() {
       const sql = queueSql(raw)
       calls.push({ sql, args })
       requireFixtureProjectLease(scope.ownerId, id(2))
-      const bot = legacyThreadBot(raw, args, scope.botId, id(2))
-      if (bot) return bot
-      const run = cloudRunInsert(sql, args)
+      const work = thread.query(raw, args)
+      if (work) return work
+      const run = cloudRunInsert(sql, args, thread.id)
       if (run) {
         assert.deepEqual([run.userId, run.workspaceId, run.issueId, run.botId], [scope.ownerId, id(2), id(20), scope.botId])
         assert.equal(definition, undefined)
