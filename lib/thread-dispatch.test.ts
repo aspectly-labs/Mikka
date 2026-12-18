@@ -150,6 +150,17 @@ test('primary task thread predicate excludes fork and side sibling threads while
   assert.match(currentTaskThreadRunSql, /threadRelation" IS DISTINCT FROM 'fork'/)
 })
 
+test('a follow-up refresh keeps the checkout pinned without an Environment, including a null branch', async () => {
+  const { continuationCheckout } = await import('./project-resources/continuation-environment')
+  const target = { baseBranch: 'main', sourceBranch: 'candidate-sha', sourceExecution: { baseBranch: 'release', environment: null } }
+  assert.deepEqual(continuationCheckout(target, true), {
+    environmentId: null, preserveChosen: false, frozenCheckout: true, baseBranch: 'release',
+  })
+  assert.equal(continuationCheckout({ ...target, sourceExecution: { baseBranch: null, environment: null } }, true).baseBranch, null)
+  assert.equal(continuationCheckout({ ...target, sourceExecution: null }, false).baseBranch, 'candidate-sha')
+  assert.equal(continuationCheckout({ ...target, sourceExecution: null }, true).baseBranch, 'main')
+})
+
 test('resolveContinuationEnvironment pins existing threads to their immutable Environment (#4073)', async () => {
   const { resolveContinuationEnvironment } = await import('./project-resources/continuation-environment')
   // Thread admitted with env-a stays pinned to env-a and refreshes in-place revisions when refreshTaskEnvironment is true.

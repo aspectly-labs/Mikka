@@ -28,7 +28,7 @@ export const CASES = Object.freeze([
   { id: 'official_codex', model: 'gpt-6-luna', provider: 'codex', harness: 'codex', kind: 'subscription' },
 ])
 const ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
-  setProjectIssues: 'projects.setProjectIssues', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' })
+  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' })
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value)
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
 const digest = value => createHash('sha256').update(value).digest('hex')
@@ -529,7 +529,8 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       check(uuid(issue?.id) && issue.userId === ownerId && issue.title === marker && issue.scope === 'personal'
         && issue.linearTargetVerified !== true, 'issue_scope', 'failed')
       result.issueId = issue.id
-      await action('setProjectIssues', [{ id: project.id, revision: project.revision, issueIds: [issue.id] }])
+      const moved = await action('moveIssueToProject', [{ issueId: issue.id, revision: issue.revision, projectId: project.id, workspaceId }])
+      check(moved.issue?.id === issue.id && moved.issue.projectId === project.id, 'structure_missing', 'failed')
       const linked = await action('listProjects', [])
       check(Array.isArray(linked) && linked.filter(value => value.issueIds?.includes(issue.id)).length === 1
         && linked.some(value => value.id === project.id && value.userId === ownerId && value.issueIds.length === 1 && value.issueIds[0] === issue.id),

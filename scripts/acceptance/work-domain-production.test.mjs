@@ -10,10 +10,10 @@ import { CASES, ORIGIN, caseDocument, caseFingerprint, domainOptions, publicFail
 process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
 
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
-const workspaceId = id(1), personalId = id(2), projectId = id(3), environmentId = id(4), botId = id(5)
+const workspaceId = id(1), personalId = id(2), environmentId = id(4), botId = id(5)
 const ownerId = 'PRIVATE_SHARED_ACCOUNT', adminId = 'PRIVATE_SHARED_ADMIN', sha = 'a'.repeat(40)
 const source = item => id(item.id === 'claude' ? 40 : 41)
-const scope = () => ({ workspaceId, projectId, environmentId, repositoryKey: 'v2/github.com/alexj11324/mikka', botId,
+const scope = () => ({ workspaceId, environmentId, repositoryKey: 'v2/github.com/alexj11324/mikka', botId,
   models: { claude: { connectionId: id(40) }, codex: { connectionId: id(41) } } })
 const env = (mode = 'preflight', selected = null) => ({ GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'alexj11324/Mikka', GITHUB_REPOSITORY_ID: '1427517699', GITHUB_REPOSITORY_OWNER_ID: '183887963',
   GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_SHA: sha, DOMAIN_MODEL_SHA: sha,
@@ -37,8 +37,9 @@ test('workflow-only exact SHA and explicit strict scope fail before credentials'
   assert.throws(() => domainOptions(env('candidate')), { code: 'mode_invalid' })
   for (const change of [{ DOMAIN_OTHER_AUDIT_SHA: sha }, { DOMAIN_OTHER_AUDIT_LEASE: 'true' }])
     assert.throws(() => domainOptions({ ...env(), ...change }), { code: 'inputs_conflict' })
-  assert.throws(() => domainOptions(env('provision', scope())), { code: 'scope_invalid' })
-  for (const selected of [{ ...scope(), prompt: 'arbitrary' }, { ...scope(), projectId: 'name' },
+  assert.throws(() => domainOptions(env('provision', scope())), { code: 'mode_invalid' })
+  assert.throws(() => domainOptions(env('active', { ...scope(), environmentId: undefined })), { code: 'scope_required' })
+  for (const selected of [{ ...scope(), prompt: 'arbitrary' }, { ...scope(), projectId: id(3) },
     { ...scope(), repositoryKey: 'v2/github.com/../mikka' }, { ...scope(), models: { ...scope().models, deepseek: {} } },
     { ...scope(), models: { claude: { connectionId: id(40), model: 'pro' }, codex: scope().models.codex } }])
     assert.throws(() => domainOptions(env('active', selected)), { code: 'scope_invalid' })
@@ -68,24 +69,22 @@ test('useful titles remain clean while deterministic internal metadata binds SHA
   assert.match(JSON.stringify(a.content), /实际 checkout commit/)
   assert.ok(!CASES[0].title.includes(sha))
   assert.notEqual(a.fingerprint, caseFingerprint({ ...options, sha: 'b'.repeat(40) }, CASES[0]))
-  assert.notEqual(a.fingerprint, caseFingerprint({ ...options, scope: { ...scope(), projectId: id(99) } }, CASES[0]))
+  assert.notEqual(a.fingerprint, caseFingerprint({ ...options, scope: { ...scope(), environmentId: id(99) } }, CASES[0]))
   assert.notEqual(a.fingerprint, caseFingerprint(options, CASES[1]))
 })
 
-function fixture({ badProject = false, badEnvironment = false, unsafeProfile = false, paidFallback = false,
+function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback = false,
   quotaCase, refuseCase, wrongRunModel = false, failMachine = false, changedBuild = false,
-  emptyDomain = false, workspaceRole = 'member', loseEnvironmentResponse = false, uncertainDispatch, keyCatalog, settledBusinessStatus = 'todo',
+  uncertainDispatch, keyCatalog, settledBusinessStatus = 'todo',
   missingSource, chatModel = 'claude', foreignRun = false, foreignEpoch = false, changedEpoch = false,
   loseProfileResponse = false, failProfileRecovery = false, dispatchAdvanceMs = 0, foreignProducerProfile = false,
   missingDispatchReference = false, foreignDispatchEvent = false, requestKeyPreview = false, presentationOverride = {} } = {}) {
   const calls = [], issues = [], profiles = [], runs = [], factories = [], machineEnds = []
-  const projects = emptyDomain ? [] : [{ id: projectId, workspaceId: badProject ? id(99) : workspaceId, revision: 1,
-    archivedAt: null, name: 'PRIVATE_PROJECT_NAME', userId: ownerId, leadUserId: ownerId, memberIds: [ownerId], issueIds: [] }]
   let workspace = personalId, selectedRun, versions = 0, elapsed = 0
   const factoryReads = new Map()
   if (unsafeProfile) profiles.push({ id: id(80), version: 1, digest: 'c'.repeat(64), enabled: true, harness: 'auto',
     model: { mode: 'inherit' }, instructions: 'PRIVATE_PROFILE_INSTRUCTIONS', archivedAt: null })
-  const environments = emptyDomain ? [] : [{ id: environmentId, workspaceId, scope: 'workspace', repositories: [{ key: scope().repositoryKey, clone: 'start', baseBranch: 'main', primary: true }], revision: 2, archivedAt: null, name: 'PRIVATE_ENVIRONMENT_NAME',
+  const environments = [{ id: environmentId, workspaceId, scope: 'workspace', repositories: [{ key: scope().repositoryKey, clone: 'start', baseBranch: 'main', primary: true }], revision: 2, archivedAt: null, name: 'PRIVATE_ENVIRONMENT_NAME',
       configuration: { runtime: 'cloud', harness: badEnvironment ? 'cursor' : 'any', setup: { approved: true, commands: ['PRIVATE_SETUP'] },
         variables: { PRIVATE_ENV: 'PRIVATE_ENV_VALUE' }, secretIds: ['PRIVATE_SECRET_REFERENCE'], repositoryKeys: [] } }]
   const resources = () => ({ policy: { mode: 'inherit', repositoryKeys: [], revision: 0 }, environments })
@@ -123,7 +122,7 @@ function fixture({ badProject = false, badEnvironment = false, unsafeProfile = f
     if (path === '/api/workspace') {
       const current = url.searchParams.get('workspace') ?? workspace
       return Response.json({ currentUserId: ownerId, workspace: { id: current, kind: current === workspaceId ? 'team' : 'personal' },
-        choices: [{ id: personalId, kind: 'personal' }, { id: workspaceId, kind: 'team' }], role: workspaceRole,
+        choices: [{ id: personalId, kind: 'personal' }, { id: workspaceId, kind: 'team' }], role: 'member',
         members: [{ userId: adminId, email: 'fixture-admin@example.invalid', role: 'admin', status: 'active' }] })
     }
     if (path === '/api/integrations/github') return Response.json({ viewerId: ownerId, connected: true,
@@ -161,7 +160,6 @@ function fixture({ badProject = false, badEnvironment = false, unsafeProfile = f
       assert.equal(body.clientContext.expectedWorkspaceId, workspaceId)
       const args = [body.message, null, url.searchParams.get('botId'), init.headers['x-mikka-submission-id'], body.clientContext.taskDestination, null, [], null, body.clientContext.profileId]
         const issue = issues.find(row => args[0].includes(row.id)); assert.ok(issue)
-        assert.ok(projects.some(row => row.id === issue.projectId))
         assert.ok(environments.some(row => row.id === issue.environmentId))
         assert.deepEqual(args[4], { kind: 'cloud' }); assert.match(args[0], /"readOnly":true/)
         const profile = profiles.find(row => row.id === args[8]); assert.ok(profile)
@@ -232,28 +230,7 @@ function fixture({ badProject = false, badEnvironment = false, unsafeProfile = f
       assert.equal(init.headers['x-mikka-rpc'], '1')
       const { action, args } = body
       if (action === 'workspace.switchWorkspace') { workspace = args[0]; return rpc({ ok: true, data: { workspaceId: workspace } }) }
-      if (action === 'projects.listWorkspaceProjects') return rpc(projects)
       if (action === 'project-resources.listProjectResources') return rpc(resources())
-      if (action === 'projects.saveProject') {
-        assert.equal(args[0].id, undefined); assert.equal(args[0].workspaceId, workspaceId)
-        assert.equal(args[0].leadUserId, ownerId); assert.deepEqual(args[0].memberIds, [ownerId])
-        const project = { ...args[0], id: id(600 + projects.length), userId: ownerId, revision: 1, issueIds: [], archivedAt: null }
-        projects.push(project); return rpc({ project })
-      }
-      if (action === 'projects.updateProjectProperties') {
-        const project = projects.find(row => row.id === args[0].id); assert.ok(project)
-        assert.equal(args[0].revision, project.revision); assert.equal(project.userId, ownerId)
-        assert.deepEqual(Object.keys(args[0].changes), ['description'])
-        Object.assign(project, args[0].changes); project.revision++; return rpc({ project })
-      }
-      if (action === 'project-resources.saveEnvironment') {
-        assert.equal(workspaceRole, 'admin'); assert.equal(args[0].id, undefined)
-        assert.deepEqual(args[0].configuration, { runtime: 'cloud', harness: 'any', variables: {}, secretIds: [] })
-        const environment = { ...args[0], id: id(700 + environments.length), revision: 1, archivedAt: null }
-        environments.push(environment)
-        if (loseEnvironmentResponse) throw new Error('PRIVATE lost response after successful create')
-        return rpc({ id: environment.id, revision: 1 })
-      }
       if (action === 'bots.listBots') return rpc([{ id: botId, name: 'PRIVATE_BOT_NAME' }])
       if (action === 'model-order.getModelOrder') return rpc({ candidates: CASES.filter(item => item.id !== missingSource).map(item => ({ harness: item.harness, model: item.model,
         source: fixed(item).source, credentialOwnerId: ownerId })), entries: [] })
@@ -265,13 +242,8 @@ function fixture({ badProject = false, badEnvironment = false, unsafeProfile = f
         assert.equal(init.headers['x-mikka-workspace-id'], workspaceId)
         const issue = { ...args[0], workspaceId: init.headers['x-mikka-workspace-id'],
           id: id(200 + issues.length), userId: ownerId, revision: 1,
-          projectId: null, identifier: 'WS-1687-' + (issues.length + 1) }
+          identifier: 'WS-1687-' + (issues.length + 1) }
         issues.push(issue); return rpc({ issue })
-      }
-      if (action === 'projects.moveIssueToProject') {
-        const issue = issues.find(row => row.id === args[0].issueId); assert.ok(issue)
-        assert.equal(args[0].workspaceId, workspaceId); assert.equal(args[0].revision, issue.revision)
-        issue.projectId = args[0].projectId; issue.revision++; return rpc({ issue })
       }
       if (action === 'environments.setTaskEnvironment') {
         const issue = issues.find(row => row.id === args[0].issueId); assert.ok(issue)
@@ -300,7 +272,7 @@ function fixture({ badProject = false, badEnvironment = false, unsafeProfile = f
     }
     assert.fail('Unexpected HTTP ' + path)
   }
-  return { calls, issues, profiles, runs, factories, machineEnds, projects, environments, fetchImpl, evidence,
+  return { calls, issues, profiles, runs, factories, machineEnds, environments, fetchImpl, evidence,
     run: options => runDomainAcceptance({ env: env(options?.mode ?? 'active', options?.scope === undefined ? scope() : options.scope), fetchImpl,
       now: () => now() + elapsed, WebSocketImpl: class { constructor() { assert.fail('A terminal fixture must not open a socket') } } }) }
 }
@@ -335,86 +307,39 @@ test('active acceptance reads the registered Coordinator RPC before creating eit
   assert.ok(!actions.includes('coordinator.getCoordinatorChat'))
 })
 
-const provisionScope = () => {
-  const { projectId: _project, environmentId: _environment, ...selected } = scope()
-  return { ...selected, baseBranch: 'main' }
-}
-test('provision creates retained useful objects only after full admission, then returns a real active scope', async () => {
-  const f = fixture({ emptyDomain: true, workspaceRole: 'admin' })
-  const report = await f.run({ mode: 'provision', scope: provisionScope() })
-  assert.equal(report.status, 'provisioned', JSON.stringify(report))
-  assert.equal(f.projects.length, 1); assert.equal(f.environments.length, 1)
+test('preflight selects the existing shared Environment without creating anything', async () => {
+  const f = fixture(), retained = structuredClone(f.environments)
+  const report = await f.run({ mode: 'preflight', scope: scope() })
+  assert.equal(report.status, 'preflight_complete', JSON.stringify(report))
+  assert.equal(report.preflight.activeScopeVerified, true)
+  assert.equal(report.preflight.selection.environmentId, environmentId)
+  assert.equal(report.preflight.selection.repositoryKey, scope().repositoryKey)
+  assert.equal(report.preflight.selection.baseBranch, 'main')
+  assert.deepEqual(f.environments, retained)
   assert.equal(f.issues.length, 0); assert.equal(f.runs.length, 0); assert.equal(f.profiles.length, 0)
-  assert.equal(report.provision.objectsRetained, true)
-  const selected = report.provision.activeScope
-  assert.equal(selected.projectId, f.projects[0].id); assert.equal(selected.environmentId, f.environments[0].id)
-  assert.equal(f.environments[0].repositories[0].baseBranch, 'main')
-  assert.equal(f.projects[0].leadUserId, ownerId); assert.deepEqual(f.projects[0].memberIds, [ownerId])
-  const before = f.calls.filter(call => /saveProject|saveEnvironment|updateProject/.test(call.body?.action ?? '')).length
-  assert.equal((await f.run({ mode: 'provision', scope: provisionScope() })).status, 'provisioned')
-  assert.equal(f.calls.filter(call => /saveProject|saveEnvironment|updateProject/.test(call.body?.action ?? '')).length, before, 'complete rerun performs no writes')
-  assert.equal((await f.run({ mode: 'active', scope: selected })).status, 'execution_observed_pending_snapshot_review')
-  assert.ok(!JSON.stringify(report).includes('PRIVATE_'))
 })
 
-test('provision reuses only an explicitly selected compatible Environment and leaves every prior object intact', async () => {
-  const f = fixture({ emptyDomain: true, workspaceRole: 'admin' })
-  const existing = { id: id(799), workspaceId, scope: 'workspace', repositories: [{ key: scope().repositoryKey, clone: 'start', baseBranch: 'main', primary: true }], revision: 7, archivedAt: null, name: 'Existing review environment',
-    configuration: { runtime: 'cloud', harness: 'any', variables: {}, secretIds: [], repositoryKeys: [] } }
-  f.environments.push(existing)
-  const before = structuredClone(existing)
-  const report = await f.run({ mode: 'provision', scope: { ...provisionScope(), environmentId: existing.id } })
-  assert.equal(report.status, 'provisioned', JSON.stringify(report))
-  assert.equal(f.environments.length, 1); assert.deepEqual(existing, before)
-  assert.equal(report.provision.activeScope.environmentId, existing.id)
-  assert.ok(!f.calls.some(call => call.body?.action === 'project-resources.saveEnvironment'))
-})
-
-for (const [label, changes, code] of [['non-admin actor', {}, 'provision_permission'],
-  ['missing selected source', { workspaceRole: 'admin', missingSource: 'claude' }, 'source_missing'],
-  ['unbounded reviewer', { workspaceRole: 'admin', unsafeProfile: true }, 'review_model_unbounded']]) {
-  test('provision refuses ' + label + ' before creating any business object', async () => {
-    const f = fixture({ emptyDomain: true, ...changes }), report = await f.run({ mode: 'provision', scope: provisionScope() })
-    assert.equal(report.failure?.code, code, JSON.stringify(report))
-    assert.equal(f.projects.length, 0); assert.equal(f.environments.length, 0)
-    assert.ok(!f.calls.some(call => /saveProject|saveEnvironment|sendCoordinator/.test(call.body?.action ?? '')))
+for (const [label, change, code, selection] of [
+  ['foreign Workspace', env => { env.workspaceId = id(99) }, 'environment_missing'],
+  ['archived Environment', env => { env.archivedAt = new Date(now()).toISOString() }, 'environment_missing'],
+  ['personal Environment', env => { env.scope = 'personal' }, 'environment_missing'],
+  ['repo absent from selected Environment', env => { env.repositories = [] }, 'repository_denied'],
+  ['different repository branch', env => { env.repositories[0].baseBranch = 'other' }, 'repository_denied', { baseBranch: 'main' }],
+]) {
+  test('active refuses ' + label + ' before writing a Task or dispatching', async () => {
+    const f = fixture(); change(f.environments[0])
+    const report = await f.run({ scope: { ...scope(), ...selection } })
+    assert.equal(report.status, 'partial_or_blocked')
+    assert.ok(report.cases.every(row => row.failure?.code === code), JSON.stringify(report))
+    assert.equal(f.issues.length, 0); assert.equal(f.runs.length, 0); assert.equal(f.profiles.length, 0)
   })
 }
 
-test('quota on one subscription does not block zero-prompt provisioning or the other subscription execution', async () => {
-  const f = fixture({ emptyDomain: true, workspaceRole: 'admin', quotaCase: 'claude' })
-  const provisioned = await f.run({ mode: 'provision', scope: provisionScope() })
-  assert.equal(provisioned.status, 'provisioned', JSON.stringify(provisioned))
-  assert.deepEqual(provisioned.provision.models, [{ case: 'claude', available: false }, { case: 'codex', available: true }])
-  assert.equal(f.runs.length, 0)
-  const report = await f.run({ mode: 'active', scope: provisioned.provision.activeScope })
-  assert.equal(report.cases[0].failure?.code, 'source_unavailable')
+test('an unavailable subscription source does not stop the other approved case', async () => {
+  const f = fixture({ missingSource: 'claude' }), report = await f.run()
+  assert.equal(report.cases[0].failure?.code, 'source_missing')
   assert.equal(report.cases[1].status, 'execution_observed')
-})
-
-test('a lost Environment receipt blocks blind retries; an explicit authorized ID safely resumes the retained Project', async () => {
-  const f = fixture({ emptyDomain: true, workspaceRole: 'admin', loseEnvironmentResponse: true })
-  const first = await f.run({ mode: 'provision', scope: provisionScope() })
-  assert.equal(first.status, 'failed'); assert.equal(first.provision.projectId, f.projects[0].id)
-  assert.equal(f.projects.length, 1); assert.equal(f.environments.length, 1)
-  const repeated = await f.run({ mode: 'provision', scope: provisionScope() })
-  assert.equal(repeated.failure?.code, 'provision_ambiguous')
-  assert.equal(f.projects.length, 1); assert.equal(f.environments.length, 1)
-  const recovered = await f.run({ mode: 'provision', scope: { ...provisionScope(), environmentId: f.environments[0].id } })
-  assert.equal(recovered.status, 'provisioned', JSON.stringify(recovered))
-  assert.equal(recovered.provision.projectId, first.provision.projectId)
-  assert.equal(f.environments.length, 1)
-})
-
-test('a changed retained environment repository is rejected rather than overwritten by provisioning', async () => {
-  const f = fixture({ emptyDomain: true, workspaceRole: 'admin' })
-  const first = await f.run({ mode: 'provision', scope: provisionScope() })
-  f.environments.find(row => row.id === first.provision.environmentId).repositories[0].baseBranch = 'different-existing-branch'
-  const before = f.calls.filter(call => call.body?.action === 'project-resources.saveEnvironment').length
-  const repeated = await f.run({ mode: 'provision', scope: provisionScope() })
-  assert.equal(repeated.failure?.code, 'provision_conflict')
-  assert.equal(f.calls.filter(call => call.body?.action === 'project-resources.saveEnvironment').length, before)
-  assert.equal(f.environments.find(row => row.id === first.provision.environmentId).repositories[0].baseBranch, 'different-existing-branch')
+  assert.equal(f.issues.length, 1); assert.equal(f.runs.length, 1)
 })
 
 test('active sets each retained task environment before dispatch and observes both subscriptions', async () => {
@@ -437,6 +362,8 @@ test('active sets each retained task environment before dispatch and observes bo
   assert.equal(submissions.length, 2)
   assert.ok(submissions.every(call => /dispatch_run/.test(call.body.message)))
   assert.deepEqual(f.issues.map(issue => issue.title), CASES.map(item => item.title))
+  assert.ok(f.issues.every(issue => issue.environmentId === environmentId && !('projectId' in issue)))
+  assert.ok(!f.calls.some(call => call.body?.action?.startsWith('projects.') || call.body?.action === 'project-resources.saveEnvironment'))
 })
 
 test('settled state reports the actual business status separately from run success and an unaccepted handoff', async () => {

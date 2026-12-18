@@ -1,5 +1,6 @@
 import type { Pool } from 'pg'
-import { readExecutionThreadId } from '../thread-lifecycle-owner'
+import { billableExecution } from '../tenant-data/thread-bindings'
+import { readOwnedThread } from '../thread-lifecycle-owner'
 import type { BillingAttribution } from './resource-budgets'
 
 /** A credit hold must carry every resource used by budget admission. The
@@ -8,14 +9,12 @@ export async function executionBillingScope(
   query: Pick<Pool, 'query'>,
   { ownerId, workspaceId, runId }: { ownerId: string; workspaceId: string; runId: string },
 ): Promise<BillingAttribution | null> {
-  const { rows: [run] } = await query.query<{ projectId: string | null }>(
-    `SELECT "agentDefinition"#>>'{projectExecution,projectId}' AS "projectId"
-     FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "stopRequestedAt" IS NULL`,
-    [runId, ownerId, workspaceId],
-  )
+  const actor = { ownerId, workspaceId, runId }
+  const run = await billableExecution(query, actor, runId)
   if (!run) return null
-  const threadId = await readExecutionThreadId(query, { ownerId, workspaceId, runId })
+  const threadId = typeof run.thread_id === 'string' ? run.thread_id : (await readOwnedThread(query, actor))?.threadId
   if (!threadId) return null
-  return { workspaceId, ownerId, actorId: ownerId, runId, threadId, projectId: run.projectId,
+  const projectId = typeof run.projectId === 'string' ? run.projectId : null
+  return { workspaceId, ownerId, actorId: ownerId, runId, threadId, projectId,
     billingSource: 'credits', attributionComplete: true }
 }

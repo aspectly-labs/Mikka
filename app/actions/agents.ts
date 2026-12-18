@@ -653,17 +653,17 @@ export async function getIssueThread(issueId: string | null, runId: string, afte
   return withDatabaseOperation('/actions/threads/detail', () => readIssueThread(issueId, runId, after))
 }
 
-async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null): Promise<IssueThreadDetail> {
+async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null, threadId?: string): Promise<IssueThreadDetail> {
   const history = after && 'kind' in after ? threadHistoryInput.parse(after) : null
   const cursor = after && !history ? threadChunkCursor.parse(after) : null
   const resuming = Boolean(cursor || history?.after)
   // Before any of the thread: this run's keys' revisions (other attempts carry none, so they always read).
   const { readRevisions } = await import('@/lib/live/revision-read')
-  const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId }])
+  const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId },
+    ...(threadId ? [{ kind: 'thread' as const, id: threadId }] : [])])
   const { row, user } = resuming ? await readableThread(issueId, runId, threadCursorColumns) : await readableThread(issueId, runId, threadColumns)
-  // Live keys are execution scoped. Capture revisions before the authoritative
-  // transcript read even when the link used the persisted Thread UUID.
-  if (row.id !== runId.toLowerCase()) return readIssueThread(issueId, row.id, after)
+  // Capture both the Thread and execution revisions before the transcript.
+  if (row.id !== runId.toLowerCase()) return readIssueThread(issueId, row.id, after, runId)
   // The run that resumes this one after an answered question, or runs it again after it ended (R-81), is the same thread: its chain (BE-18).
   // Named by its task, not by system text prepended to the prompt (lib/thread-prompt.ts); a cursor read's prompt is already its name lines.
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }

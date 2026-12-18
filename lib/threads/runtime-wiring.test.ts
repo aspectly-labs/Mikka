@@ -55,7 +55,7 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
     },
   )
   assert.equal(homeCalled, true)
-  assert.equal(home.id, threadId)
+  assert.equal(home?.id, threadId)
 
   // 2. ensureWorkThreadForRun attaches to existing threadId without creating a duplicate
   let createCalls = 0

@@ -564,7 +564,13 @@ export async function rollbackProjectSetup(reader: Reader, raw: z.input<typeof r
 }
 
 /** `environmentId`: an Environment the run's request chose (or an existing Thread's immutable Environment; `null` pins no Environment), used instead of the task's 「环境」. */
-export type ProjectExecutionInput = { userId: string; workspaceId: string; issueId: string; repositoryKey: string | null; baseBranch: string | null; runtime: 'local' | 'cloud'; harness: string; environmentId?: string | null; preserveChosen?: boolean; botId?: string | null }
+export type ProjectExecutionInput = {
+  userId: string; workspaceId: string; issueId: string; repositoryKey: string | null
+  baseBranch: string | null; runtime: 'local' | 'cloud'; harness: string
+  environmentId?: string | null; preserveChosen?: boolean; botId?: string | null
+  /** baseBranch comes from the existing execution, not a new repository selection. */
+  frozenCheckout?: boolean
+}
 
 /** Hold current membership and policy through the caller's Run transaction. Existing
  * GitHub/device authorization remains mandatory at that caller; an environment grants none.
@@ -613,9 +619,12 @@ export async function withProjectExecution<T>(input: ProjectExecutionInput, oper
       environment = { id: row.id, revision: row.revision, name: row.name, ...config, scope: row.scope, repositories, ...(input.environmentId && input.preserveChosen !== false ? { chosen: true as const } : {}),
         ...(isMachineSize(row.defaultMachineSize) ? { defaultMachineSize: row.defaultMachineSize } : {}) }
     }
-    // Inheriting a Thread's environment pins its identity, not the checkout branch.
-    // Only an explicit environment choice overrides the task's migrated branch.
-    if (!environment?.chosen && taskSettings.legacyBranch) baseBranch = taskSettings.legacyBranch
+    // A fresh checkout can use a migrated task branch. On retry or claim, it
+    // only applies if that was the branch frozen for this execution.
+    const migratedBranch = taskSettings.legacyBranch
+    if (!environment?.chosen && migratedBranch && (!input.frozenCheckout || input.baseBranch === migratedBranch)) {
+      baseBranch = migratedBranch
+    }
     return operation({ version: 1, workspaceId: input.workspaceId, projectId: selected?.id ?? null, projectRevision: selected?.revision ?? null, policyRevision: policy.rows[0]?.revision ?? 0,
       repositoryKey: input.repositoryKey, baseBranch, ...(repositoryClone ? { repositoryClone } : {}), environment })
   }, requireExisting)

@@ -50,7 +50,6 @@ async function describeNativeCatalogue(scope: Scope, binding: Pick<ExecutionBind
     const tools = coordinatorTools(scope.ownerId, scope.botId,
       scheduledRead ? { scheduledRead: { botId: scope.botId, occurrence: scheduledRead } } : undefined, {
         policy: policy ?? undefined, runtime, sourceEventId, switches: readCoordinatorSwitches(),
-        coordinator: await steps.isCoordinatorChat(scope.ownerId, scope.botId),
         computerEnabled: !readOnly && await steps.computerToolsEnabled(),
         writeEnabled: Boolean(policy) && writePlanning && !readOnly && await steps.personalWriteToolsEnabled(),
         mailboxEnabled: !readOnly && mailboxTools.length > 0 && await steps.mailboxToolsEnabled(), mailboxTools,
@@ -108,7 +107,7 @@ export async function productTools(scope: Scope, { execution, sourceEventId, sch
     // The private Eve request binds the model actually used on this turn.
     // An older interactive request has no trusted model. Scheduled actions retain their read-only route.
     webSearchRuntime,
-    switches: readCoordinatorSwitches(), coordinator: await steps.isCoordinatorChat(scope.ownerId, scope.botId),
+    switches: readCoordinatorSwitches(),
     computerEnabled: !readOnly && await steps.computerToolsEnabled(), writeEnabled: !readOnly && await steps.personalWriteToolsEnabled(),
     mailboxEnabled, mailboxTools: mailboxEnabled ? await steps.mailboxCatalogue(scope.ownerId, scope.botId, execution?.id) : [],
     ...(readOnly ? { readOnly: true, readToolIds: scheduledRead?.allowedActions } : {}),

@@ -122,6 +122,13 @@ const database = {
 const chainRow = (run = current.run) => ({ rootRunId: current.run.id, runId: run.id, status: run.status, goalDefinition: run.agentDefinition, stopRequestedAt: run.stopRequestedAt, createdAt: run.createdAt, finishedAt: run.finishedAt, rootCreatedAt: current.run.createdAt })
 const chainReads: string[] = []
 async function runChainQuery(sql: string, params: unknown[]) {
+  // Non-owners also miss the persisted Thread fallback after the run lookup.
+  if (sql.includes('OR thread_id=')) {
+    assert.match(sql, /"userId" = \$1 and "agent_runs"\."workspaceId" = \$2/i)
+    assert.deepEqual(params, [viewer, workspaceId, runId, runId, runId])
+    assert.notEqual(viewer, current.run.userId)
+    return { rows: [] }
+  }
   // The live plan's read (lib/thread-plan-read.ts, readIssueThread): this fixture's runs have no plan chunks.
   if (/FROM run_chunks c JOIN agent_runs r ON r\.id = c\."runId"/.test(sql) && /todowrite/.test(sql)) return { rows: [] }
   // A soft-deleted thread takes no message (lib/thread-continue.ts threadDeleted, #2936): none of this fixture's are.

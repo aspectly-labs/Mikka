@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { executionBinding, threadAnchor, uniqueThreadBinding } from './tenant-data/thread-bindings'
 import { readRunChain, type RunChain, type RunChainQueryable } from './run-chain'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 
@@ -21,10 +22,7 @@ type OwnedThread = RunChain & { threadId: string }
 /** Receipts belong to an exact execution. A Thread UUID alone cannot identify
  * a charge. Resolve historical chains only when that execution is unbound. */
 export async function readExecutionThreadId(q: RunChainQueryable, actor: Actor): Promise<string | null> {
-  const { rows: [run] } = await q.query(
-    'SELECT thread_id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3',
-    [actor.runId, actor.ownerId, actor.workspaceId],
-  )
+  const run = await executionBinding(q, actor, actor.runId)
   if (!run) return null
   if (typeof run.thread_id === 'string') return run.thread_id
   return (await readOwnedThread(q, actor))?.threadId ?? null
@@ -35,30 +33,12 @@ export async function readExecutionThreadId(q: RunChainQueryable, actor: Actor):
 export async function readOwnedThread(q: RunChainQueryable, actor: Actor): Promise<OwnedThread | null> {
   if (!z.guid().safeParse(actor.runId).success) return null
   const reference = actor.runId.toLowerCase()
-  const { rows } = await q.query(
-    `SELECT id FROM agent_runs
-     WHERE "userId"=$2 AND "workspaceId"=$3 AND (id=$1 OR thread_id=$1)
-     ORDER BY (id=$1) DESC, id LIMIT 1`,
-    [reference, actor.ownerId, actor.workspaceId],
-  )
-  const anchor = rows[0]?.id
+  const anchor = await threadAnchor(q, actor, reference)
   if (typeof anchor !== 'string') return null
   const chain = await readRunChain(q, actor.ownerId, anchor)
   if (!chain) return null
-  // Partially migrated chains may have one binding plus nulls. Reject conflicting
-  // bindings, split histories and ambiguous links before reading or writing.
   const ids = chain.attempts.map(attempt => attempt.runId)
-  const { rows: [row] } = await q.query(
-    `WITH binding AS (
-       SELECT min(thread_id::text)::uuid AS id FROM agent_runs
-       WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
-       HAVING count(*)=cardinality($1::uuid[]) AND count(DISTINCT thread_id)<=1
-     )
-     SELECT binding.id FROM binding WHERE NOT EXISTS (
-       SELECT 1 FROM agent_runs other WHERE (other.thread_id=binding.id OR other.thread_id=$4 OR other.id=$4)
-       AND other."userId"=$2 AND other."workspaceId"=$3 AND other.id<>ALL($1::uuid[])
-     )`, [ids, actor.ownerId, actor.workspaceId, reference],
-  )
+  const row = await uniqueThreadBinding(q, actor, ids, reference)
   if (!row || (anchor !== reference && row.id !== reference)) return null
   return { ...chain, threadId: typeof row.id === 'string' ? row.id : chain.rootRunId }
 }

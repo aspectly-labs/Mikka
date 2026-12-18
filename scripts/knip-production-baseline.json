@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 2741,
+  "count": 2738,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1370,14 +1370,11 @@
     "export::lib/project-map/read-contracts.ts::MAP_PAGE_LIMIT",
     "export::lib/project-map/read-store.ts::collectMapFacts",
     "export::lib/project-map/scope.ts::decodeProjectReadLinks",
-    "export::lib/project-resources/contracts.ts::addProjectRepositoriesBody",
     "export::lib/project-resources/contracts.ts::ENVIRONMENT_NETWORK_ACCESS",
     "export::lib/project-resources/contracts.ts::environmentInstructionsSchema",
     "export::lib/project-resources/contracts.ts::environmentRepository",
     "export::lib/project-resources/contracts.ts::environmentScope",
-    "export::lib/project-resources/contracts.ts::maxProjectRepositories",
     "export::lib/project-resources/contracts.ts::PORTABLE_ENVIRONMENT_BASE",
-    "export::lib/project-resources/contracts.ts::projectResourceMutation",
     "export::lib/project-resources/environment-snapshot-build.ts::abandonEnvironmentSnapshotBuild",
     "export::lib/project-resources/environment-snapshot-build.ts::buildEnvironmentSnapshot",
     "export::lib/project-resources/environment-snapshot-build.ts::expireEnvironmentSnapshot",

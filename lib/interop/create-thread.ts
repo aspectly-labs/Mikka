@@ -112,7 +112,7 @@ async function recordDirectSubmission(
     if (!receipt.duplicate) {
       const home = await ensureDirectThreadHome(tx, { workspaceId, ownerId: userId, botId })
       const requested = options.threadRunSettings?.environmentId
-      if (requested && home.environmentId && requested !== home.environmentId) {
+      if (requested && home?.environmentId && requested !== home.environmentId) {
         throw new InteropError('interop_invalid_request')
       }
     }

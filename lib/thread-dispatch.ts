@@ -1,4 +1,7 @@
 import 'server-only'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, issues } from './db/schema'
 import { runListChanged } from './live/lists'
 import type { PoolClient } from 'pg'
 import { ActionFailureError } from '@/lib/action-error'
@@ -44,6 +47,7 @@ export type TaskThreadRun = {
 }
 
 type Query = Pick<PoolClient, 'query'>
+const dialect = new PgDialect()
 
 const TASK_THREAD_RUN_SELECT = `SELECT r.id,r.status,r."stopRequestedAt",r."agentId",r."deviceRepoId",r."botId",r."stopReason",r.error,
       r.thread_id AS "threadId",r.report->>'summary' AS summary,r."lastReply",d."remoteUrl",
@@ -63,10 +67,10 @@ function mapTaskThreadRun(row: Record<string, unknown> | undefined): TaskThreadR
 /** Queue adapters return execution coordinates. Read back the committed binding
  * for new and replayed roots, including adapters that return only a run ID. */
 export async function admittedThreadId(userId: string, issueId: string, runId: string): Promise<string> {
-  const { rows: [run] } = await pool.query<{ threadId: string | null }>(
-    `SELECT r.thread_id AS "threadId" FROM agent_runs r
-     JOIN issues i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId"
-     WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3`, [runId, userId, issueId])
+  const statement = dialect.sqlToQuery(sql`SELECT ${agentRuns.threadId} AS "threadId" FROM ${agentRuns}
+    JOIN ${issues} ON ${issues.id}=${agentRuns.issueId} AND ${issues.workspaceId}=${agentRuns.workspaceId}
+    WHERE ${agentRuns.id}=${runId} AND ${agentRuns.userId}=${userId} AND ${issues.id}=${issueId}`)
+  const { rows: [run] } = await pool.query<{ threadId: string | null }>(statement.sql, statement.params)
   // Legacy roots remain addressable until the #4066 backfill completes.
   return run?.threadId ?? runId
 }
@@ -131,12 +135,13 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
       const { eventId, botId, workspaceId } = input.creation
       // The Factory event and its physical Run commit together. Replaying the
       // human turn after completion must not start a continuation or send a note.
-      const prior = await pool.query<{ id: string; threadId: string | null }>(`SELECT r.id, r.thread_id AS "threadId" FROM factory_tasks t
-        JOIN factory_events e ON e."taskId"=t.id AND e.request->>'sourceEventId'=$4
-        JOIN agent_runs r ON r.id::text=e.result->>'runId' AND r."userId"=t."userId"
-          AND r."issueId"=t."issueId" AND r."workspaceId"=$5
-        WHERE t."userId"=$1 AND t."issueId"=$2 AND t."botId"=$3
-        ORDER BY r."createdAt",r.id LIMIT 1`, [userId, issueId, botId, eventId, workspaceId])
+      const replay = dialect.sqlToQuery(sql`SELECT r.id, r.thread_id AS "threadId" FROM factory_tasks t
+        JOIN factory_events e ON e."taskId"=t.id AND e.request->>'sourceEventId'=${eventId}
+        JOIN ${agentRuns} r ON r.id::text=e.result->>'runId' AND r."userId"=t."userId"
+          AND r."issueId"=t."issueId" AND r."workspaceId"=t."workspaceId"
+        WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} AND t."workspaceId"=${workspaceId}
+        ORDER BY r."createdAt",r.id LIMIT 1`)
+      const prior = await pool.query<{ id: string; threadId: string | null }>(replay.sql, replay.params)
       if (prior.rows[0]) {
         const runId = prior.rows[0].id
         if (prior.rows[0].threadId) return { thread: 'existing' as const, runId, threadId: prior.rows[0].threadId }

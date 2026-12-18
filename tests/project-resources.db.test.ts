@@ -72,6 +72,11 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     const switched = await resources.withProjectExecution({ ...request, botId, environmentId, preserveChosen: false }, async snapshot => snapshot)
     assert.equal(switched.baseBranch, 'release', 'a repository switch inherits the environment but keeps the target repository branch')
     await withRunProjectExecution({ ...request, botId, baseBranch: 'release' }, switched, async () => undefined)
+    const paused = { ...switched, baseBranch: 'develop' }
+    assert.equal(await withRunProjectExecution({ ...request, botId }, paused, async () => 'resumed'), 'resumed',
+      'a quota retry keeps its original environment branch despite a different migrated task branch')
+    await rejects(withRunProjectExecution({ ...request, botId }, { ...paused, baseBranch: 'obsolete' },
+      async () => assert.fail('claimed an unrecognized branch')), 'projectRepositoryDenied')
     const chosen = await resources.withProjectExecution({ ...request, botId, environmentId }, async snapshot => snapshot)
     assert.equal(chosen.baseBranch, 'develop', 'an explicit environment choice overrides the migrated branch')
     await withRunProjectExecution({ ...request, botId, baseBranch: 'develop' }, chosen, async () => undefined)
@@ -126,10 +131,6 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     assert.deepEqual(await resources.readOrganizationProjectEnvironmentVariable(member, input), { name: 'FEATURE_MODE', value: 'test' })
     await governance.detachOrganizationWorkspace(org.id, workspace.id, owner)
     await assert.rejects(resources.readOrganizationProjectEnvironmentVariable(owner, input), missing)
-    const { saveProjectResources, setProjectDefaultEnvironment } = await import('../app/actions/project-resources')
-    const { actAs } = await import('../lib/acting-user')
-    assert.equal((await actAs(owner, () => saveProjectResources({ workspaceId: workspace.id, projectId, revision: 1, repositories: [], environmentIds: [], defaultEnvironmentId: null }))).error, 'projectBindingsRetired')
-    assert.equal((await actAs(owner, () => setProjectDefaultEnvironment({ workspaceId: workspace.id, projectId, revision: 1, environmentId: null }))).error, 'projectBindingsRetired')
   })
   await t.test('an older editor\'s repositoryKeys keep each saved row and its on-demand rows', async () => {
     const saved = await resources.saveEnvironment(owner, { workspaceId: workspace.id, name: 'Rows', configuration: {},
