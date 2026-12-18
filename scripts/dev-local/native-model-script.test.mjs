@@ -12,6 +12,28 @@ const promptText = `Create the fixture implementation. local acceptance ${marker
 const shellResult = output => ({ type: 'tool-result', toolName: 'Bash', output })
 const captureResult = output => ({ type: 'tool-result', toolName: 'submit_capture', output })
 
+test('read-only execution submits its Git comparison without shell access or borrowing reviewer evidence', () => {
+  const read = (parts, stage = '') => nativeLocalModelAnswer({
+    tools: ['inspect_artifact', 'submit_capture', 'submit'].map(name => ({ name })),
+    prompt: [{ role: 'user', content: `验收标记：${marker}-item2 ${stage}` }, { role: 'tool', content: parts }],
+  })
+  assert.deepEqual(toolCall(read([])).input, { path: 'README.md', renderInspection: true })
+  const artifact = { path: 'README.md', contentUtf8: 'sample', contentMatchesGit: true }
+  const observed = { type: 'tool-result', toolName: 'inspect_artifact', output: artifact }
+  assert.equal(read([observed]).code, 'fixture_inspection_missing')
+  const review = toolCall(read([observed], 'Factory stage: review.'))
+  assert.equal(review.input.reviewVerdict, 'passed')
+  assert.equal(review.input.visualEvidence, undefined)
+  const rendered = { ...observed, output: { ...artifact, inspectionPath: '/tmp/comparison.png' } }
+  const capture = toolCall(read([rendered]))
+  assert.equal(capture.toolName, 'submit_capture')
+  assert.equal(capture.input.path, rendered.output.inspectionPath)
+  const submit = toolCall(read([rendered, captureResult({ captureId, status: 'queued' })]))
+  assert.equal(submit.toolName, 'submit')
+  assert.deepEqual(submit.input.visualEvidence, [{ captureId, publicSafe: true }])
+  assert.deepEqual(JSON.parse(submit.input.criteria[0].evidence).artifact, artifact)
+})
+
 function request(parts = []) {
   return { tools, prompt: [{ role: 'user', content: promptText }, { role: 'tool', content: parts }] }
 }
