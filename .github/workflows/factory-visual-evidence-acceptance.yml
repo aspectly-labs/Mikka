@@ -63,6 +63,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Select only PR 1789 merge, active issue 1783 window and completed exact runtime
         id: select
         run: node scripts/acceptance/factory-visual-evidence.mjs select
@@ -105,6 +106,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
+      - name: Link the checked-out daemon for the capture video test
+        run: ln -sT "$GITHUB_WORKSPACE/packages/daemon" node_modules/@mikka/daemon
       - name: Install real media readers
         run: |
           sudo "$(command -v node)" scripts/ci/apt-mirrors.mjs
