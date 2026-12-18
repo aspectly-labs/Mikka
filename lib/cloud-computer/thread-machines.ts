@@ -418,9 +418,12 @@ async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: stri
   if (retain) {
     // No native process existed for this attempt. Keep the transferred
     // filesystem and schedule normal parking without forging a daemon exit.
-    await client.query(`UPDATE thread_machines SET "lifecycleAt"=now(),
+    // This attempt's unpublished registration credential must not survive it,
+    // while the device itself remains the Thread's retained machine.
+    await client.query(`UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now(),
       lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')||'{"stoppedBeforeClaim":true}'::jsonb
       WHERE "runId"=$1`, [runId])
+    if (m?.deviceId) await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1', [m.deviceId])
     armDueTimerAfterCommit(client, 'run-recovery')
     await client.query('COMMIT')
     return null
@@ -566,6 +569,30 @@ function cancelledBeforeLaunch(alias: 'p' | 'r') {
     AND (${point}->>'workspace'='ready' OR (${point}->>'workspace'='absent' AND ${run}."worktreePath" IS NULL))`
 }
 
+/** Proof that this run's machine was transferred from its parent rather than
+ * freshly allocated for this attempt. r/m are the current run and machine. */
+function transferredStandaloneMachineProof() {
+  return sql`m."sandboxId" IS NOT NULL AND m.state IN ('running','paused','error')
+    AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
+    AND EXISTS (SELECT 1 FROM ${agentRuns} p JOIN thread_machines old ON old."runId"=p.id
+      WHERE p.id=COALESCE(r."retryOf",r."continuesRunId") AND p.thread_id=r.thread_id
+        AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
+        AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
+        AND old.state='ended' AND old."sandboxId" IS NULL AND old.lifecycle->>'transferredAt' IS NOT NULL
+        AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'
+          OR (${cancelledBeforeLaunch('p')})))`
+}
+
+/** Whether the currently locked standalone run owns a transferred filesystem. */
+async function isTransferredStandaloneMachine(client: PoolClient, actor: Actor, runId: string) {
+  const statement = new PgDialect().sqlToQuery(sql`SELECT 1 FROM ${agentRuns} r
+    JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+      AND r."issueId" IS NULL AND r.thread_id IS NOT NULL AND m."issueId" IS NULL
+      AND ${transferredStandaloneMachineProof()} LIMIT 1`)
+  return Boolean((await client.query(statement.sql, statement.params)).rowCount)
+}
+
 /** A pending allocation has nothing to kill. A transferred machine already
  * contains the Thread's previous work, so only the unclaimed attempt ends. */
 async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string) {
@@ -586,15 +613,7 @@ async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string
         AND m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL
         AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
         AND ((m.state='starting' AND m."snapshotId"='pending' AND m."sandboxId" IS NULL AND m."deviceId" IS NULL)
-          OR (m."sandboxId" IS NOT NULL AND m.state IN ('running','paused','error')
-            AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
-            AND EXISTS (SELECT 1 FROM ${agentRuns} p JOIN thread_machines old ON old."runId"=p.id
-              WHERE p.id=COALESCE(r."retryOf",r."continuesRunId") AND p.thread_id=r.thread_id
-                AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId"
-                AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId"
-                AND old.state='ended' AND old."sandboxId" IS NULL AND old.lifecycle->>'transferredAt' IS NOT NULL
-                AND (p.report->'safePoint'->>'session'='exited' OR old.lifecycle->>'stoppedBeforeClaim'='true'
-                  OR (${cancelledBeforeLaunch('p')})))))
+          OR (${transferredStandaloneMachineProof()}))
       FOR UPDATE OF r,m`)
     const { rows: [row] } = await client.query(statement.sql, statement.params)
     if (!row || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId)) {
@@ -1367,6 +1386,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
   let parallelFailurePhase: RuntimeRefreshPhase | undefined
   let exactQuestionMachine = false
   let retainedSandboxId: string | undefined
+  let retainedStopAcknowledged = false
   let upgradeRetainedRuntime = false
   let questionRuntimeUpgrade: QuestionRuntimeUpgrade | undefined
   let unclaimedQuestionRecovery: UnclaimedQuestionRuntimeRecovery | null = null
@@ -1464,7 +1484,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (run.status === 'queued' && run.stopRequestedAt) {
       if (exactQuestionMachine) throw new ComputerError(409, 'Thread stopped')
       if (!await canAcknowledgeQueuedThreadStop(client, actor, run, machine)) throw new ComputerError(409, 'Task runtime is busy')
-      const stale = await endStopRequestedRun(client, actor, runId)
+      const retain = machine?.sandboxId ? await isTransferredStandaloneMachine(client, actor, runId) : false
+      const stale = await endStopRequestedRun(client, actor, runId, undefined, retain)
+      retainedStopAcknowledged ||= retain
       await afterRunEnded(actor.userId, runId)
       if (stale) {
         await provider.kill(stale, actor.userId)
@@ -1789,7 +1811,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const again = (await client.query('SELECT status,"stopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, actor.userId])).rows[0]
     if (exactQuestionMachine && again?.stopRequestedAt) throw new ComputerError(409, 'Thread stopped')
     if (again?.status === 'queued' && again.stopRequestedAt) {
-      const stale = await endStopRequestedRun(client, actor, runId)
+      const retain = machine?.sandboxId ? await isTransferredStandaloneMachine(client, actor, runId) : false
+      const stale = await endStopRequestedRun(client, actor, runId, undefined, retain)
+      retainedStopAcknowledged ||= retain
       await afterRunEnded(actor.userId, runId)
       if (stale) {
         await provider.kill(stale, actor.userId)
@@ -2122,13 +2146,16 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     return { runId, state: 'running', registeredStandalone: standalone && !refreshRuntime }
     }, run.agentDefinition?.traceContext)
   } catch (error) {
+    await client.query('ROLLBACK')
+    // A retained-machine stop is already the committed outcome, not a start
+    // failure. Do not overwrite stoppedBeforeClaim or retire the filesystem.
+    if (retainedStopAcknowledged) throw error
     // Capture the rejecting branch before cleanup and the start wrapper hide
     // it. Admission can fail before the exact-question flag is available.
     // Only the existing bounded classifications are logged; no run history or
     // original VM/session is changed by these diagnostics.
     logRuntimeRefreshFailure(runId, parallelFailurePhase ?? refreshPhase, error, undefined,
       refreshRuntime || upgradeRetainedRuntime ? 'refresh' : 'start')
-    await client.query('ROLLBACK')
     if (preparingEnvironment) {
       const { failE2BEnvironmentPreparation } = await import('../project-resources/cloudflare-environment-snapshot')
       await failE2BEnvironmentPreparation(client, actor, runId, leaseId).catch(() => undefined)
