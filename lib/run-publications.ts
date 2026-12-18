@@ -31,6 +31,7 @@ import { readRuntimeSettings } from '@/lib/settings/runtime'
 import { publicationDefaults } from '@/lib/code-review/settings-storage'
 import { automaticMergeReadiness } from '@/lib/code-review/auto-merge'
 import { openRunPullRequest, PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/github/run-pull-request'
+import { clearReviewCheckMissForPullRequest } from '@/lib/github/publication-webhook'
 import { matchesRepositoryAdmission } from './repository-admission'
 import { mayCompleteIssue, withRunWorkspace } from './run-completion'
 import type { QuotaPlan } from './run-quota'
@@ -369,7 +370,9 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
     return true
   })
   const settled = await withRunWorkspace(claim.userId, stored?.workspaceId ?? null, () => settle(true))
-  return settled ?? settle(false)
+  const outcome = settled ?? await settle(false)
+  if (outcome) clearReviewCheckMissForPullRequest(result.pullRequest)
+  return outcome
 }
 
 /** Freeze authorized inputs and revalidate them immediately around each
@@ -533,6 +536,7 @@ export async function publishRunResult(runId: string, openPullRequest: OwnerPull
       // A pending row has no lease token; its timestamp fences when it may next be claimed.
       await db.update(runPublications).set({ status: 'pending', pullRequest: receipt, errorCode: receipt.autoMergeError, leaseToken: null, leaseExpiresAt: autoMergeRetryAt ? new Date(autoMergeRetryAt) : null, updatedAt: new Date() })
         .where(and(eq(runPublications.runId, runId), eq(runPublications.leaseToken, claim.leaseToken!)))
+      clearReviewCheckMissForPullRequest(receipt)
       return { done: false, ...(autoMergeRetryAt ? { retryAt: autoMergeRetryAt } : {}) }
     }
     const done = await settlePublication(claim, { pullRequest: receipt, errorCode: receipt.autoMergeError })

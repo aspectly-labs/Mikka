@@ -169,6 +169,7 @@ test('a PR webhook records its line counts on the delivery and on the tasks it b
     assert.equal((await flow()).review?.summary?.headSha, newHead, 'same-second delayed deliveries cannot reverse an observed head transition')
     await refreshPublishedPullRequest('check_run', check(20, 'only-one-observed', 'completed', 'success', newHead), pool)
     assert.equal((await flow()).review?.summary?.checks, null, 'a partial webhook cache never claims a complete checks total')
+    assert.equal(Object.keys((await snapshot()).pullRequest.reviewChecks.entries).length, 1, 'pull_request synchronize evicts the prior miss cache so check_run updates land')
 
     const change = (before: string, after: string, updated_at: string, additions: number) => ({ ...event({ additions, deletions: 8 }),
       action: 'synchronize', before, after, pull_request: { ...event({ additions, deletions: 8 }).pull_request,
