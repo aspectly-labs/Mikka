@@ -112,9 +112,6 @@ async function retireSupersededThreadSandbox(pool: Pool, actor: Actor, runId: st
     const keyId = await provider.kill(id, ownerId, { teardown: true })
     return typeof keyId === 'string' ? keyId : undefined
   })
-  // Deletion was requested as soon as ownership was rejected; later cleanup
-  // latency is not task compute the requester should keep paying for.
-  await settleE2BAwakeInterval(actor.userId, sandboxId).catch(() => undefined)
   return true
 }
 
