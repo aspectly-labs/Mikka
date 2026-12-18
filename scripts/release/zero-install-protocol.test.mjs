@@ -105,6 +105,16 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
   }
 })
 
+test('Factory links its checked-out daemon after creating the package scope and before the video test', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/factory-visual-evidence-acceptance.yml'), 'utf8')
+  const steps = workflowJobs(workflow).get('acceptance')
+  assert.ok(steps)
+  const protocol = steps.findIndex(line => line.includes('uses: ./.github/actions/zero-install-protocol'))
+  const daemon = steps.findIndex(line => line.trim() === 'run: ln -sT "$GITHUB_WORKSPACE/packages/daemon" node_modules/@mikka/daemon')
+  const video = steps.findIndex(line => line.includes('scripts/acceptance/factory-visual-evidence.test.mjs'))
+  assert.ok(protocol >= 0 && protocol < daemon && daemon < video)
+})
+
 test('the zero-install protocol action owns the single linker invocation', () => {
   const action = readFileSync(join(root, '.github/actions/zero-install-protocol/action.yml'), 'utf8')
   assert.ok(action.includes('using: composite'))
