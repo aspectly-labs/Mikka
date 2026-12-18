@@ -469,7 +469,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [runId, threadId]);
       const { provider } = fake(async () => {
         await pool.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=now(),"finishedAt"=now() WHERE id=$1`, [runId]);
-        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now(),"workerLeaseId"=NULL,"workerLeaseUntil"=now(),lifecycle='{"phase":"retired"}'::jsonb WHERE "runId"=$1`, [runId]);
+        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now(),"workerLeaseId"=NULL,"workerLeaseUntil"=now(),lifecycle='{"phase":"retire_requested"}'::jsonb WHERE "runId"=$1`, [runId]);
       });
       const kill = provider.kill;
       provider.kill = async (sandbox, userId) => {
