@@ -834,6 +834,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { id: workspaceId } = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
     workspaces.push(workspaceId)
     const actor = { userId, workspaceId }
+    const { ensureCoordinatorBot } = await import('../lib/computer/auto-runtime')
+    await ensureCoordinatorBot(pool, actor)
     await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId])
     const secret = `sk-ant-${randomBytes(16).toString('hex')}`
     const key = await addKey(userId, 'anthropic', secret, ['key-model-a'])

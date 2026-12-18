@@ -132,7 +132,9 @@ async function firstCheckout(client: PoolClient, input: StandaloneAdmission, dev
   return repo
 }
 
-/** Caller owns the workspace lease, APP transaction, thread creation and continuation link. */
+/** Caller owns the workspace lease, APP transaction, thread creation and
+ * continuation link, and has already done first-use Coordinator bootstrap
+ * outside that lease (startStandaloneThread). */
 export async function queueStandaloneCloud(client: PoolClient, input: StandaloneAdmission): Promise<{ runId: string }> {
   const { userId, workspaceId, threadId, message } = input
   if (!message.trim()) throw new ActionFailureError('runInvalid')

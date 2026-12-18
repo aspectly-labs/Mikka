@@ -11,6 +11,7 @@ import { assertCredentialSafeChat } from '@/lib/credentials/chat-guard'
 import { pool } from '@/lib/db'
 import { agentRuns, devices, runMessages, threads } from '@/lib/db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
+import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
 import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { unavailableReferences } from '@/lib/message-references'
@@ -59,6 +60,10 @@ export async function startStandaloneThread(reader: { id: string }, workspaceId:
   const key = 'standalone:' + requestId.toLowerCase()
   const params = { userId, workspaceId, message, machine, environmentId: environmentId?.toLowerCase() ?? null, model, repositoryKey }
   const fingerprint = createHash('sha256').update(JSON.stringify(params)).digest('hex')
+  // First-use Cloud admission needs the Coordinator bootstrap, which can create
+  // the workspace's default Environment. That bootstrap is a Workspace write and
+  // therefore must finish before the read/admission resource lease exists.
+  if (machine.kind === 'cloud') await ensureCoordinatorBot(pool, { userId, workspaceId })
   const result = await withProjectResourceLease(reader, workspaceId, () => writeTransaction(pool, async client => {
     const tx = drizzle(client)
     // Serialize before creating the Thread. The existing owner/dispatch key
