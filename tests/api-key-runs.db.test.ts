@@ -1029,7 +1029,27 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(previous.rows[0].phase, 'transferred')
     const stopped = await stopBeforeClaim(transferred, false)
     await machines.park(actor, stopped.id)
-    const next = await enqueue({ sourceRun: stopped })
+    const { createOwnedBot } = await import('../lib/bot-create')
+    const { DEFAULT_BOT_SHAPE } = await import('../lib/bot-shapes')
+    const { readDefaultBot } = await import('../lib/tenant-data/bot-ownership')
+    const alternate = await createOwnedBot({ ownerId: userId, workspaceId }, { name: 'Alternate', shape: DEFAULT_BOT_SHAPE })
+    const { rows: [admittedRuntime] } = await pool.query<{ botId: string }>(
+      'SELECT "botId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+      [stopped.id, userId, workspaceId])
+    assert.ok(admittedRuntime)
+    const replaceDefault = (from: string, to: string) => pool.query(
+      'UPDATE coordinator_bots SET "botId"=$4 WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botId"=$3',
+      [userId, workspaceId, from, to])
+    assert.equal((await replaceDefault(admittedRuntime.botId, alternate.id)).rowCount, 1)
+    const next = await (async () => {
+      assert.equal((await readDefaultBot(pool, actor)).rows[0]?.botId, alternate.id)
+      const followup = await enqueue({ sourceRun: stopped })
+      const { rows: [binding] } = await pool.query<{ botId: string }>(
+        'SELECT "botId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+        [followup.id, userId, workspaceId])
+      assert.deepEqual(binding, admittedRuntime)
+      return followup
+    })().finally(() => replaceDefault(alternate.id, admittedRuntime.botId))
     assert.equal(next.deviceId, worker.deviceId)
     assert.equal(next.deviceRepoId, claimed.deviceRepoId)
     assert.equal(next.agentId, claimed.agentId)
