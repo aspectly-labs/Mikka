@@ -107,8 +107,7 @@ export async function settleFactoryThreadWork(tx: PoolClient, userId: string, ru
     [status, reason] = ['passed', 'Verified the existing pull request. Independent review is still required.']
   else if (run.outcome === 'pull_request' || run.publicationStatus || run.hasChanges || !run.hasResponse)
     [status, reason] = ['blocked', 'No requested deliverable was verified.']
-  else if (run.outcome === 'answer') [status, reason] = ['passed', 'The requested answer is available in the Thread.']
-  else [status, reason] = ['waiting', 'A response is available. Confirm the expected deliverable before marking the work complete.']
+  else [status, reason] = ['passed', 'The requested answer is available in the Thread.']
   const hasCandidate = status === 'passed' && run.publicationStatus === 'published'
   const output = { runId, ...(hasCandidate ? { pullRequestRunId: runId } : {}) }
   await tx.query(`UPDATE factory_attempts SET status=$2,reason=$3,"sessionId"=$4,output=output || $5,"finishedAt"=now() WHERE id=$1`,

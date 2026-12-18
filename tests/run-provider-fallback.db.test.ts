@@ -271,6 +271,13 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(admittedTurns.length,2)
     assert.deepEqual(new Set(admittedTurns.map(turn=>turn.id)),new Set([root.id,reply.runId]))
     assert.ok(admittedTurns.every(turn=>turn.issueId===null))
+    const followUp = await start(reply.runId, answerThreadId)
+    assert.equal(followUp.policy?.readOnly, true)
+    await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,0,$3)', [randomUUID(), reply.runId,
+      JSON.stringify({ type:'text-delta', delta:'The integration tests cover Working Thread admission and PR delivery.' })])
+    assert.equal((await persistRunCompletion(p.id,reply.runId,{stopReason:'turn_ended',report:{...report,summary:''}},p.deviceId))?.publicationPending,false)
+    assert.deepEqual(await outcome(reply.runId), { stage:'execute',status:'passed',
+      reason:'The requested answer is available in the Thread.',pullRequestUrl:null })
     // A different accepted objective selects the existing typed code route; an
     // untyped follow-up cannot silently upgrade the answer's frozen policy.
     const {threadId}=await startStandaloneThread({id:p.id},p.workspaceId,{...admission,requestId:randomUUID(),

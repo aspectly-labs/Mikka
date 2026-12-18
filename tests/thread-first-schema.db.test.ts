@@ -283,6 +283,7 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
 
 test('a persisted standalone Thread opens, targets the current turn and stops after 65 continuations', { skip: !dbUrl }, async t => {
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
+  const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { getIssueThread, stopThread } = await import('../app/actions/agents')
   const { conversationDirectory, directoryThreadReferences } = await import('../lib/conversation-directory')
   const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
@@ -325,12 +326,17 @@ test('a persisted standalone Thread opens, targets the current turn and stops af
   const references = [threadId, root, turns[32], latest]
   const resolved = await directoryThreadReferences(pool, ownerId, workspaceId, references)
   for (const reference of references) assert.equal(resolved.get(reference)?.runId, latest)
-  const detail = await withActivitySession(ownerId, () => getIssueThread(null, threadId, { kind: 'history' }), workspaceId)
+  const request = <T>(action: () => Promise<T>) => {
+    const scope = createRequestScope(new Request('https://mikka.test/api/desktop/rpc', {
+      headers: { 'x-mikka-workspace-id': workspaceId },
+    }))
+    return withActivitySession(ownerId, () => runRequestScope(scope, action), workspaceId)
+  }
+  const detail = await request(() => getIssueThread(null, threadId, { kind: 'history' }))
   assert.equal(detail.thread.threadId, threadId)
   assert.equal(detail.thread.latestRunId, latest)
   assert.deepEqual(detail.thread.attempts.map(turn => turn.runId), turns)
-  const stop = (expectedLatestRunId: string) => withActivitySession(ownerId,
-    () => stopThread({ threadId, expectedLatestRunId }), workspaceId)
+  const stop = (expectedLatestRunId: string) => request(() => stopThread({ threadId, expectedLatestRunId }))
   await assert.rejects(stop(root), { code: 'threadReplaced' })
   assert.deepEqual(await stop(latest), { stoppedRunIds: [latest] })
   assert.ok((await read())?.attempts.at(-1)?.stopRequestedAt)
