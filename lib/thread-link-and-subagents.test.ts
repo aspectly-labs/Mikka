@@ -123,7 +123,7 @@ function fakeQuery(sql: string, params: unknown[] = []) {
     return { rows: [{ id: run.id, issueId: run.issueId, workspaceId: run.workspaceId, threadRelation: run.threadRelation, kind: run.kind, lockedFactoryRun: Boolean(run.independentCheck) }] }
   }
   // patchThread task validation (workspace + bound + not deleted + canSteer ACL)
-  if (normalized.startsWith('SELECT id FROM issues WHERE id=$1 AND "workspaceId"=$2')) {
+  if (normalized.startsWith('SELECT id FROM "issues" WHERE id=$1 AND "workspaceId"=$2')) {
     assert.match(normalized, /"ownershipState"='bound'/)
     assert.match(normalized, /deletedAt/)
     assert.match(normalized, /mikka_resource_acl_allowed\('account',\$3,"workspaceId",'task',id,'canSteer'\)/)
@@ -131,7 +131,7 @@ function fakeQuery(sql: string, params: unknown[] = []) {
     return { rows: state.allowedTasks.has(key) ? [{ id: params[0] }] : [] }
   }
   // patchThread atomic recursive chain + Factory lock + root ACL parent update
-  if (normalized.startsWith('WITH RECURSIVE chain AS ( SELECT id FROM agent_runs WHERE id=$1')) {
+  if (normalized.startsWith('WITH RECURSIVE chain AS ( SELECT id FROM "agent_runs" WHERE id=$1')) {
     assert.match(normalized, /r\."continuesRunId"=chain\.id OR r\."retryOf"=chain\.id/)
     assert.match(normalized, /questionContinuation/)
     assert.match(normalized, /t\."attemptId"=a\.id AND \(a\.status IN \('pending','running','waiting'\)/)
@@ -240,6 +240,7 @@ before(async () => {
   mock.module('@/lib/db', {
     namedExports: {
       pool: { query: async (sql: string, params?: unknown[]) => fakeQuery(sql, params) },
+      withDatabaseClient: async (_client: unknown, work: () => unknown) => work(),
       db: {
         select: () => {
           const rows = dbSelectRows.shift() ?? []

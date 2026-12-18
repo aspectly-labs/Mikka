@@ -36,6 +36,23 @@ async function readBotBindingTarget(
   }
 }
 
+/** Called inside admission after replay checks. Existing attempts inherit the
+ * locked source binding, including null for pre-migration execution chains. */
+export async function admitWorkThread(db: ThreadDb, input: {
+  workspaceId: string
+  ownerId: string
+  issueId: string | null
+  botId: string | null
+  environmentId: string | null
+  source?: { threadId: string | null }
+}): Promise<string | null> {
+  if (input.source) return input.source.threadId
+  const bot = input.botId ? await readBotBindingTarget(db, input.botId) : null
+  const environmentId = input.environmentId ?? bot?.environmentId ?? null
+  const thread = await insertThread(db, { ...input, environmentId }, bot)
+  return thread.id
+}
+
 export async function createThread(
   db: ThreadDb,
   input: {
@@ -49,10 +66,14 @@ export async function createThread(
     title?: string | null
   },
 ): Promise<ThreadRecord> {
+  const targetBot = input.botId ? await readBotBindingTarget(db, input.botId) : null
+  return insertThread(db, input, targetBot)
+}
+
+async function insertThread(db: ThreadDb, input: Parameters<typeof createThread>[1], targetBot: BotBindingTarget | null) {
   const kind: ThreadKind = input.kind ?? 'work'
   const botId = input.botId ?? null
   const environmentId = input.environmentId ?? null
-  const targetBot = botId ? await readBotBindingTarget(db, botId) : null
   if (botId && !targetBot) {
     throw Object.assign(new Error('thread_bot_not_found'), { code: 'thread_bot_not_found' })
   }

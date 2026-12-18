@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { agentRuns, bots, issues, users, githubRepositoryInstallations, WORKSPACE_BOT_MODELS, workspaceSettings, type WorkspaceBotModel } from '@/lib/db/schema'
@@ -181,7 +181,7 @@ export async function listBotThreadsFor(viewerId: string, workspaceId: string, i
     threadTitle: sql<string | null>`case when ${agentRuns.userId}=${viewerId} then ${agentRuns.title} end`.as('threadTitle'),
     // The prompt leaves the database only for the viewer's own chat runs.
     prompt: sql<string | null>`case when ${agentRuns.issueId} is null and ${agentRuns.userId} = ${viewerId} then ${agentRuns.prompt} end`.as('prompt'),
-  }).from(agentRuns).where(and(eq(agentRuns.botId, botId), eq(agentRuns.workspaceId, workspaceId))))
+  }).from(agentRuns).where(and(eq(agentRuns.botId, botId), eq(agentRuns.workspaceId, workspaceId), isNull(agentRuns.deletedAt))))
   const threads = db.$with('bot_threads').as(db.with(runs).selectDistinctOn([runs.threadId], {
     threadTitle: runs.threadTitle, threadId: runs.threadId, runId: runs.id, issueId: runs.issueId, ownerId: runs.ownerId, status: runs.status,
     lastActivity: sql<Date>`max(${runs.activity}) over (partition by ${runs.threadId})`.as('lastActivity'),

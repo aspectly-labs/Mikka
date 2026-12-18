@@ -1,5 +1,7 @@
 import { connectForCommitEffects } from '../db/commit-effects'
 import { withDatabaseClient } from '../db'
+import { and, eq, sql } from 'drizzle-orm'
+import { agentRuns } from '../db/schema'
 import { secretMaskerFor } from '../secrets/runtime'
 import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
@@ -1171,7 +1173,27 @@ export function createFactoryStore(
             const monitor = attempt.output.monitorDispatch;
             if (providerRetry && task.stage === "monitor" && (!monitor || typeof monitor !== "object" || Array.isArray(monitor) ||
               (monitor as Record<string, unknown>).deviceRepoId !== prior.deviceRepoId)) fail("factoryRunMismatch");
-            await tx.query(`UPDATE agent_runs SET "retryOf"=NULL,"sessionId"=NULL,prompt=$2,"agentDefinition"=jsonb_set("agentDefinition",'{promptDigest}',to_jsonb($3::text)),"promptTaskStart"=$4,"promptTaskLength"=$5 WHERE id=$1`, [retry.id, prior.prompt, (await import('../agent-kit/worker')).retryWorkerDefinition(retry.agentDefinition, prior.prompt)!.promptDigest, prior.promptTaskStart, prior.promptTaskLength]);
+            if (!task.workspaceId || retry.workspaceId !== task.workspaceId || prior.workspaceId !== task.workspaceId) fail("factoryRunMismatch");
+            const { admitWorkThread } = await import('../threads/store');
+            const { drizzle } = await import('drizzle-orm/node-postgres');
+            const database = drizzle(tx);
+            const threadId = retry.thread_id && retry.thread_id !== prior.thread_id
+              ? retry.thread_id
+              : await admitWorkThread(database, {
+                workspaceId: task.workspaceId, ownerId: task.userId, issueId: task.issueId,
+                botId: retry.botId, environmentId: retry.agentDefinition?.projectExecution?.environment?.id ?? null,
+              });
+            const definition = (await import('../agent-kit/worker')).retryWorkerDefinition(retry.agentDefinition, prior.prompt);
+            if (!definition) fail("factoryRunMismatch");
+            const updated = await database.update(agentRuns).set({
+              retryOf: null, sessionId: null, threadId, prompt: prior.prompt,
+              agentDefinition: sql`jsonb_set(${agentRuns.agentDefinition}, '{promptDigest}', to_jsonb(${definition.promptDigest}::text))`,
+              promptTaskStart: prior.promptTaskStart, promptTaskLength: prior.promptTaskLength,
+            }).where(and(
+              eq(agentRuns.id, retry.id), eq(agentRuns.retryOf, prior.id), eq(agentRuns.userId, task.userId),
+              eq(agentRuns.workspaceId, task.workspaceId), eq(agentRuns.issueId, task.issueId),
+            ));
+            if (updated.rowCount !== 1) fail("factoryRunMismatch");
             const check = attempt.output.check;
             if (providerRetry && task.stage !== "monitor" && (!check || typeof check !== "object" || Array.isArray(check))) fail("factoryRunMismatch");
             const assignment = task.stage === "monitor" ? { monitorDispatch: monitor }

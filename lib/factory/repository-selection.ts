@@ -60,11 +60,16 @@ export async function switchFactoryRepository(pool: Pool, tx: PoolClient, store:
   const cloud = source.kind === 'cloud'
   const runtime = cloud ? (await tx.query(`SELECT r."agentId",a."deviceId" FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" AND a."userId"=r."ownerId" WHERE r."botId"=$1 AND r."ownerId"=$2 AND r."workspaceId"=$3 AND r.harness=$4`, [source.runtimeBotId, task.userId, source.workspaceId, source.harness])).rows[0] : { agentId: run.agentId, deviceId: run.deviceId }
   if (!runtime) return refuse('The original execution runtime is unavailable.')
+  const repositoryThread = {
+    threadId: run.thread_id ?? null,
+    environmentId: run.agentDefinition?.projectExecution?.environment?.id ?? null,
+  }
   // GitHub access is necessary but cannot enlarge tenant/project policy.
   try {
     const { withProjectExecution } = await import('@/lib/project-resources/store')
     await withProjectExecution({ userId: task.userId, botId: task.botId, workspaceId: task.workspaceId, issueId: task.issueId,
-      repositoryKey: target.key, baseBranch: null, runtime: cloud ? 'cloud' : 'local', harness: source.harness }, async () => undefined, true)
+      repositoryKey: target.key, baseBranch: null, runtime: cloud ? 'cloud' : 'local', harness: source.harness,
+      environmentId: repositoryThread.environmentId, preserveChosen: false }, async () => undefined, true)
   } catch (error) {
     const { ActionFailureError } = await import('@/lib/action-error')
     if (!(error instanceof ActionFailureError)) throw error
@@ -87,8 +92,8 @@ export async function switchFactoryRepository(pool: Pool, tx: PoolClient, store:
       botId: source.runtimeBotId, issueId: task.issueId, agentId: runtime.agentId, deviceRepoId: repo.id,
       title: issue.title, body: tiptapToText(issue.content), note, ...selection, readOnly, withoutBot: task.botId === null,
       idempotencyKey: `factory:${context.attemptId}`,
-    }, client)
-    : (client, owner, input, bot, context) => repositorySelectionRuntime.queueLocal(client, owner, input, bot, context, undefined, { ...selection, readOnly }))
+    }, client, { ...context, repositoryThread })
+    : (client, owner, input, bot, context) => repositorySelectionRuntime.queueLocal(client, owner, input, bot, { ...context, repositoryThread }, undefined, { ...selection, readOnly }))
   const queued = await dispatch(task.userId, { binding: factoryBinding(next.task), agentId: runtime.agentId, deviceRepoId: repo.id, note }, tx)
   const { rows: [frozen] } = await tx.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [queued.runId])
   const actual = threadRunModel(frozen?.agentDefinition)

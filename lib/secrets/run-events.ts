@@ -14,7 +14,7 @@ import { maskStreamedChunks } from './stream-mask'
 import { runChanged, threadChanged } from '../live/panels'
 import { runListChanged } from '../live/lists'
 import { taskActivityChanged } from '../factory/activity-live'
-import { readRunChain } from '../run-chain'
+import { readExecutionThreadId } from '../thread-lifecycle-owner'
 import { recordExternalModelUsage } from '../model-gateway/ledger'
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -57,7 +57,7 @@ async function subscriptionRun(runId: string) {
       AND NOT EXISTS (SELECT 1 FROM model_gateway_tokens g WHERE g."runId"=r.id
         AND g."ownerId"=r."userId" AND g."sourceKind"='subscription')`, [runId])
   if (!run) return null
-  const threadId = (await readRunChain(pool, run.ownerId, runId))?.rootRunId ?? null
+  const threadId = await readExecutionThreadId(pool, { ...run, runId })
   return { ...run, threadId }
 }
 

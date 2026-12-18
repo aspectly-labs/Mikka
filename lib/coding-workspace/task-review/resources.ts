@@ -6,7 +6,7 @@ import { WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
 import type { ReviewResources } from '../../code-review/contract'
 import { hostedTaskEnabled } from '../../cloud-computer/sponsored-task'
 import { ReviewAuthorityError, taskReviewAuthority } from '../review-authority'
-import { readRunChain } from '../../run-chain'
+import { readExecutionThreadId } from '../../thread-lifecycle-owner'
 import { assertCurrentTaskReview, currentTaskReview } from './context'
 import type { TaskReviewHttpInput, TaskReviewHttpResult } from './http'
 import { summarySnapshot } from './read'
@@ -60,10 +60,10 @@ export async function readTaskReviewResources(input: TaskReviewHttpInput): Promi
     await assertCurrentTaskReview(tx, input.actor, context)
     if ((await summarySnapshot(tx, scope))?.id !== selected?.id) throw new WorkspaceReviewError('workspace_snapshot_outdated')
     const { runId, repoId, workspaceId, ownerId, repositoryKey } = scope.identity
-    const chain = await readRunChain(tx, ownerId, runId)
+    const threadId = await readExecutionThreadId(tx, { ownerId, workspaceId, runId })
     const body: ReviewResources = { taskId: input.taskId,
       workspace: { runId, repoId, workspaceId },
-      run: { id: runId, threadId: chain?.rootRunId ?? runId, status: scope.status },
+      run: { id: runId, threadId: threadId ?? runId, status: scope.status },
       previewUrl: selected ? await previewForRun(tx, { taskId: input.taskId, ownerId, runId, repositoryKey }) : null,
       interactiveTerminalAvailable, live: { workspaceId },
     }
