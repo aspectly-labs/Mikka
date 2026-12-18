@@ -18,8 +18,6 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   process.env.MIKKA_CLOUD_WORKER_URL = 'https://worker.invalid/mikka'
   process.env.MIKKA_CLOUD_WORKER_SHA = catalogue.sha
   process.env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT = 'a'.repeat(40)
-  process.env.E2B_CLAUDE_TEMPLATE = 'claude'
-  process.env.E2B_CODEX_TEMPLATE = 'codex'
   const machines = await import('../../lib/cloud-computer/thread-machines')
   const { factoryAutomaticRuntime } = await import('../../lib/factory/automatic-dispatch')
   const realPark = factoryAutomaticRuntime.park
@@ -33,6 +31,22 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     await park(database, actor, runId, existing)
   }
   const real = { ...machines.threadMachineProvider }
+  type TemplateRows = typeof catalogue.templates
+  const writeTemplates = (templates: TemplateRows) => {
+    const ids: Record<string, string> = { desktop: templates.desktop.templateId, claude: templates.claude.templateId, codex: templates.codex.templateId }
+    const machineVariants = catalogue.machineVariants?.map(row => ({ ...row, templateId: ids[row.kind] ?? row.templateId }))
+    Object.assign(process.env, {
+      MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify({ version: 1, workerSha: catalogue.sha, templates, machineVariants }),
+      E2B_BYO_COMPUTER_TEMPLATE: templates.desktop.templateId,
+      E2B_CLAUDE_TEMPLATE: templates.claude.templateId,
+      E2B_CODEX_TEMPLATE: templates.codex.templateId,
+    })
+  }
+  const officialTemplates: TemplateRows = {
+    desktop: { ...catalogue.templates.desktop, templateId: 'desktop', preinstalled: false },
+    claude: { ...catalogue.templates.claude, templateId: 'claude', preinstalled: false },
+    codex: { ...catalogue.templates.codex, templateId: 'codex', preinstalled: false },
+  }
   let beforeRegistration: (() => Promise<void>) | undefined
   let beforeRegistrationAck: ((worker: { deviceId: string; token: string }) => Promise<void>) | undefined
   let beforeWorkerRead: (() => Promise<void>) | undefined
@@ -127,6 +141,8 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
     uninstallWorker(sandboxId: string) { missingWorkers.add(sandboxId) },
     get workerBootstraps() { return workerBootstraps },
     get kills() { return [...kills] },
+    useAdditiveTemplates() { writeTemplates(catalogue.templates) },
+    useOfficialTemplates() { writeTemplates(officialTemplates) },
     enqueueDurable: realEnqueue,
     /** Runs the real pause transition; only the provider acknowledgement is synthetic. */
     park: (actor: { userId: string; workspaceId: string }, runId: string) => park(pool, actor, runId),

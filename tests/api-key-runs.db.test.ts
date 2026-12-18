@@ -1339,26 +1339,31 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     })
 
     await t.test('a lost first install reinstalls the worker on the recorded allocation before the old worker returns', async () => {
-      const initial = await enqueue({ model: 'key-model-a' })
-      const bootstraps = machines.workerBootstraps
-      const registrations: { deviceId: string; token: string }[] = []
-      machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
-      machines.beforeNextWorkerRead(async () => {
-        const allocation = await machine(initial.id)
-        assert.ok(allocation.sandboxId)
-        assert.equal(allocation.deviceId, null)
-        machines.uninstallWorker(allocation.sandboxId)
-        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',
-          "lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
-        await reconcileThreadMachine(pool, actor, initial.id, {
-          provider: { info: async () => ({ state: 'paused', endAt: null }) },
+      machines.useOfficialTemplates()
+      try {
+        const initial = await enqueue({ model: 'key-model-a' })
+        const bootstraps = machines.workerBootstraps
+        const registrations: { deviceId: string; token: string }[] = []
+        machines.beforeNextRegistrationAck(async worker => { registrations.push(worker) })
+        machines.beforeNextWorkerRead(async () => {
+          const allocation = await machine(initial.id)
+          assert.ok(allocation.sandboxId)
+          assert.equal(allocation.deviceId, null)
+          machines.uninstallWorker(allocation.sandboxId)
+          await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()-interval '1 second',
+            "lifecycleAt"=now() WHERE "runId"=$1`, [initial.id])
+          await reconcileThreadMachine(pool, actor, initial.id, {
+            provider: { info: async () => ({ state: 'paused', endAt: null }) },
+          })
+          assert.equal((await machine(initial.id)).sandboxId, allocation.sandboxId)
+          assert.equal(registrations.length, 1)
+          assert.equal(machines.workerBootstraps, bootstraps + 1)
         })
-        assert.equal((await machine(initial.id)).sandboxId, allocation.sandboxId)
-        assert.equal(registrations.length, 1)
-        assert.equal(machines.workerBootstraps, bootstraps + 1)
-      })
-      await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
-      await take(await read(initial.id), registrations[0])
+        await assert.rejects(machines.start(actor, initial.id), /Thread provisioning cancelled/)
+        await take(await read(initial.id), registrations[0])
+      } finally {
+        machines.useAdditiveTemplates()
+      }
     })
 
     await t.test('a late upload cannot publish over the worker that claimed the run', async () => {
