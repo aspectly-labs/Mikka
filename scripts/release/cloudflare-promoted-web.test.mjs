@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { verifyPromotedWeb, verifyDesktopPromotedWeb, readServingPromotion, readProductionVersion, promotionTrigger } from './cloudflare-promoted-web.mjs'
+import { verifyPromotedWeb, verifyDesktopPromotedWeb, readOwnerPipelinePromotion, readServingPromotion, readProductionVersion, promotionTrigger } from './cloudflare-promoted-web.mjs'
 
 const digest = value => createHash('sha256').update(value).digest('hex')
 const product = 'abc1234'.padEnd(40, '5'), overlay = 'c'.repeat(40), releasePin = 'abc1234-902-1'
@@ -470,6 +470,7 @@ function pipelineFixture(change = {}) {
     trigger: consumer => promotionTrigger(consumer, { env: { ...env, CLOUDFLARE_RECEIPT: '' }, event, fetchImpl }),
     desktopVerify: () => verifyDesktopPromotedWeb({ env, event, fetchImpl, wait: change.wait }),
     runtimeVerify: () => verifyPromotedWeb({ env, event, fetchImpl }),
+    ownerPromotion: () => readOwnerPipelinePromotion('pipeline:101:1', { token: env.GITHUB_TOKEN, fetchImpl }),
     observe: () => readServingPromotion('pipeline:101:1', { token: env.GITHUB_TOKEN, fetchImpl }),
   }
 }
@@ -648,6 +649,12 @@ test('a paused production keeps Desktop manual: an owner pipeline-promote dispat
   const promoted = { deployRun: { event: 'workflow_dispatch', actor: owner, triggering_actor: owner }, jobs: manualJobs('skipped') }
   const byHand = { env: { GITHUB_EVENT_NAME: 'workflow_dispatch' }, consumerRun: { event: 'workflow_dispatch', actor: owner, triggering_actor: owner } }
 
+  const receipt = await pipelineFixture(promoted).ownerPromotion()
+  assert.equal(receipt.gatewayVersionSha256, 'e'.repeat(64))
+  assert.equal(receipt.releasePin, releasePin)
+  await assert.rejects(pipelineFixture().ownerPromotion(), /pipelineRun/)
+  await assert.rejects(pipelineFixture({ ...promoted, artifact: { expired: true } }).ownerPromotion(), /pipelineArtifact/)
+  await assert.rejects(pipelineFixture({ ...promoted, deployRun: { ...promoted.deployRun, triggering_actor: { id: 7, login: 'outsider' } } }).ownerPromotion(), /pipelineRun/)
   // The finished manual promotion does not trigger a Desktop release.
   const trigger = await pipelineFixture(promoted).trigger('.github/workflows/desktop-release.yml')
   assert.equal(trigger.ready, false)
