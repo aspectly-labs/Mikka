@@ -5,7 +5,7 @@ import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
 import { jsonbSafeDoubleSql, jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 import { recordCancelledThreadSessionEnd } from './thread-machine-sessions'
-import { killSandboxWithRetry, sandboxGone } from './sandbox-kill-custody'
+import { killSandboxWithRetry, killSandboxWithRetryDetailed, sandboxGone } from './sandbox-kill-custody'
 export { sandboxGone } from './sandbox-kill-custody'
 import { cloudStartupSpan, cloudStartupPhases, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
 import { captureTraceContext, withRunSpan } from '@/lib/tracing/context'
@@ -1769,11 +1769,11 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         // Record it even after end so a failed kill remains retryable. A newer
         // lease may share the idempotent sandbox and must not have it killed.
         if (await recordCancelledSandbox(pool, runId, sandbox.sandboxId, machine.operationId)) {
-          await killSandboxWithRetry(pool, actor.userId, sandbox.sandboxId, async (ownerId, id) => {
+          const killed = await killSandboxWithRetryDetailed(pool, actor.userId, sandbox.sandboxId, async (ownerId, id) => {
             const keyId = await provider.kill(id, ownerId)
             return typeof keyId === 'string' ? keyId : undefined
           })
-          await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId: sandbox.sandboxId, operationId: machine.operationId })
+          if (killed.acknowledged) await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId: sandbox.sandboxId, operationId: machine.operationId })
           // Keep the due cleanup on any failed acknowledgement. A late create
           // for a retired, empty standalone admission has no other custodian.
           if (standalone) await pool.query(`UPDATE thread_machines SET "sandboxId"=NULL,"lifecycleAt"=NULL,

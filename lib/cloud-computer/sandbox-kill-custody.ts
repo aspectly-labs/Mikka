@@ -53,6 +53,35 @@ async function recordKillFailure(database: KillDatabase, row: PendingSandboxKill
   return false
 }
 
+export type SandboxKillAttemptResult = Readonly<{ acknowledged: boolean; completed: boolean }>
+
+async function attemptSandboxKillDetailed(database: KillDatabase, kill: KillSandbox, row: PendingSandboxKill): Promise<SandboxKillAttemptResult> {
+  let keyId: string | void = undefined
+  let acknowledged = false
+  try {
+    keyId = await kill(row.ownerId, row.sandboxId)
+    acknowledged = true
+  } catch (error) {
+    if (!sandboxGone(error)) {
+      return { acknowledged: false, completed: await recordKillFailure(database, row, error, 'sandbox_kill_failed') }
+    }
+    acknowledged = true
+  }
+  try {
+    await settleKilledSandbox(database, row, new Date())
+  } catch (error) {
+    return { acknowledged, completed: await recordKillFailure(database, row, error, 'sandbox_kill_settlement_failed') }
+  }
+  try {
+    await database.query('DELETE FROM sandbox_kill_retries WHERE "sandboxId"=$1 AND "ownerId"=$2', [row.sandboxId, row.ownerId])
+  } catch (error) {
+    logCodedError(new CodedError('sandbox_kill_custody_delete_failed', { cause: error }), { sandboxId: row.sandboxId, ownerId: row.ownerId })
+    return { acknowledged, completed: false }
+  }
+  console.info(JSON.stringify({ event: 'sandbox_killed', sandboxId: row.sandboxId, ownerId: row.ownerId, ...(keyId ? { keyId } : {}) }))
+  return { acknowledged, completed: true }
+}
+
 /**
  * One kill; the retry row goes once E2B confirms it or no longer has the
  * sandbox and the machine's billing settlement has been durably applied. A
@@ -63,34 +92,19 @@ async function recordKillFailure(database: KillDatabase, row: PendingSandboxKill
  * Never throws.
  */
 export async function attemptSandboxKill(database: KillDatabase, kill: KillSandbox, row: PendingSandboxKill) {
-  let keyId: string | void = undefined
-  try { keyId = await kill(row.ownerId, row.sandboxId) }
-  catch (error) {
-    if (!sandboxGone(error)) {
-      return recordKillFailure(database, row, error, 'sandbox_kill_failed')
-    }
-  }
-  try {
-    await settleKilledSandbox(database, row, new Date())
-  } catch (error) {
-    return recordKillFailure(database, row, error, 'sandbox_kill_settlement_failed')
-  }
-  try {
-    await database.query('DELETE FROM sandbox_kill_retries WHERE "sandboxId"=$1 AND "ownerId"=$2', [row.sandboxId, row.ownerId])
-  } catch (error) {
-    logCodedError(new CodedError('sandbox_kill_custody_delete_failed', { cause: error }), { sandboxId: row.sandboxId, ownerId: row.ownerId })
-    return false
-  }
-  console.info(JSON.stringify({ event: 'sandbox_killed', sandboxId: row.sandboxId, ownerId: row.ownerId, ...(keyId ? { keyId } : {}) }))
-  return true
+  return (await attemptSandboxKillDetailed(database, kill, row)).completed
 }
 
 /** Put one sandbox under durable cleanup custody before its first best-effort
  * provider delete. The retry row is the custody proof; attemptSandboxKill removes
  * it only after provider acknowledgement or a definite not-found plus the
  * idempotent post-kill settlement. */
-export async function killSandboxWithRetry(database: KillDatabase, ownerId: string, sandboxId: string, kill: KillSandbox) {
+export async function killSandboxWithRetryDetailed(database: KillDatabase, ownerId: string, sandboxId: string, kill: KillSandbox): Promise<SandboxKillAttemptResult> {
   await database.query('INSERT INTO sandbox_kill_retries ("sandboxId","ownerId") VALUES ($1,$2) ON CONFLICT ("sandboxId") DO NOTHING', [sandboxId, ownerId])
   armDueTimerSoon('run-recovery')
-  return attemptSandboxKill(database, kill, { ownerId, sandboxId })
+  return attemptSandboxKillDetailed(database, kill, { ownerId, sandboxId })
+}
+
+export async function killSandboxWithRetry(database: KillDatabase, ownerId: string, sandboxId: string, kill: KillSandbox) {
+  return (await killSandboxWithRetryDetailed(database, ownerId, sandboxId, kill)).completed
 }
