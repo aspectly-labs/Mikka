@@ -72,6 +72,7 @@ function workflowJobs(text) {
 
 test('zero-install workflows link runfiles before importing protocol-dependent release modules', () => {
   for (const [workflow, consumer] of [
+    ['cloud-services-ci.yml', 'scripts/cloudflare-cloud-ci.mjs publish'],
     ['cloudflare-api-image.yml', 'scripts/cloudflare-native-oci'],
     ['engineering-sandbox.yml', 'scripts/engineering-sandbox.mjs'],
     ['marketing-build.yml', 'scripts/cloudflare-marketing-ci.mjs'],
