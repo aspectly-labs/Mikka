@@ -61,7 +61,7 @@ import { factoryEventId } from '../factory/event-id'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
 import type { FactoryTask } from '../factory/store'
-import { agentRuns, coordinatorBots, issues, threads } from '../db/schema'
+import { agentRuns, bots, issues, threads } from '../db/schema'
 import { alias, PgDialect } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
@@ -735,7 +735,7 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
     const sameModel = sql`n."agentDefinition"->>'model'=r."agentDefinition"->>'model'
       AND n."agentDefinition"->'modelDispatch' IS NOT DISTINCT FROM r."agentDefinition"->'modelDispatch'
       AND n."agentDefinition"->'executionIdentity'=r."agentDefinition"->'executionIdentity'`
-    eligible = sql`c."botId"=${request.botId} AND ${terminal} AND EXISTS (
+    eligible = sql`c.id=${request.botId} AND ${terminal} AND EXISTS (
       SELECT 1 FROM ${agentRuns} n WHERE n.id=${request.runId} AND n.thread_id=t.id
         AND n."userId"=r."userId" AND n."workspaceId"=r."workspaceId" AND n."agentId"=r."agentId"
         AND n."deviceId"=r."deviceId" AND n."deviceRepoId"=r."deviceRepoId"
@@ -780,9 +780,9 @@ async function standaloneMachineSource(client: Pick<PoolClient, 'query'>, actor:
     JOIN ${threads} t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
     JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."deviceId"=r."deviceId" AND repo."userId"=r."userId"
     JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.kind='cloud' AND d.enabled
-    JOIN ${coordinatorBots} c ON c."ownerId"=r."userId" AND c."workspaceId"=r."workspaceId"
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-      AND b."workspaceId"=r."workspaceId" AND b."botId"=c."botId"
+      AND b."workspaceId"=r."workspaceId"
+    JOIN ${bots} c ON c.id=b."botId" AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."archivedAt" IS NULL
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
     WHERE r.id=${sourceId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
       AND ${eligible} AND r.kind='implement' AND r."parentRunId" IS NULL AND r."threadRelation" IS NULL
