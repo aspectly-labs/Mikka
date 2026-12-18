@@ -100,6 +100,33 @@ test('draft stays pending without evaluating files or adding a missing-evidence 
   assert.deepEqual(fixture.writes.map(item => item.data.state), ['pending'])
 })
 
+test('draft body edits during both metadata reads keep the head pending and clear a stale label', async t => {
+  const fixture = await github(t, {
+    draft: true,
+    changeOnRead: (pr, reads) => { pr.body = '## Acceptance\nNot needed: revision ' + reads },
+  })
+  fixture.pr.labels = [{ name: 'acceptance:missing' }]
+  assert.equal((await checkPullRequest({ ...fixture.args, eventHead: head })).status, 'draft')
+  assert.deepEqual(fixture.pages, [])
+  assert.deepEqual(fixture.pr.labels, [])
+  const statuses = fixture.writes.filter(item => item.path.includes('/statuses/'))
+  assert.ok(statuses.length > 0 && statuses.every(item => item.data.state === 'pending'))
+})
+
+test('draft metadata checks still reject changes to the target, head or PR lifecycle', async t => {
+  for (const [name, change] of [
+    ['base SHA', pr => { pr.base.sha = 'd'.repeat(40) }],
+    ['base branch at the same SHA', pr => { pr.base.ref = 'release' }],
+    ['head', pr => { pr.head.sha = 'c'.repeat(40) }],
+    ['ready', pr => { pr.draft = false }],
+    ['closed', pr => { pr.state = 'closed' }],
+  ]) await t.test(name, async t => {
+    const fixture = await github(t, { draft: true, changeOnRead: (pr, reads) => { if (reads === 3) change(pr) } })
+    await assert.rejects(checkPullRequest(fixture.args), { code: 'prAcceptanceChangedDuringCheck' })
+    assert.deepEqual(fixture.writes.map(item => item.data.state), ['pending'])
+  })
+})
+
 test('read-only inspection does not mutate the PR', async t => {
   const fixture = await github(t)
   assert.equal((await checkPullRequest({ ...fixture.args, publish: false })).status, 'fail')
