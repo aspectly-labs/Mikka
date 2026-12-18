@@ -30,6 +30,7 @@
     "./internal-api-routes": "./src/internal-api-routes.mjs",
     "./model-gateway-generation-id": "./src/model-gateway-generation-id.mjs",
     "./model-gateway-protocol-fields": "./src/model-gateway-protocol-fields.mjs",
+    "./litellm-binding": "./src/litellm-binding.mjs",
     "./model-gateway-routes": "./src/model-gateway-routes.mjs",
     "./node-cloud-bootstrap-broker": "./src/node-cloud-bootstrap-broker.mjs",
     "./node-session-control-delivery": "./src/node-session-control-delivery.mjs",

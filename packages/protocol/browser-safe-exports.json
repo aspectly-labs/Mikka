@@ -100,6 +100,7 @@
     "./http-policy": "desktop-or-server-only",
     "./internal-api-routes": "desktop-or-server-only",
     "./ipc": "desktop-or-server-only",
+    "./litellm-binding": "desktop-or-server-only",
     "./live-channel": "node-only",
     "./local-test-mode": "test-or-dev-only",
     "./model-gateway-generation-id": "desktop-or-server-only",

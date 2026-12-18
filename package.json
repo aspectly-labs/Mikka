@@ -431,6 +431,8 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@mikka/cloudflare-api-ingress": "link:cloudflare/api/ingress",
+    "@mikka/cloudflare-web": "link:cloudflare/web",
     "@mikka/daemon": "workspace:*",
     "@mikka/desktop": "workspace:*",
     "@mikka/eve": "workspace:*",
