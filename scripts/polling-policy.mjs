@@ -204,10 +204,6 @@ export const pollingAllowlist = {
     "bounded local server startup readiness check immediately after process start",
     1,
   ),
-  "scripts/suggestions-cron/deploy.mjs": external(
-    "bounded deploy-time release-status checks for an explicit suggestions-cron deployment",
-    1,
-  ),
   "scripts/test-accounts/run-http.mjs": local(
     "bounded readiness wait for the owned local HTTP test server after spawn",
     1,

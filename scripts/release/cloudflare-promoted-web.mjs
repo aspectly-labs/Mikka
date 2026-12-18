@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import { actionsMikkaRepository, officialMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 import { artifactFor, readArtifactMembers } from './pipeline-inputs.mjs'
-import { committedPromoters, isPromoter } from './release-policy.mjs'
+import { BREAK_GLASS_OWNER, committedPromoters, isPromoter } from './release-policy.mjs'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { containsDesktopSource, githubRead, PRODUCTION_VERSION_URL } from './web-deploy.mjs'
 import { isPipelineProductionPromoted } from './production-promotion.mjs'
@@ -234,6 +234,7 @@ async function liveServingRelease(record, fetchImpl, { wait = sleep } = {}) {
   const url = script && new URL(script[1].replaceAll('&amp;', '&'), PRODUCTION_VERSION_URL)
   requireProof(url && /^\/mikka\/assets\/[A-Za-z0-9_.-]+\.js$/.test(url.pathname)
     && url.searchParams.getAll('dpl').length === 1 && url.searchParams.get('dpl') === record.releasePin, 'servedClientPin')
+  return gateway
 }
 
 // The protected gateway observer publishes four non-secret identifiers in a
@@ -277,7 +278,7 @@ function releasePromoters(env) {
   return { promoters }
 }
 
-async function pipelineObservation(ref, api, { manual = false, policy = null } = {}) {
+async function pipelineObservation(ref, api, { manual = false, policy = null, dispatchOnly = false } = {}) {
   const [, runId, attempt] = ref
   const path = '/actions/runs/' + runId + '/attempts/' + attempt
   const [run, listing, artifactsPage] = await Promise.all([
@@ -288,6 +289,7 @@ async function pipelineObservation(ref, api, { manual = false, policy = null } =
   requireProof([run.repository, run.head_repository].every(r => officialRepository(r) && r.fork === false)
     && run.path === deploymentWorkflow && run.head_branch === 'main' && present(run.head_sha, sha)
     && run.status === 'completed' && run.conclusion === 'success'
+    && (!dispatchOnly || run.event === 'workflow_dispatch')
     && (run.event === 'workflow_run' ? isChainActor(run.actor, policy) && isChainActor(run.triggering_actor, policy)
       : manual && policy && run.event === 'workflow_dispatch' && isPromoter(policy, run.actor) && isPromoter(policy, run.triggering_actor))
     && String(run.id) === runId && String(run.run_attempt) === attempt, 'pipelineRun')
@@ -356,6 +358,17 @@ async function pipelineObservation(ref, api, { manual = false, policy = null } =
     gatewayVersionSha256: null,
     verifiedAt: prodJobs[0].completed_at,
   }
+}
+
+// The minute Worker consumes an existing owner promotion. Other consumers retain their own trigger rules.
+export async function readOwnerPipelinePromotion(pin, { token, fetchImpl = fetch }) {
+  const ref = pipelineRef.exec(pin)
+  requireProof(ref, 'pipelineRun')
+  const record = await pipelineObservation(ref, { token, fetchImpl }, {
+    manual: true, dispatchOnly: true, policy: { promoters: [BREAK_GLASS_OWNER] },
+  })
+  const gatewayVersionSha256 = await liveServingRelease(record, fetchImpl)
+  return { ...record, gatewayVersionSha256 }
 }
 
 /** Re-read the original release decision at its issuance and the currently
