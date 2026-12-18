@@ -428,7 +428,15 @@ test('pair validation still rejects short worker SHA, odd or missing template ID
 test('only a complete matching runtime tuple returns the current worker hash', async () => {
   assert.equal(await currentWorkerSha({ token: 'vercel-fixture', fetchImpl: fixture({ unchanged: true }).fetchImpl }), SHA)
   assert.equal(await currentWorkerSha({ token: 'vercel-fixture', fetchImpl: fixture({ stored: {} }).fetchImpl }), '')
+  const catalogMutation = (mutate) => {
+    const catalogue = JSON.parse(STORED.MIKKA_CLOUD_TEMPLATE_MODELS)
+    mutate(catalogue)
+    return { ...STORED, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(catalogue) }
+  }
   for (const partial of [
+    catalogMutation(catalogue => { catalogue.templates.codex.buildId = catalogue.templates.claude.buildId }),
+    catalogMutation(catalogue => { catalogue.machineVariants = [{ templateId: catalogue.templates.codex.templateId, buildId: 'build-other' }] }),
+    catalogMutation(catalogue => { catalogue.templates.codex.buildId = 'build/codex' }),
     { ...STORED, E2B_CODEX_TEMPLATE: 'other-template' },
     { ...STORED, MIKKA_CLOUD_WORKER_SHA: OTHER },
     { ...STORED, MIKKA_CLOUD_WORKER_SOURCE_COMMIT: OTHER },

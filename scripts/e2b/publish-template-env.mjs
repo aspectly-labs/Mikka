@@ -92,6 +92,20 @@ export function runtimeConfigurationSha(configuration, { allowLegacy = false } =
   let catalogue
   try { catalogue = JSON.parse(configuration.MIKKA_CLOUD_TEMPLATE_MODELS) } catch { return '' }
   if (catalogue?.version !== 1 || catalogue.workerSha !== sha) return ''
+  if (catalogue.machineVariants !== undefined && !Array.isArray(catalogue.machineVariants)) return ''
+  const buildIds = new Map(), templateBuilds = new Map()
+  for (const row of [...Object.values(catalogue.templates ?? {}), ...(catalogue.machineVariants ?? [])]) {
+    if (!/^[A-Za-z0-9_-]+$/.test(row?.templateId ?? '')) return ''
+    if (row.buildId === undefined) {
+      if (templateBuilds.has(row.templateId)) return ''
+      continue
+    }
+    if (typeof row.buildId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(row.buildId)) return ''
+    if ((buildIds.has(row.buildId) && buildIds.get(row.buildId) !== row.templateId)
+      || (templateBuilds.has(row.templateId) && templateBuilds.get(row.templateId) !== row.buildId)) return ''
+    buildIds.set(row.buildId, row.templateId)
+    templateBuilds.set(row.templateId, row.buildId)
+  }
   const legacy = allowLegacy && catalogue.sourceCommit === undefined
     && Object.entries(TEMPLATE_ENV).every(([kind, key]) => configuration[key] === kind)
   if (!legacy && catalogue.sourceCommit !== source) return ''
