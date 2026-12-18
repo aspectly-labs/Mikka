@@ -1,10 +1,14 @@
 // Deleting a workspace, alone or with the account of the last person in it,
 // kills the sandboxes of its Bot computers and thread machines before their
-// rows go. E2B is replaced at threadMachineProvider.kill (the owner-key seam).
+// rows go. Most matrix rows replace E2B at threadMachineProvider.kill (the owner-key seam);
+// the orphan inventory regression uses the pinned SDK against the loopback HTTP fake.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { Sandbox } from 'e2b'
+import { startExternalServices } from '../../tests/fakes/external-services.mjs'
+import { LOCAL_E2B_KEY } from '../../tests/fakes/e2b.mjs'
 import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 
 test('workspace and account deletion kill their machines\' sandboxes and retry a failed kill', { skip: !dbUrl }, async t => {
@@ -255,6 +259,58 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
     assert.deepEqual(kills.map(row => [row.ownerId, row.sandboxId]), [[owner, lost]])
     assert.equal((await database.query('SELECT 1 FROM sandbox_kill_retries WHERE "sandboxId"=$1', [lost])).rowCount, 0, 'an acknowledged kill leaves no retry')
     assert.equal((await database.query('SELECT 1 FROM e2b_resource_accounts WHERE kind=$1 AND id=$2 AND "ownerId"=$3 AND scope=$4', ['sandbox', lost, owner, 'team:fixture-team'])).rowCount, 1)
+  })
+
+  await t.test('the production orphan scan uses the pinned SDK inventory and HTTP teardown kill', async () => {
+    const { reportOrphanSandboxes } = await import('./orphan-sandboxes')
+    const owner = await seedUser(database, 'orphan-http-owner')
+    const name = `Doomed ${randomUUID().slice(0, 6)}`
+    const ws = await seedWorkspace(database, owner, [{ userId: owner, role: 'admin' }], name)
+    const live = await seedMachines(owner, ws.id)
+    const runId = live.runs[1]
+    const operationId = (await database.query<{ operationId: string }>('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0].operationId
+    await database.query('INSERT INTO e2b_resource_accounts(kind,id,"ownerId",scope) VALUES ($1,$2,$3,$4)', ['operation', operationId, owner, 'team:fixture-team'])
+    await database.query('UPDATE thread_machines SET "sandboxId"=NULL WHERE "runId"=$1', [runId])
+
+    const services = await startExternalServices()
+    const names = ['MIKKA_EDITION','E2B_API_KEY','E2B_API_URL','E2B_SANDBOX_URL','E2B_HTTP_VERSION','E2B_TEAM_ID','HTTPS_PROXY','https_proxy'] as const
+    const saved = Object.fromEntries(names.map(key => [key, process.env[key]]))
+    Object.assign(process.env, {
+      MIKKA_EDITION: 'cloud', E2B_API_KEY: LOCAL_E2B_KEY, E2B_API_URL: services.e2bOptions.apiUrl,
+      E2B_SANDBOX_URL: services.e2bOptions.sandboxUrl, E2B_HTTP_VERSION: '1.1', E2B_TEAM_ID: 'fixture-team', HTTPS_PROXY: '', https_proxy: '',
+    })
+    try {
+      const created = await Sandbox.create('desktop', {
+        ...services.e2bOptions,
+        timeoutMs: 3_600_000,
+        metadata: { application: 'mikka-thread', workspaceId: ws.id, runId, operationId },
+      })
+      await general.deleteWorkspaceData(owner, ws.id, name)
+      assert.equal((await database.query('SELECT 1 FROM agent_runs WHERE id=$1', [runId])).rowCount, 0)
+      assert.equal((await database.query('SELECT 1 FROM thread_machines WHERE "runId"=$1', [runId])).rowCount, 0)
+
+      const mockedKill = machines.threadMachineProvider.kill
+      machines.threadMachineProvider.kill = realKill
+      let report: Awaited<ReturnType<typeof reportOrphanSandboxes>>
+      try {
+        report = await reportOrphanSandboxes(database, { now: Date.now() + 31 * 60_000 })
+      } finally {
+        machines.threadMachineProvider.kill = mockedKill
+      }
+      assert.deepEqual(report?.retired, [created.sandboxId])
+      assert.equal(services.e2b.sandboxes.get(created.sandboxId)?.state, 'killed', 'the real SDK DELETE reached the HTTP provider boundary')
+      assert.equal((await database.query('SELECT 1 FROM sandbox_kill_retries WHERE "sandboxId"=$1', [created.sandboxId])).rowCount, 0)
+      assert.ok(services.e2b.requests.some(request => request.method === 'GET' && request.path === '/e2b/api/v2/sandboxes' && request.query.limit === '100'),
+        'inventory used the real SDK control-plane serialization')
+      assert.ok(services.e2b.requests.some(request => request.method === 'DELETE' && request.path === `/e2b/api/sandboxes/${created.sandboxId}`),
+        'teardown used the real SDK kill serialization')
+    } finally {
+      for (const key of names) {
+        const value = saved[key]
+        if (value === undefined) delete process.env[key]; else process.env[key] = value
+      }
+      await services.close()
+    }
   })
 
   await t.test('the orphan scan completes pagination and non-actionable rows do not consume its cleanup budget', async () => {

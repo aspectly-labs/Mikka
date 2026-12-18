@@ -8,6 +8,7 @@ import { bindE2BResource, e2bCreateAccount } from '@/lib/secrets/e2b-resource'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { teardownKill } from './workspace-teardown'
 import { killSandboxWithRetry } from './sandbox-kill-custody'
+import { E2B } from 'e2b'
 import { agentRuns } from '../db/schema'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -24,15 +25,39 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 export interface ListedSandbox { sandboxID: string; state: string; startedAt: string; metadata?: Record<string, string> }
 export type ListSandboxes = (apiKey: string, nextToken?: string) => Promise<{ items: ListedSandbox[]; next: string | null }>
 
-/** One page of GET /v2/sandboxes (docs.e2b.dev/api-reference/sandboxes/list-sandboxes-v2): running and paused, 100 a page. */
-const listPage: ListSandboxes = async (apiKey, nextToken) => {
-  const url = new URL('https://api.e2b.app/v2/sandboxes')
-  url.searchParams.set('state', 'running,paused')
-  url.searchParams.set('limit', '100')
-  if (nextToken) url.searchParams.set('nextToken', nextToken)
-  const response = await fetch(url, { headers: { 'X-API-Key': apiKey }, signal: AbortSignal.timeout(15_000), cache: 'no-store' })
-  if (!response.ok) throw new CodedError('e2b_sandbox_list_failed', { detail: `http_${response.status}` })
-  return { items: await response.json() as ListedSandbox[], next: response.headers.get('x-next-token') || null }
+/** One page through the pinned E2B SDK: running and paused, 100 a page.
+ * The SDK owns control-plane serialization, retry classification and the API URL. */
+const listPage = async (apiKey: string, nextToken: string | undefined, env: EnvMap): Promise<{ items: ListedSandbox[]; next: string | null }> => {
+  try {
+    const client = new E2B({
+      apiKey,
+      apiUrl: env.E2B_API_URL,
+      sandboxUrl: env.E2B_SANDBOX_URL,
+      proxy: env.HTTPS_PROXY ?? env.https_proxy,
+      requestTimeoutMs: 15_000,
+      retries: 0,
+      httpVersion: env.E2B_HTTP_VERSION as '1.1' | '2' | undefined,
+    })
+    const pages = client.Sandbox.list({
+      limit: 100,
+      nextToken,
+      order: 'asc',
+      query: { state: ['running', 'paused'] },
+    })
+    const items = await pages.nextItems()
+    if (pages.hasNext && !pages.nextToken) throw new Error('missing_next_cursor')
+    return {
+      items: items.map(item => ({
+        sandboxID: item.sandboxId,
+        state: item.state,
+        startedAt: item.startedAt.toISOString(),
+        metadata: item.metadata,
+      })),
+      next: pages.nextToken ?? null,
+    }
+  } catch (error) {
+    throw new CodedError('e2b_sandbox_list_failed', { cause: error })
+  }
 }
 
 type ThreadOperationCandidate = {
@@ -70,18 +95,22 @@ function threadOperationCandidate(item: ListedSandbox): ThreadOperationCandidate
  * prerequisites. Missing rows therefore mean the create is superseded, while a
  * present but mismatched row remains report-only rather than a kill decision. */
 async function threadOperationOwnerships(database: Pick<Pool, 'query'>, candidates: ThreadOperationCandidate[]) {
-  if (!candidates.length) return new Map<string, ThreadOperationOwnership>()
-  const statement = new PgDialect().sqlToQuery(sql`SELECT input."sandboxId",a."ownerId",a.scope,
-      r.id AS "existingRunId",r."workspaceId" AS "runWorkspaceId",m."workspaceId" AS "machineWorkspaceId",
-      m."operationId" AS "currentOperationId",m."sandboxId" AS "currentSandboxId",m.state AS "currentState"
-    FROM unnest(${sql.param(candidates.map(candidate => candidate.item.sandboxID))}::text[],${sql.param(candidates.map(candidate => candidate.operationId))}::text[],
-      ${sql.param(candidates.map(candidate => candidate.runId))}::text[]) AS input("sandboxId","operationId","runId")
-    LEFT JOIN e2b_resource_accounts a ON a.kind='operation' AND a.id=input."operationId"
-    LEFT JOIN ${agentRuns} r ON r.id=input."runId"::uuid AND r."userId"=a."ownerId"
-    LEFT JOIN thread_machines m ON m."runId"=input."runId"::uuid AND m."ownerId"=a."ownerId"
-      AND (r.id IS NULL OR m."workspaceId"=r."workspaceId")`)
-  const rows = (await database.query<ThreadOperationOwnership>(statement.sql, statement.params)).rows
-  return new Map(rows.map(row => [row.sandboxId, row]))
+  const owned = new Map<string, ThreadOperationOwnership>()
+  for (let offset = 0; offset < candidates.length; offset += 500) {
+    const batch = candidates.slice(offset, offset + 500)
+    const statement = new PgDialect().sqlToQuery(sql`SELECT input."sandboxId",a."ownerId",a.scope,
+        r.id AS "existingRunId",r."workspaceId" AS "runWorkspaceId",m."workspaceId" AS "machineWorkspaceId",
+        m."operationId" AS "currentOperationId",m."sandboxId" AS "currentSandboxId",m.state AS "currentState"
+      FROM unnest(${sql.param(batch.map(candidate => candidate.item.sandboxID))}::text[],${sql.param(batch.map(candidate => candidate.operationId))}::text[],
+        ${sql.param(batch.map(candidate => candidate.runId))}::text[]) AS input("sandboxId","operationId","runId")
+      LEFT JOIN e2b_resource_accounts a ON a.kind='operation' AND a.id=input."operationId"
+      LEFT JOIN ${agentRuns} r ON r.id=input."runId"::uuid AND r."userId"=a."ownerId"
+      LEFT JOIN thread_machines m ON m."runId"=input."runId"::uuid AND m."ownerId"=a."ownerId"
+        AND (r.id IS NULL OR m."workspaceId"=r."workspaceId")`)
+    const rows = (await database.query<ThreadOperationOwnership>(statement.sql, statement.params)).rows
+    for (const row of rows) owned.set(row.sandboxId, row)
+  }
+  return owned
 }
 
 /** A listed thread sandbox whose operation no longer owns a live machine row can
@@ -105,7 +134,7 @@ async function retireSupersededThreadOrphans(database: Pick<Pool, 'query'>, item
     if (row.existingRunId && row.runWorkspaceId !== candidate.workspaceId) return []
     if (row.machineWorkspaceId && row.machineWorkspaceId !== candidate.workspaceId) return []
     const hasMachine = Boolean(row.currentOperationId)
-    const sameOperation = hasMachine && row.currentOperationId === candidate.operationId && row.currentState !== 'ended'
+    const sameOperation = hasMachine && Boolean(row.existingRunId) && row.currentOperationId === candidate.operationId && row.currentState !== 'ended'
     if (sameOperation && (row.currentSandboxId == null || row.currentSandboxId === candidate.item.sandboxID)) {
       if ((operationCounts.get(candidate.operationId) ?? 0) > 1) ambiguous.push(candidate.item.sandboxID)
       return []
@@ -155,7 +184,7 @@ export async function reportOrphanSandboxes(database: Pick<Pool, 'query'>, optio
   const env = options.env ?? runtimeEnv()
   const apiKey = env.E2B_API_KEY?.trim()
   if (!isCloudEdition(env) || !apiKey) return null
-  const list = options.list ?? listPage, now = options.now ?? Date.now()
+  const list = options.list ?? ((key, next) => listPage(key, next, env)), now = options.now ?? Date.now()
   const listedById = new Map<string, ListedSandbox>()
   let next: string | null = null
   const seenTokens = new Set<string>()
@@ -172,13 +201,17 @@ export async function reportOrphanSandboxes(database: Pick<Pool, 'query'>, optio
   const mikka = listed.filter(item => MIKKA_APPLICATIONS.has(item.metadata?.application ?? ''))
   const candidates = mikka.filter(item => now - Date.parse(item.startedAt) > GRACE_MS).map(item => item.sandboxID)
   const inventoryIds = mikka.map(item => item.sandboxID)
-  const known = new Set(inventoryIds.length ? (await database.query<{ sandboxId: string }>(`
-    SELECT "sandboxId" FROM thread_machines WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM cloud_machines WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM thread_machine_sessions WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM coding_review_sessions WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM environment_snapshots WHERE "sandboxId"=ANY($1::text[])
-    UNION SELECT "sandboxId" FROM sandbox_kill_retries WHERE "sandboxId"=ANY($1::text[])`, [inventoryIds])).rows.map(row => row.sandboxId) : [])
+  const known = new Set<string>()
+  for (let offset = 0; offset < inventoryIds.length; offset += 1000) {
+    const rows = (await database.query<{ sandboxId: string }>(`
+      SELECT "sandboxId" FROM thread_machines WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM cloud_machines WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM thread_machine_sessions WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM coding_review_sessions WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM environment_snapshots WHERE "sandboxId"=ANY($1::text[])
+      UNION SELECT "sandboxId" FROM sandbox_kill_retries WHERE "sandboxId"=ANY($1::text[])`, [inventoryIds.slice(offset, offset + 1000)])).rows
+    for (const row of rows) known.add(row.sandboxId)
+  }
   const cleanup = await retireSupersededThreadOrphans(database,
     mikka.filter(item => item.metadata?.application === 'mikka-thread' && !known.has(item.sandboxID)))
   const retiredSet = new Set(cleanup.retired)

@@ -12,7 +12,7 @@ import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
 import 'server-only'
 import { taskReviewSummaries } from '../coding-workspace/task-review/summaries'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
 import type { ModelMessage } from 'ai'
 import { db, pool } from '@/lib/db'
 import { botReadState } from '@/lib/conversation-reads-store'
@@ -69,9 +69,9 @@ async function chatReader(userId: string, botId: string): Promise<Exclude<IssueR
 }
 
 /** The person's chats (the Coordinator's among them) with events that should start a turn. */
-export async function wakingChats(userId: string): Promise<string[]> {
-  const rows = await db.selectDistinct({ botId: coordinatorEvents.botId }).from(coordinatorEvents).where(and(eq(coordinatorEvents.userId, userId), isNotNull(coordinatorEvents.botId), isNull(coordinatorEvents.deliveredAt), or(isNull(coordinatorEvents.tier), ne(coordinatorEvents.tier, 'background'))))
-  return rows.flatMap(row => row.botId ? [row.botId] : [])
+export async function wakingChats(userId: string): Promise<(string | null)[]> {
+  const rows = await db.selectDistinct({ botId: coordinatorEvents.botId }).from(coordinatorEvents).where(and(eq(coordinatorEvents.userId, userId), isNull(coordinatorEvents.deliveredAt), or(isNull(coordinatorEvents.tier), ne(coordinatorEvents.tier, 'background'))))
+  return rows.map(row => row.botId)
 }
 
 export async function pendingEveDeliveryEvents(userId: string, botId: string, eventId?: string) {

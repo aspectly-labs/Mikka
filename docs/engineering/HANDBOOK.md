@@ -225,12 +225,11 @@ The following gates run in CI (`source-checks` in `.github/workflows/ui-policy.y
 | **Handbook & ADR integrity** | `pnpm check:handbook` (`scripts/engineering-handbook.test.mjs`, `scripts/no-competitor-source.test.mjs`), `pnpm check:rule-as-code` (`scripts/rule-as-code-audit.mjs`) | Verifies every ADR in `docs/design/decisions/20*.md` carries a valid `Status:` header (a UI-only successor in `mikka-hosted-ui` is linked by its full URL), `docs/design/decisions.md` stays frozen, every local path, link, and `pnpm` script referenced by `HANDBOOK.md` and `primitives.md` exists, and no tracked file cites Capy or Codex source internals (unpacked app paths, bundle names with offsets; the evidence lives in `mikka-hosted-ui/docs/research/`) |
 | **Architecture approval gate (L4)** | `scripts/ci/architecture-approval-gate.mjs` (`scripts/ci/architecture-approval-gate.test.mjs`), `.github/CODEOWNERS` | Detects PRs touching major architectural surfaces (new DB tables/core entities, public `@mikka/protocol` contracts, desktop RPC wire contracts, workspace/deployment package public export visibility changes, new R4 compat shims, CI/governance rules) and requires ADR/Spec/Issue authority with zero false positives on routine bug fixes and approved-architecture slices |
 
-### PR sizing, WIP limit, and CI auto-cancel discipline
+### PR sizing and CI auto-cancel discipline
 
 Keep pull requests cohesive, reviewable, and runner-efficient:
 
 - **Vertical-slice PR sizing (`200–600` effective lines, `size/M`):** Size each feature or refactor PR as a complete vertical slice carrying real production caller wiring and tests (size tiers `size/XS` `<50`, `size/S` `50–199`, `size/M` `200–600`, `size/L` `601–1200`, `size/XL` `>1200`, excluding lockfiles and generated artifacts; see `scripts/ci/pr-size-policy.mjs`). Do not open standalone 50–150 line unwired single-file contract or single-rule guard PRs; zero-reference orphan files are mechanically rejected by `knip`.
-- **Concurrent Ready PR WIP ceiling (`<= 10` per repository):** Keep at most **10** concurrent open Ready pull requests per repository so GitHub Actions runner slots and the Mergify merge queue stay unblocked. Additional in-flight work must open as `--draft` until Ready queue capacity frees up.
 - **Automatic CI stop-bleed on close or draft:** `.github/workflows/cancel-on-pr-close.yml` listens to `pull_request` `closed` and `converted_to_draft` events and cancels queued/in-progress PR workflow runs for that head branch (never touching `main` or fork branches).
 
 ### Review risk triage

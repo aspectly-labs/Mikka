@@ -134,7 +134,9 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
     },
     ensureBotHomeThread: async input => {
       ensuredHomes.push(input)
-      return { id: reqId }
+      // A former owner's home may still hold the current uniqueness key.
+      // The existing authenticated chat admission has no dependency on its record.
+      return null
     },
     wake: async uid => { wakes.push(uid) },
   })

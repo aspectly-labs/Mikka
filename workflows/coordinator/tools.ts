@@ -1,4 +1,3 @@
-import {factoryCoordinatorTools} from './factory-tools'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { createComposioAITools, createGoogleAITools, type ComposioActionName } from '@/lib/composio-actions'
@@ -33,7 +32,6 @@ import { recordDecisionSchema } from '@/lib/project-map/contracts'
 import { withToolDisplayNames } from '@/lib/coordinator/tool-metadata'
 import type { RunOrigin, RunOriginRef } from '@/lib/run-origin'
 
-/** `coordinator`: this chat's bot is the person's Coordinator, which may act on any of their bots and hold the factory tools. */
 /** Deployment switches the tools depend on (lib/deployment-switches.ts), read in a step: a workflow body never reads one itself. */
 export interface CoordinatorSwitches { issueTools: boolean; factoryRouting: boolean; factoryLifecycle: boolean }
 
@@ -42,7 +40,7 @@ export function readCoordinatorSwitches(): CoordinatorSwitches {
   return { issueTools: issueMutationsEnabled(), factoryRouting: deploymentSwitch('factoryRouting'), factoryLifecycle: deploymentSwitch('factoryLifecycle') }
 }
 
-export interface CoordinatorToolOptions { /** The hosted prompt omitted repository facts; discover its workspace context on demand. */ lazyGitHubContext?: boolean; /** Started tool finish records; the round awaits them before storing its reply. Without it each record is awaited in place. */ audits?: Promise<unknown>[]; switches?: CoordinatorSwitches; coordinator?: boolean; execution?: AgentExecution | null; policy?: Pick<DefinitionSnapshot, 'effectiveTools'> & Partial<Pick<DefinitionSnapshot, 'definition'>>; runtime?: HostedRuntimeSnapshot; webSearchRuntime?: HostedRuntimeSnapshot | null; readOnly?: boolean; readToolIds?: readonly string[]; sourceEventId?: string; /** Evidence-only entry provenance for dispatched runs; the app's chats are 'web', Slack names itself. */ origin?: RunOrigin; originRef?: RunOriginRef | null; writeEnabled?: boolean; taskEventId?: string; computerEnabled?: boolean; mailboxEnabled?: boolean; mailboxTools?: readonly MailboxToolName[]; writeTools?: { catalog: readonly ModelWriteTool[]; submit: (call: ModelWriteCall) => Promise<unknown> } }
+export interface CoordinatorToolOptions { /** The hosted prompt omitted repository facts; discover its workspace context on demand. */ lazyGitHubContext?: boolean; /** Started tool finish records; the round awaits them before storing its reply. Without it each record is awaited in place. */ audits?: Promise<unknown>[]; switches?: CoordinatorSwitches; /** Ignored for legacy callers: the seed marker grants no capabilities. */ coordinator?: boolean; execution?: AgentExecution | null; policy?: Pick<DefinitionSnapshot, 'effectiveTools'> & Partial<Pick<DefinitionSnapshot, 'definition'>>; runtime?: HostedRuntimeSnapshot; webSearchRuntime?: HostedRuntimeSnapshot | null; readOnly?: boolean; readToolIds?: readonly string[]; sourceEventId?: string; /** Evidence-only entry provenance for dispatched runs; the app's chats are 'web', Slack names itself. */ origin?: RunOrigin; originRef?: RunOriginRef | null; writeEnabled?: boolean; taskEventId?: string; computerEnabled?: boolean; mailboxEnabled?: boolean; mailboxTools?: readonly MailboxToolName[]; writeTools?: { catalog: readonly ModelWriteTool[]; submit: (call: ModelWriteCall) => Promise<unknown> } }
 /** One task, one thread (decision 2026-11-01-1330-one-thread-per-task): how both dispatch tools say it. */
 const ONE_THREAD = 'A task has one thread at a time. When the task already has one, this goes to that thread: a thread still working gets `note` as a message; a thread that ended (done, failed or stopped) runs again in the same thread with `note`. Use it to retry or to add information; never to start over. Set newThread only when the person, in their own words, explicitly asked for a new session or thread, or a different agent; the host checks their message and otherwise keeps the existing thread.'
 const newThreadInput = z.boolean().optional().describe('Only when the person explicitly asked for a new session or thread, or a different agent, in their own words. Retries and added information never set it.')
@@ -58,14 +56,12 @@ export const coordinatorWriteCatalogue: readonly ModelWriteTool[] = [
 
 export function createCoordinatorRegistry(userId: string, botId: string, scope?: NativeToolScope, options: CoordinatorToolOptions = {}): ToolSet {
   if (!options || typeof options !== 'object') throw new Error('agentToolOptionsInvalid')
-  const { execution,computerEnabled = false,mailboxEnabled = false,coordinator = false,sourceEventId,origin,originRef } = options
+  const { execution,computerEnabled = false,mailboxEnabled = false,sourceEventId,origin,originRef } = options
   const switches = options.switches ?? readCoordinatorSwitches()
   const factoryOn = switches.issueTools && switches.factoryRouting && switches.factoryLifecycle
   const id = z.uuid()
-  // A named Bot always controls its own computer. The Coordinator
-  // may select any authorized Bot on the person's explicit instruction.
-  const botInput = coordinator ? id : id.optional()
-  const targetBot = (requested?: string) => coordinator ? requested ?? null : (!requested || requested === botId ? botId : null)
+  const botInput = id.optional()
+  const targetBot = (requested?: string) => !requested || requested === botId ? botId : null
   const writeTools = options.writeTools ?? (execution ? { catalog: coordinatorWriteCatalogue,
     submit:(call:ModelWriteCall) => steps.personalWrite(userId,botId,execution.id,call,scope) } : undefined)
   const runtime = execution?.snapshot.runtime ?? options.runtime
@@ -84,7 +80,6 @@ export function createCoordinatorRegistry(userId: string, botId: string, scope?:
     }),
     ...scheduleTools(command => steps.scheduleCommand(userId, botId, options.sourceEventId, command, scope)),
     ...modelWriteTools((options.writeEnabled === true) && Boolean(runtime && supportsWritePlanning(runtime)) && Boolean(writeTools), writeTools?.catalog ?? [], call => writeTools!.submit(call)),
-    ...(coordinator && factoryOn ? factoryCoordinatorTools(userId,scope) : {}),
     ...personalMailboxTools(mailboxEnabled && Boolean(execution || options.policy), request => steps.personalMailbox(userId, botId, request, scope, execution?.id)),
     // A named Bot carries its id so the workspace's 团队权限 › 允许使用的应用 applies (lib/app-policy).
     ...createComposioAITools(read),

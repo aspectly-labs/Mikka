@@ -4,7 +4,7 @@ import type { PoolClient } from 'pg'
 import { and, eq, inArray, isNull, or } from 'drizzle-orm'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { db, pool, withDatabaseClient } from '@/lib/db'
-import { agentRuns, coordinatorBots, deviceRepos, devices, threads } from '@/lib/db/schema'
+import { agentRuns, deviceRepos, devices, threads } from '@/lib/db/schema'
 import { workspaceEnvironments } from '@/lib/db/workspace-schema'
 import { freezeWorkerDefinition, retryWorkerDefinition, workerModelDispatchFromTarget } from '@/lib/agent-kit/worker'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
@@ -132,7 +132,9 @@ async function firstCheckout(client: PoolClient, input: StandaloneAdmission, dev
   return repo
 }
 
-/** Caller owns the workspace lease, APP transaction, thread creation and continuation link. */
+/** Caller owns the workspace lease, APP transaction, thread creation and
+ * continuation link, and has already done first-use Coordinator bootstrap
+ * outside that lease (startStandaloneThread). */
 export async function queueStandaloneCloud(client: PoolClient, input: StandaloneAdmission): Promise<{ runId: string }> {
   const { userId, workspaceId, threadId, message } = input
   if (!message.trim()) throw new ActionFailureError('runInvalid')
@@ -145,10 +147,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       isNull(threads.botId), isNull(threads.issueId), isNull(threads.archivedAt))).for('update')
     if (!thread || thread.environmentId !== input.environmentId) throw new ActionFailureError('threadCannotContinue')
 
-    const botId = await ensureCoordinatorBot(pool, input, client)
-    const [coordinator] = await db.select().from(coordinatorBots).where(and(eq(coordinatorBots.ownerId, userId),
-      eq(coordinatorBots.workspaceId, workspaceId), eq(coordinatorBots.botId, botId))).for('share')
-    if (!coordinator) throw unavailable()
+    const botId = await ensureCoordinatorBot(pool, input)
     const previous = input.sourceRun ? await lockedSource(client, input, input.sourceRun.id) : null
     const [conflict] = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
       eq(agentRuns.threadId, threadId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),

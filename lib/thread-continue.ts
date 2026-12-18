@@ -20,6 +20,7 @@ import { isClaudeGoalControl, type GitHubThreadEvent } from '@mikka/protocol/sla
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import { profileFixedModel } from '@/lib/factory/agent-profile-definition'
 import { normalizeThreadDelivery } from '@/lib/thread-delivery'
+import { readOwnedBotEnvironment } from '@/lib/tenant-data/bot-ownership'
 
 type Source = Exclude<Parameters<typeof addRunMessage>[2], { source: 'peer' }>
 const isActionErrorCode = (code: string): code is ActionErrorCode => (ACTION_ERROR_CODES as readonly string[]).includes(code)
@@ -666,6 +667,15 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
   const turnSettings = request && !systemEventId && !codexGoal && !claudeGoal && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
   const forkEnvironment = fork && run.agentDefinition?.projectExecution
     ? { pinnedEnvironmentId: run.agentDefinition.projectExecution.environment?.id ?? null } : {}
+  let targetBotId = run.botId
+  if (targetBotId && forkEnvironment.pinnedEnvironmentId !== undefined) {
+    if (!run.workspaceId) throw new ActionFailureError('runNotFound')
+    const bot = await readOwnedBotEnvironment(pool, { ownerId: userId, workspaceId: run.workspaceId }, targetBotId)
+    if (!bot) throw new ActionFailureError('botNotFound')
+    // A Fork keeps the authorized source placement. It starts as standalone
+    // rather than joining a Bot whose immutable Environment is different.
+    if (!bot.environmentId || bot.environmentId !== forkEnvironment.pinnedEnvironmentId) targetBotId = null
+  }
   if (previous.cloud) {
     if (previous.harness !== 'codex' && previous.harness !== 'claude_code') throw new ActionFailureError('threadCannotContinue')
     // The last run's repository belongs to its dedicated task machine. The
@@ -673,11 +683,11 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     // the next task machine and starts its lifecycle before reporting queued.
     const { dispatchComputerTask } = await import('@/workflows/coordinator/steps')
     return dispatchComputerTask(userId, { botId: previous.cloud.botId, issueId, harness: previous.harness,
-      ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), note, ...(request ? { sourceEventId: request.sourceEventId, factoryBotId: request.botId } : {}), withoutBot: run.botId === null,
+      ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), note, ...(request ? { sourceEventId: request.sourceEventId, factoryBotId: request.botId } : {}), withoutBot: targetBotId === null,
       // A person's continuation in an open thread is an app entry.
       origin: 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
-      ...runModel, ...(fork ? forkEnvironment : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
+      ...runModel, ...(fork ? { ...forkEnvironment, forkParentRunId: forkParentRunId ?? run.id } : { threadRunId: run.id }), ...turnSettings, ...readOnly }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
   // Non-destructive local Fork (#4073): admit directly via queueRun with fork metadata
@@ -686,7 +696,7 @@ async function queueNextRun(userId: string, run: typeof agentRuns.$inferSelect, 
     const { queueRun } = await import('@/lib/agent-runs')
     return queueRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
       fork: { parentRunId: forkParentRunId ?? run.id },
-      requestKey: `fork:${run.id}:${fork}`, ...readOnly }, run.botId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
+      requestKey: `fork:${run.id}:${fork}`, ...readOnly }, targetBotId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
   }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.
   return queueTaskRun(userId, { issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...(control ? { followUpControl: control } : {}), ...runModel, ...turnSettings,
@@ -716,16 +726,16 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
   if (!run.issueId) throw new ActionFailureError('threadCannotContinue')
   const { forkNote } = await import('./thread-fork-context')
-  const note = await forkNote(pool, userId, chain, { runId: sourceRunId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
-  if (!note) throw new ActionFailureError('runNotFound')
+  const fork = await forkNote(pool, userId, chain, { runId: sourceRunId, itemId: parsed.data.itemId }, parsed.data.mode, parsed.data.text)
+  if (!fork) throw new ActionFailureError('runNotFound')
   const { readTaskThreadRun, admittedThreadId } = await import('@/lib/thread-dispatch')
   const sourceRun = await readTaskThreadRun(pool, userId, run.id)
   if (!sourceRun) throw new ActionFailureError('runNotFound')
-  const queued = await queueNextRun(userId, run, sourceRun, note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, sourceRunId)
+  const queued = await queueNextRun(userId, run, sourceRun, fork.note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, fork.sourceRunId)
   if ('error' in queued) throw new ActionFailureError(isActionErrorCode(queued.error) ? queued.error : 'runInvalid')
   // The fork's edge to its source (#2936, #4073): preserves the source thread untouched.
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
-    [queued.runId, userId, sourceRunId])
+    [queued.runId, userId, fork.sourceRunId])
   // The instruction is already in the run's brief; this row shows it in the new thread as the person's message, as a
   // continuation shows its words, and is never delivered again. Derive a deterministic ID from requestId so replays
   // are idempotent and never insert duplicate instruction messages.

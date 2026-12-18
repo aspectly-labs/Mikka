@@ -92,21 +92,26 @@ export function issueRestoreDeadline(deletedAt: string): number {
 }
 
 export function readIssueMetadata(content: JSONContent): IssueMetadata {
+  return inspectStoredIssueMetadata(content).metadata
+}
+
+/** Keep recovered values separate from the integrity of the stored document. */
+export function inspectStoredIssueMetadata(content: JSONContent): { metadata: IssueMetadata; complete: boolean } {
   // The numbering trigger can add mikka.number to a pre-rename document.
   // Preserve its fields on restore, including explicit modern clears.
   const { mikka, orvilo } = content.attrs ?? {}
   const metadata = orvilo && mikka ? { ...orvilo, ...mikka, deletedAt: mikka.deletedAt ?? orvilo.deletedAt } : mikka ?? orvilo
   const canonical = canonicalMetadata(metadata)
   const parsed = metadataSchema.safeParse(canonical)
-  if (parsed.success) return parsed.data
-  if (!canonical || typeof canonical !== 'object' || Array.isArray(canonical)) return metadataSchema.parse({})
+  if (parsed.success) return { metadata: parsed.data, complete: true }
+  if (!canonical || typeof canonical !== 'object' || Array.isArray(canonical)) return { metadata: metadataSchema.parse({}), complete: false }
   // Default only invalid fields. A stale label must not clear an assignment or deadline.
   const valid = { ...canonical } as Record<string, unknown>
   for (const issue of parsed.error.issues) {
     const field = issue.path[0]
     if (typeof field === 'string') delete valid[field]
   }
-  return metadataSchema.parse(valid)
+  return { metadata: metadataSchema.parse(valid), complete: false }
 }
 
 /** A deletion change is not a label edit. Moving legacy labels into the

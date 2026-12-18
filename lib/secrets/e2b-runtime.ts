@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { AuthenticationError, NotFoundError, RateLimitError, SandboxNotFoundError, ServiceBusyError } from 'e2b'
 import { runtimeEnv } from '@/lib/env/server'
 import { byoE2BKeyEnabled, E2BKeyError, type E2BKeyErrorCode } from './flag'
-import { cloudTemplateKindSchema, cloudTemplateModels, type CloudTemplateKind } from '../cloud-template-models'
+import { cloudTemplateKindSchema, cloudTemplateModels, cloudTemplateOrigin, type CloudTemplateKind } from '../cloud-template-models'
 import { e2bTemplateForSize, type E2BMachineSize } from '../cloud-computer/e2b-template-pricing'
 import { isCloudEdition } from '../edition'
 
@@ -76,6 +76,15 @@ export function sizedTaskTemplate(harness: string, size?: E2BMachineSize, env: E
   if (!variant || (isCloudEdition(env) && cloudTemplateKindSchema.safeParse(variant).success))
     throw new E2BKeyError('e2b_template_unavailable', 'Verified E2B compute tier required')
   return variant
+}
+
+/** Admission check for a template already selected by a caller. Cloud never
+ * allocates the mutable official bases as ordinary production machines; their
+ * additive release rows are the only verified current templates. Community
+ * installations retain the official bases for self-hosted compatibility. */
+export function verifiedRuntimeTemplate(templateId: string, env: Env = runtimeEnv()): boolean {
+  const origin = cloudTemplateOrigin(templateId, env)
+  return origin !== null && (!isCloudEdition(env) || origin.preinstalled)
 }
 
 const status = (error: unknown): number | undefined => {

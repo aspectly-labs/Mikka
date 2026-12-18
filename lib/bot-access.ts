@@ -29,10 +29,9 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
 async function ownedBot(executor: Executor, actor: BotActor, id: string, lock = false) {
   if (!botId.safeParse(id).success) throw new ActionFailureError('botNotFound')
-  // The Coordinator is the person's own; it is never shared, followed or handed over.
   const { rows: [row] } = await executor.execute<{ id: string; name: string }>(sql`select b.id,b.name from bots b where b.id=${id}::uuid
     and b."workspaceId"=${actor.workspaceId}::uuid and b."ownerId"=${actor.userId} and b."archivedAt" is null
-    and not exists (select 1 from coordinator_bots c where c."botId"=b.id) ${lock ? sql`for update of b` : sql``}`)
+    ${lock ? sql`for update of b` : sql``}`)
   if (!row) throw new ActionFailureError('botNotFound')
   return row
 }

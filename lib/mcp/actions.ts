@@ -27,7 +27,6 @@ import { getIssue, saveIssue } from '@/app/actions/issues'
 import { updateIssueMetadata, type IssueMetadataPatch } from '@/app/actions/issue-metadata'
 import { updateIssueRelation } from '@/app/actions/issue-operations'
 import { createIssueInput, updateIssueInput } from '@/lib/coordinator/issue-input'
-import { listProjects as readProjects, moveIssueToProject } from '@/app/actions/projects'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { resolveTaskLabelNames } from '@/lib/task-labels/references'
@@ -69,8 +68,7 @@ async function attempt<T>(fn: () => Promise<T>): Promise<T | Failure> {
   try {
     return await fn()
   } catch (error) {
-    // A confirmation request is an answer the caller replays with confirmAccess,
-    // so it carries that flag rather than reading as a plain failure (ALE-26).
+    // Preserve structured confirmation details returned by existing actions.
     if (error instanceof ActionFailureError) return { error: error.code, ...(error.params ? { params: error.params } : {}), ...(error.confirmable ? { confirmable: error.confirmable } : {}) }
     if (error instanceof FactoryError || error instanceof AgentProfileError) return { error: error.code }
     if (error instanceof AgentProfileAdmissionError) return { error: 'agentProfileUnavailable' }
@@ -94,9 +92,6 @@ interface IssueChanges {
   title?: string
   status?: string
   priority?: string
-  projectId?: string | null
-  /** Replays a project move the server refused as confirmable (ALE-26). */
-  confirmAccess?: boolean
   labels?: string[]
   assigneeUserId?: string | null
   assigneeAgentId?: string | null
@@ -120,15 +115,14 @@ async function applyChanges(issueId: string, changes: IssueChanges, resolvedLabe
   if (changes.assigneeUserId !== undefined) patch.assignee = changes.assigneeUserId ? { kind: 'member', id: changes.assigneeUserId } : null
   if (changes.assigneeAgentId !== undefined) patch.delegate = changes.assigneeAgentId ? { kind: 'agent', id: changes.assigneeAgentId } : null
   if (Object.keys(patch).length) issue = unwrap(await updateIssueMetadata({ id: issue.id, revision: issue.revision, patch })).issue
-  if (changes.projectId !== undefined) issue = unwrap(await moveIssueToProject({ issueId: issue.id, revision: issue.revision, projectId: changes.projectId, confirmAccess: changes.confirmAccess })).issue
   return issue
 }
 
-function issueResult(issue: { id: string; title: string; status: string; priority: string; revision: number; content: Parameters<typeof readIssueMetadata>[0]; metadata?: ReturnType<typeof readIssueMetadata>; projectId?: string | null; identifier?: string | null }) {
+function issueResult(issue: { id: string; title: string; status: string; priority: string; revision: number; content: Parameters<typeof readIssueMetadata>[0]; metadata?: ReturnType<typeof readIssueMetadata>; identifier?: string | null }) {
   const metadata = issue.metadata ?? readIssueMetadata(issue.content)
   return {
-    id: issue.id, identifier: issue.identifier ?? null, projectId: issue.projectId ?? null, delegate: metadata.delegate, number: metadata.number ?? null, title: issue.title, status: issue.status, priority: issue.priority,
-    project: metadata.project, labels: metadata.labels.map(label => label.name), assignee: metadata.assignee?.name ?? null,
+    id: issue.id, identifier: issue.identifier ?? null, delegate: metadata.delegate, number: metadata.number ?? null, title: issue.title, status: issue.status, priority: issue.priority,
+    labels: metadata.labels.map(label => label.name), assignee: metadata.assignee?.name ?? null,
   }
 }
 
@@ -141,7 +135,7 @@ export async function createIssue(userId: string, input: IssueChanges & { title:
     if (toolCallId === undefined && input.assigneeUserId !== undefined) return { error: 'issueToolsDisabled' }
     if (teamId && toolCallId === undefined) return { error: 'validationGeneric' }
     const mutate = async () => {
-      const { labels, projectId, assigneeUserId, assigneeAgentId } = input
+      const { labels, assigneeUserId, assigneeAgentId } = input
       let labelIds: string[] | undefined
       if (labels !== undefined) {
         const workspaceId = taskReaderScope(userId).workspaceId
@@ -150,7 +144,7 @@ export async function createIssue(userId: string, input: IssueChanges & { title:
       }
       const fields = { title: input.title, content: textToDoc(input.body ?? ''), status: input.status ?? 'todo', priority: input.priority ?? 'normal' }
       const created = unwrap(await saveIssue(fields)).issue
-      return issueResult(await applyChanges(created.id, { projectId, assigneeUserId, assigneeAgentId }, labelIds))
+      return issueResult(await applyChanges(created.id, { assigneeUserId, assigneeAgentId }, labelIds))
     }
     if (toolCallId === undefined) return mutate()
     if (!issueMutationsEnabled()) return { error: 'issueToolsDisabled' }
@@ -294,13 +288,6 @@ export async function getRunEvents(userId: string, input: { runId: string; after
     events: page.map(row => ({ seq: row.seq, createdAt: row.createdAt.toISOString(), event: JSON.stringify(row.chunk).slice(0, 4000) })),
     next: rows.length > limit ? page.at(-1)!.seq : null,
   }
-}
-
-export async function listProjects(userId: string) {
-  return actAs(scopedUser(userId), async () => (await readProjects()).map(project => ({
-    id: project.id, workspaceId: project.workspaceId, createdBy: project.createdBy, leadUserId: project.leadUserId, memberIds: project.properties.members, name: project.name, summary: project.summary, status: project.status, priority: project.priority,
-    startDate: project.startDate || null, targetDate: project.targetDate || null, issueIds: project.issueIds,
-  })))
 }
 
 /** Every label on the person's issues, with how many issues carry it. */

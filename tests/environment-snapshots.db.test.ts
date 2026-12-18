@@ -5,6 +5,7 @@ import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { repositorySeed, eligibleConfiguration } from '../lib/project-resources/environment-snapshot-contract'
 import { environmentConfiguration, portableEnvironmentDefinition, PORTABLE_ENVIRONMENT_BASE } from '../lib/project-resources/contracts'
+import { templateModelsFixture } from './support/template-models'
 
 test('prebuilt GitHub checkouts use the daemon cache identity and credential-bearing setup is never captured', () => {
   const key = 'v2/github.com/acme/test'
@@ -385,37 +386,25 @@ test(
 )
 
 test(
-  'locked E2B SDK builds a filesystem-only image, creates independent tasks, and kills unsuccessful builders',
+  'locked E2B SDK builds a filesystem-only additive image, creates independent tasks, and kills unsuccessful builders',
   { skip: !dbUrl },
   async (t) => {
     const { Sandbox } = await import('e2b')
     const { applicationEnvironment } = await import('../cloudflare/api/ingress/environment.mjs')
     const { LOCAL_E2B_KEY } = await import('./fakes/e2b.mjs')
     const { startExternalServices } = await import('./fakes/external-services.mjs')
-    const sha = 'd'.repeat(40),
-      commit = 'c'.repeat(40)
-    const templateId = 'fixture-codex', buildId = 'build-fixture-codex'
-    const harnessReport = (harness: 'claude_code' | 'codex') => ({ harness, installed: true, version: null, models: ['fixture-model'] })
-    const catalogTemplates = {
-      desktop: { templateId: 'fixture-desktop', buildId: 'build-fixture-desktop', baseTemplate: 'desktop', preinstalled: true, models: [harnessReport('claude_code'), harnessReport('codex')] },
-      claude: { templateId: 'fixture-claude', buildId: 'build-fixture-claude', baseTemplate: 'claude', preinstalled: true, models: [harnessReport('claude_code')] },
-      codex: { templateId, buildId, baseTemplate: 'codex', preinstalled: true, models: [harnessReport('codex')] },
-    }
+    const catalogue = templateModelsFixture(['gpt-5'], { hostedSizes: true })
+    t.after(() => catalogue.restore())
+    const sha = catalogue.sha,
+      commit = 'c'.repeat(40),
+      templateId = catalogue.templates.codex.templateId,
+      buildId = catalogue.templates.codex.buildId
     const services = await startExternalServices({
       e2b: {
-        templates: ['base', 'desktop', 'claude', 'codex', catalogTemplates.desktop.templateId, catalogTemplates.claude.templateId, templateId],
-        builds: {
-          [catalogTemplates.desktop.templateId]: [catalogTemplates.desktop.buildId],
-          [catalogTemplates.claude.templateId]: [catalogTemplates.claude.buildId],
-          [templateId]: [buildId],
-        },
+        templates: Object.values(catalogue.templates).map(row => row.templateId),
+        builds: Object.fromEntries(Object.values(catalogue.templates).map(row => [row.templateId, [row.buildId]])),
         initialFiles: { '/opt/mikka/worker-source-sha': sha },
         commands(command: string) {
-          if (command.startsWith('bash -s -- '))
-            return {
-              stdout: 'mikka-official-instance-ready ' + commit + ' ' + sha,
-              files: { '/opt/mikka/worker-source-sha': sha },
-            }
           if (command === 'prepare-dependencies') return { files: { '/fixture/dependency': 'prepared' } }
           return { exitCode: 0 }
         },
@@ -435,12 +424,7 @@ test(
       E2B_HTTP_VERSION: '1.1',
       HTTPS_PROXY: '',
       https_proxy: '',
-      MIKKA_CLOUD_WORKER_SHA: sha,
       MIKKA_CLOUD_WORKER_SOURCE_COMMIT: commit,
-      E2B_BYO_COMPUTER_TEMPLATE: catalogTemplates.desktop.templateId,
-      E2B_CLAUDE_TEMPLATE: catalogTemplates.claude.templateId,
-      E2B_CODEX_TEMPLATE: templateId,
-      MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify({ version: 1, workerSha: sha, sourceCommit: commit, templates: catalogTemplates }),
       MIKKA_FLAG_OVERRIDES: '{"mikka-environment-snapshots":true}',
     }
     const original = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]))
@@ -503,11 +487,13 @@ test(
     services.e2b.state.filesystemSnapshotsEnabled = false
     const retry = randomUUID()
     await db.query(`INSERT INTO environment_snapshots(id,"workspaceId","environmentId",revision,"requestedBy","providerScope","templateKind","templateId","workerSha",state)
-       VALUES($1,$2,$3,$4,$5,$6,'codex',$8,$7,'building')`,[retry,ws.id,environmentId,revision,user,environmentSnapshotScope(),sha,templateId])
+       VALUES($1,$2,$3,$4,$5,$6,'codex',$7,$8,'building')`,[retry,ws.id,environmentId,revision,user,environmentSnapshotScope(),templateId,sha])
     const failed = await build(retry)
     assert.equal(failed.state, 'failed')
     assert.match(failed.logTail, /snapshot/)
     assert.equal(services.e2b.sandboxes.get(failed.sandboxId).state, 'killed')
+    const bootstraps = services.e2b.requests.filter(item => String(item.body?.process?.args?.at(-1) ?? '').includes('MIKKA_OFFICIAL_INSTANCE_BOOTSTRAP'))
+    assert.equal(bootstraps.length, 0, 'the verified additive image is never re-bootstrapped')
     const creates = services.e2b.requests.filter(item => item.method === 'POST' && item.path.endsWith('/v2/sandboxes'))
     assert.equal(creates.length,4)
     assert.equal(creates[0].body.templateID, templateId + ':' + buildId)

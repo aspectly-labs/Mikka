@@ -15,7 +15,7 @@ const ENV_A = '6f1d1e7a-1111-4a6b-9c2d-000000000010'
 const BOT_ID = '6f1d1e7a-1111-4a6b-9c2d-000000000020'
 const WS_ID = '6f1d1e7a-1111-4a6b-9c2d-000000000030'
 
-test('projectOwnerBotRow enforces Coordinator environmentId=null, private visibility, and Captain-only shape', () => {
+test('projectOwnerBotRow preserves the first Bot’s stored Environment and visibility', () => {
   const coordinatorRow = {
     id: BOT_ID,
     name: 'Coordinator',
@@ -34,8 +34,8 @@ test('projectOwnerBotRow enforces Coordinator environmentId=null, private visibi
     color: 'encre',
     shape: 'clover',
     coordinator: true,
-    environmentId: null,
-    visibility: 'private',
+    environmentId: ENV_A,
+    visibility: 'shared',
   })
   assert.equal('promote' in projectedCoordinator, false)
   assert.equal('role' in projectedCoordinator, false)
@@ -65,7 +65,7 @@ test('projectOwnerBotRow enforces Coordinator environmentId=null, private visibi
   assert.equal('botRole' in projectedStandard, false)
 })
 
-test('projectOwnedBotSettings clears legacy Coordinator environmentId while preserving standard Bot 1:1 binding', () => {
+test('projectOwnedBotSettings preserves the saved Environment for every Bot', () => {
   const coordinatorSettings = projectOwnedBotSettings({
     alias: 'coord',
     environmentId: ENV_A,
@@ -77,7 +77,7 @@ test('projectOwnedBotSettings clears legacy Coordinator environmentId while pres
     effort: 'medium',
     coordinator: true,
   })
-  assert.equal(coordinatorSettings.environmentId, null)
+  assert.equal(coordinatorSettings.environmentId, ENV_A)
   assert.equal(coordinatorSettings.alias, 'coord')
   assert.equal(coordinatorSettings.instructions, 'Triage workspace questions')
   assert.equal('coordinator' in coordinatorSettings, false)
@@ -98,10 +98,10 @@ test('projectOwnedBotSettings clears legacy Coordinator environmentId while pres
   assert.equal('coordinator' in standardSettings, false)
 })
 
-test('projectBotDispatchEnvironment strips Environment and legacy repository for Coordinator only', () => {
+test('projectBotDispatchEnvironment preserves the same dispatch Environment for every Bot', () => {
   assert.deepEqual(
     projectBotDispatchEnvironment({ coordinator: true, environmentId: ENV_A, repository: 'acme/legacy' }),
-    { environmentId: null, repository: null },
+    { environmentId: ENV_A, repository: 'acme/legacy' },
   )
   assert.deepEqual(
     projectBotDispatchEnvironment({ coordinator: false, environmentId: ENV_A, repository: 'acme/legacy' }),
@@ -109,7 +109,7 @@ test('projectBotDispatchEnvironment strips Environment and legacy repository for
   )
 })
 
-test('projectWorkspaceBotRow enforces Coordinator repository=null and standard Bot Environment precedence', () => {
+test('projectWorkspaceBotRow resolves the live Environment repository for all Bots', () => {
   const coordinator = projectWorkspaceBotRow({
     id: BOT_ID,
     name: 'Coordinator',
@@ -133,7 +133,7 @@ test('projectWorkspaceBotRow enforces Coordinator repository=null and standard B
     ownerId: 'owner-1',
     ownerName: 'Alex',
     model: 'mikka',
-    repository: null,
+    repository: 'v2/github.com/acme/web',
     status: 'running',
     runningThreads: 2,
   })
@@ -194,9 +194,8 @@ test('assertCaptainOnlyBotInput refuses legacy Promote/Demote and role-tier keys
   assert.doesNotThrow(() => assertCaptainOnlyBotInput({ alias: 'release', environmentId: ENV_A, defaultAgent: 'codex' }))
 })
 
-test('production wiring: parseBotSettings, readOwnedBotSettings, and botRepository enforce Captain-only & Coordinator null invariants', async () => {
+test('production wiring: parseBotSettings, readOwnedBotSettings, use a single Bot model', async () => {
   const { parseBotSettings, readOwnedBotSettings } = await import('@/lib/bot-settings-store')
-  const { botRepository } = await import('@/lib/bot-environment')
 
   assert.throws(
     () => parseBotSettings({ promote: true } as unknown as Parameters<typeof parseBotSettings>[0]),
@@ -231,15 +230,11 @@ test('production wiring: parseBotSettings, readOwnedBotSettings, and botReposito
   }) as unknown as Parameters<typeof readOwnedBotSettings>[0]
 
   const readCoordinator = await readOwnedBotSettings(makeMockQuery(true, null, null), { ownerId: 'owner-1', workspaceId: WS_ID }, BOT_ID)
-  assert.equal(readCoordinator?.environmentId, null, 'readOwnedBotSettings must project Coordinator environmentId as null')
+  assert.equal(readCoordinator?.environmentId, ENV_A)
 
   const readStandard = await readOwnedBotSettings(makeMockQuery(false, 'web', 'high'), { ownerId: 'owner-1', workspaceId: WS_ID }, BOT_ID)
   assert.equal(readStandard?.environmentId, ENV_A)
   assert.equal(readStandard?.effort, 'high')
 
-  // Coordinator short-circuits before any workspace_environments DB query.
-  assert.equal(
-    await botRepository({ workspaceId: WS_ID, environmentId: ENV_A, repository: 'acme/legacy', coordinator: true }),
-    null,
-  )
+
 })

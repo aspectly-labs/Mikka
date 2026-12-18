@@ -483,11 +483,14 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
 /** A startup error is an infrastructure failure, never an Owner stop. Commit
  * that distinction before machine cleanup invokes the Factory end hook. */
 export async function failUnclaimedCloudStart(actor: { userId: string; workspaceId: string }, runId: string, error: unknown,
-  missing?: { epoch: number; reconcileId: string; sandboxId: string | null; operationId: string }): Promise<boolean> {
-  const { RetainedTaskMachineUnavailable, TaskComputeUnavailable, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
+  outcome?: true | { epoch: number; reconcileId: string; sandboxId: string | null; operationId: string }): Promise<boolean> {
+  const discardFork = outcome === true
+  const missing = outcome === true ? undefined : outcome
+  const { RetainedTaskMachineUnavailable, TaskComputeUnavailable, TaskMachineOccupied, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
   const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')
   if (error instanceof RetainedTaskMachineUnavailable ||
-    (error instanceof ComputerError && error.status === 409 && error.message === 'Thread provisioning in progress')) return false
+    (error instanceof ComputerError && error.status === 409 && error.message === 'Thread provisioning in progress' &&
+      !(discardFork && error instanceof TaskMachineOccupied))) return false
   const provisionFailure = threadMachineStartFailure(error)
   if (provisionFailure && (provisionFailure.userId !== actor.userId || provisionFailure.workspaceId !== actor.workspaceId || provisionFailure.runId !== runId)) return false
   const { PaidResourceError } = await import('./abuse/policy')
@@ -538,6 +541,9 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
       }
     } else if ((await tx.execute(retainedMachine(actor, runId))).rowCount) return null
     const [ended] = await tx.update(agentRuns).set({ status: 'failed', pauseReason: null, resumeStatus: null,
+      // A synchronous Fork refused before any worker claimed it never becomes a usable Thread.
+      // Preserve the terminal evidence for cleanup and Factory reconciliation.
+      ...(discardFork && run.threadRelation === 'fork' ? { deletedAt: now, deletedBy: actor.userId } : {}),
       stopReason: 'device_lost', failureDetails: serverRunFailure(runId, now),
       error: run.error ?? (error instanceof PaidResourceError ? error.code
         : error instanceof TaskWorkspaceArchiveUnavailable ? TaskWorkspaceArchiveUnavailable.code

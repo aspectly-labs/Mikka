@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Sandbox, SandboxNotFoundError, SandboxError, RateLimitError, AuthenticationError } from 'e2b'
+import { E2B, Sandbox, SandboxNotFoundError, SandboxError, RateLimitError, AuthenticationError } from 'e2b'
 import { startExternalServices } from './external-services.mjs'
 
 test('real E2B SDK creates, reconnects, streams commands, reads/writes files and kills over HTTP', async t => {
@@ -41,6 +41,27 @@ test('the fake control plane rejects an idempotency-key retry with different cre
   const options = { ...services.e2bOptions, idempotencyKey: 'fixture-create-conflict' }
   await Sandbox.create('claude:build-one', options)
   await assert.rejects(Sandbox.create('claude:build-two', options), error => error instanceof SandboxError && error.statusCode === 409)
+})
+
+test('real E2B SDK list pagination and metadata filters use the control API contract', async t => {
+  const services = await startExternalServices()
+  t.after(() => services.close())
+  const options = services.e2bOptions
+  const wanted = []
+  for (let index = 0; index < 3; index++) {
+    wanted.push(await Sandbox.create('base', { ...options, metadata: { application: 'mikka-thread', ordinal: String(index) } }))
+  }
+  await Sandbox.create('base', { ...options, metadata: { application: 'other' } })
+  const paginator = new E2B(options).Sandbox.list({ limit: 2, query: { metadata: { application: 'mikka-thread' }, state: ['running', 'paused'] } })
+  const first = await paginator.nextItems()
+  assert.equal(first.length, 2)
+  assert.equal(paginator.hasNext, true)
+  assert.ok(paginator.nextToken)
+  const second = await paginator.nextItems()
+  assert.equal(second.length, 1)
+  assert.equal(paginator.hasNext, false)
+  assert.deepEqual([...first, ...second].map(row => row.sandboxId), wanted.map(row => row.sandboxId))
+  assert.ok(services.e2b.requests.some(request => request.path === '/e2b/api/v2/sandboxes' && request.query.limit === '2'))
 })
 
 test('real E2B SDK rejects auth, unknown templates, allocation limits, reclaimed sandboxes and timed-out commands', async t => {

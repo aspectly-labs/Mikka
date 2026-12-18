@@ -127,7 +127,7 @@ export function assertReleaseEvidence({ releaseEvidence, templates, sourceSha, s
   const ids = new Set(), buildIds = new Set()
   for (const {kind,suffix,row} of releaseTemplateRows(releaseEvidence)) {
     if ((suffix === kind && row?.templateId !== templates[kind]) || !/^[A-Za-z0-9_-]+$/.test(row?.templateId ?? '')
-      || ids.has(row.templateId) || row.baseTemplate !== kind || row.preinstalled !== true
+      || row.templateId === kind || ids.has(row.templateId) || row.baseTemplate !== kind || row.preinstalled !== true
       || row.public !== true || row.buildStatus !== 'ready' || typeof row.buildId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(row.buildId)
       || buildIds.has(row.buildId)) fail(`runtime_release_template_invalid ${kind}`)
     ids.add(row.templateId)
