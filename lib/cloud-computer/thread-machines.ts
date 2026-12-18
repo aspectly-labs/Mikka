@@ -1747,8 +1747,10 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         // Record it even after end so a failed kill remains retryable. A newer
         // lease may share the idempotent sandbox and must not have it killed.
         if (await recordCancelledSandbox(pool, runId, sandbox.sandboxId, machine.operationId)) {
-          await provider.kill(sandbox.sandboxId, actor.userId)
-          await settleE2BAwakeInterval(actor.userId, sandbox.sandboxId)
+          await killSandboxWithRetry(pool, actor.userId, sandbox.sandboxId, async (ownerId, id) => {
+            const keyId = await provider.kill(id, ownerId)
+            return typeof keyId === 'string' ? keyId : undefined
+          })
           await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId: sandbox.sandboxId, operationId: machine.operationId })
           // Keep the due cleanup on any failed acknowledgement. A late create
           // for a retired, empty standalone admission has no other custodian.

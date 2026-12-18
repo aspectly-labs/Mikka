@@ -105,7 +105,7 @@ async function retireSupersededThreadOrphans(database: Pick<Pool, 'query'>, item
     if (row.existingRunId && row.runWorkspaceId !== candidate.workspaceId) return []
     if (row.machineWorkspaceId && row.machineWorkspaceId !== candidate.workspaceId) return []
     const hasMachine = Boolean(row.currentOperationId)
-    const sameOperation = hasMachine && row.currentOperationId === candidate.operationId && row.currentState !== 'ended'
+    const sameOperation = hasMachine && Boolean(row.existingRunId) && row.currentOperationId === candidate.operationId && row.currentState !== 'ended'
     if (sameOperation && (row.currentSandboxId == null || row.currentSandboxId === candidate.item.sandboxID)) {
       if ((operationCounts.get(candidate.operationId) ?? 0) > 1) ambiguous.push(candidate.item.sandboxID)
       return []
