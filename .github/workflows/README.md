@@ -115,9 +115,11 @@ deleted on 2026-11-25.
 ## Draft pull requests
 
 `pr-acceptance.yml` separately checks the PR's `## Acceptance` declaration on
-open, edit, synchronize, reopen, ready and draft transitions. It executes only
-the default branch's reviewed checker, reads all changed filenames through
-GitHub, and publishes the **`PR acceptance`** commit status on the PR head.
+open, edit, synchronize, reopen, ready and draft transitions. An edit that
+reports a closed PR skips the job before it can cancel a check on a reopened PR.
+The job executes only the default branch's reviewed checker, reads all changed
+filenames through GitHub, and publishes the **`PR acceptance`** commit status
+on the PR head.
 Missing evidence adds `acceptance:missing`; a corrected declaration removes it.
 Drafts are not evaluated and retain a pending status, which is not acceptance.
 The existing required source/security checks still run on drafts.
