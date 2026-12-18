@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { AuthenticationError, NotFoundError, RateLimitError, SandboxNotFoundError, ServiceBusyError } from 'e2b'
 import { runtimeEnv } from '@/lib/env/server'
 import { byoE2BKeyEnabled, E2BKeyError, type E2BKeyErrorCode } from './flag'
-import { cloudTemplateModels, type CloudTemplateKind } from '../cloud-template-models'
+import { cloudTemplateKindSchema, cloudTemplateModels, type CloudTemplateKind } from '../cloud-template-models'
 import { e2bTemplateForSize, type E2BMachineSize } from '../cloud-computer/e2b-template-pricing'
 import { isCloudEdition } from '../edition'
 
@@ -42,7 +42,10 @@ export async function sandboxKeyOwner(workspaceId: string, sandboxId: string): P
 
 function selectedTemplate(kind: CloudTemplateKind, variable: string, env: Env): string {
   const selected = env[variable] || kind
-  if (selected === kind) return selected
+  if (selected === kind) {
+    if (isCloudEdition(env)) throw new E2BKeyError('e2b_template_unavailable', 'Verified additive runtime template required')
+    return selected
+  }
   const release = cloudTemplateModels(env)?.templates[kind]
   if (!release || release.templateId !== selected || release.baseTemplate !== kind || release.preinstalled !== true)
     throw new E2BKeyError('e2b_template_unavailable', 'Verified additive runtime template required')
@@ -70,7 +73,8 @@ export function sizedTaskTemplate(harness: string, size?: E2BMachineSize, env: E
   const medium = taskTemplate(harness, env)
   if ((!isCloudEdition(env) && !requireVerifiedHardware) || !size) return medium
   const variant = e2bTemplateForSize(harness === 'codex' ? 'codex' : 'claude', size, env)
-  if (!variant) throw new E2BKeyError('e2b_template_unavailable', 'Verified E2B compute tier required')
+  if (!variant || (isCloudEdition(env) && cloudTemplateKindSchema.safeParse(variant).success))
+    throw new E2BKeyError('e2b_template_unavailable', 'Verified E2B compute tier required')
   return variant
 }
 

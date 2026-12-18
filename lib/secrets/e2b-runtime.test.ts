@@ -55,6 +55,14 @@ test('hosted E2B only selects a configured tier attested in the release', () => 
   assert.equal(sizedTaskTemplate('codex', undefined, hosted), 'derived-codex')
   assert.equal(sizedTaskTemplate('codex', 'medium', hosted), 'derived-codex')
   assert.throws(() => sizedTaskTemplate('codex', 'medium', { MIKKA_EDITION: 'cloud' }), /e2b_template_unavailable/)
+  assert.throws(() => computerTemplate({ MIKKA_EDITION: 'cloud' }), /e2b_template_unavailable/)
+  assert.throws(() => computerTemplate({ ...hosted, E2B_BYO_COMPUTER_TEMPLATE: 'desktop' }), /e2b_template_unavailable/)
+  assert.throws(() => taskTemplate('codex', { ...hosted, E2B_CODEX_TEMPLATE: 'codex' }), /e2b_template_unavailable/)
+  const bareVariant = structuredClone(catalogue)
+  bareVariant.machineVariants.at(-1)!.templateId = 'codex'
+  assert.throws(() => sizedTaskTemplate('codex', 'small', {
+    ...hosted, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(bareVariant),
+  }), /e2b_template_unavailable/)
   const selfHosted = { ...hosted, MIKKA_EDITION: 'community' }
   assert.equal(sizedTaskTemplate('codex', 'small', selfHosted), 'derived-codex')
   assert.equal(sizedTaskTemplate('codex', 'small', selfHosted, true), 'codex-small')

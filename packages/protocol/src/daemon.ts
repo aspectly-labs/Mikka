@@ -111,7 +111,8 @@ export type HelloResult = z.infer<typeof helloResult>
 
 export const runSummarySchema = z.object({
   runId: z.string(),
-  issueId: z.string(),
+  issueId: z.string().nullable(),
+  threadId: z.uuid().optional(),
   harness: harnessSchema,
   state: runStateSchema,
   worktree: z.string().nullable(),
@@ -125,7 +126,8 @@ export const runSummarySchema = z.object({
   leaseExpiresAt: z.string().optional(),
   /** Last progress seen by the watchdog (ISO time), while the run is active. */
   lastProgressAt: z.string().optional(),
-})
+}).refine(value => value.issueId !== null || Boolean(value.threadId),
+  { message: 'A task-free run requires a thread', path: ['threadId'] })
 export type RunSummary = z.infer<typeof runSummarySchema>
 
 export const daemonStatusSchema = z.object({

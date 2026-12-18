@@ -204,6 +204,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
 
     await t.test('a missing sandbox restores from the task snapshot and finishes running', async () => {
       const issueId = await task(), seededRun = await seeded(issueId, { sandboxId: 'gone-vm', snapshotId: 'snap-task-1', snapshotState: 'ready', status: 'queued' });
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"creationMissingAt":1}'::jsonb WHERE "runId"=$1`, [seededRun.runId])
       const before = await machine(seededRun.runId);
       const called: string[] = [];
       t.mock.method(threadLifecycleProvider, 'createFromSnapshot', async (snapshotId: string, operationId: string) => {
@@ -215,10 +216,18 @@ test("thread filesystem snapshots park once and restore only the same task machi
         if (id === 'gone-vm') throw { status: 404 };
         return markTokenUsed(id) as never;
       } });
-      assert.deepEqual(await ensureThreadMachine(pool, actor, seededRun.runId, provider), { runId: seededRun.runId, state: 'running' });
+      const previousEdition = process.env.MIKKA_EDITION;
+      process.env.MIKKA_EDITION = 'cloud';
+      try {
+        assert.deepEqual(await ensureThreadMachine(pool, actor, seededRun.runId, provider), { runId: seededRun.runId, state: 'running' });
+      } finally {
+        if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition;
+      }
       const running = await machine(seededRun.runId);
       assert.equal(running.state, 'running'); assert.equal(running.sandboxId, 'restored-vm');
       assert.equal(running.epoch, before.epoch + 2, 'provisioning and restore each advance the fence');
+      assert.equal(running.lifecycle?.creationProof, 'lease_v1', 'the restore operation starts with lease-gated creation proof');
+      assert.equal(running.lifecycle?.creationMissingAt, undefined, 'missing evidence from the old operation is not inherited');
       assert.equal(running.filesystemSnapshotId, 'snap-task-1', 'the source image stays until a newer one replaces it');
       assert.equal(running.snapshotState, 'failed', 'the source image is stale for the restored VM');
       assert.equal(called.length, 1); assert.ok(called[0].startsWith('snap-task-1:'));

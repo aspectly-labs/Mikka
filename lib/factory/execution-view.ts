@@ -45,9 +45,11 @@ export interface FactoryStageExecution {
    * not the caller's (`runUnavailable` distinguishes the two). */
   runId: string | null
   runUnavailable: boolean
-  /** ThreadId: the run's chain root (run-chain semantics over retryOf,
-   * continuesRunId and question continuations); null when unbound. */
+  /** @deprecated Factory v1's chain root. Retire with v1 after clients
+   * migrate navigation to persistentThreadId (#4072). */
   threadId: string | null
+  /** The Thread addressed by replyToThread and stopThread, when bound. */
+  persistentThreadId: string | null
   /** ExecutorKind/Place/Harness: from the attempt's frozen route receipt, or
    * derived from the run's own device/harness for older rows. */
   route: ExecutionRoute | null
@@ -149,14 +151,13 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
     LEFT JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
     LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=$2
     WHERE a."taskId"=$1 ORDER BY a.position,a.id`, [task.id, task.userId, task.issueId])
-  // Thread identity: each bound run's chain root, with the canonical run-chain
-  // edges (retryOf, continuesRunId, question continuation) and depth fence.
-  const { rows: roots } = await tx.query<{ runId: string; threadId: string; depthExceeded: boolean }>(
+  // Resolve the v1 root and the validated Thread binding in the same snapshot.
+  const { rows: roots } = await tx.query<{ runId: string; rootRunId: string; persistentThreadId: string | null; depthExceeded: boolean }>(
     `WITH RECURSIVE ${runChainSql('r."issueId"=$2 AND r."userId"=$3', '$4')}
-     SELECT a.id::text AS "runId",a.root::text AS "threadId",a."depthExceeded"
+     SELECT a.id::text AS "runId",a.root::text AS "rootRunId",a.thread_id::text AS "persistentThreadId",a."depthExceeded"
      FROM assigned a JOIN factory_attempts attempt ON attempt."runId"=a.id AND attempt."taskId"=$1`,
     [task.id, task.issueId, task.userId, RUN_CHAIN_MAX_DEPTH])
-  const threadByRun = new Map(roots.map(root => [root.runId, root]))
+  const threadByRun = new Map(roots.filter(root => !root.depthExceeded).map(root => [root.runId, root]))
   const { rows: publications } = await tx.query<{ runId: string; url: string | null }>(
     `SELECT p."runId",p."pullRequest"->>'url' AS url
      FROM run_publications p JOIN factory_attempts a ON a."runId"=p."runId"
@@ -194,7 +195,8 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
       candidateId: row.candidateId,
       runId: runBound ? row.runId : null,
       runUnavailable: row.boundRunId !== null && !runBound,
-      threadId: thread && !thread.depthExceeded ? thread.threadId : null,
+      threadId: thread?.rootRunId ?? null,
+      persistentThreadId: thread?.persistentThreadId ?? null,
       route,
       routeSource,
       executor: route?.executor ?? null,

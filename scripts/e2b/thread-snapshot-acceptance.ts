@@ -149,7 +149,7 @@ export async function runThreadSnapshotAcceptance({ checkOnly = false } = {}) {
     assert.equal(transitioned.epoch, before.epoch + 1); assert.notEqual(transitioned.operationId, null)
     assert.equal(transitioned.filesystemSnapshotId, snapshot.snapshotId)
     stage = 'record-and-finish'
-    assert.equal(await recordThreadSandbox(pool, runId, restored.sandbox.sandboxId, leaseId), true)
+    assert.equal(await recordThreadSandbox(pool, runId, restored.sandbox.sandboxId, leaseId, transitioned.operationId), true)
     const token = randomUUID().replaceAll('-', '').padEnd(64, 'a')
     await pool.query(`INSERT INTO device_tokens(id,"userId",name,"tokenHash","boundDeviceId","boundWorkspaceId","expiresAt","lastUsedAt")
       VALUES ($1,$2,'Snapshot acceptance',$3,$4,$5,now()+interval '1 hour',now())`, [randomUUID(), owner, token, machineDevice, workspaceId])

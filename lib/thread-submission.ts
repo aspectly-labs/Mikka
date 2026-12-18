@@ -10,6 +10,10 @@ import { runChanged } from './live/panels'
 import type { CodexGoalIntent } from '@mikka/protocol/run'
 import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import { agentRuns, runMessages } from './db/schema'
+import type { OwnedThread } from './thread-lifecycle-owner'
+import type { ThreadMessageControl } from './thread-continue'
+import { sameQueuedControl } from './thread-delivery-queue'
+import { standaloneRunBound } from './tenant-data/thread-bindings'
 
 export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
@@ -17,6 +21,7 @@ type Input = {
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
   expectedCodexPlan?: boolean
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
+  queueControl?: ThreadMessageControl
   codexGoal?: CodexGoalIntent
   mode: 'message' | 'continuation'
   systemEvent?: GitHubThreadEvent
@@ -25,10 +30,41 @@ type Input = {
 const resultSchema = z.object({ runId: z.uuid(), continued: z.boolean() }).strict()
 const wakeRefusalSchema = z.enum(['threadReplaced', 'threadDeliveryUnavailable', 'runNotFound'])
 
-/** This is the existing owner turn's receipt, not another inbox or dispatcher.
- * A client ID belongs to one owner and immutable thread/payload. An existing
- * intent without a durable outcome is never dispatched a second time. Only
- * the host's existing question-answer adapter may recover its own transaction. */
+/** New Thread commands address the latest turn. A lost acknowledgement must
+ * replay the original target even if the send itself advanced the chain.
+ * The send path still verifies the complete payload and owner receipt. */
+export async function threadReplyTarget(pool: Pool, userId: string, chain: OwnedThread, requestId?: string) {
+  if (!requestId) return chain.latestRunId
+  if (!z.uuid().safeParse(requestId).success) throw new ActionFailureError('validationGeneric')
+  const key = JSON.stringify([userId, requestId.toLowerCase()])
+  const { rows } = await pool.query<{ requestedRunId: string }>(`
+    SELECT payload#>>'{threadSubmission,requestedRunId}' AS "requestedRunId"
+      FROM coordinator_events WHERE id=$1 AND "userId"=$2
+    UNION ALL
+    SELECT "requestedRunId"::text FROM thread_queued_messages WHERE id=$3 AND "userId"=$2`,
+  [factoryEventId('thread-submission', key), userId, factoryEventId('thread-queue', key)])
+  if (!rows.length) return chain.latestRunId
+  if (rows.length !== 1 || !chain.attempts.some(attempt => attempt.runId === rows[0].requestedRunId))
+    throw new ActionFailureError('submissionConflict')
+  return rows[0].requestedRunId
+}
+
+// The queue can outlive a process that committed its intent but never
+// entered continueStandaloneThread. That transaction locks the Thread and
+// rechecks the latest Run before inserting the exact dispatch key.
+async function pendingStandaloneClaim(pool: Pool, input: Input, requestId: string) {
+  if (input.delivery !== 'afterRun' || input.issueId !== null || input.botId !== null ||
+    input.mode !== 'continuation' || input.orchestrated || input.requestedRunId !== input.previousRunId) return false
+  const { rows: [claim] } = await pool.query<{ workspaceId: string; text: string }>(`SELECT "workspaceId",text FROM thread_queued_messages
+    WHERE id=$1 AND "userId"=$2 AND "rootRunId"=$3 AND "claimRunId"=$4
+      AND status='delivering' AND "claimMode"='afterRun' AND "systemEvent" IS NULL`,
+  [requestId, input.userId, input.rootRunId, input.previousRunId])
+  return Boolean(claim && claim.text.trim() === input.text &&
+    await standaloneRunBound(pool, input.userId, claim.workspaceId, input.previousRunId))
+}
+
+/** A client ID belongs to one owner and immutable thread/payload. Only
+ * durable queue claims and the host's question adapter may retry admission. */
 export async function submitThreadOnce(pool: Pool, input: Input,
   deliver: (sourceEventId: string) => Promise<ThreadSubmissionResult>,
   recoverQuestion?: (sourceEventId: string, previousRunId: string, receiptOnly: boolean) => Promise<ThreadSubmissionResult | null>,
@@ -37,6 +73,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   const id = factoryEventId('thread-submission', JSON.stringify([input.userId, requestId]))
   const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
   const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
+    ...(input.delivery === 'queue' ? { queueControl: input.queueControl ?? null } : {}),
     ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget, resume: input.codexGoal.resume } } : {}) }
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
@@ -67,6 +104,8 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || event.payload?.threadSystemEvent?.id !== input.systemEvent?.id
     || event.payload?.text !== input.text || recorded?.requestId !== binding.requestId
     || recorded?.delivery !== binding.delivery
+    // Older continuation receipts predate the native/literal distinction.
+    || (recorded?.queueControl !== undefined && !sameQueuedControl(recorded.queueControl ?? undefined, input.queueControl))
     || recorded?.modelKey !== binding.modelKey
     || recorded?.codexGoal?.id !== binding.codexGoal?.id || recorded?.codexGoal?.tokenBudget !== binding.codexGoal?.tokenBudget
     || recorded?.codexGoal?.resume !== binding.codexGoal?.resume
@@ -162,11 +201,11 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     if (recorded.error === 'threadPlanChanged') throw new ActionFailureError('threadPlanChanged')
     const answer = recorded.mode === 'continuation' ? await recoverQuestion?.(id, previousRunId, false) : null
     if (answer) return saveResult(answer)
-    // A queue-owned event can safely retry the exact Factory admission key.
-    // Browser submissions can perform other actions and have no such grant.
-    if (!input.systemEvent || recorded.mode !== 'continuation' || previousRunId !== input.previousRunId) {
-      throw new ActionFailureError(input.systemEvent ? 'threadReplaced' : 'threadSubmissionOutcomeUnconfirmed')
-    }
+    const standalone = input.delivery === 'afterRun' && input.issueId === null && input.botId === null && !input.orchestrated
+    if ((standalone || input.systemEvent) && (recorded.mode !== 'continuation' || previousRunId !== input.previousRunId ||
+      (standalone && input.requestedRunId !== previousRunId))) throw new ActionFailureError('threadReplaced')
+    if (!input.systemEvent && !await pendingStandaloneClaim(pool, input, requestId))
+      throw new ActionFailureError('threadSubmissionOutcomeUnconfirmed')
   }
   try { return await saveResult(await deliver(id)) }
   catch (error) {

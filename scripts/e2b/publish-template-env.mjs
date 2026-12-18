@@ -97,9 +97,12 @@ export function runtimeConfigurationSha(configuration, { allowLegacy = false } =
   if (!legacy && catalogue.sourceCommit !== source) return ''
   for (const [kind, key] of Object.entries(TEMPLATE_ENV)) {
     const id = configuration[key], row = catalogue.templates?.[kind]
+    const baseTemplateValid = row?.baseTemplate === kind || (legacy && row?.baseTemplate === undefined)
+    const preinstalledValid = legacy
+      ? row?.preinstalled === undefined || row?.preinstalled === false
+      : id !== kind && row?.preinstalled === true
     if (!/^[A-Za-z0-9_-]+$/.test(id ?? '') || row?.templateId !== id
-      || !(row.baseTemplate === kind || (legacy && row.baseTemplate === undefined))
-      || !(row.preinstalled === (id !== kind) || (legacy && row.preinstalled === undefined))
+      || !baseTemplateValid || !preinstalledValid
       || !hasModels(row.models, REQUIRED_HARNESSES[kind])) return ''
   }
   return sha
@@ -120,7 +123,7 @@ export function assertReleaseEvidence({ releaseEvidence, templates, sourceSha, s
 
 export function pairEnv({ templates, sourceSha, sourceCommit, models, releaseEvidence }) {
   for (const kind of Object.keys(TEMPLATE_ENV))
-    if (!/^[A-Za-z0-9_-]+$/.test(templates?.[kind] ?? '')) fail(`template_id_invalid ${kind}`)
+    if (!/^[A-Za-z0-9_-]+$/.test(templates?.[kind] ?? '') || templates[kind] === kind) fail(`template_id_invalid ${kind}`)
   if (!/^[0-9a-f]{40}$/.test(sourceSha ?? '')) fail('source_sha_invalid')
   for (const [kind, harnesses] of Object.entries(REQUIRED_HARNESSES)) {
     if (!Array.isArray(models?.[kind])) fail(`template_models_invalid ${kind}`)
@@ -130,7 +133,7 @@ export function pairEnv({ templates, sourceSha, sourceCommit, models, releaseEvi
     }
   }
   const catalogue = { version: 1, workerSha: sourceSha, ...(sourceCommit ? { sourceCommit } : {}), templates: Object.fromEntries(Object.keys(TEMPLATE_ENV).map(kind => [kind, {
-    templateId: templates[kind], baseTemplate: kind, preinstalled: templates[kind] !== kind, models: models[kind],
+    templateId: templates[kind], baseTemplate: kind, preinstalled: true, models: models[kind],
   }])) }
   if (releaseEvidence?.machineVariants !== undefined) catalogue.machineVariants = releaseTemplateRows(releaseEvidence).map(({kind,row}) => ({
     kind, size:row.machineSize,templateId:row.templateId,cpuCount:row.cpuCount,memoryMB:row.memoryMB,

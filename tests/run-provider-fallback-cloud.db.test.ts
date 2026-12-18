@@ -485,13 +485,21 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     }
     delete process.env.MIKKA_CLOUD_TEMPLATE_MODELS
     await assert.rejects(queueFor('e2b'), { status: 503, message: 'E2B coding task unavailable. Retry the run.' })
-    process.env.E2B_BYO_COMPUTER_TEMPLATE = 'desktop'
+    const additiveTemplates = {
+      desktop: process.env.E2B_BYO_COMPUTER_TEMPLATE,
+      claude: process.env.E2B_CLAUDE_TEMPLATE,
+      codex: process.env.E2B_CODEX_TEMPLATE,
+    }
     process.env.MIKKA_CLOUD_TEMPLATE_MODELS = JSON.stringify({
       version: 1, workerSha: process.env.MIKKA_CLOUD_WORKER_SHA, templates: Object.fromEntries(
-        ['desktop', 'claude', 'codex'].map(kind => [kind, { templateId: kind, models: [] }])),
+        ['desktop', 'claude', 'codex'].map(kind => [kind, {
+          templateId: additiveTemplates[kind as keyof typeof additiveTemplates], baseTemplate: kind, preinstalled: true, models: [],
+        }])),
       machineVariants: [
-        ...['desktop', 'claude', 'codex'].map(kind => ({ kind, templateId: kind, size: 'medium', cpuCount: 2, memoryMB: 8192 })),
-        { kind: 'claude', templateId: 'claude-small', size: 'small', cpuCount: 1, memoryMB: 4096 },
+        ...['desktop', 'claude', 'codex'].map(kind => ({
+          kind, templateId: additiveTemplates[kind as keyof typeof additiveTemplates], size: 'medium', cpuCount: 2, memoryMB: 8192,
+        })),
+        { kind: 'claude', templateId: 'fixture-claude-small', size: 'small', cpuCount: 1, memoryMB: 4096 },
       ],
     })
     process.env.MIKKA_TASK_MACHINE_PLAN_LIMITS = JSON.stringify({ free: null, enterprise: { vcpu: 2, ramGib: 8 } })
