@@ -92,7 +92,8 @@ test('a missing or changed promotion, gateway, active version or schedule preven
   for (const change of [{ before: VERSION }, { schedules: ['0,15,30,45 * * * *'] }]) {
     const { state, options } = fixture()
     const read = options.readPromotedWeb
-    options.readPromotedWeb = async () => { Object.assign(state, change); return read() }
+    let reads = 0
+    options.readPromotedWeb = async () => { if (++reads === 2) Object.assign(state, change); return read() }
     await assert.rejects(deployCron(options), /cron_active_version_changed/)
     assert.equal(state.writes, 0)
   }

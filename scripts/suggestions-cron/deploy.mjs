@@ -122,10 +122,10 @@ export async function deployCron({ sourceCommit, candidate, expectedVersion, rec
   }
   const superseded = { skipped: true, reason: 'newer_cron_source' }
   if (!await releaseReady()) return superseded
+  await repository.assertCheckout(sourceCommit)
+  if (!await releaseReady()) return superseded
   const current = await inspect()
   if (current.deploymentId !== previous.deploymentId || current.versionId !== previous.versionId || current.cron !== previous.cron) fail('cron_active_version_changed')
-  if (!await releaseReady()) return superseded
-  await repository.assertCheckout(sourceCommit)
   try {
     const versionId = await deployWorker(candidate.sha, { accountId, cloudflareToken, bundleSha256: candidate.bundleSha256 })
     if (!UUID.test(versionId ?? '')) fail('cron_deploy_receipt_missing')
