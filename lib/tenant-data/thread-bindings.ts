@@ -1,6 +1,8 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns } from '../db/schema'
+import { ORIGIN } from '../threads/history-sql'
+import { foldChains, selectAttempts } from '../threads/attempt-projection'
+import { agentRuns, threads } from '../db/schema'
 
 const dialect = new PgDialect()
 type Owner = { ownerId: string; workspaceId: string }
@@ -45,4 +47,29 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
         AND ${agentRuns.id}<>ALL(${sql.param(ids)}::uuid[])
     )`)
   return (await q.query(statement.sql, statement.params)).rows[0]
+}
+
+/** A migrated transcript is the ordered executions bound to its Thread, not a
+ * traversal of their ancestry. Only a real, adjacent unbound execution needs
+ * the existing partial-backfill bridge (#4072). */
+export async function readBoundTranscript(q: Query, owner: Owner, threadId: string) {
+  const statement = dialect.sqlToQuery(sql`WITH members AS MATERIALIZED (
+      SELECT x.id, x."createdAt", x."issueId", x."retryOf", x."continuesRunId", x."questionContinuation"
+      FROM ${threads} t JOIN ${agentRuns} x ON x.thread_id=t.id
+      WHERE t.id=${threadId} AND t.owner_id=${owner.ownerId} AND t.workspace_id=${owner.workspaceId}
+        AND x."userId"=t.owner_id AND x."workspaceId"=t.workspace_id AND x."issueId" IS NOT DISTINCT FROM t.issue_id
+    ), a AS (
+      SELECT id AS root, false AS "depthExceeded" FROM members ORDER BY "createdAt",id LIMIT 1
+    ), partial AS (
+      SELECT EXISTS (SELECT 1 FROM members m JOIN ${agentRuns} u ON u.thread_id IS NULL
+        AND u."userId"=${owner.ownerId} AND u."workspaceId"=${owner.workspaceId} AND u."issueId" IS NOT DISTINCT FROM m."issueId"
+        AND (u.id IN (m."retryOf",m."continuesRunId",${sql.raw(ORIGIN('m'))})
+          OR m.id IN (u."retryOf",u."continuesRunId",${sql.raw(ORIGIN('u'))}))) AS incomplete
+    )
+    SELECT ${sql.raw(selectAttempts(true))}, r."createdAt" AS "rootCreatedAt", r."codexPlanEnabled", partial.incomplete
+    FROM members m JOIN ${agentRuns} x ON x.id=m.id
+    CROSS JOIN a JOIN ${agentRuns} r ON r.id=a.root CROSS JOIN partial`)
+  const { rows } = await q.query(statement.sql, statement.params)
+  const [chain] = foldChains(rows)
+  return chain ? { ...chain, threadId, hasUnboundNeighbor: rows[0]?.incomplete === true, ...(rows[0]?.codexPlanEnabled === true ? { codexPlanEnabled: true as const } : {}) } : null
 }

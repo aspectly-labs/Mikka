@@ -1,5 +1,8 @@
 'use server'
 
+import { LegacyChainDepthError } from '@/lib/threads/attempt-projection'
+import { readBoundTranscript } from '@/lib/tenant-data/thread-bindings'
+import { threadHistoryScopeKey } from '@/lib/thread-history-scope-key'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
@@ -74,6 +77,36 @@ async function linkedThread(ownerId: string, workspaceId: string, runId: string)
   const { readOwnedThread } = await import('@/lib/thread-lifecycle-owner')
   const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId })
   return chain?.threadId === runId.toLowerCase() ? chain : null
+}
+
+// Resolution of a Thread URL and its transcript share one request-local lookup.
+// The route still rechecks access to the selected row; nothing is cached across requests.
+function transcriptReader(): typeof linkedThread {
+  let last: { ownerId: string; workspaceId: string; ref: string; result: ReturnType<typeof linkedThread> } | undefined
+  return (ownerId, workspaceId, threadId) => {
+    const ref = threadId.toLowerCase()
+    if (last && ownerId === last.ownerId && workspaceId === last.workspaceId && ref === last.ref) return last.result
+    const result = readBoundTranscript(pool, { ownerId, workspaceId }, ref).then(async scope => {
+      if (!scope?.hasUnboundNeighbor) return scope
+      // If old links cannot identify one complete chain, keep the known FK
+      // members. Ambiguous unbound rows must not hide a persisted conversation.
+      try { return await linkedThread(ownerId, workspaceId, ref) ?? scope }
+      catch (error) {
+        if (error instanceof LegacyChainDepthError) return scope
+        throw error
+      }
+    })
+    last = { ownerId, workspaceId, ref, result }
+    return result
+  }
+}
+
+async function transcriptAttempts(row: { id: string; userId: string; workspaceId: string | null; historyThreadId: string | null },
+  read: typeof linkedThread, threadId = row.historyThreadId) {
+  if (!threadId) return readRunChain(pool, row.userId, row.id)
+  const scope = row.workspaceId && await read(row.userId, row.workspaceId, threadId)
+  if (!scope || !scope.attempts.some(attempt => attempt.runId === row.id)) throw new ActionFailureError('runNotFound')
+  return scope
 }
 
 async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string, target: string) => Promise<T>): Promise<T> {
@@ -241,6 +274,7 @@ async function issueThreadAccess(issueId: string) {
 }
 
 const threadColumns = {
+  historyThreadId: agentRuns.threadId,
   id: agentRuns.id, issueId: agentRuns.issueId, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId, agentId: agentRuns.agentId, status: agentRuns.status, title: agentRuns.title, prompt: agentRuns.prompt, promptTaskStart: agentRuns.promptTaskStart, promptTaskLength: agentRuns.promptTaskLength,
   // Only the report's summary: runSummaryText reads nothing else of it.
   sessionId: agentRuns.sessionId, deviceRepoId: agentRuns.deviceRepoId, failureDetails: agentRuns.failureDetails, report: sql<Record<string, unknown> | null>`case when jsonb_typeof(${agentRuns.report}) = 'object' then jsonb_build_object('summary', ${agentRuns.report}->'summary') end`, error: agentRuns.error, createdAt: agentRuns.createdAt, finishedAt: agentRuns.finishedAt,
@@ -259,9 +293,9 @@ const threadColumns = {
 const threadCursorColumns = { ...threadColumns, prompt: sql<string>`coalesce(${threadNameLines}, '')` }
 
 // Read-only location and changes need authority, not conversation content.
-const threadIdentityColumns = { id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }
+const threadIdentityColumns = { historyThreadId: agentRuns.threadId, id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }
 
-const { title: _title, prompt: _prompt, promptTaskStart: _promptTaskStart, promptTaskLength: _promptTaskLength, sessionId: _sessionId, deviceRepoId: _deviceRepoId, report: _report, error: _error, ...threadListColumns } = threadColumns
+const { historyThreadId: _historyThreadId, title: _title, prompt: _prompt, promptTaskStart: _promptTaskStart, promptTaskLength: _promptTaskLength, sessionId: _sessionId, deviceRepoId: _deviceRepoId, report: _report, error: _error, ...threadListColumns } = threadColumns
 
 /** The issue's threads, as much of each as this viewer may see (R-62). */
 export async function listIssueThreads(issueId: string): Promise<IssueThread[]> {
@@ -334,25 +368,25 @@ type ReadableThreadResult<T extends ThreadColumns> = {
   user: { id: string }
 }
 
-async function readableThreadSelect(issueId: string, runId: string, columns: ThreadColumns): Promise<ReadableThreadResult<ThreadColumns>> {
+async function readableThreadSelect(issueId: string, runId: string, columns: ThreadColumns, resolveLinked = linkedThread): Promise<ReadableThreadResult<ThreadColumns>> {
   const access = await issueThreadAccess(issueId)
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
   const select = (id: string) => db.select(columns).from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
     .where(and(eq(agentRuns.id, id), eq(agentRuns.issueId, access.issue.id), eq(agentRuns.workspaceId, access.issue.workspaceId!))).limit(1)
   let [row] = await select(runId)
   if (!row) {
-    const chain = await linkedThread(access.user.id, access.issue.workspaceId!, runId)
+    const chain = await resolveLinked(access.user.id, access.issue.workspaceId!, runId)
     if (chain) [row] = await select(chain.rootRunId)
   }
   if (!row || !canReadThread(row.userId, access.user.id, access.memberIds)) throw new ActionFailureError('runNotFound')
   return { row, user: access.user }
 }
 
-function readableThread(issueId: string | null, runId: string, columns: typeof threadColumns): Promise<ReadableThreadResult<typeof threadColumns>>
-function readableThread(issueId: string | null, runId: string, columns: typeof threadCursorColumns): Promise<ReadableThreadResult<typeof threadCursorColumns>>
-function readableThread(issueId: string | null, runId: string, columns: typeof threadIdentityColumns): Promise<ReadableThreadResult<typeof threadIdentityColumns>>
-async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns): Promise<ReadableThreadResult<ThreadColumns>> {
-  if (issueId !== null) return readableThreadSelect(issueId, runId, columns)
+function readableThread(issueId: string | null, runId: string, columns: typeof threadColumns, resolveLinked?: typeof linkedThread): Promise<ReadableThreadResult<typeof threadColumns>>
+function readableThread(issueId: string | null, runId: string, columns: typeof threadCursorColumns, resolveLinked?: typeof linkedThread): Promise<ReadableThreadResult<typeof threadCursorColumns>>
+function readableThread(issueId: string | null, runId: string, columns: typeof threadIdentityColumns, resolveLinked?: typeof linkedThread): Promise<ReadableThreadResult<typeof threadIdentityColumns>>
+async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns, resolveLinked = linkedThread): Promise<ReadableThreadResult<ThreadColumns>> {
+  if (issueId !== null) return readableThreadSelect(issueId, runId, columns, resolveLinked)
   const user = await getWorkspaceReader()
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
   // A caller that doesn't know the task (a thread opened by run id alone) still
@@ -361,7 +395,7 @@ async function readableThread(issueId: string | null, runId: string, columns: Th
   const lookup = (id: string) => db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns).where(eq(agentRuns.id, id)).limit(1)
   let [binding] = await lookup(runId)
   if (!binding) {
-    const chain = await linkedThread(user.id, user[tokenWorkspace], runId)
+    const chain = await resolveLinked(user.id, user[tokenWorkspace], runId)
     if (chain) [binding] = await lookup(chain.rootRunId)
   }
   if (!binding) throw new ActionFailureError('runNotFound')
@@ -369,7 +403,7 @@ async function readableThread(issueId: string | null, runId: string, columns: Th
     // A denied task read must not reveal the run exists: collapse the task's
     // refusal into the same runNotFound a missing run returns.
     try {
-      return await readableThreadSelect(binding.issueId, binding.id, columns)
+      return await readableThreadSelect(binding.issueId, binding.id, columns, resolveLinked)
     } catch (error) {
       if (error instanceof ActionFailureError && error.code === 'issueNotFound') throw new ActionFailureError('runNotFound', undefined, undefined, { cause: error })
       throw error
@@ -637,13 +671,14 @@ async function readPagedThreadMessages(runIds: string[], viewerId: string, owner
 export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) {
   return withDatabaseOperation('/actions/threads/history', async () => {
     const position = threadHistoryPosition.parse(before)
-    const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
-    const chain = await readRunChain(pool, row.userId, row.id)
+    const read = transcriptReader()
+    const { row, user } = await readableThread(issueId, runId, threadIdentityColumns, read)
+    const chain = await transcriptAttempts(row, read, row.id === runId.toLowerCase() ? row.historyThreadId : runId)
     const from = chain ? Math.max(0, chain.attempts.findIndex(attempt => attempt.runId === row.id)) : 0
     const runIds = chain ? chain.attempts.slice(from).map(attempt => attempt.runId) : [row.id]
     if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
     const page = await readThreadHistory(runIds, 'before', position)
-    return { chain: runIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
+    return { chain: threadHistoryScopeKey(runIds), before: page.more ? page.earliest : null, chunks: page.chunks,
       messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
   })
 }
@@ -653,7 +688,7 @@ export async function getIssueThread(issueId: string | null, runId: string, afte
   return withDatabaseOperation('/actions/threads/detail', () => readIssueThread(issueId, runId, after))
 }
 
-async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null, threadId?: string): Promise<IssueThreadDetail> {
+async function readIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null, threadId?: string, read = transcriptReader()): Promise<IssueThreadDetail> {
   const history = after && 'kind' in after ? threadHistoryInput.parse(after) : null
   const cursor = after && !history ? threadChunkCursor.parse(after) : null
   const resuming = Boolean(cursor || history?.after)
@@ -661,13 +696,12 @@ async function readIssueThread(issueId: string | null, runId: string, after?: Th
   const { readRevisions } = await import('@/lib/live/revision-read')
   const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId },
     ...(threadId ? [{ kind: 'thread' as const, id: threadId }] : [])])
-  const { row, user } = resuming ? await readableThread(issueId, runId, threadCursorColumns) : await readableThread(issueId, runId, threadColumns)
+  const { row, user } = resuming ? await readableThread(issueId, runId, threadCursorColumns, read) : await readableThread(issueId, runId, threadColumns, read)
   // Capture both the Thread and execution revisions before the transcript.
-  if (row.id !== runId.toLowerCase()) return readIssueThread(issueId, row.id, after, runId)
-  // The run that resumes this one after an answered question, or runs it again after it ended (R-81), is the same thread: its chain (BE-18).
+  if (row.id !== runId.toLowerCase()) return readIssueThread(issueId, row.id, after, runId, read)
   // Named by its task, not by system text prepended to the prompt (lib/thread-prompt.ts); a cursor read's prompt is already its name lines.
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }
-  const chain = await readRunChain(pool, row.userId, row.id)
+  const chain = await transcriptAttempts(row, read, threadId ?? row.historyThreadId)
   // Thread tags & folder live on chain.rootRunId (lib/thread-lifecycle.ts); inherit them when reading a continuation run.
   let namedWithRootOrg = named
   if (chain && chain.rootRunId !== row.id) {
