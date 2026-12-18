@@ -2,6 +2,9 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns, issues } from '@/lib/db/schema'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
@@ -18,7 +21,6 @@ const fenceSchema = z.object({ runId: uuid, epoch: z.number().int().positive().m
 export type TaskWorkspaceArchiveScope = z.infer<typeof scopeSchema>
 export type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
 export type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
-type Reader = Pick<PoolClient, 'query'>
 
 function scopeParts(scope: TaskWorkspaceArchiveScope) {
   const { ownerId, workspaceId, issueId, repositoryKey } = scopeSchema.parse(scope)
@@ -86,7 +88,8 @@ export async function prepareTaskWorkspaceArchive(
   signal.throwIfAborted()
   const { rowCount } = await pool.query(`INSERT INTO task_workspace_archive_objects AS object ("scopeHash", id, size, sha256, "headSha")
     VALUES ($1,$2,$3,$4,$5)
-    ON CONFLICT ("scopeHash", id) DO UPDATE SET "expiresAt"=now()+interval '1 day'
+    ON CONFLICT ("scopeHash", id) DO UPDATE SET "expiresAt"=CASE
+      WHEN object."headThreadId" IS NULL THEN now()+interval '1 day' ELSE object."expiresAt" END
     WHERE object.size=excluded.size AND object.sha256=excluded.sha256
       AND object."headSha"=excluded."headSha" AND object."deletedAt" IS NULL`,
   [hash, manifest.id, manifest.size, manifest.sha256, manifest.headSha])
@@ -113,21 +116,29 @@ export async function publishTaskWorkspaceArchive(
   const fence = fenceSchema.parse(rawFence)
   const { manifest } = prepared
 
-  const { rows: [machine] } = await client.query<{ runCreatedAt: string; remoteUrl: string | null }>(`
-    SELECT run."createdAt"::text AS "runCreatedAt", repo."remoteUrl"
+  const [ownerId, workspaceId, issueId, repositoryKey] = parts
+  const { rows: [machine] } = await drizzle(client).execute<{
+    runCreatedAt: string; remoteUrl: string | null; threadId: string | null
+  }>(sql`
+    SELECT run."createdAt"::text AS "runCreatedAt", repo."remoteUrl", run.thread_id AS "threadId"
     FROM thread_machines machine
-    JOIN agent_runs run ON run.id=machine."runId" AND run."userId"=machine."ownerId" AND run."issueId"=machine."issueId"
+    JOIN ${agentRuns} run ON run.id=machine."runId" AND run."userId"=machine."ownerId" AND run."issueId"=machine."issueId"
     JOIN device_repos repo ON repo.id=machine."repoId" AND repo."deviceId"=machine."deviceId" AND repo."userId"=machine."ownerId"
-    JOIN issues task ON task.id=machine."issueId" AND task."workspaceId"=machine."workspaceId" AND task."ownershipState"='bound'
-    WHERE machine."ownerId"=$1 AND machine."workspaceId"=$2 AND machine."issueId"=$3 AND repo."repoPath"=$4
-      AND machine."runId"=$5 AND machine.epoch=$6 AND machine."operationId"=$7 AND machine."sandboxId"=$8
-      AND machine.state NOT IN ('ended', 'error')
-    FOR UPDATE OF machine`, [...parts, fence.runId, fence.epoch, fence.operationId, fence.sandboxId])
-  if (!machine?.remoteUrl || !repositoryBindingMatches(parts[3], machine.remoteUrl)) return false
+    JOIN ${issues} task ON task.id=machine."issueId" AND task."workspaceId"=machine."workspaceId" AND task."ownershipState"='bound'
+    LEFT JOIN threads t ON t.id=run.thread_id AND t.owner_id=machine."ownerId" AND t.workspace_id=machine."workspaceId" AND t.issue_id=machine."issueId"
+    WHERE machine."ownerId"=${ownerId} AND machine."workspaceId"=${workspaceId} AND machine."issueId"=${issueId} AND repo."repoPath"=${repositoryKey}
+      AND machine."runId"=${fence.runId} AND machine.epoch=${fence.epoch} AND machine."operationId"=${fence.operationId} AND machine."sandboxId"=${fence.sandboxId}
+      AND machine.state NOT IN ('ended', 'error') AND (run.thread_id IS NULL OR t.id IS NOT NULL)
+    FOR UPDATE OF machine`)
+  if (!machine?.remoteUrl || !repositoryBindingMatches(repositoryKey, machine.remoteUrl)) return false
 
-  // Different runs may park the same task concurrently. Serialize only archive
-  // writers, using a separate lock from the machine-adoption lock order.
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`task-workspace-archive:${hash}`])
+  // Only publishes of the same latest pointer serialize. The live Task-only
+  // writer keeps its original lock and continues to see exactly its old row.
+  const lock = `task-workspace-archive:${hash}${machine.threadId ? ':' + machine.threadId : ''}`
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lock])
+  if (machine.threadId) return publishThreadArchive(client, hash, {
+    threadId: machine.threadId, issueId, createdAt: machine.runCreatedAt, fence, manifest,
+  })
   const order = [...parts, machine.runCreatedAt, fence.runId, fence.epoch, fence.operationId]
   const { rows: [current] } = await client.query<{ id: string; newer: boolean; sameFence: boolean; size: string; sha256: string; headSha: string }>(`
     SELECT "archiveId" AS id, size, sha256, "headSha",
@@ -139,7 +150,8 @@ export async function publishTaskWorkspaceArchive(
   if (current?.newer) return false
 
   const { rowCount: reserved } = await client.query(`SELECT id FROM task_workspace_archive_objects
-    WHERE "scopeHash"=$1 AND id=$2 AND size=$3 AND sha256=$4 AND "headSha"=$5 AND "deletedAt" IS NULL FOR UPDATE`,
+    WHERE "scopeHash"=$1 AND id=$2 AND size=$3 AND sha256=$4 AND "headSha"=$5 AND "deletedAt" IS NULL
+      AND "headThreadId" IS NULL FOR UPDATE`,
   [hash, manifest.id, manifest.size, manifest.sha256, manifest.headSha])
   if (!reserved) return false
   const { rowCount } = await client.query(`
@@ -160,6 +172,42 @@ export async function publishTaskWorkspaceArchive(
   return rowCount === 1
 }
 
+async function publishThreadArchive(client: PoolClient, hash: string, input: {
+  threadId: string; issueId: string; createdAt: string; fence: TaskWorkspaceArchiveFence
+  manifest: TaskWorkspaceArchiveManifest
+}): Promise<boolean> {
+  const { threadId, issueId, createdAt, fence, manifest } = input
+  const { rows: [current] } = await client.query<{
+    id: string; newer: boolean; sameFence: boolean; size: string; sha256: string; headSha: string
+  }>(`
+    SELECT id, size, sha256, "headSha",
+      ("headRunCreatedAt","headRunId","headEpoch") >= ($4::timestamptz,$5::uuid,$6::int) AS newer,
+      ("headRunId","headEpoch","headOperationId") = ($5::uuid,$6::int,$7::uuid) AS "sameFence"
+    FROM task_workspace_archive_objects
+    WHERE "scopeHash"=$1 AND "headThreadId"=$2 AND "headIssueId"=$3`,
+  [hash, threadId, issueId, createdAt, fence.runId, fence.epoch, fence.operationId])
+  if (current?.sameFence) return Number(current.size) === manifest.size && current.sha256 === manifest.sha256 && current.headSha === manifest.headSha
+  if (current?.newer) return false
+
+  const { rowCount: reserved } = await client.query(`SELECT id FROM task_workspace_archive_objects object
+    WHERE "scopeHash"=$1 AND id=$2 AND size=$3 AND sha256=$4 AND "headSha"=$5 AND "deletedAt" IS NULL
+      AND "headThreadId" IS NULL AND NOT EXISTS (SELECT 1 FROM task_workspace_archives prior
+        WHERE prior."scopeHash"=object."scopeHash" AND prior."archiveId"=object.id) FOR UPDATE`,
+  [hash, manifest.id, manifest.size, manifest.sha256, manifest.headSha])
+  if (!reserved) return false
+  if (current) await client.query(`UPDATE task_workspace_archive_objects SET
+    "headThreadId"=NULL, "headIssueId"=NULL, "headRunId"=NULL, "headRunCreatedAt"=NULL,
+    "headEpoch"=NULL, "headOperationId"=NULL, "expiresAt"=now()+interval '1 day'
+    WHERE "scopeHash"=$1 AND id=$2`, [hash, current.id])
+  // The old recovery process only selects expired receipts. An active head
+  // must stay outside that expiry window during the additive rollout.
+  await client.query(`UPDATE task_workspace_archive_objects SET
+    "headThreadId"=$3, "headIssueId"=$4, "headRunCreatedAt"=$5, "headRunId"=$6,
+    "headEpoch"=$7, "headOperationId"=$8, "expiresAt"='infinity'
+    WHERE "scopeHash"=$1 AND id=$2`, [hash, manifest.id, threadId, issueId, createdAt, fence.runId, fence.epoch, fence.operationId])
+  return true
+}
+
 /** Delete at most one expired unreachable object per call. Old IDs stay retired. */
 export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
   const client = await pool.connect()
@@ -167,7 +215,9 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
     await client.query('BEGIN')
     const { rows: [object] } = await client.query<{ scopeHash: string; id: string }>(`
       SELECT o."scopeHash", o.id FROM task_workspace_archive_objects o
-      WHERE o."deletedAt" IS NULL AND o."expiresAt" <= now()
+      WHERE o."deletedAt" IS NULL AND (o."expiresAt" <= now() OR o."headRunId" IS NOT NULL)
+        AND NOT (o."headIssueId" IS NOT NULL AND EXISTS (
+          SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL))
         AND NOT EXISTS (SELECT 1 FROM task_workspace_archives a WHERE a."scopeHash"=o."scopeHash" AND a."archiveId"=o.id)
       ORDER BY o."expiresAt", o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`)
     let deleted = false
@@ -175,7 +225,10 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
       const parts = [object.scopeHash, object.id]
       // Recheck after acquiring the reservation lock. Publishers also hold it.
       const { rowCount: reachable } = await client.query(`SELECT 1 FROM task_workspace_archives
-        WHERE "scopeHash"=$1 AND "archiveId"=$2`, parts)
+        WHERE "scopeHash"=$1 AND "archiveId"=$2
+        UNION ALL SELECT 1 FROM task_workspace_archive_objects o
+        JOIN threads t ON t.id=o."headThreadId" AND t.owner_id IS NOT NULL
+        WHERE o."scopeHash"=$1 AND o.id=$2 AND o."headIssueId" IS NOT NULL`, parts)
       if (!reachable) {
         await deleteArtifactObject(objectKey(object.scopeHash, object.id), signal, 'task-workspaces')
         await client.query(`UPDATE task_workspace_archive_objects SET "deletedAt"=now() WHERE "scopeHash"=$1 AND id=$2`, parts)
@@ -192,16 +245,36 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
   }
 }
 
-export async function loadTaskWorkspaceArchive(reader: Reader, scope: TaskWorkspaceArchiveScope,
+export async function loadTaskWorkspaceArchive(reader: Pool | PoolClient, scope: TaskWorkspaceArchiveScope, sourceRunId: string,
   signal: AbortSignal = new AbortController().signal) {
-  const { rows: [row] } = await reader.query<Omit<TaskWorkspaceArchiveManifest, 'size'> & { size: string; consistent: boolean; runId: string; epoch: number; operationId: string }>(`
-    SELECT archive."archiveId" AS id, archive.size, archive.sha256, archive."headSha",
-      archive."sourceRunId" AS "runId", archive."sourceEpoch" AS epoch, archive."sourceOperationId" AS "operationId",
-      COALESCE(archive.size=object.size AND archive.sha256=object.sha256 AND archive."headSha"=object."headSha", false) AS consistent
-    FROM task_workspace_archives archive
-    LEFT JOIN task_workspace_archive_objects object ON object."scopeHash"=archive."scopeHash" AND object.id=archive."archiveId" AND object."deletedAt" IS NULL
-    JOIN issues task ON task.id=archive."issueId" AND task."workspaceId"=archive."workspaceId" AND task."ownershipState"='bound'
-    WHERE archive."ownerId"=$1 AND archive."workspaceId"=$2 AND archive."issueId"=$3 AND archive."repositoryKey"=$4`, [...scopeParts(scope)])
+  const [ownerId, workspaceId, issueId, repositoryKey] = scopeParts(scope)
+  const hash = scopeHash(scope)
+  const { rows: [row] } = await drizzle(reader).execute<Omit<TaskWorkspaceArchiveManifest, 'size'> & { size: string; consistent: boolean; runId: string; epoch: number; operationId: string }>(sql`
+    WITH source AS (
+      SELECT r.thread_id FROM ${agentRuns} r
+      JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."issueId"=r."issueId"
+      JOIN device_repos repo ON repo.id=m."repoId" AND repo."deviceId"=m."deviceId" AND repo."userId"=m."ownerId"
+      JOIN ${issues} task ON task.id=m."issueId" AND task."workspaceId"=m."workspaceId" AND task."ownershipState"='bound'
+      LEFT JOIN threads t ON t.id=r.thread_id AND t.owner_id=m."ownerId" AND t.workspace_id=m."workspaceId" AND t.issue_id=m."issueId"
+      WHERE r.id=${sourceRunId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId}
+        AND m."issueId"=${issueId} AND repo."repoPath"=${repositoryKey} AND (r.thread_id IS NULL OR t.id IS NOT NULL)
+    ), heads AS (
+      SELECT object.id, object.size, object.sha256, object."headSha",
+        object."headRunId" AS "runId", object."headEpoch" AS epoch, object."headOperationId" AS "operationId",
+        true AS consistent, 0 AS priority
+      FROM source JOIN task_workspace_archive_objects object ON object."scopeHash"=${hash}
+        AND object."headThreadId"=source.thread_id AND object."headIssueId"=${issueId}
+        AND object."headRunId"=${sourceRunId} AND object."deletedAt" IS NULL
+      UNION ALL
+      SELECT archive."archiveId" AS id, archive.size, archive.sha256, archive."headSha",
+        archive."sourceRunId" AS "runId", archive."sourceEpoch" AS epoch, archive."sourceOperationId" AS "operationId",
+        COALESCE(archive.size=object.size AND archive.sha256=object.sha256 AND archive."headSha"=object."headSha",false) AS consistent, 1 AS priority
+      FROM source JOIN task_workspace_archives archive ON archive."ownerId"=${ownerId} AND archive."workspaceId"=${workspaceId}
+        AND archive."issueId"=${issueId} AND archive."repositoryKey"=${repositoryKey}
+        AND archive."sourceRunId"=${sourceRunId}
+      LEFT JOIN task_workspace_archive_objects object ON object."scopeHash"=archive."scopeHash" AND object.id=archive."archiveId" AND object."deletedAt" IS NULL
+    )
+    SELECT id, size, sha256, "headSha", "runId", epoch, "operationId", consistent FROM heads ORDER BY priority LIMIT 1`)
   if (!row) return null
   if (!row.consistent) throw new Error('Task workspace archive metadata mismatch')
   const manifest = manifestSchema.parse({ ...row, size: Number(row.size) })

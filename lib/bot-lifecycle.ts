@@ -1,3 +1,4 @@
+import { archiveBotInScope, lockOwnedBot } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import { ActionFailureError } from '@/lib/action-error'
 import { botListChanged, botRemovedChanged, groupListChanged } from '@/lib/live/lists'
@@ -8,7 +9,7 @@ import { botListChanged, botRemovedChanged, groupListChanged } from '@/lib/live/
  * already skip archived bots). The owner's archive is not on the admin §8.3 takeover list while the owner is
  * still an active member (lib/workspace-admin/members.ts). Deleting it removes the bot and what belongs only
  * to it (its chat, attachments, sessions and schedules cascade); the tasks and runs it dispatched stay, without
- * a bot. The Coordinator is neither archived nor deleted; any bot that is not the person's own reads as not found.
+ * a bot. Any bot that is not the person's own reads as not found.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -20,11 +21,7 @@ const database = () => import('@/lib/db')
 export async function setOwnedBotArchived(owner: Owner, botId: string, archived: boolean) {
   if (!UUID.test(botId)) throw new ActionFailureError('botNotFound')
   const { pool } = await database()
-  const { rows } = await pool.query<{ id: string }>(
-    `UPDATE bots SET "archivedAt"=CASE WHEN $4::boolean THEN COALESCE("archivedAt", now()) ELSE NULL END, "updatedAt"=now()
-      WHERE id=$1::uuid AND "ownerId"=$2 AND "workspaceId"=$3::uuid
-        AND NOT EXISTS (SELECT 1 FROM coordinator_bots c WHERE c."botId"=bots.id)
-      RETURNING id`, [botId, owner.ownerId, owner.workspaceId, archived])
+  const { rows } = await archiveBotInScope(pool, owner, botId, archived)
   if (!rows.length) throw new ActionFailureError('botNotFound')
   await botListChanged(pool, botId)
   // An archived Bot's running work stops now; nothing rechecks it later (decision 2026-11-17-2215).
@@ -39,10 +36,7 @@ export async function deleteOwnedBot(owner: Owner, botId: string) {
   try {
     await client.query('BEGIN')
     const groups = await withDatabaseClient(client, async () => {
-      const { rows: [bot] } = await client.query<{ id: string }>(
-        `SELECT id FROM bots WHERE id=$1::uuid AND "ownerId"=$2 AND "workspaceId"=$3::uuid
-           AND NOT EXISTS (SELECT 1 FROM coordinator_bots c WHERE c."botId"=bots.id) FOR UPDATE`,
-        [botId, owner.ownerId, owner.workspaceId])
+      const { rows: [bot] } = await lockOwnedBot(client, owner, botId)
       if (!bot) return null
       // Links without a cascading key: the bot leaves its group chats, threads it led keep going without it,
       // and a thread machine it used stays with the thread.

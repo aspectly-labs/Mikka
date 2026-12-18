@@ -3,13 +3,21 @@
 // invariants, reparenting matrix, and idempotent Run Chain -> thread_id backfill.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import test from 'node:test'
+import test, { after } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
+import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
 import { ThreadInvariantError } from '../lib/threads/invariants'
 import { backfillRunThreads } from '../scripts/thread-first-backfill.mjs'
+
+// Both top-level tests exercise production operations on the shared pools.
+after(async () => {
+  if (!dbUrl) return
+  const { pool: appPool } = await import('../lib/db')
+  const { workspacePool } = await import('../lib/workspace-db')
+  await Promise.all([appPool.end(), workspacePool.end()])
+})
 
 async function seedBotWithEnv(pool: Pool, workspaceId: string, ownerId: string, environmentId: string | null, name: string) {
   const id = await seedBot(pool, workspaceId, ownerId, name)
@@ -19,17 +27,67 @@ async function seedBotWithEnv(pool: Pool, workspaceId: string, ownerId: string, 
   return id
 }
 
-async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string) {
-  const botId = await seedBot(pool, workspaceId, ownerId, `Coordinator-${randomUUID().slice(0, 6)}`)
+async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string, environmentId: string) {
+  const botId = await seedBotWithEnv(pool, workspaceId, ownerId, environmentId, `Coordinator-${randomUUID().slice(0, 6)}`)
   await pool.query('INSERT INTO coordinator_bots ("ownerId", "workspaceId", "botId") VALUES ($1, $2, $3)', [ownerId, workspaceId, botId])
   return botId
 }
+
+test('renamed first and ordinary Bots admit Work Threads under the same explicit Environment', { skip: !dbUrl }, async t => {
+  const pool = new Pool({ connectionString: dbUrl, max: 4 })
+  const { createOwnedBot } = await import('../lib/bot-create')
+  const { updateOwnedBot } = await import('../lib/bot-update')
+  const db = drizzle(pool)
+  const ownerId = await seedUser(pool, 'thread-admission-bot')
+  const ws = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
+  const foreign = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
+  const scope = { ownerId, workspaceId: ws.id }
+  t.after(async () => {
+    try {
+      await pool.query('DELETE FROM threads WHERE workspace_id=ANY($1::uuid[])', [[ws.id, foreign.id]])
+      await pool.query('DELETE FROM coordinator_bots WHERE "ownerId"=$1', [ownerId])
+      await pool.query('DELETE FROM bots WHERE "ownerId"=$1', [ownerId])
+      await pool.query('DELETE FROM workspace_environments WHERE "workspaceId"=$1', [ws.id])
+      await pool.query('DELETE FROM issues WHERE "userId"=$1', [ownerId])
+      await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=ANY($1::uuid[])', [[ws.id, foreign.id]])
+      await pool.query('DELETE FROM mikka_workspaces WHERE id=ANY($1::uuid[])', [[ws.id, foreign.id]])
+      await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
+    } finally { await pool.end() }
+  })
+
+  const environmentId = randomUUID(), otherEnvironment = randomUUID()
+  await pool.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy")
+    VALUES ($1,$3,'Explicit Work Environment','{}',$4,$4),($2,$3,'Other Environment','{}',$4,$4)`, [environmentId, otherEnvironment, ws.id, ownerId])
+  const issueId = await seedIssue(pool, ownerId, ws.id)
+  const config = { shape: 'cercle', environmentId }
+  const first = await createOwnedBot(scope, { ...config, name: 'First Bot' }, { seed: true })
+  await updateOwnedBot(scope, { botId: first.id, name: 'Renamed First Bot' })
+  const ordinary = await createOwnedBot(scope, { ...config, name: 'Ordinary Bot' })
+  assert.deepEqual((await pool.query(`SELECT b.name, marker."botId" AS first FROM bots b
+    LEFT JOIN coordinator_bots marker ON marker."botId"=b.id WHERE b.id=$1`, [first.id])).rows[0],
+  { name: 'Renamed First Bot', first: first.id })
+
+  for (const botId of [first.id, ordinary.id]) {
+    const input = { ...scope, botId, issueId, environmentId }
+    const threadId = await db.transaction(tx => admitWorkThread(tx, input))
+    assert.ok(threadId)
+    assert.deepEqual((await pool.query(`SELECT owner_id, workspace_id, issue_id, kind, bot_id, environment_id
+      FROM threads WHERE id=$1`, [threadId])).rows[0], {
+      owner_id: ownerId, workspace_id: ws.id, issue_id: issueId, kind: 'work', bot_id: botId, environment_id: environmentId,
+    })
+    await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, environmentId: otherEnvironment })),
+      { code: 'thread_environment_mismatch' })
+    await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, workspaceId: foreign.id, issueId: null })),
+      { code: 'thread_workspace_mismatch' })
+  }
+})
 
 test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigid Bot binding, and reparenting matrix', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   const db = drizzle(pool)
   const ownerId = await seedUser(pool, 'thread-schema-owner')
-  const wsA = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }], 'WS-A')
+  const heirId = await seedUser(pool, 'thread-schema-heir')
+  const wsA = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }, { userId: heirId, role: 'member' }], 'WS-A')
   const wsB = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }], 'WS-B')
   const env1 = randomUUID()
   const env2 = randomUUID()
@@ -37,7 +95,7 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   const botB = await seedBotWithEnv(pool, wsA.id, ownerId, env1, 'Bot-B-Env1')
   const botC = await seedBotWithEnv(pool, wsA.id, ownerId, env2, 'Bot-C-Env2')
   const botOtherWs = await seedBotWithEnv(pool, wsB.id, ownerId, env1, 'Bot-Other-WS')
-  const coordinatorA = await seedCoordinator(pool, wsA.id, ownerId)
+  const coordinatorA = await seedCoordinator(pool, wsA.id, ownerId, env2)
 
   t.after(async () => {
     await pool.query('DELETE FROM threads WHERE workspace_id = ANY($1)', [[wsA.id, wsB.id]])
@@ -45,17 +103,30 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     await pool.query('DELETE FROM bots WHERE "workspaceId" = ANY($1)', [[wsA.id, wsB.id]])
     await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId" = ANY($1)', [[wsA.id, wsB.id]])
     await pool.query('DELETE FROM mikka_workspaces WHERE id = ANY($1)', [[wsA.id, wsB.id]])
-    await pool.query('DELETE FROM "user" WHERE id = $1', [ownerId])
+    await pool.query('DELETE FROM "user" WHERE id = ANY($1)', [[ownerId,heirId]])
     await pool.end()
   })
 
   // 1. bot_home unique per Bot (ensureBotHomeThread is idempotent; raw duplicate INSERT fails)
-  const homeA = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Bot A Home' })
+  const homeA = await db.transaction(tx=>ensureBotHomeThread(tx, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Bot A Home' }))
+  assert.ok(homeA)
   assert.equal(homeA.kind, 'bot_home')
   assert.equal(homeA.botId, botA)
   assert.equal(homeA.environmentId, env1)
-  const homeA2 = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Ignored' })
-  assert.equal(homeA2.id, homeA.id)
+  const homeA2 = await db.transaction(tx=>ensureBotHomeThread(tx, { workspaceId: wsA.id, ownerId, botId: botA, title: 'Ignored' }))
+  assert.equal(homeA2?.id, homeA.id)
+
+  await t.test('the existing Home index does not cause a former owner’s Home to be returned', async () => {
+    const botId = await seedBotWithEnv(pool, wsA.id, ownerId, env1, 'Handoff')
+    const former = await db.transaction(tx=>ensureBotHomeThread(tx,{workspaceId:wsA.id,ownerId,botId,title:'Former owner'}))
+    assert.ok(former)
+    const { transferBotOwnership } = await import('../lib/bot-access')
+    await transferBotOwnership({userId:ownerId,workspaceId:wsA.id},botId,heirId)
+    assert.equal(await db.transaction(tx=>ensureBotHomeThread(tx,{workspaceId:wsA.id,ownerId:heirId,botId})),null)
+    assert.equal(await db.transaction(tx=>ensureBotHomeThread(tx,{workspaceId:wsA.id,ownerId,botId})),null)
+    assert.deepEqual((await pool.query('SELECT id,owner_id FROM threads WHERE bot_id=$1',[botId])).rows,
+      [{id:former.id,owner_id:ownerId}])
+  })
 
   await assert.rejects(
     pool.query(`INSERT INTO threads (id, workspace_id, owner_id, kind, bot_id, environment_id) VALUES ($1, $2, $3, 'bot_home', $4, $5)`,
@@ -72,9 +143,10 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     'bot_home with NULL bot_id must fail CHECK constraint',
   )
 
-  // Coordinator bot_home has environment_id = null
-  const coordHome = await ensureBotHomeThread(db, { workspaceId: wsA.id, ownerId, botId: coordinatorA })
-  assert.equal(coordHome.environmentId, null)
+  // The default Bot home uses its assigned Environment
+  const coordHome = await db.transaction(tx=>ensureBotHomeThread(tx, { workspaceId: wsA.id, ownerId, botId: coordinatorA }))
+  assert.ok(coordHome)
+  assert.equal(coordHome.environmentId, env2)
 
   // 2. Thread.environment_id is strictly immutable once created (DB trigger)
   const workA = await createThread(db, { workspaceId: wsA.id, ownerId, kind: 'work', botId: botA, environmentId: env1, title: 'Work A' })
@@ -110,14 +182,14 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     /thread_environment_mismatch/,
   )
 
-  // Forbidden: work Thread (env1) -> Coordinator (null)
+  // Forbidden: work Thread (env1) -> Coordinator (env2)
   await assert.rejects(
     reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: coordinatorA }),
-    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'coordinator_environment_must_be_null',
+    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_environment_mismatch',
   )
   await assert.rejects(
     pool.query('UPDATE threads SET bot_id = $1 WHERE id = $2', [coordinatorA, workA.id]),
-    /coordinator_thread_environment_must_be_null/,
+    /thread_environment_mismatch/,
   )
 
   // Forbidden: cross-workspace reparenting
@@ -145,9 +217,8 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_environment_mismatch',
   )
 
-  // Allowed: attach standalone (null) -> Coordinator (null)
-  const movedToCoord = await reparentWorkThread(db, { threadId: standaloneNull.id, workspaceId: wsA.id, targetBotId: coordinatorA })
-  assert.equal(movedToCoord.botId, coordinatorA)
+  // Forbidden: attach standalone (null) -> Coordinator (env2)
+  await assert.rejects(reparentWorkThread(db, { threadId: standaloneNull.id, workspaceId: wsA.id, targetBotId: coordinatorA }), /thread_environment_mismatch/)
 
   // Forbidden: bot_home reparenting (helper and raw SQL trigger)
   await assert.rejects(
@@ -164,15 +235,15 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   )
 
   // 4. Rigid Bot environment invariants
-  // Coordinator cannot be given a non-null environmentId
+  // No Bot may change a bound Environment
   await assert.rejects(
     pool.query('UPDATE bots SET "environmentId" = $1 WHERE id = $2', [env1, coordinatorA]),
-    /coordinator_environment_must_be_null/,
+    /bot_environment_immutable/,
   )
   // Standard Bot owning threads in env1 cannot change environmentId to env2
   await assert.rejects(
     pool.query('UPDATE bots SET "environmentId" = $1 WHERE id = $2', [env2, botA]),
-    /bot_environment_bound_by_threads/,
+    /bot_environment_immutable/,
   )
 
   // 5. Deleting a Bot cascades its bot_home thread while setting its work threads to standalone (preserving environment_id)

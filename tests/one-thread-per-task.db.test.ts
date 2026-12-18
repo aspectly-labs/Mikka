@@ -96,7 +96,18 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     // the same case; the real admission still rejects a stale provider read.
     await pool.query(`UPDATE byos_connections SET quota=jsonb_set(quota,'{observedAt}',to_jsonb(clock_timestamp()::text))
       WHERE "ownerId"=$1`, [who.id])
-    return await steps.dispatchRun(who.id, { model: { harness: 'codex' as const }, issueId: who.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}`, ...extra }, undefined, who.botId) as unknown as Dispatched
+    const result = await steps.dispatchRun(who.id, { model: { harness: 'codex' as const }, issueId: who.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}`, ...extra }, undefined, who.botId) as unknown as Dispatched
+    if (result.runId) {
+      const { rows: [binding] } = await pool.query(
+        `SELECT t.id FROM agent_runs r JOIN threads t ON t.id=r.thread_id
+          AND t.owner_id=r."userId" AND t.workspace_id=r."workspaceId"
+         WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3`, [result.runId, who.id, who.issueId])
+      assert.ok(binding, 'a new dispatch persists an owned thread')
+      assert.equal(result.threadId, binding.id)
+      assert.notEqual(result.threadId, result.runId)
+      if (result.replacedThreadId) assert.notEqual(result.threadId, result.replacedThreadId)
+    }
+    return result
   }
   const runs = async (userId: string) => (await pool.query('SELECT id,status,"continuesRunId","threadReplacedBy" FROM agent_runs WHERE "userId"=$1 ORDER BY "createdAt"', [userId])).rows
   const said = async (who: { id: string; botId: string }, text: string) => {
@@ -110,13 +121,13 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     const first = await dispatch(a)
     assert.equal(first.thread, 'new', JSON.stringify(first))
     const second = await dispatch(a, { note: 'Also cover the empty input.' })
-    assert.deepEqual([second.thread, second.runId, second.threadId, second.status], ['message', first.runId, first.runId, 'messageSent'])
+    assert.deepEqual([second.thread, second.runId, second.threadId, second.status], ['message', first.runId, first.threadId, 'messageSent'])
     assert.equal((await runs(a.id)).length, 1, 'still one run, one thread')
     const messages = (await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows
     assert.equal(messages.length, 1)
     assert.match(messages[0].text, /Also cover the empty input\./)
     const again = await dispatch(a)
-    assert.deepEqual([again.thread, again.runId, again.threadId, again.status], ['message', first.runId, first.runId, 'alreadyWorking'])
+    assert.deepEqual([again.thread, again.runId, again.threadId, again.status], ['message', first.runId, first.threadId, 'alreadyWorking'])
     assert.deepEqual(again.placement, first.placement, 'it says where the thread runs')
     // Two dispatches at once still find one thread.
     const b = await person()
@@ -132,7 +143,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     const again = await dispatch(a, { note: 'Fix the failing tests.' })
     assert.equal(again.thread, 'continued')
     assert.notEqual(again.runId, first.runId)
-    assert.equal(again.threadId, first.runId, 'the thread id does not change')
+    assert.equal(again.threadId, first.threadId, 'the thread id does not change')
     assert.equal(again.continuesRunId, first.runId)
     const [, next] = await runs(a.id)
     assert.equal(next.continuesRunId, first.runId)
@@ -145,12 +156,12 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     // A stopped thread continues the same way.
     await pool.query(`UPDATE agent_runs SET status='stopped',"finishedAt"=now() WHERE id=$1`, [again.runId])
     const third = await dispatch(a)
-    assert.deepEqual([third.thread, third.threadId, third.continuesRunId], ['continued', first.runId, again.runId])
+    assert.deepEqual([third.thread, third.threadId, third.continuesRunId], ['continued', first.threadId, again.runId])
 
     // A read-only request that continues a writable thread runs read-only.
     await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [third.runId])
     const look = await dispatch(a, { readOnly: true, note: 'Only look.' })
-    assert.deepEqual([look.thread, look.threadId], ['continued', first.runId])
+    assert.deepEqual([look.thread, look.threadId], ['continued', first.threadId])
     const definition = (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [look.runId])).rows[0].agentDefinition
     assert.equal(definition.readOnly, true)
     // A read-only thread stays read-only when it continues, even when the request does not say so.
@@ -159,7 +170,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     assert.equal(looking.thread, 'new')
     await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [looking.runId])
     const more = await dispatch(b, { note: 'Look further.' })
-    assert.deepEqual([more.thread, more.threadId], ['continued', looking.runId])
+    assert.deepEqual([more.thread, more.threadId], ['continued', looking.threadId])
     assert.equal((await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [more.runId])).rows[0].agentDefinition.readOnly, true)
   })
 
@@ -193,7 +204,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     const fresh = await dispatch(a, { newThread: true, sourceEventId: await said(a, '换一个 session 重新开始做这个任务') })
     assert.equal(fresh.thread, 'new')
     assert.notEqual(fresh.runId, first.runId)
-    assert.equal(fresh.replacedThreadId, first.runId)
+    assert.equal(fresh.replacedThreadId, first.threadId)
     const all = await runs(a.id)
     assert.equal(all.length, 3)
     assert.equal(all[0].threadReplacedBy, fresh.runId)
@@ -306,7 +317,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     const studio = await computer(a.id, 'Mac Studio')
     judged = 0.2
     const kept = await dispatch(a, { target: { deviceId: studio }, sourceEventId: await said(a, '再试一次') })
-    assert.deepEqual([kept.thread, kept.threadId], ['continued', first.runId])
+    assert.deepEqual([kept.thread, kept.threadId], ['continued', first.threadId])
     assert.deepEqual(kept.placement, { kind: 'device', deviceId: a.deviceId, name: 'MacBook' }, 'the thread stays where it ran')
     await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [kept.runId])
     judged = 0.95
@@ -327,7 +338,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     assert.deepEqual([kept.thread, kept.runId], ['message', first.runId], JSON.stringify(kept))
     const moved = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId: a.issueId, repo: 'octo/web', readOnly: true, requestKey: `dispatch:${randomUUID()}`, sourceEventId: await said(a, "It's in the octo/web repo") }, undefined, a.botId) as unknown as Dispatched
     assert.equal(moved.thread, 'new', JSON.stringify(moved))
-    assert.equal(moved.replacedThreadId, first.runId)
+    assert.equal(moved.replacedThreadId, first.threadId)
     const rows = (await pool.query('SELECT r.id,r."stopRequestedAt",r."threadReplacedBy",d."remoteUrl" FROM agent_runs r JOIN device_repos d ON d.id=r."deviceRepoId" WHERE r."userId"=$1 ORDER BY r."createdAt"', [a.id])).rows
     assert.equal(rows.length, 3, 'one request-epoch continuation plus one explicitly requested new thread')
     assert.ok(rows[0].stopRequestedAt, 'the old thread is asked to stop')
@@ -345,7 +356,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     judged = null
     const moved = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId: a.issueId, repo: 'octo/web', newThread: true, readOnly: true, requestKey: `dispatch:${randomUUID()}`, sourceEventId: await said(a, 'Start a new thread in octo/web: fix the layout and open a PR.') }, undefined, a.botId) as unknown as Dispatched
     assert.equal(moved.thread, 'new', JSON.stringify(moved))
-    assert.equal(moved.replacedThreadId, first.runId)
+    assert.equal(moved.replacedThreadId, first.threadId)
     const rows = (await pool.query('SELECT r.id,r."continuesRunId",r."threadReplacedBy",d."remoteUrl" FROM agent_runs r JOIN device_repos d ON d.id=r."deviceRepoId" WHERE r."userId"=$1 ORDER BY r."createdAt"', [a.id])).rows
     assert.equal(rows[0].threadReplacedBy, moved.runId, 'the old thread is marked replaced')
     assert.equal(rows[1].continuesRunId, null, 'the new thread does not continue the old one')
@@ -377,7 +388,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     const fresh = await steps.dispatchRun(a.id, { model: { harness: 'codex' as const }, issueId: a.issueId, newThread: true, requestKey: `dispatch:${randomUUID()}`, sourceEventId: await said(a, '另开一个线程，从头重新做') }, undefined, a.botId) as unknown as Dispatched
     judged = null
     assert.equal(fresh.thread, 'new', JSON.stringify(fresh))
-    assert.equal(fresh.replacedThreadId, first.runId)
+    assert.equal(fresh.replacedThreadId, first.threadId)
     const rows = (await pool.query('SELECT r.id,r."continuesRunId",r."threadReplacedBy",d."remoteUrl" FROM agent_runs r JOIN device_repos d ON d.id=r."deviceRepoId" WHERE r."userId"=$1 ORDER BY r."createdAt"', [a.id])).rows
     assert.equal(rows.length, 2)
     assert.equal(rows[0].threadReplacedBy, fresh.runId, 'the old thread is marked replaced')

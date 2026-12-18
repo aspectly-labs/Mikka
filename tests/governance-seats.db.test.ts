@@ -186,6 +186,7 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
           "reservedUnpaid" bigint default 0,"unpaidMicroUsd" bigint default 0,"reservedFree" bigint default 0,"reservedPurchased" bigint default 0,
           "costMicroUsd" bigint,"freeMicroUsd" bigint default 0,"purchasedMicroUsd" bigint default 0,"inputTokens" bigint default 0,"outputTokens" bigint default 0,
           "generationId" text,"createdAt" timestamptz default now(),"settledAt" timestamptz);`)
+      await pool.query(await readFile(new URL('./fixtures/ledger-thread-schema.sql', import.meta.url), 'utf8'))
       await pool.query(await readFile(new URL('../drizzle/20261110150010_plan_credit_usage.sql', import.meta.url), 'utf8'))
       await pool.query(await readFile(new URL('../drizzle/20261110150011_resource_budgets.sql', import.meta.url), 'utf8'))
       // The fixture above hand-lists the columns it needs; this settlement path

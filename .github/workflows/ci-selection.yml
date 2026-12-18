@@ -28,8 +28,10 @@ on:
         value: ${{ jobs.select.outputs.db_suites }}
       db_matrix:
         value: ${{ jobs.select.outputs.db_matrix }}
-permissions:
-  contents: read
+      reused_run:
+        value: ${{ jobs.select.outputs.reused_run }}
+# Called workflows inherit the invoking job permissions. Only the CI caller
+# grants actions: read for its main-push proof lookup.
 jobs:
   select:
     name: Changed files
@@ -50,6 +52,7 @@ jobs:
       units: ${{ steps.select.outputs.units }}
       db_suites: ${{ steps.select.outputs.db_suites }}
       db_matrix: ${{ steps.select.outputs.db_matrix }}
+      reused_run: ${{ steps.proof.outputs.reused_run }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -82,3 +85,39 @@ jobs:
             rm -rf "$trusted"
           fi
           rm -f "$bootstrap"
+
+      - name: Record or reuse verified queue work
+        id: proof
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.workflow == 'CI' || github.event_name == 'pull_request' && github.workflow == 'CI' && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
+        env:
+          CI_PREVIOUS_POLICY: ${{ steps.select.outputs.policy_sha }}
+          CI_PREVIOUS_FULL: ${{ steps.select.outputs.full }}
+          CI_PREVIOUS_CORE: ${{ steps.select.outputs.core }}
+          CI_PREVIOUS_INTEGRATION: ${{ steps.select.outputs.integration }}
+          CI_PREVIOUS_DB: ${{ steps.select.outputs.db }}
+          CI_PREVIOUS_UNITS: ${{ steps.select.outputs.units }}
+          CI_PREVIOUS_SUITES: ${{ steps.select.outputs.db_suites }}
+          CI_PREVIOUS_MATRIX: ${{ steps.select.outputs.db_matrix }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          proof="$(mktemp --suffix=.mjs)"
+          trap 'rm -f "$proof"' EXIT
+          # Read from the immutable trusted base, never from a candidate checkout.
+          base="$(node -e 'const e=require(process.env.GITHUB_EVENT_PATH); process.stdout.write(e.pull_request?.base?.sha || e.before || "")')"
+          [[ "$base" =~ ^[a-f0-9]{40}$ ]] || exit 0
+          git merge-base --is-ancestor "$base" origin/main || exit 0
+          git show "$base:scripts/ci/postmerge-proof.mjs" > "$proof" 2>/dev/null || exit 0
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            node "$proof" record || echo 'Queue proof unavailable; main will run normal validation.'
+            if [ -s "$RUNNER_TEMP/postmerge-ci-proof.json" ]; then echo 'recorded=true' >> "$GITHUB_OUTPUT"; fi
+          else
+            node "$proof" reuse || echo 'Queue proof unavailable; run normal validation.'
+          fi
+      - name: Upload checkout and coverage proof
+        if: steps.proof.outputs.recorded == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: postmerge-ci-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/postmerge-ci-proof.json
+          retention-days: 2

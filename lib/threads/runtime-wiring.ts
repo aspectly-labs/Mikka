@@ -65,7 +65,7 @@ export async function ensureDirectThreadHome(
   db: ThreadDb,
   input: { workspaceId: string; ownerId: string; botId: string; title?: string | null },
   ops: Pick<ThreadStoreOps, 'ensureBotHomeThread'> = defaultStoreOps,
-): Promise<ThreadRecord> {
+): Promise<ThreadRecord | null> {
   try {
     return await ops.ensureBotHomeThread(db, {
       workspaceId: input.workspaceId,

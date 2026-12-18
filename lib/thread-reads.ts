@@ -3,14 +3,12 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { agentRuns, conversationReads, issues } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import type { IssueReader } from '@/lib/issue-visibility'
+import { threadReadActivity, threadUnread } from './thread-read-query'
 
-// Match the transcript's precision. A reply and the end of a run are things
-// a reader can see. Lease renewals, title changes and the owner's sends are not.
-const threadReadActivity = sql<Date | null>`date_trunc('milliseconds', greatest(${agentRuns.lastReplyAt}, ${agentRuns.finishedAt}))`
+export { threadUnread }
+
 const threadReadKey = sql<string>`'run:' || ${agentRuns.id}::text`
 export const joinThreadRead = (userId: string) => and(eq(conversationReads.userId, userId), eq(conversationReads.conversationId, threadReadKey))
-export const threadUnread = sql<boolean>`coalesce(${conversationReads.manuallyUnread}, false)
-  or coalesce(${threadReadActivity} > coalesce(${conversationReads.runReadAt}, '-infinity'::timestamptz), false)`
 const threadReadRevision = sql<number>`coalesce(${conversationReads.unreadRevision}, 0)`
 
 export type ThreadReadChange =

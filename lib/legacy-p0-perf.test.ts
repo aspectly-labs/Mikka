@@ -153,7 +153,7 @@ const capturedDb = drizzle({
       const rowMode = typeof queryConfig === 'string' ? undefined : queryConfig.rowMode
       const q = compact(text)
       sqlLog.push({ via: 'tx', sql: q, params })
-      const rows = dbQueryHandler ? dbQueryHandler(q, params, rowMode) : []
+      const rows = dbQueryHandler ? dbQueryHandler(q, params, rowMode) : spawnBindingRows(q, params)
       return { rows, rowCount: rows.length, command: 'SELECT', fields: [] }
     },
     async connect() {
@@ -172,6 +172,13 @@ const capturedDb = drizzle({
     },
   } as never,
 })
+
+function spawnBindingRows(query: string, params: unknown[]) {
+  if (query.startsWith('insert into "threads"')) return [[params[0]]]
+  if (query.includes('from "threads"')) return [[params[0]]]
+  if (query.startsWith('update "agent_runs" set "thread_id"')) return [[params[1]]]
+  return []
+}
 
 let lifecycle: typeof import('./thread-lifecycle')
 let forkRoute: typeof import('../app/api/threads/[runId]/fork/route')
@@ -295,6 +302,8 @@ test('P0 #4: spawnThread runs insert + bounded message/chunk copy inside one tra
   const user = { id: OWNER, [tokenWorkspace]: WORKSPACE }
   const spawned = await lifecycle.spawnThread(user, ROOT_RUN, { relation: 'fork', mode: 'full' })
   assert.ok(spawned)
+  assert.ok(spawned.thread_id)
+  assert.notEqual(spawned.thread_id, spawned.id)
 
   const clientQueries = sqlLog.filter(entry => entry.via === 'client')
   assert.equal(clientQueries[0]?.sql, 'BEGIN')
