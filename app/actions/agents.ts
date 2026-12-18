@@ -293,7 +293,8 @@ const threadColumns = {
 const threadCursorColumns = { ...threadColumns, prompt: sql<string>`coalesce(${threadNameLines}, '')` }
 
 // Read-only location and changes need authority, not conversation content.
-const threadIdentityColumns = { historyThreadId: agentRuns.threadId, id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }
+const threadIdentityColumns = { id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }
+const threadHistoryIdentityColumns = { ...threadIdentityColumns, historyThreadId: agentRuns.threadId }
 
 const { historyThreadId: _historyThreadId, title: _title, prompt: _prompt, promptTaskStart: _promptTaskStart, promptTaskLength: _promptTaskLength, sessionId: _sessionId, deviceRepoId: _deviceRepoId, report: _report, error: _error, ...threadListColumns } = threadColumns
 
@@ -362,7 +363,7 @@ async function readIssueThreads(issueId: string) {
  * workspace of the bot that dispatched it, or its owner alone when no bot did
  * (taskFreeThreadMembers); either way only its owner reads it.
  */
-type ThreadColumns = typeof threadColumns | typeof threadCursorColumns | typeof threadIdentityColumns
+type ThreadColumns = typeof threadColumns | typeof threadCursorColumns | typeof threadIdentityColumns | typeof threadHistoryIdentityColumns
 type ReadableThreadResult<T extends ThreadColumns> = {
   row: SelectResult<T, 'partial', { agent_runs: 'not-null'; agents: 'not-null'; user: 'nullable' }>
   user: { id: string }
@@ -384,6 +385,7 @@ async function readableThreadSelect(issueId: string, runId: string, columns: Thr
 
 function readableThread(issueId: string | null, runId: string, columns: typeof threadColumns, resolveLinked?: typeof linkedThread): Promise<ReadableThreadResult<typeof threadColumns>>
 function readableThread(issueId: string | null, runId: string, columns: typeof threadCursorColumns, resolveLinked?: typeof linkedThread): Promise<ReadableThreadResult<typeof threadCursorColumns>>
+function readableThread(issueId: string | null, runId: string, columns: typeof threadHistoryIdentityColumns, resolveLinked?: typeof linkedThread): Promise<ReadableThreadResult<typeof threadHistoryIdentityColumns>>
 function readableThread(issueId: string | null, runId: string, columns: typeof threadIdentityColumns, resolveLinked?: typeof linkedThread): Promise<ReadableThreadResult<typeof threadIdentityColumns>>
 async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns, resolveLinked = linkedThread): Promise<ReadableThreadResult<ThreadColumns>> {
   if (issueId !== null) return readableThreadSelect(issueId, runId, columns, resolveLinked)
@@ -672,7 +674,7 @@ export async function getOlderIssueThread(issueId: string | null, runId: string,
   return withDatabaseOperation('/actions/threads/history', async () => {
     const position = threadHistoryPosition.parse(before)
     const read = transcriptReader()
-    const { row, user } = await readableThread(issueId, runId, threadIdentityColumns, read)
+    const { row, user } = await readableThread(issueId, runId, threadHistoryIdentityColumns, read)
     const chain = await transcriptAttempts(row, read, row.id === runId.toLowerCase() ? row.historyThreadId : runId)
     const from = chain ? Math.max(0, chain.attempts.findIndex(attempt => attempt.runId === row.id)) : 0
     const runIds = chain ? chain.attempts.slice(from).map(attempt => attempt.runId) : [row.id]
