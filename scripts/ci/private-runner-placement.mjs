@@ -22,7 +22,7 @@ const approvedWorkflows = Object.freeze({
   '.github/workflows/marketing-cloudflare-release.yml': '8e734ae3a6f8cb2687c5d1b3bd6d5d076e882f4057cffd3322962f283306848b',
   '.github/workflows/migration-drift.yml': '7d9f25946cf3105e794402ec46bc2e4120ca73fd20960d433ff6dcabb6da99e7',
   '.github/workflows/observe-cloudflare-runtime.yml': '20cb1b0ef2e7f7ab17558f4fc651b5e8e1737b47bd166257f8c52b66e0c19383',
-  '.github/workflows/ops-scheduler-deploy.yml': '90e8784ff50134100c46cf93e90e34257a15b4231c280136153047b1e6377ef7',
+  '.github/workflows/ops-scheduler-deploy.yml': '3430e2fd46837410a3cda7f2a8ab188c824e386aa4415ed722ea6a455bc81c1b',
   '.github/workflows/overlay-source-sync.yml': '22a833b602cf214c20e9cd52a94581d53767b88ccd6dab6b690d59ff0d538dc2',
   '.github/workflows/overlay-sync-tests.yml': '0293a28ddf9905ea8a2af4869871b146068c54c3c4f47e2232296f017d02e42d',
   '.github/workflows/private-source-download.yml': '795c9055b705095776983f91a22a62725b714a7a942e9bfeb676e849624618d0',
