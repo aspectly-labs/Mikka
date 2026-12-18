@@ -1,17 +1,20 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { QUARTER_HOUR } from '@mikka/protocol/cron-schedule'
 import { readJson } from '../device-gateway/deploy.mjs'
 import { actionsMikkaRepository } from '../cloudflare-source.mjs'
 import { readCronPromotion } from './promotion.mjs'
+import { assertCronDispatch } from './select-release.mjs'
 import { affectsWorker } from '../device-gateway/select-release.mjs'
 
 export const WORKER = 'mikka-suggestions-cron'
 export const MIKKA_URL = 'https://app.aspectlylabs.com/mikka'
-const CONFIG = 'cloudflare/suggestions-cron/wrangler.jsonc'
+export const CONFIG = 'cloudflare/suggestions-cron/wrangler.jsonc'
+export const WRANGLER = fileURLToPath(new URL('../../node_modules/wrangler/bin/wrangler.js', import.meta.url))
 export const CRON_SOURCE_INPUTS = Object.freeze([
   'cloudflare/suggestions-cron/package.json',
   'cloudflare/suggestions-cron/src/index.mjs',
@@ -24,7 +27,7 @@ const SHA = /^[a-f0-9]{40}$/
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const execute = promisify(execFile)
 const fail = code => { throw new Error(code) }
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 
 /** Only the existing scheduled Worker and its reviewed configuration may be deployed. */
 export function validateConfig(text) {
@@ -51,6 +54,7 @@ export function existingWorker(settings, subdomain, schedules, requireNewCadence
   if (!Array.isArray(schedules?.schedules) || schedules.schedules.length !== 1) fail('cron_schedule_mismatch')
   const cadence = schedules.schedules[0].cron
   if (cadence !== QUARTER_HOUR && (requireNewCadence || cadence !== '* * * * *')) fail('cron_schedule_mismatch')
+  return cadence
 }
 
 export function gitRepository(cwd = ROOT) {
@@ -80,10 +84,12 @@ export function gitRepository(cwd = ROOT) {
   }
 }
 
-export async function deployCron({ sourceCommit, accountId, cloudflareToken, githubToken, readPromotedWeb,
+export async function deployCron({ sourceCommit, candidate, expectedVersion, receipt, accountId, cloudflareToken, githubToken, readPromotedWeb,
   repository = gitRepository(), configText = readFileSync(new URL('../../' + CONFIG, import.meta.url), 'utf8'),
-  fetchImpl = fetch, deployWorker = wranglerDeploy, wait = sleep, maxPolls = 60, log = console.log }) {
-  if (!SHA.test(sourceCommit ?? '')) fail('release_sha_invalid')
+  fetchImpl = fetch, deployWorker = wranglerDeploy, log = console.log }) {
+  if (!SHA.test(sourceCommit ?? '') || !SHA.test(candidate?.sha ?? '') || !UUID.test(expectedVersion ?? '')
+    || !/^[a-f0-9]{64}$/.test(candidate.bundleSha256 ?? '') || !/^[a-f0-9]{64}$/.test(candidate.gatewayVersionSha256 ?? '')
+    || candidate.configSha256 !== digest(configText)) fail('cron_candidate_invalid')
   if (!/^[a-f0-9]{32}$/.test(accountId ?? '') || !cloudflareToken || (!readPromotedWeb && !githubToken)) fail('release_credentials_unavailable')
   validateConfig(configText)
   await repository.assertCheckout(sourceCommit)
@@ -93,55 +99,57 @@ export async function deployCron({ sourceCommit, accountId, cloudflareToken, git
     return response.result
   }
   const inspect = async (requireNewCadence = false) => {
-    const [settings, subdomain, schedules] = await Promise.all(['settings', 'subdomain', 'schedules'].map(cloudflare))
-    existingWorker(settings, subdomain, schedules, requireNewCadence)
+    const [settings, subdomain, schedules, { deployments }] = await Promise.all(['settings', 'subdomain', 'schedules', 'deployments'].map(cloudflare))
+    const cron = existingWorker(settings, subdomain, schedules, requireNewCadence)
+    const active = deployments?.[0], versions = active?.versions
+    if (!UUID.test(active?.id ?? '') || !Array.isArray(versions) || versions.length !== 1 || versions[0]?.percentage !== 100
+      || !UUID.test(versions[0].version_id ?? '')) fail('cron_deployment_not_active')
+    return { deploymentId: active.id, versionId: versions[0].version_id, cron }
   }
-  await inspect()
-  const readApplication = readPromotedWeb ?? (() => readCronPromotion({ sourceCommit, token: githubToken, fetchImpl }))
-
-  const releaseState = async () => {
+  const previous = await inspect()
+  if (previous.versionId !== expectedVersion) fail('cron_active_version_changed')
+  log(JSON.stringify({ previous }))
+  const readApplication = readPromotedWeb ?? (() => readCronPromotion({ receipt, token: githubToken, fetchImpl }))
+  const releaseReady = async () => {
     const main = await repository.refreshMain()
     if (!SHA.test(main) || !await repository.contains(sourceCommit, main)) fail('release_source_not_main')
-    if (!await repository.sameInputs(sourceCommit, main)) return { state: 'superseded' }
+    if (!await repository.sameInputs(sourceCommit, main)) return false
     const production = await readApplication()
-    if (!production || !await repository.contains(sourceCommit, production.sha)) return { state: 'waiting' }
-    if (!await repository.contains(production.sha, main) || !await repository.sameInputs(sourceCommit, production.sha)) fail('production_release_mismatch')
-    // The Cloudflare observation revalidates the exact live product and release pin.
-    return { state: 'ready', production }
+    if (!production || production.sha !== candidate.sha || production.id !== candidate.id
+      || production.gatewayVersionSha256 !== candidate.gatewayVersionSha256
+      || !await repository.contains(production.sha, sourceCommit)) fail('production_release_mismatch')
+    return true
   }
-
-  for (let poll = 0; poll < maxPolls; poll++) {
-    const state = await releaseState()
-    if (state.state === 'superseded') return { skipped: true, reason: 'newer_cron_source' }
-    if (state.state === 'ready') {
-      await inspect()
-      // Main, the deployment and the public build are checked again immediately before the one write.
-      const final = await releaseState()
-      if (final.state === 'superseded') return { skipped: true, reason: 'newer_cron_source' }
-      if (final.state === 'ready' && final.production.id === state.production.id) {
-        await repository.assertCheckout(sourceCommit)
-        const versionId = await deployWorker(sourceCommit, { accountId, cloudflareToken })
-        if (!UUID.test(versionId ?? '')) fail('cron_deploy_receipt_missing')
-        const { deployments } = await cloudflare('deployments')
-        const versions = deployments?.[0]?.versions
-        if (!Array.isArray(versions) || versions.length !== 1 || versions[0].version_id !== versionId || versions[0].percentage !== 100) fail('cron_deployment_not_active')
-        await inspect(true)
-        return { skipped: false, sourceCommit, production: final.production,
-          versionId, cron: QUARTER_HOUR, publicUrls: false, secretBinding: 'CRON_SECRET', observability: true }
-      }
-    }
-    if (poll + 1 < maxPolls) { log('Waiting for the matching production application and public build'); await wait(30_000) }
+  const superseded = { skipped: true, reason: 'newer_cron_source' }
+  if (!await releaseReady()) return superseded
+  const current = await inspect()
+  if (current.deploymentId !== previous.deploymentId || current.versionId !== previous.versionId || current.cron !== previous.cron) fail('cron_active_version_changed')
+  if (!await releaseReady()) return superseded
+  await repository.assertCheckout(sourceCommit)
+  try {
+    const versionId = await deployWorker(candidate.sha, { accountId, cloudflareToken, bundleSha256: candidate.bundleSha256 })
+    if (!UUID.test(versionId ?? '')) fail('cron_deploy_receipt_missing')
+    const active = await inspect(true)
+    if (active.versionId !== versionId || active.deploymentId === previous.deploymentId || versionId === previous.versionId) fail('cron_deployment_not_active')
+    return { skipped: false, sourceCommit, production: candidate, previous, ...active,
+      publicUrls: false, secretBinding: 'CRON_SECRET', observability: true }
+  } catch (error) {
+    // Wrangler may have activated code before a trigger update or receipt failed. Never retry the write.
+    try { log(JSON.stringify({ afterFailure: await inspect() })) }
+    catch { log('cron_readback_failed') }
+    throw error
   }
-  fail('production_release_wait_timeout')
 }
 
-async function wranglerDeploy(sourceCommit, { accountId, cloudflareToken }) {
+async function wranglerDeploy(sourceCommit, { accountId, cloudflareToken, bundleSha256 }) {
+  const bundle = join(process.env.RUNNER_TEMP, 'cron-serving', 'index.js')
+  if (digest(readFileSync(bundle)) !== bundleSha256) fail('cron_bundle_changed')
   let stdout
   try {
     const env = Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'NODE_EXTRA_CA_CERTS']
       .filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]))
-    const result = await execute(process.execPath, [fileURLToPath(new URL('../../node_modules/wrangler/bin/wrangler.js', import.meta.url)),
-      'deploy', '--config', CONFIG, '--var', 'MIKKA_URL:' + MIKKA_URL, '--keep-vars', '--message', 'Mikka minute Worker ' + sourceCommit],
+    const result = await execute(process.execPath, [WRANGLER,
+      'deploy', bundle, '--no-bundle', '--config', CONFIG, '--var', 'MIKKA_URL:' + MIKKA_URL, '--keep-vars', '--message', 'Mikka minute Worker ' + sourceCommit],
     { cwd: ROOT, env: { ...env, CLOUDFLARE_ACCOUNT_ID: accountId, CLOUDFLARE_API_TOKEN: cloudflareToken,
         CI: 'true', NO_COLOR: '1', WRANGLER_SEND_METRICS: 'false' }, timeout: 180_000, maxBuffer: 2_000_000 })
     stdout = result.stdout
@@ -151,9 +159,10 @@ async function wranglerDeploy(sourceCommit, { accountId, cloudflareToken }) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    if (process.env.GITHUB_ACTIONS !== 'true' || !actionsMikkaRepository(process.env)
-      || process.env.GITHUB_REF !== 'refs/heads/main' || !['push', 'workflow_dispatch'].includes(process.env.GITHUB_EVENT_NAME)) fail('reviewed_main_workflow_required')
+    if (process.env.GITHUB_ACTIONS !== 'true') fail('reviewed_main_workflow_required')
+    assertCronDispatch(process.env)
     const report = await deployCron({ sourceCommit: process.env.GITHUB_SHA, accountId: process.env.CLOUDFLARE_ACCOUNT_ID,
+      candidate: JSON.parse(process.env.CRON_CANDIDATE), receipt: process.env.CLOUDFLARE_RECEIPT, expectedVersion: process.env.EXPECTED_WORKER_VERSION,
       cloudflareToken: process.env.CLOUDFLARE_API_TOKEN, githubToken: process.env.GITHUB_TOKEN })
     const hash = createHash('sha256')
     for (const file of CRON_SOURCE_INPUTS) {

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { compareBundles } from './prepare.mjs'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,11 +10,14 @@ import { fileURLToPath } from 'node:url'
 import { CRON_SOURCE_INPUTS, MIKKA_URL, WORKER, deployCron, gitRepository, validateConfig } from './deploy.mjs'
 
 const SOURCE = 'a'.repeat(40), OLD = 'b'.repeat(40), NEW = 'c'.repeat(40), ACCOUNT = 'e'.repeat(32)
+const PREVIOUS = '00000000-0000-4000-8000-000000000000'
 const VERSION = '11111111-1111-4111-8111-111111111111'
+const deployment = '33333333-3333-4333-8333-333333333333'
+const gatewayVersionSha256 = 'e'.repeat(64), bundleSha256 = 'f'.repeat(64)
 const configText = readFileSync(new URL('../../cloudflare/suggestions-cron/wrangler.jsonc', import.meta.url), 'utf8')
 
 function fixture() {
-  const state = { main: SOURCE, live: SOURCE, same: true, writes: 0, waits: 0, calls: [],
+  const state = { main: SOURCE, live: OLD, same: true, writes: 0, calls: [], log: [], before: PREVIOUS, percent: 100,
     secret: true, origin: MIKKA_URL, extraBinding: false, observability: true, publicUrl: false, previews: false,
     schedules: ['* * * * *'], activeVersion: VERSION, cfStatus: 200 }
   const repository = {
@@ -38,19 +43,20 @@ function fixture() {
       ], observability: { enabled: state.observability } }
       else if (url.pathname.endsWith('/subdomain')) data = { enabled: state.publicUrl, previews_enabled: state.previews }
       else if (url.pathname.endsWith('/schedules')) data = { schedules: state.schedules.map(cron => ({ cron })) }
-      else if (url.pathname.endsWith('/deployments')) data = { deployments: [{ versions: [{ version_id: state.activeVersion, percentage: 100 }] }] }
+      else if (url.pathname.endsWith('/deployments')) data = { deployments: [{ id: state.writes ? VERSION : deployment, versions: [{ version_id: state.writes ? state.activeVersion : state.before, percentage: state.percent }] }] }
       else throw new Error('unexpected fixture endpoint ' + url.pathname)
       data = { success: true, result: data }
     } else throw new Error('unexpected fixture endpoint ' + url.href)
 
     return Response.json(data)
   }
-  const options = { sourceCommit: SOURCE, accountId: ACCOUNT, cloudflareToken: 'fixture-cf', readPromotedWeb: async () => ({ id: 'release-1', sha: state.live }),
-    repository, configText, fetchImpl, log() {}, maxPolls: 3,
-    async wait(ms) { assert.equal(ms, 30_000); state.waits++ },
+  const candidate = { sha: OLD, id: 'release-1', gatewayVersionSha256, bundleSha256, configSha256: createHash('sha256').update(configText).digest('hex') }
+  const options = { sourceCommit: SOURCE, candidate, expectedVersion: PREVIOUS, accountId: ACCOUNT, cloudflareToken: 'fixture-cf',
+    readPromotedWeb: async () => ({ id: 'release-1', sha: state.live, gatewayVersionSha256 }),
+    repository, configText, fetchImpl, log: message => state.log.push(message),
     async deployWorker(sha, authority) {
-      assert.equal(sha, SOURCE)
-      assert.deepEqual(authority, { accountId: ACCOUNT, cloudflareToken: 'fixture-cf' })
+      assert.equal(sha, OLD)
+      assert.deepEqual(authority, { accountId: ACCOUNT, cloudflareToken: 'fixture-cf', bundleSha256 })
       state.writes++
       state.schedules = ['0,15,30,45 * * * *']
       return VERSION
@@ -67,27 +73,37 @@ test('deploys once only after Cloudflare release proof is stable', async () => {
   const report = await deployCron(options)
   assert.equal(reads, 2)
   assert.equal(state.writes, 1)
-  assert.deepEqual(report.production, { id: 'release-1', sha: SOURCE })
+  assert.deepEqual(report.production, options.candidate)
+  assert.deepEqual(report.previous, { deploymentId: deployment, versionId: PREVIOUS, cron: '* * * * *' })
+  assert.equal(report.versionId, VERSION)
+  assert.equal(report.cron, '0,15,30,45 * * * *')
   assert.ok(state.calls.every(url => new URL(url).origin === 'https://api.cloudflare.com'))
 })
 
-test('pending promotion waits; stale and changed releases never write', async () => {
-  const pending = fixture()
-  let reads = 0
-  pending.options.readPromotedWeb = async () => ++reads === 1 ? null : { id: 'release-1', sha: SOURCE }
-  await deployCron(pending.options)
-  assert.equal(pending.state.waits, 1)
-  assert.equal(pending.state.writes, 1)
-  const stale = fixture()
-  stale.options.readPromotedWeb = async () => null
-  await assert.rejects(deployCron(stale.options), /production_release_wait_timeout/)
-  assert.equal(stale.state.writes, 0)
-  const changed = fixture()
-  let count = 0
-  changed.options.maxPolls = 1
-  changed.options.readPromotedWeb = async () => ({ id: ++count === 1 ? 'one' : 'two', sha: SOURCE })
-  await assert.rejects(deployCron(changed.options), /production_release_wait_timeout/)
-  assert.equal(changed.state.writes, 0)
+test('a missing or changed promotion, gateway, active version or schedule prevents upload', async () => {
+  for (const patch of [null, { id: 'release-2' }, { sha: NEW }, { gatewayVersionSha256: '1'.repeat(64) }]) {
+    const { state, options } = fixture()
+    const read = options.readPromotedWeb
+    let reads = 0
+    options.readPromotedWeb = async () => ++reads === 1 ? read() : patch && { ...await read(), ...patch }
+    await assert.rejects(deployCron(options), /production_release_mismatch/)
+    assert.equal(state.writes, 0)
+  }
+  for (const change of [{ before: VERSION }, { schedules: ['0,15,30,45 * * * *'] }]) {
+    const { state, options } = fixture()
+    const read = options.readPromotedWeb
+    options.readPromotedWeb = async () => { Object.assign(state, change); return read() }
+    await assert.rejects(deployCron(options), /cron_active_version_changed/)
+    assert.equal(state.writes, 0)
+  }
+})
+
+test('only byte-identical executable modules and fixed configurations qualify', () => {
+  const current = { config: configText, bytes: Buffer.from('export default {}') }
+  assert.equal(compareBundles(current, { ...current }), createHash('sha256').update(current.bytes).digest('hex'))
+  for (const change of [{ bytes: Buffer.from('export default { changed: true }') }, { config: configText + '\n' }]) {
+    assert.throws(() => compareBundles(current, { ...current, ...change }), /cron_served_inputs_differ/)
+  }
 })
 
 test('unchanged inputs on later main are allowed; changed inputs supersede', async () => {
@@ -102,8 +118,8 @@ test('unchanged inputs on later main are allowed; changed inputs supersede', asy
 
 test('mismatched release and main movement cannot authorize a write', async () => {
   const mismatch = fixture()
-  mismatch.options.readPromotedWeb = async () => ({ id: 'wrong', sha: OLD })
-  await assert.rejects(deployCron(mismatch.options), /production_release_wait_timeout/)
+  mismatch.options.repository.contains = async (before, after) => before === after
+  await assert.rejects(deployCron(mismatch.options), /production_release_mismatch/)
   assert.equal(mismatch.state.writes, 0)
   const moved = fixture()
   let reads = 0
@@ -113,11 +129,11 @@ test('mismatched release and main movement cannot authorize a write', async () =
 })
 
 test('missing Worker or mismatched existing configuration refuses all writes', async () => {
-  for (const patch of [{ cfStatus: 404 }, { secret: false }, { origin: 'https://other.example/mikka' }, { extraBinding: true },
+  for (const patch of [{ percent: 50 }, { before: VERSION }, { cfStatus: 404 }, { secret: false }, { origin: 'https://other.example/mikka' }, { extraBinding: true },
     { observability: false }, { publicUrl: true }, { previews: true }, { schedules: [] }, { schedules: ['* * * * *', '0 * * * *'] }]) {
     const { state, options } = fixture()
     Object.assign(state, patch)
-    await assert.rejects(() => deployCron(options), /cloudflareWeb:productionSource|provider_read_http_404|cron_bindings_mismatch|cron_observability_mismatch|cron_public_url_enabled|cron_schedule_mismatch/)
+    await assert.rejects(() => deployCron(options), /cron_active_version_changed|cron_deployment_not_active|provider_read_http_404|cron_bindings_mismatch|cron_observability_mismatch|cron_public_url_enabled|cron_schedule_mismatch/)
     assert.equal(state.writes, 0)
   }
 })
@@ -141,6 +157,8 @@ test('unknown write result, missing receipt and inactive version are never retri
   unknown.options.deployWorker = async () => { unknown.state.writes++; throw Error('cron_deploy_failed_or_uncertain') }
   await assert.rejects(() => deployCron(unknown.options), /^Error: cron_deploy_failed_or_uncertain$/)
   assert.equal(unknown.state.writes, 1)
+  assert.equal(JSON.parse(unknown.state.log.at(-1)).afterFailure.versionId, VERSION)
+  assert.equal(JSON.parse(unknown.state.log.at(-1)).afterFailure.cron, '* * * * *')
   const noReceipt = fixture()
   noReceipt.options.deployWorker = async () => { noReceipt.state.writes++; return undefined }
   await assert.rejects(() => deployCron(noReceipt.options), /cron_deploy_receipt_missing/)
