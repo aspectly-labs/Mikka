@@ -45,9 +45,13 @@ export function taskMachineContinuationSource(continuesRunId: SQL, threadId: SQL
     THEN r.id=${continuesRunId}::uuid ELSE r.thread_id=${threadId}::uuid END)`
 }
 
-/** A new Fork may only inherit the archive of the selected parent, not a different sibling. */
+/** A Fork may only inherit its selected parent. A transferred VM can no
+ * longer finish the old Run's unarchived writing, even if its marker remains. */
 export function taskWorkspaceArchiveSource(continuesRunId: SQL, threadId: SQL, forkParentRunId: SQL) {
   return sql`(CASE WHEN ${forkParentRunId}::uuid IS NOT NULL THEN r.id=${forkParentRunId}::uuid
+    AND NOT (m.state='ended' AND m."sandboxId" IS NULL
+      AND m.lifecycle->>'phase' IS NOT DISTINCT FROM 'transferred'
+      AND m.lifecycle->>'portableWorkspaceCapture' IS NOT DISTINCT FROM 'writing')
     ELSE ${taskMachineContinuationSource(continuesRunId, threadId)} END)`
 }
 
