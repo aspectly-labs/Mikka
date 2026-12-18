@@ -353,7 +353,7 @@ test('getRun exposes exact persisted host evidence for a stopped owned run',asyn
   assert.equal(result.status,'stopped')
   assert.equal(result.summary,hostReport.summary)
   assert.equal('privateExtra' in result,false)
-  assert.deepEqual(readRunResult.mock.calls.map(call=>call.arguments),[[user,'run']])
+  assert.deepEqual(readRunResult.mock.calls.map(call=>call.arguments),[[user,'run','latest-events']])
 })
 
 test('getRun leaves missing host evidence null instead of inferring it from a summary',async()=>{
