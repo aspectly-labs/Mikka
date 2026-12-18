@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
@@ -266,7 +267,7 @@ export async function reconcileReviewSessions(database: Database, target: Review
       OR (r.status IN ('preparing','running','waiting_input','finishing') AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=clock_timestamp()))
       OR i.id IS NULL OR i.status IN ('done','canceled','duplicate')
       OR i."ownershipState" IS DISTINCT FROM 'bound' OR i."workspaceId" IS DISTINCT FROM s."workspaceId"
-      OR coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NOT NULL
+      OR ${deletedAtSql.i} IS NOT NULL
       OR CASE WHEN coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->'assignee'->>'kind'='member'
         THEN coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->'assignee'->>'id' ELSE i."userId" END IS DISTINCT FROM s."ownerId"
       OR d.id IS NULL OR d."ownerId"<>s."ownerId" OR d.enabled=false OR d."removedAt" IS NOT NULL

@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 58,
-  "schemaDigest": "607a8be4caf95ed1e2aac96e22041ff22c177f1dea5ca3da1457e88a658b0d0f",
+  "frozenActionCount": 61,
+  "schemaDigest": "3d3e131b62dc231844fc2e44e7d158b7734b90a6eeeef13d1d56d51ef0ca6afe",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -5457,6 +5457,281 @@
         "x-mikka-producer-refinements": [
           {
             "digest": "76728cebfc5690c6865f35e2b79a9e4610c30b79b87c282c05ddc58f2ac8426e"
+          }
+        ]
+      }
+    },
+    "preferences.getTimeZoneSetting": {
+      "schemaDigest": "5b64ff01087930d7adfce283973a9cfa759743821961ce68075858d56caa59da",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detected": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source": {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              "timeZone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "timeZone",
+              "source",
+              "detected"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "authRequired",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "preferences.reportTimeZone": {
+      "schemaDigest": "12710cefbd32a001ad9741dd4a610590baef5af7eefd510fe3ad7c59018610da",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detected": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source": {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              "timeZone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "timeZone",
+              "source",
+              "detected"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "authRequired",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "timeZoneInvalid",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "preferences.setTimeZone": {
+      "schemaDigest": "12710cefbd32a001ad9741dd4a610590baef5af7eefd510fe3ad7c59018610da",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detected": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source": {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              "timeZone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "timeZone",
+              "source",
+              "detected"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "authRequired",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "timeZoneInvalid",
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
         ]
       }

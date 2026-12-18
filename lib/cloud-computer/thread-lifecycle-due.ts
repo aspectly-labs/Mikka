@@ -1,10 +1,11 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import type { Pool } from 'pg'
 import { jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
 
 /** Shared by the singleton recovery timer and its bounded sweep. Semantic
  * changes wake immediately; heartbeat/updatedAt writes never become a clock. */
 export const THREAD_MACHINE_CLOSED_SQL = `(m."issueId" IS NOT NULL AND
-  (i.id IS NULL OR i.status IN ('done','canceled','duplicate') OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL))`
+  (i.id IS NULL OR i.status IN ('done','canceled','duplicate') OR ${deletedAtSql.i} IS NOT NULL))`
 
 export const THREAD_MACHINE_DUE_AT_SQL = `CASE
   WHEN m.state='ended' AND m."sandboxId" IS NULL AND m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL THEN NULL

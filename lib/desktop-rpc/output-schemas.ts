@@ -698,6 +698,15 @@ const listAccessTokensOutput = z.union([
   z.array(personalAccessTokenOutput),
   workspaceReadFailureOutput,
 ])
+const timeZoneSettingOutput = object({
+  timeZone: z.string().min(1).max(64).nullable(),
+  source: z.enum(['auto', 'manual']),
+  detected: z.string().min(1).max(64).nullable(),
+})
+const timeZoneWriteOutput = z.union([
+  timeZoneSettingOutput, authOnlyFailureOutput,
+  object({ error: z.literal('timeZoneInvalid'), params: z.undefined().optional() }),
+])
 const preferencesOutput = object({
   archiveIdleAfterDays: z.literal([...archiveIdleDays]),
   proactive: z.boolean(),
@@ -905,6 +914,9 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'passkeys.listPasskeys': listPasskeysOutput,
   'tokens.listAccessTokens': listAccessTokensOutput,
   'preferences.getPreferences': preferencesOutput,
+  'preferences.getTimeZoneSetting': z.union([timeZoneSettingOutput, authOnlyFailureOutput]),
+  'preferences.reportTimeZone': timeZoneWriteOutput,
+  'preferences.setTimeZone': timeZoneWriteOutput,
   'personal-policy.getSharePolicy': sharePolicyOutput,
   'personal-policy.getCreditShare': creditShareOutput,
   'personal-policy.getPaymentDesignation': paymentDesignationOutput,

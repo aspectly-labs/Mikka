@@ -38,7 +38,7 @@ async function tasksByCode(reader: IssueReader, workspaceId: string, query: stri
   const start = query.toUpperCase().replace(/[\\%_]/g, character => '\\' + character) + '%'
   const rows = await db.execute<{ id: string; title: string; code: string }>(sql`
     SELECT ${issues.id} AS id, ${issues.title} AS title, ${issues.issuedIdentifier} AS code FROM ${issues}
-    WHERE ${predicate} AND (${issues.content}->'attrs'->'mikka'->>'deletedAt') IS NULL
+    WHERE ${predicate}
       AND upper(${issues.issuedIdentifier}) LIKE ${start}
     ORDER BY length(${issues.issuedIdentifier}), ${issues.updatedAt} DESC, ${issues.id} LIMIT 8`)
   return rows.rows.map(row => ({ kind: 'task' as const, id: row.id, title: [row.code, row.title].filter(Boolean).join(' ') }))

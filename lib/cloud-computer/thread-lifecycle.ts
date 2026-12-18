@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import 'server-only'
 import { allocatedTaskProvider } from './task-compute-provider'
 import { randomUUID } from 'node:crypto'
@@ -172,7 +173,7 @@ async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecyc
           WHEN 'execution_lease_lost' THEN r.status<>'queued' AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
             AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=to_timestamp($8::double precision/1000))
           WHEN 'task_closed' THEN m."issueId" IS NOT NULL AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate')
-            OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)
+            OR ${deletedAtSql.i} IS NOT NULL)
           WHEN 'provider_paused' THEN m.state='paused' AND r.status<>'queued'
             AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
           ELSE false END
@@ -211,7 +212,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
         AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp()) AS "reviewExpiresAt",
       COALESCE(r.report->'safePoint'->>'session'='exited',false) AS "safeExit",
       (m."issueId" IS NOT NULL AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate')
-        OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)) AS "taskClosed",
+        OR ${deletedAtSql.i} IS NOT NULL)) AS "taskClosed",
       COALESCE(r.report->'safePoint'->>'session'='exited' AND r.report->'safePoint'->>'checkpoint'='ready'
         AND c."unavailableReason" IS NULL
         AND r.report->'safePoint'->>'checkpointTakenAt'=to_char(c."takenAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
