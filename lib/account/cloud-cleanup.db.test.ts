@@ -28,10 +28,12 @@ test('workspace grant migration covers former members and refuses another job', 
   for (const id of [ws, otherWs]) {
     await workspace.query(`INSERT INTO cloud_machines VALUES($1,$2,'running')`, [id, id === ws ? owner : otherOwner])
     await workspace.query(`INSERT INTO agent_runs VALUES($1,$2,'running')`, [id, id === ws ? owner : otherOwner])
+    if (id === ws) {
+      await workspace.query(`INSERT INTO cloud_machines VALUES($1,$2,'running')`, [ws, formerOwner])
+      await workspace.query(`INSERT INTO agent_runs VALUES($1,$2,'running')`, [ws, formerOwner])
+    }
     await workspace.query('INSERT INTO account_deletion_workspace_guards VALUES($1,$2)', [id, id === ws ? job : otherJob])
   }
-  await workspace.query(`INSERT INTO cloud_machines VALUES($1,$2,'running')`, [ws, formerOwner])
-  await workspace.query(`INSERT INTO agent_runs VALUES($1,$2,'running')`, [ws, formerOwner])
   await workspace.query('INSERT INTO account_deletion_guards("subjectId","jobId") VALUES($1,$2)', [owner, job])
   await workspace.query('INSERT INTO account_deletion_guards("subjectId","jobId") VALUES($1,$2)', [otherOwner, otherJob])
   const lease = await acquireAccountDeletionLock(admin, job), child = await workspace.connect()
