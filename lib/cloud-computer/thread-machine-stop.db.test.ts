@@ -462,6 +462,31 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       if (killFails) assert.equal(custody.attempts, 1);
     });
 
+    for (const killFails of [false, true]) await t.test(`a cancelled standalone late create keeps only an unacknowledged sandbox visible (${killFails ? 'failed' : 'acknowledged'})`, async () => {
+      const runId = await queuedRun(false);
+      const threadId = randomUUID();
+      await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES ($1,$2,$3)', [threadId, workspaceId, owner]);
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [runId, threadId]);
+      const { provider } = fake(async () => {
+        await pool.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=now(),"finishedAt"=now() WHERE id=$1`, [runId]);
+        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now(),"workerLeaseId"=NULL,"workerLeaseUntil"=now(),lifecycle='{"phase":"retired"}'::jsonb WHERE "runId"=$1`, [runId]);
+      });
+      const kill = provider.kill;
+      provider.kill = async (sandbox, userId) => {
+        await kill(sandbox,userId);
+        if (killFails) throw new Error('Synthetic kill unacknowledged');
+      };
+      await assert.rejects(ensureThreadMachine(pool,actor,runId,provider), { status:409, message:'Thread provisioning cancelled' });
+      const machine = (await state(runId)).machine;
+      assert.equal(machine.state,'ended');
+      assert.equal(Boolean(machine.sandboxId), killFails, 'an unacknowledged standalone kill keeps the sandbox visible; an acknowledged one hands custody to retry settlement');
+      const interval = (await pool.query('SELECT "sandboxId",reason,"endedAt" FROM thread_machine_sessions WHERE "runId"=$1', [runId])).rows[0];
+      assert.equal(interval.reason, killFails ? null : 'retired');
+      assert.equal(interval.endedAt === null, killFails);
+      const custody = (await pool.query('SELECT attempts FROM sandbox_kill_retries WHERE "sandboxId"=$1', [interval.sandboxId])).rows[0];
+      assert.equal(Boolean(custody), killFails);
+    });
+
     await t.test("a paused thread whose sandbox is gone gets a new sandbox for the same thread", async () => {
       const runId = await queuedRun();
       const oldOperation = randomUUID();

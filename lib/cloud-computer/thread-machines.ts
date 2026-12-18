@@ -1774,9 +1774,10 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
             return typeof keyId === 'string' ? keyId : undefined
           })
           if (killed.acknowledged) await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId: sandbox.sandboxId, operationId: machine.operationId })
-          // Keep the due cleanup on any failed acknowledgement. A late create
-          // for a retired, empty standalone admission has no other custodian.
-          if (standalone) await pool.query(`UPDATE thread_machines SET "sandboxId"=NULL,"lifecycleAt"=NULL,
+          // Once the provider acknowledges the kill, the retry row owns any
+          // remaining settlement. Before that acknowledgement the machine row
+          // must keep the sandbox visible instead of closing its interval.
+          if (standalone && killed.acknowledged) await pool.query(`UPDATE thread_machines SET "sandboxId"=NULL,"lifecycleAt"=NULL,
             lifecycle=lifecycle-'reconcileId'-'reconcileUntil'
             WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "operationId"=$4 AND "sandboxId"=$5
               AND state='ended' AND "workerLeaseId" IS NULL AND lifecycle->>'phase'='retired'`,
