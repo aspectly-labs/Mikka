@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { releaseIdentity, waitForReleaseChecks } from '../release/ci-gate.mjs'
 import { CONFIG, gitRepository, validateConfig, WRANGLER } from './deploy.mjs'
@@ -37,10 +37,11 @@ async function prepare(env) {
   if (!await repository.contains(production.sha, identity.sha)) throw Error('cron_source_not_on_main')
   const checks = await waitForReleaseChecks({ ...identity, sha: production.sha }, { token })
   const source = join(env.RUNNER_TEMP, 'cron-source')
-  const clean = { PATH: env.PATH, HOME: env.HOME, CI: 'true', WRANGLER_SEND_METRICS: 'false' }
+  const clean = { PATH: dirname(process.execPath) + ':/usr/bin:/bin', HOME: env.HOME, CI: 'true', WRANGLER_SEND_METRICS: 'false' }
   execFileSync('/usr/bin/git', ['worktree', 'add', '--quiet', '--detach', source, production.sha], { env: clean, stdio: 'pipe' })
   // Earlier releases have a self-contained Worker. Workspace imports must resolve against their own lockfile.
   if (existsSync(join(source, 'cloudflare/suggestions-cron/package.json'))) {
+    if (!isAbsolute(env.PNPM_HOME ?? '')) throw Error('cron_pnpm_path_invalid')
     execFileSync(join(env.PNPM_HOME, 'pnpm'), ['install', '--frozen-lockfile', '--ignore-scripts'], { cwd: source, env: clean, stdio: 'pipe', timeout: 300_000 })
   }
   execFileSync(process.execPath, ['--test', 'cloudflare/suggestions-cron/src/index.test.mjs'], { cwd: source, env: clean, stdio: 'pipe', timeout: 60_000 })
