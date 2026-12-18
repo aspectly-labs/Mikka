@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 
@@ -26,9 +27,9 @@ const LEGACY = 'NEXT_LOCALE'
 /** Docs may tell the history; tests drive the migration. */
 const NOT_SOURCE = [':!*.md', ':!**/*.md', ':!**/*.test.*', ':!**/test/**', ':!tests/**', ':!.claude/**']
 
-function grep(pattern, extra = []) {
+function grep(pattern, extra = [], { wholeWord = false, cwd = root } = {}) {
   try {
-    const out = execFileSync('git', ['grep', '-nE', pattern, '--', '.', ...NOT_SOURCE, `:!${SELF}`, ...extra], { cwd: root, encoding: 'utf8' })
+    const out = execFileSync('git', ['grep', '-nE', ...(wholeWord ? ['-w'] : []), pattern, '--', '.', ...NOT_SOURCE, `:!${SELF}`, ...extra], { cwd, encoding: 'utf8' })
     return out.split('\n').filter(Boolean)
   } catch (error) {
     // git grep exits 1 with no matches, which is the passing case.
@@ -54,7 +55,24 @@ test('the legacy name is one named constant whose comment names the retirement p
   assert.match(source, /Phase 3 \(stop reading\)[^]*oldest supported self-hosted release[^]*one cookie lifetime/)
 })
 
+// git's word mode works on BSD and GNU regex implementations. Keep the
+// broader legacy-name search above untouched: only the identifier is a word.
+function legacyConstantUsers(cwd = root) {
+  const users = grep('LEGACY_LOCALE_COOKIE', [], { wholeWord: true, cwd })
+    .map(hit => hit.slice(0, hit.indexOf(':')))
+  return [...new Set(users)].sort()
+}
+
 test('only the locale-cookie module uses the legacy constant; readers and writers call its helpers', () => {
-  const users = new Set(grep('\\bLEGACY_LOCALE_COOKIE\\b').map(hit => hit.slice(0, hit.indexOf(':'))))
-  assert.deepEqual([...users].sort(), [...OWNER_FILES].sort())
+  assert.deepEqual(legacyConstantUsers(), [...OWNER_FILES].sort())
+})
+
+test('a new reader is detected, but similarly named identifiers are not', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'mikka-locale-grep-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  execFileSync('git', ['init', '-q'], { cwd })
+  await writeFile(join(cwd, 'reader.ts'), 'read(LEGACY_LOCALE_COOKIE)\n')
+  await writeFile(join(cwd, 'other.ts'), 'read(MY_LEGACY_LOCALE_COOKIE, LEGACY_LOCALE_COOKIE_SUFFIX, LEGACY_LOCALE_COOKIE2)\n')
+  execFileSync('git', ['add', 'reader.ts', 'other.ts'], { cwd })
+  assert.deepEqual(legacyConstantUsers(cwd), ['reader.ts'])
 })
