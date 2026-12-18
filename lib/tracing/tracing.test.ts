@@ -419,7 +419,7 @@ test('database region evidence cannot be supplied by a caller or inferred from u
 test('cron outcome export permits only fixed enums, booleans and nonnegative integer counts', () => {
   const prefix = 'mikka.cron.suggestions_reconcile.'
   const enums = {
-    result: ['ok', 'failed', 'unconfigured'],
+    result: ['ok', 'deferred', 'failed', 'unconfigured'],
     suggestions_settlement: ['fulfilled', 'rejected'], factory_settlement: ['fulfilled', 'rejected'], relay_settlement: ['fulfilled', 'rejected'],
   }
   for (const [field, values] of Object.entries(enums)) {
