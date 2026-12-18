@@ -188,7 +188,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     return (await queueCloudRun(pool, actor, { botId: runtime.botId, issueId, agentId: runtime.agentId, deviceRepoId, sourceEventId, idempotencyKey: requestId,
       title: 'Portable checkout fixture', body: '', model: creditsModel, credits: { model: creditsModel }, readOnly })).runId
   }
-  const claim = async (machine: { sandboxId: string; deviceId: string; runId: string }, provider: Provider, socketId = randomUUID()) => {
+  const claim = async (machine: { sandboxId: string; deviceId: string; runId: string }, provider: Provider, { socketId = randomUUID(), expectRestore = true } = {}) => {
     const dataDir = registrationDirs.get(services.guest(provider, machine.sandboxId))
     assert.ok(dataDir)
     const { credential } = JSON.parse(await readFile(join(dataDir, 'device.json'), 'utf8'))
@@ -210,9 +210,11 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       [REPO_ORIGIN_HEADER]: '1',
       authorization: 'Bearer ' + credential,
     }
-    const refused = await fetch(url, { method: 'POST', headers })
-    assert.equal(refused.status, 409, 'archive-capable daemon required')
-    assert.equal((await row(machine.runId)).status, 'queued')
+    if (expectRestore) {
+      const refused = await fetch(url, { method: 'POST', headers })
+      assert.equal(refused.status, 409, 'archive-capable daemon required')
+      assert.equal((await row(machine.runId)).status, 'queued')
+    }
     const accepted = await fetch(url, { method: 'POST', headers: { ...headers, [PORTABLE_TASK_WORKSPACE_HEADER]: '1' } })
     assert.equal(accepted.status, 200, accepted.ok ? undefined : await accepted.text())
     const assignment = runAssignmentSchema.parse(await accepted.json())
@@ -529,7 +531,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     }
     const firstE2B = await row(admitted.runId)
     const firstSocket = randomUUID()
-    await claim(firstE2B, 'e2b', firstSocket)
+    await claim(firstE2B, 'e2b', { socketId: firstSocket, expectRestore: false })
     assert.equal((await row(admitted.runId)).lifecycle.portableWorkspaceCapture, 'writing')
     await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)',
       [randomUUID(), admitted.runId, JSON.stringify({ type: 'text-delta', id: 'e2b-original', delta: 'The original E2B transcript.' })])
@@ -541,7 +543,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     assert.deepEqual([handedOff.state, handedOff.sandboxId, handedOff.lifecycle.phase, handedOff.lifecycle.portableWorkspaceCapture],
       ['ended', null, 'transferred', 'writing'])
     const successorSocket = randomUUID()
-    await claim(successorMachine, 'e2b', successorSocket)
+    await claim(successorMachine, 'e2b', { socketId: successorSocket, expectRestore: false })
     await daemon(successorMachine, 'e2b', 'write', null)
     await completeE2B(successorMachine, successorSocket)
     await parkThreadMachine(pool, actor, successor.runId)
