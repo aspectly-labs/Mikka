@@ -1,7 +1,7 @@
-import { createHash } from 'node:crypto'
 import { readRuntimeSettings } from '@/lib/settings/runtime'
 import { ActionFailureError } from '@/lib/action-error'
 import { factoryEventId } from '@/lib/factory/event-id'
+import { pullRequestWakeRequestId } from '@/lib/coordinator/event-dedupe'
 import { pool } from '@/lib/db'
 
 import type { PullWakeEvent } from './pull-request-wake-event'
@@ -34,8 +34,13 @@ export async function wakePullRequestThreads(event: PullWakeEvent, deliveryKey: 
     if (authorized === null) pending = true
     if (!authorized) continue
     // The thread delivery ledger expects a UUID and reuses the receipt on redelivery.
-    const hex = createHash('sha256').update(JSON.stringify([deliveryKey, event.preference, row.url, row.workspaceId, row.userId])).digest('hex')
-    const requestId = `${hex.slice(0,8)}-${hex.slice(8,12)}-8${hex.slice(13,16)}-a${hex.slice(17,20)}-${hex.slice(20,32)}`
+    const requestId = pullRequestWakeRequestId({
+      deliveryKey,
+      preference: event.preference,
+      pullUrl: row.url,
+      workspaceId: row.workspaceId,
+      userId: row.userId,
+    })
     const { sendThreadMessage } = await import('@/lib/thread-continue')
     const { withTaskWorkspace } = await import('@/lib/task-workspace')
     const messages = row.locale === 'en' ? (await import('@/messages/en.json')).default.PullRequestWake : (await import('@/messages/zh-CN.json')).default.PullRequestWake

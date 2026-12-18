@@ -7,6 +7,7 @@ import { eveEventSubscriptionsEnabled } from '@/lib/eve/integration-events'
 import { sendEveEvent } from '@/lib/eve/server-client'
 import { pullRequestStatusChanged } from '@/lib/live/pull-requests'
 import { withTaskWorkspace } from '@/lib/task-workspace'
+import { workflowResultDedupeKey } from '@/lib/coordinator/event-dedupe'
 import { GitHubAccessError } from './user-access-error'
 import { githubRepositoryReadCredential } from './user-access'
 import type { WorkflowResult } from './workflow-result'
@@ -50,8 +51,15 @@ export async function recordWorkflowResult(database: Pick<Pool, 'connect'>, cand
       return null
     }
     const stamp = { headSha: result.headSha, run: result.workflowRunId, attempt: result.attempt, conclusion: result.conclusion }
-    const dedupe = ['github-workflow', target.runId, result.installationId, result.repositoryId, result.workflowId,
-      result.workflowRunId, result.attempt, result.headSha].join(':')
+    const dedupe = workflowResultDedupeKey({
+      runId: target.runId,
+      installationId: result.installationId,
+      repositoryId: result.repositoryId,
+      workflowId: result.workflowId,
+      workflowRunId: result.workflowRunId,
+      attempt: result.attempt,
+      headSha: result.headSha,
+    })
     if (newest(target.previous, result) === 'new') {
       await tx.query(`UPDATE run_publications SET "pullRequest"=jsonb_set("pullRequest",'{workflowResults}',
         coalesce("pullRequest"->'workflowResults','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)),"updatedAt"=now()

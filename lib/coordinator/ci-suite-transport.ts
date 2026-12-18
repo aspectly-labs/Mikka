@@ -1,3 +1,5 @@
+import { ciSuiteDedupeKey } from './event-dedupe.ts'
+
 /**
  * Only the host's source-bound, already committed CI webhook event may bypass
  * paid semantic triage. This grants a result turn, never GitHub permissions.
@@ -26,5 +28,11 @@ export function verifiedCiSuiteTransport(event: CiSuiteOutboxObservation): boole
   const prefix = `https://github.com/${repo}/pull/`
   if (!pullUrl.toLowerCase().startsWith(prefix)
     || !/^[1-9]\d*$/.test(pullUrl.slice(prefix.length))) return false
-  return event.dedupeKey === `github_ci_suite:${event.runId}:${repo}:${suiteHeadSha.toLowerCase()}:${suiteId}:${conclusionHint}`
+  return event.dedupeKey === ciSuiteDedupeKey({
+    runId: event.runId,
+    repository: repo,
+    headSha: suiteHeadSha,
+    suiteId,
+    conclusion: conclusionHint,
+  })
 }
