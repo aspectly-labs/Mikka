@@ -75,7 +75,10 @@ incident kill switches (`lib/deployment-switches.ts`). Otherwise it reports
 attempts that no `factory_monitor_observations` row records, and hands each (user, Bot) scope to that
 Bot's `monitor.reconcile`, until 50 seconds after the request started. Observed events are skipped
 and replays create no new transition. The response carries
-`factoryMonitor: { enabled, scopes, observed, failed, deferred }`; any failed scope answers 502. The backfill and the sweep run independently (`Promise.allSettled`): if either throws, the other still finishes, the answer is 502, `outcome: { suggestions, factoryMonitor }` reports `ok` or `failed` for each, and the failure is logged by name only.
+`factoryMonitor: { enabled, scopes, observed, failed, deferred }`. Any failed scope answers 502.
+The backfill and the sweep run independently (`Promise.allSettled`). If either throws, the other still
+finishes and the route answers 502. Each branch reports `ok` or `failed` in `outcome`. A saved GitHub
+scan that needs another pass sets `outcome.suggestions` to `deferred`. Logs include only error names.
 No Worker change, redeploy or new secret is needed: the Worker already calls this fixed path.
 
 ### Official GitHub compatibility relay recovery
@@ -121,6 +124,12 @@ webhook backend URL is absent. The API Container's
 outbound HTTPS interception admits only a fixed, bodyless, queryless POST and removes caller headers;
 the environment's named Service Binding selects the broker. No public maintenance route or caller-selected
 App, installation, delivery, URL, window, or budget is exposed.
+
+When the Cloud broker saves progress and needs another pass, the route returns 202 with
+`github: { configured: true, scanned, complete: false }`. That pass requests no redeliveries.
+The next hourly call resumes the scan. A failure in any branch still takes precedence and returns 502.
+The broker counts up to 10,000 distinct delivery attempts examined in each pass, including rechecked
+failure candidates. The 24-hour window can span several passes.
 
 GitHub network and response-body reads share at most 40 seconds, shortened to the reconcile route's
 remaining deadline. A timeout cancels the actual request. A quick GitHub failure still lets Gmail and
@@ -179,8 +188,11 @@ Non-empty, failed, unfinished, canceled or excessive empty-chunk streams cannot
 dispatch maintenance. The Worker forwards a fresh request without caller headers
 or body and rejects redirects explicitly because workerd does not support
 `redirect: 'error'`.
-Deploy the qualified private capability before the API consumer through the existing private release
-runbook. The receiving `/mikka/api/webhooks/github` route still requires `GITHUB_WEBHOOK_SECRET` to
+For the initial binding, deploy the qualified private capability before the API consumer through the
+existing private release runbook. For an existing binding, update the API reader first to recognize
+202 progress. An older reader reports that pass as a failure even though it made no retry requests.
+Completed passes keep the existing five fields and per-pass limit.
+The receiving `/mikka/api/webhooks/github` route still requires `GITHUB_WEBHOOK_SECRET` to
 match its GitHub App. The cron Worker continues to hold only its original scheduled-call credentials.
 
 ## Acceptance boundary
