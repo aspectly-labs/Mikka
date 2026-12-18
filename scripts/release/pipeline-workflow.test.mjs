@@ -22,6 +22,31 @@ test('main build completion uses a non-cancelling shared deployment queue and pr
   assert.equal(workflow.jobs['deploy-application'].concurrency, undefined)
 })
 
+for (const [file, firstJob, sourceEvent] of [
+  ['e2b-official-runtime.yml', 'test', 'workflow_dispatch'],
+  ['desktop-release.yml', 'preflight', 'workflow_run'],
+]) test(`${file} allocates its first runner only for a compatible Cloudflare completion or a direct trigger`, async () => {
+  const release = yaml.load(await readFile(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'))
+  const github = { repository: 'aspectly-labs/Mikka', repository_id: '1427517699', repository_owner_id: '359279274',
+    ref: 'refs/heads/main', actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }
+  const starts = context => evaluate(release.jobs[firstJob].if ?? 'true', { github: { ...github, ...context } })
+  const deployment = { event: sourceEvent, path: '.github/workflows/cloudflare-app-deploy.yml', head_branch: 'main',
+    conclusion: 'success', head_repository: { id: 1427517699 } }
+  const completion = patch => ({ event_name: 'workflow_run',
+    event: { repository: { id: 1427517699 }, workflow_run: { ...deployment, ...patch } } })
+  assert.equal(starts(completion({})), true)
+  assert.equal(starts({ ...completion({}), repository: 'alexj11324/Mikka', repository_owner_id: '183887963' }), true)
+  for (const patch of [{ conclusion: 'skipped' }, { conclusion: 'failure' }, { conclusion: 'cancelled' },
+    { event: sourceEvent === 'workflow_run' ? 'workflow_dispatch' : 'workflow_run' }, { event: 'push' },
+    { path: '.github/workflows/other.yml' }, { head_branch: 'other' }, { head_repository: { id: 7 } }])
+    assert.equal(starts(completion(patch)), false, JSON.stringify(patch))
+  assert.equal(starts({ ...completion({}), repository_id: '7' }), false)
+  assert.equal(starts({ ...completion({}), ref: 'refs/heads/other' }), false)
+  assert.equal(starts({ event_name: 'push' }), true)
+  assert.equal(starts({ event_name: 'workflow_dispatch' }), true)
+  if (firstJob === 'preflight') assert.equal(starts({ event_name: 'workflow_dispatch', triggering_actor: 'outsider' }), false)
+})
+
 test('only actual successful same-repository main pushes or explicit recovery acquire staging credentials', () => {
   const job = workflow.jobs.pipeline
   for (const required of ["github.repository_id == '1427517699'", "github.ref == 'refs/heads/main'",
