@@ -21,7 +21,7 @@ export const cloudTemplateModelsSchema = z.object({
   const rows = catalog.machineVariants
   if (!rows) return true
   if (new Set(rows.map(r=>r.templateId)).size !== rows.length || new Set(rows.map(r=>r.kind+'/'+r.size)).size !== rows.length) return false
-  if (rows.some(row => row.templateId === row.kind)) return false
+  if (rows.some(row => cloudTemplateKindSchema.safeParse(row.templateId).success)) return false
   return cloudTemplateKindSchema.options.every(kind => rows.some(r=>r.kind === kind && r.size === 'medium' && r.templateId === catalog.templates[kind].templateId))
 })
 export type CloudModelState = 'ready' | 'cloudModelsUnknown' | 'cloudModelNotReported'

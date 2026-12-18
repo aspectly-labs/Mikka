@@ -52,8 +52,11 @@ test('a bare official machine variant is not additive provenance', () => {
     { kind: 'codex', size: 'medium', templateId: 'codex1', cpuCount: 2, memoryMB: 8192 },
     { kind: 'codex', size: 'small', templateId: 'codex', cpuCount: 1, memoryMB: 4096 },
   ]
-  const withBareVariant = { ...additive, machineVariants }
-  assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(withBareVariant) }), null)
+  for (const templateId of ['codex', 'claude']) {
+    machineVariants[3].templateId = templateId
+    const withBareVariant = { ...additive, machineVariants }
+    assert.equal(cloudTemplateModels({ ...env, MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify(withBareVariant) }), null)
+  }
 })
 
 test('the previous release remains identifiable without accepting an unbound catalogue', () => {

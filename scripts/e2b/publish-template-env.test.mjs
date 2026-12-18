@@ -123,9 +123,11 @@ test('publication emits every verified task hardware tier and refuses inconsiste
   assert.deepEqual(catalogue.machineVariants.find(row => row.kind === 'codex' && row.size === 'small'),
     { kind: 'codex', size: 'small', templateId: 'tpl-codex-small', cpuCount: 1, memoryMB: 4096 })
   assert.equal(catalogue.machineVariants.length, 5)
-  const bareVariant = structuredClone(releaseEvidence)
-  bareVariant.machineVariants[0].templateId = bareVariant.machineVariants[0].baseTemplate
-  assert.throws(() => assertReleaseEvidence({ ...input, releaseEvidence: bareVariant }), /variant_template_invalid/)
+  for (const bareTemplateId of [releaseEvidence.machineVariants[0].baseTemplate, 'desktop']) {
+    const bareVariant = structuredClone(releaseEvidence)
+    bareVariant.machineVariants[0].templateId = bareTemplateId
+    assert.throws(() => assertReleaseEvidence({ ...input, releaseEvidence: bareVariant }), /variant_template_invalid/)
+  }
   releaseEvidence.machineVariants[0].memoryMB = 8192
   assert.throws(() => assertReleaseEvidence(input), /variant_hardware_invalid/)
   releaseEvidence.machineVariants.pop()

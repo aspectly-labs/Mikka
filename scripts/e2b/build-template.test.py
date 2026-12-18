@@ -772,9 +772,10 @@ with fixture.root_file_metadata():
             row = dict(bare_variant['templates'][kind])
             row.update({'machineSize': 'small', 'cpuCount': 1, 'memoryMB': 4096})
             bare_variant['machineVariants'].append(row)
-        bare_variant['machineVariants'][0]['templateId'] = 'claude'
-        with self.assertRaisesRegex(ValueError, 'release_template_invalid claude'):
-            bt.verify_release_evidence(bare_variant)
+        for bare_template_id in ('claude', 'desktop'):
+            bare_variant['machineVariants'][0]['templateId'] = bare_template_id
+            with self.assertRaisesRegex(ValueError, 'release_template_invalid claude'):
+                bt.verify_release_evidence(bare_variant)
 
     def test_release_machine_sizes_require_quota_and_observed_hardware(self):
         self.assertEqual(bt.available_sizes('claude', 8), ['small', 'medium'])
