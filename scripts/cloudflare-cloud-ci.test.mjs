@@ -184,6 +184,10 @@ test('workflow uses public manual main qualification and uploads the single rece
   assert.match(workflow, /name: Qualify the pinned Cloud Services source[\s\S]*run: node scripts\/cloudflare-cloud-ci.mjs build/)
   assert.match(workflow, /name: Verify the Cloud Services qualification\n        run: node scripts\/cloudflare-cloud-ci.mjs verify/)
   assert.match(workflow, /name: Upload the qualification receipt/)
+  const link = workflow.indexOf('uses: ./.github/actions/zero-install-protocol')
+  assert.ok(workflow.indexOf('run: node scripts/cloudflare-cloud-ci.mjs verify') < link &&
+    link < workflow.indexOf('uses: ./.github/actions/cloudflare-registry-credentials'),
+    'Public Registry dependencies must stay out of the nested build and be ready before credential issuance')
   assert.match(workflow, /name: cloud-services-ci-receipt-\$\{\{ github.run_id }}-\$\{\{ github.run_attempt }}/)
   assert.match(workflow, /path: \$\{\{ runner.temp }}\/cloud-services-ci-receipt\/receipt.json\n          if-no-files-found: error/)
   assert.match(workflow, /path: \$\{\{ runner.temp }}\/cloud-services-ci-receipt\/receipt.json\n          if-no-files-found: error\n          retention-days: 90/)
