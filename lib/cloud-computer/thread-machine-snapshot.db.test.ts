@@ -95,7 +95,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
       let bootstrap: { deviceId: string; credential: string } | undefined;
       return {
         sandboxId,
-        files: { read: async () => 'a'.repeat(40), write: async (path: string | UploadedFile[], body: unknown) => { bootstrap = uploadedBootstrap(path, body) ?? bootstrap; } },
+        files: { read: async () => templates.sha, write: async (path: string | UploadedFile[], body: unknown) => { bootstrap = uploadedBootstrap(path, body) ?? bootstrap; } },
         commands: { run: async (command: string) => {
           if (command.includes('mv /home/user/.mikka/bootstrap.next /home/user/.mikka/bootstrap.json')) {
             assert.ok(bootstrap);

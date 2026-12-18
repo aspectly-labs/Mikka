@@ -6,7 +6,7 @@ import { templateModelsFixture } from '../../tests/support/template-models'
 // Real migrations, real run-control stop, fake provider; disposable *_e2e PG on loopback.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
@@ -27,7 +27,15 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
   await createTestDatabase(admin, database, 'template0');
   const target = new URL(url!);
   target.pathname = `/${database}`;
-  const saved = { m: process.env.MIKKA_DATABASE_URL, d: process.env.DATABASE_URL };
+  const saved = {
+    m: process.env.MIKKA_DATABASE_URL,
+    d: process.env.DATABASE_URL,
+    secrets: process.env.WORKSPACE_SECRETS_KEY,
+    byos: process.env.MIKKA_BYOS_ENABLED,
+    litellmUrl: process.env.MIKKA_LITELLM_URL,
+    litellmKey: process.env.MIKKA_LITELLM_MASTER_KEY,
+    e2b: process.env.E2B_API_KEY,
+  };
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   try {
@@ -35,6 +43,11 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
       await pool.query(await readFile(new URL(f, dir), "utf8"));
     process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
+    process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString("hex");
+    process.env.MIKKA_BYOS_ENABLED = "1";
+    process.env.MIKKA_LITELLM_URL = "https://models.example.test/v1";
+    process.env.MIKKA_LITELLM_MASTER_KEY = "synthetic-claim-only";
+    process.env.E2B_API_KEY = "synthetic-thread-stop-e2b-key";
     const db = await import("../db");
     appPool = db.pool;
     const { acknowledgeQueuedThreadStop, ensureThreadMachine, threadMachineProvider } = await import("./thread-machines");
@@ -52,9 +65,49 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'bot','cloud')`, [botDevice, owner]);
     await pool.query(`INSERT INTO agents (id,"userId",harness,name,"deviceId") VALUES ($1,$2,'codex','Fixture',$3)`, [agentId, owner, botDevice]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/fixture/repo')`, [repoId, botDevice, owner]);
-    await pool.query(`INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,'Fixture Bot')`, [botId, workspaceId, owner]);
+    const { seedBoundBot } = await import("../../tests/support/workspace-admin-db");
+    await seedBoundBot(pool, workspaceId, owner, { id: botId, name: "Fixture Bot" });
     await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","sandboxId","operationId","runtimeReady",state,"deviceId") VALUES ($1,$2,'sandbox-bot',$3,true,'running',$4)`, [workspaceId, owner, randomUUID(), botDevice]);
     const actor = { userId: owner, workspaceId } as Parameters<typeof ensureThreadMachine>[1];
+    await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId]);
+    const { addApiKey } = await import("../model-api-keys");
+    const { modelCatalog, resetModelCatalogForTests } = await import("../model-catalog-server");
+    resetModelCatalogForTests();
+    t.after(() => resetModelCatalogForTests());
+    await modelCatalog(async () => Response.json({
+      data: [{ id: "fixture/gateway-model", type: "language", tags: ["tool-use"] }],
+    }));
+    const modelList = (async () => Response.json({ data: [{ id: "key-model-a" }] })) as unknown as typeof fetch;
+    await addApiKey(pool, owner, { provider: "anthropic", apiKey: `sk-ant-${randomBytes(16).toString("hex")}` }, { env: process.env, fetch: modelList });
+    const queueStandaloneRun = async () => {
+      const { writeTransaction } = await import("../operations/write-transaction");
+      const { withProjectResourceLease } = await import("../project-resources/store");
+      const { createThread } = await import("../threads/store");
+      const { queueStandaloneCloud } = await import("../threads/queue-cloud");
+      const { drizzle } = await import("drizzle-orm/node-postgres");
+      const { and, eq, isNull } = await import("drizzle-orm");
+      const { agentRuns } = await import("../db/schema");
+      return withProjectResourceLease(owner, workspaceId, () => writeTransaction(pool, async client => {
+        const tx = drizzle(client);
+        const message = "Inspect";
+        const machine = { kind: "cloud" as const };
+        const model = { id: "key-model-a" };
+        const thread = await createThread(tx, { workspaceId, ownerId: owner, environmentId: null });
+        const input = { userId: owner, workspaceId, threadId: thread.id, environmentId: null, machine, message, model };
+        const { runId } = await queueStandaloneCloud(client, input);
+        const key = `standalone:${randomUUID()}`;
+        const params = { userId: owner, workspaceId, message, machine, environmentId: null, model, repositoryKey: undefined };
+        const [savedRun] = await tx.update(agentRuns).set({
+          dispatchKey: key, dispatchFingerprint: createHash("sha256").update(JSON.stringify(params)).digest("hex"),
+        }).where(and(
+          eq(agentRuns.id, runId), eq(agentRuns.userId, owner), eq(agentRuns.workspaceId, workspaceId),
+          eq(agentRuns.threadId, thread.id), isNull(agentRuns.issueId), isNull(agentRuns.botId),
+          eq(agentRuns.status, "queued"), eq(agentRuns.kind, "implement"),
+        )).returning({ id: agentRuns.id });
+        assert.ok(savedRun, "the production standalone queue admits its own queued run");
+        return { runId, threadId: thread.id };
+      }));
+    };
     const queuedRun = async (withTask = true) => {
       const runId = randomUUID();
       const issueId = withTask ? randomUUID() : null;
@@ -463,10 +516,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
 
     for (const killFails of [false, true]) await t.test(`a cancelled standalone late create keeps only an unacknowledged sandbox visible (${killFails ? 'failed' : 'acknowledged'})`, async () => {
-      const runId = await queuedRun(false);
-      const threadId = randomUUID();
-      await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES ($1,$2,$3)', [threadId, workspaceId, owner]);
-      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [runId, threadId]);
+      const { runId } = await queueStandaloneRun();
       const { provider } = fake(async () => {
         await pool.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=now(),"finishedAt"=now() WHERE id=$1`, [runId]);
         await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now(),"workerLeaseId"=NULL,"workerLeaseUntil"=now(),lifecycle='{"phase":"retire_requested"}'::jsonb WHERE "runId"=$1`, [runId]);
@@ -522,8 +572,17 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
   } finally {
     await appPool?.end();
-    if (saved.m === undefined) delete process.env.MIKKA_DATABASE_URL; else process.env.MIKKA_DATABASE_URL = saved.m;
-    if (saved.d === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = saved.d;
+    for (const [key, value] of Object.entries({
+      MIKKA_DATABASE_URL: saved.m,
+      DATABASE_URL: saved.d,
+      WORKSPACE_SECRETS_KEY: saved.secrets,
+      MIKKA_BYOS_ENABLED: saved.byos,
+      MIKKA_LITELLM_URL: saved.litellmUrl,
+      MIKKA_LITELLM_MASTER_KEY: saved.litellmKey,
+      E2B_API_KEY: saved.e2b,
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     await dropTestDatabase(admin, database, pool);
     await admin.end();
   }
