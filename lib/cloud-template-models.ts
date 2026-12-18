@@ -60,7 +60,8 @@ export function releasedDesktopWorker(templateId: string, env: Record<string, st
 }
 
 /** Only release-gated catalogue IDs identify additive images. Bare official
- * names remain usable for rollback; arbitrary replacement IDs are refused. */
+ * names remain recognizable legacy/self-hosted provenance, never verified
+ * current Cloud allocation provenance; arbitrary replacement IDs are refused. */
 export function cloudTemplateOrigin(templateId: string, env: Record<string, string | undefined> = runtimeEnv()): { kind: CloudTemplateKind; preinstalled: boolean } | null {
   const official = cloudTemplateKindSchema.safeParse(templateId)
   if (official.success) return { kind: official.data, preinstalled: false }

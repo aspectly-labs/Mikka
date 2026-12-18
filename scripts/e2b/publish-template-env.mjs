@@ -113,7 +113,7 @@ export function assertReleaseEvidence({ releaseEvidence, templates, sourceSha, s
   const ids = new Set()
   for (const {kind,suffix,row} of releaseTemplateRows(releaseEvidence)) {
     if ((suffix === kind && row?.templateId !== templates[kind]) || !/^[A-Za-z0-9_-]+$/.test(row?.templateId ?? '')
-      || ids.has(row.templateId) || row.baseTemplate !== kind || row.preinstalled !== true
+      || row.templateId === kind || ids.has(row.templateId) || row.baseTemplate !== kind || row.preinstalled !== true
       || row.public !== true || row.buildStatus !== 'ready' || !row.buildId) fail(`runtime_release_template_invalid ${kind}`)
     ids.add(row.templateId)
     if (!Array.isArray(row.models) || (suffix === kind ? !isDeepStrictEqual(row.models,models?.[kind]) : !hasModels(row.models, REQUIRED_HARNESSES[kind]))) fail(`runtime_release_models_invalid ${kind}`)
