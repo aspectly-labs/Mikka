@@ -38,10 +38,26 @@ let execute: typeof import('./credential-reviews').executeCredentialOperation
 let services: Awaited<ReturnType<typeof startExternalServices>>
 let sandboxId = ''
 const realFetch = globalThis.fetch
+
+// The production E2B client passes an explicit proxy to the SDK. Its test endpoint
+// is loopback-only, so NO_PROXY alone cannot keep a runner's HTTPS proxy out.
+function isolateLoopbackProxy(env: NodeJS.ProcessEnv) {
+  const keys = ['HTTPS_PROXY', 'https_proxy'] as const
+  const saved = keys.map(key => [key, env[key]] as const)
+  for (const key of keys) delete env[key]
+  return () => {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete env[key]
+      else env[key] = value
+    }
+  }
+}
+let restoreProxy: (() => void) | undefined
 const savedE2BEnv = { edition: process.env.MIKKA_EDITION, apiUrl: process.env.E2B_API_URL, sandboxUrl: process.env.E2B_SANDBOX_URL, httpVersion: process.env.E2B_HTTP_VERSION }
 before(async () => {
   process.env.MIKKA_EDITION = 'community'
   services = await startExternalServices()
+  restoreProxy = isolateLoopbackProxy(process.env)
   process.env.E2B_API_URL = services.e2bOptions.apiUrl
   process.env.E2B_SANDBOX_URL = services.e2bOptions.sandboxUrl
   process.env.E2B_HTTP_VERSION = '1.1'
@@ -81,7 +97,8 @@ after(async () => {
     if (value === undefined) delete process.env[key]
     else process.env[key] = value
   }
-  await services.close()
+  restoreProxy?.()
+  await services?.close()
 })
 beforeEach(() => {
   saved = envelope(); authorized = true; consented = true; claimed = true; grants = []; updates = []; requests = 0; leaseCalls = 0
@@ -94,6 +111,17 @@ beforeEach(() => {
     requests++; return Response.json({ resumed: true, operation: 'submit' })
   })
 })
+test('the loopback fixture isolates both HTTPS proxy spellings without changing other caller settings', () => {
+  const poison = 'http://127.0.0.1:9'
+  for (const proxies of [{}, { HTTPS_PROXY: poison }, { https_proxy: poison }, { HTTPS_PROXY: poison, https_proxy: poison }]) {
+    const env: NodeJS.ProcessEnv = { ...proxies, HTTP_PROXY: poison, NO_PROXY: 'localhost' }
+    const original = { ...env }
+    const restore = isolateLoopbackProxy(env)
+    assert.deepEqual(env, { HTTP_PROXY: poison, NO_PROXY: 'localhost' })
+    restore()
+    assert.deepEqual(env, original)
+  }
+})
 test('digest binds the owner, exact nodes, epoch, policy, origin and shown summary', () => {
   const p = plan(), digest = credentialPlanDigest(userId, p)
   const changes = [{ actionId: '32000000-0000-4000-8000-000000000006' }, { targetId: 'other' }, { loaderId: 'other' }, { epoch: 3 }, { permissionVersion: 4 }, { origin: 'https://other.invalid' }, { summary: 'a different action' }, { inputs: [{ backendNodeId: 20, credentialRole: 'password' }] }]
@@ -102,7 +130,10 @@ test('digest binds the owner, exact nodes, epoch, policy, origin and shown summa
   for (const change of [{ origin: 'http://example.invalid' }, { origin: 'https://example.invalid/path' }, { inputs: [{ backendNodeId: 11, credentialRole: 'username' }] }, { operation: 'fill' }, { operation: 'submit' }, { operation: 'clear' }, { arbitrary: 'field' }]) assert.equal(credentialPlanSchema.safeParse({ ...p, ...change }).success, false)
 })
 test('an exact owner-consumed receipt can mint only the bound same-document submission', async () => {
+  const start = services.e2b.requests.length
   assert.deepEqual(await execute(pool, userId, saved), { data: { status: 'resumed' } })
+  assert.ok(services.e2b.requests.slice(start).some(({ method, path }: { method?: string; path: string }) =>
+    method === 'POST' && path.endsWith('/' + sandboxId + '/connect')), 'the SDK must reach the local fixture')
   assert.equal(leaseCalls, 1); assert.equal(grants.length, 1); assert.equal(requests, 1)
   const args = grants[0] as unknown[]
   assert.equal(args[2], 'credential-continuation')
