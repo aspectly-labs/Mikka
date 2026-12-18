@@ -284,11 +284,14 @@ test('CI partitions DB suites across isolated jobs and requires source and daemo
     ['push', '', 'false', true],
   ]) {
     for (const db of ['true', 'false']) {
-      const actual = runInNewContext(expectation, {
-        github: { event_name: event, base_ref: base },
-        needs: { changes: { outputs: { db, mergify_batch: batch } } },
-      })
-      assert.equal(actual, db === 'true' && selected, `${event}/${base}/batch=${batch}/db=${db}`)
+      for (const reused_run of [undefined, '', '42']) {
+        const actual = runInNewContext(expectation, {
+          github: { event_name: event, base_ref: base },
+          needs: { changes: { outputs: { db, mergify_batch: batch, reused_run } } },
+        })
+        assert.equal(actual, db === 'true' && selected && (event !== 'push' || !reused_run),
+          `${event}/${base}/batch=${batch}/db=${db}/proof=${reused_run}`)
+      }
     }
   }
   assert(job('workspace-governance-checks').includes("github.event_name == 'merge_group'"))

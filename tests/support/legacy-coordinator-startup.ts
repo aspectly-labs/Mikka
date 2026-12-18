@@ -1,8 +1,14 @@
 import { z } from 'zod'
+import type { Pool } from 'pg'
 import { AgentKitError } from '@/lib/agent-kit/store'
 import { COORDINATOR_EVENT_KINDS, COORDINATOR_EVENT_TIERS } from '@/lib/db/schema'
 import type { InboxTake } from './legacy-coordinator-store'
 import { runOriginRefSchema, runOriginSchema } from '@/lib/run-origin'
+
+/** Old startup performed this separate read; the negative-control fixture measures it. */
+export async function readLegacyStartupMarker(query: Pick<Pool, 'query'>, ownerId: string, botId: string) {
+  return Boolean((await query.query('SELECT 1 FROM coordinator_bots WHERE "ownerId"=$1 AND "botId"=$2', [ownerId, botId])).rowCount)
+}
 
 /** Only run settings and inbox metadata cross the first startup checkpoint.
  * Credentials, model objects and authorization decisions never enter this receipt. */

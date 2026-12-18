@@ -280,7 +280,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
         id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"botId" uuid,status text,outcome text,"pauseReason" text,"failureDetails" jsonb,
         "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,
         "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false,
-        "agentDefinition" jsonb) ON COMMIT DROP`)
+        "agentDefinition" jsonb, thread_id uuid) ON COMMIT DROP`)
       await history.query(`INSERT INTO agent_runs (id,"userId","workspaceId",status,"retryOf","continuesRunId","questionContinuation","createdAt") VALUES
         ($1,$7,$8,'succeeded',NULL,NULL,NULL,now()-interval '10 seconds'),
         ($2,$7,$8,'running',$1,NULL,NULL,now()-interval '5 seconds'),
@@ -288,7 +288,11 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
         ($4,$7,$9,'running',NULL,$1,NULL,now()),
         ($5,$7,$9,'running',NULL,NULL,jsonb_build_object('originRunId',$1::text),now()),
         ($6,$7,NULL,'running',$1,NULL,NULL,now())`, [root, tail, retry, continued, question, unresolved, ownerId, alpha, beta])
-      for (const runId of [root, tail]) assert.deepEqual(ids(await readRunChain(history, ownerId, runId)), [root, tail])
+      for (const runId of [root, tail]) {
+        const chain = await readRunChain(history, ownerId, runId)
+        assert.deepEqual(ids(chain), [root, tail])
+        assert.equal(chain?.threadId, undefined)
+      }
       assert.deepEqual(await resolveStopTargets(history, ownerId, root), { kind: 'stop', runIds: [tail], latestRunId: tail })
       for (const runId of [retry, continued, question]) assert.deepEqual(ids(await readRunChain(history, ownerId, runId)), [runId])
       assert.equal(await readRunChain(history, ownerId, unresolved), null)

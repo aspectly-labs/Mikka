@@ -7,6 +7,9 @@ export const TRIAGE_RETRY_COOLDOWN_MS = 15_000
 export const TRIAGE_BATCH_BUDGET_MS = 10_000
 export const TRIAGE_ATTEMPTS_PER_WAKE = 2
 export const TRIAGE_MODEL_CALLS_PER_WAKE = 8
+/** Refusals of the chat's shared billing/admission scope, not of one event: every
+ * later call in the same wake would pay the same admission reads to be refused again. */
+const SCOPE_REFUSALS: ReadonlySet<DecisionFailureReason> = new Set(['billing_scope_missing', 'litellm_not_configured', 'admission_refused', 'billing_refused'])
 
 export interface TriageBatchEvent {
   id: string
@@ -63,6 +66,7 @@ export async function runTriageBatch<T extends TriageBatchEvent>(
 ): Promise<TriageBatchOutcome> {
   const outcome: TriageBatchOutcome = { classified: [], pending: [], stale: [], unattempted: [] }
   let remainingCalls = TRIAGE_MODEL_CALLS_PER_WAKE
+  let scopeRefused = false
   for (const event of events) {
     if (event.kind === 'user_message') {
       const applied = await dependencies.deliverUser(event)
@@ -82,7 +86,7 @@ export async function runTriageBatch<T extends TriageBatchEvent>(
       outcome.classified.push(event.id)
       continue
     }
-    if (signal.aborted || remainingCalls === 0 || dependencies.canClassify?.() === false) { outcome.unattempted.push(event.id); continue }
+    if (signal.aborted || remainingCalls === 0 || scopeRefused || dependencies.canClassify?.() === false) { outcome.unattempted.push(event.id); continue }
     // Claim before inference. A later wake can advance past a slow event even
     // if this process exits before receiving or persisting its model response.
     const attemptedAt = await dependencies.claim(event)
@@ -99,7 +103,8 @@ export async function runTriageBatch<T extends TriageBatchEvent>(
       if (hasReceipt(judgment)) dependencies.observe?.(event, judgment, 'received')
       if (hasObservation(judgment)) break
       await dependencies.recordFailure?.(event, attemptedAt, judgment.errorReason ?? 'decision_unavailable')
-      if (failedCompletion) break
+      if (judgment.errorReason && SCOPE_REFUSALS.has(judgment.errorReason)) scopeRefused = true
+      if (failedCompletion || scopeRefused) break
     }
     let completion: TriageCompletion
     if (!signal.aborted && hasObservation(judgment)) completion = judgment

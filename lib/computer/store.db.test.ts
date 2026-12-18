@@ -2,7 +2,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { Pool } from 'pg'
+import { getTableColumns, is, SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { escapeIdentifier, escapeLiteral, Pool } from 'pg'
+import { agentRuns } from '../db/schema'
 import { bindFixtureAppDatabase, bindFixtureWorkspaceDatabase, createFixtureWorkspaceTables } from '../../tests/helpers/workspace-database'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { builtinGateway } from '../builtin-gateway/runtime'
@@ -122,12 +125,36 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
       CREATE TABLE thread_title_settings ("userId" text, "workspaceId" uuid, instructions text, triggers text);
       CREATE TABLE artifacts (id uuid PRIMARY KEY, "userId" text, "workspaceId" uuid, "runId" uuid, "issueId" uuid);
       CREATE TABLE coordinator_sessions ("userId" text, "botId" uuid);
-      CREATE TABLE coordinator_bots ("botId" uuid);
       ALTER TABLE agent_runs ADD COLUMN IF NOT EXISTS "continuesRunId" uuid, ADD COLUMN IF NOT EXISTS "retryOf" uuid,
         ADD COLUMN IF NOT EXISTS "questionContinuation" jsonb`)
-    for (const name of ['20261110150005_resource_acl.sql', '20261120185516_typed_setting_values.sql']) {
+    for (const name of ['20261101140000_coordinator_bots.sql', '20261110150005_resource_acl.sql', '20261120185516_typed_setting_values.sql',
+      '20261120044753_environment_default_machine_size.sql', '20261122005825_environment_instructions.sql',
+      '20261206190808_thread_first_additive_schema.sql', '20261217175937_unify_bot_environment_rules.sql']) {
       await pool.query(await readFile(new URL('../../drizzle/' + name, import.meta.url), 'utf8'))
     }
+    // This suite intentionally has an isolated partial APP schema. Drizzle's
+    // queue INSERT names every Run column, including defaulted fields. Use the
+    // actual schema for those missing fields rather than shadowing a full Run table.
+    const dialect = new PgDialect()
+    const { rows: present } = await pool.query<{ attname: string }>(`SELECT attname FROM pg_attribute
+      WHERE attrelid='agent_runs'::regclass AND attnum>0 AND NOT attisdropped`)
+    const names = new Set(present.map(({ attname }) => attname))
+    const missing = Object.values(getTableColumns(agentRuns)).filter(column => !names.has(column.name))
+    if (missing.length) await pool.query(`ALTER TABLE agent_runs ${missing.map(column => {
+      const value = column.default
+      const provision = value === undefined ? '' : ` DEFAULT ${is(value, SQL) ? dialect.sqlToQuery(value).sql : typeof value === 'string' ? escapeLiteral(value) : String(value)}`
+      return `ADD COLUMN ${escapeIdentifier(column.name)} ${column.getSQLType()}${provision}`
+    }).join(', ')}`)
+    // The Computer API now uses the same full Bot creation service as web/mobile.
+    await pool.query(`CREATE TABLE workspace_settings ("workspaceId" uuid PRIMARY KEY, "defaultModel" text, "defaultRepository" text);
+      ALTER TABLE bots ADD COLUMN IF NOT EXISTS "publicRole" text DEFAULT '', ADD COLUMN IF NOT EXISTS instructions text DEFAULT '',
+        ADD COLUMN IF NOT EXISTS color text, ADD COLUMN IF NOT EXISTS shape text, ADD COLUMN IF NOT EXISTS model text,
+        ADD COLUMN IF NOT EXISTS repository text, ADD COLUMN IF NOT EXISTS alias text, ADD COLUMN IF NOT EXISTS "crewTarget" jsonb,
+        ADD COLUMN IF NOT EXISTS "defaultAgent" text, ADD COLUMN IF NOT EXISTS "defaultProfileId" uuid,
+        ADD COLUMN IF NOT EXISTS "runsOn" jsonb, ADD COLUMN IF NOT EXISTS "monthlyCreditLimit" integer,
+        ADD COLUMN IF NOT EXISTS "updatedAt" timestamptz DEFAULT now()`)
+    await pool.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,"createdBy","updatedBy")
+      VALUES ($1,$2,'Shared environment','{}',$3,$3)`, [randomUUID(), actor.workspaceId, actor.userId])
     const store = new ComputerStore(pool, runtime)
     const bot = await store.createBot(actor, 'Desktop')
     const computer = createComputerHandler(store, async () => actor)

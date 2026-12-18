@@ -1,7 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { readRunChain } from './run-chain'
-import { readThreadCost, type ThreadCost } from './thread-cost'
+import { readThreadCostWithChain, type ThreadCost } from './thread-cost'
 import { readThreadMachinePlacement } from './thread-machine-view'
 import { readContextUsage } from './context-usage-read'
 import { catalogIdFor, catalogModel, type CatalogModel } from './model-catalog'
@@ -52,10 +51,9 @@ export async function readThreadSummary(
   pool: Pick<Pool, 'query'>,
   input: { ownerId: string; workspaceId: string; runId: string; catalogue: readonly CatalogModel[] },
 ): Promise<ThreadSummary | null> {
-  const cost = await readThreadCost(pool, { ownerId: input.ownerId, workspaceId: input.workspaceId, runId: input.runId, groupBy: 'thread' })
-  if (!cost) return null
-  const chain = await readRunChain(pool, input.ownerId, cost.threadId)
-  if (!chain) return null
+  const result = await readThreadCostWithChain(pool, { ...input, groupBy: 'thread' })
+  if (!result) return null
+  const { cost, chain } = result
   const runIds = chain.attempts.map(attempt => attempt.runId)
 
   const [placement, usage, { rows: repoRows }] = await Promise.all([

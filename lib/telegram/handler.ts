@@ -10,7 +10,7 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { readEnv } from '@/lib/env/server'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
-import { coordinatorBot } from '@/lib/coordinator/coordinator-bot'
+import { coordinatorBot, personalWorkspaceId } from '@/lib/coordinator/coordinator-bot'
 import { userMessageEvent } from '@/lib/coordinator-events'
 import { coordinatorEnabled } from '@/lib/coordinator/wake'
 import { wakeCoordinatorAfterCommit } from '@/lib/coordinator/wake-after-commit'
@@ -305,12 +305,12 @@ async function handleTelegramMessage(input: {
     await input.post(t('connect'))
     return
   }
-  // A Telegram message enters the person's Coordinator chat: its bot row is resolved here, before the transaction.
-  // A Telegram link names a person and no workspace, so it is the personal workspace's Coordinator.
-  const coordinator = await coordinatorBot(link.userId, null)
-  const result = await withTaskWorkspace(link.userId, coordinator.workspaceId, () => db.transaction(async tx => {
+  // Commands operate on Tasks in the linked person's workspace. Only chat messages need a Bot.
+  const coordinator = command ? null : await coordinatorBot(link.userId, null)
+  const workspaceId = coordinator?.workspaceId ?? await personalWorkspaceId(link.userId)
+  const result = await withTaskWorkspace(link.userId, workspaceId, () => db.transaction(async tx => {
     const conversation = await ensureConversation(tx, input.threadId, link.userId)
-    if (command) return handleCommand(tx, conversation, link.userId, coordinator.workspaceId, command, t)
+    if (command) return handleCommand(tx, conversation, link.userId, workspaceId, command, t)
     const detail = input.text.trim()
     if (conversation.draftTitle) {
       if (!detail) return t('textDetailsRequired')
@@ -322,7 +322,7 @@ async function handleTelegramMessage(input: {
     }
     if (!detail) return t('coordinatorMessageRequired')
     if (detail.length > 10_000) return t('coordinatorMessageTooLong')
-    if (!await coordinatorEnabled(link.userId, coordinator.botId)) return t('coordinatorUnavailable')
+    if (!coordinator || !await coordinatorEnabled(link.userId, coordinator.botId)) return t('coordinatorUnavailable')
     if (input.messageId === null) return t('messageUnavailable')
     await recordCoordinatorEvent(tx, userMessageEvent(link.userId, detail, {
       botId: coordinator.botId,

@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, asc, count, desc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { agentRuns, bots, issues, users, githubRepositoryInstallations, WORKSPACE_BOT_MODELS, workspaceSettings, type WorkspaceBotModel } from '@/lib/db/schema'
@@ -92,9 +92,8 @@ export interface WorkspaceBotView {
 
 /** Every bot in the workspace with its live thread count. Any active member may read it. */
 export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotView[]> {
-  const isCoordinator = sql<boolean>`exists (select 1 from coordinator_bots cb where cb."botId" = ${bots.id})`
   const [rows, names] = await Promise.all([
-    db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, ownerId: bots.ownerId, model: bots.model, repository: bots.repository, environmentId: bots.environmentId, coordinator: isCoordinator })
+    db.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, ownerId: bots.ownerId, model: bots.model, repository: bots.repository, environmentId: bots.environmentId })
       .from(bots).where(eq(bots.workspaceId, workspaceId)).orderBy(asc(bots.createdAt)),
     workspaceDb.select({ userId: workspaceMembers.userId, name: workspaceMembers.name }).from(workspaceMembers).where(eq(workspaceMembers.workspaceId, workspaceId)),
   ])
@@ -103,8 +102,7 @@ export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotVi
     .where(and(inArray(agentRuns.botId, rows.map(row => row.id)), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]))).groupBy(agentRuns.botId)
   const threads = new Map(live.map(row => [row.botId, row.total]))
   const owners = new Map(names.map(row => [row.userId, row.name]))
-  // Coordinator is workspace-level (environmentId = null); only resolve Environments for standard Bots.
-  const environmentIds = [...new Set(rows.flatMap(row => !row.coordinator && row.environmentId ? [row.environmentId] : []))]
+  const environmentIds = [...new Set(rows.flatMap(row => row.environmentId ? [row.environmentId] : []))]
   const environments = new Map((environmentIds.length ? (await workspaceDb.execute<{ id: string; first: string | null }>(sql`select id,configuration->'repositoryKeys'->>0 as first
     from workspace_environments where "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace' and id in (${sql.join(environmentIds.map(id => sql`${id}::uuid`), sql`,`)})`)).rows : []).map(row => [row.id, row.first]))
   return rows.map(row => projectWorkspaceBotRow({
@@ -115,7 +113,6 @@ export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotVi
     ownerId: row.ownerId,
     ownerName: row.ownerId === null ? null : owners.get(row.ownerId) ?? null,
     model: row.model,
-    coordinator: row.coordinator,
     environmentId: row.environmentId,
     hasLiveEnvironment: Boolean(row.environmentId && environments.has(row.environmentId)),
     environmentRepository: row.environmentId ? environments.get(row.environmentId) ?? null : null,
@@ -184,7 +181,7 @@ export async function listBotThreadsFor(viewerId: string, workspaceId: string, i
     threadTitle: sql<string | null>`case when ${agentRuns.userId}=${viewerId} then ${agentRuns.title} end`.as('threadTitle'),
     // The prompt leaves the database only for the viewer's own chat runs.
     prompt: sql<string | null>`case when ${agentRuns.issueId} is null and ${agentRuns.userId} = ${viewerId} then ${agentRuns.prompt} end`.as('prompt'),
-  }).from(agentRuns).where(and(eq(agentRuns.botId, botId), eq(agentRuns.workspaceId, workspaceId))))
+  }).from(agentRuns).where(and(eq(agentRuns.botId, botId), eq(agentRuns.workspaceId, workspaceId), isNull(agentRuns.deletedAt))))
   const threads = db.$with('bot_threads').as(db.with(runs).selectDistinctOn([runs.threadId], {
     threadTitle: runs.threadTitle, threadId: runs.threadId, runId: runs.id, issueId: runs.issueId, ownerId: runs.ownerId, status: runs.status,
     lastActivity: sql<Date>`max(${runs.activity}) over (partition by ${runs.threadId})`.as('lastActivity'),

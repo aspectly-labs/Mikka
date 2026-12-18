@@ -120,7 +120,7 @@ export async function searchThreadReferences(
       // A code's matches first, then the title search's; each task once, eight at most.
       ...[...coded, ...tasks?.items.map(item => ({ kind: 'task' as const, id: item.id, title: [item.identifier, item.title].filter(Boolean).join(' ') })) ?? []]
         .filter((item, index, all) => all.findIndex(other => other.id === item.id) === index).slice(0, 8),
-      ...threads?.items.slice(0, 8).map(item => ({ kind: 'thread' as const, id: item.id, title: item.title,
+      ...threads?.items.slice(0, 8).map(item => ({ kind: 'thread' as const, id: item.threadId ?? item.id, title: item.title,
         ...(item.kind === 'chat' ? { conversationKind: 'chat' as const } : {}) })) ?? [],
       ...prs,
       ...botRows?.filter(bot => !needle || bot.name.toLowerCase().replace(/ς/g, 'σ').includes(needle)).slice(0, 8)

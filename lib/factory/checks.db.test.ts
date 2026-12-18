@@ -1,3 +1,4 @@
+import { seedBoundBot } from '../../tests/support/workspace-admin-db';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { syncFactoryPresentation } from './stage-progress';
@@ -157,7 +158,7 @@ test(
       const coordinatorBot = randomUUID();
       const createFactoryQuestions: typeof rawQuestions = (...args) =>
         bindFactoryQuestionsWorkspace(args[0], rawQuestions(...args), coordinatorBot);
-      await db.query(`INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,'owner','Coordinator')`,[coordinatorBot,billingWorkspaceId]);
+      await seedBoundBot(db, billingWorkspaceId, 'owner', { id: coordinatorBot, name: 'Coordinator' });
       await db.query(`INSERT INTO coordinator_bots("ownerId","workspaceId","botId") VALUES('owner',$1,$2)`,[billingWorkspaceId,coordinatorBot]);
       const usage = new HostedUsageStore(db);
       await usage.verify(billingWorkspaceId, "synthetic-factory-customer", `factory-${billingWorkspaceId}`);
@@ -1587,9 +1588,11 @@ test(
         const { rows: [prior] } = await db.query('SELECT * FROM agent_runs WHERE id=$1',[original.runId]);
         const childId = randomUUID();
         const definition = (await import('../agent-kit/worker')).apiKeyWorkerDefinition(prior.agentDefinition, prior.prompt, { keyId: randomUUID(), model: prior.agentDefinition.model ?? 'gpt-5' });
-        await db.query(`UPDATE agent_runs SET status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id]);
-        await db.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf")
-          SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"baseBranch",$3,id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
+        const originalThreadId = randomUUID();
+        await db.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [originalThreadId,prior.workspaceId,prior.issueId]);
+        await db.query(`UPDATE agent_runs SET thread_id=$2,status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id,originalThreadId]);
+        await db.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",thread_id)
+          SELECT $2,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"baseBranch",$3,id,thread_id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
         await reconcile("owner");
         const snapshot = await state(pending.task.id);
         assert.equal(snapshot.task.stage,stage);assert.equal(snapshot.task.status,'running');
@@ -1597,8 +1600,14 @@ test(
         assert.equal(snapshot.attempts.at(-1)!.runId,childId);
         const assignmentTx = await db.connect();
         try { const assignment = await factoryCheckAssignment(assignmentTx,'owner',childId);assert.equal(assignment.baseBranch,prior.baseBranch); } finally { assignmentTx.release(); }
-        const { rows: [child] } = await db.query('SELECT "retryOf","sessionId" FROM agent_runs WHERE id=$1',[childId]);
+        const { rows: [child] } = await db.query('SELECT "retryOf","sessionId",thread_id FROM agent_runs WHERE id=$1',[childId]);
         assert.equal(child.retryOf,null);assert.equal(child.sessionId,null);
+        assert.ok(child.thread_id);
+        assert.notEqual(child.thread_id,originalThreadId);
+        const { readOwnedThread } = await import('../thread-lifecycle-owner');
+        const actor = { ownerId: 'owner', workspaceId: prior.workspaceId };
+        assert.equal((await readOwnedThread(db, { ...actor, runId: originalThreadId }))?.latestRunId, prior.id);
+        assert.equal((await readOwnedThread(db, { ...actor, runId: child.thread_id }))?.latestRunId, childId);
       });
       for (const race of ["cancel", "access-loss"] as const)
         await t.test(`dispatch blocked observation cannot overwrite ${race}`, async () => {
@@ -3450,7 +3459,7 @@ test(
             await db.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Fresh check',$2,true,now(),now())`, [userId, `${userId}@example.invalid`]);
             await db.query('INSERT INTO mikka_workspaces(id,"userId",name,slug) VALUES($1,$2,\'Fresh check\',$3)', [workspaceId, userId, `fresh-${workspaceId}`]);
             await db.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,'Fresh check',$3,'admin','active')`, [workspaceId, userId, `${userId}@example.invalid`]);
-            await db.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Fresh task Bot\')', [botId, workspaceId, userId]);
+            await seedBoundBot(db, workspaceId, userId, { id: botId, name: 'Fresh task Bot' });
             await setE2BKey(userId, workspaceId, { apiKey: `e2b-offline-fixture-${randomUUID()}` }, { verify: async () => ({ ok: true }) });
             const key = await addApiKey(db, userId, { provider: 'deepseek', apiKey: `sk-offline-fixture-${randomUUID()}` },
               { fetch: (async () => Response.json({ data: [{ id: 'deepseek-flash' }] })) as typeof fetch });
@@ -3459,7 +3468,7 @@ test(
             const runtime = await ensureBotCloudRuntime(db, actor, botId, { harness: 'codex' });
             assert.ok(runtime);
             const otherBot = randomUUID();
-            await db.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Other owned Bot\')', [otherBot, workspaceId, userId]);
+            await seedBoundBot(db, workspaceId, userId, { id: otherBot, name: 'Other owned Bot' });
             assert.ok(await ensureBotCloudRuntime(db, actor, otherBot, { harness: 'codex' }));
             const parent = async () => (await db.query(`SELECT to_jsonb(m) AS machine,to_jsonb(d) AS device FROM cloud_machines m JOIN devices d ON d.id=m."deviceId"
               WHERE m."ownerId"=$1 AND m."workspaceId"=$2`, [userId, workspaceId])).rows[0];
@@ -3705,4 +3714,3 @@ test('isolated PG: producer command records bind owner/session/candidate and ret
     await admin.end()
   }
 })
-

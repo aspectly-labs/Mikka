@@ -115,8 +115,14 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   }
   assert.equal(first.leadUserId, accounts.peer.userId)
   assert.deepEqual([...first.memberIds].sort(), [accounts.owner.userId, accounts.peer.userId].sort())
-  first = await projectResult(accounts.peer, 'projects.setProjectIssues', { id: first.id, workspaceId, revision: first.revision, issueIds: [taskA.id] })
-  second = await projectResult(accounts.owner, 'projects.setProjectIssues', { id: second.id, workspaceId, revision: second.revision, issueIds: [peerTask.id] })
+  await denied(accounts.owner, 'projects.setProjectIssues', [{ id: first.id, workspaceId, revision: first.revision, issueIds: [taskA.id] }], ['desktop_rpc_action_unknown'])
+  assert.deepEqual(await relations(), [], 'retired bulk membership does not write')
+  for (const [account, issue, destination] of [[accounts.peer, taskA, first], [accounts.owner, peerTask, second]]) {
+    const { revision } = await task(account, issue.id)
+    const result = await successful(account, 'projects.moveIssueToProject', { workspaceId, issueId: issue.id, revision, projectId: destination.id })
+    assert.equal(result.issue?.projectId, destination.id)
+  }
+  first = await project(first.id); second = await project(second.id)
   assert.equal((await task(accounts.peer, taskA.id)).projectId, first.id)
   assert.equal((await task(accounts.owner, peerTask.id)).projectId, second.id)
   first = await projectResult(accounts.peer, 'projects.updateProjectProperties', { id: first.id, workspaceId, revision: first.revision, changes: { name: `${marker} renamed` } })
@@ -135,8 +141,6 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   const bound = await relations()
   assert.deepEqual(bound.map(row => row.projectId), [first.id, first.id])
   assert.ok(bound.every(row => row.workspaceId === workspaceId))
-  await denied(accounts.owner, 'projects.setProjectIssues', [{ id: second.id, workspaceId, revision: second.revision, issueIds: [taskA.id] }], ['projectIssueAlreadyLinked'])
-  assert.deepEqual(await relations(), bound)
 
   await switchTo(accounts.owner, b.workspaceId)
   assert.ok(!(await rpc(accounts.owner, 'projects.listProjects')).some(row => [first.id, second.id].includes(row.id)))
@@ -144,11 +148,11 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   await denied(accounts.owner, 'projects.updateProjectProperties', [{ id: first.id, revision: first.revision, changes: { name: `${marker} forbidden` } }], ['projectNotFound'])
   await denied(accounts.peer, 'projects.listWorkspaceProjects', [b.workspaceId], ['workspaceAccessDenied'])
   await denied(accounts.peer, 'project-resources.listProjectResources', [b.workspaceId, first.id], ['workspaceAccessDenied'])
-  await denied(accounts.peer, 'projects.setProjectIssues', [{ id: first.id, workspaceId, revision: first.revision, issueIds: [taskB.id] }], ['issueNotFound'])
+  await denied(accounts.peer, 'projects.moveIssueToProject', [{ issueId: taskB.id, workspaceId, revision: 1, projectId: first.id }], ['issueNotFound'])
   assert.deepEqual(await projectState(first.id), beforeForeign)
   assert.deepEqual(await relations(), bound)
   await switchTo(accounts.owner, workspaceId)
-  await denied(accounts.owner, 'projects.setProjectIssues', [{ id: first.id, workspaceId, revision: first.revision, issueIds: [personalTask.id] }], ['issueNotFound'])
+  await denied(accounts.owner, 'projects.moveIssueToProject', [{ issueId: personalTask.id, workspaceId, revision: 1, projectId: first.id }], ['issueNotFound'])
   assert.deepEqual(await relations(), bound)
   await evidence('same-name Projects retain separate UUIDs; shared members edit stable lead/member IDs; Task moves and Project rename use canonical IDs; foreign and personal Task attachment is refused without writes')
 
@@ -159,7 +163,12 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.equal(initialResources.policy.mode, 'inherit')
   // The Project -> repository -> environment bindings are retired (decision 2026-11-26-0110 rule 5).
   const emptyResources = { workspaceId, projectId: first.id, revision: first.revision, repositories: [], environmentIds: [], defaultEnvironmentId: null }
-  await denied(accounts.owner, 'project-resources.saveProjectResources', [emptyResources], ['projectBindingsRetired'])
+  await denied(accounts.owner, 'project-resources.saveProjectResources', [emptyResources], ['desktop_rpc_action_unknown'])
+  await denied(accounts.owner, 'project-resources.setProjectDefaultEnvironment', [{ workspaceId, projectId: first.id, revision: first.revision, environmentId: null }], ['desktop_rpc_action_unknown'])
+  const retiredRepoWrite = await accounts.owner.request(`/api/workspaces/${workspaceId}/projects/${first.id}/repos`, {
+    method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ repos: [] }),
+  })
+  assert.equal(retiredRepoWrite.status, 404, 'the old Project repository writer is not routed')
   const repoA = `v2/github.com/mikka-acceptance/${marker}-a`, repoB = `v2/github.com/mikka-acceptance/${marker}-b`
   const config = { runtime: 'any', harness: 'any', variables: { DOMAIN_ACCEPTANCE: 'configured' }, secretIds: [], repositoryKeys: [repoA] }
   const repositories = [{ key: repoA, clone: 'start', baseBranch: 'main', primary: true }, { key: repoB, clone: 'demand', baseBranch: 'develop', primary: false }]
@@ -243,7 +252,6 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.deepEqual(first.properties, beforeArchive.properties)
   const archivedState = await projectState(first.id)
   await denied(accounts.owner, 'projects.updateProjectProperties', [{ id: first.id, workspaceId, revision: first.revision, changes: { name: `${marker} forbidden archive edit` } }], ['projectArchived'])
-  await denied(accounts.owner, 'project-resources.saveProjectResources', [{ ...emptyResources, revision: first.revision }], ['projectBindingsRetired'])
   await denied(accounts.owner, 'projects.deleteProject', [{ id: first.id, workspaceId, revision: first.revision, confirmation: first.name }], ['projectDeleteNotEmpty'])
   assert.deepEqual(await projectState(first.id), archivedState)
   assert.deepEqual(await resourceRead(), resourcesBeforeArchive)

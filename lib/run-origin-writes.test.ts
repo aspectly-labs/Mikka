@@ -98,7 +98,7 @@ test('every production agent_runs insert writes origin', () => {
   for (const { file, text } of productionSources()) {
     const markers: number[] = []
     for (let index = text.indexOf('.insert(agentRuns)'); index !== -1; index = text.indexOf('.insert(agentRuns)', index + 1)) markers.push(index)
-    for (const match of text.matchAll(/INSERT\s+INTO\s+agent_runs\b/gi)) if (match.index !== undefined) markers.push(match.index)
+    for (const match of text.matchAll(/INSERT\s+INTO\s+(?:agent_runs\b|\$\{agentRuns\})/gi)) if (match.index !== undefined) markers.push(match.index)
     for (const marker of markers.sort((a, b) => a - b)) {
       inserts++
       const drizzle = text.startsWith('.insert(agentRuns)', marker)

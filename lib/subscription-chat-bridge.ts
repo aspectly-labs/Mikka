@@ -7,7 +7,7 @@ import { stepIdentity } from './model-call-timing'
 import { db, pool } from './db'
 import { claimSubscriptionUsage, finishSubscriptionUsage, type ModelReceipt } from './model-gateway/ledger'
 import { SUBSCRIPTION_CHAT_CALL_HEADER } from './model-gateway/litellm-client'
-import { readRunChain } from './run-chain'
+import { readExecutionThreadId } from './thread-lifecycle-owner'
 import { BACKEND_FAILURES, GENERATION_FAILURES, PRIVATE_FAILURES } from './subscription-generation-diagnostics'
 import { chatEnvelopeSchema, SUBSCRIPTION_CHAT_MAX_BYTES, verifySubscriptionChat } from './subscription-chat-ticket'
 import { subscriptionRuntime } from './subscription-runtime'
@@ -109,7 +109,7 @@ export async function streamSubscriptionChat(
     catch (error) {
       return new Response(errorFrame(error), { headers })
     }
-    const threadId = use.runId ? (await readRunChain(pool, use.ownerId, use.runId))?.rootRunId : null
+    const threadId = use.runId ? await readExecutionThreadId(pool, { ...use, runId: use.runId }) : null
     if (use.runId && !threadId) return deny(403)
     if (!await claimSubscriptionUsage(db, { ...use, id: callId, model, threadId: threadId ?? null })) return deny(409)
     const reader = admitted.start().getReader()

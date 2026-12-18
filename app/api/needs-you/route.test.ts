@@ -4,8 +4,8 @@ import { before, beforeEach, mock, test } from 'node:test'
 let signedIn = true, reads = 0
 const identity = { id: 'owner' }
 const items = [
-  { kind: 'approval', threadId: null, createdAt: '2026-11-22T10:00:00.000Z', detail: 'send_email' },
-  { kind: 'question', threadId: '10000000-0000-4000-8000-000000000001', createdAt: '2026-11-22T11:00:00.000Z', detail: 'pr_review' },
+  { kind: 'question', issueId: '20000000-0000-4000-8000-000000000001', threadId: null, createdAt: '2026-11-22T10:00:00.000Z', detail: 'question' },
+  { kind: 'limit', issueId: null, threadId: '10000000-0000-4000-8000-000000000001', createdAt: '2026-11-22T11:00:00.000Z', detail: 'quota_exhausted' },
 ]
 mock.module(new URL('../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async () => signedIn ? { user: identity } : null } } } })
 mock.module(new URL('../../../lib/needs-you.ts', import.meta.url).href, { namedExports: { listNeedsYou: async (user: { id: string }) => { assert.equal(user.id, identity.id); reads++; return items } } })

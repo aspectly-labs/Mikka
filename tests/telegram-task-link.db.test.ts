@@ -26,6 +26,7 @@ test('Telegram /link resolves stable and historical task identity inside the cur
     getTranslations: async () => Object.assign((key: string, values?: Record<string, unknown>) => JSON.stringify({ key, ...values }), { has: () => true }) } })
   const coordinator = await import('../lib/coordinator/coordinator-bot')
   mock.module('../lib/coordinator/coordinator-bot', { namedExports: { ...coordinator,
+    personalWorkspaceId: async (ownerId: string) => { assert.equal(ownerId, viewer); return workspace.id },
     coordinatorBot: async (ownerId: string, requestedWorkspace: string | null) => {
       assert.equal(ownerId, viewer)
       assert.equal(requestedWorkspace, null)

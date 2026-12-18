@@ -22,7 +22,10 @@ under `app/`.
 
 ## Tools
 
-`get_issue` also returns the issue's project, labels, assignee and relations.
+`get_issue` also returns labels, the assignee, the Agent Delegate, and relations.
+The OAuth create/update tools do not accept legacy Project arguments. The
+separate native tool schema still feeds its existing receipt hash, so an
+old native call containing `confirmAccess` is not re-keyed on replay.
 Writes run the app's own server actions inside `actAs` (`lib/acting-user.ts`),
 so an agent gets the same validation and access checks as the UI; a refused
 write returns the action's error code (`issueNotFound`, `issueParentCycle`…).
