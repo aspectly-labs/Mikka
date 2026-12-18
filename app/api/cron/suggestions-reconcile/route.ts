@@ -39,9 +39,16 @@ const handleGET = defineRoute(
       : { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 }
     const officialGitHubRelay = relay.status === 'fulfilled' ? relay.value
       : { enabled: true, claimed: 0, delivered: 0, failed: 1, deferred: 0, expired: 0, purged: 0 }
-    const outcome = { suggestions: suggestions.status === 'fulfilled' ? 'ok' : 'failed', factoryMonitor: sweep.status === 'fulfilled' ? 'ok' : 'failed', officialGitHubRelay: relay.status === 'fulfilled' ? 'ok' : 'failed' }
-    const failed = !result || Object.values(result.failed).some(Boolean) || result.github?.errors || factoryMonitor.failed || officialGitHubRelay.failed
-    const status = failed ? 502 : !result.github?.configured ? 503 : 200
+    const github = result?.github
+    const deferred = github && 'complete' in github
+    const outcome = {
+      suggestions: suggestions.status === 'rejected' ? 'failed' : deferred ? 'deferred' : 'ok',
+      factoryMonitor: sweep.status === 'fulfilled' ? 'ok' : 'failed',
+      officialGitHubRelay: relay.status === 'fulfilled' ? 'ok' : 'failed',
+    }
+    const failed = !result || Object.values(result.failed).some(Boolean) || (github && 'errors' in github && github.errors)
+      || factoryMonitor.failed || officialGitHubRelay.failed
+    const status = failed ? 502 : !github?.configured ? 503 : deferred ? 202 : 200
     recordOutcome(suggestions, sweep, relay, status)
     return Response.json({ ...result, factoryMonitor, officialGitHubRelay, outcome }, {
       status,
@@ -55,14 +62,14 @@ function recordOutcome(
   suggestions: PromiseSettledResult<ReconcileResult>,
   sweep: PromiseSettledResult<Awaited<ReturnType<typeof runFactoryMonitorCron>>>,
   relay: PromiseSettledResult<OfficialRelayRecoveryResult>,
-  status: 200 | 502 | 503,
+  status: 200 | 202 | 502 | 503,
 ): void {
   try {
     const span = trace.getActiveSpan()
     if (!span?.isRecording()) return
     const prefix = 'mikka.cron.suggestions_reconcile.'
     const attributes: Attributes = {
-      [prefix + 'result']: status === 502 ? 'failed' : status === 503 ? 'unconfigured' : 'ok',
+      [prefix + 'result']: { 200: 'ok', 202: 'deferred', 502: 'failed', 503: 'unconfigured' }[status],
       [prefix + 'suggestions_settlement']: suggestions.status,
       [prefix + 'factory_settlement']: sweep.status,
       [prefix + 'relay_settlement']: relay.status,
@@ -78,7 +85,7 @@ function recordOutcome(
       }
       if (github) {
         if (typeof github.configured === 'boolean') attributes[prefix + 'github_configured'] = github.configured
-        if (Number.isSafeInteger(github.errors) && github.errors >= 0) attributes[prefix + 'github_errors'] = github.errors
+        if ('errors' in github && Number.isSafeInteger(github.errors) && github.errors >= 0) attributes[prefix + 'github_errors'] = github.errors
       }
     }
     // Response fallbacks for rejected work do not measure completed work.

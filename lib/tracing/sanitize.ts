@@ -96,7 +96,7 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
     // This business result also validates the value for each exact key.
     if (key === RECONCILE_PREFIX.slice(0, -1) || key.startsWith(RECONCILE_PREFIX)) {
       const field = key.slice(RECONCILE_PREFIX.length)
-      if (field === 'result' && (value === 'ok' || value === 'failed' || value === 'unconfigured')
+      if (field === 'result' && (value === 'ok' || value === 'deferred' || value === 'failed' || value === 'unconfigured')
         || RECONCILE_SETTLEMENTS.has(field) && (value === 'fulfilled' || value === 'rejected')
         || RECONCILE_FLAGS.has(field) && typeof value === 'boolean'
         || GMAIL_INGEST_FLAGS.has(field) && value === true
