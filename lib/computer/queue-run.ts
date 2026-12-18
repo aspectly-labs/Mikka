@@ -9,7 +9,7 @@ import type { FactoryQueueContext } from '@/lib/factory/dispatch'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from '../execution-identity'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, agents, deviceRepos, issues } from '../db/schema'
 import { checkoutSourceForIssue, runCheckoutColumns } from '../project-resources/run-checkout'
@@ -46,6 +46,8 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
   botId: string; issueId: string; agentId: string; deviceRepoId: string; title: string; body: string; note?: string
   /** A fork already contains a bounded, authorized transcript. */
   forkPrompt?: string
+  /** Explicit host-owned Fork; unlike a continuation, it has a new Thread. */
+  forkParentRunId?: string
   /** Spawn copies the source configuration but starts an independent history. */
   spawnThread?: true
   /** Host recovery guidance belongs to execution instructions, never the person's run note. */
@@ -191,6 +193,13 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     if (input.followUpControl) frozen.followUpControl = input.followUpControl
     const sourceId = input.frozenSourceRunId ?? input.threadRunId
     const tx = drizzle(client)
+    if (input.forkParentRunId) {
+      const [parent] = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(
+        eq(agentRuns.id, input.forkParentRunId), eq(agentRuns.userId, actor.userId),
+        eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId), isNull(agentRuns.deletedAt),
+      )).for('share')
+      if (!parent) throw new ComputerError(404, 'Original task execution is unavailable')
+    }
     const [prior] = sourceId ? await tx.select({
       agentDefinition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch, threadId: agentRuns.threadId,
     }).from(agentRuns).where(and(
@@ -279,6 +288,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     await tx.insert(agentRuns).values({
       id: runId, userId: actor.userId, workspaceId: actor.workspaceId, threadId, issueId: input.issueId,
       agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, botId: runBotId,
+      ...(input.forkParentRunId ? { parentRunId: input.forkParentRunId, threadRelation: 'fork' as const } : {}),
       status: 'queued', kind: 'implement', baseBranch: effectiveBaseBranch, prompt, promptTaskStart: 0, promptTaskLength,
       agentDefinition, dispatchFingerprint: digest ? selectionFingerprint : null, origin: entry.origin, originRef: entry.originRef ?? null,
     })

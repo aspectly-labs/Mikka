@@ -16,7 +16,7 @@ import { waitForReply } from './reply-wait'
 import { logReplyCompletion } from './reply-completion'
 import { coordinatorMessages, coordinatorSessions, issues } from '@/lib/db/schema'
 import { issueForUser } from '@/lib/issue-access'
-import { readIssueMetadata } from '@/lib/issue-metadata'
+import { inspectStoredIssueMetadata, readIssueMetadata } from '@/lib/issue-metadata'
 import { issueView, taskIdentifiers } from '@/lib/task-identifier-server'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { coordinatorLeaseActive } from '@/lib/coordinator/lease'
@@ -167,17 +167,20 @@ export async function getIssue(userId: string, issueId: string) {
       sql`${attrs}->'blockedByIds' @> ${JSON.stringify([issue.id])}::jsonb`,
     )))
   const linked = new Map(candidates.flatMap(row => {
-    const { deletedAt, parentId, blockedByIds } = readIssueMetadata(row.content)
-    return deletedAt ? [] : [[row.id, { id: row.id, title: row.title, status: row.status, parentId, blockedByIds }] as const]
+    const { metadata: { deletedAt, parentId, blockedByIds }, complete } = inspectStoredIssueMetadata(row.content)
+    // A repaired field is useful in the Task's own details, not evidence for
+    // extending another Task's reverse graph from an invalid stored document.
+    return deletedAt ? [] : [[row.id, { id: row.id, title: row.title, status: row.status,
+      parentId: complete ? parentId : null, blockedByIds: complete ? blockedByIds : [] }] as const]
   }))
   const pick = (ids: (string | null)[]) => ids.flatMap(id => {
     const row = id ? linked.get(id) : undefined
     return row ? [{ id: row.id, title: row.title, status: row.status }] : []
   })
   return {
-    id: issue.id, identifier: view.identifier, projectId: view.projectId, number: metadata.number ?? null, title: issue.title,
+    id: issue.id, identifier: view.identifier, number: metadata.number ?? null, title: issue.title,
     status: issue.status, priority: issue.priority, body: tiptapToText(issue.content).slice(0, 8000),
-    project: metadata.project, delegate: metadata.delegate, labels: metadata.labels.map(label => label.name), assignee: metadata.assignee ? { kind: metadata.assignee.kind, id: metadata.assignee.id, name: metadata.assignee.name } : null,
+    delegate: metadata.delegate, labels: metadata.labels.map(label => label.name), assignee: metadata.assignee ? { kind: metadata.assignee.kind, id: metadata.assignee.id, name: metadata.assignee.name } : null,
     dueDate: metadata.dueDate, pullRequests: metadata.pullRequests,
     relations: {
       parent: pick([metadata.parentId])[0] ?? null,

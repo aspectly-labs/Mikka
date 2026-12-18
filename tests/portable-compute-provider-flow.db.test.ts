@@ -18,7 +18,7 @@ import { orderMigrations } from '../scripts/migration-order.mjs'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { assignTaskEnvironment, seedRunProjectResources } from './helpers/run-project-resources'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
-import { seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { startPortableComputeProviders } from './support/portable-compute-providers.mjs'
 
 const databaseUrl = process.env.E2E_DATABASE_URL
@@ -152,34 +152,43 @@ test('provider-selected task runs keep their pin and restore the same workspace 
   const { verifyGatewayToken } = await import('../lib/model-gateway/token')
   const { readEnvironmentSnapshot } = await import('../lib/project-resources/environment-snapshots')
   const { ensureThreadMachine, parkThreadMachine } = await import('../lib/cloud-computer/thread-machines')
-  const sourceAt = (issueId: string) => pool.query('SELECT "archiveId","sourceRunId",size,sha256,"headSha" FROM task_workspace_archives WHERE "issueId"=$1', [issueId])
+  const sourceAt = (issueId: string) => pool.query(`SELECT "archiveId","sourceRunId",size,sha256,"headSha"
+    FROM task_workspace_archives WHERE "issueId"=$1
+    UNION ALL SELECT id AS "archiveId","headRunId" AS "sourceRunId",size,sha256,"headSha"
+    FROM task_workspace_archive_objects WHERE "headIssueId"=$1 AND "headThreadId" IS NOT NULL AND "deletedAt" IS NULL`, [issueId])
   const row = async (runId: string) => (await pool.query(`SELECT r."agentDefinition", r.status,m.* FROM agent_runs r
     JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [runId])).rows[0]
   const ownerId = await seedUser(pool, 'provider-choice')
   const { id: workspaceId } = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
-  const botId = await seedBot(pool, workspaceId, ownerId)
-  const deviceId = randomUUID(), agentId = randomUUID(), deviceRepoId = randomUUID()
+  const deviceId = randomUUID(), deviceRepoId = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Parent cloud fixture','cloud')`, [deviceId, ownerId])
-  await pool.query(`INSERT INTO agents (id,"userId","deviceId",name,harness) VALUES ($1,$2,$3,'Provider fixture','codex')`, [agentId, ownerId, deviceId])
   await pool.query(`INSERT INTO device_repos (id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES ($1,$2,$3,$4,$5,'main')`,
     [deviceRepoId, ownerId, deviceId, repositoryKey, remoteUrl])
   await pool.query(`INSERT INTO cloud_machines("workspaceId","ownerId","operationId","sandboxId","deviceId",state,"runtimeReady")
     VALUES($1,$2,$3,'synthetic-parent',$4,'running',true)`, [workspaceId, ownerId, randomUUID(), deviceId])
-  await pool.query(`INSERT INTO bot_desktops("botId","workspaceId","ownerId",display) VALUES($1,$2,$3,1)`, [botId, workspaceId, ownerId])
-  await pool.query(`INSERT INTO bot_cloud_runtimes("botId","workspaceId","ownerId",harness,"agentId","repoId") VALUES($1,$2,$3,'codex',$4,$5)`,
-    [botId, workspaceId, ownerId, agentId, deviceRepoId])
+  let nextDisplay = 1
+  const runtimeBot = async (environmentId?: string) => {
+    const botId = await seedBoundBot(pool, workspaceId, ownerId, { environmentId, workspacePool })
+    const agentId = randomUUID()
+    await pool.query(`INSERT INTO agents (id,"userId","deviceId",name,harness) VALUES ($1,$2,$3,$4,'codex')`, [agentId, ownerId, deviceId, `Provider fixture ${nextDisplay}`])
+    await pool.query(`INSERT INTO bot_desktops("botId","workspaceId","ownerId",display) VALUES($1,$2,$3,$4)`, [botId, workspaceId, ownerId, nextDisplay++])
+    await pool.query(`INSERT INTO bot_cloud_runtimes("botId","workspaceId","ownerId",harness,"agentId","repoId") VALUES($1,$2,$3,'codex',$4,$5)`,
+      [botId, workspaceId, ownerId, agentId, deviceRepoId])
+    return { botId, agentId }
+  }
+  const baseBot = await runtimeBot()
   await pool.query(`INSERT INTO workspace_credit_grants (id,"workspaceId",points,bucket,reason,"externalId") VALUES ($1,$2,500,'purchased','test',$3)`,
     [randomUUID(), workspaceId, randomUUID()])
   const actor = { userId: ownerId, workspaceId }
-  const enqueue = async (issueId: string, requestId = randomUUID(), readOnly = false) => {
+  const enqueue = async (issueId: string, requestId = randomUUID(), readOnly = false, runtime = baseBot) => {
     const sourceEventId = requestId
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
       VALUES($1,$2,$3,$4,'user_message',$5,'{"taskDestination":{"kind":"cloud","provider":"cloudflare"}}',now()) ON CONFLICT (id) DO NOTHING`,
-    [sourceEventId, ownerId, botId, issueId, 'fixture:' + sourceEventId])
-    return (await queueCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId, sourceEventId, idempotencyKey: requestId,
+    [sourceEventId, ownerId, runtime.botId, issueId, 'fixture:' + sourceEventId])
+    return (await queueCloudRun(pool, actor, { botId: runtime.botId, issueId, agentId: runtime.agentId, deviceRepoId, sourceEventId, idempotencyKey: requestId,
       title: 'Portable checkout fixture', body: '', model: creditsModel, credits: { model: creditsModel }, readOnly })).runId
   }
-  const claim = async (machine: { sandboxId: string; deviceId: string; runId: string }, provider: Provider) => {
+  const claim = async (machine: { sandboxId: string; deviceId: string; runId: string }, provider: Provider, { socketId = randomUUID(), expectRestore = true } = {}) => {
     const dataDir = registrationDirs.get(services.guest(provider, machine.sandboxId))
     assert.ok(dataDir)
     const { credential } = JSON.parse(await readFile(join(dataDir, 'device.json'), 'utf8'))
@@ -187,7 +196,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     // The registration subprocess exits after bootstrap. Open the session at
     // the same application boundary used by the gateway before claiming.
     assert.deepEqual(await applyDeviceSessionReport(machine.deviceId, {
-      state: 'connected', at: new Date().toISOString(), socketId: randomUUID(),
+      state: 'connected', at: new Date().toISOString(), socketId,
     }), { applied: true })
     const url = applicationOrigin + '/mikka/v1/devices/' + machine.deviceId + '/runs/' + machine.runId + '/claim'
     const headers = {
@@ -201,9 +210,11 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       [REPO_ORIGIN_HEADER]: '1',
       authorization: 'Bearer ' + credential,
     }
-    const refused = await fetch(url, { method: 'POST', headers })
-    assert.equal(refused.status, 409, 'archive-capable daemon required')
-    assert.equal((await row(machine.runId)).status, 'queued')
+    if (expectRestore) {
+      const refused = await fetch(url, { method: 'POST', headers })
+      assert.equal(refused.status, 409, 'archive-capable daemon required')
+      assert.equal((await row(machine.runId)).status, 'queued')
+    }
     const accepted = await fetch(url, { method: 'POST', headers: { ...headers, [PORTABLE_TASK_WORKSPACE_HEADER]: '1' } })
     assert.equal(accepted.status, 200, accepted.ok ? undefined : await accepted.text())
     const assignment = runAssignmentSchema.parse(await accepted.json())
@@ -279,17 +290,18 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       workspaceId, name: 'Ultra request',
       configuration: { runtime: 'cloud', harness: 'codex', e2bMachineSize: 'ultra' },
     })
+    const sizeBot = await runtimeBot(env.id)
     const proIssue = await seedIssue(pool, ownerId, workspaceId)
     await assignTaskEnvironment(pool, ownerId, workspaceId, [proIssue], env.id)
     variant('e2b')
-    const proRun = await enqueue(proIssue)
+    const proRun = await enqueue(proIssue, undefined, false, sizeBot)
     assert.deepEqual((await row(proRun)).agentDefinition.taskCompute, expectedCompute('e2b', 'large'))
 
     // Enterprise unlocks Ultra (8 vCPU / 32 GiB).
     await workspacePool.query(`UPDATE mikka_workspace_entitlements SET plan='enterprise' WHERE "workspaceId"=$1`, [workspaceId])
     const entIssue = await seedIssue(pool, ownerId, workspaceId)
     await assignTaskEnvironment(pool, ownerId, workspaceId, [entIssue], env.id)
-    const entRun = await enqueue(entIssue)
+    const entRun = await enqueue(entIssue, undefined, false, sizeBot)
     assert.deepEqual((await row(entRun)).agentDefinition.taskCompute, expectedCompute('e2b', 'ultra'))
 
     // Return workspace to Pro for the bidirectional restore tests below.
@@ -304,9 +316,10 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     const issueId = await seedIssue(pool, ownerId, workspaceId)
     const { environment } = await seedRunProjectResources(pool, { ownerId, workspaceId, issueId, repositoryKey, runtime: 'cloud', harness: 'codex' })
     assert.ok(environment)
+    const bot = await runtimeBot(environment.id)
     await assignTaskEnvironment(pool, ownerId, workspaceId, [issueId], environment.id)
     variant('e2b')
-    const first = await enqueue(issueId)
+    const first = await enqueue(issueId, undefined, false, bot)
     await ensureThreadMachine(pool, actor, first)
     const sourceMachine = await row(first)
     await daemon(sourceMachine, 'e2b', 'write', null)
@@ -314,13 +327,13 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     assert.equal((await sourceAt(issueId)).rowCount, 0)
 
     variant('cloudflare')
-    const next = await enqueue(issueId)
+    const next = await enqueue(issueId, undefined, false, bot)
     await pool.query(`WITH task AS (
       INSERT INTO factory_tasks (id,"userId","workspaceId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
       VALUES ($1,$2,$3,$4,$5,$6,'{}','execute','running',$7,'Factory handoff fixture') RETURNING id
     ) INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
       SELECT $7, id, 'execute', 1, 1, 'running', $8, 'Factory handoff fixture' FROM task`,
-    [randomUUID(), ownerId, workspaceId, botId, issueId, randomUUID(), randomUUID(), next])
+    [randomUUID(), ownerId, workspaceId, bot.botId, issueId, randomUUID(), randomUUID(), next])
     const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
     const review = randomUUID()
     const expiresAt = new Date(Date.now() + 60_000)
@@ -345,14 +358,15 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       const resources = await seedRunProjectResources(pool, { ownerId, workspaceId, issueId, repositoryKey, runtime: 'cloud', harness: 'codex' })
       assert.ok(resources.environment)
       const environmentId = resources.environment.id
+      const bot = await runtimeBot(environmentId)
       const preparation = (provider: Provider) => readEnvironmentSnapshot(ownerId, { workspaceId, environmentId, templateKind: 'codex', provider })
       await assignTaskEnvironment(pool, ownerId, workspaceId, [issueId], environmentId)
       variant(from)
       const requestId = randomUUID()
-      const first = await enqueue(issueId, requestId)
+      const first = await enqueue(issueId, requestId, false, bot)
       assert.deepEqual((await row(first)).agentDefinition.taskCompute, expectedCompute(from))
       variant(to)
-      assert.equal(await enqueue(issueId, requestId), first)
+      assert.equal(await enqueue(issueId, requestId, false, bot), first)
       assert.deepEqual((await row(first)).agentDefinition.taskCompute, expectedCompute(from))
       await ensureThreadMachine(pool, actor, first)
       const original = await row(first)
@@ -369,7 +383,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       assert.match(pointer.sha256, /^[a-f0-9]{64}$/)
       assert.deepEqual((await row(first)).agentDefinition.taskCompute, expectedCompute(from))
 
-      const denied = await enqueue(issueId)
+      const denied = await enqueue(issueId, undefined, false, bot)
       assert.equal((await row(denied)).agentDefinition.taskCompute.provider, to)
       const sourceCalls = from === 'e2b' ? services.e2b.e2b.requests.length : services.cloudflare.length
       if (to === 'cloudflare') services.fail.cloudflare = true
@@ -383,7 +397,7 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       assert.deepEqual((await sourceAt(issueId)).rows[0], pointer)
 
       const readOnly = to === 'cloudflare'
-      const next = await enqueue(issueId, randomUUID(), readOnly)
+      const next = await enqueue(issueId, randomUUID(), readOnly, bot)
       assert.deepEqual((await row(next)).agentDefinition.taskCompute, expectedCompute(to))
       await ensureThreadMachine(pool, actor, next)
       const restored = await row(next)
@@ -404,4 +418,147 @@ test('provider-selected task runs keep their pin and restore the same workspace 
       await daemon(restored, to, 'verify', receipt)
     })
   }
+  await t.test('writable Forks retain archive custody and the selected message', async t => {
+    process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
+    process.env.MIKKA_BYOS_ENABLED = '1'
+    process.env.MIKKA_CLOUD_COMPUTER_TASKS = '1'
+    process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
+    t.mock.module('workflow/api', { namedExports: { start: async () => ({ runId: 'test-workflow' }) } })
+    const { forkThread, sendThreadMessage } = await import('../lib/thread-continue')
+    const { dispatchComputerTask } = await import('../workflows/coordinator/steps')
+    const issueId = await seedIssue(pool, ownerId, workspaceId)
+    const { environment } = await seedRunProjectResources(pool, {
+      ownerId, workspaceId, issueId, repositoryKey, runtime: 'cloud', harness: 'codex',
+    })
+    assert.ok(environment)
+    const bot = await runtimeBot(environment.id)
+    await assignTaskEnvironment(pool, ownerId, workspaceId, [issueId], environment.id)
+    variant('cloudflare')
+    const first = await dispatchComputerTask(ownerId, {
+      botId: bot.botId, issueId, harness: 'codex', model: creditsModel, repo: remoteUrl, note: 'Write the original edit',
+    }, 'ordinary-owner-cloud:' + randomUUID())
+    assert.ok('runId' in first && first.runId && !('error' in first), JSON.stringify(first))
+    const originalRunId = first.runId
+    const originalThread = (await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [originalRunId])).rows[0]?.thread_id
+    assert.ok(originalThread)
+    const nativeExit = (runId: string) => pool.query(`UPDATE agent_runs SET status='succeeded',report='{"safePoint":{"session":"exited"}}',
+      "startedAt"=now(),"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [runId])
+    const parkArchive = async (runId: string) => {
+      await nativeExit(runId)
+      await parkThreadMachine(pool, actor, runId)
+      const archive = (await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === runId)
+      assert.ok(archive)
+      return archive
+    }
+    const saveArchive = async (runId: string, file: string) => {
+      const machine = await row(runId)
+      assert.equal(machine.agentDefinition.readOnly === true, false)
+      await daemon(machine, 'cloudflare', 'write', machine.lifecycle.portableWorkspaceRestore ?? null)
+      const guest = services.guest('cloudflare', machine.sandboxId)
+      await guest.write(`${guest.dataDirectory}/worktrees/${runId}/${file}`, Buffer.from(file + '\n'))
+      return parkArchive(runId)
+    }
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)',
+      [randomUUID(), originalRunId, JSON.stringify({ type: 'text-delta', id: 'source', delta: 'Fixture source.' })])
+    const originalArchive = await saveArchive(originalRunId, 'only-original.txt')
+    const sibling = await forkThread(ownerId, workspaceId, {
+      runId: originalRunId, itemId: 'text:source', mode: 'full', text: 'Explore a second edit', requestId: randomUUID(),
+    })
+    assert.notEqual(sibling.threadId, originalThread)
+    assert.deepEqual((await row(sibling.runId)).lifecycle.portableWorkspaceRestore,
+      { size: Number(originalArchive.size), sha256: originalArchive.sha256, headSha: originalArchive.headSha })
+    const siblingArchive = await saveArchive(sibling.runId, 'only-sibling.txt')
+    assert.notEqual(originalArchive.sha256, siblingArchive.sha256)
+    assert.equal((await sourceAt(issueId)).rowCount, 2)
+    const continued = await sendThreadMessage(ownerId, originalRunId, 'Continue my original edit', 'user', randomUUID())
+    assert.equal(continued.continued, true)
+    const resumed = await row(continued.runId)
+    assert.equal(resumed.state, 'running')
+    assert.deepEqual(services.boots.at(-1), { provider: 'cloudflare', runId: continued.runId })
+    assert.deepEqual(resumed.lifecycle.portableWorkspaceRestore,
+      { size: Number(originalArchive.size), sha256: originalArchive.sha256, headSha: originalArchive.headSha })
+    await daemon(resumed, 'cloudflare', 'verify', resumed.lifecycle.portableWorkspaceRestore)
+    const fresh = services.guest('cloudflare', resumed.sandboxId)
+    const restoredPath = `${fresh.dataDirectory}/worktrees/${continued.runId}`
+    assert.equal((await fresh.read(restoredPath + '/only-original.txt')).toString(), 'only-original.txt\n')
+    await assert.rejects(fresh.read(restoredPath + '/only-sibling.txt'), { code: 'ENOENT' })
+    assert.deepEqual((await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === sibling.runId), siblingArchive)
+
+    // A later attempt now owns A's latest workspace. An older-message Fork
+    // takes the conversation cutoff, not the later or sibling working files.
+    await fresh.write(restoredPath + '/only-later.txt', Buffer.from('later A content\n'))
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)',
+      [randomUUID(), continued.runId, JSON.stringify({ type: 'text-delta', id: 'future', delta: 'A later reply must not enter the older fork.' })])
+    const laterArchive = await parkArchive(continued.runId)
+    assert.notEqual(laterArchive.sha256, originalArchive.sha256)
+    assert.equal((await sourceAt(issueId)).rows.some(candidate => candidate.sourceRunId === originalRunId), false)
+    const earlier = await forkThread(ownerId, workspaceId, {
+      runId: originalThread, itemId: `text:${originalRunId}:source`, mode: 'full',
+      text: 'Take another direction from the opening message', requestId: randomUUID(),
+    })
+    const earlierRun = (await pool.query('SELECT "parentRunId",prompt FROM agent_runs WHERE id=$1', [earlier.runId])).rows[0]
+    assert.equal(earlierRun.parentRunId, originalRunId)
+    assert.match(earlierRun.prompt, /Fixture source\./)
+    assert.doesNotMatch(earlierRun.prompt, /A later reply must not enter/)
+    assert.deepEqual(services.boots.at(-1), { provider: 'cloudflare', runId: earlier.runId })
+    assert.equal((await row(earlier.runId)).lifecycle.portableWorkspaceRestore, undefined)
+    assert.deepEqual((await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === continued.runId), laterArchive)
+    assert.deepEqual((await sourceAt(issueId)).rows.find(candidate => candidate.sourceRunId === sibling.runId), siblingArchive)
+
+    // Cover a genuine E2B handoff before the first attempt parks. Its
+    // abandoned writing marker is not an in-progress archive.
+    variant('e2b')
+    const e2bIssue = await seedIssue(pool, ownerId, workspaceId)
+    const e2bEnvironment = (await seedRunProjectResources(pool, {
+      ownerId, workspaceId, issueId: e2bIssue, repositoryKey, runtime: 'cloud', harness: 'codex',
+    })).environment
+    assert.ok(e2bEnvironment)
+    const e2bBot = await runtimeBot(e2bEnvironment.id)
+    await assignTaskEnvironment(pool, ownerId, workspaceId, [e2bIssue], e2bEnvironment.id)
+    const admitted = await dispatchComputerTask(ownerId, {
+      botId: e2bBot.botId, issueId: e2bIssue, harness: 'codex', model: creditsModel, repo: remoteUrl, note: 'Write on E2B',
+    }, 'ordinary-owner-e2b:' + randomUUID())
+    assert.ok('runId' in admitted && admitted.runId && !('error' in admitted), JSON.stringify(admitted))
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const completeE2B = async (machine: { runId: string; deviceId: string }, socketId: string) => {
+      const at = new Date().toISOString()
+      assert.deepEqual(await applyDeviceSessionReport(machine.deviceId, { state: 'disconnected', socketId, at }), { applied: true })
+      assert.ok(await persistRunCompletion(ownerId, machine.runId, {
+        stopReason: 'turn_ended',
+        report: { ...emptyRunReport('E2B worker exited'), safePoint: { session: 'exited', checkpoint: 'unavailable', observedAt: at } },
+      }, machine.deviceId))
+    }
+    const firstE2B = await row(admitted.runId)
+    const firstSocket = randomUUID()
+    await claim(firstE2B, 'e2b', { socketId: firstSocket, expectRestore: false })
+    assert.equal((await row(admitted.runId)).lifecycle.portableWorkspaceCapture, 'writing')
+    await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,1,$3)',
+      [randomUUID(), admitted.runId, JSON.stringify({ type: 'text-delta', id: 'e2b-original', delta: 'The original E2B transcript.' })])
+    await completeE2B(firstE2B, firstSocket)
+    const successor = await sendThreadMessage(ownerId, admitted.runId, 'Continue on the same E2B machine', 'user', randomUUID())
+    assert.equal(successor.continued, true)
+    const handedOff = await row(admitted.runId), successorMachine = await row(successor.runId)
+    assert.equal(successorMachine.sandboxId, firstE2B.sandboxId)
+    assert.deepEqual([handedOff.state, handedOff.sandboxId, handedOff.lifecycle.phase, handedOff.lifecycle.portableWorkspaceCapture],
+      ['ended', null, 'transferred', 'writing'])
+    const successorSocket = randomUUID()
+    await claim(successorMachine, 'e2b', { socketId: successorSocket, expectRestore: false })
+    await daemon(successorMachine, 'e2b', 'write', null)
+    await completeE2B(successorMachine, successorSocket)
+    await parkThreadMachine(pool, actor, successor.runId)
+    const [successorArchive] = (await sourceAt(e2bIssue)).rows
+    assert.equal(successorArchive?.sourceRunId, successor.runId)
+    assert.equal((await sourceAt(e2bIssue)).rowCount, 1)
+    const oldE2BFork = await forkThread(ownerId, workspaceId, {
+      runId: admitted.runId, itemId: 'text:e2b-original', mode: 'full',
+      text: 'Fork from before the handoff', requestId: randomUUID(),
+    })
+    const oldE2BRow = (await pool.query('SELECT "parentRunId",prompt FROM agent_runs WHERE id=$1', [oldE2BFork.runId])).rows[0]
+    assert.equal(oldE2BRow.parentRunId, admitted.runId)
+    assert.match(oldE2BRow.prompt, /The original E2B transcript\./)
+    assert.equal((await row(oldE2BFork.runId)).lifecycle.portableWorkspaceRestore, undefined)
+    assert.deepEqual(services.boots.at(-1), { provider: 'e2b', runId: oldE2BFork.runId })
+    assert.deepEqual((await sourceAt(e2bIssue)).rows, [successorArchive])
+  })
 })

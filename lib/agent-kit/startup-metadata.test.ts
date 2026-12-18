@@ -98,7 +98,7 @@ function counts(branch: string) {
 }
 function expectedInstructions(botName: string) {
   return base.replace('You are the Coordinator in Mikka', 'You are ' + botName + ", one of the person's bots in Mikka") +
-    '\n\nYour name is ' + botName + '. The person named you; answer to it and never call yourself the Coordinator. The Coordinator is another of their bots with its own chat.'
+    '\n\nYour name is ' + botName + '. Answer to that name.'
 }
 
 test('hosted startup reads one owned bot projection and fresh membership before reservation', async () => {
@@ -112,10 +112,11 @@ test('hosted startup reads one owned bot projection and fresh membership before 
   assert.equal(result.workspace, 1)
 })
 
-test('coordinator instructions retain the original exact base', async () => {
-  coordinator = true
+test('renaming the first Bot uses its actual name with the same instructions as every Bot', async () => {
+  coordinator = true; name = 'Renamed first Bot'
   await begin()
-  assert.equal(reservations[0].instructions, base)
+  assert.equal(reservations[0].instructions, expectedInstructions(name))
+  assert.ok(reads.every(row => !row.sql.includes('coordinator_bots')), 'startup does not check for a special role')
   counts('coordinator-success')
 })
 

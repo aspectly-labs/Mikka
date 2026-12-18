@@ -8,7 +8,7 @@ import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
 import { deletePasskeyInputSchema, renamePasskeyInputSchema } from '@/lib/account/passkeys-contract'
 import { threadModelChoice } from '@/lib/thread-model-choice'
 import { archiveIdleDays, conversationTargetInput, directoryInput } from '@/lib/conversation-directory-input'
-import { projectPullAuthorInput, listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput, environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput, saveEnvironmentInstructionsInput, listDependencyRepositoriesInput, replaceDependencyRepositoriesInput, projectDefaultEnvironmentInput, projectResourcesInput, workspaceRepositoryPolicyInput } from '@/lib/project-resources/contracts'
+import { projectPullAuthorInput, listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput, environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput, saveEnvironmentInstructionsInput, listDependencyRepositoriesInput, replaceDependencyRepositoriesInput, workspaceRepositoryPolicyInput } from '@/lib/project-resources/contracts'
 import { createOnlyCommand, dispatchReceiptInput } from '@/lib/task-create-command'
 import { taskListPageInput } from '@/lib/task-list-page'
 import { taskPresentationsInput } from '@/lib/task-presentation-input'
@@ -164,14 +164,12 @@ export const desktopActionSchemas = {
   'environments.getSnapshot': tuple(snapshotInput),
   'environments.buildSnapshot': tuple(snapshotInput),
   'environments.listTaskEnvironments': tuple(taskEnvironmentsInput),
-  'project-resources.setProjectDefaultEnvironment': tuple(projectDefaultEnvironmentInput),
   'project-resources.saveEnvironment': tuple(saveEnvironmentInput),
   'project-resources.shareEnvironment': tuple(environmentShareInput),
   'project-resources.unshareEnvironment': tuple(environmentShareInput),
   'project-resources.searchProjectPullAuthors': tuple(projectPullAuthorInput),
   'project-resources.listDependencyRepositories': tuple(listDependencyRepositoriesInput),
   'project-resources.replaceDependencyRepositories': tuple(replaceDependencyRepositoriesInput),
-  'project-resources.saveProjectResources': tuple(projectResourcesInput),
   'project-resources.saveWorkspaceRepositoryPolicy': tuple(workspaceRepositoryPolicyInput),
   'desktop.bootstrap': inWorkspace,
   'desktop.session': none,
@@ -485,7 +483,6 @@ export const desktopActionSchemas = {
   'projects.updateProjectProperties': tuple(projectPatch.extend({ workspaceId: uuid.optional() })),
   'projects.moveIssueToProject': tuple(object({ issueId: uuid, revision: positive, projectId: uuid.nullable(), workspaceId: uuid.optional(), confirmAccess: bool.optional() })),
   'projects.listProjectEvents': tuple(uuid, uuid.optional()),
-  'projects.setProjectIssues': tuple(object({ id: uuid, revision: positive, issueIds: z.array(uuid), workspaceId: uuid.optional(), confirmAccess: bool.optional() })),
   'projects.getProjectLifecycleImpact': tuple(object({ id: uuid, workspaceId: uuid.optional() })),
   'projects.archiveProject': tuple(object({ id: uuid, revision: positive.optional(), workspaceId: uuid.optional() })),
   'projects.restoreProject': tuple(object({ id: uuid, revision: positive.optional(), workspaceId: uuid.optional() })),

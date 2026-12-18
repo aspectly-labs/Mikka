@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { templateModelsFixture } from './support/template-models'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { threadPromptView } from '../lib/thread-prompt'
@@ -269,7 +269,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
   // person's own E2B key. The key is not a real one, so E2B refuses to start a thread machine,
   // which is what its concurrency cap or quota does too.
   const cloudReady = async (c: { id: string; workspaceId: string }) => {
-    const botId = await seedBot(pool, c.workspaceId, c.id)
+    const botId = await seedBoundBot(pool, c.workspaceId, c.id)
     const cloudDevice = randomUUID(), cloudAgent = randomUUID(), repoId = randomUUID(), connection = randomUUID()
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt") VALUES ($1,$2,'Cloud computer','cloud',true,now(),now())`, [cloudDevice, c.id])
     await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","operationId","sandboxId","deviceId",state,"runtimeReady") VALUES ($1,$2,$3,$4,$5,'running',true)`, [c.workspaceId, c.id, randomUUID(), `sbx-${randomUUID()}`, cloudDevice])
@@ -347,27 +347,27 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const c = await person('cloud')
     const { botId } = await cloudReady(c)
     await runAt(c, 'cloud')
-    // The Coordinator uses its own hidden bot's runtime and never borrows a bot's. Here E2B
-    // refuses to wake that hidden bot's desktop, so it gets the card.
+    // With no named selection, route to this same authorized Bot. A refused
+    // start has a failed infrastructure receipt, never an active worker.
     const { botRuntimeProvisioner } = await import('../lib/computer/auto-runtime')
     const provision = botRuntimeProvisioner.provision
     botRuntimeProvisioner.provision = async () => { throw new Error('E2B refused') }
-    const coordinator = await dispatch(c.id, c.issueId).finally(() => { botRuntimeProvisioner.provision = provision }) as unknown as NoMachine
-    assert.equal(coordinator.error, 'machineUnavailable')
-    assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [c.id])).rows[0].n, 0, 'no cloud run on the bot computer')
-    const refused = await dispatch(c.id, c.issueId, botId) as unknown as NoMachine
+    const unnamed = await dispatch(c.id, c.issueId).finally(() => { botRuntimeProvisioner.provision = provision }) as unknown as NoMachine
+    assert.equal(unnamed.error, 'machineUnavailable')
+    const ended = async () => (await pool.query(`SELECT r."botId",r.status,r."stopReason",r."stopRequestedAt",m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows
+    const failure = { botId, status: 'failed', stopReason: 'device_lost', stopRequestedAt: null, state: 'ended' }
+    assert.deepEqual(await ended(), [failure])
+    const refused = await dispatch(c.id, await anotherTask(c.id), botId) as unknown as NoMachine
     assert.equal(refused.error, 'machineUnavailable', 'an error the person can act on')
     assert.deepEqual([refused.reason, actions(refused)], ['cloudTemporarilyUnavailable', ['modelSettings']])
-    const cloudRuns = (await pool.query(`SELECT r.status,r."stopReason",r."stopRequestedAt",m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows
-    assert.deepEqual(cloudRuns, [{ status: 'failed', stopReason: 'device_lost', stopRequestedAt: null, state: 'ended' }],
-      'a refused startup ends as an infrastructure failure, never a forged Owner stop')
+    assert.deepEqual(await ended(), [failure, failure], 'both paths end cleanly, never a forged owner stop')
     const frozen = (await pool.query(`SELECT r."agentDefinition"->>'harness' AS harness FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows[0]
     assert.equal(frozen.harness, 'codex', 'every cloud run freezes its definition when it is created')
     // A server comes online: 云端 tries the cloud, which refuses again, then the server takes it and the result says so.
     const deviceId = await onlineMac(c.id, true, 'server')
     const fallback = await dispatch(c.id, await anotherTask(c.id), botId) as unknown as { runId: string; status: string; fallback?: string }
     assert.deepEqual([fallback.status, fallback.fallback, (await runOf(fallback.runId)).deviceId], ['queued', 'cloudUnavailable', deviceId])
-    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1 AND r.status='failed' AND r."stopReason"='device_lost' AND r."stopRequestedAt" IS NULL AND m.state='ended'`, [c.id])).rows[0].n, 2, 'the second refused cloud run is ended too')
+    assert.equal((await pool.query(`SELECT count(*)::int AS n FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1 AND r.status='failed' AND r."stopReason"='device_lost' AND r."stopRequestedAt" IS NULL AND m.state='ended'`, [c.id])).rows[0].n, 3, 'the fallback also closes its failed cloud attempt')
     // A run the person put in the cloud goes nowhere else.
     const pinned = await steps.dispatchRun(c.id, { model: { harness: 'codex' as const }, issueId: await anotherTask(c.id), repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}`, target: 'cloud' }, undefined, botId) as unknown as NoMachine
     assert.equal(pinned.error, 'machineUnavailable')
@@ -383,11 +383,26 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const server = await onlineMac(c.id, true, 'server')
     await pool.query(`UPDATE devices SET "lastSeenAt"=now()-interval '10 minutes',"sessionClosedAt"=clock_timestamp() WHERE id=$1`, [server])
     const agentId = (await pool.query('SELECT id FROM agents WHERE "deviceId"=$1', [server])).rows[0].id
-    const repoId = (await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5) RETURNING id`, [randomUUID(), server, c.id, normalizeRepository('octo/repo').key, normalizeRepository('octo/repo').remoteUrl])).rows[0].id
+    const remote = normalizeRepository('octo/repo')
+    const repoId = (await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+      [randomUUID(), server, c.id, remote.key, remote.remoteUrl])).rows[0].id
     const lost = randomUUID()
-    // The bot's run: it moves to that bot's own cloud runtime.
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId") VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8)`,
-      [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex' }), botId])
+    // A legacy run without a repository grant can move to the owner's cloud;
+    // new repository-bound runs deliberately cannot switch this way.
+    const { rows: [bot] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [botId])
+    const { createThread } = await import('../lib/threads/store')
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const thread = await createThread(drizzle(pool), {
+      workspaceId: c.workspaceId, ownerId: c.id, issueId: c.issueId, kind: 'work', botId, environmentId: bot.environmentId,
+    })
+    const { withProjectExecution } = await import('../lib/project-resources/store')
+    const projectExecution = await withProjectExecution({ userId: c.id, workspaceId: c.workspaceId, issueId: c.issueId, botId,
+      repositoryKey: remote.key, baseBranch: 'main', runtime: 'local', harness: 'codex' }, async snapshot => snapshot)
+    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId","workspaceId",thread_id,"baseBranch","startedAt","sessionId")
+      VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8,$9,$10,$11,now()-interval '2 minutes','offline-native-session')`,
+      [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex', projectExecution }), botId, c.workspaceId, thread.id, projectExecution.baseBranch])
+    await pool.query(`INSERT INTO run_checkpoints("runId","baseCommit",patch,files,"updatedAt","userId","takenAt")
+      VALUES($1,$2,$3,1,now(),$4,now())`, [lost, 'a'.repeat(40), gzipSync('diff --git a/offline.txt b/offline.txt\n'), c.id])
     await reclaimLostRuns(c.id, new Date())
     assert.equal((await runOf(lost)).status, 'failed')
     const moved = (await pool.query(`SELECT r.id,r.attempt,r.status,r."deviceId",r.prompt,r."promptTaskStart",r."promptTaskLength",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows

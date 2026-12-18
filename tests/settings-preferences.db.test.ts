@@ -251,22 +251,24 @@ dbTest('personal instructions reach the next prompt for the Coordinator and Bots
   assert.equal(await personal.withPersonalInstructions(people.alex, 'BASE RULES'), 'BASE RULES')
 })
 
-dbTest('the Coordinator\'s and a Bot\'s turn prompt (composeEveInstructions) carry the saved instructions and drop them once cleared', async () => {
+dbTest('the first and later Bot carry the person\'s saved instructions after their own rules and drop them once cleared', async () => {
   as(people.alex)
   const { preferences } = m
   const { composeEveInstructions } = await import('@/lib/coordinator/product-instructions')
-  const botId = randomUUID()
-  // The Coordinator is an ordinary bot row; its prompt keeps the Coordinator's rules.
-  const coordinator = (await seedCoordinator(people.alex)).botId
+  const { createOwnedBot } = await import('@/lib/bot-create')
+  const { botId, workspaceId } = await seedCoordinator(people.alex)
+  const later = await createOwnedBot({ ownerId: people.alex, workspaceId }, { name: 'Harbor', shape: 'clover' })
+  const namedBots = [[botId, 'Coordinator'], [later.id, later.name]] as const
   await preferences.updatePreferences({ personalInstructions: 'Sign every reply with 🐧.' })
-  for (const bot of [coordinator, botId]) {
+  for (const [bot, name] of namedBots) {
     const instructions = await composeEveInstructions(people.alex, bot)
-    assert.match(instructions, /You are the Coordinator in Mikka/, 'the rules come first')
+    const rules = instructions.indexOf(`You are ${name}, one of the person's bots in Mikka`)
+    assert.notEqual(rules, -1, 'every Bot runs under its own name')
     assert.match(instructions, /<personal_instructions>\nSign every reply with 🐧\.\n<\/personal_instructions>/)
-    assert.ok(instructions.indexOf('<personal_instructions>') > instructions.indexOf('You are the Coordinator in Mikka'))
+    assert.ok(instructions.indexOf('<personal_instructions>') > rules)
   }
   await preferences.updatePreferences({ personalInstructions: '' })
-  for (const bot of [coordinator, botId]) assert.doesNotMatch(await composeEveInstructions(people.alex, bot), /personal_instructions|Sign every reply/)
+  for (const [bot] of namedBots) assert.doesNotMatch(await composeEveInstructions(people.alex, bot), /personal_instructions|Sign every reply/)
 })
 
 dbTest('time zone: a picked zone survives browser and IP reports until 自动', async () => {

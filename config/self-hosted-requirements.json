@@ -93,7 +93,7 @@
   "app/actions/project-resources.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Signed-in members read setup history of environments they can see; restoring a recipe requires managing that environment. Members share their personal environments; owners or administrators take shared ones back. The retired Project binding writers answer projectBindingsRetired.",
+    "behavior": "Signed-in members read setup history of environments they can see; restoring a recipe requires managing that environment. Members share their personal environments; owners or administrators take shared ones back.",
     "test": "tests/project-resources.db.test.ts",
     "suite": "test:project-resources-db"
   },
@@ -700,13 +700,6 @@
     "environment": [],
     "behavior": "Read a named ordinary variable from the accessible project's active default environment in the selected workspace using the installation PostgreSQL database.",
     "test": "tests/project-resources.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/repos/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Retired: an authorized Workspace caller receives 410 projectBindingsRetired; repositories belong to an environment.",
-    "test": "tests/environment-scope.db.test.ts",
     "suite": "test:project-resources-db"
   },
   "app/api/workspaces/[workspaceId]/service-identities/[identityId]/credential/route.ts": {
