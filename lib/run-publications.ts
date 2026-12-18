@@ -31,6 +31,7 @@ import { readRuntimeSettings } from '@/lib/settings/runtime'
 import { publicationDefaults } from '@/lib/code-review/settings-storage'
 import { automaticMergeReadiness } from '@/lib/code-review/auto-merge'
 import { openRunPullRequest, PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/github/run-pull-request'
+import { invalidatePublishedPullRequestCheckMiss } from '@/lib/github/publication-webhook'
 import { matchesRepositoryAdmission } from './repository-admission'
 import { mayCompleteIssue, withRunWorkspace } from './run-completion'
 import type { QuotaPlan } from './run-quota'
@@ -369,7 +370,9 @@ async function settlePublication(claim: Publication, result: { pullRequest?: Pub
     return true
   })
   const settled = await withRunWorkspace(claim.userId, stored?.workspaceId ?? null, () => settle(true))
-  return settled ?? settle(false)
+  const done = settled ?? await settle(false)
+  if (done && result.pullRequest?.url) invalidatePublishedPullRequestCheckMiss(result.pullRequest.url, result.pullRequest.headSha)
+  return done
 }
 
 /** Freeze authorized inputs and revalidate them immediately around each

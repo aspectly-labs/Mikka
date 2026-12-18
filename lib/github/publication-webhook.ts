@@ -78,6 +78,45 @@ WITH delivered AS (
 INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
 SELECT gen_random_uuid(), id, "userId", revision, title, content, status, priority, 'system', 'github-webhook' FROM saved`
 
+const REVIEW_CHECK_MISS_TTL_MS = 5 * 60_000
+const REVIEW_CHECK_MISS_MAX_ENTRIES = 1000
+const reviewCheckMisses = new WeakMap<object, Map<string, number>>()
+
+function reviewCheckMissKey(repository: string, headSha: string) {
+  return `${repository.toLowerCase()}\0${headSha.toLowerCase()}`
+}
+
+function isCachedReviewCheckMiss(database: object, repository: string, headSha: string, now = Date.now()) {
+  const cache = reviewCheckMisses.get(database)
+  if (!cache) return false
+  const key = reviewCheckMissKey(repository, headSha)
+  const at = cache.get(key)
+  if (at === undefined) return false
+  if (now - at < REVIEW_CHECK_MISS_TTL_MS) return true
+  cache.delete(key)
+  return false
+}
+
+function recordReviewCheckMiss(database: object, repository: string, headSha: string, now = Date.now()) {
+  let cache = reviewCheckMisses.get(database)
+  if (!cache) { cache = new Map(); reviewCheckMisses.set(database, cache) }
+  const key = reviewCheckMissKey(repository, headSha)
+  cache.delete(key)
+  if (cache.size >= REVIEW_CHECK_MISS_MAX_ENTRIES) cache.delete(cache.keys().next().value!)
+  cache.set(key, now)
+}
+
+function clearReviewCheckMiss(database: object, repository: string, headSha: string) {
+  reviewCheckMisses.get(database)?.delete(reviewCheckMissKey(repository, headSha))
+}
+
+/** Evicts any cached check_run/status miss once a publication records this PR head. */
+export function invalidatePublishedPullRequestCheckMiss(pullRequestUrl: string, headSha: string | null | undefined, database: object = pool) {
+  if (!headSha) return
+  const match = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/\d+\/?$/i.exec(pullRequestUrl)
+  if (match) clearReviewCheckMiss(database, match[1], headSha)
+}
+
 /** Called only after verification of the GitHub webhook signature. Updates only
  * deliveries already associated with this exact repository and PR URL, and the
  * tasks those deliveries belong to. A delivery that changes nothing stored
@@ -86,15 +125,20 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
   if (event !== 'pull_request') {
     const delta = reviewCheckEvent(event, payload)
     if (!delta) return
+    if (isCachedReviewCheckMiss(database, delta.repository, delta.headSha)) return
     // One atomic update prevents concurrent runs/statuses from losing each
     // other's entries. IDs order reruns, and terminal states never regress on
     // redelivery. Only the exact repository and current PR head can change.
-    const { rows } = await database.query<{ id: string }>(`WITH saved AS (
+    const { rows } = await database.query<{ id: string | null }>(`WITH matched AS (
+      SELECT p."runId",p."userId" FROM run_publications p
+      WHERE starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2
+    ), saved AS (
       UPDATE run_publications p SET "pullRequest"=jsonb_set(p."pullRequest",'{reviewChecks}',jsonb_build_object(
         'headSha',$2::text,'complete',CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN ${jsonbFlagIsTrueSql(`p."pullRequest"->'reviewChecks'`, 'complete')} ELSE false END,
         'updatedAt',greatest(coalesce(p."pullRequest"#>>'{reviewChecks,updatedAt}',''),$4::jsonb->>'at'),
         'entries',(CASE WHEN p."pullRequest"#>>'{reviewChecks,headSha}'=$2 THEN coalesce(p."pullRequest"#>'{reviewChecks,entries}','{}'::jsonb) ELSE '{}'::jsonb END)||jsonb_build_object($3::text,$4::jsonb))),"updatedAt"=now()
-      WHERE starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2
+      WHERE p."runId" IN (SELECT "runId" FROM matched)
+        AND starts_with(lower(p."pullRequest"->>'url'),$1) AND p."pullRequest"->>'headSha'=$2
         AND (p."pullRequest"#>>'{reviewChecks,headSha}' IS DISTINCT FROM $2 OR p."pullRequest"#>ARRAY['reviewChecks','entries',$3] IS NULL
           OR (${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})<(${jsonbSafeNumericSql('$4::jsonb', 'id')})
           OR ((${jsonbSafeNumericExprSql(`p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'id']`)})=(${jsonbSafeNumericSql('$4::jsonb', 'id')})
@@ -103,9 +147,15 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
               OR ($4::jsonb->>'state'<>'pending' AND (p."pullRequest"#>>ARRAY['reviewChecks','entries',$3,'at'])<($4::jsonb->>'at')))))
       RETURNING p."runId",p."userId"
     ) SELECT DISTINCT t.id FROM saved p JOIN factory_candidates c ON c."runId"=p."runId"
-      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"`,
+      JOIN factory_tasks t ON t.id=c."taskId" AND t."candidateId"=c.id AND t."userId"=p."userId"
+    UNION
+    SELECT NULL::uuid AS id FROM matched`,
     [`https://github.com/${delta.repository.toLowerCase()}/pull/`, delta.headSha, delta.key, JSON.stringify(delta.check)])
-    await Promise.all(rows.map(task => factoryCommitted(task.id)))
+    if (!rows.length) {
+      recordReviewCheckMiss(database, delta.repository, delta.headSha)
+      return
+    }
+    await Promise.all(rows.flatMap(task => task.id ? [factoryCommitted(task.id)] : []))
     return
   }
   const parsed = pullRequestEvent.safeParse(payload)
@@ -116,6 +166,7 @@ export async function refreshPublishedPullRequest(event: string, payload: unknow
   const before = transition?.before?.toLowerCase() ?? null
   const url = `https://github.com/${repository.full_name}/pull/${pr.number}`
   if (pr.html_url !== url) return
+  if (pr.head?.sha) clearReviewCheckMiss(database, repository.full_name, pr.head.sha)
   const key = githubPullRequestKey(url)
   const state = pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.draft ? 'draft' : 'open'
   const lines = pr.additions !== undefined && pr.deletions !== undefined ? { additions: pr.additions, deletions: pr.deletions } : null
