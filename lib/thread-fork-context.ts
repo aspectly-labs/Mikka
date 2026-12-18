@@ -62,7 +62,7 @@ function resolveEffectivePoint(chain: RunChain, point: ForkPoint): ForkPoint {
  * The brief of the fork's first run, or null when the point is not a message of the owner's chain (an item id that
  * does not exist in its run included). The person's own instruction for the fork comes last.
  */
-export async function forkNote(q: RunChainQueryable, ownerId: string, chain: RunChain, point: ForkPoint, mode: ForkMode, instruction: string): Promise<string | null> {
+export async function forkNote(q: RunChainQueryable, ownerId: string, chain: RunChain, point: ForkPoint, mode: ForkMode, instruction: string): Promise<{ note: string; sourceRunId: string } | null> {
   const effective = resolveEffectivePoint(chain, point)
   let runs = await runsUpTo(q, ownerId, chain, effective)
   if (!runs?.length) return null
@@ -122,7 +122,7 @@ export async function forkNote(q: RunChainQueryable, ownerId: string, chain: Run
   const ask = `What to do now:\n${instruction.trim()}`
   const room = FORK_NOTE_MAX - head.length - ask.length - 64
   const label = mode === 'summary' ? 'How its runs ended up to that point:' : 'The conversation up to that point:'
-  return [head, `${label}\n${tail(body, Math.max(0, room))}`, ask].join('\n\n')
+  return { note: [head, `${label}\n${tail(body, Math.max(0, room))}`, ask].join('\n\n'), sourceRunId: cutoffRunId }
 }
 
 /** One run's messages as the thread view lists them, so an item id from the view names the same message here. */

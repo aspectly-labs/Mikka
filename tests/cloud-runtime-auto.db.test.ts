@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import type { Pool as PgPool } from 'pg'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBot, seedIssue, seedUser, seedPersonalWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedUser, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-app-stub'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
@@ -115,7 +115,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await recordPushGrant(pool, id, normalizeRepository('octo/repo').key)
     const ws = { id: await seedPersonalWorkspace(pool, id) }
     const issueId = await numberedTask(id, ws.id, taskNumber)
-    const botId = await seedBot(pool, ws.id, id)
+    const botId = await seedBoundBot(pool, ws.id, id)
     const connection = randomUUID()
     await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog") VALUES ($1,$2,$3,'codex','connected',1,$5,$4,'synthetic-subject',$6)`, [connection, id, ws.id, 'a'.repeat(64), `synthetic-${connection}`, JSON.stringify({ revision: '1', models: ['gpt-5'] })])
     await pool.query('UPDATE byos_connections SET quota=$2::jsonb WHERE id=$1', [connection, JSON.stringify({ vendor: 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })])
@@ -297,7 +297,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
 
   await t.test('read-only sticks when a cloud thread continues: a read-only ask on a writable thread, and a read-only thread asked again', async () => {
     const r = await person('cloud-readonly-thread')
-    const definitionOf = async (runId: string) => (await pool.query(`SELECT r."agentDefinition",d.kind,(SELECT count(*)::int FROM run_publications p WHERE p."runId"=r.id) AS publications
+    const definitionOf = async (runId: string) => (await pool.query(`SELECT r."agentDefinition",r.thread_id,d.kind,(SELECT count(*)::int FROM run_publications p WHERE p."runId"=r.id) AS publications
       FROM agent_runs r JOIN devices d ON d.id=r."deviceId" WHERE r.id=$1`, [runId])).rows[0]
     type Continued = { runId: string; thread: string; threadId: string }
     // Its own task numbers: another person's task 7 on octo/repo already holds that publication branch.
@@ -307,13 +307,13 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [writable.runId])
     await recordNativeExit(writable.runId)
     const look = await steps.dispatchRun(r.id, { model: { harness: 'codex' as const }, issueId: work, repo: 'octo/repo', readOnly: true, requestKey: `dispatch:${randomUUID()}` }, undefined, r.botId) as unknown as Continued
-    assert.deepEqual([look.thread, look.threadId], ['continued', writable.runId])
+    assert.deepEqual([look.thread, look.threadId], ['continued', (await definitionOf(writable.runId)).thread_id])
     const looked = await definitionOf(look.runId)
     assert.deepEqual([looked.kind, looked.agentDefinition.readOnly, looked.agentDefinition.repositoryAdmission, looked.publications], ['cloud', true, undefined, 0])
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [look.runId])
     await recordNativeExit(look.runId)
     const again = await dispatch(r.id, work, r.botId) as unknown as Continued
-    assert.deepEqual([again.thread, again.threadId], ['continued', writable.runId])
+    assert.deepEqual([again.thread, again.threadId], ['continued', (await definitionOf(writable.runId)).thread_id])
     const kept = await definitionOf(again.runId)
     assert.deepEqual([kept.kind, kept.agentDefinition.readOnly, kept.agentDefinition.repositoryAdmission, kept.publications], ['cloud', true, undefined, 0], 'a read-only thread stays read-only')
 
@@ -325,7 +325,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [first.runId])
     await recordNativeExit(first.runId)
     const next = await steps.dispatchComputerThread(r.id, { botId: r.botId, issueId: task, harness: 'codex', note: 'Look further.' }, `call-${randomUUID()}`, undefined, undefined, r.botId) as unknown as Continued
-    assert.deepEqual([next.thread, next.threadId], ['continued', first.runId])
+    assert.deepEqual([next.thread, next.threadId], ['continued', (await definitionOf(first.runId)).thread_id])
     assert.deepEqual([(await definitionOf(next.runId)).agentDefinition.readOnly, (await definitionOf(next.runId)).agentDefinition.repositoryAdmission], [true, undefined])
   })
 
@@ -338,12 +338,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const work = await anotherTask(m.id, 41)
     const first = await dispatch(m.id, work, m.botId) as unknown as Result
     const firstDefinition = await frozen(first.runId!)
+    const originalThread = (await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [first.runId])).rows[0].thread_id
+    assert.ok(originalThread)
     assert.equal(firstDefinition.model, 'gpt-5')
     // The thread stops to ask the person; the Coordinator continues it.
     await pool.query('UPDATE agent_runs SET status=\'stopped\',"finishedAt"=now() WHERE id=$1', [first.runId])
     await recordNativeExit(first.runId!)
     const next = await steps.dispatchRun(m.id, { model: { harness: 'codex' as const }, issueId: work, note: 'The person answered: use the mobile layout.', requestKey: `dispatch:${randomUUID()}` }, undefined, m.botId) as unknown as Result
-    assert.deepEqual([next.thread, next.threadId], ['continued', first.runId], JSON.stringify(next))
+    assert.deepEqual([next.thread, next.threadId], ['continued', originalThread], JSON.stringify(next))
     const nextDefinition = await frozen(next.runId!)
     assert.equal(nextDefinition.model, 'gpt-5', 'the continuation keeps the thread\'s model')
     assert.equal(nextDefinition.cliModelSelection, 'explicit')
@@ -517,7 +519,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     }
   })
 
-  await t.test('the Coordinator: its own bot row gets the runtime, once, and never borrows a bot\'s', async () => {
+  await t.test('default dispatch reuses the first active Bot and only its runtime, regardless of names', async () => {
     const c = await person('coordinator')
     // The person already has a bot named Coordinator: it keeps its name and stays theirs.
     const theirs = randomUUID()
@@ -529,22 +531,18 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const dispatchAsCoordinator = (issueId = c.issueId) => steps.dispatchRun(c.id, { model: { harness: 'codex' as const }, issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator)
     const first = await dispatchAsCoordinator() as unknown as { runId: string; status: string }
     assert.equal(first.status, 'queued', JSON.stringify(first))
-    const mapped = (await pool.query(`SELECT cb."botId",b.name FROM coordinator_bots cb JOIN bots b ON b.id=cb."botId" WHERE cb."ownerId"=$1 AND cb."workspaceId"=$2`, [c.id, c.workspaceId])).rows
-    assert.equal(mapped.length, 1, 'one Coordinator bot row')
-    assert.equal(mapped[0].name, 'Coordinator 2')
-    assert.notEqual(mapped[0].botId, theirs)
+    assert.equal(coordinator, c.botId, 'a later Bot named Coordinator cannot change the default')
     const run = (await pool.query(`SELECT r."botId" AS "runBotId",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r.id=$1`, [first.runId])).rows[0]
-    assert.equal(mapped[0].botId, coordinator)
-    assert.deepEqual(run, { runBotId: coordinator, botId: coordinator }, 'the runtime and the run are the Coordinator bot\'s, so the run reports to its chat')
-    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId" = ANY($1)', [[c.botId, theirs]]), 0, 'no other bot\'s runtime is created or borrowed')
+    assert.deepEqual(run, { runBotId: coordinator, botId: coordinator })
+    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [theirs]), 0, 'the other Bot never lends its runtime')
     const second = await dispatchAsCoordinator(await anotherTask(c.id, 8)) as unknown as { status: string }
     assert.equal(second.status, 'queued')
     assert.equal(provisioned, before + 1, 'woken once')
-    assert.equal(await count('SELECT count(*)::int AS n FROM coordinator_bots WHERE "ownerId"=$1', [c.id]), 1, 'no duplicate Coordinator bot')
-    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [mapped[0].botId]), 1, 'no duplicate runtime')
+    assert.equal(await count('SELECT count(*)::int AS n FROM bots WHERE "ownerId"=$1 AND "workspaceId"=$2',[c.id,c.workspaceId]), 2, 'no hidden Bot was created')
+    assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [coordinator]), 1, 'no duplicate runtime')
     // An ordinary bot row: it is listed with the workspace's bots.
     const { workspaceBots } = await import('../lib/workspace-admin/bots')
-    assert.ok((await workspaceBots(c.workspaceId)).some(bot => bot.id === mapped[0].botId))
+    assert.ok((await workspaceBots(c.workspaceId)).some(bot => bot.id === coordinator))
     const { agentRuns, agents } = await import('../lib/db/schema')
     const { runBotId } = await import('../lib/run-bot-name')
     const { db } = await import('../lib/db')

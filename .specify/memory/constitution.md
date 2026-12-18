@@ -69,7 +69,7 @@ Build inside Mikka's executable primitive layers rather than ad-hoc helpers:
 
 ### VII. Vertical Slices, Mergify-Only Merging & No Batch PRs
 
-- **Cohesive vertical slices**: target `200–600` effective lines (`size/M`) wired to real production callers and tests; no standalone unwired files (`knip`, `scripts/ci/pr-size-policy.mjs`); cap concurrent Ready PRs at `<= 10` per repository.
+- **Cohesive vertical slices**: target `200–600` effective lines (`size/M`) wired to real production callers and tests; no standalone unwired files (`knip`, `scripts/ci/pr-size-policy.mjs`).
 - **Ship enabled**: release finished features enabled; restrict feature flags to paid compute/model cost, kill switches, explicit Alex decisions, or staged rollouts of risky changes.
 - **Single-change PRs & Mergify-only merging** ([`2026-11-27-1930`](../../docs/design/decisions/2026-11-27-1930-no-batch-prs.md), [`2026-11-29-1700`](../../docs/design/decisions/2026-11-29-1700-merge-only-via-mergify-queue.md)): every PR targets `main` with one cohesive change and merges exclusively via `@Mergifyio queue` using normal merge commits (never squash, rebase, force push, direct push to `main`, or `gh pr merge`).
 

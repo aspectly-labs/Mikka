@@ -10,8 +10,6 @@ export interface BotEnvironmentRef {
   environmentId: string | null
   /** Retired column (drizzle/20261120044916): read only when the Bot has no Environment yet. */
   repository: string | null
-  /** Coordinator is workspace-level (environmentId = null) and never binds a single Environment. */
-  coordinator?: boolean
 }
 
 /** A live Environment a Bot can bind, as the New Bot window and Bot profile list it. */

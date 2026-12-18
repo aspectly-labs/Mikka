@@ -39,8 +39,6 @@ test('one person saves an environment, selects it as the task\'s 环境 and queu
   const saved = await actAs(owner, () => actions.saveEnvironment({ workspaceId, name: 'Solo execution', configuration }))
   assert.ok(!saved.error)
   assert.equal(saved.revision, 1)
-  const retired = await actAs(owner, () => actions.setProjectDefaultEnvironment({ workspaceId, projectId, revision: 1, environmentId: saved.id }))
-  assert.equal(retired.error, 'projectBindingsRetired', 'a Project no longer selects an environment')
   const { rows: [task] } = await fixture.query('SELECT revision FROM issues WHERE id=$1', [issueId])
   const selected = await actAs(owner, () => setTaskEnvironment({ workspaceId, issueId, revision: task.revision, environmentId: saved.id }))
   assert.ok(!selected.error)

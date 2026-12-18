@@ -1,3 +1,4 @@
+import '../tests/support/server-only.mjs'
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
 import { ActionFailureError } from './action-error'

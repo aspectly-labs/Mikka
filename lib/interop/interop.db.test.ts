@@ -260,12 +260,22 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   })
 
   await t.test('continuing an ended thread needs the owner\'s explicit grant; a working thread does not', async () => {
-    const live = randomUUID()
+    const live = randomUUID(), threadId = randomUUID()
     await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status) VALUES($1,$2,$3,$4,'running')`, [live, owner, agent, team.id])
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)', [threadId, team.id, owner])
+    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, live])
+    assert.deepEqual(await runInteropTool(asTeammate, 'read_thread_messages', { runId: threadId }), notFound)
     // Shared visibility gives the teammate canSteer on both threads, but no explicit grant.
     await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=ANY($1::uuid[])`, [[live, thread]])
     try {
-      assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { runId: live, text: 'heads up', key: 'gate-live-1' }), { runId: live, continued: false })
+      const receipt = { threadId, runId: live, continued: false }
+      for (const runId of [threadId, live]) {
+        assert.deepEqual(await runInteropTool(asTeammate, 'send_to_thread', { runId, text: 'heads up', key: 'gate-live-1' }), receipt)
+      }
+      const read = await runInteropTool(asTeammate, 'read_thread_messages', { runId: threadId }) as { threadId: string; rootRunId: string }
+      assert.equal(read.threadId, threadId)
+      assert.equal(read.rootRunId, live)
+      assert.deepEqual(await runInteropTool(asOutsiderBot, 'read_thread_messages', { runId: threadId }), notFound)
       const refused = await runInteropTool(asTeammate, 'send_to_thread', { runId: thread, text: 'wake up', key: 'gate-ended-1' })
       assert.deepEqual(refused, { error: 'interop_send_unavailable', detail: 'continuation_requires_grant' })
       const { sendToThread } = await import('./threads')
@@ -283,6 +293,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       assert.deepEqual(await runInteropTool(asTeammateBot, 'send_to_thread', { runId: thread, text: 'wake up', key: 'gate-ended-4' }),
         { error: 'interop_send_unavailable', detail: 'thread_cannot_continue' }, 'the member account behind a Bot may hold the grant')
     } finally {
+      await pool.query('DELETE FROM threads WHERE id=$1', [threadId])
       await pool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='thread' AND id=ANY($1::uuid[])`, [[live, thread]])
       await pool.query(`UPDATE resource_access_grants SET capabilities='{canReadContent}' WHERE "resourceKind"='thread' AND "resourceId"=$1 AND "subjectKind"='account' AND "subjectId"=$2`, [thread, teammate])
     }

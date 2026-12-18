@@ -1,3 +1,4 @@
+import { ORIGIN, PARENT, RUN_CHAIN_MAX_DEPTH, UUID } from './threads/history-sql'
 import { FACTORY_STAGES, type FactoryStage } from './factory/contract'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
@@ -23,7 +24,7 @@ export interface RunChainQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>
 }
 
-export const RUN_CHAIN_MAX_DEPTH = 64
+export { RUN_CHAIN_MAX_DEPTH }
 
 export interface RunAttempt {
   pauseReason?: import('./task-state').TaskStateRun['pauseReason']
@@ -43,6 +44,7 @@ export interface RunAttempt {
 }
 
 export interface RunChain {
+  threadId?: string
   rootRunId: string
   codexPlanEnabled?: true
   /** The chain's newest run: what status and send act on. */
@@ -50,13 +52,6 @@ export interface RunChain {
   attempts: RunAttempt[]
 }
 
-const UUID = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
-/** The continuation origin as a uuid, only when well-formed, so it compares to the primary key. */
-const ORIGIN = (alias: string) => `(CASE WHEN ${alias}."questionContinuation"->>'originRunId' ~ ${UUID} THEN (${alias}."questionContinuation"->>'originRunId')::uuid END)`
-/** Every read model follows the same owner, issue and immutable tenant fence. */
-const PARENT = (child: string, parent: string, origin = `${child}.origin`) => `${parent}.id IN (${origin}, ${child}."retryOf", ${child}."continuesRunId")
-  AND ${parent}."userId" = ${child}."userId" AND ${parent}."issueId" IS NOT DISTINCT FROM ${child}."issueId"
-  AND ${parent}."workspaceId" = ${child}."workspaceId"`
 
 export function isRunChainRootSql(alias: string) {
   return `NOT EXISTS (SELECT 1 FROM agent_runs parent WHERE ${PARENT(alias, 'parent', ORIGIN(alias))})`
@@ -96,7 +91,7 @@ const COMPACT_FAILURE = `CASE WHEN jsonb_typeof(x."failureDetails")='object' AND
   jsonb_strip_nulls(jsonb_build_object('detail',x."failureDetails"->'detail','provider',x."failureDetails"->'provider',
     'status',x."failureDetails"->'status','recovery',x."failureDetails"->'recovery')) END`
 const selectAttempts = (ownerDetail = false) => `a."depthExceeded", a.root::text AS "rootRunId", x.id::text AS "runId", x.status, x.outcome, x."pauseReason",
-  x."stopRequestedAt", x."createdAt", x."finishedAt", ${ownerDetail ? 'x."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
+  x.thread_id AS "threadId", x."stopRequestedAt", x."createdAt", x."finishedAt", ${ownerDetail ? 'x."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
   (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId" = x.id) AS "factoryStage"${ownerDetail ? `,
   jsonb_build_object('harness', x."agentDefinition"->'harness', 'followUpControl', x."agentDefinition"->'followUpControl',
     'codexGoal', x."agentDefinition"->>'codexGoal' IS NOT NULL) AS "goalDefinition"` : ''}`
@@ -149,10 +144,11 @@ export async function listBotRunRoots(q: RunChainQueryable, botIds: readonly str
 
 function foldChains(rows: Record<string, unknown>[]): RunChain[] {
   if (rows.some(row => row.depthExceeded)) throw new Error('runChainDepthExceeded')
-  const byRoot = new Map<string, { rootCreatedAt: Date; runs: Omit<RunAttempt, 'attempt'>[] }>()
+  const byRoot = new Map<string, { rootCreatedAt: Date; runs: Omit<RunAttempt, 'attempt'>[]; bindings: Set<string> }>()
   for (const row of rows) {
     const root = String(row.rootRunId)
-    const entry = byRoot.get(root) ?? { rootCreatedAt: row.rootCreatedAt as Date, runs: [] }
+    const entry = byRoot.get(root) ?? { rootCreatedAt: row.rootCreatedAt as Date, runs: [], bindings: new Set<string>() }
+    if (typeof row.threadId === 'string') entry.bindings.add(row.threadId)
     const failureDetails = readRunFailure(row.failureDetails) ?? readCompactRunFailure(row.failureDetails)
     const pauseReason = row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null
     const stage = typeof row.factoryStage === 'string' && (FACTORY_STAGES as readonly string[]).includes(row.factoryStage) ? row.factoryStage as FactoryStage : null
@@ -163,10 +159,11 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
   const order = (a: { createdAt: Date; runId: string }, b: { createdAt: Date; runId: string }) => a.createdAt.getTime() - b.createdAt.getTime() || (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0)
   return [...byRoot.entries()]
     .sort(([ra, a], [rb, b]) => b.rootCreatedAt.getTime() - a.rootCreatedAt.getTime() || (rb < ra ? -1 : rb > ra ? 1 : 0))
-    .map(([rootRunId, { runs }]) => {
+    .map(([rootRunId, { runs, bindings }]) => {
       const rest = runs.filter(run => run.runId !== rootRunId).sort(order)
       const attempts = [...runs.filter(run => run.runId === rootRunId), ...rest].map((run, index) => ({ ...run, attempt: index + 1 }))
-      return { rootRunId, latestRunId: attempts.at(-1)!.runId, attempts }
+      const [threadId] = bindings
+      return { ...(bindings.size === 1 && threadId ? { threadId } : {}), rootRunId, latestRunId: attempts.at(-1)!.runId, attempts }
     })
 }
 

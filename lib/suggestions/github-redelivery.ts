@@ -1,4 +1,5 @@
 import { createSign } from 'node:crypto'
+import { z } from 'zod'
 import { githubAppEnvironmentConfig } from '@/lib/github/app-env'
 import { isCloudEdition } from '@/lib/edition'
 import { GITHUB_REDELIVERY_ORIGIN } from '@/lib/env/hosts'
@@ -65,17 +66,28 @@ export function nextCursor(link: string | null): string | null {
   return url ? new URL(url).searchParams.get('cursor') : null
 }
 
-export interface RedeliveryResult { configured: boolean; scanned: number; failed: number; redelivered: number; errors: number }
+const BROKER_SCAN_LIMIT = 10_000
+// A saved checkpoint has no retry counts until the broker covers the whole window.
+const scanProgress = z.strictObject({
+  configured: z.literal(true), scanned: z.int().positive().max(BROKER_SCAN_LIMIT), complete: z.literal(false),
+})
+interface RedeliverySummary { configured: boolean; scanned: number; failed: number; redelivered: number; errors: number }
+export type RedeliveryResult = RedeliverySummary | z.infer<typeof scanProgress>
 
 function brokerSummary(value: unknown, status: number): RedeliveryResult {
+  if (status === 202) {
+    const progress = scanProgress.safeParse(value)
+    if (!progress.success) throw new CloudServiceError('cloud_unavailable', 'protocol')
+    return progress.data
+  }
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || Object.keys(value).sort().join(',') !== 'configured,errors,failed,redelivered,scanned') {
     throw new CloudServiceError('cloud_unavailable', 'protocol')
   }
-  const result = value as RedeliveryResult
+  const result = value as RedeliverySummary
   const counts = [result.scanned, result.failed, result.redelivered, result.errors]
   if (typeof result.configured !== 'boolean' || !counts.every(count => Number.isSafeInteger(count) && count >= 0)
-    || result.scanned > 10_000 || result.failed > result.scanned
+    || result.scanned > BROKER_SCAN_LIMIT || result.failed > result.scanned
     || result.redelivered + result.errors !== Math.min(result.failed, REDELIVERY_LIMIT)
     || (result.configured ? (status !== (result.errors ? 502 : 200)) : (status !== 503 || counts.some(Boolean)))) {
     throw new CloudServiceError('cloud_unavailable', 'protocol')
@@ -93,7 +105,7 @@ async function redeliverThroughBroker(fetcher: typeof fetch, deadline: number): 
     })
   } catch (cause) { throw new CloudServiceError('cloud_unavailable', 'network', cause) }
   try {
-    if (![200, 502, 503].includes(response.status)) throw new CloudServiceError('cloud_unavailable', 'response')
+    if (![200, 202, 502, 503].includes(response.status)) throw new CloudServiceError('cloud_unavailable', 'response')
     return brokerSummary(await boundedJson(response, 1024), response.status)
   } catch (cause) {
     if (cause instanceof CloudServiceError) throw cause
@@ -111,7 +123,7 @@ export async function redeliverFailedGitHubWebhooks({ now = new Date(), fetcher 
   // Official Cloud's API never loads App signing configuration; the private
   // named binding keeps the full 24h/all-event policy from the existing sweep.
   if (isCloudEdition(env)) return redeliverThroughBroker(fetcher, deadline)
-  const result: RedeliveryResult = { configured: false, scanned: 0, failed: 0, redelivered: 0, errors: 0 }
+  const result: RedeliverySummary = { configured: false, scanned: 0, failed: 0, redelivered: 0, errors: 0 }
   const config = env ? githubAppEnvironmentConfig(env) : await (await import('@/lib/github/app-config')).readGitHubAppConfig()
   const appId = config.id
   const privateKey = config.pem
