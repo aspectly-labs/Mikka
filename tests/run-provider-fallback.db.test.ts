@@ -226,11 +226,13 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     ])
     assert.ok(session?.token)
     const { expectedOwnerId:_owner, expectedWorkspaceId:_workspace, ...apiInput } = admission
-    async function call(path: string, handle: (request: Request) => Promise<Response>, token: string, input: unknown, method = 'POST') {
-      const request = new Request('https://mikka.test'+path, { method,
-        headers:{ authorization:'Bearer '+token, 'content-type':'application/json', 'x-mikka-workspace-id':p.workspaceId,
-          ...(method==='PATCH' ? { origin:'https://mikka.test' } : {}) },
-        body:JSON.stringify(input) })
+    async function call(path: string, handle: (request: Request) => Promise<Response>, token: string, input: unknown, method: 'POST' | 'PATCH' = 'POST') {
+      const url = 'https://mikka.test'+path
+      const headers = { authorization:'Bearer '+token, 'content-type':'application/json', 'x-mikka-workspace-id':p.workspaceId }
+      const body = JSON.stringify(input)
+      const request = method==='PATCH'
+        ? new Request(url, { method:'PATCH',headers:{ ...headers,origin:'https://mikka.test' },body })
+        : new Request(url, { method:'POST',headers,body })
       const scope = createRequestScope(request)
       try { return await runRequestScope(scope, () => handle(request)) } finally { await scope.after.finish() }
     }
