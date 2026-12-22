@@ -62,6 +62,128 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
 
+  await t.test('tool output uses exact attempts in durable and legacy Thread history', async steps => {
+    const { GET } = await import('../app/api/threads/[runId]/steps/[stepId]/output/route')
+    const { runScoped } = await import('../lib/conversation/ids')
+    const threadIds: string[] = [], runIds: string[] = []
+    const thread = async (workspace: string, user = owner) => {
+      const id = randomUUID()
+      await pool.query('INSERT INTO threads (id,workspace_id,owner_id) VALUES ($1,$2,$3)', [id, workspace, user])
+      threadIds.push(id)
+      return id
+    }
+    const attempt = async (workspace: string, threadId: string | null, parent: string | null = null, user = owner, agentId = agent) => {
+      const id = randomUUID()
+      await pool.query(`INSERT INTO agent_runs
+        (id,"userId","agentId","workspaceId",thread_id,"continuesRunId",status,"finishedAt")
+        VALUES ($1,$2,$3,$4,$5,$6,'succeeded',now())`, [id, user, agentId, workspace, threadId, parent])
+      runIds.push(id)
+      return id
+    }
+    const toolChunk = async (runId: string, seq: number, chunk: Record<string, unknown>) => {
+      await pool.query('INSERT INTO run_chunks (id,"runId",seq,chunk) VALUES ($1,$2,$3,$4)',
+        [randomUUID(), runId, seq, JSON.stringify(chunk)])
+    }
+    const output = (runId: string, text: string, toolCallId = 'shared-call') =>
+      toolChunk(runId, 2, { type: 'tool-output-available', toolCallId, toolName: 'search', output: text })
+    const read = (runId: string, stepId: string, query = '') =>
+      call(GET, `/api/threads/${runId}/steps/${encodeURIComponent(stepId)}/output${query}`, { runId, stepId })
+
+    try {
+      const durable = await thread(ws.id)
+      const first = await attempt(ws.id, durable)
+      let latest = first
+      for (let index = 1; index < 110; index++) latest = await attempt(ws.id, durable, latest)
+      const marker = `ghp_${'a'.repeat(24)}`
+      await output(first, `first ${marker} result`)
+      await output(latest, 'latest result')
+      const firstRef = runScoped(first, 'shared-call')
+      const latestRef = runScoped(latest, 'shared-call')
+
+      await steps.test('opens the exact historical card after more than 64 continuations and masks before slicing', async () => {
+        const masked = 'first [secret:github-token] result'
+        const readFirst = await read(latest, firstRef, '?offset=0&limit=10')
+        assert.equal(readFirst.status, 200)
+        assert.deepEqual(readFirst.body, {
+          toolCallId: 'shared-call', toolName: 'search', status: 'ok', output: masked.slice(0, 10),
+          offset: 0, totalLength: masked.length, hasMore: true,
+        })
+        const tail = await read(latest, firstRef, '?offset=10')
+        assert.equal(tail.status, 200)
+        assert.equal(readFirst.body.output + tail.body.output, masked)
+        assert.equal(tail.body.hasMore, false)
+        const differentAttempt = await read(first, latestRef)
+        assert.equal(differentAttempt.status, 200)
+        assert.equal(differentAttempt.body.output, 'latest result')
+      })
+
+      await steps.test('keeps the existing running, failed and missing output responses', async () => {
+        await toolChunk(first, 3, { type: 'tool-input-available', toolCallId: 'pending-call', toolName: 'search' })
+        await toolChunk(first, 4, { type: 'tool-output-error', toolCallId: 'failed-call', toolName: 'search', errorText: 'unavailable' })
+        const running = await read(latest, runScoped(first, 'pending-call'))
+        assert.equal(running.status, 200)
+        assert.deepEqual(running.body, { toolCallId: 'pending-call', toolName: 'search', status: 'running', output: '', hasMore: false })
+        const failed = await read(latest, runScoped(first, 'failed-call'))
+        assert.equal(failed.status, 200)
+        assert.equal(failed.body.status, 'failed')
+        assert.equal(failed.body.output, 'unavailable')
+        assert.deepEqual(await read(latest, runScoped(first, 'unknown-call')), { status: 404, body: { error: 'stepNotFound' } })
+      })
+
+      await steps.test('same-owner sibling Threads, other owners, and other Workspaces stay out of scope', async () => {
+        const peer = await seedUser(pool, 'step-output-peer')
+        await pool.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status)
+          VALUES ($1,$2,'Peer',$3,'member','active')`, [ws.id, peer, `${peer}@example.invalid`])
+        const peerAgent = await seedAgent(pool, peer)
+        const sameWorkspace = await attempt(ws.id, await thread(ws.id))
+        const peerRun = await attempt(ws.id, await thread(ws.id, peer), null, peer, peerAgent)
+        const otherWorkspace = await attempt(other.id, await thread(other.id))
+        for (const separate of [sameWorkspace, peerRun, otherWorkspace]) {
+          await output(separate, 'unrelated result')
+          const refused = await read(latest, runScoped(separate, 'shared-call'))
+          assert.deepEqual(refused, { status: 404, body: { error: 'stepNotFound' } })
+        }
+        assert.equal((await read(peerRun, runScoped(peerRun, 'shared-call'))).status, 404)
+        assert.equal((await read(otherWorkspace, runScoped(otherWorkspace, 'shared-call'))).status, 404)
+
+        bearer = null; browser = true; activeWorkspaceId = ws.id
+        try {
+          assert.equal((await read(latest, firstRef)).status, 200)
+          activeWorkspaceId = other.id
+          assert.equal((await read(latest, firstRef)).status, 404)
+          assert.equal((await read(otherWorkspace, runScoped(otherWorkspace, 'shared-call'))).status, 200)
+        } finally { bearer = token.token; browser = false; activeWorkspaceId = ws.id }
+      })
+
+      await steps.test('bare legacy refs and mixed backfill keep their saved output', async () => {
+        const bound = await attempt(ws.id, await thread(ws.id))
+        const historic = await attempt(ws.id, null, bound)
+        const older = await attempt(ws.id, null)
+        const continued = await attempt(ws.id, null, older)
+        await output(bound, 'already bound', 'bound-call')
+        await output(historic, 'still unbound', 'historic-call')
+        await output(older, 'all legacy', 'older-call')
+        for (const [anchor, ref, expected] of [
+          [bound, runScoped(historic, 'historic-call'), 'still unbound'],
+          [historic, runScoped(bound, 'bound-call'), 'already bound'],
+          [continued, runScoped(older, 'older-call'), 'all legacy'],
+          [continued, 'older-call', 'all legacy'],
+          [bound, 'bound-call', 'already bound'],
+        ]) {
+          const result = await read(anchor, ref)
+          assert.equal(result.status, 200)
+          assert.equal(result.body.output, expected)
+        }
+      })
+
+      const stored = await pool.query('SELECT thread_id AS "threadId",status FROM agent_runs WHERE id = ANY($1::uuid[])', [[first, latest]])
+      assert.deepEqual(stored.rows, [{ threadId: durable, status: 'succeeded' }, { threadId: durable, status: 'succeeded' }])
+    } finally {
+      await pool.query('DELETE FROM agent_runs WHERE id = ANY($1::uuid[])', [runIds])
+      await pool.query('DELETE FROM threads WHERE id = ANY($1::uuid[])', [threadIds])
+    }
+  })
+
   // Runs first: nothing has moved the owner's bot-less rows onto a Coordinator yet (lib/coordinator/coordinator-bot.ts backfill).
   await t.test('personal task/run/artifact tenants and legacy Coordinator records retain their personal contract', async () => {
     const list = await import('../app/api/mobile/threads/route')
