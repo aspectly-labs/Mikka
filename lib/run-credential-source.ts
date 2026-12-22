@@ -38,17 +38,23 @@ export function runKeyHarnesses(key: Pick<ApiKeyView, 'provider' | 'protocol' | 
 /** The presets that sell a catalogue vendor's models under their own ids. */
 const VENDOR_PRESET: Record<string, ApiKeyView['provider']> = { anthropic: 'anthropic', openai: 'openai', deepseek: 'deepseek', moonshotai: 'kimi' }
 
+/** Canonical translation used by the key picker and by model admission. */
+export function catalogueApiKeyModel(model: string) {
+  if (!isCatalogId(model)) return
+  const provider = VENDOR_PRESET[vendorOf(model)]
+  return provider ? { provider, model: model.slice(model.indexOf('/') + 1) } : undefined
+}
+
 /**
  * The person's key for a catalogue model (`vendor/model`): a preset key of that
  * vendor listing the model under its own id. "Same model, another source"
  * (decision 2026-11-15-1900): a key the person pays for comes before Mikka 额度.
  */
 function keyForCatalogModel(keys: RunKey[], harness: string, model: string): RunApiKey | undefined {
-  const vendor = vendorOf(model), preset = VENDOR_PRESET[vendor]
-  if (!preset) return
-  const native = model.slice(model.indexOf('/') + 1)
-  const key = keys.find(item => item.provider === preset && item.models.includes(native) && runKeyHarnesses(item).includes(harness))
-  return key ? { keyId: key.id, model: native } : undefined
+  const native = catalogueApiKeyModel(model)
+  if (!native) return
+  const key = keys.find(item => item.provider === native.provider && item.models.includes(native.model) && runKeyHarnesses(item).includes(harness))
+  return key ? { keyId: key.id, model: native.model } : undefined
 }
 
 /** The first compatible key serving the asked model; a default is chosen only with no model. */

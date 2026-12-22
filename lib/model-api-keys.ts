@@ -490,11 +490,10 @@ export async function updateApiKey(query: Query, ownerInput: string | ApiKeyOwne
  */
 export async function refreshApiKeyModels(query: Query, ownerInput: string | ApiKeyOwner, id: string, options: { env?: Env; fetch?: typeof fetch; resolve?: (host: string) => Promise<string[]> } = {}): Promise<ApiKeyView> {
   z.uuid().parse(id)
-  const where = ownedBy(asOwner(ownerInput))
-  const { rowCount } = await query.query(`SELECT 1 FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
-  if (!rowCount) throw new WorkspaceError('apiKeyNotFound')
+  const owner = asOwner(ownerInput)
+  const where = ownedBy(owner)
   const env = options.env ?? runtimeEnv()
-  const { row, apiKey } = await openKey(query, id, env)
+  const { row, apiKey } = await openKey(query, id, env, false, owner)
   // A custom provider's host is checked again on every refetch: its name may now point at a private address (DNS rebinding).
   const reachable = row.provider !== 'custom' || await checkBaseUrl(row.baseUrl!, env, options.resolve).then(() => true, () => false)
   const result: ApiKeyVerifyResult = reachable ? await verifyApiKey(modelsTarget(row), apiKey, options.fetch) : { ok: false, code: 'unavailable' }
@@ -515,10 +514,11 @@ export async function refreshApiKeyModels(query: Query, ownerInput: string | Api
        "modelSettings"="modelSettings" - 'catalogueComplete',"updatedAt"=now()
        WHERE id=$1 AND ${where.column}=$2 AND xmin::text=$6 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
       [id, where.value, JSON.stringify(models), result.code, responsesApi, row.catalogueRevision])
-  const current = saved.rows[0] ?? (await query.query<Row>(`SELECT ${COLUMNS},${EXTRA_COLUMNS} FROM model_api_keys
-    WHERE id=$1 AND ${where.column}=$2`, [id, where.value])).rows[0]
-  if (!current) throw new WorkspaceError('apiKeyNotFound')
-  return view(current)
+  if (saved.rows[0]) return view(saved.rows[0])
+  // Do not turn a discarded response into a successful refresh or erase a
+  // newer observation. The caller can explicitly retry the current row.
+  const { rowCount } = await query.query(`SELECT 1 FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
+  throw new WorkspaceError(rowCount ? 'apiKeyUnverifiable' : 'apiKeyNotFound')
 }
 
 export interface ApiKeyDaybreakRefreshResult {
@@ -783,10 +783,15 @@ export async function usableApiKeys(query: Query, userId: string, workspaceId: s
   })
 }
 
-async function openKey(query: Query, keyId: string, env: Env, forRun = false) {
+async function openKey(query: Query, keyId: string, env: Env, forRun = false, refreshOwner?: ApiKeyOwner) {
+  const refreshing = refreshOwner && ownedBy(refreshOwner)
+  const columns = `${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS},ciphertext,iv,"keyVersion",xmin::text AS "catalogueRevision"`
+  // Retire older evidence when the authorized read starts, leaving positive
+  // offers and health unchanged. The exact row opened is what the CAS tests.
   const { rows: [row] } = await query.query<Row & { ciphertext: string; iv: string; keyVersion: number; catalogueRevision: string }>(
-    `SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS},ciphertext,iv,"keyVersion",xmin::text AS "catalogueRevision"
-     FROM model_api_keys WHERE id=$1`, [keyId])
+    refreshing
+      ? `UPDATE model_api_keys SET "modelSettings"="modelSettings"-'catalogueComplete' WHERE id=$1 AND ${refreshing.column}=$2 RETURNING ${columns}`
+      : `SELECT ${columns} FROM model_api_keys WHERE id=$1`, refreshing ? [keyId, refreshing.value] : [keyId])
   if (!row) throw new WorkspaceError('apiKeyNotFound')
   if (forRun && row.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
   try { return { row, apiKey: openSecret(row, keyAad(row.id, row), env) } } catch (error) {

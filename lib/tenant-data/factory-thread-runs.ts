@@ -103,7 +103,7 @@ export function readThreadReviewWorkspace(tx: Query, userId: string, taskId: str
 }
 
 export function lockPendingThreadReview(tx: Query, userId: string, taskId: string, producerRunId: string, workspaceId: string) {
-  return rows<ThreadFactoryTask>(tx,sql`SELECT t.*,t.thread_id AS "threadId" ${threadReviewTarget(producerRunId)}
+  return rows<ThreadFactoryTask & { reviewKey: unknown }>(tx,sql`SELECT t.*,t.thread_id AS "threadId",a.output->'threadReviewKey' AS "reviewKey" ${threadReviewTarget(producerRunId)}
     JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a."runId" IS NULL
     WHERE t.id=${taskId} AND t."userId"=${userId} AND th.kind='work' AND t."workspaceId"=${workspaceId}
       AND t.stage='review' AND t.status='pending' AND a.stage='review' AND a.status='pending' FOR UPDATE OF t`)

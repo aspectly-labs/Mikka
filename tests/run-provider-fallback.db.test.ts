@@ -32,6 +32,14 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-provider-fallback'
   delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
   delete process.env.MIKKA_FACTORY_ROUTING_ENABLED
+  let unexpectedFetches = 0
+  const fixtureCatalogue = new URL('/v1/mikka/catalog',process.env.MIKKA_LITELLM_URL).href
+  t.mock.method(globalThis,'fetch',async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input,init)
+    if (request.method==='GET' && request.url===fixtureCatalogue) return new Response(null,{status:503})
+    unexpectedFetches++
+    throw new Error('Provider fallback fixtures do not allow network requests')
+  })
   const next = await import('@/lib/server-runtime/server')
   let captureAfter: (() => Promise<void>)[] | undefined
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse,
@@ -45,18 +53,18 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   const keys = await import('../lib/model-api-keys')
   const order = await import('../lib/model-order')
   const { entryKey } = await import('../lib/model-order-plan')
-  const credentials = await import('../lib/run-credential-source')
   const afterByoRead = new Map<string,{model:string;keyId:string;withdraw():Promise<unknown>}>()
-  mock.module(new URL('../lib/run-credential-source.ts',import.meta.url).href,{ namedExports:{
-    ...credentials, runCredentialSource: async (...args: Parameters<typeof credentials.runCredentialSource>) => {
-      const chosen = await credentials.runCredentialSource(...args)
-      const [,input] = args
-      const fixture = afterByoRead.get(input.ownerId)
-      if (fixture && input.model===fixture.model && chosen.apiKey?.keyId===fixture.keyId) {
-        afterByoRead.delete(input.ownerId)
+  mock.module(new URL('../lib/model-order.ts',import.meta.url).href,{ namedExports:{
+    ...order, orderCandidates: async (...args: Parameters<typeof order.orderCandidates>) => {
+      const candidates = await order.orderCandidates(...args)
+      const [,selection] = args
+      const fixture = afterByoRead.get(selection.ownerId)
+      if (fixture && candidates.some(candidate=>candidate.model===fixture.model &&
+        candidate.source.kind==='api_key' && candidate.source.keyId===fixture.keyId)) {
+        afterByoRead.delete(selection.ownerId)
         await fixture.withdraw()
       }
-      return chosen
+      return candidates
     },
   } })
   const { resolveModelDispatch } = await import('../lib/model-dispatch')
@@ -115,6 +123,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     } finally {
       await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
     }
+    assert.equal(unexpectedFetches,0,'only the synthetic paid-model catalogue stub is reachable')
   })
 
   type Harness = 'claude_code' | 'codex'
@@ -376,6 +385,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[threadId,new Date(now-120_000)])
     await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[laterThread,new Date(now-59_500)])
     const reviewState = async (id: string) => (await pool.query(`SELECT t.status,t.reason,t.revision,a.id AS "attemptId",a.status AS "attemptStatus",a."runId",
+      a.output->'threadReviewKey' AS "reviewKey",
       (SELECT count(*)::int FROM factory_events e WHERE e."taskId"=t.id AND e.request->>'stage'='review'
         AND e.result->>'status'='blocked') AS "blockedCount",
       (SELECT e.result FROM factory_events e WHERE e."taskId"=t.id AND e.request->>'kind'='task_watchdog'
@@ -646,9 +656,19 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         const unknown = await resolveReviewModel(model)
         assert.deepEqual(unknown.kind==='none' && [unknown.reason,unknown.catalogueRefusal],['notOffered','unconfirmed'])
         resetModelCatalogForTests()
+        const hostedOnly = 'openai/gpt-fixture-hosted-only'
         await modelCatalog(async () => Response.json({data:[
           {id:'fixture/eligible-model',type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
+          {id:hostedOnly,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
         ]}))
+        const { changeEnabledModels } = await import('../lib/enabled-models')
+        const hosted = await resolveReviewModel(hostedOnly)
+        assert.equal(hosted.kind==='device' && hosted.entry.source.kind,'credits')
+        await changeEnabledModels(pool,scope(p),'hosted',{kind:'all',enabled:false})
+        try {
+          const off = await resolveReviewModel(hostedOnly)
+          assert.equal(off.kind==='none' && off.catalogueRefusal,'unconfirmed','pricing alone cannot authorize credits')
+        } finally { await changeEnabledModels(pool,scope(p),'hosted',{kind:'all',enabled:true}) }
         await selectReviewModel(model)
         await makeReviewDue(gatewayThread,sweepAt)
         await sweepFactoryWatchdog(appPool,undefined,sweepAt)
@@ -671,28 +691,92 @@ test('provider failure continues the same task through its own Agent\'s authoriz
           {id:model,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
         ]}))
         let withdrawn = 0
-        afterByoRead.set(p.id,{model,keyId:offeredKey,withdraw:async () => {
+        afterByoRead.set(p.id,{model:native,keyId:offeredKey,withdraw:async () => {
           withdrawn++
           await chooseModelAvailability(native,false)
         }})
         await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(pending.watchdog.nextAt)+1))
         assert.equal(withdrawn,1,'a real positive BYO snapshot was withdrawn before credential freeze')
-        const deferred = await assertCataloguePending(gatewayThread)
+        let deferred = await assertCataloguePending(gatewayThread)
         assert.equal(deferred.attemptId,pending.attemptId)
-        assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE thread_id=$1 AND kind='acceptance'",[gatewayThread])).rowCount,0,
-          'the revoked BYO selection cannot admit a credits or alternate-key run')
-        await enableModel(native)
-        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(deferred.watchdog.nextAt)+1))
-        const recovered = await reviewState(gatewayThread)
-        assert.equal(recovered.status,'running')
-        assert.equal(recovered.attemptId,pending.attemptId)
-        assert.equal(recovered.reason,'Independent review is running.')
-        const definition = (await row(recovered.runId)).agentDefinition
-        assert.equal(definition.model,native)
-        assert.deepEqual(definition.apiKey,{keyId:offeredKey,model:native})
-        assert.equal(definition.credits,undefined)
+        const keyReceipt = {requested:model,keyId:offeredKey,model:native}
+        assert.deepEqual(deferred.reviewKey,keyReceipt,'only the selected model and opaque key ID persist while the review waits')
+        const assertNoReviewer = async () => assert.equal((await pool.query(
+          "SELECT 1 FROM agent_runs WHERE thread_id=$1 AND kind='acceptance'",[gatewayThread])).rowCount,0,
+          'a withdrawn BYO selection cannot admit a credits or alternate-key run')
+        await assertNoReviewer()
+        // Separate due sweeps must retain the same attempt's billing route
+        // even when both priced credits and another authorized key are offered.
+        const alternate = await addKey(p.id,'openai',[native])
+        try {
+          for (let repeat=0;repeat<2;repeat++) {
+            await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(deferred.watchdog.nextAt)+1))
+            deferred = await assertCataloguePending(gatewayThread)
+            assert.equal(deferred.attemptId,pending.attemptId)
+            assert.deepEqual(deferred.reviewKey,keyReceipt)
+            await assertNoReviewer()
+          }
+          await enableModel(native)
+          await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(deferred.watchdog.nextAt)+1))
+          const recovered = await reviewState(gatewayThread)
+          assert.equal(recovered.status,'running')
+          assert.equal(recovered.attemptId,pending.attemptId)
+          assert.equal(recovered.reason,'Independent review is running.')
+          assert.equal(recovered.reviewKey,null,'the frozen worker owns the route once admitted')
+          const definition = (await row(recovered.runId)).agentDefinition
+          assert.equal(definition.model,native)
+          assert.deepEqual(definition.apiKey,{keyId:offeredKey,model:native})
+          assert.equal(definition.credits,undefined)
+        } finally { await keys.removeApiKey(pool,p.id,alternate.id) }
       } finally {
         afterByoRead.delete(p.id)
+        resetModelCatalogForTests()
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel]) })
+        await selectReviewModel('')
+      }
+    })
+
+    await scenario.test('qualified and bare review models honor the same native provider backoff', async () => {
+      const thread = await anotherCandidate(88)
+      const native = 'gpt-fixture-temporary-review-model', qualified = 'openai/'+native
+      const sweepAt = new Date(retryAt.getTime()+2_100_000)
+      const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
+      resetModelCatalogForTests()
+      try {
+        await modelCatalog(async () => Response.json({data:[
+          {id:qualified,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
+        ]}))
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel,native]) })
+        await enableModel(native)
+        for (const name of [native,qualified]) {
+          const target = await resolveReviewModel(name)
+          assert.ok(target.kind==='device')
+          assert.deepEqual([target.model,target.entry.source],[native,{kind:'api_key',keyId:offeredKey}])
+        }
+        const {threadId} = await startStandaloneThread({id:p.id},p.workspaceId,{
+          ...admission,model:{id:native},requestId:randomUUID(),message:'Read the fixture repository.',outcome:'answer',
+        })
+        const {rows:[probe]} = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])
+        assert.equal((await start(probe.id,threadId)).model,native)
+        await end(p,probe.id,{ kind:'unavailable',retryable:true,status:503,code:'server_error' })
+        for (const name of [native,qualified]) {
+          const target = await resolveReviewModel(name)
+          assert.equal(target.kind==='none' && target.reason,'pickedUnavailable')
+        }
+        await selectReviewModel(qualified)
+        await makeReviewDue(thread,sweepAt)
+        await sweepFactoryWatchdog(appPool,undefined,sweepAt)
+        const pending = await assertCataloguePending(thread)
+        assert.equal(pending.watchdog.tries,1,'an already-known provider failure still backs off')
+        await selectReviewModel(offeredModel)
+        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(pending.watchdog.nextAt)+1))
+        const recovered = await reviewState(thread)
+        assert.equal(recovered.attemptId,pending.attemptId)
+        assert.equal(recovered.status,'running','an explicit workspace review model change can reselect')
+        const definition = (await row(recovered.runId)).agentDefinition
+        assert.deepEqual(definition.apiKey,{keyId:offeredKey,model:offeredModel})
+        assert.equal(definition.credits,undefined)
+      } finally {
         resetModelCatalogForTests()
         await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel]) })
         await selectReviewModel('')
@@ -746,13 +830,34 @@ test('provider failure continues the same task through its own Agent\'s authoriz
           {env:process.env,fetch:completeModels(['fixture-replacement-key-model'])})
         release.resolve()
         const late = await completed
-        assert.ok('value' in late)
-        assert.deepEqual(late.value.models,current.models,'late discovery cannot overwrite the replacement row')
+        assert.ok('error' in late)
+        assert.equal(late.error.code,'apiKeyUnverifiable','a discarded observation is not a successful refresh')
+        assert.deepEqual((await keys.listApiKeys(pool,p.id,{ id:p.workspaceId,kind:'team' })).keys.find(key=>key.id===stale.id)?.models,current.models,
+          'late observations cannot overwrite the replacement row')
         const replacement = {kind:'api_key' as const,keyId:stale.id}
         const wanted = {harness:'codex' as const,model:'fixture-original-key-model'}
         assert.equal(await order.providerModelCatalogue(pool,scope(p),wanted,replacement),'unconfirmed')
         await keys.refreshApiKeyModels(pool,p.id,stale.id,{env:process.env,fetch:completeModels(current.models)})
         assert.equal(await order.providerModelCatalogue(pool,scope(p),wanted,replacement),'absent','the new key can publish its own confirmed observation')
+
+        const observed = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>()
+        const interrupted = keys.refreshApiKeyModels(pool,p.id,stale.id,{env:process.env,fetch:async () => {
+          observed.resolve()
+          await resume.promise
+          return new Response(null,{status:503})
+        }}).then(value=>({value}),error=>({error}))
+        try {
+          await Promise.race([observed.promise,interrupted.then(()=>assert.fail('the fixture refresh did not start'))])
+          await keys.setApiKeyFeatures(pool,p.id,stale.id,{})
+          assert.equal(await order.providerModelCatalogue(pool,scope(p),wanted,replacement),'unconfirmed',
+            'an older complete observation stops proving absence as soon as another refresh starts')
+          resume.resolve()
+          const missed = await interrupted
+          assert.ok('error' in missed)
+          assert.equal(missed.error.code,'apiKeyUnverifiable')
+          assert.equal(await order.providerModelCatalogue(pool,scope(p),wanted,replacement),'unconfirmed',
+            'losing the row CAS after metadata changed cannot resurrect obsolete negative evidence')
+        } finally { resume.resolve(); await interrupted }
       } finally {
         release.resolve()
         await completed

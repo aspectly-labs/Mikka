@@ -12,7 +12,7 @@ import { modelRouteRejection, type ModelRouteRejection } from './model-route-rej
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
 import { isCatalogId } from './model-catalog'
-import type { RunApiKey } from './run-credential-source'
+import { catalogueApiKeyModel, type RunApiKey } from './run-credential-source'
 import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
 export { workerModelDispatchFromTarget } from './agent-kit/worker'
 
@@ -32,10 +32,9 @@ export { workerModelDispatchFromTarget } from './agent-kit/worker'
  */
 /** Why nothing runs: the list's reasons, or the model the thread named (decision 2026-11-02-1400). */
 export type DispatchNothingReason = NothingReason | 'cloudTemporarilyUnavailable' | 'notOffered' | 'namedDevice' | 'pickedNoDevice' | 'pickedUnavailable'
+export type ReviewKeyPolicy = { pinned?: RunApiKey; remember(key: RunApiKey): void }
 export type ModelDispatch =
-  | { kind: 'device'; deviceId: string; agentId: string; model: string; entry: OrderEntry; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; subscriptionBindingId?: string; quotaCheckPending?: true
-      /** A positive native BYO selection is reauthorized before it is frozen. */
-      reviewCatalogueKey?: RunApiKey }
+  | { kind: 'device'; deviceId: string; agentId: string; model: string; entry: OrderEntry; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; subscriptionBindingId?: string; quotaCheckPending?: true }
   | { kind: 'cloud'; harness: OrderEntry['harness']; model: string; entry: OrderEntry; apiKey: boolean; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; quotaCheckPending?: true }
   | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[]
       /** For internal background admission; public refusal stays the same. */
@@ -71,6 +70,8 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   skipCatalogueRefresh?: boolean
   /** A background review may stop retrying only on confirmed catalogue evidence. */
   confirmExplicitCatalogueRefusal?: true
+  /** Host-only custody for a review's explicitly selected model and payor. */
+  reviewKey?: ReviewKeyPolicy
   /** Group intent only: never a dispatch option or a grant of fresh quota. */
   deferStaleQuota?: true
   /** An explicitly named physical Agent is never replaced by another one. */
@@ -101,15 +102,30 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).
   if (exact && (!allowedAgent(exact) || (explicit && (explicit.harness !== exact.harness || explicit.model !== exact.model)) || !candidates.some(candidate => entryKey(candidate) === entryKey(exact)))) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
-  const picked = exact ?? (explicit ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
+  const review = dependencies.confirmExplicitCatalogueRefusal ? explicit : null
+  const pinned = review && dependencies.reviewKey?.pinned
+  // Use the same observed native candidate for authorization and model
+  // health. The alias itself is not a credits or second provider route.
+  const native = review && catalogueApiKeyModel(review.model)
+  const nativeCandidate = native && candidates.find(candidate => candidate.source.kind === 'api_key' &&
+    candidate.harness === review?.harness && candidate.provider === native.provider && candidate.model === native.model)
+  const nativeEntry: OrderEntry | undefined = nativeCandidate && places === 'local'
+    ? { id: `thread:${nativeCandidate.harness}:${nativeCandidate.model}`, ...nativeCandidate } : undefined
+  const pinnedEntry: OrderEntry | undefined = review && pinned
+    ? { id: `thread:${review.harness}:${pinned.model}`, harness: review.harness, model: pinned.model,
+        source: { kind: 'api_key', keyId: pinned.keyId } } : undefined
+  const picked = pinnedEntry ?? exact ?? (explicit ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
     ?? candidates.filter(candidate => allowedAgent(candidate) && candidate.harness === explicit.harness && candidate.model === explicit.model)
-      .map(candidate => ({ id: `thread:${candidate.harness}:${candidate.model}`, harness: candidate.harness, model: candidate.model, source: candidate.source }))[0] : undefined)
+      .map(candidate => ({ id: `thread:${candidate.harness}:${candidate.model}`, harness: candidate.harness, model: candidate.model, source: candidate.source }))[0]
+    ?? nativeEntry : undefined)
   // A catalogue model (`vendor/model`) no connected credential offers runs on
   // Mikka 额度 through the model gateway (decision 2026-11-15-2000); the run's
   // key, if one lists it, is still chosen at queue time.
   const credits = explicit && !picked && !exact && isCatalogId(explicit.model)
     ? { id: `credits:${explicit.harness}:${explicit.model}`, harness: explicit.harness, model: explicit.model, source: { kind: 'credits' as const } } : undefined
   const chosen = picked ?? credits
+  const observedKey = review && chosen?.source.kind === 'api_key' && candidates.some(candidate => entryKey(candidate) === entryKey(chosen))
+  if (observedKey && chosen.source.kind === 'api_key') dependencies.reviewKey?.remember({ keyId: chosen.source.keyId, model: chosen.model })
   const named = explicit ? { agent: HARNESS_NAMES[explicit.harness], model: explicit.model } : null
   if (explicit && named && !chosen) {
     const catalogue = dependencies.confirmExplicitCatalogueRefusal
@@ -117,12 +133,9 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named),
       ...(catalogue ? { catalogueRefusal: catalogue === 'absent' ? 'notOffered' as const : 'unconfirmed' as const } : {}) }
   }
-  // Carry the authorized BYO identity into the device admission so loss
-  // of that key cannot silently convert this review to a credits run.
-  const reviewKey = explicit && credits && dependencies.confirmExplicitCatalogueRefusal && places === 'local'
-    ? await reviewCatalogueKey(pool, scope, explicit) : undefined
-  if (explicit && named && credits && dependencies.confirmExplicitCatalogueRefusal && !reviewKey &&
-    !await (await import('./credits-models')).creditsModelKnownOffered(explicit.model,scope.ownerId)) {
+  if (explicit && named && credits && review && (nativeCandidate ||
+    !await (await import('./enabled-models')).hostedModelEnabled(pool,scope.ownerId) ||
+    !await (await import('./credits-models')).creditsModelKnownOffered(explicit.model,scope.ownerId))) {
     return { kind:'none', reason:'notOffered', card:modelUnavailableCard('notOffered', named), catalogueRefusal:'unconfirmed' }
   }
   const entries = chosen ? [chosen] : order.entries
@@ -155,13 +168,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[first.harness], model: first.model, device: whyNoDevice(devices, first) }, { offerE2B: keyFixes }) }
   }
   const pickedCredential = chosen && states.get(chosen.id)?.credential
-  const rejectedCatalogue = plan.kind === 'none' && dependencies.confirmExplicitCatalogueRefusal && explicit &&
+  const rejectedCatalogue = plan.kind === 'none' && review && !pinned &&
     chosen && chosen.source.kind !== 'credits' && pickedCredential?.usable === false &&
     (pickedCredential.reason === 'modelGone' || pickedCredential.reason === 'missing')
-    ? await providerModelCatalogue(pool, scope, explicit, chosen.source) : null
-  const catalogueRefusal = rejectedCatalogue && explicit
-    ? { catalogueRefusal: rejectedCatalogue === 'absent' && !await reviewCatalogueKey(pool, scope, explicit)
-      ? 'modelGone' as const : 'unconfirmed' as const } : {}
+    ? await providerModelCatalogue(pool, scope, chosen, chosen.source) : null
+  const catalogueRefusal = rejectedCatalogue || (plan.kind === 'none' && (pinned || observedKey) && pickedCredential?.usable === false)
+    ? { catalogueRefusal: rejectedCatalogue === 'absent' && !nativeCandidate ? 'modelGone' as const : 'unconfirmed' as const } : {}
   if (plan.kind === 'none' && named && plan.reason !== 'cloudNotConfigured' && plan.reason !== 'checking' && plan.reason !== 'cloudModelsUnknown' && plan.reason !== 'cloudModelNotReported') {
     const reason = plan.reason === 'noDevice' ? 'pickedNoDevice' : 'pickedUnavailable'
     const block = plan.skipped[0]?.block
@@ -223,17 +235,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   if (!agent) return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice') }
   const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
   return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...effort, ...serviceTier, ...daybreak,
-    ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...(reviewKey ? { reviewCatalogueKey:reviewKey } : {}), ...quotaCheckPending }
-}
-
-/** Share the queue's authorized vendor-native lookup rather than comparing
- * an account's native ID to its Gateway spelling. Read only, no model call. */
-async function reviewCatalogueKey(pool: Pool, scope: OrderScope & { botId: string | null }, wanted: Pick<OrderEntry, 'harness' | 'model'>) {
-  if (!isCatalogId(wanted.model)) return undefined
-  const { runCredentialSource } = await import('./run-credential-source')
-  const choice = await runCredentialSource(pool, { ownerId:scope.ownerId,botId:scope.botId,...wanted,
-    botWorkspaceId:scope.botId ? scope.workspaceId : null,choiceWorkspaceId:scope.workspaceId,subscription:null,localLogin:true })
-  return choice.apiKey
+    ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
 }
 
 /**

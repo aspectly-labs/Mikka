@@ -53,12 +53,12 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const scope = { ownerId: userId, workspaceId, botId: input.botId ?? null }
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
     'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true,
-      ...(input.review && model ? { confirmExplicitCatalogueRefusal: true } : {}) })
+      ...(input.review && model ? { confirmExplicitCatalogueRefusal: true, reviewKey: input.reviewKey } : {}) })
   if (target.kind === 'none' && target.catalogueRefusal === 'unconfirmed') throw new StandaloneReviewModelUnconfirmed()
   if (target.kind === 'none' && target.catalogueRefusal) throw new StandaloneModelNotOffered()
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
-      (model && target.model !== model.id)) throw new ActionFailureError('threadModelUnavailable')
+      (model && target.model !== model.id && !(input.review && target.entry.source.kind === 'api_key'))) throw new ActionFailureError('threadModelUnavailable')
   const source = target.entry.source
   const binding = target.subscriptionBindingId && byosEnabled()
     ? await nativeRunBinding(client, userId, agent.id, harness, workspaceId, target.subscriptionBindingId) : null
@@ -66,13 +66,16 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
       binding.connectionId !== source.connectionId || binding.modelId !== target.model)) {
     throw new ActionFailureError('executionAccountUnavailable')
   }
-  const reviewKey = target.reviewCatalogueKey
-  const keyId = source.kind === 'api_key' ? source.keyId : reviewKey?.keyId
-  const credential = await runCredentialSource(client, {
-    ...scope, harness, model: target.model, keyId, botWorkspaceId: input.botId ? workspaceId : null,
-    choiceWorkspaceId: workspaceId, subscription: binding, localLogin: true,
-  })
-  if (reviewKey && (credential.apiKey?.keyId !== reviewKey.keyId || credential.apiKey.model !== reviewKey.model)) {
+  const keyId = source.kind === 'api_key' ? source.keyId : undefined
+  // A review's selected credits route never implicitly changes to a key
+  // that was not evaluated by native model health.
+  const credential = input.review && model && source.kind === 'credits'
+    ? { subscription: null, apiKey: undefined, credits: { model: target.model } }
+    : await runCredentialSource(client, {
+      ...scope, harness, model: target.model, keyId, botWorkspaceId: input.botId ? workspaceId : null,
+      choiceWorkspaceId: workspaceId, subscription: binding, localLogin: true,
+    })
+  if (input.review && model && keyId && (credential.apiKey?.keyId !== keyId || credential.apiKey.model !== target.model)) {
     throw new StandaloneReviewModelUnconfirmed()
   }
   if ((keyId && credential.apiKey?.keyId !== keyId) || (binding && credential.subscription?.id !== binding.id) ||

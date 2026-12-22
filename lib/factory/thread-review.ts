@@ -1,4 +1,5 @@
 import 'server-only'
+import { z } from 'zod'
 import { appendThreadReviewerPrompt, lockCompletedThreadReview, lockPendingThreadReview, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
 import type { Pool, PoolClient } from 'pg'
 import { FactoryError, type FactoryEvidence } from './contract'
@@ -16,7 +17,11 @@ import { factoryEventId } from './event-id'
 import { executionRouteForRun, recordExecutionRoute } from './execution-route'
 import { addFactoryAttempt } from './initial-route'
 import { writeTransaction } from '../operations/write-transaction'
-import { REVIEW_MODEL_CATALOGUE_UNCONFIRMED, StandaloneModelNotOffered } from '../threads/standalone-input'
+import { REVIEW_MODEL_CATALOGUE_UNCONFIRMED, StandaloneModelNotOffered, StandaloneReviewModelUnconfirmed } from '../threads/standalone-input'
+import { reviewModel } from '../code-review/settings-contract'
+
+// Private pending-attempt metadata, not a credential or run authorization.
+const reviewKeyReceipt = z.strictObject({ requested: reviewModel, keyId: z.uuid(), model: z.string().min(1).max(128) })
 
 /** The ordinary Factory recovery loop calls this for a pending review, just
  * as it starts other Factory stages. The admitted producer selects the
@@ -26,6 +31,9 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
     const queued = await writeTransaction(pool, async tx => {
       const { rows: [task] } = await lockPendingThreadReview(tx,userId,id,producerRunId,workspaceId)
       if (!task) return null
+      const saved = reviewKeyReceipt.nullable().safeParse(task.reviewKey)
+      if (!saved.success) throw new StandaloneReviewModelUnconfirmed()
+      let remembered = saved.data
       await tx.query('SAVEPOINT thread_review_admission')
       try {
         const { rows: [producer] } = await readThreadReviewProducer(tx, producerRunId, userId, task.threadId, task.workspaceId, task.botId)
@@ -33,6 +41,7 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         const { codeReviewConfiguration } = await import('../code-review/settings-storage')
         const { withDatabaseClient } = await import('../db')
         const config = await withDatabaseClient(tx, () => codeReviewConfiguration(task.workspaceId))
+        if (remembered && remembered.requested !== config.model) remembered = null
         const machine = producer.deviceKind === 'cloud' ? { kind:'cloud' as const }
           : { kind:'device' as const, deviceId:producer.deviceId, agentId:producer.agentId }
         const native = producer.deviceKind === 'cloud' ? (await import('../threads/queue-cloud')).queueStandaloneCloud
@@ -40,7 +49,10 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         const { runId } = await native(tx, { userId, workspaceId:task.workspaceId, botId:task.botId, threadId:task.threadId, machine,
           environmentId:producer.environment, repositoryKey:producer.repoKey, review:true,
           message: 'Review the verified Factory candidate.',
-          ...(config.model ? { model:{ id:config.model } } : {}) })
+          ...(config.model ? { model:{ id:config.model }, reviewKey: {
+            pinned: remembered ?? undefined,
+            remember: key => { if (!remembered) remembered = { ...key, requested: config.model } },
+          } } : {}) })
         const check = await configureFactoryCheck(tx,task,runId,undefined,config)
         const { rows: [run] } = await readThreadReviewer(tx,runId,userId,task.threadId,task.workspaceId)
         if (!run) throw new FactoryError('factoryRunMismatch')
@@ -51,7 +63,7 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         }
         await freezeQueuedFactoryWorker(tx,task,runId)
         await recordExecutionRoute(tx,{taskId:task.id,attemptId:task.attemptId},executionRouteForRun({ deviceKind:producer.deviceKind,harness:run.harness }))
-        await tx.query(`UPDATE factory_attempts SET status='running',"runId"=$2,"candidateId"=$3 WHERE id=$1`,
+        await tx.query(`UPDATE factory_attempts SET status='running',"runId"=$2,"candidateId"=$3,output=output-'threadReviewKey' WHERE id=$1`,
           [task.attemptId,runId,task.candidateId])
         await tx.query(`UPDATE factory_tasks SET status='running',reason=CASE WHEN reason=$2 THEN $3 ELSE reason END,
           revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id,REVIEW_MODEL_CATALOGUE_UNCONFIRMED,'Independent review is running.'])
@@ -66,12 +78,18 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
           : factoryCheckDispatchUnavailable(error) || (error instanceof FactoryError && error.code === 'factoryCheckBindingMismatch') ||
             (error instanceof ActionFailureError && ['agentNoDevice', 'agentHarnessMissing'].includes(error.code))
             ? `Independent check prerequisite unavailable: ${error.code}` : null
-        // An offered model with a temporary provider or runtime refusal
-        // still uses the watchdog's existing per-attempt backoff.
-        if (!reason) throw error
+        if (!reason && remembered === saved.data) throw error
         await tx.query('ROLLBACK TO SAVEPOINT thread_review_admission')
         await tx.query('RELEASE SAVEPOINT thread_review_admission')
-        await tx.query(`UPDATE factory_attempts SET status='blocked',reason=$2,"finishedAt"=now() WHERE id=$1`,[task.attemptId,reason])
+        if (!reason) {
+          // Keep route custody even though any run admission was rolled back.
+          // The Watchdog still owns retry timing and the visible reason.
+          await tx.query(`UPDATE factory_attempts SET output=(output-'threadReviewKey') ||
+            CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('threadReviewKey',$3::jsonb) END
+            WHERE id=$1 AND "taskId"=$2`,[task.attemptId,task.id,remembered ? JSON.stringify(remembered) : null])
+          return { retryError: error }
+        }
+        await tx.query(`UPDATE factory_attempts SET status='blocked',reason=$2,"finishedAt"=now(),output=output-'threadReviewKey' WHERE id=$1`,[task.attemptId,reason])
         await tx.query(`UPDATE factory_tasks SET status='blocked',reason=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id,reason])
         await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',[
           task.id,factoryEventId('check-dispatch-unavailable',task.attemptId),JSON.stringify({stage:'review',candidateId:task.candidateId}),
@@ -81,6 +99,7 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         return { blocked:true as const }
       }
     })
+    if (queued && 'retryError' in queued) throw queued.retryError
     if (queued && 'blocked' in queued) return 'blocked'
     if (!queued) return null
     const { wakeThreadRun } = await import('../threads/standalone')

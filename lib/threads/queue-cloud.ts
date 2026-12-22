@@ -62,7 +62,7 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   }
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
     cloudPurpose: repositoryKey ? 'task' : 'desktop', skipCatalogueRefresh: true, probeQuota: false,
-    ...(input.review && model ? { confirmExplicitCatalogueRefusal: true } : {}),
+    ...(input.review && model ? { confirmExplicitCatalogueRefusal: true, reviewKey: input.reviewKey } : {}),
   })
   if (target.kind === 'none' && target.catalogueRefusal === 'unconfirmed') throw new StandaloneReviewModelUnconfirmed()
   if (target.kind === 'none' && target.catalogueRefusal) throw new StandaloneModelNotOffered()

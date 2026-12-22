@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import type { agentRuns } from '@/lib/db/schema'
+import type { ReviewKeyPolicy } from '@/lib/model-dispatch'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
 import { taskRunSettingsSchema } from '@/lib/task-run-settings-schema'
@@ -57,4 +58,6 @@ export type StandaloneAdmission = {
   readOnly?: true
   /** Host-only; the existing Factory dispatcher pins the verified candidate. */
   review?: true
+  /** Host-only; background review admission retains one explicitly selected key. */
+  reviewKey?: ReviewKeyPolicy
 }
