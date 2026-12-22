@@ -39,6 +39,7 @@ import { pointsToCreditCents } from './hosted-usage'
 import { resourcePrice } from './resource-plan'
 import { PLAN_CHECKOUT_RECEIPT_PREDICATE_SQL, planCheckoutReceiptPredicate } from './plan-checkout-receipt'
 import { configuredResourcePriceIds, stripeConfig, stripeGet, StripeRequestError, type StripeConfig } from './stripe'
+import { projectStripeTopUpCatalog, resolveStripeTopUpPrices } from './top-up-catalog'
 
 export {
   billingActiveOfferSchema,
@@ -684,6 +685,7 @@ export interface ResolveBillingCatalogOptions {
   checkOfferEligibility?: (workspaceId: string) => Promise<boolean> | boolean
   bypassCache?: boolean
   includeE2BMachineSkus?: boolean
+  includeTopUpPrices?: boolean
 }
 
 /**
@@ -699,6 +701,7 @@ export async function resolveBillingCatalog(
   const explicitNow = options.now !== undefined
   const nowMs = options.now instanceof Date ? options.now.getTime() : (options.now ?? Date.now())
   const config = stripeConfig(env)
+  const availableTopUps = resolveStripeTopUpPrices(config, fetchImpl)
   const plans: BillingPlanCatalogEntry[] = []
   const planProductIds = new Map<string, string | null>()
 
@@ -771,11 +774,13 @@ export async function resolveBillingCatalog(
     }
   }
 
+  const { topUpPrices, topUpAmountsUsd } = projectStripeTopUpCatalog(await availableTopUps)
   return billingCatalogViewSchema.parse({
     currency: plans[0]?.currency ?? DEFAULT_CREDIT_CONVERSION.currency,
     configured: Boolean(config),
     plans,
-    creditConversion: DEFAULT_CREDIT_CONVERSION,
+    creditConversion: { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd },
+    ...(options.includeTopUpPrices ? { topUpPrices } : {}),
     machineSkus: deriveMachineSkuCatalog(),
     ...(options.includeE2BMachineSkus ? { e2bMachineSkus: deriveE2BMachineSkuCatalog() } : {}),
     activeOffer,

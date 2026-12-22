@@ -225,7 +225,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "1bf5d535da2129fe38fb783641ba25738ab40c4c273a996365451d4fef4b7244"
+      "sourceHash": "12f7ce2fa5d1b0541f4d38f7db53495ad0eedf6ab60ea7b7d25cb4e46e2ab87f"
     },
     {
       "path": "/mikka/api/billing/stripe",
@@ -4026,6 +4026,15 @@
         "PUT"
       ],
       "sourceHash": "99f7c10d96e5ac6d06bff606aa9a03a7b2720ea0b23ea5e58075ed5f69b43c95"
+    },
+    {
+      "path": "/mikka/api/workspaces/[workspaceId]/billing/top-up",
+      "template": "/api/workspaces/[workspaceId]/billing/top-up",
+      "source": "app/api/workspaces/[workspaceId]/billing/top-up/route.ts",
+      "methods": [
+        "POST"
+      ],
+      "sourceHash": "88ffa1d2190d632346f7c878e62688383d144887142dcce2b8a355b7b7f22af8"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/computer-policy",

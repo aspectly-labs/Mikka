@@ -73,3 +73,19 @@ test('an empty public binding is not forwarded, so the shared public-environment
     assert.equal(publicEnvValue(name, current), 'current-fixture')
   }
 })
+
+test('the Stripe top-up Product selector reaches only the private Business API under its exact binding name', () => {
+  const origin = 'https://app.example'
+  const pointsProduct = 'prod_fixture_credits'
+  const aliases = {
+    MIKKA_PUBLIC_STRIPE_POINTS_PRODUCT_ID: 'prod_untrusted_alias',
+    NEXT_PUBLIC_STRIPE_POINTS_PRODUCT_ID: 'prod_legacy_alias',
+  }
+  const base = { BETTER_AUTH_URL: origin, MIKKA_API_INGRESS: 'cloudflare' }
+  assert.deepEqual(applicationEnvironment({ PUBLIC_ORIGIN: origin, ...aliases, STRIPE_POINTS_PRODUCT_ID: pointsProduct }), {
+    ...base, STRIPE_POINTS_PRODUCT_ID: pointsProduct,
+  })
+  for (const value of [undefined, null, '', 123, true]) {
+    assert.deepEqual(applicationEnvironment({ PUBLIC_ORIGIN: origin, ...aliases, STRIPE_POINTS_PRODUCT_ID: value }), base)
+  }
+})

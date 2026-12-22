@@ -2,7 +2,7 @@
 // redirects, and webhook signature checks. No SDK; tests pass their own fetch.
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { isCloudEdition } from '@/lib/edition'
-import { runtimeEnv, type EnvMap } from '@/lib/env/server'
+import { runtimeEnv, serverEnvSchema, type EnvMap } from '@/lib/env/server'
 
 export interface StripeConfig {
   secretKey: string
@@ -11,6 +11,8 @@ export interface StripeConfig {
   resourcePriceId?: string | null
   proResourcePriceId?: string | null
   enterpriseResourcePriceId?: string | null
+  /** Dedicated Stripe product for new credit top-up offers; never a price source by itself. */
+  pointsProductId?: string
   webhookSecret: string | null
 }
 
@@ -21,12 +23,14 @@ export function stripeConfig(env: EnvMap = runtimeEnv()): StripeConfig | null {
   if (!secretKey) return null
   const proResourcePriceId = env.STRIPE_PRO_RESOURCE_PRICE_ID?.trim() || null
   const enterpriseResourcePriceId = env.STRIPE_ENTERPRISE_RESOURCE_PRICE_ID?.trim() || null
+  const pointsProduct = serverEnvSchema.shape.STRIPE_POINTS_PRODUCT_ID.safeParse(env.STRIPE_POINTS_PRODUCT_ID)
   return {
     secretKey,
     teamPriceId: env.STRIPE_TEAM_PRICE_ID?.trim() || null,
     resourcePriceId: env.STRIPE_TEAM_RESOURCE_PRICE_ID?.trim() || null,
     ...(proResourcePriceId ? { proResourcePriceId } : {}),
     ...(enterpriseResourcePriceId ? { enterpriseResourcePriceId } : {}),
+    ...(pointsProduct.success && pointsProduct.data ? { pointsProductId: pointsProduct.data } : {}),
     webhookSecret: env.STRIPE_WEBHOOK_SECRET?.trim() || null,
   }
 }

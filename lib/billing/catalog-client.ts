@@ -15,7 +15,7 @@ import {
   type E2BMachineSize,
   type MachineSize,
 } from '@/lib/cloud-computer/machine-pricing'
-import { POINTS_PER_USD, POINTS_PURCHASE_AMOUNTS } from './hosted-usage'
+import { POINTS_PER_USD } from './hosted-usage'
 
 const MICRO_USD_PER_POINT = 1_000_000 / POINTS_PER_USD
 const MACHINE_SIZE_IDS = Object.keys(MACHINE_SIZES) as [MachineSize, ...MachineSize[]]
@@ -88,11 +88,22 @@ export const billingActiveOfferSchema = z.object({
 
 export type BillingActiveOffer = z.infer<typeof billingActiveOfferSchema>
 
+/** The only Stripe top-up data exposed to an authenticated buyer. */
+export const billingTopUpPriceSchema = z.object({
+  priceId: z.string().regex(/^price_[A-Za-z0-9_]+$/),
+  amountCents: z.int32().positive(),
+  currency: z.literal('usd'),
+}).strict()
+
+export type BillingTopUpPrice = z.infer<typeof billingTopUpPriceSchema>
+export const BILLING_CATALOG_TOP_UP_INCLUDE = 'top_up_prices'
+
 export const billingCatalogViewSchema = z.object({
   currency: z.string().min(1),
   configured: z.boolean(),
   plans: z.array(billingPlanCatalogEntrySchema),
   creditConversion: creditConversionSchema,
+  topUpPrices: z.array(billingTopUpPriceSchema).readonly().optional(),
   machineSkus: z.array(machineSkuCatalogEntrySchema),
   e2bMachineSkus: z.array(e2bMachineSkuCatalogEntrySchema).optional(),
   activeOffer: billingActiveOfferSchema.nullable(),
@@ -107,7 +118,7 @@ export const DEFAULT_CREDIT_CONVERSION: CreditConversionMetadata = Object.freeze
   currency: 'usd',
   displayAmountCents: 100,
   displayPoints: POINTS_PER_USD,
-  topUpAmountsUsd: Object.freeze([...POINTS_PURCHASE_AMOUNTS]),
+  topUpAmountsUsd: Object.freeze([]),
 })
 
 /** Derives provisionable machine SKUs from the canonical machine-pricing table. */
@@ -233,11 +244,12 @@ export function formatCreditRateParams(
 }
 
 /** Shared API path for reading the server-resolved billing catalog. */
-export function billingCatalogPath(workspaceId?: string | null): string {
+export function billingCatalogPath(workspaceId?: string | null, includeTopUpPrices = false): string {
   const trimmed = workspaceId?.trim()
-  if (!trimmed) return '/api/billing/catalog'
-  const query = new URLSearchParams({ workspace: trimmed })
-  return `/api/billing/catalog?${query}`
+  const query = new URLSearchParams()
+  if (trimmed) query.set('workspace', trimmed)
+  if (includeTopUpPrices) query.set('include', BILLING_CATALOG_TOP_UP_INCLUDE)
+  return query.size ? `/api/billing/catalog?${query}` : '/api/billing/catalog'
 }
 
 /** Shared SWR / read-cache key for the billing catalog. */
@@ -257,7 +269,7 @@ export async function fetchBillingCatalog(
   workspaceId?: string | null,
   fetchImpl: typeof fetch = fetch,
 ): Promise<BillingCatalogView> {
-  const response = await fetchImpl(withBasePath(billingCatalogPath(workspaceId)), {
+  const response = await fetchImpl(withBasePath(billingCatalogPath(workspaceId, true)), {
     method: 'GET',
     credentials: 'same-origin',
     cache: 'no-store',

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
-import { billingCatalogViewSchema, DEFAULT_CREDIT_CONVERSION, deriveMachineSkuCatalog } from '@/lib/billing/catalog-client'
+import { BillingCatalogError, billingCatalogViewSchema, DEFAULT_CREDIT_CONVERSION, deriveMachineSkuCatalog,
+  fetchBillingCatalog, formatCatalogCurrency, formatCreditRateParams } from '@/lib/billing/catalog-client'
+import { projectStripeTopUpCatalog, resolveStripeTopUpPrice, resolveStripeTopUpPrices } from '@/lib/billing/top-up-catalog'
+import { stripeConfig } from '@/lib/billing/stripe'
 import { WorkspaceError } from '@/lib/workspace-error'
 
 const WORKSPACE_A = '11111111-1111-4111-8111-111111111111'
@@ -14,6 +17,22 @@ let currentUser: { id: string; name: string; email: string } | null = {
 }
 let currentTokenWorkspaceId: string | undefined
 const resolvedWorkspaceCalls: Array<string | null | undefined> = []
+const topUpProduct = 'prod_catalog_fixture'
+const topUpPrice = 'price_catalog_fixture'
+const topUpConfig = stripeConfig({
+  MIKKA_EDITION: 'cloud', STRIPE_SECRET_KEY: 'sk_test_catalog_fixture',
+  STRIPE_POINTS_PRODUCT_ID: topUpProduct, STRIPE_WEBHOOK_SECRET: 'whsec_catalog_fixture',
+})
+const stripePriceList: typeof fetch = async (input, init) => {
+  assert.equal(new URL(String(input)).pathname, '/v1/prices')
+  assert.equal(init?.method ?? 'GET', 'GET')
+  return Response.json({ object: 'list', has_more: false, data: [{
+    id: topUpPrice, object: 'price', active: true, livemode: false, type: 'one_time', recurring: null,
+    currency: 'usd', billing_scheme: 'per_unit', unit_amount: 735, unit_amount_decimal: '735',
+    custom_unit_amount: null, tax_behavior: 'unspecified', currency_options: null, tiers_mode: null, transform_quantity: null,
+    product: { id: topUpProduct, object: 'product', active: true, livemode: false, tax_code: 'txcd_10105002' },
+  }] })
+}
 
 let routeModule: typeof import('./route')
 
@@ -60,8 +79,11 @@ before(async () => {
 
   mock.module('@/lib/billing/catalog', {
     namedExports: {
-      resolveBillingCatalog: async (options: { workspaceId?: string | null } = {}) => {
+      resolveBillingCatalog: async (options: { workspaceId?: string | null; includeTopUpPrices?: boolean } = {}) => {
         resolvedWorkspaceCalls.push(options.workspaceId)
+        const { topUpPrices, topUpAmountsUsd } = projectStripeTopUpCatalog(
+          await resolveStripeTopUpPrices(options.workspaceId === WORKSPACE_A ? topUpConfig : null, stripePriceList),
+        )
         return {
           currency: 'usd',
           configured: true,
@@ -78,7 +100,8 @@ before(async () => {
             seatModel: 'per_workspace' as const,
             active: true,
           }],
-          creditConversion: DEFAULT_CREDIT_CONVERSION,
+          creditConversion: { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd },
+          ...(options.includeTopUpPrices ? { topUpPrices } : {}),
           machineSkus: deriveMachineSkuCatalog(),
           activeOffer: options.workspaceId === WORKSPACE_A
             ? {
@@ -122,7 +145,7 @@ test('GET /api/billing/catalog returns validated catalog for default and explici
   const defaultRes = await routeModule.GET(new Request('https://mikka.example/api/billing/catalog'))
   assert.equal(defaultRes.status, 200)
   assert.equal(defaultRes.headers.get('cache-control'), 'private, no-store')
-  const defaultBody = billingCatalogViewSchema.parse(await defaultRes.json())
+  const defaultBody = billingCatalogViewSchema.omit({ topUpPrices: true }).parse(await defaultRes.json())
   assert.equal(defaultBody.configured, true)
   assert.equal(defaultBody.plans.length, 1)
   assert.equal(defaultBody.activeOffer?.id, 'intro-week-1')
@@ -136,6 +159,48 @@ test('GET /api/billing/catalog returns validated catalog for default and explici
   const explicitBody = billingCatalogViewSchema.parse(await explicitRes.json())
   assert.equal(explicitBody.activeOffer, null)
   assert.deepEqual(resolvedWorkspaceCalls, [WORKSPACE_A, WORKSPACE_B])
+})
+
+test('the catalog client keeps a pending read separate from an empty top-up list without hiding plans', async () => {
+  resolvedWorkspaceCalls.length = 0
+  const ready = Promise.withResolvers<void>()
+  let clientReads = 0
+  const fromRoute: typeof fetch = async (input, init) => {
+    clientReads++
+    assert.equal(init?.method, 'GET')
+    assert.equal(init?.cache, 'no-store')
+    assert.equal(init?.credentials, 'same-origin')
+    await ready.promise
+    return routeModule.GET(new Request(new URL(String(input), 'https://mikka.example'), init))
+  }
+  let completed = false
+  const pending = fetchBillingCatalog(WORKSPACE_B, fromRoute).then(catalog => { completed = true; return catalog })
+  await Promise.resolve()
+  assert.equal(completed, false, 'pending must not resolve to fallback prices')
+  assert.equal(clientReads, 1)
+  assert.deepEqual(resolvedWorkspaceCalls, [])
+
+  ready.resolve()
+  const unavailable = await pending
+  assert.equal(unavailable.configured, true, 'billing configuration is not top-up availability')
+  assert.equal(unavailable.plans[0]?.id, 'pro')
+  assert.deepEqual(unavailable.topUpPrices, [])
+  assert.deepEqual(unavailable.creditConversion.topUpAmountsUsd, [])
+  assert.deepEqual(formatCreditRateParams(unavailable.creditConversion).topUpAmounts, [])
+  assert.deepEqual(DEFAULT_CREDIT_CONVERSION.topUpAmountsUsd, [])
+  assert.deepEqual(resolvedWorkspaceCalls, [WORKSPACE_B])
+
+  const available = await fetchBillingCatalog(WORKSPACE_A, fromRoute)
+  assert.deepEqual(formatCreditRateParams(available.creditConversion).topUpAmounts, [{ usd: 7.35, points: 735, formattedAmount: '$7.35' }])
+  const [published] = available.topUpPrices ?? []
+  assert.deepEqual(published, { priceId: topUpPrice, amountCents: 735, currency: 'usd' })
+  assert.equal(formatCatalogCurrency(published.amountCents, published.currency, 'en'), '$7.35')
+  assert.deepEqual(await resolveStripeTopUpPrice(topUpConfig, published.priceId, stripePriceList), {
+    ...published, productId: topUpProduct, livemode: false,
+  })
+  await assert.rejects(fetchBillingCatalog(FOREIGN_WORKSPACE, fromRoute), (error: unknown) =>
+    error instanceof BillingCatalogError && error.status === 403 && error.code === 'workspaceAccessDenied')
+  assert.equal(clientReads, 3, 'one read per explicitly requested workspace; never polls or retries')
 })
 
 test('GET /api/billing/catalog rejects invalid workspace query, unauthorized workspaces, and cross-workspace PATs with 403', async () => {
