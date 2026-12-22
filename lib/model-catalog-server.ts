@@ -15,8 +15,9 @@ let pending: Promise<CatalogModel[]> | null = null
 function pricedOffer(model: string, now: number) {
   if (!cached?.live || now < cached.at || now - cached.at >= TTL_MS) return
   const pricing = cached.models.find(entry => entry.id === model && entry.pricing)?.pricing
-  if (!pricing || !Number.isFinite(pricing.input) || !Number.isFinite(pricing.output) || pricing.input < 0 || pricing.output < 0 ||
-    (pricing.cacheRead !== undefined && (!Number.isFinite(pricing.cacheRead) || pricing.cacheRead < 0))) return
+  const valid = (rate: number) => Number.isFinite(rate) && rate >= 0 && !Object.is(rate, -0)
+  if (!pricing || !valid(pricing.input) || !valid(pricing.output) ||
+    (pricing.cacheRead !== undefined && !valid(pricing.cacheRead))) return
   return { snapshot: cached, input: pricing.input, output: pricing.output, cacheRead: pricing.cacheRead }
 }
 

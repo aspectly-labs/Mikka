@@ -3,7 +3,8 @@ import { afterEach, beforeEach, test } from 'node:test'
 import type { Pool } from 'pg'
 import { cachedGatewayCatalogueOffers, modelCatalog, observeCachedGatewayCatalogueOffer, resetModelCatalogForTests } from './model-catalog-server'
 import { CATALOG_SNAPSHOT } from './model-catalog'
-import { observeReviewCreditsOffer } from './credits-models'
+import { creditsModels, observeReviewCreditsOffer } from './credits-models'
+import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
 import { providerModelCatalogue, reviewCreditsAuthority } from './model-review-authority'
 
 const live = { data: [
@@ -109,6 +110,32 @@ test('hosted review can refresh on demand without granting spend from stale or f
   resetModelCatalogForTests()
   assert.equal(await observeReviewCreditsOffer(name,true),undefined)
   assert.equal(reads,beforeCommunity,'self-hosted use does not gain a new hosted catalogue lookup')
+})
+
+test('a warmed Cloud list cannot authorize non-default Community review models', async t => {
+  const edition = process.env.MIKKA_EDITION
+  process.env.MIKKA_EDITION = 'cloud'
+  t.after(() => {
+    if (edition === undefined) delete process.env.MIKKA_EDITION
+    else process.env.MIKKA_EDITION = edition
+  })
+  const name = 'acme/tool-model'
+  await modelCatalog(answer(live))
+  const hosted = await observeReviewCreditsOffer(name)
+  assert.equal(hosted?.(),true)
+  assert.equal(await observeReviewCreditsOffer(SELF_HOSTED_DEFAULT_CATALOG_ID),undefined)
+  assert.ok((await creditsModels()).some(item => item.id === name))
+
+  process.env.MIKKA_EDITION = 'community'
+  assert.equal(hosted?.(),false,'the Cloud witness cannot be reused under another edition')
+  assert.deepEqual((await creditsModels()).map(item => item.id),[SELF_HOSTED_DEFAULT_CATALOG_ID])
+  assert.equal(await observeReviewCreditsOffer(name,true),undefined)
+  const local = await observeReviewCreditsOffer(SELF_HOSTED_DEFAULT_CATALOG_ID)
+  assert.equal(local?.(),true)
+  delete process.env.MIKKA_LITELLM_URL
+  assert.equal(local?.(),false)
+  assert.equal(await observeReviewCreditsOffer(SELF_HOSTED_DEFAULT_CATALOG_ID),undefined)
+  assert.equal(reads,1,'only the synthetic catalogue warm-up ran')
 })
 
 test('catalog read failures log only cause name and code, never raw error messages', async () => {

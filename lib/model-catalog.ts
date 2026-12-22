@@ -103,9 +103,13 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
     const decimal = typeof value === 'string' ? /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e[+-]?\d+)?$/i.exec(value.trim()) : null
     if (typeof value !== 'number' && !decimal) return undefined
     const n = Number(value)
-    const scaled = n * 1e6 * 1e4
-    if (!Number.isFinite(scaled) || n < 0 || (n === 0 && decimal && /[1-9]/.test(decimal[1]))) return undefined
-    return Math.round(scaled) / 1e4
+    const perMillion = n * 1e6
+    const rounded = Math.round(perMillion * 1e4) / 1e4
+    if (!Number.isFinite(rounded) || n < 0 || Object.is(n, -0) ||
+      (n === 0 && decimal && /[1-9]/.test(decimal[1]))) return undefined
+    // List prices also feed the receipt-cost fallback. Preserve a valid
+    // positive rate below the normal display precision rather than bill zero.
+    return n > 0 && rounded === 0 ? perMillion : rounded
   }
   const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null
   const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read)
