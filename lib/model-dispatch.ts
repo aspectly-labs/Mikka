@@ -12,7 +12,7 @@ import { modelRouteRejection, type ModelRouteRejection } from './model-route-rej
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
 import { isCatalogId } from './model-catalog'
-import { matchesModelRouteOffer } from './model-route-offer'
+import { currentModelRouteOffer, matchesModelRouteOffer } from './model-route-offer'
 import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
 export { workerModelDispatchFromTarget } from './agent-kit/worker'
 
@@ -101,13 +101,16 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const reviewModel = review ? requested?.model : undefined
   const observed = reviewModel ? candidates.filter(candidate =>
     matchesModelRouteOffer(reviewModel, candidate.provider, candidate.model)) : []
-  const observedIds = new Set(observed.map(entryKey))
+  const observedPreferences = observed.length ? stored.entries.flatMap(entry => {
+    const offer = currentModelRouteOffer(entry, observed)
+    return offer ? [{ entry, offer }] : []
+  }) : []
   const infer = review && dependencies.inferReviewHarness === true && !dependencies.harness && !exact
   const fixedHarness = dependencies.harness ?? (!infer ? requested?.harness : undefined)
   // Resolve the inferred Agent and later the source from one authorized
   // observation, preserving the saved order between compatible Agents.
   const inferredHarness = infer && reviewModel ? threadModelHarness({
-    ...stored, entries: stored.entries.filter(entry => observedIds.has(entryKey(entry))).map(entry => ({ ...entry, model: reviewModel })),
+    ...stored, entries: observedPreferences.map(({ offer }) => ({ harness: offer.harness, model: reviewModel })),
   }, reviewModel, observed.map(candidate => ({ harness: candidate.harness, model: reviewModel }))) : undefined
   const asked = requested
     ? infer ? { ...requested, harness: pinned?.harness ?? inferredHarness ?? requested.harness } : requested
@@ -126,11 +129,20 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).
   if (exact && (!allowedAgent(exact) || (explicit && (explicit.harness !== exact.harness || explicit.model !== exact.model)) || !candidates.some(candidate => entryKey(candidate) === entryKey(exact)))) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
-  const matches = (entry: Omit<OrderEntry, 'id'>) => entry.model === explicit?.model || observedIds.has(entryKey(entry))
   const entryFor = ({ harness, model, source }: ReviewRoute): OrderEntry => ({ id: `thread:${harness}:${model}`, harness, model, source })
-  const picked = pinned ? entryFor(pinned) : exact ?? (explicit
-    ? order.entries.find(entry => entry.harness === explicit.harness && matches(entry))
-      ?? (candidates.filter(candidate => allowedAgent(candidate) && matches(candidate)).map(entryFor))[0]
+  const eligible = (entry: ReviewRoute) => allowedAgent(entry) && !excluded.has(entryKey(entry))
+  const preferred = observedPreferences.find(item => eligible(item.offer))
+  const native = preferred?.offer ?? observed.find(eligible)
+  // This only prefers an already-supported literal cloud spelling within
+  // the same payer. It does not permit translating a hosted launch.
+  const cloudSpelling = places === 'cloudOnly' ? explicit?.model : undefined
+  const pinnedOffer = pinned && pinned.source.kind !== 'credits' ? currentModelRouteOffer(pinned, candidates, cloudSpelling) : undefined
+  const current = !pinned && native ? currentModelRouteOffer(native, observed, cloudSpelling) : undefined
+  const observedEntry = current && eligible(current)
+    ? preferred && entryKey(current) === entryKey(preferred.entry) ? preferred.entry : entryFor(current) : undefined
+  const picked = pinned ? entryFor(pinnedOffer ?? pinned) : exact ?? observedEntry ?? (explicit
+    ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
+      ?? candidates.filter(candidate => allowedAgent(candidate) && candidate.model === explicit.model).map(entryFor)[0]
     : undefined)
   // A catalogue model (`vendor/model`) no connected credential offers runs on
   // Mikka 额度 through the model gateway (decision 2026-11-15-2000).
@@ -148,7 +160,10 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   let reviewConnectionRevision = revisionOf(observation)
   if (review && explicit && named) {
     if (!allowedAgent(explicit)) return withhold('unconfirmed')
-    if (pinned && (!allowedAgent(pinned) || excluded.has(entryKey(pinned)))) return withhold('unconfirmed')
+    if (pinned && (!eligible(pinned) || (chosen && !eligible(chosen)))) return withhold('unconfirmed')
+    // Model-only preferences are not payment decisions. A current offer on
+    // another explicitly disallowed Agent still disproves terminal absence.
+    if (!pinned && observed.length && !observation) return withhold('unconfirmed')
     if (chosen?.source.kind === 'subscription' &&
       ((observation && !reviewConnectionRevision) || (pinned && pinned.connectionRevision !== reviewConnectionRevision))) return withhold('unconfirmed')
     if (observation && chosen) rememberRoute(chosen, reviewConnectionRevision)
@@ -158,7 +173,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
       // remains credits even if a new native route subsequently appears.
       const evidence = !pinned ? await providerModelCatalogue(pool, scope, explicit, undefined, infer) : null
       if (!chosen) return withhold(evidence === 'absent' ? 'notOffered' : 'unconfirmed')
-      if (!pinned && (observed.length || evidence === 'unconfirmed')) return withhold('unconfirmed')
+      if (!pinned && evidence === 'unconfirmed') return withhold('unconfirmed')
       if (!await reviewCreditsAvailable(pool, scope.ownerId, chosen.model)) return withhold('unconfirmed')
       rememberRoute(chosen)
     }
