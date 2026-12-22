@@ -53,16 +53,12 @@ async function initialRepository(input: StandaloneAdmission) {
 async function initialModel(client: PoolClient, input: StandaloneAdmission, repositoryKey: string | null) {
   const scope = { ownerId: input.userId, workspaceId: input.workspaceId, botId: input.botId ?? null }
   const model = input.model?.id
-  let asked = null
-  if (model) {
-    const candidates = await orderCandidates(client, scope)
-    const order = await readOrder(client, scope, candidates)
-    const harness = threadModelHarness(order, model, candidates)
-    asked = { harness, model }
-  }
+  const snapshot = model ? await orderCandidates(client, scope).then(async candidates =>
+    ({ candidates, order: await readOrder(client, scope, candidates) })) : null
+  const asked = model && snapshot ? { harness: threadModelHarness(snapshot.order, model, snapshot.candidates), model } : null
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
     cloudPurpose: repositoryKey ? 'task' : 'desktop', skipCatalogueRefresh: true, probeQuota: false,
-    ...(input.review && model ? { confirmExplicitCatalogueRefusal: true, reviewKey: input.reviewKey } : {}),
+    ...(input.review && snapshot ? { confirmExplicitCatalogueRefusal: true, reviewKey: input.reviewKey, reviewSnapshot: snapshot } : {}),
   })
   if (target.kind === 'none' && target.catalogueRefusal === 'unconfirmed') throw new StandaloneReviewModelUnconfirmed()
   if (target.kind === 'none' && target.catalogueRefusal) throw new StandaloneModelNotOffered()

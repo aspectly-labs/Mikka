@@ -72,6 +72,8 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   confirmExplicitCatalogueRefusal?: true
   /** Host-only custody for a review's explicitly selected model and payor. */
   reviewKey?: ReviewKeyPolicy
+  /** One authorized review observation, already read to select a cloud harness. */
+  reviewSnapshot?: { candidates: Awaited<ReturnType<typeof orderCandidates>>; order: Awaited<ReturnType<typeof readOrder>> }
   /** Group intent only: never a dispatch option or a grant of fresh quota. */
   deferStaleQuota?: true
   /** An explicitly named physical Agent is never replaced by another one. */
@@ -83,11 +85,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
   const exact = dependencies.exactEntry
+  const reviewSnapshot = dependencies.confirmExplicitCatalogueRefusal && asked?.model && !exact ? dependencies.reviewSnapshot : undefined
   // A host-frozen source cannot fall through to another account. A harness-only
   // request still needs the full preference list to resolve its unspecified model.
-  const candidates = exact && (!asked || asked.model)
-    ? await selectedOrderCandidates(pool, scope, exact) : await orderCandidates(pool, scope)
-  const stored = await readOrder(pool, scope, candidates)
+  const candidates = reviewSnapshot?.candidates ?? (exact && (!asked || asked.model)
+    ? await selectedOrderCandidates(pool, scope, exact) : await orderCandidates(pool, scope))
+  const stored = reviewSnapshot?.order ?? await readOrder(pool, scope, candidates)
   // The person named only the Agent ("派给 Codex"): its first model in 优先使用的模型, else the first one a connected credential offers on it.
   const agentModel = asked && !asked.model ? (stored.entries.find(entry => entry.harness === asked.harness) ?? candidates.find(candidate => candidate.harness === asked.harness))?.model : undefined
   if (asked && !asked.model && !agentModel) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[asked.harness], model: '' }) }
@@ -141,9 +144,8 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named),
       ...(catalogue ? { catalogueRefusal: catalogue === 'absent' ? 'notOffered' as const : 'unconfirmed' as const } : {}) }
   }
-  if (explicit && named && review && (unsupportedNative || (credits &&
-    (!await (await import('./enabled-models')).hostedModelEnabled(pool,scope.ownerId) ||
-     !await (await import('./credits-models')).creditsModelKnownOffered(explicit.model,scope.ownerId))))) {
+  if (explicit && named && review && (unsupportedNative ||
+    (credits && !await reviewCreditsAvailable(pool,scope.ownerId,explicit.model)))) {
     return { kind:'none', reason:'notOffered', card:modelUnavailableCard('notOffered', named), catalogueRefusal:'unconfirmed' }
   }
   const entries = chosen ? [chosen] : order.entries
@@ -244,6 +246,14 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
   return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...effort, ...serviceTier, ...daybreak,
     ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
+}
+
+async function reviewCreditsAvailable(pool: Pool, ownerId: string, model: string) {
+  const { hostedModelEnabled } = await import('./enabled-models')
+  if (!await hostedModelEnabled(pool,ownerId)) return false
+  if (!await (await import('./credits-models')).creditsModelKnownOffered(model,ownerId)) return false
+  // A settings change during the metadata request must win before admission.
+  return hostedModelEnabled(pool,ownerId)
 }
 
 /**

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
 import { cachedGatewayCatalogueOffers, modelCatalog, resetModelCatalogForTests } from './model-catalog-server'
 import { CATALOG_SNAPSHOT } from './model-catalog'
+import { creditsModelKnownOffered } from './credits-models'
 
 const live = { data: [
   { id: 'acme/tool-model', owned_by: 'acme', name: 'Tool Model', type: 'language', tags: ['tool-use'], pricing: { input: '0.000001', output: '0.000002' } },
@@ -61,6 +62,35 @@ test('only a fresh successful Gateway snapshot with a priced entry proves a cred
   await modelCatalog(answer({ error:'down' },503),expiredAt)
   assert.equal(cachedGatewayCatalogueOffers(offered,expiredAt),false)
   assert.equal(reads,2,'checking an offer must not refresh the Gateway')
+})
+
+test('hosted review can refresh on demand without granting spend from stale or fallback entries', async t => {
+  const edition = process.env.MIKKA_EDITION
+  process.env.MIKKA_EDITION = 'cloud'
+  t.after(() => {
+    if (edition === undefined) delete process.env.MIKKA_EDITION
+    else process.env.MIKKA_EDITION = edition
+  })
+  let fail = false
+  t.mock.method(globalThis,'fetch',async (url: string | URL | Request, init?: RequestInit) =>
+    (fail ? answer({ error:'down' },503) : answer(live))(url,init))
+  const name = 'acme/tool-model'
+  assert.deepEqual(await Promise.all([creditsModelKnownOffered(name,'owner'),creditsModelKnownOffered(name,'owner')]),[true,true])
+  assert.equal(reads,1,'cold consumers share one in-flight catalogue read')
+
+  resetModelCatalogForTests()
+  await modelCatalog(answer(live),Date.now()-25*60*60*1000)
+  fail = true
+  const beforeExpiry = reads
+  assert.equal(await creditsModelKnownOffered(name,'owner'),false)
+  assert.equal(await creditsModelKnownOffered(name,'owner'),false)
+  assert.equal(reads,beforeExpiry+1,'failed refresh is bounded and its fallback is not an offer')
+
+  const beforeCommunity = reads
+  process.env.MIKKA_EDITION = 'community'
+  resetModelCatalogForTests()
+  assert.equal(await creditsModelKnownOffered(name,'owner'),false)
+  assert.equal(reads,beforeCommunity,'self-hosted use does not gain a new hosted catalogue lookup')
 })
 
 test('catalog read failures log only cause name and code, never raw error messages', async () => {

@@ -33,10 +33,16 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
   delete process.env.MIKKA_FACTORY_ROUTING_ENABLED
   let unexpectedFetches = 0
+  let catalogueReads = 0
+  const catalogueUnavailable = () => new Response(null,{status:503})
+  let catalogueReply: () => Response = catalogueUnavailable
   const fixtureCatalogue = new URL('/v1/mikka/catalog',process.env.MIKKA_LITELLM_URL).href
   t.mock.method(globalThis,'fetch',async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input,init)
-    if (request.method==='GET' && request.url===fixtureCatalogue) return new Response(null,{status:503})
+    if (request.method==='GET' && request.url===fixtureCatalogue) {
+      catalogueReads++
+      return catalogueReply()
+    }
     unexpectedFetches++
     throw new Error('Provider fallback fixtures do not allow network requests')
   })
@@ -774,12 +780,17 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         // Present its owned runtime as cloud only for this recovery boundary:
         // every review must refuse before any machine allocation or model use.
         await pool.query("UPDATE devices SET kind='cloud' WHERE id=$1",[p.deviceId])
+        let withdrawn = 0
+        afterByoRead.set(p.id,{model:native,keyId:offeredKey,withdraw:async () => {
+          withdrawn++
+          await chooseModelAvailability(native,false)
+        }})
         await makeReviewDue(thread,sweepAt)
         await sweepFactoryWatchdog(appPool,undefined,sweepAt)
+        assert.equal(withdrawn,1,'the key disappears after the first authorized cloud harness snapshot')
         const pending = await assertCataloguePending(thread)
         const expected = {requested:qualified,keyId:offeredKey,model:native}
         assert.deepEqual(pending.reviewKey,expected,'a known but unsupported cloud route retains native custody')
-        await chooseModelAvailability(native,false)
         await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(pending.watchdog.nextAt)+1))
         const retried = await assertCataloguePending(thread)
         assert.equal(retried.attemptId,pending.attemptId)
@@ -788,9 +799,77 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE thread_id=$1 AND kind='acceptance'",[thread])).rowCount,0)
         await pool.query('UPDATE factory_tasks SET "updatedAt"=now() WHERE thread_id=$1',[thread])
       } finally {
+        afterByoRead.delete(p.id)
         await pool.query("UPDATE devices SET kind='local' WHERE id=$1",[p.deviceId])
         resetModelCatalogForTests()
         await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel]) })
+        await selectReviewModel('')
+      }
+    })
+
+    await scenario.test('explicit credits review uses the bounded catalogue on cold start and refuses stale prices', async () => {
+      const cold = await anotherCandidate(91), stale = await anotherCandidate(92)
+      const coldAt = new Date(retryAt.getTime()+2_808_000), staleAt = new Date(retryAt.getTime()+3_000_000)
+      const model = 'openai/gpt-fixture-credits-only-review'
+      const offer = () => Response.json({data:[{id:model,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}}]})
+      const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
+      const { changeEnabledModels } = await import('../lib/enabled-models')
+      const available = await keys.usableApiKeys(pool,p.id,p.workspaceId)
+      const edition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      try {
+        for (const key of available) for (const modelId of key.models) {
+          await changeEnabledModels(pool,scope(p),key.id,{kind:'model',modelId,enabled:false})
+        }
+        assert.deepEqual(await order.orderCandidates(pool,scope(p)),[],'no key or subscription can incidentally warm this catalogue')
+        await selectReviewModel(model)
+        await changeEnabledModels(pool,scope(p),'hosted',{kind:'all',enabled:false})
+        resetModelCatalogForTests()
+        catalogueReply = offer
+        const baseline = catalogueReads
+        await makeReviewDue(cold,coldAt)
+        await sweepFactoryWatchdog(appPool,undefined,coldAt)
+        const gated = await assertCataloguePending(cold)
+        assert.equal(catalogueReads,baseline,'a disabled hosted route cannot trigger catalogue discovery')
+
+        await changeEnabledModels(pool,scope(p),'hosted',{kind:'all',enabled:true})
+        // The interactive Settings mutation can refresh its own model list.
+        // The background retry must not depend on that process's warm cache.
+        resetModelCatalogForTests()
+        const beforeColdRetry = catalogueReads
+        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(gated.watchdog.nextAt)+1))
+        assert.equal(catalogueReads,beforeColdRetry+1,'an authorized explicit credits route can discover pricing on a cold process')
+        const resumed = await reviewState(cold)
+        assert.equal(resumed.attemptId,gated.attemptId)
+        assert.equal(resumed.status,'running')
+        const definition = (await row(resumed.runId)).agentDefinition
+        assert.deepEqual(definition.credits,{model})
+        assert.equal(definition.apiKey,undefined)
+
+        resetModelCatalogForTests()
+        await modelCatalog(async () => offer(),Date.now()-25*60*60*1000)
+        catalogueReply = catalogueUnavailable
+        const beforeFailure = catalogueReads
+        await makeReviewDue(stale,staleAt)
+        await sweepFactoryWatchdog(appPool,undefined,staleAt)
+        const failed = await assertCataloguePending(stale)
+        assert.equal(catalogueReads,beforeFailure+1,'one read attempts to replace the expired observation')
+        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(failed.watchdog.nextAt)+1))
+        const backedOff = await assertCataloguePending(stale)
+        assert.equal(backedOff.attemptId,failed.attemptId)
+        assert.equal(backedOff.watchdog.tries,2)
+        assert.equal(catalogueReads,beforeFailure+1,'the shared failure cache limits retries without granting spend')
+        await pool.query('UPDATE factory_tasks SET "updatedAt"=now() WHERE thread_id=$1',[stale])
+      } finally {
+        if (edition === undefined) delete process.env.MIKKA_EDITION
+        else process.env.MIKKA_EDITION = edition
+        catalogueReply = catalogueUnavailable
+        resetModelCatalogForTests()
+        for (const key of available) for (const modelId of key.models) {
+          await changeEnabledModels(pool,scope(p),key.id,{kind:'model',modelId,enabled:true})
+        }
+        await changeEnabledModels(pool,scope(p),'hosted',{kind:'all',enabled:true})
+        await preferences(p,entries)
         await selectReviewModel('')
       }
     })

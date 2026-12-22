@@ -23,6 +23,11 @@ export async function creditsModelOffered(model: string, ownerId?: string): Prom
 /** A review should retry an unknown credits route, not try billing on a
  * syntactic model ID. Its local default alias has a separate positive proof. */
 export async function creditsModelKnownOffered(model: string, ownerId: string) {
-  if (!isCloudEdition() && model === SELF_HOSTED_DEFAULT_CATALOG_ID) return creditsModelOffered(model, ownerId)
-  return (await import('./model-catalog-server')).cachedGatewayCatalogueOffers(model)
+  const hosted = isCloudEdition()
+  if (!hosted && model === SELF_HOSTED_DEFAULT_CATALOG_ID) return creditsModelOffered(model, ownerId)
+  const { modelCatalog, cachedGatewayCatalogueOffers } = await import('./model-catalog-server')
+  // Background review may be the first request in this hosted process. Reuse
+  // the existing metadata request and retry cache, not its unverified fallback.
+  if (hosted) await modelCatalog()
+  return cachedGatewayCatalogueOffers(model)
 }
