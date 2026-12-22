@@ -51,6 +51,24 @@ test('cloud task preparation returns the native token and repository installatio
   assert.deepEqual(calls, [{ userId: 'local-user', scope: 'github', path: '/v1/github/installation-token', input: { installationId: '99', repositories: ['repo'] } }])
 })
 
+test('a read-only Work Thread asks the existing broker for exactly one repository and read permissions', async () => {
+  const result = await runtime.githubMachineCredential('local-user',{ remoteKey:'v2/github.com/owner/repo',readOnly:true })
+  assert.equal(result.installationId,'99')
+  assert.equal(legacyCalls,0)
+  assert.deepEqual(calls,[{ userId:'local-user',scope:'github',path:'/v1/github/installation-token',
+    input:{ installationId:'99',repositories:['repo'],permissions:{ contents:'read',pull_requests:'read' } } }])
+})
+
+test('read-only checkout never falls back to ordinary OAuth without its restricted broker', async () => {
+  for (const setup of [{ own:true,cloud:false },{ own:false,cloud:true },{ own:false,cloud:false }]) {
+    ownApp=setup.own;cloudEdition=setup.cloud
+    binding=setup.own || setup.cloud ? { revoked:false,scopes:['github'] } : null
+    await assert.rejects(runtime.githubMachineCredential('local-user',{ remoteKey:'v2/github.com/owner/repo',readOnly:true }),{ code:'githubNotConfigured' })
+  }
+  assert.equal(legacyCalls,0)
+  assert.deepEqual(calls,[])
+})
+
 test('native installation tokens remain opaque Bearer credentials, including long JWT-shaped responses', async () => {
   const original = native
   try {

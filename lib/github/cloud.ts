@@ -73,8 +73,12 @@ async function installations(userId: string, budget?: RequestBudget): Promise<{ 
   return { installations: list, githubAccountId: value.githubAccountId as string | null }
 }
 
-async function mint(userId: string, installationId: string, repositories?: string[], budget?: RequestBudget) {
-  const result = await cloudJson(userId, '/v1/github/installation-token', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ installationId, ...(repositories ? { repositories } : {}) }) }, budget)
+async function mint(userId: string, installationId: string, repositories?: string[], budget?: RequestBudget, readOnly?: true) {
+  // The existing broker forwards both restrictions to GitHub, which enforces
+  // them. This is a client request, not a new issuer or a legacy OAuth fallback.
+  const result = await cloudJson(userId, '/v1/github/installation-token', { method:'POST', headers:{ 'content-type':'application/json' },
+    body:JSON.stringify({ installationId, ...(repositories ? { repositories } : {}),
+      ...(readOnly ? { permissions:{ contents:'read',pull_requests:'read' } } : {}) }) }, budget)
   const expires = typeof result.expiresAt === 'string' ? Date.parse(result.expiresAt) : NaN
   // Installation credentials are opaque (RFC 6750 b64token), not a fixed
   // ghs_ prefix/length. Preserve the header-safe alphabet and bounded size.
@@ -84,7 +88,7 @@ async function mint(userId: string, installationId: string, repositories?: strin
 
 /** The selected native token goes straight into gh's normal credential file.
  * This is called during preparation and natural expiry renewal, never per git/gh operation. */
-export async function cloudGitHubCredential(userId: string, remoteKey?: string, budget?: RequestBudget): Promise<{ token: string; expiresAt: Date; githubAccountId?: string; installationId: string } | null> {
+export async function cloudGitHubCredential(userId: string, remoteKey?: string, budget?: RequestBudget, readOnly?: true): Promise<{ token: string; expiresAt: Date; githubAccountId?: string; installationId: string } | null> {
   if (budget) remainingRequestBudget(budget)
   if (!await useCloudGitHub(userId)) return null
   if (!remoteKey) throw new GitHubAccessError('githubRepositoryForbidden', 403)
@@ -97,7 +101,7 @@ export async function cloudGitHubCredential(userId: string, remoteKey?: string, 
   if (rows.length !== 1) throw new GitHubAccessError('githubRepositoryForbidden', 403)
   const row = rows[0]
   // The broker rechecks the exact server/credential/workspace binding here, even for stale local metadata.
-  const credential = await mint(userId, row.installation_id, [repo.repo], budget)
+  const credential = await mint(userId, row.installation_id, [repo.repo], budget, readOnly)
   return { ...credential, ...(row.github_account_id ? { githubAccountId: row.github_account_id } : {}) }
 }
 

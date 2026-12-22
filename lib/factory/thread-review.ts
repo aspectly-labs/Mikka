@@ -1,5 +1,5 @@
 import 'server-only'
-import { appendThreadReviewerPrompt, lockCompletedThreadReview, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
+import { appendThreadReviewerPrompt, lockCompletedThreadReview, lockPendingThreadReview, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
 import type { Pool, PoolClient } from 'pg'
 import { FactoryError, type FactoryEvidence } from './contract'
 import { ActionFailureError } from '../action-error'
@@ -16,19 +16,14 @@ import { factoryEventId } from './event-id'
 import { executionRouteForRun, recordExecutionRoute } from './execution-route'
 import { addFactoryAttempt } from './initial-route'
 import { writeTransaction } from '../operations/write-transaction'
-import type { ThreadFactoryTask } from './thread-work'
 
 /** The ordinary Factory recovery loop calls this for a pending review, just
  * as it starts other Factory stages. The admitted producer selects the
  * repository/place; a fresh native session checks the verified PR SHA. */
 export async function dispatchThreadReview(pool: Pool, userId: string, id: string, producerRunId: string) {
-  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: producerRunId }, async () => {
+  return withFactoryBackgroundWorkspace(pool, userId, { kind:'thread-review',id,producerRunId }, async workspaceId => {
     const queued = await writeTransaction(pool, async tx => {
-      const { rows: [task] } = await tx.query<ThreadFactoryTask>(`SELECT t.*,t.thread_id AS "threadId"
-        FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a."runId" IS NULL
-        JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id AND c."runId"=$3
-        WHERE t.id=$1 AND t."userId"=$2 AND t.thread_id IS NOT NULL AND t.stage='review' AND t.status='pending'
-        AND a.stage='review' AND a.status='pending' FOR UPDATE OF t`, [id, userId, producerRunId])
+      const { rows: [task] } = await lockPendingThreadReview(tx,userId,id,producerRunId,workspaceId)
       if (!task) return null
       await tx.query('SAVEPOINT thread_review_admission')
       try {

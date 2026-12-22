@@ -5,6 +5,7 @@ import { pool } from '@/lib/db'
 import { authenticateDevice } from '@/lib/device-link'
 import { standaloneGitHubReadOnly, type RunGitHubScope } from './run-token-exchange'
 import { z } from 'zod'
+import { deviceGitHubRun } from '@/lib/tenant-data/thread-bindings'
 
 /**
  * A Bot's cloud desktop asks with its own worker device credential, scoped to
@@ -29,15 +30,7 @@ export async function authorizeDeviceRunGitHubToken(request: Request, deviceId: 
   if (!z.uuid().safeParse(deviceId).success || !z.uuid().safeParse(runId).success) return null
   const caller = await authenticateDevice(request)
   if (!caller || (caller.scopeDeviceId && caller.scopeDeviceId !== deviceId)) return null
-  const { rows: [run] } = await pool.query<Parameters<typeof standaloneGitHubReadOnly>[0] & { remoteKey: string | null }>(`
-    SELECT repo."repoPath" AS "remoteKey",r."issueId",r.kind,jsonb_build_object('readOnly',r."agentDefinition"->'readOnly',
-      'policyCeiling',jsonb_build_object('readOnly',r."agentDefinition"#>'{policyCeiling,readOnly}')) AS "agentDefinition" FROM agent_runs r
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.enabled AND d."removedAt" IS NULL
-    LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=d.id
-    WHERE r.id=$1 AND r."deviceId"=$2 AND r."userId"=$3
-      AND (d.kind='local' OR (d.kind='cloud' AND $4::uuid=d.id))
-      AND r.status IN ('preparing','running','paused','waiting_input') AND r."stopRequestedAt" IS NULL AND r."leaseExpiresAt">now()`,
-  [runId, deviceId, caller.userId, caller.scopeDeviceId ?? null])
+  const run = await deviceGitHubRun(pool,caller,deviceId,runId)
   if (!run) return null
   const remoteKey = run.remoteKey?.startsWith('v2/github.com/') ? run.remoteKey : undefined
   const readOnly = standaloneGitHubReadOnly(run)

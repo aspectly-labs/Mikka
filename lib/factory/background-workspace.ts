@@ -10,6 +10,7 @@ import { borrowTaskWorkspaceMembership, withTaskWorkspace } from '@/lib/task-wor
 import { withProjectResourceLease } from '@/lib/project-resources/store'
 import { FactoryError } from './contract'
 import { PENDING_QUESTION_STATUSES } from './questions/schema'
+import { readThreadReviewWorkspace } from '../tenant-data/factory-thread-runs'
 import type { createFactoryStore } from './store'
 import type { createFactoryQuestions } from './questions/store'
 
@@ -17,6 +18,7 @@ type Query = Pick<PoolClient, 'query'>
 export type FactoryWorkspaceTarget =
   | { kind: 'task' | 'issue' | 'question' | 'run'; id: string; botId?: string | null }
   | { kind: 'bot'; id: string }
+  | { kind: 'thread-review'; id: string; producerRunId: string }
 export type FactoryWorkspaceBoundary = <T>(userId: string, taskId: string, work: () => Promise<T>, existing?: PoolClient) => Promise<T>
 
 function uuid(value: unknown): string {
@@ -50,6 +52,9 @@ async function persistedWorkspace(query: Query, userId: string, target: FactoryW
   } else if (target.kind === 'run') {
     const { rows } = await query.query<{ workspaceId: string | null }>(
       'SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [id, userId])
+    workspaceId = rows[0]?.workspaceId
+  } else if (target.kind === 'thread-review') {
+    const { rows } = await readThreadReviewWorkspace(query,userId,id,uuid(target.producerRunId))
     workspaceId = rows[0]?.workspaceId
   } else if (target.kind === 'issue') {
     const { rows } = await query.query<{ workspaceId: string | null }>(
@@ -101,10 +106,10 @@ async function inWorkspace<T>(userId: string, workspaceId: string, work: () => P
  * APP owner. Existing transactions may only borrow their exact active lease. */
 export async function withFactoryBackgroundWorkspace<T>(
   pool: Pick<Pool, 'query'>, userId: string, target: FactoryWorkspaceTarget,
-  work: () => Promise<T>, existing?: PoolClient,
+  work: (workspaceId: string) => Promise<T>, existing?: PoolClient,
 ): Promise<T> {
   const workspaceId = await persistedWorkspace(existing ?? pool, userId, target)
-  return inWorkspace(userId, workspaceId, work, existing)
+  return inWorkspace(userId, workspaceId, () => work(workspaceId), existing)
 }
 
 export const factoryTaskWorkspaceBoundary = (pool: Pick<Pool, 'query'>, botId: string | null): FactoryWorkspaceBoundary =>

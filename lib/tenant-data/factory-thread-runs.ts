@@ -2,7 +2,7 @@ import 'server-only'
 import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
-import { agentRuns } from '../db/schema'
+import { agentRuns, threads } from '../db/schema'
 import type { RunReport } from '@mikka/protocol/run'
 import type { FactoryCandidate } from '../factory/approval-dependencies'
 import type { ThreadFactoryTask, ThreadFactoryWorkView } from '../factory/thread-work'
@@ -86,6 +86,27 @@ export function readOwnedThreadWorkResult(tx: Query, runId:string, userId:string
     LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
     LEFT JOIN run_publications p ON p."runId"=COALESCE(c."runId",r.id) AND p.thread_id=th.id AND p."userId"=r."userId"
     WHERE r.id=${runId} AND r."userId"=${userId} AND r."workspaceId"=${workspaceId} AND r."deletedAt" IS NULL LIMIT 1`)
+}
+
+/** A candidate receipt deliberately outlives its producer run. Resolve the
+ * lock order from that exact private Work Thread, not the disappearing run. */
+function threadReviewTarget(producerRunId: string) {
+  return sql`FROM factory_tasks t
+    JOIN ${threads} th ON th.id=t.thread_id AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
+      AND th.bot_id IS NOT DISTINCT FROM t."botId" AND th.issue_id IS NULL AND th.archived_at IS NULL
+    JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id AND c."runId"=${producerRunId}`
+}
+
+export function readThreadReviewWorkspace(tx: Query, userId: string, taskId: string, producerRunId: string) {
+  return rows<{ workspaceId:string }>(tx,sql`SELECT t."workspaceId" ${threadReviewTarget(producerRunId)}
+    WHERE t.id=${taskId} AND t."userId"=${userId} AND th.kind='work'`)
+}
+
+export function lockPendingThreadReview(tx: Query, userId: string, taskId: string, producerRunId: string, workspaceId: string) {
+  return rows<ThreadFactoryTask>(tx,sql`SELECT t.*,t.thread_id AS "threadId" ${threadReviewTarget(producerRunId)}
+    JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a."runId" IS NULL
+    WHERE t.id=${taskId} AND t."userId"=${userId} AND th.kind='work' AND t."workspaceId"=${workspaceId}
+      AND t.stage='review' AND t.status='pending' AND a.stage='review' AND a.status='pending' FOR UPDATE OF t`)
 }
 
 export function readThreadReviewProducer(tx: Query, runId:string, userId:string, threadId:string, workspaceId:string, botId:string|null) {

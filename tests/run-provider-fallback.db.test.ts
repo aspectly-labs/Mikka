@@ -353,7 +353,9 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     }
     const laterThread = await anotherCandidate(78)
 
-    const now = Date.now()
+    // The recovery worker scans a shared, bounded batch. Give our rows an
+    // isolated synthetic clock so earlier tests' real-time rows cannot compete.
+    const now = Date.UTC(2001,0,1)
     await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[threadId,new Date(now-120_000)])
     await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[laterThread,new Date(now-59_500)])
     const reviewState = async (id: string) => (await pool.query(`SELECT t.status,a."runId",
@@ -364,8 +366,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     let failures = 0
     const unavailable = new Proxy(appPool,{ get(target,key) {
       if (key==='query') return (...args: unknown[]) => {
-        if (typeof args[0]==='string' && args[0].startsWith('SELECT "workspaceId" FROM agent_runs WHERE id=$1') &&
-          Array.isArray(args[1]) && args[1][0]===runId) {
+        if (typeof args[0]==='string' && args[0].startsWith('SELECT t."workspaceId"') &&
+          args[0].includes('JOIN factory_candidates c') && Array.isArray(args[1]) && args[1].includes(runId)) {
           failures++
           return Promise.reject(new Error('temporary review workspace lookup failure'))
         }
@@ -414,12 +416,16 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(handoff?.status,'pending')
     assert.equal(handoff?.pullRequestUrl,url)
 
-    for (const [number,prerequisite] of [[79,'agentHarnessMissing'],[80,'factoryCheckBindingMismatch']] as const) {
+    for (const [number,missing,prerequisite] of [
+      [79,'harness','agentHarnessMissing'],[80,'device','factoryCheckBindingMismatch'],[81,'producer','factoryCheckBindingMismatch'],
+    ] as const) {
       const unavailable = await anotherCandidate(number)
-      if (prerequisite==='agentHarnessMissing') await pool.query("UPDATE devices SET harnesses='[]'::jsonb WHERE id=$1",[p.deviceId])
-      else await pool.query('UPDATE devices SET enabled=false WHERE id=$1',[p.deviceId])
+      if (missing==='harness') await pool.query("UPDATE devices SET harnesses='[]'::jsonb WHERE id=$1",[p.deviceId])
+      else if (missing==='device') await pool.query('UPDATE devices SET enabled=false WHERE id=$1',[p.deviceId])
+      else await pool.query('DELETE FROM agent_runs WHERE thread_id=$1 AND "userId"=$2',[unavailable,p.id])
       try {
-        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.now()+61_000))
+        await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[unavailable,retryAt])
+        await sweepFactoryWatchdog(appPool,undefined,new Date(retryAt.getTime()+61_000))
         const blocked = (await pool.query('SELECT status,reason FROM factory_tasks WHERE thread_id=$1',[unavailable])).rows[0]
         assert.deepEqual(blocked,{ status:'blocked',reason:`Independent check prerequisite unavailable: ${prerequisite}` })
         assert.equal((await reviewState(unavailable)).runId,null,'no independent run is admitted without its prerequisite')

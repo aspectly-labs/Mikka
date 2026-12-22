@@ -14,7 +14,7 @@ let checkoutReadOnly = false
 const queries: unknown[][] = []
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../db/index.ts', { pool: { query: async (sql: string, params: unknown[]) => {
-  if (sql.includes('FROM agent_runs r')) {
+  if (sql.includes('FROM "agent_runs" r')) {
     assert.match(sql, /r\."stopRequestedAt" IS NULL AND r\."leaseExpiresAt">now\(\)/)
     assert.match(sql, /d\."ownerId"=r\."userId" AND d\.enabled/)
     assert.match(sql, /d\.kind='cloud' AND \$4::uuid=d\.id/)

@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { alias, PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns, threads } from '../db/schema'
+import { agentRuns, deviceRepos, devices, threads } from '../db/schema'
 import { interactiveHistory } from '../threads/history-sql'
 
 /** A retired task can leave a run with a null issue. Only a thread with
@@ -97,4 +97,23 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
         AND r.id<>ALL(${sql.param(ids)}::uuid[])
     )`)
   return (await q.query(statement.sql, statement.params)).rows[0]
+}
+
+
+/** Only the owner of this exact live run on its authorized device may refresh
+ * repository checkout. Project the frozen capability, not the worker config. */
+export async function deviceGitHubRun(q: Query, actor: { userId:string; scopeDeviceId?: string | null }, deviceId: string, runId: string) {
+  type Grant = Pick<typeof agentRuns.$inferSelect,'issueId'|'kind'> & {
+    remoteKey: string | null
+    agentDefinition: { readOnly?: boolean; policyCeiling?: { readOnly?: boolean } }
+  }
+  const statement = dialect.sqlToQuery(sql`SELECT repo."repoPath" AS "remoteKey",r."issueId",r.kind,
+      jsonb_build_object('readOnly',r."agentDefinition"->'readOnly',
+        'policyCeiling',jsonb_build_object('readOnly',r."agentDefinition"#>'{policyCeiling,readOnly}')) AS "agentDefinition"
+    FROM ${agentRuns} r JOIN ${devices} d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.enabled AND d."removedAt" IS NULL
+    LEFT JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=d.id
+    WHERE r.id=${runId} AND r."deviceId"=${deviceId} AND r."userId"=${actor.userId}
+      AND (d.kind='local' OR (d.kind='cloud' AND ${actor.scopeDeviceId ?? null}::uuid=d.id))
+      AND r.status IN ('preparing','running','paused','waiting_input') AND r."stopRequestedAt" IS NULL AND r."leaseExpiresAt">now()`)
+  return (await q.query(statement.sql,statement.params)).rows[0] as Grant | undefined
 }
