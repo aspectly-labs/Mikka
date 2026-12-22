@@ -7,12 +7,12 @@ import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
 import { credentialStates, creditsModelSpeedModes, orderCandidates, selectedOrderCandidates, poolDevices, providerModelCatalogue, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, threadModelHarness, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
 import { isCatalogId } from './model-catalog'
-import { catalogueApiKeyModel, type RunApiKey } from './run-credential-source'
+import { matchesModelRouteOffer } from './model-route-offer'
 import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
 export { workerModelDispatchFromTarget } from './agent-kit/worker'
 
@@ -32,10 +32,11 @@ export { workerModelDispatchFromTarget } from './agent-kit/worker'
  */
 /** Why nothing runs: the list's reasons, or the model the thread named (decision 2026-11-02-1400). */
 export type DispatchNothingReason = NothingReason | 'cloudTemporarilyUnavailable' | 'notOffered' | 'namedDevice' | 'pickedNoDevice' | 'pickedUnavailable'
-export type ReviewKeyPolicy = { pinned?: RunApiKey; remember(key: RunApiKey): void }
+type ReviewRoute = Pick<OrderEntry, 'harness' | 'model' | 'source'> & { connectionRevision?: string }
+export type ReviewRoutePolicy = { pinned?: ReviewRoute; remember(route: ReviewRoute): void }
 export type ModelDispatch =
   | { kind: 'device'; deviceId: string; agentId: string; model: string; entry: OrderEntry; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; subscriptionBindingId?: string; quotaCheckPending?: true }
-  | { kind: 'cloud'; harness: OrderEntry['harness']; model: string; entry: OrderEntry; apiKey: boolean; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; quotaCheckPending?: true }
+  | { kind: 'cloud'; harness: OrderEntry['harness']; model: string; entry: OrderEntry; apiKey: boolean; reviewConnectionRevision?: string; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; quotaCheckPending?: true }
   | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[]
       /** For internal background admission; public refusal stays the same. */
       catalogueRefusal?: 'notOffered' | 'modelGone' | 'unconfirmed' }
@@ -56,7 +57,7 @@ export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: { h
   return { error: 'modelNotAllowed', asked, allowed: entries.map(entry => ({ harness: entry.harness, model: entry.model })) }
 }
 
-export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: { harness: OrderEntry['harness']; model?: string } | null, location?: RunLocation, deviceId?: string, dependencies: {
+export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, requested?: { harness: OrderEntry['harness']; model?: string } | null, location?: RunLocation, deviceId?: string, dependencies: {
   cloudPurpose?: import('./cloud-template-models').CloudModelPurpose; refreshQuota?: RefreshOrderQuota
   /** Host-only placement constraint: the Agent is already chosen, but its model still follows preferences. */
   harness?: OrderEntry['harness']
@@ -70,9 +71,10 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   skipCatalogueRefresh?: boolean
   /** A background review may stop retrying only on confirmed catalogue evidence. */
   confirmExplicitCatalogueRefusal?: true
-  /** Host-only custody for a review's explicitly selected model and payor. */
-  reviewKey?: ReviewKeyPolicy
-  /** One authorized review observation, already read to select a cloud harness. */
+  /** Host-only custody for a review's selected model and payer. */
+  reviewRoute?: ReviewRoutePolicy
+  /** Cloud review did not name an Agent; choose one using this same observation. */
+  inferReviewHarness?: true
   reviewSnapshot?: { candidates: Awaited<ReturnType<typeof orderCandidates>>; order: Awaited<ReturnType<typeof readOrder>> }
   /** Group intent only: never a dispatch option or a grant of fresh quota. */
   deferStaleQuota?: true
@@ -85,12 +87,31 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
   const exact = dependencies.exactEntry
-  const reviewSnapshot = dependencies.confirmExplicitCatalogueRefusal && asked?.model && !exact ? dependencies.reviewSnapshot : undefined
+  const review = dependencies.confirmExplicitCatalogueRefusal === true
+  const route = review ? dependencies.reviewRoute : undefined
+  const pinned = route?.pinned
+  const rememberRoute = ({ harness, model, source }: OrderEntry, connectionRevision?: string) =>
+    route?.remember({ harness, model, source, ...(connectionRevision ? { connectionRevision } : {}) })
+  const reviewSnapshot = review && !exact ? dependencies.reviewSnapshot : undefined
   // A host-frozen source cannot fall through to another account. A harness-only
   // request still needs the full preference list to resolve its unspecified model.
-  const candidates = reviewSnapshot?.candidates ?? (exact && (!asked || asked.model)
+  const candidates = reviewSnapshot?.candidates ?? (exact && (!requested || requested.model)
     ? await selectedOrderCandidates(pool, scope, exact) : await orderCandidates(pool, scope))
   const stored = reviewSnapshot?.order ?? await readOrder(pool, scope, candidates)
+  const reviewModel = review ? requested?.model : undefined
+  const observed = reviewModel ? candidates.filter(candidate =>
+    matchesModelRouteOffer(reviewModel, candidate.provider, candidate.model)) : []
+  const observedIds = new Set(observed.map(entryKey))
+  const infer = review && dependencies.inferReviewHarness === true && !dependencies.harness && !exact
+  const fixedHarness = dependencies.harness ?? (!infer ? requested?.harness : undefined)
+  // Resolve the inferred Agent and later the source from one authorized
+  // observation, preserving the saved order between compatible Agents.
+  const inferredHarness = infer && reviewModel ? threadModelHarness({
+    ...stored, entries: stored.entries.filter(entry => observedIds.has(entryKey(entry))).map(entry => ({ ...entry, model: reviewModel })),
+  }, reviewModel, observed.map(candidate => ({ harness: candidate.harness, model: reviewModel }))) : undefined
+  const asked = requested
+    ? infer ? { ...requested, harness: pinned?.harness ?? inferredHarness ?? requested.harness } : requested
+    : pinned ? { harness: fixedHarness ?? pinned.harness, model: pinned.model } : null
   // The person named only the Agent ("派给 Codex"): its first model in 优先使用的模型, else the first one a connected credential offers on it.
   const agentModel = asked && !asked.model ? (stored.entries.find(entry => entry.harness === asked.harness) ?? candidates.find(candidate => candidate.harness === asked.harness))?.model : undefined
   if (asked && !asked.model && !agentModel) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[asked.harness], model: '' }) }
@@ -105,49 +126,47 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).
   if (exact && (!allowedAgent(exact) || (explicit && (explicit.harness !== exact.harness || explicit.model !== exact.model)) || !candidates.some(candidate => entryKey(candidate) === entryKey(exact)))) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
-  const review = dependencies.confirmExplicitCatalogueRefusal ? explicit : null
-  const pinned = review && dependencies.reviewKey?.pinned
-  // Use the same observed native candidate for authorization and model
-  // health. The alias itself is not a credits or second provider route.
-  const native = review && catalogueApiKeyModel(review.model)
-  const nativeCandidate = native && candidates.find(candidate => candidate.source.kind === 'api_key' &&
-    candidate.harness === review?.harness && candidate.provider === native.provider && candidate.model === native.model)
-  const nativeEntry: OrderEntry | undefined = nativeCandidate && places === 'local'
-    ? { id: `thread:${nativeCandidate.harness}:${nativeCandidate.model}`, ...nativeCandidate } : undefined
-  const pinnedEntry: OrderEntry | undefined = review && pinned
-    ? { id: `thread:${review.harness}:${pinned.model}`, harness: review.harness, model: pinned.model,
-        source: { kind: 'api_key', keyId: pinned.keyId } } : undefined
-  const picked = pinnedEntry ?? exact ?? (explicit ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
-    ?? candidates.filter(candidate => allowedAgent(candidate) && candidate.harness === explicit.harness && candidate.model === explicit.model)
-      .map(candidate => ({ id: `thread:${candidate.harness}:${candidate.model}`, harness: candidate.harness, model: candidate.model, source: candidate.source }))[0]
-    ?? nativeEntry : undefined)
+  const matches = (entry: Omit<OrderEntry, 'id'>) => entry.model === explicit?.model || observedIds.has(entryKey(entry))
+  const entryFor = ({ harness, model, source }: ReviewRoute): OrderEntry => ({ id: `thread:${harness}:${model}`, harness, model, source })
+  const picked = pinned ? entryFor(pinned) : exact ?? (explicit
+    ? order.entries.find(entry => entry.harness === explicit.harness && matches(entry))
+      ?? (candidates.filter(candidate => allowedAgent(candidate) && matches(candidate)).map(entryFor))[0]
+    : undefined)
   // A catalogue model (`vendor/model`) no connected credential offers runs on
-  // Mikka 额度 through the model gateway (decision 2026-11-15-2000); the run's
-  // key, if one lists it, is still chosen at queue time.
+  // Mikka 额度 through the model gateway (decision 2026-11-15-2000).
   const credits = explicit && !picked && !exact && isCatalogId(explicit.model)
     ? { id: `credits:${explicit.harness}:${explicit.model}`, harness: explicit.harness, model: explicit.model, source: { kind: 'credits' as const } } : undefined
   const chosen = picked ?? credits
-  const observedKey = review && chosen?.source.kind === 'api_key' && candidates.some(candidate => entryKey(candidate) === entryKey(chosen))
-  if (observedKey && chosen.source.kind === 'api_key') dependencies.reviewKey?.remember({ keyId: chosen.source.keyId, model: chosen.model })
   const named = explicit ? { agent: HARNESS_NAMES[explicit.harness], model: explicit.model } : null
-  // The hosted runner does not translate a review's qualified model to a
-  // native key. Remember an observed native refusal so a later absence
-  // cannot turn that same review attempt into a credits request.
-  const unsupportedNative = review && places === 'cloudOnly' &&
-    (pinned ? pinned.model !== review.model : Boolean(credits && nativeCandidate))
-  if (unsupportedNative && !pinned && nativeCandidate?.source.kind === 'api_key') {
-    dependencies.reviewKey?.remember({ keyId: nativeCandidate.source.keyId, model: nativeCandidate.model })
+  const withhold = (catalogueRefusal: 'notOffered' | 'unconfirmed') => ({
+    kind: 'none' as const, reason: 'notOffered' as const, card: modelUnavailableCard('notOffered', named!), catalogueRefusal,
+  })
+  const observation = review && chosen && chosen.source.kind !== 'credits'
+    ? candidates.find(candidate => entryKey(candidate) === entryKey(chosen)) : undefined
+  const revisionOf = (candidate: typeof observation) => candidate && 'connectionRevision' in candidate
+    && typeof candidate.connectionRevision === 'string' ? candidate.connectionRevision : undefined
+  let reviewConnectionRevision = revisionOf(observation)
+  if (review && explicit && named) {
+    if (!allowedAgent(explicit)) return withhold('unconfirmed')
+    if (pinned && (!allowedAgent(pinned) || excluded.has(entryKey(pinned)))) return withhold('unconfirmed')
+    if (chosen?.source.kind === 'subscription' &&
+      ((observation && !reviewConnectionRevision) || (pinned && pinned.connectionRevision !== reviewConnectionRevision))) return withhold('unconfirmed')
+    if (observation && chosen) rememberRoute(chosen, reviewConnectionRevision)
+    if (!chosen || chosen.source.kind === 'credits') {
+      // A priced listing is not an entitlement to substitute for an
+      // unconfirmed native source. A verified earlier credits selection
+      // remains credits even if a new native route subsequently appears.
+      const evidence = !pinned ? await providerModelCatalogue(pool, scope, explicit, undefined, infer) : null
+      if (!chosen) return withhold(evidence === 'absent' ? 'notOffered' : 'unconfirmed')
+      if (!pinned && (observed.length || evidence === 'unconfirmed')) return withhold('unconfirmed')
+      if (!await reviewCreditsAvailable(pool, scope.ownerId, chosen.model)) return withhold('unconfirmed')
+      rememberRoute(chosen)
+    }
+    // The hosted reviewer still does not translate a qualified name into a
+    // native model id. Keep that observed route rather than use credits.
+    if (places === 'cloudOnly' && chosen.source.kind !== 'credits' && chosen.model !== explicit.model) return withhold('unconfirmed')
   }
-  if (explicit && named && !chosen) {
-    const catalogue = dependencies.confirmExplicitCatalogueRefusal
-      ? await providerModelCatalogue(pool, scope, explicit) : null
-    return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named),
-      ...(catalogue ? { catalogueRefusal: catalogue === 'absent' ? 'notOffered' as const : 'unconfirmed' as const } : {}) }
-  }
-  if (explicit && named && review && (unsupportedNative ||
-    (credits && !await reviewCreditsAvailable(pool,scope.ownerId,explicit.model)))) {
-    return { kind:'none', reason:'notOffered', card:modelUnavailableCard('notOffered', named), catalogueRefusal:'unconfirmed' }
-  }
+  if (explicit && named && !chosen) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named) }
   const entries = chosen ? [chosen] : order.entries
   const deferStaleQuota = dependencies.deferStaleQuota === true && dependencies.probeQuota === false
     && dependencies.bindSubscription === false && dependencies.skipCatalogueRefresh === true
@@ -178,12 +197,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[first.harness], model: first.model, device: whyNoDevice(devices, first) }, { offerE2B: keyFixes }) }
   }
   const pickedCredential = chosen && states.get(chosen.id)?.credential
-  const rejectedCatalogue = plan.kind === 'none' && review && !pinned &&
+  const rejectedCatalogue = plan.kind === 'none' && review && !pinned && !observation &&
     chosen && chosen.source.kind !== 'credits' && pickedCredential?.usable === false &&
     (pickedCredential.reason === 'modelGone' || pickedCredential.reason === 'missing')
     ? await providerModelCatalogue(pool, scope, chosen, chosen.source) : null
-  const catalogueRefusal = rejectedCatalogue || (plan.kind === 'none' && (pinned || observedKey) && pickedCredential?.usable === false)
-    ? { catalogueRefusal: rejectedCatalogue === 'absent' && !nativeCandidate ? 'modelGone' as const : 'unconfirmed' as const } : {}
+  const catalogueRefusal = rejectedCatalogue || (plan.kind === 'none' && (pinned || observation) && pickedCredential?.usable === false)
+    ? { catalogueRefusal: rejectedCatalogue === 'absent' ? 'modelGone' as const : 'unconfirmed' as const } : {}
   if (plan.kind === 'none' && named && plan.reason !== 'cloudNotConfigured' && plan.reason !== 'checking' && plan.reason !== 'cloudModelsUnknown' && plan.reason !== 'cloudModelNotReported') {
     const reason = plan.reason === 'noDevice' ? 'pickedNoDevice' : 'pickedUnavailable'
     const block = plan.skipped[0]?.block
@@ -191,6 +210,16 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     return { kind: 'none', reason, card: modelUnavailableCard(reason, { ...named, ...(plan.reason === 'noDevice' && chosen ? { device: whyNoDevice(devices, chosen) } : {}) }, { rejection }), ...catalogueRefusal }
   }
   if (plan.kind === 'none') return { kind: 'none', reason: plan.reason, card: modelUnavailableCard(plan.reason), skipped: plan.skipped, ...catalogueRefusal }
+  // When no model was explicitly picked, preserve the ordinary preference
+  // order until it actually selects a route; then the pending attempt owns it.
+  if (!explicit && route) {
+    if (plan.entry.source.kind === 'subscription') {
+      reviewConnectionRevision = revisionOf(candidates.find(candidate => entryKey(candidate) === entryKey(plan.entry)))
+      if (!reviewConnectionRevision) return { kind: 'none', reason: 'pickedUnavailable',
+        card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }), catalogueRefusal: 'unconfirmed' }
+    }
+    rememberRoute(plan.entry, reviewConnectionRevision)
+  }
   const quotaCheckPending = deferStaleQuota && states.get(plan.entry.id)?.quotaCheckPending ? { quotaCheckPending: true as const } : {}
   // A chat preference applies only to the exact route and model a task follows. Recheck the
   // actual key provider or subscription epoch before the run gets its immutable gateway grant.
@@ -239,11 +268,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const effort = !pro && stored.defaultEffort !== 'medium' && supportedModelEfforts(effortModelId, plan.entry.harness).includes(stored.defaultEffort)
     ? { effort: stored.defaultEffort }
     : {}
-  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key', ...effort, ...serviceTier, ...daybreak, ...quotaCheckPending }
+  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key',
+    ...(reviewConnectionRevision ? { reviewConnectionRevision } : {}), ...effort, ...serviceTier, ...daybreak, ...quotaCheckPending }
   const { rows: [agent] } = await pool.query<{ id: string }>('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness=$3 AND ($4::text IS NULL OR id::text=$4) ORDER BY "createdAt",id LIMIT 1',
     [scope.ownerId, plan.deviceId, plan.entry.harness, dependencies.agentId ?? null])
   if (!agent) return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice') }
-  const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
+  const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model, reviewConnectionRevision) : undefined
   return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...effort, ...serviceTier, ...daybreak,
     ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
 }
@@ -264,14 +294,16 @@ async function reviewCreditsAvailable(pool: Pool, ownerId: string, model: string
  * the latest again); a binding is never moved to another revision, so a run
  * frozen on an old one stays refused after a reconnect.
  */
-export async function bindAgentToConnection(pool: Pick<Pool, 'query'>, scope: OrderScope, agentId: string, harness: OrderEntry['harness'], connectionId: string, model: string) {
+export async function bindAgentToConnection(pool: Pick<Pool, 'query'>, scope: OrderScope, agentId: string, harness: OrderEntry['harness'], connectionId: string, model: string,
+  expectedRevision?: string) {
   const route = harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
   const { runMayUseCredentialSql } = await import('./personal-policy')
   const { rows: [connection] } = await pool.query<{ epoch: string; ownerId: string }>(
     `SELECT c.epoch::text AS epoch,c."ownerId" FROM byos_connections c WHERE c.id::text=$1 AND c.state='connected' AND c.paused=false
       AND c.provider=$4 AND ${runMayUseCredentialSql('c."ownerId"', '$2', '$3')}
+      AND ($7::text IS NULL OR c.epoch::text=$7)
       AND EXISTS (SELECT 1 FROM agents a WHERE a.id::text=$5 AND a."userId"=$2 AND a.harness=$6)`,
-    [connectionId, scope.ownerId, scope.workspaceId, harness === 'codex' ? 'codex' : 'claude', agentId, harness])
+    [connectionId, scope.ownerId, scope.workspaceId, harness === 'codex' ? 'codex' : 'claude', agentId, harness, expectedRevision ?? null])
   if (!connection) throw new (await import('./action-error')).ActionFailureError('executionAccountUnavailable')
   if (connection.ownerId !== scope.ownerId) {
     const { authorizeSubscriptionWorkspace } = await import('./subscription-runtime')

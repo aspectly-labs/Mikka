@@ -55,10 +55,11 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   const model = input.model?.id
   const snapshot = model ? await orderCandidates(client, scope).then(async candidates =>
     ({ candidates, order: await readOrder(client, scope, candidates) })) : null
-  const asked = model && snapshot ? { harness: threadModelHarness(snapshot.order, model, snapshot.candidates), model } : null
+  const asked = model && snapshot ? { harness: input.review ? snapshot.order.preferredHarness : threadModelHarness(snapshot.order, model, snapshot.candidates), model } : null
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
     cloudPurpose: repositoryKey ? 'task' : 'desktop', skipCatalogueRefresh: true, probeQuota: false,
-    ...(input.review && snapshot ? { confirmExplicitCatalogueRefusal: true, reviewKey: input.reviewKey, reviewSnapshot: snapshot } : {}),
+    ...(input.review ? { confirmExplicitCatalogueRefusal: true, reviewRoute: input.reviewRoute,
+      ...(snapshot ? { inferReviewHarness: true, reviewSnapshot: snapshot } : {}) } : {}),
   })
   if (target.kind === 'none' && target.catalogueRefusal === 'unconfirmed') throw new StandaloneReviewModelUnconfirmed()
   if (target.kind === 'none' && target.catalogueRefusal) throw new StandaloneModelNotOffered()
@@ -71,7 +72,7 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
       const selection: RunModel = { model: target.model, modelDispatch: withRequestedEffort(dispatch, { model: input.model }, target.model) }
       if (source.kind === 'api_key') selection.apiKeyId = source.keyId
       if (source.kind === 'subscription') selection.subscriptionBindingId = await bindAgentToConnection(
-        client, scope, agentId, target.harness, source.connectionId, target.model)
+        client, scope, agentId, target.harness, source.connectionId, target.model, target.reviewConnectionRevision)
       return selection
     },
   }

@@ -1,6 +1,6 @@
 import 'server-only'
 import { z } from 'zod'
-import { appendThreadReviewerPrompt, lockCompletedThreadReview, lockPendingThreadReview, readPendingThreadReviewKey, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
+import { appendThreadReviewerPrompt, lockCompletedThreadReview, lockPendingThreadReview, readPendingThreadReviewRoute, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
 import type { Pool, PoolClient } from 'pg'
 import { FactoryError, type FactoryEvidence } from './contract'
 import { ActionFailureError } from '../action-error'
@@ -21,7 +21,17 @@ import { REVIEW_MODEL_CATALOGUE_UNCONFIRMED, StandaloneModelNotOffered, Standalo
 import { reviewModel } from '../code-review/settings-contract'
 
 // Private pending-attempt metadata, not a credential or run authorization.
-const reviewKeyReceipt = z.strictObject({ requested: reviewModel, keyId: z.uuid(), model: z.string().min(1).max(128) })
+const reviewRouteReceipt = z.strictObject({
+  requested: reviewModel,
+  harness: z.enum(['codex', 'claude_code']),
+  model: z.string().min(1).max(200),
+  source: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('api_key'), keyId: z.uuid() }),
+    z.strictObject({ kind: z.literal('subscription'), connectionId: z.uuid() }),
+    z.strictObject({ kind: z.literal('credits') }),
+  ]),
+  connectionRevision: z.string().regex(/^\d{1,19}$/).optional(),
+}).refine(route => (route.source.kind === 'subscription') === Boolean(route.connectionRevision))
 
 /** The ordinary Factory recovery loop calls this for a pending review, just
  * as it starts other Factory stages. The admitted producer selects the
@@ -31,9 +41,9 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
     const queued = await writeTransaction(pool, async tx => {
       const { rows: [task] } = await lockPendingThreadReview(tx,userId,id,producerRunId,workspaceId)
       if (!task) return null
-      const { rows: [attempt] } = await readPendingThreadReviewKey(tx,task.id,task.attemptId)
+      const { rows: [attempt] } = await readPendingThreadReviewRoute(tx,task.id,task.attemptId)
       if (!attempt) return null
-      const saved = reviewKeyReceipt.nullable().safeParse(attempt.reviewKey)
+      const saved = reviewRouteReceipt.nullable().safeParse(attempt.reviewRoute)
       if (!saved.success) throw new StandaloneReviewModelUnconfirmed()
       let remembered = saved.data
       await tx.query('SAVEPOINT thread_review_admission')
@@ -51,10 +61,15 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         const { runId } = await native(tx, { userId, workspaceId:task.workspaceId, botId:task.botId, threadId:task.threadId, machine,
           environmentId:producer.environment, repositoryKey:producer.repoKey, review:true,
           message: 'Review the verified Factory candidate.',
-          ...(config.model ? { model:{ id:config.model }, reviewKey: {
+          ...(config.model ? { model:{ id:config.model } } : {}),
+          reviewRoute: {
             pinned: remembered ?? undefined,
-            remember: key => { if (!remembered) remembered = { ...key, requested: config.model } },
-          } } : {}) })
+            remember: ({ harness, model, source, connectionRevision }) => {
+              if (!remembered) remembered = { requested: config.model, harness, model, source,
+                ...(connectionRevision ? { connectionRevision } : {}) }
+            },
+          },
+        })
         const check = await configureFactoryCheck(tx,task,runId,undefined,config)
         const { rows: [run] } = await readThreadReviewer(tx,runId,userId,task.threadId,task.workspaceId)
         if (!run) throw new FactoryError('factoryRunMismatch')
@@ -65,7 +80,7 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         }
         await freezeQueuedFactoryWorker(tx,task,runId)
         await recordExecutionRoute(tx,{taskId:task.id,attemptId:task.attemptId},executionRouteForRun({ deviceKind:producer.deviceKind,harness:run.harness }))
-        await tx.query(`UPDATE factory_attempts SET status='running',"runId"=$2,"candidateId"=$3,output=output-'threadReviewKey' WHERE id=$1`,
+        await tx.query(`UPDATE factory_attempts SET status='running',"runId"=$2,"candidateId"=$3,output=output-'threadReviewRoute' WHERE id=$1`,
           [task.attemptId,runId,task.candidateId])
         await tx.query(`UPDATE factory_tasks SET status='running',reason=CASE WHEN reason=$2 THEN $3 ELSE reason END,
           revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id,REVIEW_MODEL_CATALOGUE_UNCONFIRMED,'Independent review is running.'])
@@ -86,12 +101,12 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         if (!reason) {
           // Keep route custody even though any run admission was rolled back.
           // The Watchdog still owns retry timing and the visible reason.
-          await tx.query(`UPDATE factory_attempts SET output=(output-'threadReviewKey') ||
-            CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('threadReviewKey',$3::jsonb) END
+          await tx.query(`UPDATE factory_attempts SET output=(output-'threadReviewRoute') ||
+            CASE WHEN $3::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('threadReviewRoute',$3::jsonb) END
             WHERE id=$1 AND "taskId"=$2`,[task.attemptId,task.id,remembered ? JSON.stringify(remembered) : null])
           return { retryError: error }
         }
-        await tx.query(`UPDATE factory_attempts SET status='blocked',reason=$2,"finishedAt"=now(),output=output-'threadReviewKey' WHERE id=$1`,[task.attemptId,reason])
+        await tx.query(`UPDATE factory_attempts SET status='blocked',reason=$2,"finishedAt"=now(),output=output-'threadReviewRoute' WHERE id=$1`,[task.attemptId,reason])
         await tx.query(`UPDATE factory_tasks SET status='blocked',reason=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id,reason])
         await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',[
           task.id,factoryEventId('check-dispatch-unavailable',task.attemptId),JSON.stringify({stage:'review',candidateId:task.candidateId}),

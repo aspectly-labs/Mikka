@@ -111,8 +111,8 @@ export function lockPendingThreadReview(tx: Query, userId: string, taskId: strin
 
 /** A waiter may have started its lock statement before the previous
  * transaction committed new attempt output. Read after owning the task. */
-export function readPendingThreadReviewKey(tx: Query, taskId: string, attemptId: string) {
-  return rows<{ reviewKey: unknown }>(tx, sql`SELECT output->'threadReviewKey' AS "reviewKey"
+export function readPendingThreadReviewRoute(tx: Query, taskId: string, attemptId: string) {
+  return rows<{ reviewRoute: unknown }>(tx, sql`SELECT output->'threadReviewRoute' AS "reviewRoute"
     FROM factory_attempts WHERE id=${attemptId} AND "taskId"=${taskId} AND stage='review' AND status='pending' AND "runId" IS NULL`)
 }
 

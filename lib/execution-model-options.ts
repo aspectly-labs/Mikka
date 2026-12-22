@@ -28,12 +28,13 @@ export async function executionBinding(query: Query, scope: Scope, bindingId: st
  * Settings' candidate list needs only four public catalogue columns. Runtime
  * lookups and chat availability keep their full, exact subscription snapshot.
  */
-export async function executionModelOptions(query: Query, scope: Scope, catalogue = false, selected?: { connectionId: string; model: string }) {
+export async function executionModelOptions(query: Query, scope: Scope, catalogue = false,
+  selected?: { connectionId: string; model: string }, includeRevision = false) {
   const rows: QueryResultRow[] = []
   let cursor: Cursor | null = null
   for (;;) {
     const page: PageRow[] = (await query.query<PageRow>(`WITH choices AS (
-      SELECT DISTINCT ON (c.id,b."modelId") ${catalogue ? catalogueColumns : fullColumns},
+      SELECT DISTINCT ON (c.id,b."modelId") ${catalogue ? catalogueColumns : fullColumns}${includeRevision ? ',c.epoch::text AS "connectionRevision"' : ''},
         (b."workspaceId"=$2) AS "_preferred",b."createdAt"::text AS "_at",b.id AS "_id"
       ${connected}
         AND (c."modelCatalog" IS NULL OR c."modelCatalog"->>'revision'<>c.epoch::text OR c."modelCatalog"->'models' ? b."modelId")${selected ? ' AND c.id=$7::uuid AND b."modelId"=$8' : ''}

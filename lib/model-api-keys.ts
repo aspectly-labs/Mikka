@@ -2,6 +2,7 @@ import { modelEnabled, type ModelSettings } from './enabled-models-policy'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
+import { canObserveModelRouteOffer, matchesModelRouteOffer } from './model-route-offer'
 import { executionMembersActive, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import { randomUUID } from 'node:crypto'
@@ -756,10 +757,12 @@ async function workspaceKeyRows(query: Query, userId: string, workspaceId: strin
  * newly reported (not yet enabled) alternative still proves a healthy
  * catalogue, while a failed refresh preserves data but cannot prove absence. */
 export async function apiKeyCatalogueOmissions(query: Query, userId: string, workspaceId: string,
-  wanted: { harness: ApiKeyHarness; model: string }, selectedKeyId?: string) {
+  wanted: { harnesses: readonly ApiKeyHarness[]; model: string }, selectedKeyId?: string) {
   return (await workspaceKeyRows(query, userId, workspaceId, selectedKeyId))
-    .filter(row => gatewayKeyHarnesses(row).includes(wanted.harness))
-    .map(row => row.modelsError === null && row.modelSettings?.catalogueComplete === true && !row.models.includes(wanted.model))
+    .filter(row => gatewayKeyHarnesses(row).some(harness => wanted.harnesses.includes(harness)) &&
+      (selectedKeyId || canObserveModelRouteOffer(wanted.model, row.provider, row.models)))
+    .map(row => row.modelsError === null && row.modelSettings?.catalogueComplete === true &&
+      !row.models.some(model => matchesModelRouteOffer(wanted.model, row.provider, model)))
 }
 
 /**
