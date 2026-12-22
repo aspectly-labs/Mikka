@@ -37,8 +37,8 @@ async function readLegacyOutputBinding(owner: StepOutputOwner, runId: string, ex
   const mixed = await readMixedStepHistory(pool, owner, runId, expectedThreadId)
   if (mixed.kind === 'bound') return mixed
   if (mixed.kind === 'denied') return
-  if (mixed.kind === 'limit' && expectedThreadId !== null) throw new Error('mixedToolOutputHistoryLimit')
-  // An unknown anchor still has only the pre-existing legacy authority.
+  if (mixed.kind === 'limit') throw new Error('mixedToolOutputHistoryLimit')
+  // Only a proved legacy result may use the existing lifecycle reader.
   const chain = await readRunChain(pool, owner.ownerId, runId)
   if (!chain) return
   const runIds = chain.attempts.map(attempt => attempt.runId)

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
+import { measured } from './helpers/read-metrics'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 /** Tokens pin a workspace; browser requests select an active workspace. Both
@@ -265,7 +266,7 @@ test('API requests stay in their effective workspace on thread, evidence, propos
         assert.deepEqual(await readCompatible(), missing)
       })
 
-      await steps.test('a mixed history above the proof budget cannot substitute, but exact persisted output still opens', async () => {
+      await steps.test('proof overflow stops the history walk without changing exact persisted or proved-legacy reads', async () => {
         const { THREAD_HISTORY_PAGE_SIZE } = await import('../lib/thread-history')
         const mixed = await thread(ws.id)
         const bound = await attempt(ws.id, mixed)
@@ -286,11 +287,49 @@ test('API requests stay in their effective workspace on thread, evidence, propos
         runIds.push(...extra.map(row => row.id))
         const anchor = extra.at(-1)!.id
         const unavailable = { status: 503, body: { error: 'Step output unavailable' } }
-        assert.deepEqual(await read(anchor, 'over-budget-call'), unavailable)
-        assert.deepEqual(await read(anchor, runScoped(historic, 'over-budget-call')), unavailable)
+        const boundBare = await measured(() => read(anchor, 'over-budget-call'))
+        const boundScoped = await measured(() => read(anchor, runScoped(historic, 'over-budget-call')))
+        assert.deepEqual(boundBare.value, unavailable)
+        assert.deepEqual(boundScoped.value, unavailable)
         const unchanged = await read(anchor, runScoped(bound, 'durable-over-budget-call'))
         assert.equal(unchanged.status, 200)
         assert.equal(unchanged.body.output, 'exact durable output')
+
+        // A wide, shallow component exhausts the mixed proof before it can
+        // prove that no persisted binding occurs. The old depth cap would
+        // let it continue, even though this Task scope has durable neighbors.
+        const older = await attempt(ws.id, null)
+        const { rows: siblings } = await pool.query<{ id: string }>(`
+          INSERT INTO agent_runs (id, "userId", "agentId", "workspaceId", "continuesRunId", status, "finishedAt")
+          SELECT gen_random_uuid(), $2, $3, $4, $1, 'succeeded', now()
+          FROM generate_series(1, $5::integer) RETURNING id
+        `, [older, owner, agent, ws.id, THREAD_HISTORY_PAGE_SIZE])
+        const siblingIds = siblings.map(row => row.id)
+        runIds.push(...siblingIds)
+        const saved = siblingIds[0]
+        await output(saved, 'a proved legacy result', 'wide-legacy-call')
+        const bare = () => read(older, 'wide-legacy-call')
+        const scoped = () => read(older, runScoped(saved, 'wide-legacy-call'))
+        const unboundBare = await measured(bare)
+        const unboundScoped = await measured(scoped)
+        for (const [kind, actual, control] of [
+          ['bare', unboundBare, boundBare],
+          ['scoped', unboundScoped, boundScoped],
+        ] as const) {
+          assert.deepEqual(actual.value, unavailable)
+          assert.ok(actual.statements <= control.statements, `${kind} overflow executed extra database statements`)
+          assert.ok(actual.resultBytes <= control.resultBytes, `${kind} overflow loaded extra database result data`)
+        }
+
+        // A Task scope with no bound candidate still has the original
+        // legacy path, including shallow histories wider than one page.
+        const legacyTask = await seedIssue(pool, owner, ws.id)
+        await pool.query('UPDATE agent_runs SET "issueId"=$1 WHERE id=ANY($2::uuid[])', [legacyTask, [older, ...siblingIds]])
+        for (const get of [bare, scoped]) {
+          const proved = await get()
+          assert.equal(proved.status, 200)
+          assert.equal(proved.body.output, 'a proved legacy result')
+        }
       })
 
       const stored = await pool.query('SELECT thread_id AS "threadId",status FROM agent_runs WHERE id = ANY($1::uuid[])', [[first, latest]])
