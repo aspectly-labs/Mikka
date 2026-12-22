@@ -62,8 +62,9 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   }
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
     cloudPurpose: repositoryKey ? 'task' : 'desktop', skipCatalogueRefresh: true, probeQuota: false,
+    ...(input.review && model ? { confirmExplicitCatalogueRefusal: true } : {}),
   })
-  if (model && target.kind === 'none' && target.reason === 'notOffered') throw new StandaloneModelNotOffered()
+  if (target.kind === 'none' && target.catalogueRefusal) throw new StandaloneModelNotOffered()
   if (target.kind !== 'cloud' || (model && target.model !== model)) throw new ActionFailureError('threadModelUnavailable')
   const dispatch = workerModelDispatchFromTarget(target, { mode: asked ? 'picked' : 'preference', location: 'cloud' })
   return {

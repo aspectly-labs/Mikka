@@ -439,24 +439,28 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       }
     }
 
+    const { PATCH: patchReviewSettings } = await import('../app/api/settings/workspace/[workspaceId]/route')
+    const offeredModel = admission.model.id
+    const offeredKey = entries.find(item => item.model===offeredModel)!.source.keyId
+    const selectReviewModel = async (model: string) => {
+      const response = await call('/api/settings/workspace/'+p.workspaceId, request =>
+        patchReviewSettings(request,{params:Promise.resolve({workspaceId:p.workspaceId})}),session.token,
+      { values:{ codeReviewModel:model } },'PATCH')
+      assert.equal(response.status,200,await response.clone().text())
+    }
+    const makeReviewDue = (id: string, sweepAt: Date) => pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',
+      [id,new Date(sweepAt.getTime()-61_000)])
+    const resolveReviewModel = (model: string) => resolveModelDispatch(pool,{ ownerId:p.id,workspaceId:p.workspaceId,botId:null },
+      { harness:'codex',model },'local',p.deviceId,{ harness:'codex',agentId:p.agents.codex,
+        skipCatalogueRefresh:true,probeQuota:false,bindSubscription:false,confirmExplicitCatalogueRefusal:true })
+
     await scenario.test('an unoffered workspace review model blocks once, while a transient outage retries', async () => {
       const missingModelThread = await anotherCandidate(82)
       const temporaryModelThread = await anotherCandidate(83)
-      const { PATCH: patchReviewSettings } = await import('../app/api/settings/workspace/[workspaceId]/route')
-      const offeredModel = admission.model.id
-      const offeredKey = entries.find(item => item.model===offeredModel)!.source.keyId
-      const selectReviewModel = async (model: string) => {
-        const response = await call('/api/settings/workspace/'+p.workspaceId, request =>
-          patchReviewSettings(request,{params:Promise.resolve({workspaceId:p.workspaceId})}),session.token,
-        { values:{ codeReviewModel:model } },'PATCH')
-        assert.equal(response.status,200,await response.clone().text())
-      }
       const modelSweep = new Date(retryAt.getTime()+240_000)
-      const makeReviewDue = (id: string) => pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',
-        [id,new Date(modelSweep.getTime()-61_000)])
       try {
         await selectReviewModel('fixture-review-model-no-longer-offered')
-        await makeReviewDue(missingModelThread)
+        await makeReviewDue(missingModelThread,modelSweep)
         assert.equal((await sweepFactoryWatchdog(appPool,undefined,modelSweep)).blocked,1)
         const blocked = await reviewState(missingModelThread)
         assert.equal(blocked.status,'blocked')
@@ -480,7 +484,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
           { harness:'codex',model:offeredModel },'local',p.deviceId,{ harness:'codex',agentId:p.agents.codex,skipCatalogueRefresh:true })
         assert.equal(target.kind==='none' && target.reason,'pickedUnavailable','the admitted catalogue still lists the model')
 
-        await makeReviewDue(temporaryModelThread)
+        await makeReviewDue(temporaryModelThread,modelSweep)
         assert.equal((await sweepFactoryWatchdog(appPool,undefined,modelSweep)).failed,1)
         const temporary = await reviewState(temporaryModelThread)
         assert.equal(temporary.status,'pending')
@@ -504,6 +508,154 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         assert.equal((await reviewState(temporaryModelThread)).runId,recovered.runId)
         assert.deepEqual(await reviewState(missingModelThread),blocked,'a permanent refusal produces one stable receipt')
       } finally {
+        await selectReviewModel('')
+      }
+    })
+
+    await scenario.test('a formerly offered reviewer model blocks only after a healthy catalogue removes it', async () => {
+      const goneThread = await anotherCandidate(84)
+      const sweepAt = new Date(retryAt.getTime()+480_000)
+      const kept = 'fixture-catalogue-model-still-offered'
+      try {
+        await selectReviewModel(offeredModel)
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:models([kept]) })
+        // A failed later read is not a current affirmative catalogue.
+        const unavailable: typeof fetch = async () => new Response(null,{status:503})
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:unavailable })
+        await makeReviewDue(goneThread,sweepAt)
+        await sweepFactoryWatchdog(appPool,undefined,sweepAt)
+        const pending = await reviewState(goneThread)
+        assert.equal(pending.status,'pending')
+        assert.equal(pending.runId,null)
+        assert.equal(pending.blockedCount,0)
+
+        // The known account is healthy and actually lists other models now.
+        const healthy = await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:models([kept]) })
+        assert.deepEqual([healthy.modelsError,healthy.models],[null,[kept]])
+        const selected = { harness:'codex' as const,model:offeredModel }
+        const source = { kind:'api_key' as const,keyId:offeredKey }
+        assert.equal(await order.providerModelCatalogue(pool,scope(p),selected,source),'absent')
+        const target = await resolveReviewModel(offeredModel)
+        assert.deepEqual(target.kind==='none' && [target.reason,target.catalogueRefusal],['pickedUnavailable','modelGone'])
+        const due = new Date(Date.parse(pending.watchdog.nextAt)+1)
+        assert.equal((await sweepFactoryWatchdog(appPool,undefined,due)).blocked,1)
+        const blocked = await reviewState(goneThread)
+        assert.equal(blocked.attemptId,pending.attemptId)
+        assert.equal(blocked.attemptStatus,'blocked')
+        assert.equal(blocked.status,'blocked')
+        assert.equal(blocked.runId,null,'a verified removal is not a different model')
+        assert.match(blocked.reason,/Code review model.*choose an available model/i)
+        assert.equal(blocked.blockedCount,1)
+        await sweepFactoryWatchdog(appPool,undefined,new Date(due.getTime()+300_000))
+        assert.deepEqual(await reviewState(goneThread),blocked)
+      } finally {
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:models([offeredModel]) })
+        await selectReviewModel('')
+      }
+    })
+
+    await scenario.test('a freshly connected subscription keeps an unknown review model pending until its current catalogue answers', async () => {
+      const unknownThread = await anotherCandidate(85)
+      const model = 'fixture-review-before-current-catalogue'
+      const connection = randomUUID()
+      const { ExecutionSettings } = await import('../lib/execution-settings')
+      const sweepAt = new Date(retryAt.getTime()+960_000)
+      await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog")
+        VALUES ($1,$2,$3,'codex','connected',2,$4,$5,$4,$6)`,
+      [connection,p.id,p.workspaceId,`fixture-${connection}`,'a'.repeat(64),JSON.stringify({revision:'1',models:[model]})])
+      try {
+        await selectReviewModel(model)
+        await makeReviewDue(unknownThread,sweepAt)
+        await sweepFactoryWatchdog(appPool,undefined,sweepAt)
+        const pending = await reviewState(unknownThread)
+        assert.equal(pending.status,'pending')
+        assert.equal(pending.blockedCount,0)
+        assert.equal(pending.runId,null)
+
+        // A successful response for this revision is authoritative, even if empty.
+        await new ExecutionSettings(appPool).refreshBotModels({ownerId:p.id,workspaceId:p.workspaceId},connection,async () => [])
+        const due = new Date(Date.parse(pending.watchdog.nextAt)+1)
+        assert.equal((await sweepFactoryWatchdog(appPool,undefined,due)).blocked,1)
+        const blocked = await reviewState(unknownThread)
+        assert.equal(blocked.attemptId,pending.attemptId)
+        assert.equal(blocked.status,'blocked')
+        assert.equal(blocked.runId,null)
+        assert.equal(blocked.blockedCount,1)
+      } finally {
+        await pool.query('DELETE FROM byos_bindings WHERE "connectionId"=$1',[connection])
+        await pool.query('DELETE FROM byos_connections WHERE id=$1',[connection])
+        await selectReviewModel('')
+      }
+    })
+
+    await scenario.test('the Gateway rejects only a verified catalogue omission, while a matching BYO model still dispatches', async () => {
+      const gatewayThread = await anotherCandidate(86)
+      const model = 'fixture/retired-review-model'
+      const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
+      const sweepAt = new Date(retryAt.getTime()+1_440_000)
+      resetModelCatalogForTests()
+      try {
+        await modelCatalog(async () => new Response(null,{status:503}))
+        const unknown = await resolveReviewModel(model)
+        assert.equal(unknown.kind === 'none' && !!unknown.catalogueRefusal,false,'a fallback snapshot is not proof')
+        resetModelCatalogForTests()
+        await modelCatalog(async () => Response.json({data:[
+          {id:'fixture/eligible-model',type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
+        ]}))
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:async () => new Response(null,{status:503}) })
+        const unconfirmed = await resolveReviewModel(model)
+        assert.deepEqual(unconfirmed.kind==='none' && [unconfirmed.reason,unconfirmed.catalogueRefusal],['notOffered',undefined],
+          'a known-bad credits route does not run or terminate a review while its BYO catalogue is unknown')
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:models([offeredModel,model]) })
+        const { changeEnabledModels } = await import('../lib/enabled-models')
+        await changeEnabledModels(pool,scope(p),offeredKey,{ kind:'model',modelId:model,enabled:true })
+        assert.ok((await order.orderCandidates(pool,scope(p))).some(entry=>entry.harness==='codex' && entry.model===model))
+        const byo = await resolveReviewModel(model)
+        assert.equal(byo.kind,'device',JSON.stringify(byo.kind==='none' && { reason:byo.reason,catalogueRefusal:byo.catalogueRefusal }))
+        assert.equal(byo.entry.source.kind,'api_key','the Gateway list does not control this key')
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:models([offeredModel]) })
+        await selectReviewModel(model)
+        await makeReviewDue(gatewayThread,sweepAt)
+        assert.equal((await sweepFactoryWatchdog(appPool,undefined,sweepAt)).blocked,1)
+        const blocked = await reviewState(gatewayThread)
+        assert.equal(blocked.status,'blocked')
+        assert.equal(blocked.runId,null)
+        assert.equal(blocked.blockedCount,1)
+      } finally {
+        resetModelCatalogForTests()
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:models([offeredModel]) })
+        await selectReviewModel('')
+      }
+    })
+
+    await scenario.test('an offered subscription review model with exhausted quota still backs off', async () => {
+      const quotaThread = await anotherCandidate(87)
+      const model = 'fixture-quota-limited-review-model'
+      const connection = randomUUID()
+      const quota = { vendor:'codex',source:'official',status:'ok',plan:null,observedAt:new Date().toISOString(),
+        windows:[{kind:'five_hour',used:1,resetsAt:new Date(Date.now()+3_600_000).toISOString()}] }
+      await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
+        VALUES ($1,$2,$3,'codex','connected',1,$4,$5,$4,$6,$7)`,
+      [connection,p.id,p.workspaceId,`fixture-${connection}`,'a'.repeat(64),JSON.stringify({revision:'1',models:[model]}),JSON.stringify(quota)])
+      await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+        VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa',$5)`,[randomUUID(),p.id,p.workspaceId,connection,model])
+      try {
+        await selectReviewModel(model)
+        const target = await resolveReviewModel(model)
+        assert.equal(target.kind==='none' && target.reason,'pickedUnavailable')
+        assert.equal(target.kind==='none' && target.catalogueRefusal,undefined)
+        const sweepAt = new Date(retryAt.getTime()+1_800_000)
+        await makeReviewDue(quotaThread,sweepAt)
+        await sweepFactoryWatchdog(appPool,undefined,sweepAt)
+        const pending = await reviewState(quotaThread)
+        assert.equal(pending.status,'pending')
+        assert.equal(pending.runId,null)
+        assert.equal(pending.blockedCount,0)
+        assert.equal(pending.watchdog.tries,1)
+      } finally {
+        await pool.query('UPDATE factory_tasks SET "updatedAt"=now() WHERE thread_id=$1',[quotaThread])
+        await pool.query('DELETE FROM byos_bindings WHERE "connectionId"=$1',[connection])
+        await pool.query('DELETE FROM byos_connections WHERE id=$1',[connection])
         await selectReviewModel('')
       }
     })

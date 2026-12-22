@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
-import { modelCatalog, resetModelCatalogForTests } from './model-catalog-server'
+import { cachedGatewayCatalogueOmits, modelCatalog, resetModelCatalogForTests } from './model-catalog-server'
 import { CATALOG_SNAPSHOT } from './model-catalog'
 
 const live = { data: [
@@ -46,6 +46,19 @@ test('an unreachable Gateway answers with the shipped snapshot and is tried agai
   const recovered = await modelCatalog(answer(live), 11 * 60 * 1000)
   assert.equal(reads, 2)
   assert.equal(recovered.length, 2)
+})
+
+test('only a fresh successful Gateway snapshot proves that a model is absent', async () => {
+  const retired = 'acme/retired-tool-model'
+  assert.equal(cachedGatewayCatalogueOmits(retired,0),false)
+  await modelCatalog(answer(live),0)
+  assert.equal(cachedGatewayCatalogueOmits(retired,0),true)
+  assert.equal(cachedGatewayCatalogueOmits('acme/tool-model',0),false)
+  const expiredAt = 25*60*60*1000
+  assert.equal(cachedGatewayCatalogueOmits(retired,expiredAt),false)
+  await modelCatalog(answer({ error:'down' },503),expiredAt)
+  assert.equal(cachedGatewayCatalogueOmits(retired,expiredAt),false)
+  assert.equal(reads,2,'reading omission evidence must not refresh the Gateway')
 })
 
 test('catalog read failures log only cause name and code, never raw error messages', async () => {

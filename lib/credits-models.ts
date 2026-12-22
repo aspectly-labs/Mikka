@@ -19,3 +19,10 @@ export async function creditsModels(ownerId?: string): Promise<CatalogModel[]> {
 export async function creditsModelOffered(model: string, ownerId?: string): Promise<boolean> {
   return (await creditsModels(ownerId)).some(item => item.id === model)
 }
+
+/** The configured self-hosted default remains an alias, not a catalogue ID
+ * that the Gateway has to return. Lost metadata cannot reject a credits pick. */
+export async function creditsModelConfirmedMissing(model: string) {
+  if (model === SELF_HOSTED_DEFAULT_CATALOG_ID) return false
+  return (await import('./model-catalog-server')).cachedGatewayCatalogueOmits(model)
+}

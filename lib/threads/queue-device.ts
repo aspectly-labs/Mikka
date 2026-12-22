@@ -52,8 +52,9 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const { harness, deviceId } = agent
   const scope = { ownerId: userId, workspaceId, botId: input.botId ?? null }
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
-    'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true })
-  if (model && target.kind === 'none' && target.reason === 'notOffered') throw new StandaloneModelNotOffered()
+    'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true,
+      ...(input.review && model ? { confirmExplicitCatalogueRefusal: true } : {}) })
+  if (target.kind === 'none' && target.catalogueRefusal) throw new StandaloneModelNotOffered()
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
       (model && target.model !== model.id)) throw new ActionFailureError('threadModelUnavailable')

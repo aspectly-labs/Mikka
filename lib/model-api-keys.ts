@@ -717,6 +717,26 @@ export interface UsableApiKey extends ApiKeyView {
   modelSpeedModes?: Record<string, readonly ModelSpeedMode[]>
 }
 
+async function workspaceKeyRows(query: Query, userId: string, workspaceId: string, selectedKeyId?: string) {
+  const found = (await query.query<Row>(`SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS} FROM model_api_keys
+    WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)${selectedKeyId ? ' AND id=$3' : ''} ORDER BY ("ownerId" IS NULL),"createdAt",id`,
+  [userId, uuidOrNull(workspaceId), ...(selectedKeyId ? [selectedKeyId] : [])])).rows
+  // A person's own key still needs the workspace policy. Reuse this scope for catalogue evidence.
+  const ownAllowed = !found.some(row => row.ownerId === userId) || await memberKeysAllowed(query, workspaceId)
+  return ownAllowed ? found : found.filter(row => row.ownerId !== userId)
+}
+
+/** Reported offers and the person's enabled selection are distinct. A
+ * newly reported (not yet enabled) alternative still proves a healthy
+ * catalogue, while a failed refresh preserves data but cannot prove absence. */
+export async function apiKeyCatalogueOmissions(query: Query, userId: string, workspaceId: string,
+  wanted: { harness: ApiKeyHarness; model: string }, selectedKeyId?: string) {
+  return (await workspaceKeyRows(query, userId, workspaceId, selectedKeyId))
+    .filter(row => gatewayKeyHarnesses(row).includes(wanted.harness))
+    .map(row => row.modelsError === null && Boolean(row.modelSettings?.refreshedAt) &&
+      row.models.length > 0 && row.models.length < MAX_MODELS && !row.models.includes(wanted.model))
+}
+
 /**
  * The API keys a person's runs may use in a workspace, in the order of
  * orchestration.md § 2 (like Capy, a person's own keys come first, then the
@@ -726,12 +746,7 @@ export interface UsableApiKey extends ApiKeyView {
  * reads this.
  */
 export async function usableApiKeys(query: Query, userId: string, workspaceId: string, selectedKeyId?: string): Promise<UsableApiKey[]> {
-  const found = (await query.query<Row>(`SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS} FROM model_api_keys
-    WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)${selectedKeyId ? ' AND id=$3' : ''} ORDER BY ("ownerId" IS NULL),"createdAt",id`,
-  [userId, uuidOrNull(workspaceId), ...(selectedKeyId ? [selectedKeyId] : [])])).rows
-  // One after the other: a dispatch reads this on its transaction's client. Only a person's own key needs the switch.
-  const ownAllowed = !found.some(row => row.ownerId === userId) || await memberKeysAllowed(query, workspaceId)
-  const rows = ownAllowed ? found : found.filter(row => row.ownerId !== userId)
+  const rows = await workspaceKeyRows(query, userId, workspaceId, selectedKeyId)
   return rows.map(row => {
     const modelSpeedModes = parseStoredSpeedModes(row.modelSettings)
     const mine = row.ownerId === userId

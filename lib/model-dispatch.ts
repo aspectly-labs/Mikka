@@ -6,7 +6,7 @@ import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
-import { credentialStates, creditsModelSpeedModes, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
+import { credentialStates, creditsModelSpeedModes, orderCandidates, selectedOrderCandidates, poolDevices, providerModelCatalogue, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
 import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
@@ -33,7 +33,9 @@ export type DispatchNothingReason = NothingReason | 'cloudTemporarilyUnavailable
 export type ModelDispatch =
   | { kind: 'device'; deviceId: string; agentId: string; model: string; entry: OrderEntry; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; subscriptionBindingId?: string; quotaCheckPending?: true }
   | { kind: 'cloud'; harness: OrderEntry['harness']; model: string; entry: OrderEntry; apiKey: boolean; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; quotaCheckPending?: true }
-  | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[] }
+  | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[]
+      /** Verified only for internal background admission; public refusal stays the same. */
+      catalogueRefusal?: 'notOffered' | 'modelGone' }
 
 /**
  * The Agent or model a Bot passed for a new thread must be one of 优先使用的模型: the same list its prompt shows
@@ -63,6 +65,8 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   bindSubscription?: boolean
   probeQuota?: boolean
   skipCatalogueRefresh?: boolean
+  /** A background review may stop retrying only on confirmed catalogue evidence. */
+  confirmExplicitCatalogueRefusal?: true
   /** Group intent only: never a dispatch option or a grant of fresh quota. */
   deferStaleQuota?: true
   /** An explicitly named physical Agent is never replaced by another one. */
@@ -103,8 +107,17 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     ? { id: `credits:${explicit.harness}:${explicit.model}`, harness: explicit.harness, model: explicit.model, source: { kind: 'credits' as const } } : undefined
   const chosen = picked ?? credits
   const named = explicit ? { agent: HARNESS_NAMES[explicit.harness], model: explicit.model } : null
-  // The thread's model is the only one tried: no subscription or key offers it on that Agent, so nothing runs and the card says so.
-  if (named && !chosen) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named) }
+  // On the background review path, a syntactic credits fallback is not
+  // proof of availability or removal. Only the current Gateway list is.
+  if (explicit && named && (!chosen || (credits && dependencies.confirmExplicitCatalogueRefusal &&
+    await (await import('./credits-models')).creditsModelConfirmedMissing(explicit.model)))) {
+    const catalogue = dependencies.confirmExplicitCatalogueRefusal ? await providerModelCatalogue(pool, scope, explicit) : 'unconfirmed'
+    const confirmed = catalogue === 'absent' || (credits && catalogue === 'unconfigured')
+    // Do not start a known-bad credits route while a connected catalogue
+    // is still unresolved. Only a confirmed absence ends review recovery.
+    return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named),
+      ...(confirmed ? { catalogueRefusal: 'notOffered' as const } : {}) }
+  }
   const entries = chosen ? [chosen] : order.entries
   const deferStaleQuota = dependencies.deferStaleQuota === true && dependencies.probeQuota === false
     && dependencies.bindSubscription === false && dependencies.skipCatalogueRefresh === true
@@ -134,13 +147,19 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     const first = plan.skipped.find(item => item.block.reason === 'noDevice')!.entry
     return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[first.harness], model: first.model, device: whyNoDevice(devices, first) }, { offerE2B: keyFixes }) }
   }
+  const pickedCredential = chosen && states.get(chosen.id)?.credential
+  const catalogueRefusal = plan.kind === 'none' && dependencies.confirmExplicitCatalogueRefusal && explicit &&
+    chosen && chosen.source.kind !== 'credits' && pickedCredential?.usable === false &&
+    (pickedCredential.reason === 'modelGone' || pickedCredential.reason === 'missing') &&
+    await providerModelCatalogue(pool, scope, explicit, chosen.source) === 'absent'
+    ? { catalogueRefusal: 'modelGone' as const } : {}
   if (plan.kind === 'none' && named && plan.reason !== 'cloudNotConfigured' && plan.reason !== 'checking' && plan.reason !== 'cloudModelsUnknown' && plan.reason !== 'cloudModelNotReported') {
     const reason = plan.reason === 'noDevice' ? 'pickedNoDevice' : 'pickedUnavailable'
     const block = plan.skipped[0]?.block
     const rejection = block && modelRouteRejection(block.reason, 'resetsAt' in block ? block.resetsAt : null)
-    return { kind: 'none', reason, card: modelUnavailableCard(reason, { ...named, ...(plan.reason === 'noDevice' && chosen ? { device: whyNoDevice(devices, chosen) } : {}) }, { rejection }) }
+    return { kind: 'none', reason, card: modelUnavailableCard(reason, { ...named, ...(plan.reason === 'noDevice' && chosen ? { device: whyNoDevice(devices, chosen) } : {}) }, { rejection }), ...catalogueRefusal }
   }
-  if (plan.kind === 'none') return { kind: 'none', reason: plan.reason, card: modelUnavailableCard(plan.reason), skipped: plan.skipped }
+  if (plan.kind === 'none') return { kind: 'none', reason: plan.reason, card: modelUnavailableCard(plan.reason), skipped: plan.skipped, ...catalogueRefusal }
   const quotaCheckPending = deferStaleQuota && states.get(plan.entry.id)?.quotaCheckPending ? { quotaCheckPending: true as const } : {}
   // A chat preference applies only to the exact route and model a task follows. Recheck the
   // actual key provider or subscription epoch before the run gets its immutable gateway grant.

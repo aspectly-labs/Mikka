@@ -10,6 +10,12 @@ const FAILED_RETRY_MS = 10 * 60 * 1000
 let cached: { at: number; models: CatalogModel[]; live: boolean } | null = null
 let pending: Promise<CatalogModel[]> | null = null
 
+/** Only the fresh, successful Gateway list can prove absence. Never make a
+ * request to distinguish an omission from the shipped or stale fallback. */
+export function cachedGatewayCatalogueOmits(model: string, now = Date.now()) {
+  return Boolean(cached?.live && now - cached.at < TTL_MS && !cached.models.some(entry => entry.id === model))
+}
+
 /**
  * The catalogue Mikka 额度 can run: the Gateway's language models with tool
  * use, featured ones first. Read on demand and kept for a day; when the
