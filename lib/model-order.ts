@@ -10,7 +10,6 @@ import { deviceSchedulingView, type SchedulingNode } from './device-scheduling'
 import type { HarnessInfo } from '@mikka/protocol/harness'
 import { ActionFailureError } from './action-error'
 import { gatewayKeyHarnesses } from './model-api-key-providers'
-import { canObserveModelRouteOffer } from './model-route-offer'
 import { catalogIdFor, type CatalogModel } from './model-catalog'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, resolveSpeedModesFromEvidence, type ModelRoutingEffort, type ModelServiceTier, type ModelSpeedMode } from './model-routing'
 import { hasStaleOfficialAllowance, shownSubscriptionAvailability, subscriptionAvailability } from './subscription-quota'
@@ -341,29 +340,7 @@ export async function readOrder(query: Query, scope: OrderScope, candidates?: (O
 
 export { dispatchOrder } from './model-order-plan'
 
-/** Subscription caches can survive a failed same-revision refresh. They
- * are useful for selecting a positive route, never for proving removal. */
-export async function providerModelCatalogue(query: Query, scope: OrderScope, wanted: Pick<OrderEntry, 'harness' | 'model'>,
-  source?: StoredEntry['source'], inferHarness = false) {
-  if (source?.kind === 'subscription') return 'unconfirmed'
-  const { apiKeyCatalogueOmissions } = await import('./model-api-keys')
-  const { memberCredentialsAllowedSql } = await import('./personal-policy')
-  const harnesses = inferHarness ? ['codex', 'claude_code'] as const : [wanted.harness]
-  const providers = harnesses.map(harness => harness === 'codex' ? 'codex' : 'claude')
-  const nativeProviders = providers.filter(provider => canObserveModelRouteOffer(wanted.model, provider))
-  const [keys, subscriptions] = await Promise.all([
-    apiKeyCatalogueOmissions(query, scope.ownerId, scope.workspaceId, { model: wanted.model, harnesses }, source?.keyId),
-    source?.kind === 'api_key' || !providers.length ? { rowCount: 0 } : query.query(
-      `SELECT 1 FROM byos_connections WHERE "ownerId"=$1 AND provider::text=ANY($3::text[])
-          AND state='connected' AND paused=false AND "removedAt" IS NULL
-          AND (provider::text=ANY($4::text[]) OR
-            ("modelCatalog"->>'revision'=epoch::text AND "modelCatalog"->'models' ? $5))
-          AND ${memberCredentialsAllowedSql('$2')} LIMIT 1`,
-      [scope.ownerId, scope.workspaceId, providers, nativeProviders, wanted.model]),
-  ])
-  if (subscriptions.rowCount || keys.some(omitted => !omitted)) return 'unconfirmed'
-  return keys.length ? 'absent' : 'noSource'
-}
+export { providerModelCatalogue } from './model-review-authority'
 
 export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal, credentialOwnerId?: string) => Promise<void>
 const quotaRefreshes = new WeakMap<Query, Map<string, Promise<void>>>()

@@ -2,7 +2,6 @@ import { modelEnabled, type ModelSettings } from './enabled-models-policy'
 import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
-import { canObserveModelRouteOffer, matchesModelRouteOffer } from './model-route-offer'
 import { executionMembersActive, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import { randomUUID } from 'node:crypto'
@@ -748,21 +747,9 @@ async function workspaceKeyRows(query: Query, userId: string, workspaceId: strin
   const found = (await query.query<Row>(`SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS} FROM model_api_keys
     WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)${selectedKeyId ? ' AND id=$3' : ''} ORDER BY ("ownerId" IS NULL),"createdAt",id`,
   [userId, uuidOrNull(workspaceId), ...(selectedKeyId ? [selectedKeyId] : [])])).rows
-  // A person's own key still needs the workspace policy. Reuse this scope for catalogue evidence.
+  // A person's own key still needs the workspace policy.
   const ownAllowed = !found.some(row => row.ownerId === userId) || await memberKeysAllowed(query, workspaceId)
   return ownAllowed ? found : found.filter(row => row.ownerId !== userId)
-}
-
-/** Reported offers and the person's enabled selection are distinct. A
- * newly reported (not yet enabled) alternative still proves a healthy
- * catalogue, while a failed refresh preserves data but cannot prove absence. */
-export async function apiKeyCatalogueOmissions(query: Query, userId: string, workspaceId: string,
-  wanted: { harnesses: readonly ApiKeyHarness[]; model: string }, selectedKeyId?: string) {
-  return (await workspaceKeyRows(query, userId, workspaceId, selectedKeyId))
-    .filter(row => gatewayKeyHarnesses(row).some(harness => wanted.harnesses.includes(harness)) &&
-      (selectedKeyId || canObserveModelRouteOffer(wanted.model, row.provider, row.models)))
-    .map(row => row.modelsError === null && row.modelSettings?.catalogueComplete === true &&
-      !row.models.some(model => matchesModelRouteOffer(wanted.model, row.provider, model)))
 }
 
 /**

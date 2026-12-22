@@ -1,6 +1,7 @@
 import 'server-only'
 import { isCloudEdition } from './edition'
 import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
+import { defaultModelConfigured } from './default-model-config'
 import type { CatalogModel } from './model-catalog'
 
 /**
@@ -22,12 +23,14 @@ export async function creditsModelOffered(model: string, ownerId?: string): Prom
 
 /** A review should retry an unknown credits route, not try billing on a
  * syntactic model ID. Its local default alias has a separate positive proof. */
-export async function creditsModelKnownOffered(model: string, ownerId: string, refreshCatalogue = true) {
+export async function observeReviewCreditsOffer(model: string, refreshCatalogue = false) {
   const hosted = isCloudEdition()
-  if (!hosted && model === SELF_HOSTED_DEFAULT_CATALOG_ID) return creditsModelOffered(model, ownerId)
-  const { modelCatalog, cachedGatewayCatalogueOffers } = await import('./model-catalog-server')
+  if (!hosted && model === SELF_HOSTED_DEFAULT_CATALOG_ID) {
+    return defaultModelConfigured() ? () => !isCloudEdition() && defaultModelConfigured() : undefined
+  }
+  const { modelCatalog, observeCachedGatewayCatalogueOffer } = await import('./model-catalog-server')
   // Background review may be the first request in this hosted process. Reuse
   // the existing metadata request and retry cache, not its unverified fallback.
   if (hosted && refreshCatalogue) await modelCatalog()
-  return cachedGatewayCatalogueOffers(model)
+  return observeCachedGatewayCatalogueOffer(model)
 }

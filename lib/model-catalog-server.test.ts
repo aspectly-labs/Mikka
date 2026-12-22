@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
-import { cachedGatewayCatalogueOffers, modelCatalog, resetModelCatalogForTests } from './model-catalog-server'
+import type { Pool } from 'pg'
+import { cachedGatewayCatalogueOffers, modelCatalog, observeCachedGatewayCatalogueOffer, resetModelCatalogForTests } from './model-catalog-server'
 import { CATALOG_SNAPSHOT } from './model-catalog'
-import { creditsModelKnownOffered } from './credits-models'
+import { observeReviewCreditsOffer } from './credits-models'
+import { providerModelCatalogue, reviewCreditsAuthority } from './model-review-authority'
 
 const live = { data: [
   { id: 'acme/tool-model', owned_by: 'acme', name: 'Tool Model', type: 'language', tags: ['tool-use'], pricing: { input: '0.000001', output: '0.000002' } },
@@ -64,6 +66,20 @@ test('only a fresh successful Gateway snapshot with a priced entry proves a cred
   assert.equal(reads,2,'checking an offer must not refresh the Gateway')
 })
 
+test('the same priced observation must survive an awaited decision; replacement is not confirmation', async () => {
+  const offered = 'acme/tool-model'
+  const ttl = 24*60*60*1000
+  await modelCatalog(answer(live),0)
+  const initial = observeCachedGatewayCatalogueOffer(offered,ttl-1)
+  assert.equal(initial?.(ttl-1),true)
+  assert.equal(initial?.(ttl),false)
+  assert.equal(reads,1,'checking expiry does not fetch')
+  await modelCatalog(answer(live),ttl)
+  assert.equal(cachedGatewayCatalogueOffers(offered,ttl),true,'the replacement is priced too')
+  assert.equal(initial?.(ttl),false,'a new observation cannot retrospectively bracket the read')
+  assert.equal(observeCachedGatewayCatalogueOffer(offered,ttl)?.(ttl),true)
+})
+
 test('hosted review can refresh on demand without granting spend from stale or fallback entries', async t => {
   const edition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'cloud'
@@ -75,21 +91,23 @@ test('hosted review can refresh on demand without granting spend from stale or f
   t.mock.method(globalThis,'fetch',async (url: string | URL | Request, init?: RequestInit) =>
     (fail ? answer({ error:'down' },503) : answer(live))(url,init))
   const name = 'acme/tool-model'
-  assert.deepEqual(await Promise.all([creditsModelKnownOffered(name,'owner'),creditsModelKnownOffered(name,'owner')]),[true,true])
+  assert.equal(await observeReviewCreditsOffer(name),undefined,'cache-only read on cold process does not fetch')
+  const observed = await Promise.all([observeReviewCreditsOffer(name,true),observeReviewCreditsOffer(name,true)])
+  assert.deepEqual(observed.map(confirm => confirm?.()),[true,true])
   assert.equal(reads,1,'cold consumers share one in-flight catalogue read')
 
   resetModelCatalogForTests()
   await modelCatalog(answer(live),Date.now()-25*60*60*1000)
   fail = true
   const beforeExpiry = reads
-  assert.equal(await creditsModelKnownOffered(name,'owner'),false)
-  assert.equal(await creditsModelKnownOffered(name,'owner'),false)
+  assert.equal(await observeReviewCreditsOffer(name,true),undefined)
+  assert.equal(await observeReviewCreditsOffer(name,true),undefined)
   assert.equal(reads,beforeExpiry+1,'failed refresh is bounded and its fallback is not an offer')
 
   const beforeCommunity = reads
   process.env.MIKKA_EDITION = 'community'
   resetModelCatalogForTests()
-  assert.equal(await creditsModelKnownOffered(name,'owner'),false)
+  assert.equal(await observeReviewCreditsOffer(name,true),undefined)
   assert.equal(reads,beforeCommunity,'self-hosted use does not gain a new hosted catalogue lookup')
 })
 
@@ -108,4 +126,52 @@ test('catalog read failures log only cause name and code, never raw error messag
   } finally {
     console.warn = originalWarn
   }
+})
+
+const scope = { ownerId:'fixture-owner',workspaceId:'174c4a87-2122-4d0c-b913-adc09e17f9dc' }
+const model = { harness:'codex' as const,model:'anthropic/claude-sonnet-5.5' }
+const key = { provider:'anthropic',protocol:'anthropic',baseUrl:null,responsesApi:false,models:['claude-sonnet-5-5'],modelsError:null }
+const enabled = { keys:[],possibleSeat:false,hosted:true,setting:model.model,seatOffers:[] }
+function statement<T>(snapshot: T) {
+  let reads = 0
+  const query = { async query(sql: string, args: unknown[]) {
+    reads++
+    assert.equal(reads,1,'no independent policy/candidate reads can cross snapshots')
+    assert.deepEqual(args.slice(0,2),[scope.ownerId,scope.workspaceId])
+    assert.match(sql,/workspace_personal_policies/)
+    assert.match(sql,/model_api_keys/)
+    assert.match(sql,/byos_connections/)
+    return { rows:[snapshot] }
+  } } as unknown as Pick<Pool,'query'>
+  return { query, ran:() => assert.equal(reads,1) }
+}
+
+test('first review payer needs current settings and has no already known native route on either Agent', async () => {
+  for (const [overrides,allowed] of [
+    [{},true],
+    [{hosted:false},false],
+    [{hosted:null},false],
+    [{setting:'anthropic/another-model'},false],
+    [{possibleSeat:true},false],
+    [{keys:[key]},false],
+    [{seatOffers:[{provider:'claude',model:'claude-sonnet-5-5'}]},false],
+    [{keys:[{ ...key,modelSettings:{models:{'claude-sonnet-5-5':{enabled:false}}} }]},true],
+    [{keys:[{ ...key,models:['claude-haiku-5-5'] }]},true],
+  ] as const) {
+    const fixture = statement({ ...enabled,...overrides })
+    assert.equal(await reviewCreditsAuthority(fixture.query,scope,model,false,model.model),allowed)
+    fixture.ran()
+  }
+  const unknownOtherAgent = statement({ ...enabled,keys:[{ ...key,models:['claude-haiku-5-5'] }] })
+  assert.equal(await reviewCreditsAuthority(unknownOtherAgent.query,scope,model,true,model.model),false,
+    'when no Agent was named, a compatible unresolved native route is part of the cohort')
+})
+
+test('known missing and unknown catalogue evidence stay distinct', async () => {
+  const model = {harness:'claude_code' as const,model:'anthropic/claude-sonnet-5.5'}
+  const omitted = { ...key,models:['claude-haiku-5-5'],modelSettings:{ catalogueComplete:true } }
+  assert.equal(await providerModelCatalogue(statement({ ...enabled,keys:[omitted] }).query,scope,model),'absent')
+  const partialAlternate = { ...omitted,provider:'custom',modelSettings:null }
+  assert.equal(await providerModelCatalogue(statement({ ...enabled,keys:[omitted,partialAlternate] }).query,scope,model),'unconfirmed')
+  assert.equal(await providerModelCatalogue(statement(enabled).query,scope,model),'noSource')
 })

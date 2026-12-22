@@ -21,6 +21,17 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
   assert.equal(unpriced?.name, 'glm-5.3')
 })
 
+test('price evidence requires nonempty, finite decimal amounts after conversion; explicit zero is a price', () => {
+  const entry = { id:'fixture/tool',type:'language',tags:['tool-use'] }
+  for (const input of ['', ' \t', '0x10', 'Infinity', '-1e-2', '1e-500', Number.MAX_VALUE, '1e308', null, false]) {
+    assert.equal(parseGatewayModel({ ...entry,pricing:{ input,output:0 } })?.pricing,null,String(input))
+    assert.equal(parseGatewayModel({ ...entry,pricing:{ input:0,output:input } })?.pricing,null,String(input))
+  }
+  assert.deepEqual(parseGatewayModel({ ...entry,pricing:{ input:0,output:'0.00e-3',input_cache_read:'   ' } })?.pricing,{ input:0,output:0 })
+  assert.deepEqual(parseGatewayModel({ ...entry,pricing:{ input:' 1.2e-6 ',output:0.000003,input_cache_read:'0' } })?.pricing,
+    { input:1.2,output:3,cacheRead:0 })
+})
+
 test('the shipped snapshot holds every featured model, featured order first', () => {
   assert.deepEqual(CATALOG_SNAPSHOT.map(model => model.id), [...FEATURED_MODELS])
   for (const model of CATALOG_SNAPSHOT) assert.ok(model.pricing && model.pricing.output > 0, model.id)

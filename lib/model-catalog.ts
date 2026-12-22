@@ -98,8 +98,14 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
   if (!isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
   const perMillion = (value: unknown) => {
-    const n = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
-    return Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6 * 1e4) / 1e4 : undefined
+    // The Gateway can report intentional zero or a decimal/scientific
+    // dollar amount. JS coercion also accepts blank and hexadecimal strings.
+    const decimal = typeof value === 'string' ? /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e[+-]?\d+)?$/i.exec(value.trim()) : null
+    if (typeof value !== 'number' && !decimal) return undefined
+    const n = Number(value)
+    const scaled = n * 1e6 * 1e4
+    if (!Number.isFinite(scaled) || n < 0 || (n === 0 && decimal && /[1-9]/.test(decimal[1]))) return undefined
+    return Math.round(scaled) / 1e4
   }
   const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null
   const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read)

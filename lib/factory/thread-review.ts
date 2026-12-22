@@ -70,11 +70,9 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
               remembered = { requested: config.model, harness, model, source,
                 ...(connectionRevision ? { connectionRevision } : {}) }
               if (source.kind === 'credits') confirmInitialCredits = async client => {
-                const current = await withDatabaseClient(client, () => codeReviewConfiguration(task.workspaceId))
-                if (current.model !== config.model) return false
                 const { confirmReviewCreditsRoute } = await import('../model-dispatch')
                 return confirmReviewCreditsRoute(client, { ownerId: userId, workspaceId: task.workspaceId }, { harness, model },
-                  { inferHarness: producer.deviceKind === 'cloud', refreshCatalogue: false })
+                  { inferHarness: producer.deviceKind === 'cloud', refreshCatalogue: false, expectedReviewModel: config.model })
               }
             },
           },

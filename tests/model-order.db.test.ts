@@ -852,6 +852,7 @@ test('Factory review routing retains one observed payer and its compatible Agent
   const keys = await import('../lib/model-api-keys')
   const { changeEnabledModels } = await import('../lib/enabled-models')
   const { providerModelCatalogue, readOrder } = await import('../lib/model-order')
+  const { reviewCreditsAuthority } = await import('../lib/model-review-authority')
   const { matchesModelRouteOffer } = await import('../lib/model-route-offer')
   const { runCredentialSource } = await import('../lib/run-credential-source')
   type Policy = NonNullable<NonNullable<Parameters<typeof resolveModelDispatch>[5]>['reviewRoute']>
@@ -916,6 +917,8 @@ test('Factory review routing retains one observed payer and its compatible Agent
     assert.equal(native.kind === 'cloud' && native.entry.source.kind,'api_key')
     const fixed = await decide(scope,model,route(),{harness:'codex',inferReviewHarness:true,ready:true})
     assert.equal(fixed.kind === 'none' && fixed.catalogueRefusal,'unconfirmed','an explicit Agent is not replaced')
+    assert.equal(await reviewCreditsAuthority(pool,scope,{ harness:'codex',model },false),false,
+      'the final same-policy read also sees a known Claude offer, without changing the chosen Agent')
   })
 
   await t.test('the CLI provider owns aliases, not the catalogue label', async () => {

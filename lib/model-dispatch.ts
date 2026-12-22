@@ -173,9 +173,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
       // A priced listing is not an entitlement to substitute for an
       // unconfirmed native source. A verified earlier credits selection
       // remains credits even if a new native route subsequently appears.
-      const evidence = !pinned ? await eligibleCatalogue(explicit) : null
-      if (!chosen) return withhold(evidence === 'absent' ? 'notOffered' : 'unconfirmed')
-      if (!pinned && evidence === 'unconfirmed') return withhold('unconfirmed')
+      if (!chosen) return withhold(await eligibleCatalogue(explicit) === 'absent' ? 'notOffered' : 'unconfirmed')
       if (!await confirmReviewCreditsRoute(pool, scope, chosen, { pinned: Boolean(pinned), inferHarness: infer })) return withhold('unconfirmed')
       rememberRoute(chosen)
     }
@@ -297,16 +295,26 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
 }
 
-/** Read-only recheck. A first credits choice must still have no unresolved
- * compatible native route after pricing. A durable pin never selects a new
- * payer. The final Factory guard checks cached pricing without refreshing. */
+/** A new credits payer has one APP decision snapshot bracketed by the
+ * same live price observation. An already pinned payer only rechecks its
+ * own hosted authorization; native changes never substitute a new payer. */
 export async function confirmReviewCreditsRoute(query: Pick<Pool, 'query'>, scope: OrderScope, model: Pick<OrderEntry, 'harness' | 'model'>,
-  { pinned = false, inferHarness = false, refreshCatalogue = true } = {}) {
-  const { hostedModelEnabled } = await import('./enabled-models')
-  if (!await hostedModelEnabled(query, scope.ownerId)) return false
-  if (!await (await import('./credits-models')).creditsModelKnownOffered(model.model, scope.ownerId, refreshCatalogue)) return false
-  if (!pinned && await providerModelCatalogue(query, scope, model, undefined, inferHarness) === 'unconfirmed') return false
-  return hostedModelEnabled(query, scope.ownerId)
+  { pinned = false, inferHarness = false, refreshCatalogue = true, expectedReviewModel }: {
+    pinned?: boolean; inferHarness?: boolean; refreshCatalogue?: boolean; expectedReviewModel?: string
+  } = {}) {
+  const { observeReviewCreditsOffer } = await import('./credits-models')
+  const read = pinned
+    ? (await import('./enabled-models')).hostedModelEnabled.bind(null, query, scope.ownerId)
+    : (await import('./model-review-authority')).reviewCreditsAuthority.bind(null, query, scope, model, inferHarness, expectedReviewModel)
+  let offer = await observeReviewCreditsOffer(model.model)
+  if (!offer && refreshCatalogue) {
+    // Do not read Gateway metadata for an unresolved or unauthorized payer.
+    if (!await read()) return false
+    offer = await observeReviewCreditsOffer(model.model, true)
+  }
+  // The APP snapshot is the decision point, not a lock against subsequent
+  // setting writes. Price proof is synchronous, cache-only and always last.
+  return Boolean(offer && await read() && offer())
 }
 
 /**

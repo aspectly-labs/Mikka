@@ -12,8 +12,26 @@ let pending: Promise<CatalogModel[]> | null = null
 
 /** Positive routing evidence only: fallback and omitted models cannot
  * authorize a credits run or prove permanent absence. Never refresh here. */
-export function cachedGatewayCatalogueOffers(model: string, now = Date.now()) {
-  return Boolean(cached?.live && now - cached.at < TTL_MS && cached.models.some(entry => entry.id === model && entry.pricing))
+function pricedOffer(model: string, now: number) {
+  if (!cached?.live || now < cached.at || now - cached.at >= TTL_MS) return
+  const pricing = cached.models.find(entry => entry.id === model && entry.pricing)?.pricing
+  if (!pricing || !Number.isFinite(pricing.input) || !Number.isFinite(pricing.output) || pricing.input < 0 || pricing.output < 0 ||
+    (pricing.cacheRead !== undefined && (!Number.isFinite(pricing.cacheRead) || pricing.cacheRead < 0))) return
+  return { snapshot: cached, input: pricing.input, output: pricing.output, cacheRead: pricing.cacheRead }
+}
+
+export const cachedGatewayCatalogueOffers = (model: string, now = Date.now()) => Boolean(pricedOffer(model, now))
+
+/** Keep the same unexpired price observation on both sides of the DB
+ * decision. A refresh/replacement during the read is not the same proof. */
+export function observeCachedGatewayCatalogueOffer(model: string, now = Date.now()) {
+  const before = pricedOffer(model, now)
+  if (!before) return undefined
+  return (at = Date.now()) => {
+    const after = pricedOffer(model, at)
+    return after?.snapshot === before.snapshot && after.input === before.input && after.output === before.output &&
+      after.cacheRead === before.cacheRead
+  }
 }
 
 /**
