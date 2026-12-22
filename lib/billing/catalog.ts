@@ -37,6 +37,7 @@ import {
 } from './catalog-client'
 import { pointsToCreditCents } from './hosted-usage'
 import { resourcePrice } from './resource-plan'
+import { PLAN_CHECKOUT_RECEIPT_PREDICATE_SQL, planCheckoutReceiptPredicate } from './plan-checkout-receipt'
 import { configuredResourcePriceIds, stripeConfig, stripeGet, StripeRequestError, type StripeConfig } from './stripe'
 
 export {
@@ -220,7 +221,7 @@ export interface WorkspaceOfferEligibilityOptions {
  *    a different designated billing account (per `lib/billing/authority.ts`);
  * 3. No prior or current Stripe subscription history on `workspace_billing`,
  *    no prior plan or intro grant in `workspace_credit_grants`, and no open
- *    unexpired non-matching checkout request in `billing_checkout_requests` on
+ *    unexpired non-matching subscription Checkout request in `billing_checkout_requests` on
  *    the effective billing account workspace;
  * 4. No cross-workspace card fingerprint reuse signal and platform not paused
  *    under the 24-hour unpaid spend abuse ceiling.
@@ -275,6 +276,7 @@ export async function checkWorkspaceOfferEligibility(
             WHERE "workspaceId"=${billingWorkspaceId}
               AND "closedAt" IS NULL
               AND "expiresAt" > now()
+              AND ${planCheckoutReceiptPredicate}
               AND (${matchingOfferId}::text IS NULL OR COALESCE(params->'metadata'->>'mikka_offer_id', '') <> ${matchingOfferId})
           ) AS "hasCheckoutRequest",
           EXISTS(
@@ -313,6 +315,7 @@ export async function checkWorkspaceOfferEligibility(
             WHERE "workspaceId"=$1
               AND "closedAt" IS NULL
               AND "expiresAt" > now()
+              AND ${PLAN_CHECKOUT_RECEIPT_PREDICATE_SQL}
               AND ($2::text IS NULL OR COALESCE(params->'metadata'->>'mikka_offer_id', '') <> $2)
           ) AS "hasCheckoutRequest",
           EXISTS(
