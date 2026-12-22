@@ -15,7 +15,7 @@ import { hostedSnapshot, verifiedMachineQuota, type TaskMachineActor } from './s
 import { PaidResourceError } from '../abuse/policy'
 import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource } from './task-compute-provider'
 import { loadTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
-import { portableTaskArchiveEnabled } from './e2b-task-workspace-archive'
+import { portableTaskArchiveEnabled } from '../artifacts/storage'
 import { holdCloudflareCompute, settleCloudflareCompute } from './cloudflare-compute-billing'
 import { beginCloudflareEnvironmentBuild, failCloudflareEnvironmentBuild } from '../project-resources/cloudflare-environment-snapshot'
 import { DEFAULT_MACHINE_SIZE, isMachineSize, machineSkuListPrice, MACHINE_CHUNK_MS, MACHINE_GRACE_MS, MACHINE_RENEW_BEFORE_MS, provisionableMachineSize, type MachineSize } from './machine-pricing'

@@ -5,13 +5,11 @@ import { join } from 'node:path'
 import type { Sandbox } from 'e2b'
 import { z } from 'zod'
 import { portableTaskWorkspaceReceiptSchema as receiptSchema } from '@mikka/protocol/device'
-import { artifactStorage } from '../artifacts/storage'
 import { quoteShell } from '../computer/registration-command'
 import type { Masker } from '../secrets/mask'
 import { openVerifiedWorkspaceArchive } from './verified-workspace-archive'
 
 const directory = '/home/user/.mikka/worker'
-export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
 
 export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
   runId: string, mask: Masker, signal: AbortSignal) {

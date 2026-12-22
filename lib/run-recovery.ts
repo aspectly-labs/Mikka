@@ -59,7 +59,7 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
   // including running machines whose individual Workflow ended or disappeared.
   const taskMachines = runs('taskMachines') ? await swept('taskMachines', reconcileDueThreadMachines(pool), failures) : null
   if (!only) await swept('taskWorkspaceArchives', (async () => {
-    const { portableTaskArchiveEnabled } = await import('@/lib/cloud-computer/e2b-task-workspace-archive')
+    const { portableTaskArchiveEnabled } = await import('@/lib/artifacts/storage')
     if (!portableTaskArchiveEnabled()) return
     const { pruneTaskWorkspaceArchives } = await import('@/lib/cloud-computer/task-workspace-archive-store')
     const signal = AbortSignal.timeout(15_000)

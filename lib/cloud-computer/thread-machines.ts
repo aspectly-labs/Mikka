@@ -44,7 +44,7 @@ import { openWorkerBootstrapBroker, type WorkerBootstrapBroker } from '@/lib/com
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
 import { hostedSnapshot } from './sponsored-task'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
-import { captureE2BTaskWorkspace, portableTaskArchiveEnabled, stageE2BTaskWorkspace } from './e2b-task-workspace-archive'
+import { portableTaskArchiveEnabled } from '../artifacts/storage'
 import { loadTaskWorkspaceArchive, prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
 import { withDatabaseClient } from '../db'
 
@@ -774,7 +774,7 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
             const signal = AbortSignal.timeout(120_000)
             const { manifest, stream, dispose } = machine.snapshotId === hostedSnapshot
               ? await (await import('../eve/cloudflare-task-bridge')).captureOwnedCloudflareTaskWorkspace(pool, actor, runId, fence.operationId, mask, signal)
-              : await captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, fence.sandboxId), runId, mask, signal)
+              : await (await import('./e2b-task-workspace-archive')).captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, fence.sandboxId), runId, mask, signal)
             try { archive = await prepareTaskWorkspaceArchive(pool, archiveScope, manifest, stream, signal) }
             finally {
               void stream.cancel().catch(() => undefined)
@@ -1462,6 +1462,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     }
     await client.query('COMMIT')
     if (portableWorkspace) {
+      const { stageE2BTaskWorkspace } = await import('./e2b-task-workspace-archive')
       const receipt = await stageE2BTaskWorkspace(sandbox, runId, portableWorkspace, AbortSignal.timeout(120_000))
       const staged = await client.query(`UPDATE thread_machines SET lifecycle=(lifecycle-'portableWorkspaceRestorePending')||jsonb_build_object('portableWorkspaceRestore',$5::jsonb)
         WHERE "runId"=$1 AND "workerLeaseId"=$2 AND "operationId"=$3 AND "sandboxId"=$4 AND state<>'ended'`,
