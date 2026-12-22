@@ -4032,9 +4032,10 @@
       "template": "/api/workspaces/[workspaceId]/billing/top-up",
       "source": "app/api/workspaces/[workspaceId]/billing/top-up/route.ts",
       "methods": [
+        "GET",
         "POST"
       ],
-      "sourceHash": "88ffa1d2190d632346f7c878e62688383d144887142dcce2b8a355b7b7f22af8"
+      "sourceHash": "2cde07315e755d3544d1e0ce4681f0f8271e79c0809ddcbcd054b483f5b2aa9d"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/computer-policy",

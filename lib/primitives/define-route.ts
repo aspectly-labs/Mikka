@@ -6,6 +6,7 @@ import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/
 import * as freshSessionModule from '@/lib/fresh-session'
 import * as requestLog from '@/lib/request-log'
 import { tokenWorkspace } from '@/lib/tokens/principal'
+import type { WorkspaceContextOptions } from '@/lib/workspace-access'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { selectedWorkspaceId, workspaceSelection } from '@/lib/workspace-selection'
 
@@ -91,6 +92,8 @@ type RouteSpecBase<P extends RouteHandlerParams> = {
   disableRefresh?: boolean
   /** Optional extractor for routes whose target workspace ID comes from URL params or query string. */
   workspaceId?: (input: { request: Request; params: P }) => string | null | undefined
+  /** For member/admin routes: authorize existing Workspaces without creating or renaming them. */
+  existingWorkspaceOnly?: true
   /**
    * Optional legacy refusal formatter for origin/CSRF failures (must return a 401 or 403 Response;
    * any non-401/403 return value is ignored fail-closed so origin checks can never be bypassed).
@@ -164,6 +167,7 @@ export type RouteGuardDependencies = {
   loadWorkspaceContext: (
     requestedId?: string,
     authenticatedUser?: ApiSession['user'],
+    options?: WorkspaceContextOptions,
   ) => Promise<LoadedWorkspaceContext>
   noteLogUser: (userId: string | null | undefined) => void
   mobileAppOrigin: string
@@ -294,9 +298,9 @@ const defaultDependencies: RouteGuardDependencies = {
   },
   desktopSameOrigin: request => desktopAuth.desktopSameOriginRequest(request),
   cronUnauthorized: request => cronAuth.cronUnauthorized(request),
-  loadWorkspaceContext: async (requestedId, authenticatedUser) => {
+  loadWorkspaceContext: async (...args) => {
     const workspaceAccess = await import('@/lib/workspace-access')
-    return workspaceAccess.loadWorkspaceContext(requestedId, authenticatedUser)
+    return workspaceAccess.loadWorkspaceContext(...args)
   },
   noteLogUser: userId => {
     if (typeof requestLog.noteLogUser === 'function') requestLog.noteLogUser(userId)
@@ -629,7 +633,9 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
             if (!session?.user) {
               return routeJson({ error: 'authRequired' }, 401)
             }
-            const loaded = await loadWorkspace(requestedWorkspaceId ?? undefined, session.user)
+            const loaded = spec.existingWorkspaceOnly
+              ? await loadWorkspace(requestedWorkspaceId ?? undefined, session.user, { existingOnly: true })
+              : await loadWorkspace(requestedWorkspaceId ?? undefined, session.user)
             if (normalizedTokenWorkspaceId && loaded.workspace.id.toLowerCase() !== normalizedTokenWorkspaceId) {
               throw new WorkspaceError('workspaceAccessDenied')
             }

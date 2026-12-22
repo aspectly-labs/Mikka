@@ -47,6 +47,7 @@ export { WorkspaceError }
 
 export type WorkspaceTransaction = Parameters<Parameters<typeof workspaceDb.transaction>[0]>[0]
 type AuthenticatedUser = Awaited<ReturnType<typeof requireUser>>
+export type WorkspaceContextOptions = { existingOnly: true }
 
 /** `lock` is 'share' for a read that already holds the workspace share lock: upgrading it to exclusive deadlocks two concurrent readers. */
 export async function requireWorkspace(tx: WorkspaceTransaction, workspaceId: string, userId: string, admin = false, principal?: EnterprisePrincipal, lock: 'update' | 'share' = 'update') {
@@ -60,7 +61,7 @@ export async function requireWorkspace(tx: WorkspaceTransaction, workspaceId: st
   return row
 }
 
-export async function loadWorkspaceContext(requestedId?: string, authenticatedUser?: AuthenticatedUser) {
+export async function loadWorkspaceContext(requestedId?: string, authenticatedUser?: AuthenticatedUser, options?: WorkspaceContextOptions) {
   if (requestedId) z.uuid().parse(requestedId)
   const selection = workspaceSelection(currentRequestScope()?.headers)
   if (selection.present && !selection.workspaceId) throw new WorkspaceError('workspaceAccessDenied')
@@ -69,7 +70,10 @@ export async function loadWorkspaceContext(requestedId?: string, authenticatedUs
   if (patWorkspace && (requestedId && requestedId !== patWorkspace || selection.workspaceId && selection.workspaceId !== patWorkspace)) throw new WorkspaceError('workspaceAccessDenied')
   // An explicit business target keeps its existing access check. A supplied
   // transport selection is exact: inaccessible choices never fall back home.
-  const { organizationId, factorAt, ...context } = await readWorkspaceContext(user.id, user.email, user.name, user.image ?? null, patWorkspace ?? requestedId ?? selection.workspaceId ?? '', locale, user)
+  const { organizationId, factorAt, ...context } = await readWorkspaceContext(
+    user.id, user.email, user.name, user.image ?? null, patWorkspace ?? requestedId ?? selection.workspaceId ?? '',
+    locale, user, options?.existingOnly === true,
+  )
   if (selection.present && !context.choices.some(choice => choice.id === selection.workspaceId)) throw new WorkspaceError('workspaceAccessDenied')
   if (!(await filterEnterpriseWorkspaceLinks(user, [{ id: context.workspace.id, organizationId, factorAt }])).length) throw new WorkspaceError('workspaceAccessDenied')
   return patWorkspace ? { ...context, choices: context.choices.filter(choice => choice.id === patWorkspace) } : context
@@ -84,7 +88,10 @@ const choiceWorkspace = alias(workspaces, 'w')
 const choiceMember = alias(workspaceMembers, 'm')
 const choiceOrganization = alias(organizationWorkspaces, 'o')
 
-async function readWorkspaceContext(userId: string, email: string, name: string, image: string | null, requestedId: string, locale: WorkspaceLocale, reader: AuthenticatedUser) {
+async function readWorkspaceContext(
+  userId: string, email: string, name: string, image: string | null, requestedId: string, locale: WorkspaceLocale,
+  reader: AuthenticatedUser, existingOnly: boolean,
+) {
   const user = { id: userId, email, name, image }
   const cookieStore = await cookies()
   const readChoices = () => readPendingWorkspaceChoices({
@@ -100,8 +107,9 @@ async function readWorkspaceContext(userId: string, email: string, name: string,
       or(eq(choiceWorkspace.kind, 'team'), eq(choiceWorkspace.userId, user.id)))).orderBy(asc(choiceWorkspace.createdAt)))
 
   let choices = await readChoices()
-  // Every person has one personal workspace, including people whose first workspace came from an invite.
-  if (!choices.some(choice => choice.kind === 'personal')) {
+  // The ordinary workspace context also repairs onboarding for people whose first
+  // workspace was a team. Existing-only callers authorize without doing maintenance.
+  if (!existingOnly && !choices.some(choice => choice.kind === 'personal')) {
     await ensurePersonalWorkspace(user, locale)
     choices = await readChoices()
   }
@@ -111,7 +119,7 @@ async function readWorkspaceContext(userId: string, email: string, name: string,
   // A cookie-less client starts in its own workspace, even if it joined a team first.
   const workspaceId = requestedId || (choices.find(item => item.id === savedId)?.id ?? personal?.id ?? choices[0]?.id)
   let selected = choices.find(item => item.id === workspaceId)
-  if (selected) {
+  if (!existingOnly && selected) {
     const nextName = renameGeneratedWorkspace(selected.name, locale, user.name)
     if (nextName) {
       const [owned] = await workspaceDb.select({ userId: workspaces.userId }).from(workspaces).where(eq(workspaces.id, selected.id)).limit(1)
