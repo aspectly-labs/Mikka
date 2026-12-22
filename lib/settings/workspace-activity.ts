@@ -7,7 +7,6 @@ import { readGovernanceLease } from '@/lib/governance/lease'
 import { GovernanceError } from '@/lib/governance/errors'
 import { usageRange } from '@/lib/governance/usage'
 import { isRunChainRootSql } from '@/lib/run-chain'
-import { ORIGIN, PARENT, RUN_CHAIN_MAX_DEPTH, threadHistorySql } from '@/lib/threads/history-sql'
 import { countWorkspaceMergedPulls } from '@/lib/github/user-access'
 import type { EnterpriseReader } from '@/lib/enterprise/principal'
 import { threadCostsPending, type WorkspaceContributionDay, type WorkspaceSettingsActivity } from './device-activity-contract'
@@ -18,49 +17,21 @@ function issueMetadata(alias: 'i' | 'v') {
   return `coalesce(${alias}.content->'attrs'->'mikka',${alias}.content->'attrs'->'orvilo','{}'::jsonb)`
 }
 
-const visibleAttemptTask = (alias: 'r' | 'earlier' | 'root') =>
+const visibleAttemptTask = (alias: 'r' | 'earlier') =>
   `(${alias}."issueId" IS NULL OR ${alias}."issueId" IN (SELECT id FROM visible_tasks))`
 
-// Follow this attempt's unbound ancestors, at most one scoped parent per
-// step. Collapse only an already credited root with one complete binding.
-const earlierLegacyRoot = `
-  WITH RECURSIVE ancestry AS (
-    SELECT r.id AS id, 0 AS depth
-    UNION ALL
-    SELECT next.id, a.depth+1 FROM ancestry a
-    JOIN agent_runs child ON child.id=a.id
-    JOIN LATERAL (
-      SELECT min(parent.id::text)::uuid AS id FROM agent_runs parent
-      WHERE ${PARENT('child', 'parent', ORIGIN('child'))}
-      HAVING count(*)=1 AND bool_and(parent.thread_id IS NULL)
-    ) next ON true
-    WHERE a.depth<${RUN_CHAIN_MAX_DEPTH}
-  ), candidate_root AS MATERIALIZED (
-    SELECT root.id, root."userId", root."workspaceId", root."issueId", root."createdAt", root.thread_id, root.status
-    FROM ancestry ancestor JOIN agent_runs root ON root.id=ancestor.id
-    WHERE ancestor.depth>0 AND root.kind<>'group_chat' AND ${isRunChainRootSql('root')}
-      AND ${visibleAttemptTask('root')} AND root."createdAt"<=r."createdAt"
-  )
-  SELECT 1 FROM candidate_root root
-  WHERE EXISTS (
-      ${threadHistorySql}
-      SELECT 1 FROM history
-      HAVING count(DISTINCT thread_id)=1 AND bool_or(thread_id=r.thread_id)
-        AND NOT EXISTS (
-          SELECT 1 FROM history tail
-          JOIN agent_runs overflow_run ON ${PARENT('overflow_run', 'tail', ORIGIN('overflow_run'))}
-          WHERE tail.depth=${RUN_CHAIN_MAX_DEPTH}
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM agent_runs split WHERE split.thread_id=r.thread_id
-            AND split."workspaceId"=r."workspaceId" AND split."userId"=r."userId"
-            AND split.id NOT IN (SELECT id FROM history)
-        )
-        AND NOT EXISTS (
-          SELECT 1 FROM history h JOIN agent_runs child ON child.id=h.id
-          JOIN agent_runs parent ON ${PARENT('child', 'parent', ORIGIN('child'))}
-          WHERE parent.id NOT IN (SELECT id FROM history)
-        )
+// Compare only roots Activity already credits. An explicit Work Thread binding
+// can deduplicate those roots, but it cannot make a legacy continuation a root.
+const earlierBoundRoot = `
+  SELECT 1 FROM threads t WHERE t.id=r.thread_id AND t.workspace_id=r."workspaceId"
+    AND t.kind='work' AND t.owner_id=r."userId"
+    AND (t.issue_id IS NULL OR t.issue_id IN (SELECT id FROM visible_tasks))
+    AND EXISTS (
+      SELECT 1 FROM agent_runs earlier WHERE earlier.thread_id=t.id
+        AND earlier."workspaceId"=r."workspaceId" AND earlier."userId"=r."userId"
+        AND earlier.kind<>'group_chat' AND ${visibleAttemptTask('earlier')}
+        AND (earlier."createdAt",earlier.id)<(r."createdAt",r.id)
+        AND ${isRunChainRootSql('earlier')}
     )`
 
 export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, workspaceId: string,
@@ -120,21 +91,11 @@ export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, wo
         SELECT to_char(at AT TIME ZONE 'UTC','YYYY-MM-DD'),member,0,1,0 FROM pull_events WHERE at>=$3 AND at<$4
         UNION ALL
         SELECT to_char(r."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD'),r."userId",0,0,1
-        FROM agent_runs r LEFT JOIN threads t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId"
+        FROM agent_runs r
         WHERE r."workspaceId"=$1 AND r."userId"=ANY($2::text[])
-          AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4
+          AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4 AND ${isRunChainRootSql('r')}
           AND ${visibleAttemptTask('r')}
-          AND CASE WHEN r.thread_id IS NULL THEN ${isRunChainRootSql('r')} ELSE
-            t.kind='work' AND t.owner_id=r."userId"
-            AND (t.issue_id IS NULL OR t.issue_id IN (SELECT id FROM visible_tasks))
-            -- A continuation in this range cannot make an older Work Thread new.
-            AND NOT EXISTS (SELECT 1 FROM agent_runs earlier
-              WHERE earlier.thread_id=r.thread_id AND earlier."workspaceId"=r."workspaceId"
-                AND earlier."userId"=r."userId" AND earlier.kind<>'group_chat'
-                AND ${visibleAttemptTask('earlier')}
-                AND (earlier."createdAt",earlier.id)<(r."createdAt",r.id))
-            AND NOT EXISTS (${earlierLegacyRoot})
-          END
+          AND (r.thread_id IS NULL OR NOT EXISTS (${earlierBoundRoot}))
       )
       SELECT day,member AS "memberId",sum(tasks)::int AS "completedTasks",sum(pulls)::int AS "mergedPullRequests",sum(threads)::int AS threads
       FROM events WHERE member=ANY($2::text[]) GROUP BY day,member ORDER BY day,member`,

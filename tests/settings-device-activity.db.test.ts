@@ -164,25 +164,20 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     assert.equal((await readActivity('?groupBy=invalid')).status, 400)
   })
 
-  await t.test('counts a persisted Work Thread once across attempts and calendar intervals', async () => {
-    const sharedAttemptThread = randomUUID(), independentThread = randomUUID(), privateThread = randomUUID()
-    const privateTask = await seedIssue(pool, member, workspace.id, { registered: true })
-    const otherAgent = await seedAgent(pool, member)
-    await pool.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1", [privateTask])
-    for (const [id, issueId, threadOwner] of [[sharedAttemptThread, null, owner], [independentThread, issue, owner], [privateThread, privateTask, member]] as const) {
+  await t.test('counts duplicate eligible roots once for their persisted Work Thread across calendar intervals', async () => {
+    const sharedAttemptThread = randomUUID(), independentThread = randomUUID()
+    for (const [id, issueId] of [[sharedAttemptThread, null], [independentThread, issue]] as const) {
       await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,kind,issue_id,created_at,updated_at)
-        VALUES($1,$2,$3,'work',$4,'2026-11-21T10:00:00Z','2026-11-21T10:00:00Z')`, [id, workspace.id, threadOwner, issueId])
+        VALUES($1,$2,$3,'work',$4,'2026-11-21T10:00:00Z','2026-11-21T10:00:00Z')`, [id, workspace.id, owner, issueId])
     }
     // These have a real canonical binding but deliberately no legacy retry/continue edge.
-    for (const [id, at, actor, worker] of [
-      [sharedAttemptThread, '2026-11-21T12:00:00Z', owner, agent],
-      [sharedAttemptThread, '2026-11-21T12:00:00Z', owner, agent],
-      [sharedAttemptThread, '2026-11-21T13:00:00Z', member, otherAgent],
-      [independentThread, '2026-11-21T14:00:00Z', owner, agent],
-      [sharedAttemptThread, '2026-11-24T12:00:00Z', owner, agent],
-      [privateThread, '2026-11-24T13:00:00Z', member, otherAgent],
+    for (const [id, at] of [
+      [sharedAttemptThread, '2026-11-21T12:00:00Z'],
+      [sharedAttemptThread, '2026-11-21T12:00:00Z'],
+      [independentThread, '2026-11-21T14:00:00Z'],
+      [sharedAttemptThread, '2026-11-24T12:00:00Z'],
     ] as const) {
-      const attempt = await seedRun(pool, { userId: actor, agentId: worker, workspaceId: workspace.id,
+      const attempt = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id,
         issueId: id === independentThread ? issue : null })
       await pool.query('UPDATE agent_runs SET thread_id=$1,"createdAt"=$2 WHERE id=$3', [id, at, attempt])
     }
@@ -194,7 +189,7 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     assert.deepEqual([(await first.json()).contributions, (await later.json()).contributions], [
       [{ day: '2026-11-21', memberId: owner, completedTasks: 0, mergedPullRequests: 0, threads: 2 }],
       [],
-    ], 'only distinct Work Threads contribute, credited once at their first owner attempt')
+    ], 'known duplicate root events collapse at the earliest qualifying root, without consuming a different Thread')
   })
 
   const countsByDay = async (days: string[]) => {
@@ -218,7 +213,7 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     return attempt
   }
 
-  await t.test('uses the earliest qualifying attempt across changed Task visibility', async () => {
+  await t.test('uses the earliest qualifying root across changed Task visibility', async () => {
     const priorTask = await seedIssue(pool, member, workspace.id, { registered: true })
     await pool.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1", [priorTask])
     const thread = await calendarThread(issue, '2026-12-01T09:00:00Z')
@@ -226,10 +221,24 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     await calendarAttempt(issue, '2026-12-02T10:00:00Z', thread)
     await calendarAttempt(issue, '2026-12-05T10:00:00Z', thread)
     assert.deepEqual(await countsByDay(['2026-12-01', '2026-12-02', '2026-12-05']),
-      [[], [[owner, 1]], []], 'a prior attempt that does not qualify cannot hide the first authorized contribution')
+      [[], [[owner, 1]], []], 'a prior root without an authorized Task cannot hide the first qualifying root')
   })
 
-  await t.test('consolidates only a proven partial Thread binding', async () => {
+  await t.test('does not coalesce root credits without an owned visible Work Thread', async () => {
+    const deniedTask = await seedIssue(pool, member, workspace.id, { registered: true })
+    await pool.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1", [deniedTask])
+    const hidden = await calendarThread(deniedTask, '2026-12-03T09:00:00Z')
+    const otherOwner = await calendarThread(issue, '2026-12-04T09:00:00Z')
+    await pool.query('UPDATE threads SET owner_id=$1 WHERE id=$2', [member, otherOwner])
+    for (const [thread, day] of [[hidden, '2026-12-03'], [otherOwner, '2026-12-04']] as const) {
+      await calendarAttempt(issue, `${day}T10:00:00Z`, thread)
+      await calendarAttempt(issue, `${day}T11:00:00Z`, thread)
+    }
+    assert.deepEqual(await countsByDay(['2026-12-03', '2026-12-04']), [[[owner, 2]], [[owner, 2]]],
+      'a binding that the reader cannot identify as this owner’s visible Work Thread cannot suppress qualifying roots')
+  })
+
+  await t.test('keeps legacy partial Thread bindings and split roots on existing calendar eligibility', async () => {
     const bound = await calendarThread(issue, '2026-12-07T09:00:00Z')
     const legacy = await calendarAttempt(issue, '2026-12-07T10:00:00Z', null)
     const firstBound = await calendarAttempt(issue, '2026-12-09T10:00:00Z', bound, legacy)
@@ -240,11 +249,11 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     await calendarAttempt(issue, '2026-12-14T10:00:00Z', split, splitLegacy)
     await calendarAttempt(issue, '2026-12-15T10:00:00Z', split)
     assert.deepEqual(await countsByDay(['2026-12-07', '2026-12-09', '2026-12-10', '2026-12-12', '2026-12-14', '2026-12-15']),
-      [[[owner, 1]], [], [], [[owner, 1]], [[owner, 1]], []],
-      'credit a uniquely linked old root once without guessing an ambiguous split')
+      [[[owner, 1]], [], [], [[owner, 1]], [], [[owner, 1]]],
+      'a transitional continuation is not a root; an independent rooted binding keeps its own recorded day')
   })
 
-  await t.test('credits a proven legacy root across unbound retries before the first bound attempt', async () => {
+  await t.test('keeps the existing root credit across unbound retries before the first bound attempt', async () => {
     const thread = await calendarThread(issue, '2026-12-16T09:00:00Z')
     const root = await calendarAttempt(issue, '2026-12-16T10:00:00Z', null)
     const retry = await calendarAttempt(issue, '2026-12-18T10:00:00Z', null)
@@ -253,10 +262,40 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     await calendarAttempt(issue, '2026-12-22T10:00:00Z', thread, firstBound)
 
     assert.deepEqual(await countsByDay(['2026-12-16', '2026-12-18', '2026-12-21', '2026-12-22']),
-      [[[owner, 1]], [], [], []], 'a qualifying ancestor outside the interval already owns this Thread contribution')
+      [[[owner, 1]], [], [], []], 'the credit for an established root is not moved to a later execution')
   })
 
-  await t.test('allows a terminal root at the history depth cap but leaves overflowing history separate', async () => {
+  await t.test('counts the single Factory question root when recorded recovery parents converge', async () => {
+    const thread = await calendarThread(issue, '2026-12-23T09:00:00Z')
+    const root = await calendarAttempt(issue, '2026-12-23T10:00:00Z', null)
+    const failedAnswer = await calendarAttempt(issue, '2026-12-24T10:00:00Z', null)
+    const recovered = await calendarAttempt(issue, '2026-12-25T10:00:00Z', thread, failedAnswer)
+    const question = { questionId: randomUUID(), originRunId: root, originSessionId: 'activity-question-fixture',
+      followUp: 'Continue the existing Task', requireSessionResume: true }
+    // Match persisted Factory recovery: the origin session points to root, while
+    // continuesRunId names the failed answer that the new attempt recovers.
+    await pool.query(`UPDATE agent_runs SET "questionContinuation"=$1,
+      status=CASE WHEN id=$3 THEN 'failed' ELSE status END WHERE id=ANY($2::uuid[])`,
+    [JSON.stringify(question), [failedAnswer, recovered], failedAnswer])
+
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    const canonical = await readOwnedThread(pool, { ownerId: owner, workspaceId: workspace.id, runId: thread })
+    assert.deepEqual([canonical?.rootRunId, canonical?.threadId, canonical?.latestRunId], [root, thread, recovered])
+    assert.deepEqual(await countsByDay(['2026-12-23', '2026-12-24', '2026-12-25']),
+      [[[owner, 1]], [], []], 'two durable parents that reach the same root are still one Work Thread')
+  })
+
+  await t.test('keeps two different legacy roots separate when a bound attempt names both', async () => {
+    const thread = await calendarThread(issue, '2026-12-26T09:00:00Z')
+    const left = await calendarAttempt(issue, '2026-12-26T10:00:00Z', null)
+    const right = await calendarAttempt(issue, '2026-12-27T10:00:00Z', null)
+    const later = await calendarAttempt(issue, '2026-12-28T10:00:00Z', thread, left)
+    await pool.query('UPDATE agent_runs SET "retryOf"=$1 WHERE id=$2', [right, later])
+    assert.deepEqual(await countsByDay(['2026-12-26', '2026-12-27', '2026-12-28']),
+      [[[owner, 1]], [[owner, 1]], []], 'an ambiguous binding never changes either legacy root or creates a third event')
+  })
+
+  await t.test('preserves legacy root eligibility at and beyond the history depth cap', async () => {
     const thread = await calendarThread(issue, '2026-11-25T09:00:00Z')
     const root = await calendarAttempt(issue, '2026-11-25T10:00:00Z', null)
     let parent = root
@@ -268,13 +307,13 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
 
     const beyond = await calendarAttempt(issue, '2026-11-28T10:00:00Z', thread, firstBound)
     assert.deepEqual(await countsByDay(['2026-11-25', '2026-11-27', '2026-11-28']),
-      [[[owner, 1]], [[owner, 1]], []], 'a further edge at the cap is not proof of one complete history')
+      [[[owner, 1]], [], []], 'the existing calendar root predicate does not make longer continuations new threads')
 
     await pool.query('DELETE FROM agent_runs WHERE id=$1', [beyond])
-    const older = await calendarAttempt(issue, '2026-11-24T18:00:00Z', null)
+    const older = await calendarAttempt(issue, '2026-11-23T18:00:00Z', null)
     await pool.query('UPDATE agent_runs SET "retryOf"=$1 WHERE id=$2', [older, root])
-    assert.deepEqual(await countsByDay(['2026-11-24', '2026-11-25', '2026-11-27']),
-      [[[owner, 1]], [], [[owner, 1]]], 'an ancestor beyond the hop limit cannot be inferred to be this Thread')
+    assert.deepEqual(await countsByDay(['2026-11-23', '2026-11-25', '2026-11-27']),
+      [[[owner, 1]], [], []], 'an older recorded root still owns the eligible contribution beyond the hop limit')
   })
 
   await t.test('does not consolidate a legacy link that crosses Task scope', async () => {
