@@ -74,10 +74,19 @@ export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, wo
         SELECT to_char(at AT TIME ZONE 'UTC','YYYY-MM-DD'),member,0,1,0 FROM pull_events WHERE at>=$3 AND at<$4
         UNION ALL
         SELECT to_char(r."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD'),r."userId",0,0,1
-        FROM agent_runs r
+        FROM agent_runs r LEFT JOIN threads t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId"
         WHERE r."workspaceId"=$1 AND r."userId"=ANY($2::text[])
-          AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4 AND ${isRunChainRootSql('r')}
+          AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4
           AND (r."issueId" IS NULL OR r."issueId" IN (SELECT id FROM visible_tasks))
+          AND CASE WHEN r.thread_id IS NULL THEN ${isRunChainRootSql('r')} ELSE
+            t.kind='work' AND t.owner_id=r."userId"
+            AND (t.issue_id IS NULL OR t.issue_id IN (SELECT id FROM visible_tasks))
+            -- A continuation in this range cannot make an older Work Thread new.
+            AND NOT EXISTS (SELECT 1 FROM agent_runs earlier
+              WHERE earlier.thread_id=r.thread_id AND earlier."workspaceId"=r."workspaceId"
+                AND earlier."userId"=r."userId" AND earlier.kind<>'group_chat'
+                AND (earlier."createdAt",earlier.id)<(r."createdAt",r.id))
+          END
       )
       SELECT day,member AS "memberId",sum(tasks)::int AS "completedTasks",sum(pulls)::int AS "mergedPullRequests",sum(threads)::int AS threads
       FROM events WHERE member=ANY($2::text[]) GROUP BY day,member ORDER BY day,member`,

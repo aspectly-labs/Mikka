@@ -23,6 +23,7 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     principal = null
     try {
       await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1::text[])', [fixtureUsers])
+      await pool.query('DELETE FROM threads WHERE workspace_id=ANY($1::uuid[])', [fixtureWorkspaces])
       await pool.query('DELETE FROM agents WHERE "userId"=ANY($1::text[])', [fixtureUsers])
       await pool.query('DELETE FROM devices WHERE "ownerId"=ANY($1::text[])', [fixtureUsers])
       await pool.query('DELETE FROM issue_versions WHERE "userId"=ANY($1::text[])', [fixtureUsers])
@@ -160,6 +161,39 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     assert.deepEqual((await (await readActivity('?from=2026-11-20&to=2026-11-20')).json()).contributions, [])
     assert.equal((await readActivity('?from=2026-11-31')).status, 400)
     assert.equal((await readActivity('?groupBy=invalid')).status, 400)
+  })
+
+  await t.test('counts a persisted Work Thread once across attempts and calendar intervals', async () => {
+    const sharedAttemptThread = randomUUID(), independentThread = randomUUID(), privateThread = randomUUID()
+    const privateTask = await seedIssue(pool, member, workspace.id, { registered: true })
+    const otherAgent = await seedAgent(pool, member)
+    await pool.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1", [privateTask])
+    for (const [id, issueId, threadOwner] of [[sharedAttemptThread, null, owner], [independentThread, issue, owner], [privateThread, privateTask, member]] as const) {
+      await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,kind,issue_id,created_at,updated_at)
+        VALUES($1,$2,$3,'work',$4,'2026-11-21T10:00:00Z','2026-11-21T10:00:00Z')`, [id, workspace.id, threadOwner, issueId])
+    }
+    // These have a real canonical binding but deliberately no legacy retry/continue edge.
+    for (const [id, at, actor, worker] of [
+      [sharedAttemptThread, '2026-11-21T12:00:00Z', owner, agent],
+      [sharedAttemptThread, '2026-11-21T12:00:00Z', owner, agent],
+      [sharedAttemptThread, '2026-11-21T13:00:00Z', member, otherAgent],
+      [independentThread, '2026-11-21T14:00:00Z', owner, agent],
+      [sharedAttemptThread, '2026-11-24T12:00:00Z', owner, agent],
+      [privateThread, '2026-11-24T13:00:00Z', member, otherAgent],
+    ] as const) {
+      const attempt = await seedRun(pool, { userId: actor, agentId: worker, workspaceId: workspace.id,
+        issueId: id === independentThread ? issue : null })
+      await pool.query('UPDATE agent_runs SET thread_id=$1,"createdAt"=$2 WHERE id=$3', [id, at, attempt])
+    }
+    principal = { id: owner }
+    const first = await readActivity('?from=2026-11-21&to=2026-11-21')
+    const later = await readActivity('?from=2026-11-24&to=2026-11-24')
+    assert.equal(first.status, 200)
+    assert.equal(later.status, 200)
+    assert.deepEqual([(await first.json()).contributions, (await later.json()).contributions], [
+      [{ day: '2026-11-21', memberId: owner, completedTasks: 0, mergedPullRequests: 0, threads: 2 }],
+      [],
+    ], 'only distinct Work Threads contribute, credited once at their first owner attempt')
   })
 
   await t.test('revoked task access also removes checkpoint metadata for the original run owner', async () => {
