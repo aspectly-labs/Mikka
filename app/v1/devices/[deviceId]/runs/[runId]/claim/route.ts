@@ -327,7 +327,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   let portableTaskWorkspace: ReturnType<typeof portableTaskWorkspaceReceiptSchema.parse> | undefined
   const portableTask = device.kind === 'cloud' && Boolean(repo.remoteUrl)
   const canCapturePortableTask = portableTask && !run.agentDefinition?.readOnly &&
-    (await import('@/lib/artifacts/storage')).portableTaskArchiveEnabled()
+    (await import('@/lib/cloud-computer/task-workspace-archive-store')).portableTaskArchiveEnabled()
   const beforeClaim = async (tx: import('pg').PoolClient) => {
     // Same lock order as a `disconnected` report (device, then run): either it
     // waits for this claim and ends its lease, or this claim sees the session closed.

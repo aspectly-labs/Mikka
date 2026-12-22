@@ -44,9 +44,6 @@ export function artifactStorage(area: StorageArea = 'artifacts'): 'r2' | 'inline
   return 'inline'
 }
 
-/** Carrying a workspace between compute providers requires durable object storage. */
-export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
-
 /** Native R2 URLs are public endpoints. A generic S3 endpoint can be private to the API. */
 export function canDirectUploadArtifactFromBrowser() {
   const config = objectStorageConfig()

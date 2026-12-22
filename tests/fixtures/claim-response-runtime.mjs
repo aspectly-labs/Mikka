@@ -288,7 +288,7 @@ const sources = new Map([
       assert.equal(personalWorkerMailboxScopeMatches(p.run.agentDefinition?.harness??p.agent.harness,p.run.agentDefinition,{botId:p.run.botId??null,workspaceId:p.run.workspaceId}),false)
       p.mailboxLookups.push([owner,runId]);return []
     }`],
-  ['/lib/artifacts/storage.ts', 'export function portableTaskArchiveEnabled(){return Boolean(globalThis.claimResponseProbe.portableMachine)}'],
+  ['/lib/cloud-computer/task-workspace-archive-store.ts', 'export function portableTaskArchiveEnabled(){return Boolean(globalThis.claimResponseProbe.portableMachine)}'],
   ['/lib/computer/claim.ts', `
     import assert from 'node:assert/strict'
     // The same lease-scoped requeue as lib/computer/claim.ts: only this claim's still-preparing lease.

@@ -44,8 +44,7 @@ import { openWorkerBootstrapBroker, type WorkerBootstrapBroker } from '@/lib/com
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
 import { hostedSnapshot } from './sponsored-task'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
-import { portableTaskArchiveEnabled } from '../artifacts/storage'
-import { loadTaskWorkspaceArchive, prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
+import { loadTaskWorkspaceArchive, portableTaskArchiveEnabled, prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
 import { withDatabaseClient } from '../db'
 
 // Load the native Cloudflare transport only for an explicitly sponsored machine.

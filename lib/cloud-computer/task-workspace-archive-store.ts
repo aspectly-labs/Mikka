@@ -6,7 +6,8 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
-import { deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
+import { artifactStorage, deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
+import { readWorkspaceArchiveHead } from './task-workspace-archive-head'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '@mikka/protocol/task-workspace-storage'
 
@@ -21,6 +22,9 @@ const fenceSchema = z.object({ runId: uuid, epoch: z.number().int().positive().m
 export type TaskWorkspaceArchiveScope = z.infer<typeof scopeSchema>
 export type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
 export type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
+
+/** Both compute providers consult the same archive storage capability. */
+export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
 
 function scopeParts(scope: TaskWorkspaceArchiveScope) {
   const { ownerId, workspaceId, issueId, repositoryKey } = scopeSchema.parse(scope)
@@ -249,32 +253,7 @@ export async function loadTaskWorkspaceArchive(reader: Pool | PoolClient, scope:
   signal: AbortSignal = new AbortController().signal) {
   const [ownerId, workspaceId, issueId, repositoryKey] = scopeParts(scope)
   const hash = scopeHash(scope)
-  const { rows: [row] } = await drizzle(reader).execute<Omit<TaskWorkspaceArchiveManifest, 'size'> & { size: string; consistent: boolean; runId: string; epoch: number; operationId: string }>(sql`
-    WITH source AS (
-      SELECT r.thread_id FROM ${agentRuns} r
-      JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."issueId"=r."issueId"
-      JOIN device_repos repo ON repo.id=m."repoId" AND repo."deviceId"=m."deviceId" AND repo."userId"=m."ownerId"
-      JOIN ${issues} task ON task.id=m."issueId" AND task."workspaceId"=m."workspaceId" AND task."ownershipState"='bound'
-      LEFT JOIN threads t ON t.id=r.thread_id AND t.owner_id=m."ownerId" AND t.workspace_id=m."workspaceId" AND t.issue_id=m."issueId"
-      WHERE r.id=${sourceRunId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId}
-        AND m."issueId"=${issueId} AND repo."repoPath"=${repositoryKey} AND (r.thread_id IS NULL OR t.id IS NOT NULL)
-    ), heads AS (
-      SELECT object.id, object.size, object.sha256, object."headSha",
-        object."headRunId" AS "runId", object."headEpoch" AS epoch, object."headOperationId" AS "operationId",
-        true AS consistent, 0 AS priority
-      FROM source JOIN task_workspace_archive_objects object ON object."scopeHash"=${hash}
-        AND object."headThreadId"=source.thread_id AND object."headIssueId"=${issueId}
-        AND object."headRunId"=${sourceRunId} AND object."deletedAt" IS NULL
-      UNION ALL
-      SELECT archive."archiveId" AS id, archive.size, archive.sha256, archive."headSha",
-        archive."sourceRunId" AS "runId", archive."sourceEpoch" AS epoch, archive."sourceOperationId" AS "operationId",
-        COALESCE(archive.size=object.size AND archive.sha256=object.sha256 AND archive."headSha"=object."headSha",false) AS consistent, 1 AS priority
-      FROM source JOIN task_workspace_archives archive ON archive."ownerId"=${ownerId} AND archive."workspaceId"=${workspaceId}
-        AND archive."issueId"=${issueId} AND archive."repositoryKey"=${repositoryKey}
-        AND archive."sourceRunId"=${sourceRunId}
-      LEFT JOIN task_workspace_archive_objects object ON object."scopeHash"=archive."scopeHash" AND object.id=archive."archiveId" AND object."deletedAt" IS NULL
-    )
-    SELECT id, size, sha256, "headSha", "runId", epoch, "operationId", consistent FROM heads ORDER BY priority LIMIT 1`)
+  const row = await readWorkspaceArchiveHead(reader, { ownerId, workspaceId, issueId, repositoryKey, hash, sourceRunId })
   if (!row) return null
   if (!row.consistent) throw new Error('Task workspace archive metadata mismatch')
   const manifest = manifestSchema.parse({ ...row, size: Number(row.size) })
