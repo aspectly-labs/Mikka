@@ -7,6 +7,7 @@ import { readGovernanceLease } from '@/lib/governance/lease'
 import { GovernanceError } from '@/lib/governance/errors'
 import { usageRange } from '@/lib/governance/usage'
 import { isRunChainRootSql } from '@/lib/run-chain'
+import { ORIGIN, PARENT, RUN_CHAIN_MAX_DEPTH, threadHistorySql } from '@/lib/threads/history-sql'
 import { countWorkspaceMergedPulls } from '@/lib/github/user-access'
 import type { EnterpriseReader } from '@/lib/enterprise/principal'
 import { threadCostsPending, type WorkspaceContributionDay, type WorkspaceSettingsActivity } from './device-activity-contract'
@@ -16,6 +17,33 @@ import { threadCostsPending, type WorkspaceContributionDay, type WorkspaceSettin
 function issueMetadata(alias: 'i' | 'v') {
   return `coalesce(${alias}.content->'attrs'->'mikka',${alias}.content->'attrs'->'orvilo','{}'::jsonb)`
 }
+
+const visibleAttemptTask = (alias: 'r' | 'earlier' | 'root') =>
+  `(${alias}."issueId" IS NULL OR ${alias}."issueId" IN (SELECT id FROM visible_tasks))`
+
+// A directly linked legacy root already contributes. Reuse scoped Run Chain
+// edges and leave split, multiply rooted or truncated bindings separate.
+const earlierLegacyRoot = `
+  SELECT 1 FROM agent_runs root
+  WHERE root.thread_id IS NULL AND root.kind<>'group_chat'
+    AND ${PARENT('r', 'root', ORIGIN('r'))} AND ${isRunChainRootSql('root')}
+    AND ${visibleAttemptTask('root')} AND root."createdAt"<=r."createdAt"
+    AND EXISTS (
+      ${threadHistorySql}
+      SELECT 1 FROM history
+      HAVING count(DISTINCT thread_id)=1 AND bool_or(thread_id=r.thread_id)
+        AND max(depth)<${RUN_CHAIN_MAX_DEPTH}
+        AND NOT EXISTS (
+          SELECT 1 FROM agent_runs split WHERE split.thread_id=r.thread_id
+            AND split."workspaceId"=r."workspaceId" AND split."userId"=r."userId"
+            AND split.id NOT IN (SELECT id FROM history)
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM history h JOIN agent_runs child ON child.id=h.id
+          JOIN agent_runs parent ON ${PARENT('child', 'parent', ORIGIN('child'))}
+          WHERE parent.id NOT IN (SELECT id FROM history)
+        )
+    )`
 
 export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, workspaceId: string,
   range: { from?: string | null; to?: string | null }, groupBy: string | null = null): Promise<WorkspaceSettingsActivity> {
@@ -77,7 +105,7 @@ export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, wo
         FROM agent_runs r LEFT JOIN threads t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId"
         WHERE r."workspaceId"=$1 AND r."userId"=ANY($2::text[])
           AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4
-          AND (r."issueId" IS NULL OR r."issueId" IN (SELECT id FROM visible_tasks))
+          AND ${visibleAttemptTask('r')}
           AND CASE WHEN r.thread_id IS NULL THEN ${isRunChainRootSql('r')} ELSE
             t.kind='work' AND t.owner_id=r."userId"
             AND (t.issue_id IS NULL OR t.issue_id IN (SELECT id FROM visible_tasks))
@@ -85,7 +113,9 @@ export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, wo
             AND NOT EXISTS (SELECT 1 FROM agent_runs earlier
               WHERE earlier.thread_id=r.thread_id AND earlier."workspaceId"=r."workspaceId"
                 AND earlier."userId"=r."userId" AND earlier.kind<>'group_chat'
+                AND ${visibleAttemptTask('earlier')}
                 AND (earlier."createdAt",earlier.id)<(r."createdAt",r.id))
+            AND NOT EXISTS (${earlierLegacyRoot})
           END
       )
       SELECT day,member AS "memberId",sum(tasks)::int AS "completedTasks",sum(pulls)::int AS "mergedPullRequests",sum(threads)::int AS threads

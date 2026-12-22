@@ -196,6 +196,53 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     ], 'only distinct Work Threads contribute, credited once at their first owner attempt')
   })
 
+  const countsByDay = async (days: string[]) => {
+    principal = { id: owner }
+    return Promise.all(days.map(async day => {
+      const response = await readActivity(`?from=${day}&to=${day}`)
+      assert.equal(response.status, 200)
+      const body = await response.json() as { contributions: { memberId: string; threads: number }[] }
+      return body.contributions.map(row => [row.memberId, row.threads])
+    }))
+  }
+  const calendarThread = async (issueId: string, at: string) => {
+    const id = randomUUID()
+    await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id,created_at,updated_at)
+      VALUES($1,$2,$3,$4,$5,$5)`, [id, workspace.id, owner, issueId, at])
+    return id
+  }
+  const calendarAttempt = async (issueId: string, at: string, threadId: string | null, parent = null as string | null) => {
+    const attempt = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId })
+    await pool.query('UPDATE agent_runs SET "createdAt"=$1,thread_id=$2,"continuesRunId"=$3 WHERE id=$4', [at, threadId, parent, attempt])
+    return attempt
+  }
+
+  await t.test('uses the earliest qualifying attempt across changed Task visibility', async () => {
+    const priorTask = await seedIssue(pool, member, workspace.id, { registered: true })
+    await pool.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1", [priorTask])
+    const thread = await calendarThread(issue, '2026-12-01T09:00:00Z')
+    await calendarAttempt(priorTask, '2026-12-01T10:00:00Z', thread)
+    await calendarAttempt(issue, '2026-12-02T10:00:00Z', thread)
+    await calendarAttempt(issue, '2026-12-05T10:00:00Z', thread)
+    assert.deepEqual(await countsByDay(['2026-12-01', '2026-12-02', '2026-12-05']),
+      [[], [[owner, 1]], []], 'a prior attempt that does not qualify cannot hide the first authorized contribution')
+  })
+
+  await t.test('consolidates only a proven partial Thread binding', async () => {
+    const bound = await calendarThread(issue, '2026-12-07T09:00:00Z')
+    const legacy = await calendarAttempt(issue, '2026-12-07T10:00:00Z', null)
+    const firstBound = await calendarAttempt(issue, '2026-12-09T10:00:00Z', bound, legacy)
+    await calendarAttempt(issue, '2026-12-10T10:00:00Z', bound, firstBound)
+
+    const split = await calendarThread(issue, '2026-12-12T09:00:00Z')
+    const splitLegacy = await calendarAttempt(issue, '2026-12-12T10:00:00Z', null)
+    await calendarAttempt(issue, '2026-12-14T10:00:00Z', split, splitLegacy)
+    await calendarAttempt(issue, '2026-12-15T10:00:00Z', split)
+    assert.deepEqual(await countsByDay(['2026-12-07', '2026-12-09', '2026-12-10', '2026-12-12', '2026-12-14', '2026-12-15']),
+      [[[owner, 1]], [], [], [[owner, 1]], [[owner, 1]], []],
+      'credit a uniquely linked old root once without guessing an ambiguous split')
+  })
+
   await t.test('revoked task access also removes checkpoint metadata for the original run owner', async () => {
     principal = { id: owner }
     await pool.query(`UPDATE resource_access_policies SET "ownerId"=$2,visibility='private' WHERE kind='task' AND id=$1`, [issue, member])
