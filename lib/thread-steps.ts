@@ -6,6 +6,7 @@ import { credentialMasker, maskDeep } from '@/lib/secrets/mask'
 import { commandResult } from '@/lib/issue-run-conversation'
 import { effectiveRequestWorkspace, type RequestWorkspaceUser } from '@/lib/request-workspace'
 import { splitRunScoped } from '@/lib/conversation/ids'
+import { ORIGIN, PARENT } from '@/lib/threads/history-sql'
 
 // #2937: full tool-call output, read in segments by the call's `outputRef`.
 // History projects each call as a run-scoped id; old clients also have bare refs.
@@ -47,6 +48,70 @@ async function stepChunk(runIds: readonly string[], callId: string) {
      ORDER BY ${STEP_ORDER} LIMIT 1`, [runIds, callId])).rows[0]
 }
 
+// A bare id names a call, not an attempt. Keep at most one chunk per run so
+// input and output for that call don't count as separate attempts.
+type BareStepChunk = StepChunk & { runId: string | null }
+const STEP_PER_RUN = `SELECT DISTINCT ON (c."runId") c."runId", ${STEP_COLUMNS}`
+const PER_RUN_ORDER = `ORDER BY c."runId", ${STEP_ORDER}, c.seq DESC`
+
+async function canHaveLegacyStep(threadId: string, ownerId: string, workspaceId: string, issueId: string | null, callId: string) {
+  // Only a direct bound/unbound boundary plus a matching unbound chunk in
+  // that Task scope warrants walking the old chain. The walk then proves
+  // actual membership; an unrelated unbound run alone isn't a bridge.
+  const { rows: [row] } = await pool.query<{ hasCandidate: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM agent_runs m JOIN agent_runs u ON u.thread_id IS NULL
+         AND (${PARENT('m', 'u', ORIGIN('m'))} OR ${PARENT('u', 'm', ORIGIN('u'))})
+       WHERE m.thread_id=$1 AND m."userId"=$2 AND m."workspaceId"=$3 AND m."issueId" IS NOT DISTINCT FROM $4::uuid
+     ) AND EXISTS (
+       SELECT 1 FROM agent_runs u JOIN run_chunks c ON c."runId"=u.id
+       WHERE u.thread_id IS NULL AND u."userId"=$2 AND u."workspaceId"=$3 AND u."issueId" IS NOT DISTINCT FROM $4::uuid
+         AND c.chunk->>'toolCallId'=$5
+     ) AS "hasCandidate"`, [threadId, ownerId, workspaceId, issueId, callId])
+  return row?.hasCandidate === true
+}
+
+async function bareStepChunk(user: ApiUser, runId: string, callId: string) {
+  const workspaceId = await effectiveRequestWorkspace(user)
+  if (!workspaceId) return
+  const { rows } = await pool.query<BareStepChunk & { threadId: string | null; issueId: string | null }>(
+    `SELECT t.id AS "threadId", source."issueId", matches.*
+     FROM agent_runs source
+     LEFT JOIN threads t ON t.id=source.thread_id AND t.owner_id=$2 AND t.workspace_id=$3
+     LEFT JOIN LATERAL (
+       SELECT hits.* FROM (
+         ${STEP_PER_RUN}
+         FROM agent_runs m JOIN run_chunks c ON c."runId"=m.id
+         WHERE m.thread_id=t.id AND m."userId"=$2 AND m."workspaceId"=$3 AND c.chunk->>'toolCallId'=$4
+         ${PER_RUN_ORDER}
+       ) hits ORDER BY (hits."runId"=source.id) DESC, hits."runId" LIMIT 2
+     ) matches ON true
+     WHERE source.id=$1 AND source."userId"=$2 AND source."workspaceId"=$3
+       AND (source.thread_id IS NULL OR t.id IS NOT NULL)`, [runId, user.id, workspaceId, callId])
+  const [source] = rows
+  if (!source) return
+  const durable = rows.filter(row => row.runId !== null)
+  const anchored = durable.find(row => row.runId === runId)
+  if (anchored) return anchored
+  if (durable.length > 1) return
+  if (source.threadId !== null && !await canHaveLegacyStep(source.threadId, user.id, workspaceId, source.issueId, callId)) return durable[0]
+
+  const chain = await readRunChain(pool, user.id, runId)
+  if (!chain || (source.threadId !== null && chain.threadId !== source.threadId)) return
+  const { rows: legacy } = await pool.query<BareStepChunk>(
+    `SELECT hits.* FROM (
+       ${STEP_PER_RUN}
+       FROM run_chunks c JOIN agent_runs r ON r.id=c."runId"
+       WHERE c."runId"=ANY($1::uuid[]) AND c.chunk->>'toolCallId'=$2 AND r."userId"=$3 AND r."workspaceId"=$4
+         AND (NOT $5::boolean OR r.thread_id IS NULL)
+       ${PER_RUN_ORDER}
+     ) hits ORDER BY (hits."runId"=$6::uuid) DESC, hits."runId" LIMIT 2`,
+    [chain.attempts.map(attempt => attempt.runId), callId, user.id, workspaceId, source.threadId !== null, runId])
+  const legacyAnchor = legacy.find(row => row.runId === runId)
+  if (legacyAnchor) return legacyAnchor
+  return legacy.length + durable.length === 1 ? durable[0] ?? legacy[0] : undefined
+}
+
 async function scopedStepChunk(user: ApiUser, runId: string, step: NonNullable<ReturnType<typeof splitRunScoped>>) {
   const workspaceId = await effectiveRequestWorkspace(user)
   if (!workspaceId) return
@@ -82,7 +147,7 @@ export async function readStepOutput(user: ApiUser, runId: string, stepId: strin
   const step = splitRunScoped(stepId)
   const row = step
     ? await scopedStepChunk(user, anchor, step)
-    : await stepChunk(await chainRunIds(user, anchor) ?? [], storedCallId(stepId))
+    : await bareStepChunk(user, anchor, stepId)
   const offset = Math.max(0, segment.offset ?? 0), limit = Math.min(Math.max(1, segment.limit ?? OUTPUT_READ_MAX), OUTPUT_READ_MAX)
   if (!row) return null
   if (row.type === 'tool-input-available') {

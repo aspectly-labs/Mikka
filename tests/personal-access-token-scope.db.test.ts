@@ -92,8 +92,9 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     try {
       const durable = await thread(ws.id)
       const first = await attempt(ws.id, durable)
-      let latest = first
-      for (let index = 1; index < 110; index++) latest = await attempt(ws.id, durable, latest)
+      const second = await attempt(ws.id, durable, first)
+      let latest = second
+      for (let index = 2; index < 110; index++) latest = await attempt(ws.id, durable, latest)
       const marker = `ghp_${'a'.repeat(24)}`
       await output(first, `first ${marker} result`)
       await output(latest, 'latest result')
@@ -115,6 +116,33 @@ test('API requests stay in their effective workspace on thread, evidence, propos
         const differentAttempt = await read(first, latestRef)
         assert.equal(differentAttempt.status, 200)
         assert.equal(differentAttempt.body.output, 'latest result')
+      })
+
+      await steps.test('long bound history accepts bare output refs without guessing the run', async () => {
+        await toolChunk(first, 5, { type: 'tool-output-available', toolCallId: 'archived-call', toolName: 'search', output: 'archived result' })
+        await toolChunk(first, 6, { type: 'tool-output-available', toolCallId: 'provider:literal:call', toolName: 'search', output: 'literal result' })
+        await toolChunk(latest, 5, { type: 'tool-output-available', toolCallId: 'literal:call', toolName: 'search', output: 'not the literal result' })
+        const saved = await read(latest, 'archived-call')
+        assert.equal(saved.status, 200)
+        assert.equal(saved.body.output, 'archived result')
+        for (const ref of ['provider:literal:call', runScoped(first, 'provider:literal:call')]) {
+          const literal = await read(latest, ref)
+          assert.equal(literal.status, 200)
+          assert.equal(literal.body.toolCallId, 'provider:literal:call')
+          assert.equal(literal.body.output, 'literal result')
+        }
+
+        const anchored = await read(latest, 'shared-call')
+        assert.equal(anchored.status, 200)
+        assert.equal(anchored.body.output, 'latest result')
+        for (const [anchorRunId, ref] of [
+          [second, 'shared-call'], // No anchor match, two historical attempts.
+          [latest, 'nonexistent-call'],
+          [latest, runScoped(latest, 'archived-call')], // Don't substitute the first run.
+          [latest, 'wrong:literal:call'], // Don't strip the literal prefix.
+        ]) {
+          assert.deepEqual(await read(anchorRunId, ref), { status: 404, body: { error: 'stepNotFound' } })
+        }
       })
 
       await steps.test('keeps the existing running, failed and missing output responses', async () => {
@@ -140,11 +168,15 @@ test('API requests stay in their effective workspace on thread, evidence, propos
         const otherWorkspace = await attempt(other.id, await thread(other.id))
         for (const separate of [sameWorkspace, peerRun, otherWorkspace]) {
           await output(separate, 'unrelated result')
+          await toolChunk(separate, 3, { type: 'tool-output-available', toolCallId: 'outside-only', toolName: 'search', output: 'unrelated bare result' })
           const refused = await read(latest, runScoped(separate, 'shared-call'))
           assert.deepEqual(refused, { status: 404, body: { error: 'stepNotFound' } })
         }
-        assert.equal((await read(peerRun, runScoped(peerRun, 'shared-call'))).status, 404)
-        assert.equal((await read(otherWorkspace, runScoped(otherWorkspace, 'shared-call'))).status, 404)
+        assert.deepEqual(await read(latest, 'outside-only'), { status: 404, body: { error: 'stepNotFound' } })
+        for (const separate of [peerRun, otherWorkspace]) {
+          assert.equal((await read(separate, runScoped(separate, 'outside-only'))).status, 404)
+          assert.equal((await read(separate, 'outside-only')).status, 404)
+        }
 
         bearer = null; browser = true; activeWorkspaceId = ws.id
         try {
@@ -156,24 +188,36 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       })
 
       await steps.test('bare legacy refs and mixed backfill keep their saved output', async () => {
-        const bound = await attempt(ws.id, await thread(ws.id))
+        const mixed = await thread(ws.id)
+        const bound = await attempt(ws.id, mixed)
+        const anotherBound = await attempt(ws.id, mixed, bound)
         const historic = await attempt(ws.id, null, bound)
+        const descendant = await attempt(ws.id, null, historic)
         const older = await attempt(ws.id, null)
         const continued = await attempt(ws.id, null, older)
         await output(bound, 'already bound', 'bound-call')
         await output(historic, 'still unbound', 'historic-call')
+        await output(descendant, 'deeper unbound result', 'descendant-call')
         await output(older, 'all legacy', 'older-call')
+        await toolChunk(older, 3, { type: 'tool-output-available', toolCallId: 'legacy:older-call', toolName: 'search', output: 'literal legacy result' })
+        await toolChunk(bound, 3, { type: 'tool-output-available', toolCallId: 'mixed-call', toolName: 'search', output: 'anchor result' })
+        await toolChunk(historic, 3, { type: 'tool-output-available', toolCallId: 'mixed-call', toolName: 'search', output: 'another historical result' })
         for (const [anchor, ref, expected] of [
           [bound, runScoped(historic, 'historic-call'), 'still unbound'],
           [historic, runScoped(bound, 'bound-call'), 'already bound'],
           [continued, runScoped(older, 'older-call'), 'all legacy'],
           [continued, 'older-call', 'all legacy'],
+          [continued, 'legacy:older-call', 'literal legacy result'],
           [bound, 'bound-call', 'already bound'],
+          [bound, 'historic-call', 'still unbound'],
+          [bound, 'descendant-call', 'deeper unbound result'],
+          [bound, 'mixed-call', 'anchor result'],
         ]) {
           const result = await read(anchor, ref)
           assert.equal(result.status, 200)
           assert.equal(result.body.output, expected)
         }
+        assert.deepEqual(await read(anotherBound, 'mixed-call'), { status: 404, body: { error: 'stepNotFound' } })
       })
 
       const stored = await pool.query('SELECT thread_id AS "threadId",status FROM agent_runs WHERE id = ANY($1::uuid[])', [[first, latest]])
