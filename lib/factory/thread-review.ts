@@ -1,6 +1,6 @@
 import 'server-only'
 import { z } from 'zod'
-import { appendThreadReviewerPrompt, lockCompletedThreadReview, lockPendingThreadReview, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
+import { appendThreadReviewerPrompt, lockCompletedThreadReview, lockPendingThreadReview, readPendingThreadReviewKey, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
 import type { Pool, PoolClient } from 'pg'
 import { FactoryError, type FactoryEvidence } from './contract'
 import { ActionFailureError } from '../action-error'
@@ -31,7 +31,9 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
     const queued = await writeTransaction(pool, async tx => {
       const { rows: [task] } = await lockPendingThreadReview(tx,userId,id,producerRunId,workspaceId)
       if (!task) return null
-      const saved = reviewKeyReceipt.nullable().safeParse(task.reviewKey)
+      const { rows: [attempt] } = await readPendingThreadReviewKey(tx,task.id,task.attemptId)
+      if (!attempt) return null
+      const saved = reviewKeyReceipt.nullable().safeParse(attempt.reviewKey)
       if (!saved.success) throw new StandaloneReviewModelUnconfirmed()
       let remembered = saved.data
       await tx.query('SAVEPOINT thread_review_admission')

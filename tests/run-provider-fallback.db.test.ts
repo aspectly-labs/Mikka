@@ -691,24 +691,41 @@ test('provider failure continues the same task through its own Agent\'s authoriz
           {id:model,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
         ]}))
         let withdrawn = 0
+        const reached = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
         afterByoRead.set(p.id,{model:native,keyId:offeredKey,withdraw:async () => {
           withdrawn++
           await chooseModelAvailability(native,false)
+          reached.resolve()
+          await release.promise
         }})
-        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(pending.watchdog.nextAt)+1))
-        assert.equal(withdrawn,1,'a real positive BYO snapshot was withdrawn before credential freeze')
-        let deferred = await assertCataloguePending(gatewayThread)
-        assert.equal(deferred.attemptId,pending.attemptId)
         const keyReceipt = {requested:model,keyId:offeredKey,model:native}
-        assert.deepEqual(deferred.reviewKey,keyReceipt,'only the selected model and opaque key ID persist while the review waits')
         const assertNoReviewer = async () => assert.equal((await pool.query(
           "SELECT 1 FROM agent_runs WHERE thread_id=$1 AND kind='acceptance'",[gatewayThread])).rowCount,0,
           'a withdrawn BYO selection cannot admit a credits or alternate-key run')
-        await assertNoReviewer()
-        // Separate due sweeps must retain the same attempt's billing route
-        // even when both priced credits and another authorized key are offered.
-        const alternate = await addKey(p.id,'openai',[native])
+        const due = new Date(Date.parse(pending.watchdog.nextAt)+1)
+        const leader = sweepFactoryWatchdog(appPool,undefined,due)
+        let follower: typeof leader | undefined, alternateId: string | undefined
         try {
+          await Promise.race([reached.promise,leader.then(()=>assert.fail('the first admission did not observe the native route'))])
+          follower = sweepFactoryWatchdog(appPool,undefined,due)
+          const deadline = Date.now()+5000
+          let waiting = false
+          while (!waiting && Date.now()<deadline) {
+            waiting = Boolean((await pool.query(`SELECT 1 FROM pg_stat_activity WHERE datname=current_database()
+              AND wait_event_type='Lock' AND query LIKE '%JOIN factory_attempts a ON a.id=t."attemptId"%FOR UPDATE OF t%'
+              AND pid<>pg_backend_pid()`)).rowCount)
+            if (!waiting) await new Promise(resolve=>setTimeout(resolve,10))
+          }
+          assert.equal(waiting,true,'the second admission has taken its statement snapshot before the first commits')
+          alternateId = (await addKey(p.id,'openai',[native])).id
+          release.resolve()
+          await Promise.all([leader,follower])
+          assert.equal(withdrawn,1,'the original native snapshot was withdrawn before credential freeze')
+          let deferred = await assertCataloguePending(gatewayThread)
+          assert.equal(deferred.attemptId,pending.attemptId)
+          assert.deepEqual(deferred.reviewKey,keyReceipt,'the waiting admission cannot replace the first committed payer')
+          await assertNoReviewer()
+          // Separate later sweeps must keep the same payer as well.
           for (let repeat=0;repeat<2;repeat++) {
             await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(deferred.watchdog.nextAt)+1))
             deferred = await assertCataloguePending(gatewayThread)
@@ -727,9 +744,51 @@ test('provider failure continues the same task through its own Agent\'s authoriz
           assert.equal(definition.model,native)
           assert.deepEqual(definition.apiKey,{keyId:offeredKey,model:native})
           assert.equal(definition.credits,undefined)
-        } finally { await keys.removeApiKey(pool,p.id,alternate.id) }
+        } finally {
+          release.resolve()
+          await Promise.allSettled([leader,...(follower ? [follower] : [])])
+          if (alternateId) await keys.removeApiKey(pool,p.id,alternateId)
+        }
       } finally {
         afterByoRead.delete(p.id)
+        resetModelCatalogForTests()
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel]) })
+        await selectReviewModel('')
+      }
+    })
+
+    await scenario.test('successive cloud review sweeps cannot replace an unsupported native offer with credits', async () => {
+      const thread = await anotherCandidate(90)
+      const native = 'gpt-fixture-cloud-review-key', qualified = 'openai/'+native
+      const sweepAt = new Date(retryAt.getTime()+2_400_000)
+      const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
+      resetModelCatalogForTests()
+      try {
+        await modelCatalog(async () => Response.json({data:[
+          {id:qualified,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
+        ]}))
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel,native]) })
+        await enableModel(native)
+        await selectReviewModel(qualified)
+        // The producer and PR are accepted through the normal local fixture.
+        // Present its owned runtime as cloud only for this recovery boundary:
+        // every review must refuse before any machine allocation or model use.
+        await pool.query("UPDATE devices SET kind='cloud' WHERE id=$1",[p.deviceId])
+        await makeReviewDue(thread,sweepAt)
+        await sweepFactoryWatchdog(appPool,undefined,sweepAt)
+        const pending = await assertCataloguePending(thread)
+        const expected = {requested:qualified,keyId:offeredKey,model:native}
+        assert.deepEqual(pending.reviewKey,expected,'a known but unsupported cloud route retains native custody')
+        await chooseModelAvailability(native,false)
+        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(pending.watchdog.nextAt)+1))
+        const retried = await assertCataloguePending(thread)
+        assert.equal(retried.attemptId,pending.attemptId)
+        assert.deepEqual(retried.reviewKey,expected)
+        assert.equal(retried.watchdog.tries,2)
+        assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE thread_id=$1 AND kind='acceptance'",[thread])).rowCount,0)
+        await pool.query('UPDATE factory_tasks SET "updatedAt"=now() WHERE thread_id=$1',[thread])
+      } finally {
+        await pool.query("UPDATE devices SET kind='local' WHERE id=$1",[p.deviceId])
         resetModelCatalogForTests()
         await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel]) })
         await selectReviewModel('')

@@ -127,15 +127,23 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const observedKey = review && chosen?.source.kind === 'api_key' && candidates.some(candidate => entryKey(candidate) === entryKey(chosen))
   if (observedKey && chosen.source.kind === 'api_key') dependencies.reviewKey?.remember({ keyId: chosen.source.keyId, model: chosen.model })
   const named = explicit ? { agent: HARNESS_NAMES[explicit.harness], model: explicit.model } : null
+  // The hosted runner does not translate a review's qualified model to a
+  // native key. Remember an observed native refusal so a later absence
+  // cannot turn that same review attempt into a credits request.
+  const unsupportedNative = review && places === 'cloudOnly' &&
+    (pinned ? pinned.model !== review.model : Boolean(credits && nativeCandidate))
+  if (unsupportedNative && !pinned && nativeCandidate?.source.kind === 'api_key') {
+    dependencies.reviewKey?.remember({ keyId: nativeCandidate.source.keyId, model: nativeCandidate.model })
+  }
   if (explicit && named && !chosen) {
     const catalogue = dependencies.confirmExplicitCatalogueRefusal
       ? await providerModelCatalogue(pool, scope, explicit) : null
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named),
       ...(catalogue ? { catalogueRefusal: catalogue === 'absent' ? 'notOffered' as const : 'unconfirmed' as const } : {}) }
   }
-  if (explicit && named && credits && review && (nativeCandidate ||
-    !await (await import('./enabled-models')).hostedModelEnabled(pool,scope.ownerId) ||
-    !await (await import('./credits-models')).creditsModelKnownOffered(explicit.model,scope.ownerId))) {
+  if (explicit && named && review && (unsupportedNative || (credits &&
+    (!await (await import('./enabled-models')).hostedModelEnabled(pool,scope.ownerId) ||
+     !await (await import('./credits-models')).creditsModelKnownOffered(explicit.model,scope.ownerId))))) {
     return { kind:'none', reason:'notOffered', card:modelUnavailableCard('notOffered', named), catalogueRefusal:'unconfirmed' }
   }
   const entries = chosen ? [chosen] : order.entries
