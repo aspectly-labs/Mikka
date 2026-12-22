@@ -51,6 +51,36 @@ export type WatchdogDependencies = { runtime(botId: string | null): Runtime; dis
   recoverQuestion?(userId: string, runId: string, now: Date): Promise<{ handled: boolean; launched: boolean }>
 }
 
+type WatchdogBinding = Pick<FactoryTask, 'id' | 'attemptId' | 'sourceEventId'>
+type ThreadWatchdogCandidate = WatchdogBinding & { userId: string; threadId: string | null; runId: string | null; revision: number }
+const watchdogEventId = (task: WatchdogBinding) => factoryEventId('task-watchdog', `${task.attemptId}:${task.sourceEventId}`)
+const watchdogRetryAt = (now: Date, tries: number) => new Date(now.getTime() + Math.min(15, 2 ** tries) * 60_000).toISOString()
+function saveWatchdogReceipt(tx: Pick<PoolClient, 'query'>, task: WatchdogBinding, result: Record<string, unknown>) {
+  return tx.query(`INSERT INTO factory_events("taskId","eventId",request,result) VALUES($1,$2,$3,$4)
+    ON CONFLICT("taskId","eventId") DO UPDATE SET result=EXCLUDED.result`, [task.id, watchdogEventId(task),
+    JSON.stringify({ kind: 'task_watchdog', requestEpoch: task.sourceEventId, attemptId: task.attemptId }), JSON.stringify(result)])
+}
+
+/** A transient failure is a scheduling observation, not a work transition.
+ * Pin it to the unchanged attempt and leave the exact work eligible once its
+ * dependencies return. Overlapping sweeps share the same backoff receipt. */
+async function deferThreadWatchdogFailure(pool: Pool, work: ThreadWatchdogCandidate, now: Date) {
+  const { writeTransaction } = await import('../operations/write-transaction')
+  await writeTransaction(pool, async tx => {
+    const { rowCount } = await tx.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a
+      ON a.id=t."attemptId" AND a."taskId"=t.id
+      WHERE t.id=$1 AND t."userId"=$2 AND t.thread_id=$3 AND t."attemptId"=$4 AND t."sourceEventId"=$5
+        AND t.revision=$6 AND a."runId" IS NOT DISTINCT FROM $7::uuid FOR UPDATE OF t`,
+    [work.id, work.userId, work.threadId, work.attemptId, work.sourceEventId, work.revision, work.runId])
+    if (!rowCount) return
+    const { rows: [prior] } = await tx.query<{ result: { tries?: number; nextAt?: string } }>(
+      'SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [work.id, watchdogEventId(work)])
+    if (prior?.result.nextAt && Date.parse(prior.result.nextAt) > now.getTime()) return
+    const tries = Math.min(WATCHDOG_MAX_RECOVERIES + 1, (prior?.result.tries ?? 0) + 1)
+    await saveWatchdogReceipt(tx, work, { action: 'thread_recovery_failed', tries, observedAt: now.toISOString(), nextAt: watchdogRetryAt(now, tries) })
+  })
+}
+
 /** Bounded sweep called by the existing independent run-recovery cron. The
  * durable attempt receipt serializes overlapping sweeps and limits retries.
  * It only reuses host reconciliation/dispatch; semantic replanning remains
@@ -65,10 +95,10 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
   }
   const host = dependencies
   const counts = { scanned: 0, recovered: 0, blocked: 0, deferred: 0, failed: 0 }
-  const { rows: candidates } = await drizzle(pool).execute<{
-    id: string; userId: string; botId: string | null; runId: string; threadId: string | null; candidateRunId: string | null; pendingReview: boolean
+  const { rows: candidates } = await drizzle(pool).execute<ThreadWatchdogCandidate & {
+    botId: string | null; runId: string; candidateRunId: string | null; pendingReview: boolean
     questionPending: boolean; providerPending: boolean; providerRunId: string
-  }>(sql`SELECT t.id,t."userId",t."botId",a."runId",t.thread_id AS "threadId",
+  }>(sql`SELECT t.id,t."userId",t."botId",a."runId",t.thread_id AS "threadId",t."attemptId",t."sourceEventId",t.revision,
     (t.thread_id IS NOT NULL AND t.stage='review' AND t.status='pending') AS "pendingReview",
     (SELECT c."runId" FROM factory_candidates c WHERE c.id=t."candidateId" AND c."taskId"=t.id) AS "candidateRunId",
     (t.status='running' AND t.stage='execute' AND live.status='queued' AND live."stopRequestedAt" IS NULL
@@ -113,7 +143,11 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         const { writeTransaction } = await import('../operations/write-transaction')
         const { settleFactoryThreadWork } = await import('./thread-work')
         if (await writeTransaction(pool, tx => settleFactoryThreadWork(tx, candidate.userId, candidate.runId))) counts.recovered++
-      } catch { counts.failed++ }
+      } catch {
+        counts.failed++
+        try { await deferThreadWatchdogFailure(pool, candidate, now) }
+        catch { console.warn('Could not defer Factory Thread recovery', { code: 'factory_thread_watchdog_defer_failed' }) }
+      }
       continue
     }
     const runtime = host.runtime(candidate.botId)
@@ -193,16 +227,13 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId" WHERE t.id=$1`, [task.id])
       if (!state) { await commitFactoryTransaction(tx); return }
       const action = factoryWatchdogDecision({ task, ...state }, now)
-      const eventId = factoryEventId('task-watchdog', `${task.attemptId}:${task.sourceEventId}`)
+      const eventId = watchdogEventId(task)
       const { rows: [previous] } = await tx.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId])
       if (action === 'wait') {
         // Progressing long tasks must not permanently occupy the first page of
         // the bounded cron scan. Heartbeats still do not advance progressAt.
-        await tx.query(`INSERT INTO factory_events("taskId","eventId",request,result) VALUES($1,$2,$3,$4)
-          ON CONFLICT("taskId","eventId") DO UPDATE SET result=EXCLUDED.result`, [task.id, eventId,
-          JSON.stringify({ kind: 'task_watchdog', requestEpoch: task.sourceEventId, attemptId: task.attemptId }),
-          JSON.stringify({ ...previous?.result, action: previous?.result?.action ?? 'wait', observedAt: now.toISOString(), progressAt: state.progressAt,
-            nextAt: new Date(now.getTime() + (task.status === 'blocked' ? 60_000 : 5 * 60_000)).toISOString() })])
+        await saveWatchdogReceipt(tx, task, { ...previous?.result, action: previous?.result?.action ?? 'wait', observedAt: now.toISOString(), progressAt: state.progressAt,
+          nextAt: new Date(now.getTime() + (task.status === 'blocked' ? 60_000 : 5 * 60_000)).toISOString() })
         await commitFactoryTransaction(tx); return
       }
       if (previous?.result?.nextAt && Date.parse(previous.result.nextAt) > now.getTime()
@@ -269,11 +300,8 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         }
         await tx.query('RELEASE SAVEPOINT watchdog_dispatch')
       }
-      await tx.query(`INSERT INTO factory_events("taskId","eventId",request,result) VALUES($1,$2,$3,$4)
-        ON CONFLICT("taskId","eventId") DO UPDATE SET result=EXCLUDED.result`, [task.id, eventId,
-        JSON.stringify({ kind: 'task_watchdog', requestEpoch: task.sourceEventId, attemptId: task.attemptId }),
-        JSON.stringify({ action, tries, recoveryTries, blocked, handoffDigest: handoff.digest, observedAt: now.toISOString(), progressAt: state.progressAt,
-          recoveryLatencyMs: now.getTime() - new Date(state.progressAt).getTime(), nextAt: new Date(now.getTime() + Math.min(15, 2 ** tries) * 60_000).toISOString() })])
+      await saveWatchdogReceipt(tx, task, { action, tries, recoveryTries, blocked, handoffDigest: handoff.digest, observedAt: now.toISOString(), progressAt: state.progressAt,
+        recoveryLatencyMs: now.getTime() - new Date(state.progressAt).getTime(), nextAt: watchdogRetryAt(now, tries) })
       await factoryChanged(tx, task)
       await commitFactoryTransaction(tx)
       if (recovered) counts.recovered++

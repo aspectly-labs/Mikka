@@ -68,6 +68,8 @@ import { subscriptionRuntime } from '@/lib/subscription-runtime'
 import { leaseDevice } from '@/lib/subscription-native-device'
 import { PublicationError } from '@/lib/run-publication-result'
 import { githubMachineConfigured, githubMachineCredential } from '@/lib/github/machine-credential'
+import { standaloneGitHubReadOnly } from '@/lib/github/run-token-exchange'
+import { GitHubAccessError } from '@/lib/github/user-access-error'
 import { authorizedClaimResponse } from '@/lib/run-claim-response'
 import { personalMailboxEnabled } from '@/lib/personal-mailbox-config'
 import { remoteRepositoryRef, taskSecretInjection, taskSecretSnapshot, environmentSecretInjection, environmentSecretSnapshot, type TaskSecretInjection } from '@/lib/secrets/runtime'
@@ -601,6 +603,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   timings.next('assignment_context')
   const startupAttributes = cloudStartupRunAttributes(runId)
   const githubRepository = /^v2\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/.test(repo.repoPath) && harness !== 'mock'
+  const githubReadOnly = Boolean(standalone && (standaloneGitHubReadOnly(run) || cliPolicy.policy.readOnly))
   const preparedCredentials = receivesRunCredentials ? Promise.allSettled([
     // Each phase fails with its own code, so a refused claim names which
     // credential failed and keeps the provider's own code as its cause.
@@ -628,9 +631,14 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     cloudStartupSpan('cloud.worker.claim.github_credentials', startupAttributes, async () => {
       if (!githubRepository || !await githubMachineConfigured(caller.userId)) return undefined
       try {
-        const issued = await githubMachineCredential(caller.userId, { remoteKey: repo.repoPath })
+        const issued = await githubMachineCredential(caller.userId, { remoteKey:repo.repoPath, ...(githubReadOnly ? { readOnly:true as const } : {}) })
         return { token: issued.token, expiresAt: issued.expiresAt?.toISOString() ?? null }
-      } catch (error) { throw new CodedError('run_credentials_unavailable', { detail: 'github_credentials', cause: error }) }
+      } catch (error) {
+        // A public or already available checkout can still proceed without
+        // provider authority. Never replace a missing restricted issuer with OAuth.
+        if (githubReadOnly && error instanceof GitHubAccessError && error.code === 'githubNotConfigured') return undefined
+        throw new CodedError('run_credentials_unavailable', { detail:'github_credentials', cause:error })
+      }
     }),
   ] as const) : undefined
   // Tool provisioning is best effort, but it never authorizes the response.
@@ -744,8 +752,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     }
     if (github.status === 'fulfilled') githubCredential = github.value
   }
-  const githubConnected = receivesRunCredentials ? Boolean(githubCredential)
-    : repo.repoPath.startsWith('v2/github.com/') && await githubMachineConfigured(caller.userId)
+  const githubConnected = !(standalone && assignmentPolicy.readOnly && !githubReadOnly) &&
+    (receivesRunCredentials ? Boolean(githubCredential) : !githubReadOnly && githubRepository && await githubMachineConfigured(caller.userId))
   timings.next('response_fence')
   // Why the final authorization refused this claim's run: 'requeue' when a fresh claim can still go
   // ahead (secrets, repository or environment changed during preparation, scheduling paused);
@@ -791,8 +799,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     ...(verifyCommand ? { verifyCommand } : {}),
     ...(cliPolicy.gitIdentity ? { gitIdentity: cliPolicy.gitIdentity } : {}),
     ...(mcp ? { mcp } : {}),
-    // The owner's GitHub credential is ready for git and gh, including
-    // read-only runs. The endpoint is retained for natural-expiry refresh.
+    // Read-only Work Threads carry only a verified repository checkout
+    // credential. The same authority applies on natural-expiry refresh.
     ...((mcp || githubCredential) && githubConnected && githubRepository
       ? { github: { endpoint: (mcp?.url ?? new URL(withBasePath('/api/mcp'), request.url).toString()).replace(/\/api\/mcp\/?$/, '/api/runs/github-token'), repository: repo.repoPath.slice('v2/github.com/'.length),
         ...githubCredential,
@@ -854,6 +862,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     if (standalone && (current.threadId !== run.threadId || current.continuesRunId !== run.continuesRunId ||
       current.retryOf !== run.retryOf || current.agentDefinition?.projectExecution?.repositoryKey !== (repo.remoteUrl ? repo.repoPath : null)))
       return refuse('revoked')
+    if (standalone && standaloneGitHubReadOnly(current) !== standaloneGitHubReadOnly(run)) return refuse('requeue')
     const workspaceId = current.workspaceId
     if (!workspaceId || workspaceId !== taskWorkspaceId || current.deviceTokenId !== caller.tokenId || current.attempt !== run.attempt
       || current.agentDefinition?.executionIdentity?.workspaceId !== run.agentDefinition?.executionIdentity?.workspaceId

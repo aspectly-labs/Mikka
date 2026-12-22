@@ -2,6 +2,7 @@ import 'server-only'
 import { appendThreadReviewerPrompt, lockCompletedThreadReview, readThreadReviewer, readThreadReviewProducer } from '../tenant-data/factory-thread-runs'
 import type { Pool, PoolClient } from 'pg'
 import { FactoryError, type FactoryEvidence } from './contract'
+import { ActionFailureError } from '../action-error'
 import { withFactoryBackgroundWorkspace } from './background-workspace'
 import { configureFactoryCheck, validatedFactoryCheck } from './checks'
 import { freezeQueuedFactoryWorker } from './dispatch'
@@ -63,7 +64,8 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         await tx.query('RELEASE SAVEPOINT thread_review_admission')
         return { runId,workspaceId:task.workspaceId,deviceId:producer.deviceKind === 'local' ? producer.deviceId : null }
       } catch (error) {
-        if (!factoryCheckDispatchUnavailable(error) && !(error instanceof FactoryError && error.code === 'factoryCheckBindingMismatch')) throw error
+        if (!factoryCheckDispatchUnavailable(error) && !(error instanceof FactoryError && error.code === 'factoryCheckBindingMismatch') &&
+          !(error instanceof ActionFailureError && ['agentNoDevice', 'agentHarnessMissing'].includes(error.code))) throw error
         await tx.query('ROLLBACK TO SAVEPOINT thread_review_admission')
         await tx.query('RELEASE SAVEPOINT thread_review_admission')
         const reason = `Independent check prerequisite unavailable: ${error.code}`

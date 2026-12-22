@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { runAssignmentSchema, STANDALONE_THREAD_HEADER, MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, MIN_DAEMON_VERSION } from '@mikka/protocol/device'
+import { runAssignmentSchema, STANDALONE_THREAD_HEADER, RUN_CREDENTIALS_HEADER, MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, MIN_DAEMON_VERSION } from '@mikka/protocol/device'
 import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol/policy-snapshot'
 import type { ProviderFailure } from '@mikka/protocol/provider-failure'
 import { normalizeRepository } from '@mikka/protocol/repository'
@@ -52,6 +52,21 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   const { recoverProviderFailure, providerContinuationMatches } = await import('../lib/run-provider-fallback')
   const { providerContinuationNote } = await import('../lib/run-retry')
   const { hashDeviceToken } = await import('../lib/device-link')
+  const githubCredentials = await import('../lib/github/machine-credential')
+  const syntheticGitHub = new Map<string,'checkout'|'unavailable'>()
+  mock.module(new URL('../lib/github/machine-credential.ts',import.meta.url).href,{ namedExports:{
+    githubMachineConfigured: (userId: string) => syntheticGitHub.has(userId) || githubCredentials.githubMachineConfigured(userId),
+    githubMachineCredential: async (...args: Parameters<typeof githubCredentials.githubMachineCredential>) => {
+      const [userId,options] = args
+      const mode = syntheticGitHub.get(userId)
+      if (!mode) return githubCredentials.githubMachineCredential(...args)
+      if (options?.readOnly && mode==='unavailable') {
+        const { GitHubAccessError } = await import('../lib/github/user-access-error')
+        throw new GitHubAccessError('githubNotConfigured',503)
+      }
+      return { token:options?.readOnly ? 'fixture-scoped-checkout' : 'fixture-ordinary',expiresAt:null }
+    },
+  } })
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const users: string[] = []
   t.after(async () => {
@@ -167,6 +182,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const response = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${p.deviceId}/runs/${runId}/claim`, {
       method: 'POST', headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': MIN_DAEMON_VERSION, authorization: `Bearer ${p.token}`,
         [REPO_ORIGIN_HEADER]: '1', [MODEL_CREDENTIAL_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RECOVERY_WORKTREE_HEADER]: '1',
+        ...(syntheticGitHub.has(p.id) ? { [RUN_CREDENTIALS_HEADER]:'1' } : {}),
         ...(options.standalone ? { [STANDALONE_THREAD_HEADER]: '1' } : {}),
         ...(options.snapshot ? { [POLICY_SNAPSHOT_HEADER]: POLICY_SNAPSHOT_VERSION } : {}) },
     }), { params: Promise.resolve({ deviceId: p.deviceId, runId }) })
@@ -248,7 +264,9 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       return a
     }
     const report = { ...emptyRunReport('Done'), safePoint:{session:'exited' as const,checkpoint:'unavailable' as const,observedAt:new Date().toISOString()} }
+    syntheticGitHub.set(p.id,'checkout')
     const answer = await start(root.id, answerThreadId)
+    assert.equal(answer.github?.token,'fixture-scoped-checkout')
     assert.equal(answer.policy?.readOnly,true)
     assert.equal(answer.policy?.permissions.git_push,'deny')
     assert.equal(answer.pushBranch,undefined)
@@ -271,8 +289,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(admittedTurns.length,2)
     assert.deepEqual(new Set(admittedTurns.map(turn=>turn.id)),new Set([root.id,reply.runId]))
     assert.ok(admittedTurns.every(turn=>turn.issueId===null))
+    syntheticGitHub.set(p.id,'unavailable')
     const followUp = await start(reply.runId, answerThreadId)
+    assert.equal(followUp.github,undefined,'no ordinary credential replaces an unavailable restricted checkout')
     assert.equal(followUp.policy?.readOnly, true)
+    syntheticGitHub.set(p.id,'checkout')
     await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,0,$3)', [randomUUID(), reply.runId,
       JSON.stringify({ type:'text-delta', delta:'The integration tests cover Working Thread admission and PR delivery.' })])
     assert.equal((await persistRunCompletion(p.id,reply.runId,{stopReason:'turn_ended',report:{...report,summary:''}},p.deviceId))?.publicationPending,false)
@@ -285,6 +306,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const {rows:[{id:runId}]}=await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1 AND "userId"=$2',[threadId,p.id])
     const producer = await start(runId,threadId)
     assert.notEqual(producer.policy?.readOnly,true)
+    assert.equal(producer.github?.token,'fixture-ordinary')
     const head='a'.repeat(40), url='https://github.com/'+key.slice('v2/github.com/'.length)+'/pull/77', branch=threadPullIdentity(threadId).branch
     const submitted = {stopReason:'submitted' as const,report:{...report, existingThreadPull:{number:77,head}}}
     assert.equal((await persistRunCompletion(p.id,runId,submitted,p.deviceId))?.publicationPending,true)
@@ -315,13 +337,68 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(reviewAttempts,[{stage:'execute',status:'passed'},{stage:'review',status:'pending'}])
     await addFactoryVisualEvidence(pool,runId)
     const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
-    const swept = await sweepFactoryWatchdog(appPool,undefined,new Date(Date.now()+61_000))
-    assert.equal(swept.recovered,1,JSON.stringify(swept))
+    async function anotherCandidate(number: number) {
+      const { threadId } = await startStandaloneThread({ id:p.id },p.workspaceId,{ ...admission,
+        requestId:randomUUID(),message:'Open a separate follow-up pull request.',outcome:'pull_request' })
+      const { rows:[producer] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[threadId])
+      await start(producer.id,threadId)
+      assert.equal((await persistRunCompletion(p.id,producer.id,{ ...submitted,
+        report:{ ...report,existingThreadPull:{ number,head } } },p.deviceId))?.publicationPending,true)
+      assert.deepEqual(await publishRunResult(producer.id,async input => {
+        assert.deepEqual(input.threadPull,{ threadId,number })
+        return { url:url.replace(/77$/,String(number)),state:'open',branch:threadPullIdentity(threadId).branch,headSha:head }
+      }),{ done:true })
+      await addFactoryVisualEvidence(pool,producer.id)
+      return threadId
+    }
+    const laterThread = await anotherCandidate(78)
+
+    const now = Date.now()
+    await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[threadId,new Date(now-120_000)])
+    await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[laterThread,new Date(now-59_500)])
+    const reviewState = async (id: string) => (await pool.query(`SELECT t.status,a."runId",
+      (SELECT e.result FROM factory_events e WHERE e."taskId"=t.id AND e.request->>'kind'='task_watchdog'
+        AND e.request->>'attemptId'=t."attemptId"::text) AS watchdog
+      FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
+      WHERE t.thread_id=$1 AND t.stage='review'`,[id])).rows[0]
+    let failures = 0
+    const unavailable = new Proxy(appPool,{ get(target,key) {
+      if (key==='query') return (...args: unknown[]) => {
+        if (typeof args[0]==='string' && args[0].startsWith('SELECT "workspaceId" FROM agent_runs WHERE id=$1') &&
+          Array.isArray(args[1]) && args[1][0]===runId) {
+          failures++
+          return Promise.reject(new Error('temporary review workspace lookup failure'))
+        }
+        return Reflect.apply(target.query,target,args)
+      }
+      const value=Reflect.get(target,key,target)
+      return typeof value==='function' ? value.bind(target) : value
+    } })
+    assert.equal((await sweepFactoryWatchdog(unavailable,undefined,new Date(now))).failed,1)
+    const deferred = await reviewState(threadId)
+    assert.equal(deferred.status,'pending')
+    assert.equal(deferred.runId,null)
+    assert.equal((await reviewState(laterThread)).status,'pending')
+    await sweepFactoryWatchdog(unavailable,undefined,new Date(now+1000))
+    assert.equal(failures,1,'a failed earliest review stays out of the next scan during backoff')
+    assert.equal((await reviewState(laterThread)).status,'running','a later due review still dispatches')
+    assert.equal(deferred.watchdog?.tries,1)
+    assert.equal(deferred.watchdog?.nextAt,new Date(now+120_000).toISOString())
+    // The same attempt, not a replacement review, becomes eligible when the
+    // short retry delay expires and the dependency is restored.
+    const retryAt = new Date(Date.parse(deferred.watchdog.nextAt)+1)
+    await sweepFactoryWatchdog(appPool,undefined,retryAt)
+    const resumed = await reviewState(threadId)
+    assert.equal(resumed.status,'running')
+    assert.ok(resumed.runId)
+    await sweepFactoryWatchdog(appPool,undefined,retryAt)
+    assert.equal((await reviewState(threadId)).runId,resumed.runId)
     const {rows:[review]}=await pool.query(`SELECT a."runId" FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
       JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id WHERE c."runId"=$1 AND t.stage='review' AND t.status='running'`, [runId])
     assert.ok(review?.runId && review.runId !== runId,'The existing Factory watchdog dispatches a separate reviewer')
     assert.equal((await outcome(review.runId))?.pullRequestUrl,url)
     const check = await start(review.runId,threadId)
+    assert.equal(check.github?.token,'fixture-scoped-checkout')
     assert.equal(check.kind,'acceptance')
     assert.equal(check.baseBranch,head)
     assert.equal(check.factoryCheck?.stage,'review')
@@ -336,6 +413,21 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(handoff?.stage,'approval')
     assert.equal(handoff?.status,'pending')
     assert.equal(handoff?.pullRequestUrl,url)
+
+    for (const [number,prerequisite] of [[79,'agentHarnessMissing'],[80,'factoryCheckBindingMismatch']] as const) {
+      const unavailable = await anotherCandidate(number)
+      if (prerequisite==='agentHarnessMissing') await pool.query("UPDATE devices SET harnesses='[]'::jsonb WHERE id=$1",[p.deviceId])
+      else await pool.query('UPDATE devices SET enabled=false WHERE id=$1',[p.deviceId])
+      try {
+        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.now()+61_000))
+        const blocked = (await pool.query('SELECT status,reason FROM factory_tasks WHERE thread_id=$1',[unavailable])).rows[0]
+        assert.deepEqual(blocked,{ status:'blocked',reason:`Independent check prerequisite unavailable: ${prerequisite}` })
+        assert.equal((await reviewState(unavailable)).runId,null,'no independent run is admitted without its prerequisite')
+      } finally {
+        await pool.query('UPDATE devices SET enabled=true,harnesses=$2 WHERE id=$1',[p.deviceId,harnesses(['claude_code','codex'])])
+      }
+    }
+
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[p.workspaceId])).rowCount,0)
     assert.equal((await (await import('../lib/thread-pulls')).listThreadPulls(pool,p.id,{threadId, workspaceId:p.workspaceId}))[0]?.url,url)
     // Follow-ups reuse the durable Thread. A missing PR or lost checkout is never a delivery.
@@ -356,7 +448,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       assert.equal(failed.status,'blocked'); assert.equal(failed.pullRequest,null)
       assert.equal((await outcome(previous))?.status,'blocked')
     }
-
+    syntheticGitHub.delete(p.id)
   })
 
   await t.test('an explicit PR objective cannot finish as an answer; Factory off cannot dispatch a second path', async () => {

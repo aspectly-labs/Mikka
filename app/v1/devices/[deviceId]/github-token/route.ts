@@ -15,12 +15,14 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ devi
     const { githubRepositoryReadCredential } = await import('@/lib/github/user-access')
     return createRunGitHubTokenExchange({
       authorize: value => authorizeEnvironmentRepositoryToken(value, deviceId, runId, startup),
-      issue: async userId => ({ token: (await githubRepositoryReadCredential(userId, startup)).token, expiresAt: null }),
+      issue: async (userId, scope) => scope.readOnly
+        ? githubMachineCredential(userId, { remoteKey:scope.remoteKey, readOnly:true })
+        : { token:(await githubRepositoryReadCredential(userId, startup)).token, expiresAt:null },
     })(request)
   }
   return createRunGitHubTokenExchange({
     authorize: value => runId === null ? authorizeDesktopGitHubToken(value, deviceId) : authorizeDeviceRunGitHubToken(value, deviceId, runId),
-    issue: (userId, scope) => githubMachineCredential(userId, { remoteKey: scope.remoteKey, minValidityMs: RUN_GITHUB_MIN_VALIDITY_MS }),
+    issue: (userId, scope) => githubMachineCredential(userId, { remoteKey: scope.remoteKey, minValidityMs: RUN_GITHUB_MIN_VALIDITY_MS, readOnly:scope.readOnly }),
     naturalExpiry: runId !== null,
   })(request)
 }

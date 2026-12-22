@@ -147,7 +147,16 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         const pullsWithUnrelatedIntent=await as(() => listThreadPulls(null,threadId))
         assert.deepEqual(pullsWithUnrelatedIntent?.map(p => [p.url,p.autoMerge]),[[url,false]])
         await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1',[threadId])
-        assert.deepEqual(await as(() => listThreadPulls(null,a)),[])
+        const query = pool.query
+        const check = t.mock.method(pool,'query', (...args: unknown[]) => {
+          // Use no real merge or token path, even if the boundary regresses.
+          if (typeof args[0]==='string' && /FROM thread_pull_merge_intents\s+WHERE/.test(args[0]))
+            throw new Error('a read of an archived Thread must not even inspect the legacy merge queue')
+          return Reflect.apply(query,pool,args)
+        })
+        try {
+          for (const ref of [a,b]) assert.deepEqual(await as(() => listThreadPulls(null,ref)),[])
+        } finally { check.mock.restore() }
       } finally {
         await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])',[[a,b]])
         await pool.query('DELETE FROM threads WHERE id=$1',[threadId])

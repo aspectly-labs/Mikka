@@ -92,7 +92,7 @@ export function readThreadReviewProducer(tx: Query, runId:string, userId:string,
   return rows<{ deviceId:string; agentId:string; deviceKind:"local"|"cloud"; environment:string|null; repoKey:string }>(tx, sql`SELECT r."deviceId",r."agentId",d.kind AS "deviceKind",
             th.environment_id AS environment,repo."repoPath" AS "repoKey"
           FROM ${agentRuns} r JOIN threads th ON th.id=r.thread_id AND th.owner_id=r."userId" AND th.workspace_id=r."workspaceId"
-          JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
+          JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.enabled AND d."removedAt" IS NULL
           JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=d.id
           WHERE r.id=${runId} AND r."userId"=${userId} AND th.id=${threadId} AND th.workspace_id=${workspaceId}
             AND th.bot_id IS NOT DISTINCT FROM ${botId}::uuid AND th.issue_id IS NULL AND th.archived_at IS NULL

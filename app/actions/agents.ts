@@ -259,7 +259,7 @@ const threadColumns = {
 const threadCursorColumns = { ...threadColumns, prompt: sql<string>`coalesce(${threadNameLines}, '')` }
 
 // Read-only location and changes need authority, not conversation content.
-const threadIdentityColumns = { id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }
+const threadIdentityColumns = { id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId, issueId: agentRuns.issueId }
 
 const { title: _title, prompt: _prompt, promptTaskStart: _promptTaskStart, promptTaskLength: _promptTaskLength, sessionId: _sessionId, deviceRepoId: _deviceRepoId, report: _report, error: _error, ...threadListColumns } = threadColumns
 
@@ -1665,6 +1665,9 @@ export async function listThreadPulls(issueId: string | null, runId: string) {
     }
     const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
     if (row.userId !== user.id) return null
+    // A missing Thread result may be archived or otherwise ineligible, not
+    // legacy. Only a positively authorized Task binding selects its drain.
+    if (row.issueId === null) return []
     const chain = await readRunChain(pool, row.userId, row.id)
     const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
     await pulls.drainThreadPullMergeIntents(pool, user.id, runIds)

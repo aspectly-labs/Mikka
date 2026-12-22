@@ -9,7 +9,7 @@ const owner = 'test-owner'
 
 function fixture() {
   return {
-    run: { id: ids.run, userId: owner, deviceId: ids.device, status: 'running', kind: 'implement', stopRequestedAt: null as Date | null,
+    run: { id: ids.run, userId: owner, deviceId: ids.device, issueId: 'existing-task' as string | null, status: 'running', kind: 'implement', stopRequestedAt: null as Date | null,
       leaseExpiresAt: new Date(Date.now() + 60_000) as Date | null, agentDefinition: null as Record<string, unknown> | null },
     device: { id: ids.device, ownerId: owner, enabled: true },
   }
@@ -39,7 +39,7 @@ beforeEach(() => { row = fixture(); runTokenValid = true; tokenUser = owner })
 
 const request = (authorization = 'Bearer mkw_synthetic') => new Request('https://mikka.test/api/runs/github-token', { method: 'POST', headers: { authorization } })
 
-test('every live run of the owner is authorized, read-only and plan included, with no repository or branch scope', async () => {
+test('established Task runs keep their existing authorized access, including read-only and plan', async () => {
   for (const patch of [{ kind: 'implement' }, { kind: 'fix' }, { kind: 'plan' }, { kind: 'implement', agentDefinition: { readOnly: true } }, { status: 'preparing' }]) {
     row = fixture(); Object.assign(row.run, patch)
     assert.deepEqual(await authorize(request()), { runId: ids.run, userId: owner }, JSON.stringify(patch))
@@ -83,7 +83,7 @@ test('a run token of one person never reaches another person\'s run or credentia
   assert.deepEqual(issued, [])
 })
 
-test('the exchange gives the owner\'s own token to a read-only run, and only the owner\'s', async () => {
+test('the exchange preserves the existing Task-bound read-only token contract', async () => {
   row!.run.agentDefinition = { readOnly: true }
   const issued: string[] = []
   const exchange = createRunGitHubTokenExchange({ authorize, issue: async userId => { issued.push(userId); return { token: `synthetic-token-of-${userId}`, expiresAt: null } }, now: () => Date.parse('2026-11-02T00:00:00Z') })
@@ -91,4 +91,17 @@ test('the exchange gives the owner\'s own token to a read-only run, and only the
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), { token: `synthetic-token-of-${owner}`, expiresAt: '2026-11-02T01:00:00.000Z' })
   assert.deepEqual(issued, [owner])
+})
+
+
+test('read-only Work Threads require the admitted repository and only request restricted checkout', async () => {
+  for (const patch of [{ kind:'acceptance' },{ agentDefinition:{ readOnly:true } },{ agentDefinition:{ policyCeiling:{ readOnly:true } } }]) {
+    row = fixture()
+    Object.assign(row.run,{ issueId:null,...patch })
+    assert.equal(await authorize(request()),null)
+    Object.assign(row,{ repoPath:'v2/github.com/owner/repo',repoUserId:owner })
+    const { readOnly, remoteKey } = (await authorize(request()))!
+    assert.equal(readOnly,true)
+    assert.equal(remoteKey,'v2/github.com/owner/repo')
+  }
 })

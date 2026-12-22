@@ -7,6 +7,15 @@ export interface RunGitHubScope {
   userId: string
   /** The run's own repository. Cloud installation credentials use its owning installation. */
   remoteKey?: string
+  /** Constrained checkout authority, not the owner's ordinary credential. */
+  readOnly?: true
+}
+
+export function standaloneGitHubReadOnly(run: {
+  issueId: string | null; kind?: string; agentDefinition?: { readOnly?: boolean; policyCeiling?: { readOnly?: boolean } } | null
+}) {
+  return run.issueId === null && (run.kind === 'acceptance' || run.agentDefinition?.readOnly === true ||
+    run.agentDefinition?.policyCeiling?.readOnly === true)
 }
 
 const GITHUB_REMOTE_PREFIX = 'v2/github.com/'
@@ -18,8 +27,8 @@ export const RUN_GITHUB_MIN_VALIDITY_MS = 45 * 60_000
 /**
  * The run owner's own GitHub user token, like `gh auth login` on their own
  * computer (decision 2026-11-02-1600): every repository they authorized, for
- * any run of theirs, read-only or not. It is the person's own credential, so
- * nothing revokes it when a run ends; the run token stops working instead.
+ * their established task runs. Read-only Work Threads only use a
+ * provider-restricted, repository-specific checkout credential.
  */
 export function createRunGitHubTokenExchange(deps: {
   authorize(request: Request): Promise<RunGitHubScope | null>
@@ -47,7 +56,7 @@ export function createRunGitHubTokenExchange(deps: {
       // The run may have ended or changed hands during GitHub IO.
       stage = 'reauthorize'
       const current = await deps.authorize(request)
-      if (!current || current.runId !== scope.runId || current.userId !== scope.userId || current.remoteKey !== scope.remoteKey) return denied()
+      if (!current || current.runId !== scope.runId || current.userId !== scope.userId || current.remoteKey !== scope.remoteKey || current.readOnly !== scope.readOnly) return denied()
       await deps.afterIssue?.(current, issued).catch(() => undefined)
       const cap = now() + MAX_ANSWER_MS
       const expiresAt = deps.naturalExpiry ? issued.expiresAt?.toISOString() ?? null
