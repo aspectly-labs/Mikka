@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { stripePaginationHttp } from './support/stripe-pagination-http'
+import { assertPaidCheckoutReplay } from './support/billing-checkout-invoice'
 
 test('workspace and organization resource billing', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -993,4 +994,5 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     assert.deepEqual(debtView?.totals.credits, { microUsd: 200_000, unpricedReceipts: 0 })
     assert.deepEqual(debtView?.totals.covered, { microUsd: 0, receipts: 0 })
   })
+  await t.test('the selected new Price grants one paid period on signed invoice replay', tt => assertPaidCheckoutReplay(tt, { pool, admin, back, priceId: salePrice.id, env, fake, requests, sessions, subscriptions, invoices, payments }))
 })
