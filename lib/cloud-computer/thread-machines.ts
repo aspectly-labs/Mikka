@@ -662,11 +662,7 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
       AND m.state='running' AND m."sandboxId" IS NOT NULL
     ORDER BY m."lastActiveAt" DESC LIMIT 1`)
   if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
-  const { rows: [previous] } = await db.execute<{
-    runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
-    sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
-    snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
-  }>(sql`SELECT m.* FROM thread_machines m
+  const { rows: [previous] } = await db.execute<TransferMachine>(sql`SELECT m.* FROM thread_machines m
       JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
     WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
@@ -696,7 +692,7 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
 }
 
 type TransferMachine = ThreadSnapshotRow & {
-  runId: string; deviceId: string; repoId: string; state: string; snapshotId: string; snapshotTakenAt: Date | null
+  runId: string; deviceId: string; repoId: string; state: string; snapshotId: string; templateKind: string | null; snapshotTakenAt: Date | null
 }
 
 type StandaloneReuse = 'quota' | 'lease_lost' | 'followup'

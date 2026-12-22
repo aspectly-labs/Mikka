@@ -26,7 +26,7 @@ type Run = typeof agentRuns.$inferSelect
 
 type Goal = { sourceEventId: string; outcome: ThreadFactoryRoute['outcome']; origin: ThreadFactoryRoute['origin'] }
 
-export async function enqueueThreadRun(client: PoolClient, input: StandaloneAdmission, dispatchKey: string, fingerprint: string, goal: Goal) {
+async function enqueueThreadRun(client: PoolClient, input: StandaloneAdmission, dispatchKey: string, fingerprint: string, goal: Goal) {
   return admitFactoryThreadWork(client, { userId: input.userId, workspaceId: input.workspaceId, threadId: input.threadId,
     botId: input.botId ?? null, fingerprint, ...goal }, async () => {
     const queue = input.machine.kind === 'cloud'

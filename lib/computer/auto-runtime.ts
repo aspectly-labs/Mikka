@@ -16,7 +16,7 @@ export const botRuntimeProvisioner = {
 }
 
 /** Routing only, not a permission. Callers with an APP transaction see their own rows. */
-export async function activeDefaultBot(executor: Pick<PoolClient, 'query'>, actor: Actor) {
+async function activeDefaultBot(executor: Pick<PoolClient, 'query'>, actor: Actor) {
   return (await readDefaultBot(executor, actor)).rows[0]?.botId ?? null
 }
 
