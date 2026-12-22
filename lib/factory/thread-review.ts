@@ -38,6 +38,7 @@ const reviewRouteReceipt = z.strictObject({
  * repository/place; a fresh native session checks the verified PR SHA. */
 export async function dispatchThreadReview(pool: Pool, userId: string, id: string, producerRunId: string) {
   return withFactoryBackgroundWorkspace(pool, userId, { kind:'thread-review',id,producerRunId }, async workspaceId => {
+    let confirmInitialCredits: ((client: PoolClient) => Promise<boolean>) | undefined
     const queued = await writeTransaction(pool, async tx => {
       const { rows: [task] } = await lockPendingThreadReview(tx,userId,id,producerRunId,workspaceId)
       if (!task) return null
@@ -65,14 +66,27 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
           reviewRoute: {
             pinned: remembered ?? undefined,
             remember: ({ harness, model, source, connectionRevision }) => {
-              if (!remembered) remembered = { requested: config.model, harness, model, source,
+              if (remembered) return
+              remembered = { requested: config.model, harness, model, source,
                 ...(connectionRevision ? { connectionRevision } : {}) }
+              if (source.kind === 'credits') confirmInitialCredits = async client => {
+                const current = await withDatabaseClient(client, () => codeReviewConfiguration(task.workspaceId))
+                if (current.model !== config.model) return false
+                const { confirmReviewCreditsRoute } = await import('../model-dispatch')
+                return confirmReviewCreditsRoute(client, { ownerId: userId, workspaceId: task.workspaceId }, { harness, model },
+                  { inferHarness: producer.deviceKind === 'cloud', refreshCatalogue: false })
+              }
             },
           },
         })
         const check = await configureFactoryCheck(tx,task,runId,undefined,config)
         const { rows: [run] } = await readThreadReviewer(tx,runId,userId,task.threadId,task.workspaceId)
         if (!run) throw new FactoryError('factoryRunMismatch')
+        const selectedCredits = remembered?.source.kind === 'credits' ? remembered : null
+        if ((run.creditsModel ?? null) !== (selectedCredits?.model ?? null) || (selectedCredits && selectedCredits.harness !== run.harness)) {
+          if (confirmInitialCredits) { remembered = null; confirmInitialCredits = undefined }
+          throw new FactoryError('factoryRunMismatch')
+        }
         if (check?.reviewConfig) {
           const { factoryReviewPreferences } = await import('../code-review/configuration')
           const preferences = factoryReviewPreferences(check.reviewConfig,run.prompt)
@@ -106,6 +120,7 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
             WHERE id=$1 AND "taskId"=$2`,[task.attemptId,task.id,remembered ? JSON.stringify(remembered) : null])
           return { retryError: error }
         }
+        confirmInitialCredits = undefined // This attempt keeps neither a run nor a payer.
         await tx.query(`UPDATE factory_attempts SET status='blocked',reason=$2,"finishedAt"=now(),output=output-'threadReviewRoute' WHERE id=$1`,[task.attemptId,reason])
         await tx.query(`UPDATE factory_tasks SET status='blocked',reason=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id,reason])
         await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',[
@@ -115,6 +130,12 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         await threadChanged(tx,producerRunId)
         return { blocked:true as const }
       }
+    }, {
+      // Neither a queued worker nor a deferred first credits receipt may
+      // survive a changed observation. The owner runs this before COMMIT.
+      authorizeCommit: async client => {
+        if (confirmInitialCredits && !await confirmInitialCredits(client)) throw new StandaloneReviewModelUnconfirmed()
+      },
     })
     if (queued && 'retryError' in queued) throw queued.retryError
     if (queued && 'blocked' in queued) return 'blocked'

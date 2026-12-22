@@ -35,7 +35,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   let unexpectedFetches = 0
   let catalogueReads = 0
   const catalogueUnavailable = () => new Response(null,{status:503})
-  let catalogueReply: () => Response = catalogueUnavailable
+  let catalogueReply: () => Response | Promise<Response> = catalogueUnavailable
   const fixtureCatalogue = new URL('/v1/mikka/catalog',process.env.MIKKA_LITELLM_URL).href
   t.mock.method(globalThis,'fetch',async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input,init)
@@ -71,6 +71,19 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         await fixture.withdraw()
       }
       return candidates
+    },
+  } })
+  const reviewers = await import('../lib/tenant-data/factory-thread-runs')
+  const afterCreditsStaged = new Map<string, { model: string; change(): Promise<void> }>()
+  mock.module(new URL('../lib/tenant-data/factory-thread-runs.ts',import.meta.url).href,{ namedExports:{
+    ...reviewers, readThreadReviewer: async (...args: Parameters<typeof reviewers.readThreadReviewer>) => {
+      const result = await reviewers.readThreadReviewer(...args)
+      const fixture = afterCreditsStaged.get(args[2])
+      if (fixture && result.rows[0]?.creditsModel === fixture.model) {
+        afterCreditsStaged.delete(args[2])
+        await fixture.change()
+      }
+      return result
     },
   } })
   const { resolveModelDispatch } = await import('../lib/model-dispatch')
@@ -810,6 +823,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
 
     await scenario.test('explicit credits review uses the bounded catalogue on cold start and refuses stale prices', async () => {
       const cold = await anotherCandidate(91), stale = await anotherCandidate(92)
+      const priceRace = await anotherCandidate(93), stagedRace = await anotherCandidate(94)
       const coldAt = new Date(retryAt.getTime()+2_808_000), staleAt = new Date(retryAt.getTime()+3_000_000)
       const model = 'openai/gpt-fixture-credits-only-review'
       const offer = () => Response.json({data:[{id:model,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}}]})
@@ -862,6 +876,40 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         assert.equal(backedOff.watchdog.tries,2)
         assert.equal(catalogueReads,beforeFailure+1,'the shared failure cache limits retries without granting spend')
         await pool.query('UPDATE factory_tasks SET "updatedAt"=now() WHERE thread_id=$1',[stale])
+
+        for (const [thread, when, offset] of [[priceRace,'price',3_480_000],[stagedRace,'staged',3_840_000]] as const) {
+          const due = new Date(retryAt.getTime()+offset)
+          resetModelCatalogForTests()
+          let connected: string | undefined
+          const change = async () => {
+            assert.equal(Boolean(connected),false)
+            connected = (await addKey(p.id,'openai',[model.slice('openai/'.length)])).id
+          }
+          if (when === 'staged') afterCreditsStaged.set(p.id,{model,change})
+          catalogueReply = async () => {
+            if (when === 'price') await change()
+            return offer()
+          }
+          try {
+            const before = catalogueReads
+            await makeReviewDue(thread,due)
+            await sweepFactoryWatchdog(appPool,undefined,due)
+            assert.ok(connected)
+            const waiting = await assertCataloguePending(thread)
+            assert.equal(waiting.reviewRoute,null,'the provisional credits choice cannot survive either timing window')
+            assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE thread_id=$1 AND kind='acceptance'",[thread])).rowCount,0)
+            assert.equal(catalogueReads,before+1,'admission did not refresh the catalogue again at commit')
+            catalogueReply = offer
+            await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(waiting.watchdog.nextAt)+1))
+            const recovered = await reviewState(thread)
+            assert.equal(recovered.attemptId,waiting.attemptId)
+            assert.equal(recovered.status,'running')
+            assert.deepEqual((await row(recovered.runId)).agentDefinition.apiKey,{keyId:connected,model:model.slice('openai/'.length)})
+          } finally {
+            afterCreditsStaged.delete(p.id)
+            if (connected) await keys.removeApiKey(pool,p.id,connected)
+          }
+        }
       } finally {
         if (edition === undefined) delete process.env.MIKKA_EDITION
         else process.env.MIKKA_EDITION = edition

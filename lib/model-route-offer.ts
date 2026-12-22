@@ -51,6 +51,7 @@ export function currentModelRouteOffer<T extends ModelRoute & { provider: string
 /** An unrelated preset cannot prove (or prevent confirming) a qualified
  * offer. An authorized custom proxy may still advertise that exact id. */
 export function canObserveModelRouteOffer(model: string, provider: string, reported: readonly string[] = []) {
+  if (!isCatalogId(model)) return true
   const native = catalogueNativeProvider(model)
-  return !native || native === nativeProvider(provider) || provider === 'custom' || reported.includes(model)
+  return (native !== undefined && native === nativeProvider(provider)) || provider === 'custom' || reported.includes(model)
 }

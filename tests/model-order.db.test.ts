@@ -1045,6 +1045,25 @@ test('Factory review routing retains one observed payer and its compatible Agent
     assert.equal(activeSeat.kind === 'none' && activeSeat.catalogueRefusal,'unconfirmed','the same unresolved seat counts once eligible')
   })
 
+  await t.test('qualified foreign models consider actual observations, not unrelated seats', async () => {
+    const scope = await actor(), connection = randomUUID()
+    const wanted = { harness:'codex' as const, model:'google/gemini-fixture-review' }
+    await add(scope.ownerId,'openai',['gpt-fixture-unrelated'])
+    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog")
+      VALUES ($1,$2,$3,'codex','connected',2,$4,$5,$4,$6)`,
+    [connection,scope.ownerId,scope.workspaceId,`fixture-${connection}`,'a'.repeat(64),{revision:'1',models:[wanted.model]}])
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'noSource','foreign name plus an old catalogue is not an eligible seat')
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1',[connection,{revision:'2',models:[wanted.model]}])
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'unconfirmed','an exact current report must still be honored')
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1',[connection])
+    const custom = await keys.addApiKey(pool,scope.ownerId,{provider:'custom',protocol:'openai',apiKey:'synthetic-review-fixture-key',
+      name:'Fixture proxy',baseUrl:'https://review-proxy.example.test/v1'},
+    {env:process.env,fetch:models(['fixture-proxy-catalogue'],true),resolve:async()=>['93.184.216.34']})
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'unconfirmed','an incomplete authorized custom route is relevant')
+    await keys.removeApiKey(pool,scope.ownerId,custom.id)
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'noSource')
+  })
+
   await t.test('a subscription deferral keeps its exact account and revision', async () => {
     const scope = await actor(), payer = route()
     const seatModel = 'gpt-fixture-review-seat'

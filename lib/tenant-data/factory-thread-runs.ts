@@ -128,7 +128,8 @@ export function readThreadReviewProducer(tx: Query, runId:string, userId:string,
 }
 
 export function readThreadReviewer(tx: Query, runId:string, userId:string, threadId:string, workspaceId:string) {
-  return rows<{ prompt:string; harness:string|null }>(tx, sql`SELECT prompt,"agentDefinition"->>'harness' AS harness
+  return rows<{ prompt:string; harness:string|null; creditsModel:string|null }>(tx, sql`SELECT prompt,"agentDefinition"->>'harness' AS harness,
+          "agentDefinition"->'credits'->>'model' AS "creditsModel"
           FROM ${agentRuns} WHERE id=${runId} AND "userId"=${userId} AND thread_id=${threadId} AND "workspaceId"=${workspaceId} AND "issueId" IS NULL
             AND kind='acceptance' AND "agentDefinition"->>'readOnly'='true'`)
 }

@@ -176,7 +176,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
       const evidence = !pinned ? await eligibleCatalogue(explicit) : null
       if (!chosen) return withhold(evidence === 'absent' ? 'notOffered' : 'unconfirmed')
       if (!pinned && evidence === 'unconfirmed') return withhold('unconfirmed')
-      if (!await reviewCreditsAvailable(pool, scope.ownerId, chosen.model)) return withhold('unconfirmed')
+      if (!await confirmReviewCreditsRoute(pool, scope, chosen, { pinned: Boolean(pinned), inferHarness: infer })) return withhold('unconfirmed')
       rememberRoute(chosen)
     }
     // The hosted reviewer still does not translate a qualified name into a
@@ -297,12 +297,16 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
 }
 
-async function reviewCreditsAvailable(pool: Pool, ownerId: string, model: string) {
+/** Read-only recheck. A first credits choice must still have no unresolved
+ * compatible native route after pricing. A durable pin never selects a new
+ * payer. The final Factory guard checks cached pricing without refreshing. */
+export async function confirmReviewCreditsRoute(query: Pick<Pool, 'query'>, scope: OrderScope, model: Pick<OrderEntry, 'harness' | 'model'>,
+  { pinned = false, inferHarness = false, refreshCatalogue = true } = {}) {
   const { hostedModelEnabled } = await import('./enabled-models')
-  if (!await hostedModelEnabled(pool,ownerId)) return false
-  if (!await (await import('./credits-models')).creditsModelKnownOffered(model,ownerId)) return false
-  // A settings change during the metadata request must win before admission.
-  return hostedModelEnabled(pool,ownerId)
+  if (!await hostedModelEnabled(query, scope.ownerId)) return false
+  if (!await (await import('./credits-models')).creditsModelKnownOffered(model.model, scope.ownerId, refreshCatalogue)) return false
+  if (!pinned && await providerModelCatalogue(query, scope, model, undefined, inferHarness) === 'unconfirmed') return false
+  return hostedModelEnabled(query, scope.ownerId)
 }
 
 /**
