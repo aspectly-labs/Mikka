@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { RUN_CHAIN_MAX_DEPTH } from '../lib/threads/history-sql'
 import test, { mock } from 'node:test'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
@@ -241,6 +242,47 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     assert.deepEqual(await countsByDay(['2026-12-07', '2026-12-09', '2026-12-10', '2026-12-12', '2026-12-14', '2026-12-15']),
       [[[owner, 1]], [], [], [[owner, 1]], [[owner, 1]], []],
       'credit a uniquely linked old root once without guessing an ambiguous split')
+  })
+
+  await t.test('credits a proven legacy root across unbound retries before the first bound attempt', async () => {
+    const thread = await calendarThread(issue, '2026-12-16T09:00:00Z')
+    const root = await calendarAttempt(issue, '2026-12-16T10:00:00Z', null)
+    const retry = await calendarAttempt(issue, '2026-12-18T10:00:00Z', null)
+    await pool.query('UPDATE agent_runs SET "retryOf"=$1 WHERE id=$2', [root, retry])
+    const firstBound = await calendarAttempt(issue, '2026-12-21T10:00:00Z', thread, retry)
+    await calendarAttempt(issue, '2026-12-22T10:00:00Z', thread, firstBound)
+
+    assert.deepEqual(await countsByDay(['2026-12-16', '2026-12-18', '2026-12-21', '2026-12-22']),
+      [[[owner, 1]], [], [], []], 'a qualifying ancestor outside the interval already owns this Thread contribution')
+  })
+
+  await t.test('allows a terminal root at the history depth cap but leaves overflowing history separate', async () => {
+    const thread = await calendarThread(issue, '2026-11-25T09:00:00Z')
+    const root = await calendarAttempt(issue, '2026-11-25T10:00:00Z', null)
+    let parent = root
+    for (let hop = 1; hop < RUN_CHAIN_MAX_DEPTH; hop++) {
+      parent = await calendarAttempt(issue, '2026-11-26T10:00:00Z', null, parent)
+    }
+    const firstBound = await calendarAttempt(issue, '2026-11-27T10:00:00Z', thread, parent)
+    assert.deepEqual(await countsByDay(['2026-11-25', '2026-11-27']), [[[owner, 1]], []])
+
+    const beyond = await calendarAttempt(issue, '2026-11-28T10:00:00Z', thread, firstBound)
+    assert.deepEqual(await countsByDay(['2026-11-25', '2026-11-27', '2026-11-28']),
+      [[[owner, 1]], [[owner, 1]], []], 'a further edge at the cap is not proof of one complete history')
+
+    await pool.query('DELETE FROM agent_runs WHERE id=$1', [beyond])
+    const older = await calendarAttempt(issue, '2026-11-24T18:00:00Z', null)
+    await pool.query('UPDATE agent_runs SET "retryOf"=$1 WHERE id=$2', [older, root])
+    assert.deepEqual(await countsByDay(['2026-11-24', '2026-11-25', '2026-11-27']),
+      [[[owner, 1]], [], [[owner, 1]]], 'an ancestor beyond the hop limit cannot be inferred to be this Thread')
+  })
+
+  await t.test('does not consolidate a legacy link that crosses Task scope', async () => {
+    const otherTask = await seedIssue(pool, owner, workspace.id, { registered: true })
+    const legacy = await calendarAttempt(otherTask, '2026-12-11T10:00:00Z', null)
+    const thread = await calendarThread(issue, '2026-12-13T09:00:00Z')
+    await calendarAttempt(issue, '2026-12-13T10:00:00Z', thread, legacy)
+    assert.deepEqual(await countsByDay(['2026-12-11', '2026-12-13']), [[[owner, 1]], [[owner, 1]]])
   })
 
   await t.test('revoked task access also removes checkpoint metadata for the original run owner', async () => {

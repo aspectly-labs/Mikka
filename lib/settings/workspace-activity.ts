@@ -21,18 +21,36 @@ function issueMetadata(alias: 'i' | 'v') {
 const visibleAttemptTask = (alias: 'r' | 'earlier' | 'root') =>
   `(${alias}."issueId" IS NULL OR ${alias}."issueId" IN (SELECT id FROM visible_tasks))`
 
-// A directly linked legacy root already contributes. Reuse scoped Run Chain
-// edges and leave split, multiply rooted or truncated bindings separate.
+// Follow this attempt's unbound ancestors, at most one scoped parent per
+// step. Collapse only an already credited root with one complete binding.
 const earlierLegacyRoot = `
-  SELECT 1 FROM agent_runs root
-  WHERE root.thread_id IS NULL AND root.kind<>'group_chat'
-    AND ${PARENT('r', 'root', ORIGIN('r'))} AND ${isRunChainRootSql('root')}
-    AND ${visibleAttemptTask('root')} AND root."createdAt"<=r."createdAt"
-    AND EXISTS (
+  WITH RECURSIVE ancestry AS (
+    SELECT r.id AS id, 0 AS depth
+    UNION ALL
+    SELECT next.id, a.depth+1 FROM ancestry a
+    JOIN agent_runs child ON child.id=a.id
+    JOIN LATERAL (
+      SELECT min(parent.id::text)::uuid AS id FROM agent_runs parent
+      WHERE ${PARENT('child', 'parent', ORIGIN('child'))}
+      HAVING count(*)=1 AND bool_and(parent.thread_id IS NULL)
+    ) next ON true
+    WHERE a.depth<${RUN_CHAIN_MAX_DEPTH}
+  ), candidate_root AS MATERIALIZED (
+    SELECT root.id, root."userId", root."workspaceId", root."issueId", root."createdAt", root.thread_id, root.status
+    FROM ancestry ancestor JOIN agent_runs root ON root.id=ancestor.id
+    WHERE ancestor.depth>0 AND root.kind<>'group_chat' AND ${isRunChainRootSql('root')}
+      AND ${visibleAttemptTask('root')} AND root."createdAt"<=r."createdAt"
+  )
+  SELECT 1 FROM candidate_root root
+  WHERE EXISTS (
       ${threadHistorySql}
       SELECT 1 FROM history
       HAVING count(DISTINCT thread_id)=1 AND bool_or(thread_id=r.thread_id)
-        AND max(depth)<${RUN_CHAIN_MAX_DEPTH}
+        AND NOT EXISTS (
+          SELECT 1 FROM history tail
+          JOIN agent_runs overflow_run ON ${PARENT('overflow_run', 'tail', ORIGIN('overflow_run'))}
+          WHERE tail.depth=${RUN_CHAIN_MAX_DEPTH}
+        )
         AND NOT EXISTS (
           SELECT 1 FROM agent_runs split WHERE split.thread_id=r.thread_id
             AND split."workspaceId"=r."workspaceId" AND split."userId"=r."userId"
