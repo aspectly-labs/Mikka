@@ -8,7 +8,7 @@ import { effectiveRequestWorkspace, type RequestWorkspaceUser } from '@/lib/requ
 import { splitRunScoped } from '@/lib/conversation/ids'
 import { uniqueThreadBinding } from '@/lib/tenant-data/thread-bindings'
 import {
-  hasLinkedLegacyStep, readBoundBareStepCandidates, readLegacyStepCandidates, readScopedStepCandidate, type StepOutputOwner,
+  hasLinkedLegacyStep, readBoundBareStepCandidates, readLegacyStepCandidates, readMixedStepHistory, readScopedStepCandidate, type StepOutputOwner,
 } from '@/lib/tenant-data/thread-step-output'
 
 // #2937: full tool-call output, read in segments by the call's `outputRef`.
@@ -34,6 +34,11 @@ const OUTPUT_READ_MAX = 200_000
 function storedCallId(outputRef: string) { return outputRef.includes(':') ? outputRef.slice(outputRef.indexOf(':') + 1) : outputRef }
 
 async function readLegacyOutputBinding(owner: StepOutputOwner, runId: string, expectedThreadId: string | null) {
+  const mixed = await readMixedStepHistory(pool, owner, runId, expectedThreadId)
+  if (mixed.kind === 'bound') return mixed
+  if (mixed.kind === 'denied') return
+  if (mixed.kind === 'limit' && expectedThreadId !== null) throw new Error('mixedToolOutputHistoryLimit')
+  // An unknown anchor still has only the pre-existing legacy authority.
   const chain = await readRunChain(pool, owner.ownerId, runId)
   if (!chain) return
   const runIds = chain.attempts.map(attempt => attempt.runId)

@@ -3,7 +3,9 @@ import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import { agentRuns, runChunks, threads } from '@/lib/db/schema'
+import { THREAD_HISTORY_PAGE_SIZE } from '@/lib/thread-history'
 import { ORIGIN, PARENT } from '@/lib/threads/history-sql'
+import { uniqueThreadBinding } from './thread-bindings'
 
 export type StepOutputOwner = { ownerId: string; workspaceId: string }
 type Query = Pick<PoolClient, 'query'>
@@ -49,29 +51,113 @@ export async function readBoundBareStepCandidates(q: Query, owner: StepOutputOwn
       AND (source.thread_id IS NULL OR t.id IS NOT NULL)`)).rows
 }
 
-/** See whether the call really belongs to a connected unbound part of this
- * backfill. The walk starts at this Thread's own persisted members and
- * crosses only missing bindings. Mere Task co-location is not a bridge. */
+/** Reuse the existing Thread history page's record budget for the optional
+ * compatibility proof. Persisted-only reads never pay or inherit this bound. */
+const MIXED_LINK_LIMIT = THREAD_HISTORY_PAGE_SIZE
+const LINK_FIELDS = sql`r.id, r.thread_id, r."userId", r."workspaceId", r."issueId",
+  r."retryOf", r."continuesRunId", ${sql.raw(ORIGIN('r'))} AS origin`
+const LINKED_NEIGHBOR = sql`((${sql.raw(PARENT('p', 'r'))}) OR (${sql.raw(PARENT('r', 'p', ORIGIN('r')))}))`
+
+/** A legacy candidate must be connected through a missing binding, not just
+ * share a Task. This is only a prefilter; overflow cannot prove absence. */
 export async function hasLinkedLegacyStep(q: Query, owner: StepOutputOwner, threadId: string, issueId: string | null, callId: string) {
   const { rows: [row] } = await query<{ hasCandidate: boolean }>(q, sql`
     WITH RECURSIVE linked AS (
-      SELECT m.id, m.thread_id, m."userId", m."workspaceId", m."issueId", m."retryOf", m."continuesRunId",
-        ${sql.raw(ORIGIN('m'))} AS origin
+      SELECT ${LINK_FIELDS}
       FROM ${agentRuns} m JOIN ${threads} t ON t.id=m.thread_id
+      JOIN ${agentRuns} r ON r.thread_id IS NULL
+        AND ((${sql.raw(PARENT('m', 'r', ORIGIN('m')))}) OR (${sql.raw(PARENT('r', 'm', ORIGIN('r')))}))
       WHERE t.id=${threadId} AND t.owner_id=${owner.ownerId} AND t.workspace_id=${owner.workspaceId}
         AND m."userId"=${owner.ownerId} AND m."workspaceId"=${owner.workspaceId}
         AND m."issueId" IS NOT DISTINCT FROM ${issueId}::uuid
       UNION
-      SELECT u.id, u.thread_id, u."userId", u."workspaceId", u."issueId", u."retryOf", u."continuesRunId",
-        ${sql.raw(ORIGIN('u'))}
-      FROM linked p JOIN ${agentRuns} u ON u.thread_id IS NULL
-        AND ((${sql.raw(PARENT('p', 'u'))}) OR (${sql.raw(PARENT('u', 'p', ORIGIN('u')))}))
+      SELECT ${LINK_FIELDS}
+      FROM linked p JOIN ${agentRuns} r ON r.thread_id IS NULL AND ${LINKED_NEIGHBOR}
+    ), bounded AS MATERIALIZED (
+      SELECT id FROM linked LIMIT ${MIXED_LINK_LIMIT + 1}
     )
-    SELECT EXISTS (
-      SELECT 1 FROM linked l JOIN ${runChunks} c ON c."runId"=l.id
-      WHERE l.thread_id IS NULL AND c.chunk->>'toolCallId'=${callId}
+    SELECT (SELECT count(*) FROM bounded)>${MIXED_LINK_LIMIT} OR EXISTS (
+      SELECT 1 FROM bounded l JOIN ${runChunks} c ON c."runId"=l.id WHERE c.chunk->>'toolCallId'=${callId}
     ) AS "hasCandidate"`)
   return row?.hasCandidate === true
+}
+
+type RunLink = {
+  id: string; threadId: string | null; ownedThreadId: string | null
+  retryOf: string | null; continuesRunId: string | null; origin: string | null
+}
+type MixedHistoryProof =
+  | { kind: 'bound'; runIds: string[]; threadId: string }
+  | { kind: 'legacy' | 'denied' | 'limit' }
+
+function hasOneAcyclicRoot(links: readonly RunLink[]) {
+  const ids = new Set(links.map(link => link.id))
+  const remaining = new Map<string, number>()
+  const children = new Map<string, string[]>()
+  const ready: string[] = []
+  for (const link of links) {
+    const parents = new Set([link.retryOf, link.continuesRunId, link.origin]
+      .filter((id): id is string => id !== null && ids.has(id)))
+    remaining.set(link.id, parents.size)
+    if (parents.size === 0) ready.push(link.id)
+    for (const parent of parents) {
+      const list = children.get(parent) ?? []
+      list.push(link.id)
+      children.set(parent, list)
+    }
+  }
+  if (ready.length !== 1) return false
+  for (let i = 0; i < ready.length; i++) {
+    for (const child of children.get(ready[i]) ?? []) {
+      const parents = (remaining.get(child) ?? 0) - 1
+      remaining.set(child, parents)
+      if (parents === 0) ready.push(child)
+    }
+  }
+  return ready.length === links.length
+}
+
+/** Prove a mixed history directly, without the lifecycle walk's depth limit.
+ * The recursive UNION visits each exact scoped node at most once. The only
+ * consumer of that walk is the unsorted LIMIT before any join or validation. */
+export async function readMixedStepHistory(q: Query, owner: StepOutputOwner, anchorId: string, expectedThreadId: string | null): Promise<MixedHistoryProof> {
+  const { rows } = await query<RunLink>(q, sql`
+    WITH RECURSIVE linked AS (
+      SELECT ${LINK_FIELDS}
+      FROM ${agentRuns} r
+      WHERE r.id=${anchorId} AND r."userId"=${owner.ownerId} AND r."workspaceId"=${owner.workspaceId}
+        AND (${expectedThreadId}::uuid IS NULL OR r.thread_id IS NULL OR r.thread_id=${expectedThreadId}::uuid)
+        AND (${expectedThreadId}::uuid IS NOT NULL OR EXISTS (
+          SELECT 1 FROM ${agentRuns} m WHERE m.thread_id IS NOT NULL
+            AND m."userId"=r."userId" AND m."workspaceId"=r."workspaceId"
+            AND m."issueId" IS NOT DISTINCT FROM r."issueId"
+        ))
+      UNION
+      SELECT ${LINK_FIELDS}
+      FROM linked p JOIN ${agentRuns} r ON ${LINKED_NEIGHBOR}
+      WHERE ${expectedThreadId}::uuid IS NULL OR p.thread_id IS NULL OR p.thread_id=${expectedThreadId}::uuid
+    ), bounded AS MATERIALIZED (
+      SELECT * FROM linked LIMIT ${MIXED_LINK_LIMIT + 1}
+    )
+    SELECT b.id, b.thread_id AS "threadId", t.id AS "ownedThreadId", b."retryOf", b."continuesRunId", b.origin
+    FROM bounded b
+    LEFT JOIN ${threads} t ON t.id=b.thread_id AND t.owner_id=${owner.ownerId} AND t.workspace_id=${owner.workspaceId}`)
+  const bindings = new Set<string>()
+  for (const row of rows) {
+    if (row.threadId === null) continue
+    if (row.ownedThreadId !== row.threadId || (expectedThreadId !== null && row.threadId !== expectedThreadId)) {
+      return { kind: 'denied' }
+    }
+    bindings.add(row.threadId)
+  }
+  if (bindings.size > 1) return { kind: 'denied' }
+  if (rows.length > MIXED_LINK_LIMIT) return { kind: 'limit' }
+  const [threadId] = bindings
+  if (!threadId) return { kind: expectedThreadId ? 'denied' : 'legacy' }
+  if (!hasOneAcyclicRoot(rows)) return { kind: 'denied' }
+  const runIds = rows.map(row => row.id)
+  const binding = await uniqueThreadBinding(q, owner, runIds, anchorId)
+  return binding?.id === threadId ? { kind: 'bound', runIds, threadId } : { kind: 'denied' }
 }
 
 /** Read the exact retained chunk together with persisted ownership. Only an
