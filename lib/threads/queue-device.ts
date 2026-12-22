@@ -20,7 +20,7 @@ import { withRequestedEffort } from '../task-run-settings'
 import { captureTraceContext } from '../tracing/context'
 import { threadModelHarness } from '../model-order-plan'
 import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
-import { StandaloneModelNotOffered, type StandaloneAdmission } from './standalone-input'
+import { StandaloneModelNotOffered, StandaloneReviewModelUnconfirmed, type StandaloneAdmission } from './standalone-input'
 
 async function deviceAgent(client: PoolClient, input: StandaloneAdmission, deviceId: string, agentId?: string) {
   const [device] = await db.select({ harnesses: devices.harnesses }).from(devices).where(and(
@@ -54,6 +54,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
     'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true,
       ...(input.review && model ? { confirmExplicitCatalogueRefusal: true } : {}) })
+  if (target.kind === 'none' && target.catalogueRefusal === 'unconfirmed') throw new StandaloneReviewModelUnconfirmed()
   if (target.kind === 'none' && target.catalogueRefusal) throw new StandaloneModelNotOffered()
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||

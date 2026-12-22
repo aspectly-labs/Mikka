@@ -4,6 +4,8 @@ import type { ModelSpeedMode } from './model-routing'
 export interface ModelToggle { enabled: boolean; fresh: boolean; manual: boolean }
 export interface ModelSettings {
   refreshedAt?: string | null
+  /** Server-only observation from a revision-fenced, complete API-key refresh. */
+  catalogueComplete?: true
   autoEnable: boolean
   models: Record<string, ModelToggle>
   /** Server-discovered speed modes per model id (from provider /models capability metadata). */

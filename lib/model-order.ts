@@ -339,25 +339,21 @@ export async function readOrder(query: Query, scope: OrderScope, candidates?: (O
 
 export { dispatchOrder } from './model-order-plan'
 
-/** Confirm absence only from the same authorized sources as dispatch. A
- * current empty subscription response is evidence; a stale epoch, failed
- * key refresh or empty key projection is not. No catalogue calls are made. */
+/** Subscription caches can survive a failed same-revision refresh. They
+ * are useful for selecting a positive route, never for proving removal. */
 export async function providerModelCatalogue(query: Query, scope: OrderScope, wanted: Pick<OrderEntry, 'harness' | 'model'>, source?: StoredEntry['source']) {
+  if (source?.kind === 'subscription') return 'unconfirmed'
   const { apiKeyCatalogueOmissions } = await import('./model-api-keys')
   const { memberCredentialsAllowedSql } = await import('./personal-policy')
   const [keys, subscriptions] = await Promise.all([
-    source?.kind === 'subscription' ? [] : apiKeyCatalogueOmissions(query, scope.ownerId, scope.workspaceId, wanted, source?.keyId),
-    source?.kind === 'api_key' ? { rows: [] } : query.query<{ omits: boolean }>(
-      `SELECT CASE WHEN "modelCatalog"->>'revision' IS DISTINCT FROM epoch::text
-                    OR jsonb_typeof("modelCatalog"->'models') IS DISTINCT FROM 'array' THEN false
-                   ELSE NOT ("modelCatalog"->'models' ? $4) END AS omits
-         FROM byos_connections WHERE "ownerId"=$1 AND provider=$3
+    apiKeyCatalogueOmissions(query, scope.ownerId, scope.workspaceId, wanted, source?.keyId),
+    source?.kind === 'api_key' ? { rowCount: 0 } : query.query(
+      `SELECT 1 FROM byos_connections WHERE "ownerId"=$1 AND provider=$3
           AND state='connected' AND paused=false AND "removedAt" IS NULL
-          AND ($5::uuid IS NULL OR id=$5) AND ${memberCredentialsAllowedSql('$2')}`,
-      [scope.ownerId, scope.workspaceId, wanted.harness === 'codex' ? 'codex' : 'claude', wanted.model, source?.connectionId ?? null]),
+          AND ${memberCredentialsAllowedSql('$2')} LIMIT 1`,
+      [scope.ownerId, scope.workspaceId, wanted.harness === 'codex' ? 'codex' : 'claude']),
   ])
-  const evidence = [...keys, ...subscriptions.rows.map(row => row.omits)]
-  return !evidence.length ? 'unconfigured' : evidence.every(Boolean) ? 'absent' : 'unconfirmed'
+  return !subscriptions.rowCount && keys.length > 0 && keys.every(Boolean) ? 'absent' : 'unconfirmed'
 }
 
 export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal, credentialOwnerId?: string) => Promise<void>

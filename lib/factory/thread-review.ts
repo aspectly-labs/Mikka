@@ -16,7 +16,7 @@ import { factoryEventId } from './event-id'
 import { executionRouteForRun, recordExecutionRoute } from './execution-route'
 import { addFactoryAttempt } from './initial-route'
 import { writeTransaction } from '../operations/write-transaction'
-import { StandaloneModelNotOffered } from '../threads/standalone-input'
+import { REVIEW_MODEL_CATALOGUE_UNCONFIRMED, StandaloneModelNotOffered } from '../threads/standalone-input'
 
 /** The ordinary Factory recovery loop calls this for a pending review, just
  * as it starts other Factory stages. The admitted producer selects the
@@ -53,7 +53,8 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         await recordExecutionRoute(tx,{taskId:task.id,attemptId:task.attemptId},executionRouteForRun({ deviceKind:producer.deviceKind,harness:run.harness }))
         await tx.query(`UPDATE factory_attempts SET status='running',"runId"=$2,"candidateId"=$3 WHERE id=$1`,
           [task.attemptId,runId,task.candidateId])
-        await tx.query(`UPDATE factory_tasks SET status='running',revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id])
+        await tx.query(`UPDATE factory_tasks SET status='running',reason=CASE WHEN reason=$2 THEN $3 ELSE reason END,
+          revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id,REVIEW_MODEL_CATALOGUE_UNCONFIRMED,'Independent review is running.'])
         await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)', [
           task.id, factoryEventId('dispatch-v2',task.attemptId), JSON.stringify({ stage:'review', candidateId:task.candidateId }), JSON.stringify({runId})])
         await threadChanged(tx,producerRunId)

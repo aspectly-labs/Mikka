@@ -74,7 +74,7 @@ export const updateApiKeyInput = z.strictObject({
 export type UpdateApiKeyInput = z.infer<typeof updateApiKeyInput>
 
 export type ApiKeyVerifyResult =
-  | { ok: true; models: string[]; speedModes?: Record<string, readonly ModelSpeedMode[]> }
+  | { ok: true; models: string[]; speedModes?: Record<string, readonly ModelSpeedMode[]>; catalogueComplete?: true }
   | { ok: false; code: 'invalid' | 'unavailable' }
 
 /** Whose key it is: one person's, or one workspace's (decision 2026-11-27-1740). Never both. */
@@ -117,6 +117,18 @@ export async function checkBaseUrl(raw: string, env: Env = runtimeEnv(), resolve
 const defaultResolve = (host: string) => lookup(host, { all: true }).then(rows => rows.map(row => row.address), () => [])
 
 /** GET the provider's model list with the key. Reads nothing else, creates nothing, costs nothing. */
+/** Existing requests always read the first page. A short list alone is
+ * never absence evidence, and advertised pagination always wins. */
+function isCompleteModelPage(body: Record<string, unknown>, response: Response, target: { auth: ApiKeyProtocol; modelsUrl: string }) {
+  if ([...new URL(target.modelsUrl).searchParams.keys()].some(param => param !== 'limit' && param !== 'pageSize')) return false
+  if (response.status !== 200 || ['link', 'content-range', 'x-pagination', 'x-next-page', 'x-next-cursor', 'x-continuation-token', 'x-has-more']
+    .some(header => Boolean(response.headers.get(header)))) return false
+  if ([body.has_more, body.hasMore].some(value => value !== undefined && value !== false)) return false
+  if ([body.nextPageToken, body.next_page_token, body.next_page, body.nextPage, body.next_cursor, body.nextCursor, body.next,
+    body.continuationToken, body.continuation_token].some(value => value != null && value !== '' && value !== false)) return false
+  return body.has_more === false || body.hasMore === false || (target.auth === 'gemini' && body.nextPageToken === '')
+}
+
 export async function verifyApiKey(
   target: { modelsUrl: string; auth: ApiKeyProtocol; customHeaders?: Record<string, string> },
   apiKey: string,
@@ -136,29 +148,33 @@ export async function verifyApiKey(
     if (!response.ok) { void response.body?.cancel().catch(() => {}); return { ok: false, code: 'unavailable' } }
     const text = await response.text()
     if (text.length > MAX_BODY) return { ok: false, code: 'unavailable' }
-    const body = JSON.parse(text) as { data?: unknown; models?: unknown }
+    const body = JSON.parse(text) as Record<string, unknown>
+    const terminalPage = isCompleteModelPage(body,response,target)
     if (target.auth === 'gemini') {
       if (!Array.isArray(body.models)) return { ok: false, code: 'unavailable' }
       const seen = new Set<string>()
       const models: string[] = []
+      let valid = true
       for (const item of body.models) {
         const rawName = item && typeof item === 'object' ? (item as { name?: unknown }).name : undefined
-        if (typeof rawName !== 'string') continue
+        if (typeof rawName !== 'string') { valid = false; continue }
         const normalized = rawName.trim().replace(/^models\//, '')
-        if (!modelId.safeParse(normalized).success || seen.has(normalized)) continue
+        if (!modelId.safeParse(normalized).success) { valid = false; continue }
+        if (seen.has(normalized)) continue
         seen.add(normalized)
         models.push(normalized)
         if (models.length >= MAX_MODELS) break
       }
-      return { ok: true, models }
+      return { ok: true, models, ...(terminalPage && valid && body.models.length < MAX_MODELS ? { catalogueComplete: true } : {}) }
     }
     if (!Array.isArray(body.data)) return { ok: false, code: 'unavailable' }
     const seen = new Set<string>()
     const models: string[] = []
     const speedModes: Record<string, readonly ModelSpeedMode[]> = {}
+    let valid = true
     for (const item of body.data) {
       const id = item && typeof item === 'object' ? (item as { id?: unknown }).id : undefined
-      if (typeof id !== 'string' || !modelId.safeParse(id).success) continue
+      if (typeof id !== 'string' || !modelId.safeParse(id).success) { valid = false; continue }
       const trimmed = id.trim()
       if (seen.has(trimmed)) continue
       seen.add(trimmed)
@@ -167,7 +183,8 @@ export async function verifyApiKey(
       if (advertised !== undefined) speedModes[trimmed] = advertised
       if (models.length >= MAX_MODELS) break
     }
-    return Object.keys(speedModes).length ? { ok: true, models, speedModes } : { ok: true, models }
+    return { ok: true, models, ...(Object.keys(speedModes).length ? { speedModes } : {}),
+      ...(terminalPage && valid && body.data.length < MAX_MODELS ? { catalogueComplete: true } : {}) }
   } catch { return { ok: false, code: 'unavailable' } }
 }
 
@@ -372,7 +389,7 @@ export async function addApiKey(query: Query, ownerInput: string | ApiKeyOwner, 
   // The conflict target is the row id; the WHERE keeps a rotation inside the same owner.
   const { rows: [row] } = await query.query<Row>(`INSERT INTO model_api_keys (id,"ownerId","workspaceId","addedBy",provider,name,"baseUrl",protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi","modelSettings","customHeaders")
     VALUES ($1,$2,$3::uuid,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15::jsonb,$17::jsonb)
-    ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,"baseUrl"=EXCLUDED."baseUrl",protocol=EXCLUDED.protocol,ciphertext=EXCLUDED.ciphertext,iv=EXCLUDED.iv,"keyVersion"=EXCLUDED."keyVersion",last4=EXCLUDED.last4,models=EXCLUDED.models,"modelsError"=NULL,"responsesApi"=EXCLUDED."responsesApi","modelSettings"=${SURGICAL_SPEED_MODES_SQL('$16', 'model_api_keys.')},"customHeaders"=EXCLUDED."customHeaders",daybreak=NULL,"updatedAt"=now()
+    ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,"baseUrl"=EXCLUDED."baseUrl",protocol=EXCLUDED.protocol,ciphertext=EXCLUDED.ciphertext,iv=EXCLUDED.iv,"keyVersion"=EXCLUDED."keyVersion",last4=EXCLUDED.last4,models=EXCLUDED.models,"modelsError"=NULL,"responsesApi"=EXCLUDED."responsesApi","modelSettings"=(${SURGICAL_SPEED_MODES_SQL('$16', 'model_api_keys.')}) - 'catalogueComplete',"customHeaders"=EXCLUDED."customHeaders",daybreak=NULL,"updatedAt"=now()
     WHERE model_api_keys."ownerId" IS NOT DISTINCT FROM EXCLUDED."ownerId" AND model_api_keys."workspaceId" IS NOT DISTINCT FROM EXCLUDED."workspaceId"
     RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
   [id, personal ? owner.userId : null, personal ? null : owner.workspaceId, personal ? null : options.addedBy ?? null, parsed.provider, name, baseUrl, protocol,
@@ -441,7 +458,7 @@ export async function updateApiKey(query: Query, ownerInput: string | ApiKeyOwne
       throw error
     }
     const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys
-      SET name=$3,"baseUrl"=$4,protocol=$5,ciphertext=$6,iv=$7,"keyVersion"=$8,last4=$9,models=$10::jsonb,"modelsError"=$11,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$12')},"customHeaders"=$13::jsonb,daybreak=NULL,"updatedAt"=now()
+      SET name=$3,"baseUrl"=$4,protocol=$5,ciphertext=$6,iv=$7,"keyVersion"=$8,last4=$9,models=$10::jsonb,"modelsError"=$11,"modelSettings"=(${SURGICAL_SPEED_MODES_SQL('$12')}) - 'catalogueComplete',"customHeaders"=$13::jsonb,daybreak=NULL,"updatedAt"=now()
       WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
     [id, where.value, nextName, nextBaseUrl, nextProtocol, sealed.ciphertext, sealed.iv, sealed.keyVersion, parsed.apiKey.slice(-4), JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])
     if (!saved) throw new WorkspaceError('apiKeyNotFound')
@@ -449,14 +466,15 @@ export async function updateApiKey(query: Query, ownerInput: string | ApiKeyOwne
   }
   if (needsVerify) {
     const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys
-      SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$8')},"customHeaders"=$9::jsonb,"updatedAt"=now()
+      SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"modelSettings"=(${SURGICAL_SPEED_MODES_SQL('$8')}) - 'catalogueComplete',"customHeaders"=$9::jsonb,"updatedAt"=now()
       WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
     [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])
     if (!saved) throw new WorkspaceError('apiKeyNotFound')
     return view(saved)
   }
   const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys
-    SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"customHeaders"=$8::jsonb,"updatedAt"=now()
+    SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"customHeaders"=$8::jsonb,
+      "modelSettings"="modelSettings" - 'catalogueComplete',"updatedAt"=now()
     WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
   [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, customHeadersJson])
   if (!saved) throw new WorkspaceError('apiKeyNotFound')
@@ -482,17 +500,25 @@ export async function refreshApiKeyModels(query: Query, ownerInput: string | Api
   const result: ApiKeyVerifyResult = reachable ? await verifyApiKey(modelsTarget(row), apiKey, options.fetch) : { ok: false, code: 'unavailable' }
   const models = result.ok ? (result.models.length || row.provider !== 'custom' ? result.models : row.models) : row.models
   const responsesApi = result.ok ? true : row.responsesApi
-  if (result.ok) {
-    const speedJson = speedModesJson(result.speedModes)
-    const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=NULL,"responsesApi"=$4,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$5')},"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-      [id, where.value, JSON.stringify(models), responsesApi, speedJson])
-    if (!saved) throw new WorkspaceError('apiKeyNotFound')
-    return view(saved)
-  }
-  const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=$4,"responsesApi"=$5,"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-    [id, where.value, JSON.stringify(models), result.code, responsesApi])
-  if (!saved) throw new WorkspaceError('apiKeyNotFound')
-  return view(saved)
+  // An in-flight read is evidence for the exact key row it opened, not a
+  // replacement with the same id. Never overwrite a newer observation.
+  const speedSql = SURGICAL_SPEED_MODES_SQL('$5')
+  const saved = result.ok
+    ? await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=NULL,"responsesApi"=$4,
+       "modelSettings"=CASE WHEN $6::boolean
+         THEN jsonb_set(COALESCE((${speedSql}), '{"autoEnable":false,"models":{}}'::jsonb), '{catalogueComplete}', 'true'::jsonb)
+         ELSE (${speedSql}) - 'catalogueComplete' END, "updatedAt"=now()
+       WHERE id=$1 AND ${where.column}=$2 AND xmin::text=$7 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
+      [id, where.value, JSON.stringify(models), responsesApi, speedModesJson(result.speedModes),
+        result.catalogueComplete === true && result.models.length > 0, row.catalogueRevision])
+    : await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=$4,"responsesApi"=$5,
+       "modelSettings"="modelSettings" - 'catalogueComplete',"updatedAt"=now()
+       WHERE id=$1 AND ${where.column}=$2 AND xmin::text=$6 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
+      [id, where.value, JSON.stringify(models), result.code, responsesApi, row.catalogueRevision])
+  const current = saved.rows[0] ?? (await query.query<Row>(`SELECT ${COLUMNS},${EXTRA_COLUMNS} FROM model_api_keys
+    WHERE id=$1 AND ${where.column}=$2`, [id, where.value])).rows[0]
+  if (!current) throw new WorkspaceError('apiKeyNotFound')
+  return view(current)
 }
 
 export interface ApiKeyDaybreakRefreshResult {
@@ -733,8 +759,7 @@ export async function apiKeyCatalogueOmissions(query: Query, userId: string, wor
   wanted: { harness: ApiKeyHarness; model: string }, selectedKeyId?: string) {
   return (await workspaceKeyRows(query, userId, workspaceId, selectedKeyId))
     .filter(row => gatewayKeyHarnesses(row).includes(wanted.harness))
-    .map(row => row.modelsError === null && Boolean(row.modelSettings?.refreshedAt) &&
-      row.models.length > 0 && row.models.length < MAX_MODELS && !row.models.includes(wanted.model))
+    .map(row => row.modelsError === null && row.modelSettings?.catalogueComplete === true && !row.models.includes(wanted.model))
 }
 
 /**
@@ -759,7 +784,9 @@ export async function usableApiKeys(query: Query, userId: string, workspaceId: s
 }
 
 async function openKey(query: Query, keyId: string, env: Env, forRun = false) {
-  const { rows: [row] } = await query.query<Row & { ciphertext: string; iv: string; keyVersion: number }>(`SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS},ciphertext,iv,"keyVersion" FROM model_api_keys WHERE id=$1`, [keyId])
+  const { rows: [row] } = await query.query<Row & { ciphertext: string; iv: string; keyVersion: number; catalogueRevision: string }>(
+    `SELECT ${COLUMNS},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",${EXTRA_COLUMNS},ciphertext,iv,"keyVersion",xmin::text AS "catalogueRevision"
+     FROM model_api_keys WHERE id=$1`, [keyId])
   if (!row) throw new WorkspaceError('apiKeyNotFound')
   if (forRun && row.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
   try { return { row, apiKey: openSecret(row, keyAad(row.id, row), env) } } catch (error) {

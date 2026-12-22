@@ -20,9 +20,9 @@ export async function creditsModelOffered(model: string, ownerId?: string): Prom
   return (await creditsModels(ownerId)).some(item => item.id === model)
 }
 
-/** The configured self-hosted default remains an alias, not a catalogue ID
- * that the Gateway has to return. Lost metadata cannot reject a credits pick. */
-export async function creditsModelConfirmedMissing(model: string) {
-  if (model === SELF_HOSTED_DEFAULT_CATALOG_ID) return false
-  return (await import('./model-catalog-server')).cachedGatewayCatalogueOmits(model)
+/** A review should retry an unknown credits route, not try billing on a
+ * syntactic model ID. Its local default alias has a separate positive proof. */
+export async function creditsModelKnownOffered(model: string, ownerId: string) {
+  if (!isCloudEdition() && model === SELF_HOSTED_DEFAULT_CATALOG_ID) return creditsModelOffered(model, ownerId)
+  return (await import('./model-catalog-server')).cachedGatewayCatalogueOffers(model)
 }

@@ -122,6 +122,36 @@ test('verifyApiKey sends protocol-specific auth headers, parses models, and forw
   assert.equal(seen[3].headers['X-Project'], 'p1')
 })
 
+test('model-list discovery does not mistake a partial, malformed or cursor-selected page for a full catalogue', async () => {
+  const key = fakeSecret('catalogue')
+  const anthropic = {modelsUrl:'https://anth.example.com/v1/models?limit=100',auth:'anthropic' as const}
+  const gemini = {modelsUrl:'https://gem.example.com/v1beta/models',auth:'gemini' as const}
+  const list = {data:[{id:'fixture-model-a'}]}
+  const googleList = {models:[{name:'models/fixture-model-a'}]}
+  const cases = [
+    {target:anthropic,body:{...list,has_more:false},complete:true},
+    {target:anthropic,body:{...list,has_more:true,last_id:'opaque-continuation'},complete:undefined},
+    {target:anthropic,body:list,complete:undefined},
+    {target:anthropic,body:{...list,has_more:false},headers:{link:'<https://anth.example.com/v1/models?after_id=token>; rel="next"'},complete:undefined},
+    {target:{...anthropic,modelsUrl:anthropic.modelsUrl+'&after_id=token'},body:{...list,has_more:false},complete:undefined},
+    {target:anthropic,body:{data:[...list.data,{id:42}],has_more:false},complete:undefined},
+    {target:anthropic,body:{data:Array.from({length:205},(_,index)=>({id:'fixture-'+index})),has_more:false},complete:undefined},
+    {target:gemini,body:{...googleList,nextPageToken:'opaque-continuation'},complete:undefined},
+    {target:gemini,body:{...googleList,nextPageToken:''},complete:true},
+    {target:gemini,body:googleList,complete:undefined},
+  ] as const
+  for (const {target,body,complete,...extra} of cases) {
+    let requests = 0
+    const result = await verifyApiKey(target,key,async () => {
+      requests++
+      return Response.json(body,{headers:'headers' in extra ? extra.headers : undefined})
+    })
+    assert.equal(result.ok,true)
+    assert.equal(result.ok && result.catalogueComplete,complete)
+    assert.equal(requests,1,'existing discovery does not follow provider continuations')
+  }
+})
+
 test('detectApiKeyProtocol enforces SSRF checks and rejects invalid customHeaders before any fetch', async () => {
   const key = fakeSecret('ssrf')
   let calls = 0

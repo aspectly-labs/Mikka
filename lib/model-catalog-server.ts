@@ -10,10 +10,10 @@ const FAILED_RETRY_MS = 10 * 60 * 1000
 let cached: { at: number; models: CatalogModel[]; live: boolean } | null = null
 let pending: Promise<CatalogModel[]> | null = null
 
-/** Only the fresh, successful Gateway list can prove absence. Never make a
- * request to distinguish an omission from the shipped or stale fallback. */
-export function cachedGatewayCatalogueOmits(model: string, now = Date.now()) {
-  return Boolean(cached?.live && now - cached.at < TTL_MS && !cached.models.some(entry => entry.id === model))
+/** Positive routing evidence only: fallback and omitted models cannot
+ * authorize a credits run or prove permanent absence. Never refresh here. */
+export function cachedGatewayCatalogueOffers(model: string, now = Date.now()) {
+  return Boolean(cached?.live && now - cached.at < TTL_MS && cached.models.some(entry => entry.id === model && entry.pricing))
 }
 
 /**

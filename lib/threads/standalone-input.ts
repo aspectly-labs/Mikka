@@ -35,6 +35,13 @@ export class StandaloneModelNotOffered extends ActionFailureError {
   constructor() { super('threadModelUnavailable') }
 }
 
+export const REVIEW_MODEL_CATALOGUE_UNCONFIRMED =
+  'Could not confirm the workspace Code review model. Refresh Models & Subscriptions or choose an available model in Settings > Review config.'
+
+export class StandaloneReviewModelUnconfirmed extends ActionFailureError {
+  constructor() { super('threadModelUnavailable') }
+}
+
 export type StandaloneAdmission = {
   userId: string
   workspaceId: string

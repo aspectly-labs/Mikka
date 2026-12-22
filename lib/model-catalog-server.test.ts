@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
-import { cachedGatewayCatalogueOmits, modelCatalog, resetModelCatalogForTests } from './model-catalog-server'
+import { cachedGatewayCatalogueOffers, modelCatalog, resetModelCatalogForTests } from './model-catalog-server'
 import { CATALOG_SNAPSHOT } from './model-catalog'
 
 const live = { data: [
@@ -48,17 +48,19 @@ test('an unreachable Gateway answers with the shipped snapshot and is tried agai
   assert.equal(recovered.length, 2)
 })
 
-test('only a fresh successful Gateway snapshot proves that a model is absent', async () => {
-  const retired = 'acme/retired-tool-model'
-  assert.equal(cachedGatewayCatalogueOmits(retired,0),false)
-  await modelCatalog(answer(live),0)
-  assert.equal(cachedGatewayCatalogueOmits(retired,0),true)
-  assert.equal(cachedGatewayCatalogueOmits('acme/tool-model',0),false)
+test('only a fresh successful Gateway snapshot with a priced entry proves a credits offer', async () => {
+  const offered = 'acme/tool-model'
+  const unpriced = {id:'acme/unpriced-tool',type:'language',tags:['tool-use']}
+  assert.equal(cachedGatewayCatalogueOffers(offered,0),false)
+  await modelCatalog(answer({data:[...live.data,unpriced]}),0)
+  assert.equal(cachedGatewayCatalogueOffers(offered,0),true)
+  assert.equal(cachedGatewayCatalogueOffers(unpriced.id,0),false)
+  assert.equal(cachedGatewayCatalogueOffers('acme/retired-tool-model',0),false)
   const expiredAt = 25*60*60*1000
-  assert.equal(cachedGatewayCatalogueOmits(retired,expiredAt),false)
+  assert.equal(cachedGatewayCatalogueOffers(offered,expiredAt),false)
   await modelCatalog(answer({ error:'down' },503),expiredAt)
-  assert.equal(cachedGatewayCatalogueOmits(retired,expiredAt),false)
-  assert.equal(reads,2,'reading omission evidence must not refresh the Gateway')
+  assert.equal(cachedGatewayCatalogueOffers(offered,expiredAt),false)
+  assert.equal(reads,2,'checking an offer must not refresh the Gateway')
 })
 
 test('catalog read failures log only cause name and code, never raw error messages', async () => {

@@ -64,7 +64,8 @@ function saveWatchdogReceipt(tx: Pick<PoolClient, 'query'>, task: WatchdogBindin
 /** A transient failure is a scheduling observation, not a work transition.
  * Pin it to the unchanged attempt and leave the exact work eligible once its
  * dependencies return. Overlapping sweeps share the same backoff receipt. */
-async function deferThreadWatchdogFailure(pool: Pool, work: ThreadWatchdogCandidate, now: Date) {
+async function deferThreadWatchdogFailure(pool: Pool, work: ThreadWatchdogCandidate, now: Date,
+  reviewCatalogue?: { reason: string; producerRunId: string }) {
   const { writeTransaction } = await import('../operations/write-transaction')
   await writeTransaction(pool, async tx => {
     const { rowCount } = await tx.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a
@@ -78,6 +79,11 @@ async function deferThreadWatchdogFailure(pool: Pool, work: ThreadWatchdogCandid
     if (prior?.result.nextAt && Date.parse(prior.result.nextAt) > now.getTime()) return
     const tries = Math.min(WATCHDOG_MAX_RECOVERIES + 1, (prior?.result.tries ?? 0) + 1)
     await saveWatchdogReceipt(tx, work, { action: 'thread_recovery_failed', tries, observedAt: now.toISOString(), nextAt: watchdogRetryAt(now, tries) })
+    if (reviewCatalogue) {
+      const changed = await tx.query(`UPDATE factory_tasks SET reason=$2,revision=revision+1
+        WHERE id=$1 AND reason IS DISTINCT FROM $2`, [work.id,reviewCatalogue.reason])
+      if (changed.rowCount) await (await import('../live/panels')).threadChanged(tx,reviewCatalogue.producerRunId)
+    }
   })
 }
 
@@ -143,10 +149,14 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         const { writeTransaction } = await import('../operations/write-transaction')
         const { settleFactoryThreadWork } = await import('./thread-work')
         if (await writeTransaction(pool, tx => settleFactoryThreadWork(tx, candidate.userId, candidate.runId))) counts.recovered++
-      } catch {
+      } catch (error) {
         counts.failed++
-        try { await deferThreadWatchdogFailure(pool, candidate, now) }
-        catch { console.warn('Could not defer Factory Thread recovery', { code: 'factory_thread_watchdog_defer_failed' }) }
+        try {
+          const { REVIEW_MODEL_CATALOGUE_UNCONFIRMED, StandaloneReviewModelUnconfirmed } = await import('../threads/standalone-input')
+          const reviewCatalogue = candidate.candidateRunId && error instanceof StandaloneReviewModelUnconfirmed
+            ? { producerRunId:candidate.candidateRunId,reason:REVIEW_MODEL_CATALOGUE_UNCONFIRMED } : undefined
+          await deferThreadWatchdogFailure(pool, candidate, now, reviewCatalogue)
+        } catch { console.warn('Could not defer Factory Thread recovery', { code: 'factory_thread_watchdog_defer_failed' }) }
       }
       continue
     }
