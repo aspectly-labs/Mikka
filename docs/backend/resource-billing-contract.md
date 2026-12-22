@@ -31,10 +31,10 @@ Shared Workspace 的 `activeHumanLimit` 为 `null`。Personal Workspace 仍只�
 | `recurring` | 每 1 个月，`usage_type: licensed` |
 | `metadata.mikka_billing_model` | `resource_v1` |
 | `metadata.mikka_plan` | `pro` 或 `enterprise` |
-| `metadata.mikka_monthly_points` | 0–100,000,000 的十进制整数。新购套餐须明确配置（包括 0）；只有显式设为 `at_cost_v1` 才可省略并使用 `unit_amount` |
+| `metadata.mikka_monthly_points` | 0–100,000,000 的十进制整数。新购套餐须明确配置并等于 `unit_amount`；只有显式设为 `at_cost_v1` 才可省略并使用 `unit_amount` |
 | `metadata.mikka_seat_model` | 可选，`per_workspace`（默认）或 `per_seat` |
 
-套餐月费取 Stripe Price 的 `unit_amount`，不在应用里另存一份价格表。包含额度由同一个 Price 的 `mikka_monthly_points` 配置：例如工作区月费 $20、含 $15 额度，用 `unit_amount=2000`、`mikka_monthly_points=1500`，不要标为 `at_cost_v1`。目前按席位的增席补额仍按净实付款 1:1；新售按席位的 Price 不允许价格与额度不一致。已购历史 Price 的缺省解释保持不变。
+套餐月费取 Stripe Price 的 `unit_amount`，不在应用里另存一份价格表。包含额度由同一个 Price 的 `mikka_monthly_points` 配置：例如工作区月费 $20、含 $20 额度，用 `unit_amount=2000` 和 `mikka_monthly_points=2000`，或者在 Stripe 显式标为 `at_cost_v1`。这不改变当前套餐 1:1 定价政策；已购历史 Price 的额度及缺省解释保持不变。
 
 没有配置或者验证失败时，返回 `billingResourcePlanUnavailable`。不能用昵称猜测套餐、复用旧每席位 Price 或在应用启动时创建价格。年度计划需要独立的按月授额合同，不得把一年的付款误当成一份月度额度。归档 Price 不影响其已付费订阅的付款期间。
 

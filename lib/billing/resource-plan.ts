@@ -31,9 +31,9 @@ export function resourcePrice(raw: unknown, configuredId: string, options: { req
     throw new Error('billing_resource_price_invalid')
   }
   const monthlyPoints = configuredAllowance ?? price.unit_amount
-  // Existing seat proration grants net Stripe payment 1:1. Do not sell a
-  // differently priced seat allowance until that contract supports it.
-  if ((atCost || (!historical && seatModel === 'per_seat')) && monthlyPoints !== price.unit_amount) {
+  // Stripe authors both values; new sales retain the existing 1:1 policy.
+  // Do not retroactively reprice a previously accepted subscription.
+  if ((atCost || !historical) && monthlyPoints !== price.unit_amount) {
     throw new Error('billing_resource_price_invalid')
   }
   return { id: price.id, plan: price.metadata.mikka_plan, monthlyPoints, seatModel,

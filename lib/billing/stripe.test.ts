@@ -48,15 +48,17 @@ test('a resource price requires configured identity and explicit resource metada
   assert.throws(() => resourcePrice({ ...price, recurring: { ...price.recurring, interval: 'year' } }, price.id))
 })
 
-test('new offers use distinct Stripe price and allowance, without guessing missing metadata', () => {
+test('new offers require Stripe-authored 1:1 allowance and retain historical compatibility', () => {
   const metadata = { mikka_billing_model: 'resource_v1', mikka_plan: 'pro' }
   const price = { id: 'price_configured_allowance', active: true, currency: 'usd', type: 'recurring',
     billing_scheme: 'per_unit', unit_amount: 2000,
     recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }, metadata }
-  const priced = resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '1500' } }, price.id)
+  const priced = resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '2000' } }, price.id)
   assert.equal(priced.amountCents, 2000)
-  assert.equal(priced.monthlyPoints, 1500)
-  assert.equal(resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '0' } }, price.id).monthlyPoints, 0)
+  assert.equal(priced.monthlyPoints, 2000)
+  assert.throws(() => resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '0' } }, price.id), /billing_resource_price_invalid/)
+  assert.throws(() => resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '1500' } }, price.id), /billing_resource_price_invalid/)
+  assert.equal(resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '1500' } }, price.id, { requireActive: false }).monthlyPoints, 1500)
   assert.throws(() => resourcePrice(price, price.id), /billing_resource_price_invalid/)
   assert.throws(() => resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '1500', mikka_seat_model: 'per_seat' } }, price.id), /billing_resource_price_invalid/)
   assert.equal(resourcePrice({ ...price, active: false }, price.id, { requireActive: false }).monthlyPoints, 2000)
