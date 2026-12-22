@@ -851,7 +851,7 @@ test('Factory review routing retains one observed payer and its compatible Agent
   const { resolveModelDispatch, bindAgentToConnection } = await import('../lib/model-dispatch')
   const keys = await import('../lib/model-api-keys')
   const { changeEnabledModels } = await import('../lib/enabled-models')
-  const { readOrder } = await import('../lib/model-order')
+  const { providerModelCatalogue, readOrder } = await import('../lib/model-order')
   const { matchesModelRouteOffer } = await import('../lib/model-route-offer')
   const { runCredentialSource } = await import('../lib/run-credential-source')
   type Policy = NonNullable<NonNullable<Parameters<typeof resolveModelDispatch>[5]>['reviewRoute']>
@@ -996,6 +996,53 @@ test('Factory review routing retains one observed payer and its compatible Agent
     assert.equal(literal.kind === 'cloud' && literal.model,bare)
     assert.deepEqual(literal.kind === 'cloud' && literal.entry.source,{kind:'api_key',keyId:alternate.id},
       'when the same payer advertises the existing cloud spelling it can resume without translation')
+  })
+
+  await t.test('an unpinned stale preference needs complete eligible-cohort evidence', async () => {
+    const scope = await actor(), payer = route()
+    const original = await add(scope.ownerId,'anthropic',[model])
+    const other = await add(scope.ownerId,'anthropic',['claude-haiku-5-5'])
+    const unrelated = await add(scope.ownerId,'openai',['gpt-fixture-unrelated'])
+    const seat = randomUUID()
+    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject",paused)
+      VALUES ($1,$2,$3,'claude','connected',1,$4,$5,$4,true)`,[seat,scope.ownerId,scope.workspaceId,`fixture-${seat}`,'a'.repeat(64)])
+    await pool.query('UPDATE model_order_settings SET customized=true WHERE "ownerId"=$1',[scope.ownerId])
+    const saveOrder = () => pool.query(`INSERT INTO model_order_entries (id,"ownerId","workspaceId",harness,model,"sourceKind","sourceId",position)
+      VALUES ($1,$2,$3,'claude_code',$4,'api_key',$5,0)`,[randomUUID(),scope.ownerId,scope.workspaceId,model,original.id])
+    await saveOrder()
+    const selection = () => decide(scope,model,payer,{harness:'claude_code',ready:true})
+    const fresh = () => decide(scope,model,route(),{harness:'claude_code',ready:true})
+    const first = await selection()
+    assert.equal(first.kind,'cloud')
+    assert.deepEqual(payer.pinned?.source,{kind:'api_key',keyId:original.id})
+
+    await keys.refreshApiKeyModels(pool,scope.ownerId,original.id,{env:process.env,fetch:models(['claude-haiku-5-5'])})
+    await keys.refreshApiKeyModels(pool,scope.ownerId,other.id,{env:process.env,fetch:models(['claude-haiku-5-5'],true)})
+    const wanted = {harness:'claude_code' as const,model}
+    assert.equal(await providerModelCatalogue(pool,scope,wanted,{kind:'api_key',keyId:original.id}),'absent')
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'unconfirmed')
+    assert.equal((await readOrder(pool,scope)).entries[0]?.model,model,'the exact stale preference is still stored')
+    const pending = await fresh()
+    assert.equal(pending.kind === 'none' && pending.catalogueRefusal,'unconfirmed')
+    const pinned = await selection()
+    assert.equal(pinned.kind === 'none' && pinned.catalogueRefusal,'unconfirmed')
+    assert.deepEqual(payer.pinned?.source,{kind:'api_key',keyId:original.id})
+
+    await pool.query('DELETE FROM model_order_entries WHERE "ownerId"=$1',[scope.ownerId])
+    const noPreference = await fresh()
+    assert.equal(noPreference.kind === 'none' && noPreference.catalogueRefusal,'unconfirmed','incomplete native authority never permits credits')
+    await saveOrder()
+
+    await keys.refreshApiKeyModels(pool,scope.ownerId,other.id,{env:process.env,fetch:models(['claude-haiku-5-5'])})
+    await keys.refreshApiKeyModels(pool,scope.ownerId,unrelated.id,{env:process.env,fetch:models(['gpt-fixture-unrelated'],true)})
+    const absence = await fresh()
+    assert.equal(absence.kind === 'none' && absence.catalogueRefusal,'modelGone',
+      'the paused subscription and an unrelated provider do not keep a complete eligible cohort pending')
+    const pinnedAfterEvidence = await selection()
+    assert.equal(pinnedAfterEvidence.kind === 'none' && pinnedAfterEvidence.catalogueRefusal,'unconfirmed','a selected payer still owns its retry')
+    await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1',[seat])
+    const activeSeat = await fresh()
+    assert.equal(activeSeat.kind === 'none' && activeSeat.catalogueRefusal,'unconfirmed','the same unresolved seat counts once eligible')
   })
 
   await t.test('a subscription deferral keeps its exact account and revision', async () => {

@@ -150,6 +150,8 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     ? { id: `credits:${explicit.harness}:${explicit.model}`, harness: explicit.harness, model: explicit.model, source: { kind: 'credits' as const } } : undefined
   const chosen = picked ?? credits
   const named = explicit ? { agent: HARNESS_NAMES[explicit.harness], model: explicit.model } : null
+  const eligibleCatalogue = (wanted: Pick<OrderEntry, 'harness' | 'model'>) =>
+    providerModelCatalogue(pool, scope, wanted, undefined, infer)
   const withhold = (catalogueRefusal: 'notOffered' | 'unconfirmed') => ({
     kind: 'none' as const, reason: 'notOffered' as const, card: modelUnavailableCard('notOffered', named!), catalogueRefusal,
   })
@@ -171,7 +173,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
       // A priced listing is not an entitlement to substitute for an
       // unconfirmed native source. A verified earlier credits selection
       // remains credits even if a new native route subsequently appears.
-      const evidence = !pinned ? await providerModelCatalogue(pool, scope, explicit, undefined, infer) : null
+      const evidence = !pinned ? await eligibleCatalogue(explicit) : null
       if (!chosen) return withhold(evidence === 'absent' ? 'notOffered' : 'unconfirmed')
       if (!pinned && evidence === 'unconfirmed') return withhold('unconfirmed')
       if (!await reviewCreditsAvailable(pool, scope.ownerId, chosen.model)) return withhold('unconfirmed')
@@ -212,10 +214,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice', { agent: HARNESS_NAMES[first.harness], model: first.model, device: whyNoDevice(devices, first) }, { offerE2B: keyFixes }) }
   }
   const pickedCredential = chosen && states.get(chosen.id)?.credential
+  // A stale model-order row never established a payer. Its own complete
+  // omission cannot rule out the other authorized compatible sources.
   const rejectedCatalogue = plan.kind === 'none' && review && !pinned && !observation &&
-    chosen && chosen.source.kind !== 'credits' && pickedCredential?.usable === false &&
+    explicit && chosen && chosen.source.kind !== 'credits' && pickedCredential?.usable === false &&
     (pickedCredential.reason === 'modelGone' || pickedCredential.reason === 'missing')
-    ? await providerModelCatalogue(pool, scope, chosen, chosen.source) : null
+    ? await eligibleCatalogue(explicit) : null
   const catalogueRefusal = rejectedCatalogue || (plan.kind === 'none' && (pinned || observation) && pickedCredential?.usable === false)
     ? { catalogueRefusal: rejectedCatalogue === 'absent' ? 'modelGone' as const : 'unconfirmed' as const } : {}
   if (plan.kind === 'none' && named && plan.reason !== 'cloudNotConfigured' && plan.reason !== 'checking' && plan.reason !== 'cloudModelsUnknown' && plan.reason !== 'cloudModelNotReported') {
