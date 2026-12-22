@@ -16,6 +16,7 @@ import { factoryEventId } from './event-id'
 import { executionRouteForRun, recordExecutionRoute } from './execution-route'
 import { addFactoryAttempt } from './initial-route'
 import { writeTransaction } from '../operations/write-transaction'
+import { StandaloneModelNotOffered } from '../threads/standalone-input'
 
 /** The ordinary Factory recovery loop calls this for a pending review, just
  * as it starts other Factory stages. The admitted producer selects the
@@ -59,11 +60,16 @@ export async function dispatchThreadReview(pool: Pool, userId: string, id: strin
         await tx.query('RELEASE SAVEPOINT thread_review_admission')
         return { runId,workspaceId:task.workspaceId,deviceId:producer.deviceKind === 'local' ? producer.deviceId : null }
       } catch (error) {
-        if (!factoryCheckDispatchUnavailable(error) && !(error instanceof FactoryError && error.code === 'factoryCheckBindingMismatch') &&
-          !(error instanceof ActionFailureError && ['agentNoDevice', 'agentHarnessMissing'].includes(error.code))) throw error
+        const reason = error instanceof StandaloneModelNotOffered
+          ? 'The workspace Code review model is not offered on this Agent. Choose an available model in Settings > Review config.'
+          : factoryCheckDispatchUnavailable(error) || (error instanceof FactoryError && error.code === 'factoryCheckBindingMismatch') ||
+            (error instanceof ActionFailureError && ['agentNoDevice', 'agentHarnessMissing'].includes(error.code))
+            ? `Independent check prerequisite unavailable: ${error.code}` : null
+        // An offered model with a temporary provider or runtime refusal
+        // still uses the watchdog's existing per-attempt backoff.
+        if (!reason) throw error
         await tx.query('ROLLBACK TO SAVEPOINT thread_review_admission')
         await tx.query('RELEASE SAVEPOINT thread_review_admission')
-        const reason = `Independent check prerequisite unavailable: ${error.code}`
         await tx.query(`UPDATE factory_attempts SET status='blocked',reason=$2,"finishedAt"=now() WHERE id=$1`,[task.attemptId,reason])
         await tx.query(`UPDATE factory_tasks SET status='blocked',reason=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1`,[task.id,reason])
         await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',[

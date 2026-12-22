@@ -29,6 +29,12 @@ export class StandaloneCloudEnvironmentRequired extends ActionFailureError {
   constructor(cause: ActionFailureError) { super('projectResourceConflict', undefined, undefined, { cause }) }
 }
 
+/** Keep the public refusal unchanged; the host can distinguish a definitive
+ * model selection failure from an unsettled provider or runtime decision. */
+export class StandaloneModelNotOffered extends ActionFailureError {
+  constructor() { super('threadModelUnavailable') }
+}
+
 export type StandaloneAdmission = {
   userId: string
   workspaceId: string

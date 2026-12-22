@@ -202,7 +202,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     return { p, first, second, entries }
   }
 
-  await t.test('a requested PR from a repo-backed standalone Thread is read back once; chat is never a publication', async () => {
+  await t.test('a requested PR from a repo-backed standalone Thread is read back once; chat is never a publication', async scenario => {
     const { p, entries } = await twoModels('thread-pull')
     const { startStandaloneThread } = await import('../lib/threads/standalone')
     const { sendThreadMessage } = await import('../lib/thread-continue')
@@ -226,9 +226,10 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     ])
     assert.ok(session?.token)
     const { expectedOwnerId:_owner, expectedWorkspaceId:_workspace, ...apiInput } = admission
-    async function call(path: string, handle: (request: Request) => Promise<Response>, token: string, input: unknown) {
-      const request = new Request('https://mikka.test'+path, { method:'POST',
-        headers:{ authorization:'Bearer '+token, 'content-type':'application/json', 'x-mikka-workspace-id':p.workspaceId },
+    async function call(path: string, handle: (request: Request) => Promise<Response>, token: string, input: unknown, method = 'POST') {
+      const request = new Request('https://mikka.test'+path, { method,
+        headers:{ authorization:'Bearer '+token, 'content-type':'application/json', 'x-mikka-workspace-id':p.workspaceId,
+          ...(method==='PATCH' ? { origin:'https://mikka.test' } : {}) },
         body:JSON.stringify(input) })
       const scope = createRequestScope(request)
       try { return await runRequestScope(scope, () => handle(request)) } finally { await scope.after.finish() }
@@ -358,7 +359,9 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const now = Date.UTC(2001,0,1)
     await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[threadId,new Date(now-120_000)])
     await pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',[laterThread,new Date(now-59_500)])
-    const reviewState = async (id: string) => (await pool.query(`SELECT t.status,a."runId",
+    const reviewState = async (id: string) => (await pool.query(`SELECT t.status,t.reason,t.revision,a.id AS "attemptId",a.status AS "attemptStatus",a."runId",
+      (SELECT count(*)::int FROM factory_events e WHERE e."taskId"=t.id AND e.request->>'stage'='review'
+        AND e.result->>'status'='blocked') AS "blockedCount",
       (SELECT e.result FROM factory_events e WHERE e."taskId"=t.id AND e.request->>'kind'='task_watchdog'
         AND e.request->>'attemptId'=t."attemptId"::text) AS watchdog
       FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
@@ -433,6 +436,75 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         await pool.query('UPDATE devices SET enabled=true,harnesses=$2 WHERE id=$1',[p.deviceId,harnesses(['claude_code','codex'])])
       }
     }
+
+    await scenario.test('an unoffered workspace review model blocks once, while a transient outage retries', async () => {
+      const missingModelThread = await anotherCandidate(82)
+      const temporaryModelThread = await anotherCandidate(83)
+      const { PATCH: patchReviewSettings } = await import('../app/api/settings/workspace/[workspaceId]/route')
+      const offeredModel = admission.model.id
+      const offeredKey = entries.find(item => item.model===offeredModel)!.source.keyId
+      const selectReviewModel = async (model: string) => {
+        const response = await call('/api/settings/workspace/'+p.workspaceId, request =>
+          patchReviewSettings(request,{params:Promise.resolve({workspaceId:p.workspaceId})}),session.token,
+        { values:{ codeReviewModel:model } },'PATCH')
+        assert.equal(response.status,200,await response.clone().text())
+      }
+      const modelSweep = new Date(retryAt.getTime()+240_000)
+      const makeReviewDue = (id: string) => pool.query('UPDATE factory_tasks SET "updatedAt"=$2 WHERE thread_id=$1',
+        [id,new Date(modelSweep.getTime()-61_000)])
+      try {
+        await selectReviewModel('fixture-review-model-no-longer-offered')
+        await makeReviewDue(missingModelThread)
+        assert.equal((await sweepFactoryWatchdog(appPool,undefined,modelSweep)).blocked,1)
+        const blocked = await reviewState(missingModelThread)
+        assert.equal(blocked.status,'blocked')
+        assert.equal(blocked.attemptStatus,'blocked')
+        assert.equal(blocked.runId,null,'never substitute an available model for the explicit review selection')
+        assert.match(blocked.reason,/Code review model.*choose an available model/i)
+        assert.equal(blocked.blockedCount,1)
+        assert.equal(blocked.watchdog,null,'a definitive configuration failure does not enter the retry loop')
+
+        // An authorized provider can still offer its model while a recent
+        // native run reports an outage. Exercise that report and the real
+        // resolver before restarting the same review attempt.
+        await selectReviewModel(offeredModel)
+        const { threadId: transientProbeThread } = await startStandaloneThread({id:p.id},p.workspaceId,
+          { ...admission,requestId:randomUUID(),message:'Read the fixture repository.',outcome:'answer' })
+        const { rows:[transientProbe] } = await pool.query('SELECT id FROM agent_runs WHERE thread_id=$1',[transientProbeThread])
+        const probeAssignment = await start(transientProbe.id,transientProbeThread)
+        assert.equal(probeAssignment.model,offeredModel)
+        await end(p,transientProbe.id,{ kind:'unavailable',retryable:true,status:503,code:'server_error' })
+        const target = await resolveModelDispatch(pool,{ ownerId:p.id,workspaceId:p.workspaceId,botId:null },
+          { harness:'codex',model:offeredModel },'local',p.deviceId,{ harness:'codex',agentId:p.agents.codex,skipCatalogueRefresh:true })
+        assert.equal(target.kind==='none' && target.reason,'pickedUnavailable','the admitted catalogue still lists the model')
+
+        await makeReviewDue(temporaryModelThread)
+        assert.equal((await sweepFactoryWatchdog(appPool,undefined,modelSweep)).failed,1)
+        const temporary = await reviewState(temporaryModelThread)
+        assert.equal(temporary.status,'pending')
+        assert.equal(temporary.attemptStatus,'pending')
+        assert.equal(temporary.runId,null)
+        assert.equal(temporary.blockedCount,0)
+        assert.equal(temporary.watchdog?.tries,1)
+        assert.equal(temporary.watchdog?.nextAt,new Date(modelSweep.getTime()+120_000).toISOString())
+        await sweepFactoryWatchdog(appPool,undefined,new Date(modelSweep.getTime()+1_000))
+        assert.deepEqual(await reviewState(temporaryModelThread),temporary,'no retry before the existing backoff')
+
+        await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:models([offeredModel]) })
+        const modelRetryAt = new Date(Date.parse(temporary.watchdog.nextAt)+1)
+        assert.equal((await sweepFactoryWatchdog(appPool,undefined,modelRetryAt)).recovered,1)
+        const recovered = await reviewState(temporaryModelThread)
+        assert.equal(recovered.status,'running')
+        assert.equal(recovered.attemptId,temporary.attemptId)
+        assert.ok(recovered.runId)
+        assert.equal((await start(recovered.runId,temporaryModelThread)).model,offeredModel)
+        await sweepFactoryWatchdog(appPool,undefined,modelRetryAt)
+        assert.equal((await reviewState(temporaryModelThread)).runId,recovered.runId)
+        assert.deepEqual(await reviewState(missingModelThread),blocked,'a permanent refusal produces one stable receipt')
+      } finally {
+        await selectReviewModel('')
+      }
+    })
 
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1',[p.workspaceId])).rowCount,0)
     assert.equal((await (await import('../lib/thread-pulls')).listThreadPulls(pool,p.id,{threadId, workspaceId:p.workspaceId}))[0]?.url,url)

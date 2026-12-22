@@ -20,7 +20,7 @@ import { withRequestedEffort } from '../task-run-settings'
 import { captureTraceContext } from '../tracing/context'
 import { threadModelHarness } from '../model-order-plan'
 import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
-import type { StandaloneAdmission } from './standalone-input'
+import { StandaloneModelNotOffered, type StandaloneAdmission } from './standalone-input'
 
 async function deviceAgent(client: PoolClient, input: StandaloneAdmission, deviceId: string, agentId?: string) {
   const [device] = await db.select({ harnesses: devices.harnesses }).from(devices).where(and(
@@ -53,6 +53,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const scope = { ownerId: userId, workspaceId, botId: input.botId ?? null }
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
     'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true })
+  if (model && target.kind === 'none' && target.reason === 'notOffered') throw new StandaloneModelNotOffered()
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
       (model && target.model !== model.id)) throw new ActionFailureError('threadModelUnavailable')

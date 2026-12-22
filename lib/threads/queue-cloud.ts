@@ -16,7 +16,7 @@ import { personalMailboxEnabled } from '@/lib/personal-mailbox-config'
 import { captureTraceContext } from '@/lib/tracing/context'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
-import { StandaloneCloudEnvironmentRequired } from './standalone-input'
+import { StandaloneCloudEnvironmentRequired, StandaloneModelNotOffered } from './standalone-input'
 import { ensureBotTaskRuntime } from '@/lib/computer/task-runtime'
 import { ensureRecordedBotHarnessRuntime } from '@/lib/computer/bot-runtime-records'
 import { cloudTaskTarget } from '@/lib/computer/cloud-task-target'
@@ -63,6 +63,7 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
     cloudPurpose: repositoryKey ? 'task' : 'desktop', skipCatalogueRefresh: true, probeQuota: false,
   })
+  if (model && target.kind === 'none' && target.reason === 'notOffered') throw new StandaloneModelNotOffered()
   if (target.kind !== 'cloud' || (model && target.model !== model)) throw new ActionFailureError('threadModelUnavailable')
   const dispatch = workerModelDispatchFromTarget(target, { mode: asked ? 'picked' : 'preference', location: 'cloud' })
   return {
