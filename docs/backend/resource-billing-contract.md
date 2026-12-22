@@ -36,7 +36,7 @@ Shared Workspace 的 `activeHumanLimit` 为 `null`。Personal Workspace 仍只�
 
 套餐月费取 Stripe Price 的 `unit_amount`，不在应用里另存一份价格表。包含额度由同一个 Price 的 `mikka_monthly_points` 配置：例如工作区月费 $20、含 $20 额度，用 `unit_amount=2000` 和 `mikka_monthly_points=2000`，或者在 Stripe 显式标为 `at_cost_v1`。这不改变当前套餐 1:1 定价政策；已购历史 Price 的额度及缺省解释保持不变。
 
-没有配置或者验证失败时，返回 `billingResourcePlanUnavailable`。不能用昵称猜测套餐、复用旧每席位 Price 或在应用启动时创建价格。年度计划需要独立的按月授额合同，不得把一年的付款误当成一份月度额度。归档 Price 不影响其已付费订阅的付款期间。
+没有配置或者验证失败时，返回 `billingResourcePlanUnavailable`。不能用昵称猜测套餐、复用旧每席位 Price 或在应用启动时创建价格。年度计划需要独立的按月授额合同，不得把一年的付款误当成一份月度额度。归档 Price 不影响已付费期间，也不再用于新 Checkout；仍在履约的旧 Price ID 须保留在已配置集合，供订阅 webhook 和席位同步识别。
 
 ### Checkout 请求一致性
 
@@ -184,7 +184,7 @@ Stripe 的 [幂等请求](https://docs.stripe.com/api/idempotent_requests) 明�
 在保留历史订阅、已结算收据和单库事务边界的前提下，新定价（`2026-11-26`）在 Hosted UI 读写合同与服务端账本中补充以下规则：
 
 1. **1.0× 套餐额度对等与团队按席位授额**：
-   - `resourcePrice()` 默认以 Stripe `unit_amount`（美分，100 额度 = $1）作为月度额度，`mikka_monthly_points` 可选；当 `metadata.mikka_pricing_model = 'at_cost_v1'` 时，强制校验 `monthlyPoints === unit_amount`。
+   - 新售 Price 的 `mikka_monthly_points` 须显式配置并等于 Stripe `unit_amount`（美分，100 额度 = $1）；仅当 `metadata.mikka_pricing_model = 'at_cost_v1'` 时，才可省略额度并以 `unit_amount` 授额。已购历史 Price 仍按原有规则履约。
    - `metadata.mikka_seat_model` 支持 `per_workspace`（默认）与 `per_seat`。`per_seat` 方案在 Checkout 时按当前工作区活跃成员数（`>= 1`）设定 `quantity`，在 `subscription_create` 与 `subscription_cycle` 发放 `monthlyPoints × seats` 的当期套餐额度，并在 `subscription_update` 的已支付按比例增席账单按税前净实付金额（不含税）幂等追加当期共享额度（仅退费/减席的负净额账单不重复授额）。
 2. **加购额度 12 个月有效期与 FIFO 扣减**：
    - 每次加购在入账时写入 `expiresAt = createdAt + 12 个月`（UTC 日历月，闰日按月底对齐），并在 `CreditTransaction.expiresAt` 返回给界面；退款补偿行继承原授额的 `expiresAt`。
