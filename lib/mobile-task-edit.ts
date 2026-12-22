@@ -10,6 +10,7 @@ import type { IssueReader } from '@/lib/issue-visibility'
 import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
 import { addThread, THREADS_FIELD } from '@/lib/rich-text/comments-model'
 import { mobileTask, mobileTaskReader } from '@/lib/mobile-tasks'
+import { withTaskAssigneeChoices } from '@/lib/task-assignee-choices'
 import { issueDocumentSeed } from '@/lib/issue-document-seed'
 import { serverIssueSchema } from '@/lib/issue-editor-schema-snapshot'
 import type { MobileTaskComment, MobileTaskEdit } from '@/lib/mobile-task-edit-contract'
@@ -73,10 +74,9 @@ export async function mobileTaskOptions(user: Reader, id: string, explicitWorksp
   const { workspaceId, reader } = located
   return actAs(reader, async () => {
     const { getIssueStates } = await import('@/app/actions/issue-states')
-    const { getIssuePropertyOptions } = await import('@/app/actions/issue-metadata')
-    const [states, properties, canEdit] = await Promise.all([
+    const [states, members, canEdit] = await Promise.all([
       getIssueStates(workspaceId),
-      getIssuePropertyOptions(id),
+      withTaskAssigneeChoices(id, ({ members }) => members),
       mayEdit(user.id, workspaceId, id),
     ])
     if (failed(states)) return null
@@ -84,7 +84,7 @@ export async function mobileTaskOptions(user: Reader, id: string, explicitWorksp
       canEdit,
       states: states.states.map(({ taskCount: _taskCount, ...state }) => state),
       priorities: [...ISSUE_PRIORITY_CODES],
-      members: properties.members.map(member => ({ id: member.id, name: member.name, image: member.image ?? null })),
+      members: members.map(member => ({ id: member.id, name: member.name, image: member.image ?? null })),
     }
   })
 }

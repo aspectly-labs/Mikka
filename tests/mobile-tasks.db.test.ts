@@ -59,6 +59,13 @@ test('mobile task endpoints with real task ACL, current workspace membership and
   mock.module('@/lib/server-runtime/headers', { namedExports: await import('../lib/server-runtime/headers') })
   mock.module('@/lib/intl/i18n-server', { namedExports: await import('../lib/intl/i18n-server') })
   mock.module('@/lib/server-runtime/server', { namedExports: await import('../lib/server-runtime/server') })
+  // Observe the desktop-only registries without replacing their real DB behavior.
+  const projects = await import('../app/actions/projects')
+  const labels = await import('../lib/issue-property-choices')
+  const listProjects = mock.fn(projects.listWorkspaceProjects)
+  const listLabels = mock.fn(labels.issuePropertyChoices)
+  mock.module('@/app/actions/projects', { namedExports: { ...projects, listWorkspaceProjects: listProjects } })
+  mock.module('@/lib/issue-property-choices', { namedExports: { ...labels, issuePropertyChoices: listLabels } })
   const { auth } = await import('../lib/auth')
   const { GET, PATCH } = await import('../app/api/mobile/tasks/[id]/route')
   const { POST: comment } = await import('../app/api/mobile/tasks/[id]/comments/route')
@@ -937,7 +944,11 @@ test('mobile task endpoints with real task ACL, current workspace membership and
     const read = async (options: ReadOptions = {}) => (await run('/api/mobile/tasks/' + task + '?options=1', req => GET(req, { params: Promise.resolve({ id: task }) }), { ...teamSelection, ...options })).json()
     const stored = async () => (await pool.query('select revision,status,priority,state_id,content from issues where id=$1', [task])).rows[0]
     try {
+      const registryReads = () => [listProjects.mock.callCount(), listLabels.mock.callCount()]
+      const before = registryReads()
       const opened = await read()
+      assert.deepEqual(registryReads(), before, 'the native pickers do not read the Project or label registry')
+      assert.deepEqual(Object.keys(opened.options).sort(), ['canEdit', 'members', 'priorities', 'states'])
       assert.equal(opened.options.canEdit, true)
       assert.deepEqual(opened.options.priorities, ['urgent', 'high', 'normal', 'low'])
       assert.deepEqual(opened.options.members.map((member: { id: string }) => member.id).sort(), [owner, other].sort())
