@@ -21,11 +21,21 @@ export const resourcePriceSchema = z.object({
 export function resourcePrice(raw: unknown, configuredId: string, options: { requireActive?: boolean } = {}) {
   const price = resourcePriceSchema.parse(raw)
   if (price.id !== configuredId || (options.requireActive !== false && !price.active)) throw new Error('billing_resource_price_invalid')
-  const monthlyPoints = price.metadata.mikka_monthly_points ?? price.unit_amount
-  if (price.metadata.mikka_pricing_model === 'at_cost_v1' && monthlyPoints !== price.unit_amount) {
+  const configuredAllowance = price.metadata.mikka_monthly_points
+  const atCost = price.metadata.mikka_pricing_model === 'at_cost_v1'
+  const historical = options.requireActive === false
+  const seatModel = price.metadata.mikka_seat_model ?? 'per_workspace'
+  // Only an explicit Stripe at-cost Price can imply a 1:1 allowance on sale.
+  // Keep the old interpretation when fulfilling already-paid subscriptions.
+  if (configuredAllowance === undefined && !atCost && !historical) {
     throw new Error('billing_resource_price_invalid')
   }
-  const seatModel = price.metadata.mikka_seat_model ?? 'per_workspace'
+  const monthlyPoints = configuredAllowance ?? price.unit_amount
+  // Existing seat proration grants net Stripe payment 1:1. Do not sell a
+  // differently priced seat allowance until that contract supports it.
+  if ((atCost || (!historical && seatModel === 'per_seat')) && monthlyPoints !== price.unit_amount) {
+    throw new Error('billing_resource_price_invalid')
+  }
   return { id: price.id, plan: price.metadata.mikka_plan, monthlyPoints, seatModel,
     amountCents: price.unit_amount, currency: price.currency, version: RESOURCE_BILLING_VERSION }
 }
