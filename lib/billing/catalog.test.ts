@@ -1223,7 +1223,8 @@ test('resolveBillingCatalog and resolveEligibleCheckoutOffer enforce applies_to.
 
   // 3. Fractional percent_off uses exact integer basis-points half-up math (avoiding IEEE-754 14.499999999999998 drift).
   clearBillingCatalogCache()
-  const tenDollarPrice = { ...STRIPE_RESOURCE_PRICE, unit_amount: 1000 }
+  const tenDollarPrice = { ...STRIPE_RESOURCE_PRICE, unit_amount: 1000,
+    metadata: { ...STRIPE_RESOURCE_PRICE.metadata, mikka_monthly_points: '1000' } }
   const fracFetch = makeStripeFetch(tenDollarPrice, 200, {
     coupon_frac_pct: {
       body: {
