@@ -66,11 +66,15 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
       binding.connectionId !== source.connectionId || binding.modelId !== target.model)) {
     throw new ActionFailureError('executionAccountUnavailable')
   }
-  const keyId = source.kind === 'api_key' ? source.keyId : undefined
+  const reviewKey = target.reviewCatalogueKey
+  const keyId = source.kind === 'api_key' ? source.keyId : reviewKey?.keyId
   const credential = await runCredentialSource(client, {
     ...scope, harness, model: target.model, keyId, botWorkspaceId: input.botId ? workspaceId : null,
     choiceWorkspaceId: workspaceId, subscription: binding, localLogin: true,
   })
+  if (reviewKey && (credential.apiKey?.keyId !== reviewKey.keyId || credential.apiKey.model !== reviewKey.model)) {
+    throw new StandaloneReviewModelUnconfirmed()
+  }
   if ((keyId && credential.apiKey?.keyId !== keyId) || (binding && credential.subscription?.id !== binding.id) ||
       (!credential.subscription && !credential.apiKey && !credential.credits)) {
     throw new ActionFailureError('executionAccountUnavailable')

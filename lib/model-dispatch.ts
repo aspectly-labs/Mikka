@@ -12,6 +12,7 @@ import { modelRouteRejection, type ModelRouteRejection } from './model-route-rej
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
 import { isCatalogId } from './model-catalog'
+import type { RunApiKey } from './run-credential-source'
 import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
 export { workerModelDispatchFromTarget } from './agent-kit/worker'
 
@@ -32,7 +33,9 @@ export { workerModelDispatchFromTarget } from './agent-kit/worker'
 /** Why nothing runs: the list's reasons, or the model the thread named (decision 2026-11-02-1400). */
 export type DispatchNothingReason = NothingReason | 'cloudTemporarilyUnavailable' | 'notOffered' | 'namedDevice' | 'pickedNoDevice' | 'pickedUnavailable'
 export type ModelDispatch =
-  | { kind: 'device'; deviceId: string; agentId: string; model: string; entry: OrderEntry; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; subscriptionBindingId?: string; quotaCheckPending?: true }
+  | { kind: 'device'; deviceId: string; agentId: string; model: string; entry: OrderEntry; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; subscriptionBindingId?: string; quotaCheckPending?: true
+      /** A positive native BYO selection is reauthorized before it is frozen. */
+      reviewCatalogueKey?: RunApiKey }
   | { kind: 'cloud'; harness: OrderEntry['harness']; model: string; entry: OrderEntry; apiKey: boolean; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; pro?: true; cyberAccessProgram?: CyberAccessProgram; quotaCheckPending?: true }
   | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[]
       /** For internal background admission; public refusal stays the same. */
@@ -114,10 +117,11 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named),
       ...(catalogue ? { catalogueRefusal: catalogue === 'absent' ? 'notOffered' as const : 'unconfirmed' as const } : {}) }
   }
-  // A catalogue-shaped ID alone does not authorize a review run. Use the
-  // same positive local BYO choice or the Gateway's known priced offer.
-  if (explicit && named && credits && dependencies.confirmExplicitCatalogueRefusal &&
-    (places !== 'local' || !await hasReviewCatalogueKey(pool, scope, explicit)) &&
+  // Carry the authorized BYO identity into the device admission so loss
+  // of that key cannot silently convert this review to a credits run.
+  const reviewKey = explicit && credits && dependencies.confirmExplicitCatalogueRefusal && places === 'local'
+    ? await reviewCatalogueKey(pool, scope, explicit) : undefined
+  if (explicit && named && credits && dependencies.confirmExplicitCatalogueRefusal && !reviewKey &&
     !await (await import('./credits-models')).creditsModelKnownOffered(explicit.model,scope.ownerId)) {
     return { kind:'none', reason:'notOffered', card:modelUnavailableCard('notOffered', named), catalogueRefusal:'unconfirmed' }
   }
@@ -156,7 +160,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     (pickedCredential.reason === 'modelGone' || pickedCredential.reason === 'missing')
     ? await providerModelCatalogue(pool, scope, explicit, chosen.source) : null
   const catalogueRefusal = rejectedCatalogue && explicit
-    ? { catalogueRefusal: rejectedCatalogue === 'absent' && !await hasReviewCatalogueKey(pool, scope, explicit)
+    ? { catalogueRefusal: rejectedCatalogue === 'absent' && !await reviewCatalogueKey(pool, scope, explicit)
       ? 'modelGone' as const : 'unconfirmed' as const } : {}
   if (plan.kind === 'none' && named && plan.reason !== 'cloudNotConfigured' && plan.reason !== 'checking' && plan.reason !== 'cloudModelsUnknown' && plan.reason !== 'cloudModelNotReported') {
     const reason = plan.reason === 'noDevice' ? 'pickedNoDevice' : 'pickedUnavailable'
@@ -218,17 +222,18 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     [scope.ownerId, plan.deviceId, plan.entry.harness, dependencies.agentId ?? null])
   if (!agent) return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice') }
   const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
-  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...effort, ...serviceTier, ...daybreak, ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
+  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...effort, ...serviceTier, ...daybreak,
+    ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...(reviewKey ? { reviewCatalogueKey:reviewKey } : {}), ...quotaCheckPending }
 }
 
 /** Share the queue's authorized vendor-native lookup rather than comparing
  * an account's native ID to its Gateway spelling. Read only, no model call. */
-async function hasReviewCatalogueKey(pool: Pool, scope: OrderScope & { botId: string | null }, wanted: Pick<OrderEntry, 'harness' | 'model'>) {
-  if (!isCatalogId(wanted.model)) return false
+async function reviewCatalogueKey(pool: Pool, scope: OrderScope & { botId: string | null }, wanted: Pick<OrderEntry, 'harness' | 'model'>) {
+  if (!isCatalogId(wanted.model)) return undefined
   const { runCredentialSource } = await import('./run-credential-source')
   const choice = await runCredentialSource(pool, { ownerId:scope.ownerId,botId:scope.botId,...wanted,
     botWorkspaceId:scope.botId ? scope.workspaceId : null,choiceWorkspaceId:scope.workspaceId,subscription:null,localLogin:true })
-  return Boolean(choice.apiKey)
+  return choice.apiKey
 }
 
 /**

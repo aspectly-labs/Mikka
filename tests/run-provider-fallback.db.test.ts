@@ -45,6 +45,20 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   const keys = await import('../lib/model-api-keys')
   const order = await import('../lib/model-order')
   const { entryKey } = await import('../lib/model-order-plan')
+  const credentials = await import('../lib/run-credential-source')
+  const afterByoRead = new Map<string,{model:string;keyId:string;withdraw():Promise<unknown>}>()
+  mock.module(new URL('../lib/run-credential-source.ts',import.meta.url).href,{ namedExports:{
+    ...credentials, runCredentialSource: async (...args: Parameters<typeof credentials.runCredentialSource>) => {
+      const chosen = await credentials.runCredentialSource(...args)
+      const [,input] = args
+      const fixture = afterByoRead.get(input.ownerId)
+      if (fixture && input.model===fixture.model && chosen.apiKey?.keyId===fixture.keyId) {
+        afterByoRead.delete(input.ownerId)
+        await fixture.withdraw()
+      }
+      return chosen
+    },
+  } })
   const { resolveModelDispatch } = await import('../lib/model-dispatch')
   const { chooseLocalRunModel } = await import('../lib/computer/run-model')
   const { queueRun } = await import('../lib/agent-runs')
@@ -443,8 +457,9 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const offeredModel = admission.model.id
     const offeredKey = entries.find(item => item.model===offeredModel)!.source.keyId
     const completeModels = (ids: string[]): typeof fetch => async () => Response.json({data:ids.map(id=>({id})),has_more:false})
-    const enableModel = async (modelId: string) => (await import('../lib/enabled-models')).changeEnabledModels(
-      pool,scope(p),offeredKey,{ kind:'model',modelId,enabled:true })
+    const chooseModelAvailability = async (modelId: string, enabled: boolean) => (await import('../lib/enabled-models')).changeEnabledModels(
+      pool,scope(p),offeredKey,{ kind:'model',modelId,enabled })
+    const enableModel = (modelId: string) => chooseModelAvailability(modelId,true)
     const selectReviewModel = async (model: string) => {
       const response = await call('/api/settings/workspace/'+p.workspaceId, request =>
         patchReviewSettings(request,{params:Promise.resolve({workspaceId:p.workspaceId})}),session.token,
@@ -647,7 +662,27 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         const cloud = await resolveModelDispatch(pool,{ ...scope(p),botId:null },{ harness:'codex',model },'cloud',undefined,
           { skipCatalogueRefresh:true,probeQuota:false,bindSubscription:false,confirmExplicitCatalogueRefusal:true })
         assert.equal(cloud.kind==='none' && cloud.catalogueRefusal,'unconfirmed','no implicit paid cloud fallback')
+
+        // Even if credits are independently offered, the intended native
+        // key must not change underneath this review admission. The test
+        // only exercises a synthetic ledger and never sends a model call.
+        resetModelCatalogForTests()
+        await modelCatalog(async () => Response.json({data:[
+          {id:model,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}},
+        ]}))
+        let withdrawn = 0
+        afterByoRead.set(p.id,{model,keyId:offeredKey,withdraw:async () => {
+          withdrawn++
+          await chooseModelAvailability(native,false)
+        }})
         await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(pending.watchdog.nextAt)+1))
+        assert.equal(withdrawn,1,'a real positive BYO snapshot was withdrawn before credential freeze')
+        const deferred = await assertCataloguePending(gatewayThread)
+        assert.equal(deferred.attemptId,pending.attemptId)
+        assert.equal((await pool.query("SELECT 1 FROM agent_runs WHERE thread_id=$1 AND kind='acceptance'",[gatewayThread])).rowCount,0,
+          'the revoked BYO selection cannot admit a credits or alternate-key run')
+        await enableModel(native)
+        await sweepFactoryWatchdog(appPool,undefined,new Date(Date.parse(deferred.watchdog.nextAt)+1))
         const recovered = await reviewState(gatewayThread)
         assert.equal(recovered.status,'running')
         assert.equal(recovered.attemptId,pending.attemptId)
@@ -657,6 +692,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
         assert.deepEqual(definition.apiKey,{keyId:offeredKey,model:native})
         assert.equal(definition.credits,undefined)
       } finally {
+        afterByoRead.delete(p.id)
         resetModelCatalogForTests()
         await keys.refreshApiKeyModels(pool,p.id,offeredKey,{ env:process.env,fetch:completeModels([offeredModel]) })
         await selectReviewModel('')
