@@ -937,7 +937,15 @@ test('mobile task endpoints with real task ACL, current workspace membership and
     const read = async (options: ReadOptions = {}) => (await run('/api/mobile/tasks/' + task + '?options=1', req => GET(req, { params: Promise.resolve({ id: task }) }), { ...teamSelection, ...options })).json()
     const stored = async () => (await pool.query('select revision,status,priority,state_id,content from issues where id=$1', [task])).rows[0]
     try {
-      const opened = await read()
+      // Count real PG statements without importing either legacy registry.
+      const unusedReads = { projects: 0, labels: 0 }
+      const { value: opened, statements } = await measured(() => read(), sql => {
+        if (/\bworkspace_project(?:s|_[a-z_]+)\b|\bkind\s*=\s*'project'/i.test(sql)) unusedReads.projects++
+        if (/\bworkspace_issue_labels\b/i.test(sql)) unusedReads.labels++
+      })
+      assert.ok(statements > 0, 'the real SQL observer is active')
+      assert.deepEqual(unusedReads, { projects: 0, labels: 0 }, 'the native pickers do not read the Project or label registry')
+      assert.deepEqual(Object.keys(opened.options).sort(), ['canEdit', 'members', 'priorities', 'states'])
       assert.equal(opened.options.canEdit, true)
       assert.deepEqual(opened.options.priorities, ['urgent', 'high', 'normal', 'low'])
       assert.deepEqual(opened.options.members.map((member: { id: string }) => member.id).sort(), [owner, other].sort())
