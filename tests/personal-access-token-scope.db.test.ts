@@ -122,6 +122,10 @@ test('API requests stay in their effective workspace on thread, evidence, propos
         await toolChunk(first, 5, { type: 'tool-output-available', toolCallId: 'archived-call', toolName: 'search', output: 'archived result' })
         await toolChunk(first, 6, { type: 'tool-output-available', toolCallId: 'provider:literal:call', toolName: 'search', output: 'literal result' })
         await toolChunk(latest, 5, { type: 'tool-output-available', toolCallId: 'literal:call', toolName: 'search', output: 'not the literal result' })
+        const backfill = await attempt(ws.id, null, first)
+        await output(backfill, 'a different output in this history', 'linked-legacy-call')
+        const unrelated = await attempt(ws.id, null)
+        await output(unrelated, 'an unrelated saved output in the same scope', 'archived-call')
         const saved = await read(latest, 'archived-call')
         assert.equal(saved.status, 200)
         assert.equal(saved.body.output, 'archived result')
@@ -205,6 +209,7 @@ test('API requests stay in their effective workspace on thread, evidence, propos
         for (const [anchor, ref, expected] of [
           [bound, runScoped(historic, 'historic-call'), 'still unbound'],
           [historic, runScoped(bound, 'bound-call'), 'already bound'],
+          [historic, 'bound-call', 'already bound'],
           [continued, runScoped(older, 'older-call'), 'all legacy'],
           [continued, 'older-call', 'all legacy'],
           [continued, 'legacy:older-call', 'literal legacy result'],
@@ -218,6 +223,24 @@ test('API requests stay in their effective workspace on thread, evidence, propos
           assert.equal(result.body.output, expected)
         }
         assert.deepEqual(await read(anotherBound, 'mixed-call'), { status: 404, body: { error: 'stepNotFound' } })
+      })
+
+      await steps.test('an old unbound reference requires a single complete Thread binding', async () => {
+        const historical = await attempt(ws.id, null)
+        const assigned = await thread(ws.id)
+        const continued = await attempt(ws.id, assigned, historical)
+        await output(continued, 'retained after backfill', 'retained-call')
+        const readCompatible = () => read(historical, 'retained-call')
+        assert.equal((await readCompatible()).body.output, 'retained after backfill')
+
+        const disconnected = await attempt(ws.id, assigned)
+        const missing = { status: 404, body: { error: 'stepNotFound' } }
+        assert.deepEqual(await readCompatible(), missing)
+
+        // A separate later binding in the same old ancestry is also ambiguous.
+        await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [disconnected])
+        await attempt(ws.id, await thread(ws.id), continued)
+        assert.deepEqual(await readCompatible(), missing)
       })
 
       const stored = await pool.query('SELECT thread_id AS "threadId",status FROM agent_runs WHERE id = ANY($1::uuid[])', [[first, latest]])
