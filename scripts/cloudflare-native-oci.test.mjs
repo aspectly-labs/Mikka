@@ -185,3 +185,32 @@ test('build settings are captured in the artifact and authenticated through a va
     assert.throws(() => buildEnvironment({ API_PUBLIC_BUILD_SETTINGS: value }, publicSha, privateSha, selected.id), /CF_OCI_PUBLIC_BUILD_SETTINGS_REQUIRED/)
   }
 })
+
+test('failed FRONTEND discloses only a closed first compiler diagnostic', () => {
+  const privatePath = '.hosted-ui/not-for-public-source/PrivateBilling.tsx'
+  const secret = 'fixture-sk_test_never_echo_this_value'
+  const frame = '  ╭─[ ' + privatePath + ':42:7 ]\n  │ ' + secret
+  const inputs = [
+    ['FRONTEND', 'warning: [MISSING_EXPORT] noisy\nBuild failed with 2 errors:\n\n\u001b[31m[PARSE_ERROR]\u001b[0m ' + secret + '\n' + frame + '\n\n[MISSING_EXPORT] late', { kind: 'syntax', area: 'overlay', line: 42, column: 7 }],
+    ['FRONTEND', 'Build failed with 1 error:\n\nError: [vite]: Rolldown failed to resolve import "' + secret + '" from "' + privatePath + '".', { kind: 'unresolved_import' }],
+    ['FRONTEND', 'Build failed with 1 error:\n\n[MISSING_EXPORT] ' + secret + '\n' + frame, { kind: 'missing_export', area: 'overlay', line: 42, column: 7 }],
+    ['FRONTEND', 'Build failed with 2 errors:\n\n[PRIVATE_UNKNOWN] ' + secret + '\n\n[PARSE_ERROR] late recognized text\n' + frame, { kind: 'unclassified' }],
+    ['FRONTEND', 'Error: FRONTEND_SERVER_IMPORT: ' + privatePath + '\n' + frame, { kind: 'frontend_boundary' }],
+    ['FRONTEND', 'x'.repeat(70_000) + '\nBuild failed with 1 error:\n\n[PARSE_ERROR] ' + secret + '\n' + frame, { kind: 'unclassified' }],
+    ['API', 'Build failed with 1 error:\n\n[PARSE_ERROR] ' + secret + '\n' + frame, undefined],
+  ]
+  const module = new URL('./cloudflare-native-oci.mjs', import.meta.url).href
+  for (const [stage, stderr, diagnostic] of inputs) {
+    const child = 'process.stdout.write(' + JSON.stringify(secret) + '); process.stderr.write(' + JSON.stringify(stderr) + '); process.exit(19)'
+    const harness = 'import { command } from ' + JSON.stringify(module) + '; command(process.execPath, ["-e", ' +
+      JSON.stringify(child) + '], { stage: ' + JSON.stringify(stage) + ' })'
+    const result = spawnSync(process.execPath, ['--input-type=module', '-e', harness], { encoding: 'utf8' })
+    assert.equal(result.status, 1, 'the original failed build remains a failure')
+    const output = result.stdout + result.stderr
+    assert.ok(!output.includes(secret) && !output.includes(privatePath) && !output.includes('late recognized text'))
+    const failure = result.stderr.split('\n').filter(line => line.startsWith('MIKKA_CF_OCI_STAGE='))
+      .map(line => JSON.parse(line.slice('MIKKA_CF_OCI_STAGE='.length))).find(event => event.status === 'failed')
+    assert.equal(failure.exit, 19)
+    assert.deepEqual(failure.diagnostic, diagnostic)
+  }
+})

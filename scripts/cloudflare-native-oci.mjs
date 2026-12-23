@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { stripVTControlCharacters } from 'node:util'
 import { buildDeploymentId } from '@mikka/protocol/deployment-id'
 import { childEnvironment, sourceContext, validateReceipt, withOverlayKey } from './cloudflare-ci.mjs'
 import { legacyPublicName } from '../lib/public-env.mjs'
@@ -59,6 +60,40 @@ export function buildEnvironment(env, publicSha, privateSha, id) {
   }
 }
 
+
+/** Public logs get a closed classification of the first frontend failure.
+ * Retain no text, specifier, path, source excerpt, frame or child stack. */
+function frontendFailure(stderr) {
+  const limit = 65_536
+  const raw = Buffer.isBuffer(stderr) ? stderr.subarray(0, limit).toString('utf8') : typeof stderr === 'string' ? stderr.slice(0, limit) : ''
+  const lines = stripVTControlCharacters(raw).split(/\r?\n/)
+  const aggregate = lines.findIndex(line => /^Build failed with \d{1,6} errors?:\s*$/.test(line))
+  if (aggregate === -1) {
+    const first = lines.find(line => /^(?:Error|SyntaxError|TypeError)(?:[: ]|$)/.test(line)) ?? ''
+    if (/^Error: (?:FRONTEND_SERVER_IMPORT|FRONTEND_SERVER_MODULE|FRONTEND_ACTION_NOT_ALLOWED|UI_SLOT_RETIRED)(?=:|$)/.test(first))
+      return { kind: 'frontend_boundary' }
+    if (/^Error: (?:UI_OVERLAY_DIR_REQUIRED_FOR_RELEASE|UI_OVERLAY_DIR_MISSING|UI_OVERLAY_DIR_OUTSIDE_REPOSITORY|UI_OVERLAY_APPLICATION_REQUIRED|UI_OVERLAY_APPLICATION_INVALID)(?=:|$)/.test(first))
+      return { kind: 'overlay_configuration' }
+    if (/^Error \[(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\]:/.test(first)) return { kind: 'build_tool_dependency' }
+    if (/^SyntaxError:/.test(first)) return { kind: 'build_tool_syntax' }
+    return { kind: 'unclassified' }
+  }
+  let at = aggregate + 1
+  while (at < lines.length && !lines[at].trim()) at++
+  const first = lines[at] ?? ''
+  if (/^(?:Error: )?\[vite\]: Rolldown failed to resolve import /.test(first)) return { kind: 'unresolved_import' }
+  const code = /^\[([A-Z_]{1,32})\](?:\s|$)/.exec(first)?.[1]
+  const kind = { PARSE_ERROR: 'syntax', MISSING_EXPORT: 'missing_export', UNRESOLVED_IMPORT: 'unresolved_import',
+    UNRESOLVED_ENTRY: 'unresolved_entry', PLUGIN_ERROR: 'plugin_error' }[code]
+  if (!kind) return { kind: 'unclassified' }
+  const frame = /^\s*╭─+\[\s+([^\r\n]{1,1024}):(\d{1,6}):(\d{1,6})\s+\]\s*$/.exec(lines[at + 1] ?? '')
+  if (!frame) return { kind }
+  const file = frame[1].replaceAll('\\', '/')
+  const area = /(?:^|\/)\.hosted-ui\//.test(file) ? 'overlay' : /(?:^|\/)node_modules\//.test(file) ? 'dependency' : 'unclassified'
+  const line = Number(frame[2]), column = Number(frame[3])
+  return { kind, area, line, column }
+}
+
 export function command(bin, args, options = {}) {
   const { cwd = root, env = process.env, stage, ...rest } = options
   if (!/^[A-Z][A-Z0-9_]*$/.test(stage ?? '')) fail('CF_OCI_STAGE_REQUIRED')
@@ -69,7 +104,8 @@ export function command(bin, args, options = {}) {
     output = execFileSync(bin, args, { cwd, env, timeout: 900000, maxBuffer: 16 * 1024 * 1024, ...rest, stdio: ['pipe', 'pipe', 'pipe'] })
   } catch (error) {
     console.error('MIKKA_CF_OCI_STAGE=' + JSON.stringify({ stage, status: 'failed', elapsedMs: Date.now() - started, exit: error.status ?? null,
-      code: /^[A-Z0-9_]+$/.test(error.code ?? '') ? error.code : null }))
+      code: /^[A-Z0-9_]+$/.test(error.code ?? '') ? error.code : null,
+      ...(stage === 'FRONTEND' ? { diagnostic: frontendFailure(error.stderr) } : {}) }))
     fail('CF_OCI_STAGE_' + stage + '_FAILED')
   }
   console.log('MIKKA_CF_OCI_STAGE=' + JSON.stringify({ stage, status: 'passed', elapsedMs: Date.now() - started }))
