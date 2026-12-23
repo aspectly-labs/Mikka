@@ -55,7 +55,7 @@ test('a redelivered workflow result wakes the owning run once and stays a no-op 
     await pool.query(`INSERT INTO github_repository_installations ("userId","remoteKey","githubAccountId","installationId","repositoryId") VALUES ($1,$2,$3,$4,$5)`, [owner, remoteKey, githubAccountId, installationId, repositoryId])
     const result = { version: 1 as const, deliveryId: 'delivery-1', installationId, repositoryId, repository: repo,
       workflowId: 33, workflowRunId: 44, attempt: 1, headSha, branch: 'mikka/ci-7', conclusion: 'failure' as const }
-    const eventCount = () => pool.query<{ n: number; ids: string[] }>(`SELECT count(*)::int n, array_agg(id ORDER BY "createdAt") ids FROM coordinator_events WHERE "runId"=$1`, [runId]).then(r => r.rows[0])
+    const eventCount = () => pool.query<{ n: number; ids: string[] }>(`SELECT count(*)::int n, array_agg(id ORDER BY "createdAt", id) ids FROM coordinator_events WHERE "runId"=$1`, [runId]).then(r => r.rows[0])
     const sendsBefore = sends.length
 
     await acceptWorkflowResult(result)
@@ -105,13 +105,60 @@ test('a redelivered workflow result wakes the owning run once and stays a no-op 
     assert.equal(fixture.github.requests.length, requestCount)
     assert.equal(sends.length, sendsBefore + 3)
 
+    // Start the older webhook first, then pause at its live repository recheck.
+    // That leaves a pre-lock read of attempt 2 while the newer deliveries commit.
+    const olderAtAuthority = Promise.withResolvers<void>()
+    const releaseOlder = Promise.withResolvers<void>()
+    const liveFetch = globalThis.fetch
+    const concurrentSendsBefore = sends.length
+    let holdOlder = true
+    globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input)
+      if (holdOlder && url.origin === 'https://api.github.com' && url.pathname === `/repos/${repo}`) {
+        holdOlder = false
+        olderAtAuthority.resolve()
+        await releaseOlder.promise
+      }
+      return liveFetch(input, init)
+    }
+    const older = acceptWorkflowResult({ ...result, attempt: 3, deliveryId: 'older-in-flight' })
+    let afterConcurrent: Awaited<ReturnType<typeof eventCount>>
+    try {
+      await Promise.race([olderAtAuthority.promise, older.then(() => assert.fail('the older delivery did not reach live authority'))])
+      const beforeConcurrent = await eventCount()
+      assert.equal(beforeConcurrent.n, 2, 'snapshot includes both prior attempts')
+      const newest = { ...result, attempt: 4, conclusion: 'success' as const }
+      await Promise.all([
+        acceptWorkflowResult({ ...newest, deliveryId: 'newer-1' }),
+        acceptWorkflowResult({ ...newest, deliveryId: 'newer-2' }),
+      ])
+      afterConcurrent = await eventCount()
+      assert.equal(afterConcurrent.n, beforeConcurrent.n + 1, 'concurrent deliveries created one additional durable event')
+      const newIds = afterConcurrent.ids.filter(id => !beforeConcurrent.ids.includes(id))
+      assert.equal(newIds.length, 1, 'exactly one new event ID was persisted before either wake can count')
+      const [newestEventId] = newIds
+      assert.deepEqual(sends.slice(concurrentSendsBefore).map(send => send.eventId), [newestEventId, newestEventId],
+        'both wakes must point to the newly persisted event, never an older attempt')
+      const [newEvent] = (await pool.query<{ dedupeKey: string; payload: { attempt: number } }>(
+        `SELECT "dedupeKey",payload FROM coordinator_events WHERE id=$1`, [newestEventId])).rows
+      assert.equal(newEvent?.dedupeKey, `github-workflow:${runId}:${installationId}:${repositoryId}:33:44:4:${headSha}`)
+      assert.equal(newEvent.payload.attempt, 4)
+    } finally {
+      releaseOlder.resolve()
+      globalThis.fetch = liveFetch
+      await older
+    }
+    assert.deepEqual(await eventCount(), afterConcurrent!, 'the old in-flight delivery cannot change the outbox event set')
+    assert.equal(sends.length, concurrentSendsBefore + 2, 'the old in-flight delivery cannot wake the Bot')
+    assert.deepEqual((await publication()).workflowResults?.['33'], { headSha, run: 44, attempt: 4, conclusion: 'success' })
+
     // A live credential that no longer names the recorded installation drops the receipt.
     await pool.query(`UPDATE github_repository_installations SET "installationId"=12 WHERE "userId"=$1`, [owner])
     const readsBeforeStale = repositoryReads()
-    await acceptWorkflowResult({ ...result, installationId: 12, attempt: 3, deliveryId: 'delivery-5' })
+    await acceptWorkflowResult({ ...result, installationId: 12, attempt: 5, deliveryId: 'delivery-5' })
     assert.equal(repositoryReads(), readsBeforeStale + 1, 'the stale grant reached the live repository recheck')
-    assert.equal(sends.length, sendsBefore + 3, 'a stale installation grant suppresses the queued result')
-    assert.equal((await eventCount()).n, 2)
+    assert.equal(sends.length, concurrentSendsBefore + 2, 'a stale installation grant suppresses the queued result')
+    assert.equal((await eventCount()).n, 3)
   } finally {
     await pool.query(`DELETE FROM coordinator_events WHERE "runId"=$1`, [runId])
     await pool.query(`DELETE FROM run_publications WHERE "runId"=$1`, [runId])
