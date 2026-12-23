@@ -9,6 +9,8 @@ import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { createFactoryStore } from "./store";
 import { factoryCheckIndependent } from "./check-independence";
 import { handleFactoryRoute } from "./route-http";
+import { persistFactoryHandoff } from "./handoff";
+import type { FactoryBinding } from "./contract";
 import { isE2eTarget, E2E_DB_RULE } from "../../tests/helpers/e2e-target.mjs";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
 
@@ -59,6 +61,76 @@ test("POST /api/factory/tasks/route routes once, replays, masks and is owner-onl
     const stored = await pool.query(`SELECT t.route::text || t.reason || coalesce(string_agg(e.request::text || e.result::text, ''), '') AS text FROM factory_tasks t LEFT JOIN factory_events e ON e."taskId"=t.id WHERE t.id=$1 GROUP BY t.id`, [c.taskId]);
     assert.ok(!stored.rows[0].text.includes(token), "route, reason and receipts hold only the masked rationale");
     assert.match(stored.rows[0].text, /REDACTED/);
+
+    const authorMessage = async (text: string, id = randomUUID()) => {
+      await pool.query('INSERT INTO coordinator_events (id,"userId","issueId",kind,"dedupeKey",payload) VALUES ($1,$2,$3,$4,$5,$6)',
+        [id, "owner", issueId, "user_message", "fixture-" + id, JSON.stringify({ text })]);
+      return id;
+    };
+    const originalRequest = await authorMessage("Prepare the report after asking for its date and audience.");
+    const clarification = await handleFactoryRoute(route, req("owner", {
+      issueId, sourceEventId: originalRequest, eventId: randomUUID(), rationale: "Two details are missing.",
+      missingInformation: ["Date?", "Audience?"],
+    }));
+    assert.equal(clarification.status, 200);
+    const initial = clarification.body as { stage: string; status: string; binding: FactoryBinding };
+    assert.deepEqual([initial.stage, initial.status], ["clarify", "waiting"]);
+    const firstAnswer = await authorMessage("Use Tuesday.", "00000000-0000-4000-8000-00000000000a");
+    // Coordinator's apply contract accepts the caller's valid UUID spelling.
+    const firstEvent = "00000000-0000-4000-8000-00000000000B";
+    const firstPersistedEvent = firstEvent.toLowerCase();
+    const firstRequest = { action: "resolve" as const, sourceEventId: firstAnswer, rationale: "Date supplied, audience still missing.",
+      missingInformation: ["Audience?"], missingPermissions: [], needsSpec: false };
+    const partial = await store.apply("owner", initial.binding, firstEvent, firstRequest);
+    assert.deepEqual([partial.task.attemptId, partial.task.status, partial.attempts.length], [initial.binding.attemptId, "waiting", 1]);
+    assert.equal(partial.attempts[0].output.sourceEventId, firstAnswer);
+    const firstTurn = { eventId: firstPersistedEvent, sourceEventId: firstAnswer };
+    assert.deepEqual(partial.attempts[0].output.clarificationTurns, [firstTurn]);
+    // Synthetic defensive control for noncanonical historical JSON; the
+    // deployed legacy store already normalized parsed source IDs.
+    const olderBinding = { taskId: partial.task.id, revision: partial.task.revision };
+    const olderEvent = randomUUID();
+    const olderRequest = { ...firstRequest, sourceEventId: firstAnswer.toUpperCase() };
+    const olderOutput = { sourceEventId: olderRequest.sourceEventId, unresolved: olderRequest };
+    const olderSnapshot = { ...partial, task: { ...partial.task, revision: partial.task.revision + 1 },
+      attempts: [{ ...partial.attempts[0], output: olderOutput }] };
+    await pool.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)',
+      [partial.task.id, olderEvent, { binding: olderBinding, change: olderRequest }, olderSnapshot]);
+    await pool.query('UPDATE factory_tasks SET revision=$2 WHERE id=$1', [partial.task.id, olderSnapshot.task.revision]);
+    await pool.query('UPDATE factory_attempts SET output=$2 WHERE id=$1', [initial.binding.attemptId, olderOutput]);
+    const freshBinding = { taskId: partial.task.id, revision: olderSnapshot.task.revision };
+    await assert.rejects(store.apply("owner", freshBinding, randomUUID(), olderRequest), { code: "factorySourceMismatch" });
+
+    const finalAnswer = await authorMessage("Summarize it for the design team.");
+    const finalRequest = { action: "resolve" as const, sourceEventId: finalAnswer, rationale: "Audience supplied.",
+      missingInformation: [], missingPermissions: [], needsSpec: false };
+    const finalEvent = randomUUID();
+    const next = await store.apply("owner", freshBinding, finalEvent, finalRequest);
+    assert.deepEqual(next.attempts.map(a => [a.stage, a.status, a.ordinal, a.position]), [
+      ["clarify", "passed", 1, 1], ["execute", "pending", 1, 2],
+    ]);
+    assert.equal(next.attempts[0].output.sourceEventId, finalAnswer);
+    assert.ok(!("unresolved" in next.attempts[0].output), "the final response does not retain stale unanswered items");
+    assert.deepEqual(await store.apply("owner", initial.binding, firstEvent, firstRequest), partial);
+    assert.deepEqual(await store.apply("owner", initial.binding, firstPersistedEvent, firstRequest), partial);
+    assert.deepEqual(await store.apply("owner", freshBinding, finalEvent, finalRequest), next);
+    const turns = [firstTurn, { eventId: finalEvent, sourceEventId: finalAnswer }];
+    assert.deepEqual(next.attempts[0].output.clarificationTurns, turns, "finishing does not change the earlier turn's action ID");
+    const { rows: [persisted] } = await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [initial.binding.attemptId]);
+    assert.deepEqual(persisted.output.clarificationTurns, turns, "both same-attempt answer origins survive and are not duplicated by replay");
+    assert.deepEqual(persisted.output.resolution, finalRequest, "the latest-resolution compatibility field is unchanged");
+    const { rows: receipts } = await pool.query(`SELECT "eventId",request->'change' AS change FROM factory_events
+      WHERE "taskId"=$1 AND request->'change'->>'action'='resolve'`, [next.task.id]);
+    assert.deepEqual(new Map(receipts.map(row => [row.eventId, row.change])),
+      new Map([[firstPersistedEvent, firstRequest], [olderEvent, olderRequest], [finalEvent, finalRequest]]));
+    assert.equal(receipts.length, 3, "deduplication never rewrites or deletes legacy receipts");
+    const handoff = await persistFactoryHandoff(pool, next.task);
+    assert.deepEqual([
+      partial.attempts[0].output.requestEpoch,
+      next.attempts[0].output.requestEpoch,
+      next.attempts[1].output.requestEpoch,
+      handoff.completed.find(a => a.attemptId === initial.binding.attemptId)?.requestEpoch,
+    ], [originalRequest, originalRequest, originalRequest, originalRequest]);
   } finally {
     await dropTestDatabase(admin, database, pool);
     await admin.end();
