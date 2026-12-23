@@ -2,6 +2,8 @@ import { z } from 'zod'
 import { ARTIFACT_ENGINES, RICH_ARTIFACT_TYPES } from '@mikka/protocol/open-artifact'
 import { AVAILABLE_COMMAND_SOURCES, systemEventDataSchema } from '@mikka/protocol/slash-commands'
 import { runFailureSchema } from '@mikka/protocol/run-failure'
+import { FACTORY_STATUSES } from '@/lib/factory/contract'
+import type { ThreadFactoryWorkView } from '@/lib/factory/thread-work'
 import { THREAD_HISTORY_PAGE_SIZE, threadHistoryPosition } from '@/lib/thread-history'
 import { THREAD_PULL_PAGE_SIZE } from '@/lib/thread-pull-limits'
 import { BOT_DEFAULT_AGENTS, BOT_INSTRUCTIONS_MAX, botRunsOnSchema } from '@/lib/bot-settings'
@@ -311,7 +313,15 @@ const issueThreadOutput = turnOutput.extend({
   replyAvailable: z.boolean(), retryAvailable: z.boolean(), feedbackEligible: z.boolean(), error: z.string().nullable(),
   quota: quotaOutput.nullable(), modelFallback: z.array(fallbackOutput).nullish(), modelFallbackPending: z.boolean().optional(),
 })
+const factoryWorkOutput = object({
+  stage: z.enum(['execute', 'review', 'approval']),
+  status: z.enum(FACTORY_STATUSES),
+  reason: z.string(),
+  pullRequestUrl: z.url().nullable(),
+}) satisfies z.ZodType<ThreadFactoryWorkView>
+
 const threadDetailOutput = object({
+  factoryWork: factoryWorkOutput.optional(),
   thread: issueThreadOutput,
   readReceipts: z.array(object({ id: uuid, through: isoDateTime.nullable(), revision: count, unread: z.boolean() })).optional(),
   delivery: object({

@@ -244,6 +244,50 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     return { p, first, second, entries }
   }
 
+  await t.test('authenticated Desktop owner can read admitted Factory Work Thread detail', async () => {
+    const { p, entries } = await twoModels('factory-desktop-detail')
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { auth } = await import('../lib/auth')
+    const { POST } = await import('../app/api/desktop/rpc/route')
+    const adapter = (await auth.$context).internalAdapter
+    const session = await adapter.createSession(p.id)
+    assert.ok(session?.token)
+    async function rpc(action: string, args: unknown[], token = session!.token, workspaceId = p.workspaceId) {
+      const request = new Request('https://mikka.test/api/desktop/rpc', {
+        method: 'POST', headers: {
+          authorization: 'Bearer ' + token, 'content-type': 'application/json', 'x-mikka-workspace-id': workspaceId,
+        }, body: JSON.stringify({ version: 1, action, args }),
+      })
+      const scope = createRequestScope(request)
+      try { return await runRequestScope(scope, () => POST(request)) } finally { await scope.after.finish() }
+    }
+    const started = await rpc('agents.startThread', [{
+      expectedOwnerId: p.id, expectedWorkspaceId: p.workspaceId, requestId: randomUUID(),
+      message: 'Explain this repository.', outcome: 'answer', repositoryKey: normalizeRepository(p.remote).key,
+      machine: { kind: 'device', deviceId: p.deviceId, agentId: p.agents.codex },
+      model: { id: entries.find(entry => entry.harness === 'codex')!.model },
+    }])
+    assert.equal(started.status, 200, await started.clone().text())
+    const { result: { threadId } } = await started.json() as { result: { threadId: string } }
+    const { rows: [work] } = await pool.query(`SELECT stage,status,reason,"issueId" FROM factory_tasks WHERE thread_id=$1`, [threadId])
+    assert.ok(work && work.issueId === null && work.stage === 'execute' && work.status === 'running')
+    const detail = await rpc('agents.getIssueThread', [null, threadId])
+    assert.equal(detail.status, 200, 'admitted Work Thread detail via ordinary owner RPC: ' + await detail.clone().text())
+    assert.deepEqual((await detail.json()).result.factoryWork, {
+      stage: 'execute', status: 'running', reason: work.reason, pullRequestUrl: null,
+    })
+    const other = await person('factory-desktop-detail-other')
+    const otherSession = await adapter.createSession(other.id)
+    assert.ok(otherSession?.token)
+    for (const [token, workspaceId] of [[otherSession.token, other.workspaceId], [session.token, other.workspaceId]]) {
+      const denied = await rpc('agents.getIssueThread', [null, threadId], token, workspaceId)
+      assert.ok([400, 403, 404].includes(denied.status))
+      const body = await denied.json()
+      assert.ok(['runNotFound', 'workspaceAccessDenied'].includes(body.error?.code))
+      assert.equal(Object.hasOwn(body, 'result'), false)
+    }
+  })
+
   await t.test('a requested PR from a repo-backed standalone Thread is read back once; chat is never a publication', async scenario => {
     const { p, entries } = await twoModels('thread-pull')
     const { startStandaloneThread } = await import('../lib/threads/standalone')
