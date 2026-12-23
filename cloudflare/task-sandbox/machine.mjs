@@ -127,7 +127,7 @@ export class TaskMachine extends DurableObject {
       if (await store.get('closed:' + grant.runId) || await store.get('closed-operation:' + grant.operationId)) {
         throw new Error('Task machine run already settled')
       }
-      if (grant.requiredCheckpoint) verifyCheckpoint(grant.requiredCheckpoint, this.ctx.id.toString(), await store.get('checkpoint'))
+      if (grant.requiredCheckpoint) verifyCheckpoint(grant.requiredCheckpoint, this.ctx.id.toString(), await this.workspace.readCheckpoint())
       let witness
       if (review) {
         const proof = await store.get('reviewCheckpoint')
@@ -362,7 +362,7 @@ export class TaskMachine extends DurableObject {
       }
     }
     if (save && !run.checkpoint) {
-      const saved = await store.get('checkpoint')
+      const saved = await this.workspace.readCheckpoint()
       run = { ...run, outcome: 'interrupted', checkpoint: saved ? { id: saved.id, bytes: saved.size, sha256: saved.sha256 } : null }
     }
     if (run.grant.metered && container?.running) {

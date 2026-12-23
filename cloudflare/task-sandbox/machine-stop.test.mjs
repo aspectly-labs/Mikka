@@ -150,6 +150,7 @@ test('a live lease only re-arms its alarm; a settled lease still stops through t
         CAPACITY: { getByName() { return { async release() { events.push('release') } } } },
       }, workspace: {
         async checkpoint() { events.push('backup'); return { id: randomUUID(), bytes: 3, sha256: 'a'.repeat(64) } },
+        async readCheckpoint() { return data.get('checkpoint') },
         async prune() { events.push('prune') },
       },
     }) }
@@ -196,23 +197,22 @@ test('an uncommitted first checkpoint is reclaimed without removing a committed 
   const note = prefix + 'other-format'
   const objects = new Set([otherTask, note])
   let manifest
-  const workspace = Object.assign(Object.create(TaskWorkspace.prototype), {
-    prefix,
+  const workspace = new TaskWorkspace({
+    id: 'this-task', container: {}, exports: { DirectoryBackupGateway: {} },
     storage: {
       get() { return manifest },
       put() { throw Error('manifest write interrupted') },
     },
-    backups: { async backup() {
-      objects.add(orphan)
-      return { id, size: 3, sha256: 'a'.repeat(64) }
-    } },
-    bucket: {
-      async list({ prefix }) {
-        return { objects: [...objects].filter(key => key.startsWith(prefix)).map(key => ({ key })), truncated: false }
-      },
-      async delete(keys) { for (const key of keys) objects.delete(key) },
+  }, {
+    async list({ prefix }) {
+      return { objects: [...objects].filter(key => key.startsWith(prefix)).map(key => ({ key })), truncated: false }
     },
+    async delete(keys) { for (const key of keys) objects.delete(key) },
   })
+  workspace.backups = { async backup() {
+    objects.add(orphan)
+    return { id, size: 3, sha256: 'a'.repeat(64) }
+  } }
   await assert.rejects(workspace.checkpoint(), /manifest write interrupted/)
   assert.equal(await workspace.restore(), false)
   await workspace.prune()
