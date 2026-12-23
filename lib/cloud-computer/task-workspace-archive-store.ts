@@ -7,6 +7,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
+import { TASK_WORKSPACE_ARCHIVE_DUE_SQL } from './task-workspace-archive-due'
 import { readWorkspaceArchiveHead } from './task-workspace-archive-head'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '@mikka/protocol/task-workspace-storage'
@@ -216,9 +217,7 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
     await client.query('BEGIN')
     const { rows: [object] } = await client.query<{ scopeHash: string; id: string; headThreadId: string | null }>(`
       SELECT o."scopeHash", o.id, o."headThreadId" FROM task_workspace_archive_objects o
-      WHERE o."deletedAt" IS NULL AND (o."expiresAt" <= now() OR o."headRunId" IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM task_workspace_archives a WHERE a."scopeHash"=o."scopeHash" AND a."archiveId"=o.id)
+      WHERE ${TASK_WORKSPACE_ARCHIVE_DUE_SQL}
       ORDER BY o."expiresAt", o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`)
     let deleted = false
     if (object) {
@@ -249,6 +248,13 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
   } finally {
     client.release()
   }
+}
+
+export async function sweepDueTaskWorkspaceArchives(pool: Pool) {
+  const signal = AbortSignal.timeout(15_000)
+  let removed = 0
+  while (removed < 10 && await pruneTaskWorkspaceArchives(pool, signal)) removed++
+  return removed
 }
 
 export async function loadTaskWorkspaceArchive(reader: Pool | PoolClient, scope: TaskWorkspaceArchiveScope, sourceRunId: string,

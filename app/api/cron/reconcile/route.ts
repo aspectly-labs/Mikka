@@ -10,7 +10,7 @@ export const maxDuration = 300
 const headers = { 'cache-control': 'no-store' }
 
 const domains = ['wakes', 'schedules', 'deletions', 'audit', 'recovery', 'pushReceipts', 'workspaceEphemera', 'writeReceipts', 'artifactRetirements', 'billingEntitlements'] as const
-type Domain = typeof domains[number]
+type Domain = typeof domains[number] | 'taskWorkspaceArchives'
 type DomainOutcome = 'completed' | 'failed' | 'skipped' | 'deferred'
 
 function logDomainFailure(domain: string, error: unknown) {
@@ -35,7 +35,7 @@ const handleGET = defineRoute(
   { auth: 'cron-secret', origin: 'any', workspace: 'none' },
   async ({ request }) => {
     let degraded = false
-    const domainOutcomes = Object.fromEntries(domains.map(domain => [domain, 'skipped'])) as Record<Domain, DomainOutcome> & { timerReplacement: DomainOutcome }
+    const domainOutcomes = Object.fromEntries([...domains, 'taskWorkspaceArchives'].map(domain => [domain, 'skipped'])) as Record<Domain, DomainOutcome> & { timerReplacement: DomainOutcome }
 
     // A timer still running an older deployment's code is replaced here even when no write arms it (#1410).
     // Workflow API calls only; once per kind per process. This infrastructure
@@ -116,7 +116,7 @@ const handleGET = defineRoute(
         const recoveryCounts = await runDomain('recovery', 'run-recovery', async () =>
           withRecoveryCronAuthority(request, async () => {
             const recovery = await import('@/lib/run-recovery')
-            const counts = await recovery.recoverRuns(work => afterJob('cron:reconcile/group-turns', () => withRecoveryCronAuthority(request, work)))
+            const counts = await recovery.recoverRuns(work => afterJob('cron:reconcile/group-turns', () => withRecoveryCronAuthority(request, work)), undefined, { skipTaskWorkspaceArchives: true })
             if ('failedSweeps' in counts) throw new recovery.RunRecoveryDegradedError(counts.failedSweeps)
             return counts
           }))
@@ -141,6 +141,25 @@ const handleGET = defineRoute(
       if (due.billingEntitlements) {
         const billingEntitlements = await runDomain('billingEntitlements', 'billing-entitlements', async () => (await import('@/lib/billing/entitlement-outbox')).drainBillingEntitlements())
         if (billingEntitlements !== undefined) counts.billingEntitlements = billingEntitlements
+      }
+
+      // This cron owns archive pruning once per tick. Keep provider configuration
+      // and the archive schema probe out of the unrelated core due/read path.
+      try {
+        const { portableTaskArchiveEnabled } = await import('@/lib/cloud-computer/e2b-task-workspace-archive')
+        if (portableTaskArchiveEnabled()) {
+          const { taskWorkspaceArchivesDue } = await import('@/lib/cloud-computer/task-workspace-archive-due')
+          if (await taskWorkspaceArchivesDue(pool)) {
+            domainOutcomes.taskWorkspaceArchives = 'deferred'
+            const removed = await runDomain('taskWorkspaceArchives', null, async () =>
+              (await import('@/lib/cloud-computer/task-workspace-archive-store')).sweepDueTaskWorkspaceArchives(pool))
+            if (removed !== undefined) counts.taskWorkspaceArchivesRemoved = removed
+          }
+        }
+      } catch (error) {
+        domainOutcomes.taskWorkspaceArchives = 'failed'
+        degraded = true
+        logDomainFailure('taskWorkspaceArchives', error)
       }
 
       const body = { ...counts, domainOutcomes }
