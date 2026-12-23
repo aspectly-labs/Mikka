@@ -21,7 +21,7 @@ if (dbUrl) assert.ok(disposableDatabase(), 'Sponsored sibling test requires a di
 
 const fixtureOrigin = 'https://worker.example.invalid/mikka'
 const bridgeToken = 'synthetic-sibling-bridge'
-const harnesses = [{ harness: 'codex', installed: true, subscriptionBroker: true, toolApproval: true, models: ['gpt-5'] }]
+const harnesses = [{ harness: 'codex', installed: true, version: null, subscriptionBroker: true, toolApproval: true, models: ['gpt-5'] }]
 
 type FixtureWebSocketServer = {
   clients: Set<{ terminate(): void }>
