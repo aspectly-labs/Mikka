@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { CATALOG_SNAPSHOT, FEATURED_MODELS, catalogIdFor, harnessFor, parseGatewayModel, vendorOf } from './model-catalog'
 import { creditsOptionId, parseCreditsOption } from './bot-model-menu-view'
+import { gatewayCostMicroUsd } from './model-gateway/usage'
 
 test('a Gateway entry becomes a catalogue model with prices per million tokens; non-chat models are left out', () => {
   assert.deepEqual(parseGatewayModel({
@@ -19,6 +20,31 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
   const unpriced = parseGatewayModel({ id: 'zai/glm-5.3', type: 'language', tags: ['tool-use'] })
   assert.equal(unpriced?.pricing, null)
   assert.equal(unpriced?.name, 'glm-5.3')
+})
+
+test('price evidence requires nonempty, finite decimal amounts after conversion; explicit zero is a price', () => {
+  const entry = { id:'fixture/tool',type:'language',tags:['tool-use'] }
+  const signedUnderflow: number = JSON.parse('-1e-500')
+  assert.equal(Object.is(signedUnderflow,-0),true)
+  for (const input of ['', ' \t', '0x10', 'Infinity', '-1e-2', '1e-500', -0, signedUnderflow, '-0.0', Number.MAX_VALUE, '1e308', null, false]) {
+    assert.equal(parseGatewayModel({ ...entry,pricing:{ input,output:0 } })?.pricing,null,String(input))
+    assert.equal(parseGatewayModel({ ...entry,pricing:{ input:0,output:input } })?.pricing,null,String(input))
+  }
+  assert.deepEqual(parseGatewayModel({ ...entry,pricing:{ input:0,output:'0.00e-3',input_cache_read:'   ' } })?.pricing,{ input:0,output:0 })
+  assert.deepEqual(parseGatewayModel({ ...entry,pricing:{ input:' 1.2e-6 ',output:0.000003,input_cache_read:'0' } })?.pricing,
+    { input:1.2,output:3,cacheRead:0 })
+})
+
+test('tiny positive rates still yield a positive receipt fallback, while normal rounding and zero are unchanged', () => {
+  const entry = { id:'fixture/tool',type:'language',tags:['tool-use'] }
+  const tiny = parseGatewayModel({ ...entry,pricing:{ input:'1e-12',output:1e-13,input_cache_read:'1e-14' } })
+  const usage = { inputTokens:0,outputTokens:1,cacheReadTokens:0,cacheWriteTokens:0 }
+  assert.ok(tiny?.pricing && tiny.pricing.input > 0 && tiny.pricing.output > 0 && (tiny.pricing.cacheRead ?? 0) > 0)
+  assert.equal(gatewayCostMicroUsd(tiny,usage),1)
+  assert.equal(gatewayCostMicroUsd(tiny,{ ...usage,outputTokens:0,inputTokens:1,cacheReadTokens:1 }),1)
+  const normal = parseGatewayModel({ ...entry,pricing:{ input:0.000000123456,output:'0' } })
+  assert.deepEqual(normal?.pricing,{ input:0.1235,output:0 })
+  assert.equal(gatewayCostMicroUsd(normal ?? undefined,usage),0,'an advertised zero is still zero')
 })
 
 test('the shipped snapshot holds every featured model, featured order first', () => {
