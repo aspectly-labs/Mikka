@@ -285,9 +285,13 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
   // Specialized and legacy recoveries preserve their existing idempotent replay behavior.
   const recorded = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
+    const deferred = { sessionId: session.id, deliveryId: '', deferred: true as const }
+    // Bot deletion and account cleanup can lock Bot and event rows in opposite orders. Do not wait on either row here.
     const { rows: [row] } = await tx.execute<{ stopped: string | null; accepted: boolean; replaced: boolean }>(sql`
       SELECT payload->>'stoppedBeforeTurn' AS stopped,"deliveredAt" IS NOT NULL AS accepted,"wakeLastError"='threadReplaced' AS replaced
-      FROM coordinator_events WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)
+      FROM coordinator_events WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid
+      ${ordinary ? sql`FOR NO KEY UPDATE SKIP LOCKED` : sql``}`)
+    if (ordinary && !row) return deferred
     if (row?.stopped === 'true' || row?.replaced) return { sessionId: session.id, deliveryId: '' }
     if (planMode && row?.accepted) return await readPlanReceipt(tx, scope, eventId, session.id) ?? { sessionId: session.id, deliveryId: '' }
     if (planMode && event.payload.planSessionId && event.payload.planSessionId !== session.id) {
@@ -308,6 +312,11 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
       return { sessionId: session.id, deliveryId: '', deferred: true as const }
     }
     if (ordinary) {
+      // Archive writes the Bot row, not the chat advisory lock. Hold active Bot authority through the event claim.
+      const { rows: [activeBot] } = await tx.execute<{ id: string }>(sql`SELECT b.id FROM bots b
+        WHERE b.id=${scope.botId}::uuid AND b."ownerId"=${scope.ownerId} AND b."workspaceId"=${scope.workspaceId}::uuid
+          AND b."archivedAt" IS NULL FOR SHARE OF b SKIP LOCKED`)
+      if (!activeBot) return deferred
       // Queue selection can become stale. Only a successful claim for this registered session can send an ordinary input.
       const { rows: [claim] } = await tx.execute<{ id: string }>(sql`UPDATE coordinator_events AS event
         SET "wakeLeaseUntil"=statement_timestamp()+interval '2 minutes'
@@ -322,7 +331,7 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
               AND s.workspace_id=${scope.workspaceId}::uuid AND s.surface=${scope.surface}
           )
         RETURNING event.id`)
-      return claim ? null : { sessionId: session.id, deliveryId: '', deferred: true as const }
+      return claim ? null : deferred
     }
     await tx.execute(sql`UPDATE coordinator_events SET "wakeLeaseUntil"=now()+interval '2 minutes'
       WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL`)

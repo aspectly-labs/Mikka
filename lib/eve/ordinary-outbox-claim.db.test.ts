@@ -15,18 +15,27 @@ type Transport = (text: string, options: { idempotencyKey: string; auth: {
 } }) => Promise<{ sessionId: string; deliveryId: string }>
 
 test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !isolated, timeout: 20_000 }, async t => {
-  const [{ pool }, { workspacePool }, { seedBot, seedUser, seedWorkspace }, { registerSession },
+  const [{ pool }, { workspacePool }, { seedUser }, { registerSession }, { setOwnedBotArchived },
     { acceptEveMessage, commitEveIngress, deliverEveEvent }] = await Promise.all([
-    import('../db'), import('../workspace-db'), import('../../tests/support/workspace-admin-db'), import('./scope'), import('./submission'),
+    import('../db'), import('../workspace-db'), import('../../tests/support/workspace-admin-db'), import('./scope'),
+    import('../bot-lifecycle'), import('./submission'),
   ])
   const ownerId = await seedUser(pool, 'ordinary-eve-claim')
-  // A disposable database is required; this suite owns only its generated rows.
+  const workspaceId = randomUUID(), botId = randomUUID()
+  // App and Workspace are separate ownership domains; owner deletion alone does not remove the Workspace rows.
   t.after(async () => {
-    try { await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId]) }
-    finally { await Promise.all([pool.end(), workspacePool.end()]) }
+    try {
+      await pool.query('DELETE FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [botId, ownerId, workspaceId])
+      await workspacePool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, ownerId])
+      await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=$1 AND "userId"=$2', [workspaceId, ownerId])
+      await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
+    } finally { await Promise.all([pool.end(), workspacePool.end()]) }
   })
-  const { id: workspaceId } = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
-  const botId = await seedBot(pool, workspaceId, ownerId)
+  await workspacePool.query(`INSERT INTO mikka_workspaces(id,"userId",name,slug) VALUES($1,$2,'Eve claim fixture',$3)`,
+    [workspaceId, ownerId, 'eve-claim-' + workspaceId])
+  await workspacePool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status)
+    VALUES($1,$2,'Owner',$3,'admin','active')`, [workspaceId, ownerId, ownerId + '@example.invalid'])
+  await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,'Eve claim fixture')`, [botId, ownerId, workspaceId])
   const scope: EveScope = { ownerId, botId, workspaceId, surface: 'web' }
   const sessionId = 'ordinary-claim-' + randomUUID()
   await registerSession(scope, sessionId)
@@ -42,8 +51,9 @@ test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !is
     return { eventId, submissionId, request }
   }
   const state = async (eventId: string) => (await pool.query<{
-    deliveredAt: Date | null; wakeLeaseUntil: Date | null; payload: Record<string, unknown>
-  }>('SELECT "deliveredAt","wakeLeaseUntil",payload FROM coordinator_events WHERE id=$1', [eventId])).rows[0]!
+    deliveredAt: Date | null; wakeLeaseUntil: Date | null; nextWakeAt: Date; wakeAttempts: number; wakeLastError: string | null
+    payload: Record<string, unknown>
+  }>('SELECT "deliveredAt","wakeLeaseUntil","nextWakeAt","wakeAttempts","wakeLastError",payload FROM coordinator_events WHERE id=$1', [eventId])).rows[0]!
   const projection = async (eventId: string) => (await pool.query<{ accepted: string }>(`SELECT message->>'mikkaEveAccepted' AS accepted
     FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 AND message#>>'{mikkaUserEvent,id}'=$3`,
   [ownerId, botId, eventId])).rows
@@ -112,6 +122,27 @@ test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !is
     })
     assert.deepEqual(await deliverEveEvent(scope, retry, eventId), receipt)
     assert.deepEqual(keys, ['mikka-event:' + eventId, 'mikka-event:' + eventId])
+    assert.ok((await state(eventId)).deliveredAt)
+    assert.deepEqual(await projection(eventId), [{ accepted: 'true' }])
+  })
+
+  await t.test('an archived Bot retains its pending input but takes no new work', async () => {
+    const { eventId } = await record('Archive retains pending fixture')
+    const before = await state(eventId)
+    const owner = { ownerId, workspaceId }
+    await setOwnedBotArchived(owner, botId, true)
+    try {
+      assert.deepEqual(await deliverEveEvent(scope, noSend, eventId), pending)
+      assert.deepEqual(await state(eventId), before)
+      assert.deepEqual(await projection(eventId), [])
+    } finally {
+      await setOwnedBotArchived(owner, botId, false)
+    }
+    const receipt = { sessionId, deliveryId: 'fixture-restored' }
+    assert.deepEqual(await deliverEveEvent(scope, session(async (_text, options) => {
+      assert.equal(options.idempotencyKey, 'mikka-event:' + eventId)
+      return receipt
+    }), eventId), receipt)
     assert.ok((await state(eventId)).deliveredAt)
     assert.deepEqual(await projection(eventId), [{ accepted: 'true' }])
   })
