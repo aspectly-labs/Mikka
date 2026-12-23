@@ -17,7 +17,7 @@ import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { seedAgent, seedIssue, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
-import { loadTaskWorkspaceArchive, prepareTaskWorkspaceArchive, pruneTaskWorkspaceArchives, publishTaskWorkspaceArchive, taskWorkspaceArchiveKey } from './task-workspace-archive-store'
+import { loadTaskWorkspaceArchive, prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, sweepDueTaskWorkspaceArchives, taskWorkspaceArchiveKey } from './task-workspace-archive-store'
 
 const available = disposableDatabase()
 if (!available && process.env.REQUIRE_DB === '1') throw new Error('Task archive tests require disposable PostgreSQL')
@@ -201,9 +201,9 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.deepEqual(await loadSmall(), nextSnapshot)
       assert.equal(await save(early, snapshot('stale run remains live')), false)
       await expire()
-      while (await pruneTaskWorkspaceArchives(pool)) { /* Also reclaim unpublished stale receipts. */ }
+      while (await sweepDueTaskWorkspaceArchives(pool)) { /* Also reclaim unpublished stale receipts. */ }
       assert.equal(bucket.has(path(oldSnapshot)), false)
-      assert.equal(await pruneTaskWorkspaceArchives(pool), false, 'current archive remains reachable past its staging expiry')
+      assert.equal(await sweepDueTaskWorkspaceArchives(pool), 0, 'current archive remains reachable past its staging expiry')
     })
 
     await t.test('pruning a rolled-back upload and detecting a conflicting object at a known ID', async () => {
@@ -212,7 +212,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       const rolledBack = snapshot('rolled back after PUT')
       assert.equal(await save(nextFence, rolledBack, { rollback: true }), true)
       await expire()
-      assert.equal(await pruneTaskWorkspaceArchives(pool), true)
+      assert.equal(await sweepDueTaskWorkspaceArchives(pool), 1)
       assert.equal(bucket.has(path(rolledBack)), false)
       await assert.rejects(save(nextFence, rolledBack), /retired ID/)
       const collision = snapshot('expected immutable bytes')
@@ -342,7 +342,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.deepEqual(new Set(active.rows.map(row => row.id)), new Set([aNextBytes.manifest.id, bArchive.manifest.id]),
         'the old pruner also cannot see current durable heads as expired')
       await pool.query(`UPDATE task_workspace_archive_objects SET "expiresAt"=now()-interval '1 second' WHERE id=$1`, [aFirstBytes.manifest.id])
-      while (await pruneTaskWorkspaceArchives(pool)) { /* Reclaim superseded or abandoned objects only. */ }
+      while (await sweepDueTaskWorkspaceArchives(pool)) { /* Reclaim superseded or abandoned objects only. */ }
       assert.equal(bucket.has(path(aFirstBytes)), false)
       await expectArchive(aNext.runId, aNextBytes)
       await expectArchive(sibling.runId, bArchive)
@@ -375,7 +375,12 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.deepEqual(witness, { owner: ownerId, threadTask: null, runTask: null, headTask: null, headThread: threadId, expiry: 'infinity' })
 
       const sweep = async () => {
-        for (let i = 0; i < 24; i++) if (!await pruneTaskWorkspaceArchives(pool)) return
+        let removed = 0
+        while (removed < 24) {
+          const batch = await sweepDueTaskWorkspaceArchives(pool)
+          if (batch === 0) return
+          removed += batch
+        }
         assert.fail('disposable archive sweep did not reach a stable result')
       }
       await sweep()

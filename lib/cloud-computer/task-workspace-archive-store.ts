@@ -211,7 +211,7 @@ async function publishThreadArchive(client: PoolClient, hash: string, input: {
 }
 
 /** Delete at most one expired unreachable object per call. Old IDs stay retired. */
-export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
+async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
