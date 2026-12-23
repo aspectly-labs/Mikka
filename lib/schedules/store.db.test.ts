@@ -197,7 +197,7 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     const schedule = await create()
     t.after(async () => { await pool.query('DELETE FROM user_schedules WHERE id=$1', [schedule.id]) })
     const batched = { ...def(), webhook: { batchMinutes: 5 }, task: { kind: 'dispatch_task', botId: null, prompt: 'Summarize alerts' } }
-    const trigger = { webhook: { requests: [{ at: '2030-01-01T01:02:01.000Z', body: '首次' }, { at: '2030-01-01T01:02:02.000Z', body: 'second body' }] } }
+    const trigger = { webhook: { requests: [{ at: '2030-01-01T01:02:01.000Z', body: '首次', key: 'fixture-receipt-1' }, { at: '2030-01-01T01:02:02.000Z', body: 'second body', key: 'fixture-receipt-2' }] } }
     const insert = async (status: 'pending' | 'succeeded' | 'cancelled' | 'skipped', definition: unknown, event: unknown, due: number) =>
       (await pool.query<{id: string}>(`INSERT INTO schedule_occurrences
         (id,schedule_id,version,due_at,created_at,definition,status,execution_decision,operation_id,next_retry_at,trigger)
@@ -205,11 +205,14 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
       [schedule.id,due,definition,status,event])).rows[0]!.id
     const finished = (await Promise.all([insert('succeeded', batched, trigger, 1), insert('succeeded', batched, trigger, 2)])).sort().reverse()
     const gathering = await insert('pending', batched, trigger, 8)
-    const previouslyScrubbed = { webhook: { requests: trigger.webhook.requests.map(({ at }) => ({ at })) } }
+    const previouslyScrubbed = { webhook: { requests: trigger.webhook.requests.map(({ at }) => ({ at, keyHash: 'a'.repeat(64) })) } }
     const cancelled = await insert('cancelled', batched, previouslyScrubbed, 4)
     await insert('skipped', batched, trigger, 5)
-    await insert('pending', { ...batched, webhook: { batchMinutes: 0 } }, trigger, -5)
-    await insert('pending', batched, null, 7)
+    const unbatched = await insert('pending', { ...batched, webhook: { batchMinutes: 0 } }, trigger, -5)
+    const noTrigger = await insert('pending', batched, null, 7)
+    const providerTrigger = { event: { source: 'github', event: 'pull_request_opened', repository: 'v2/github.com/example/test',
+      branch: 'main', labels: [], label: null, number: 1, title: 'Fixture delivery', url: null, author: null, body: null }, triggers: [0] }
+    const providerRun = await insert('succeeded', batched, providerTrigger, 6)
 
     const tools = scheduleTools(command => store().command(actor, command))
     const read = async (batches: { status?: 'collecting' | 'queued' | 'cancelled'; limit?: number; cursor?: string }) => {
@@ -236,7 +239,30 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     assert.equal(archived[0]?.lastEventAt, trigger.webhook.requests[1]!.at)
     assert.deepEqual((await read({})).batches.map(b => b.id).sort(), [...finished, gathering, cancelled].sort())
     await assert.rejects(store().command(memberActor, {action:'history',scheduleId:schedule.id,batches:{}}), /scheduleAdminRequired/)
-    assert.equal((await history(schedule.id)).length, 7, 'the original history still includes unbatched runs')
+    type RunHistory = { occurrences: { id: string; operation_id: string | null; trigger: unknown }[] }
+    const findRun = (page: RunHistory, id: string) => {
+      const run = page.occurrences.find(value => value.id === id)
+      assert.ok(run)
+      return run
+    }
+    const ordinary = scheduleHistoryInput.parse({ scheduleId: schedule.id })
+    const botHistory = await tools.schedule_history.execute!(ordinary, {toolCallId:randomUUID(),messages:[],context:{}}) as RunHistory
+    const operatorHistory = await store().command({ ...actor, direct: true }, { action: 'history', ...ordinary }) as RunHistory
+    const memberHistory = await store().command({ ...memberActor, direct: true }, { action: 'history', ...ordinary }) as RunHistory
+    assert.equal(botHistory.occurrences.length, 8, 'ordinary history still includes unbatched and provider runs')
+    const receiptTimes = { webhook: { requests: trigger.webhook.requests.map(({ at }) => ({ at })) } }
+    for (const id of [...finished, gathering, unbatched, cancelled]) {
+      const botRun = findRun(botHistory, id)
+      const operatorRun = findRun(operatorHistory, id)
+      assert.deepEqual(botRun.trigger, receiptTimes, 'model history exposes only ordered webhook receipt times')
+      assert.deepEqual(operatorRun.trigger, id === cancelled ? previouslyScrubbed : trigger)
+      assert.equal(botRun.operation_id, operatorRun.operation_id)
+      assert.equal(findRun(memberHistory, id).trigger, null)
+    }
+    assert.equal(findRun(botHistory, noTrigger).trigger, null)
+    assert.deepEqual(findRun(botHistory, providerRun).trigger, providerTrigger)
+    const savedReceipt = (await pool.query<{trigger: unknown}>('SELECT trigger FROM schedule_occurrences WHERE id=$1', [unbatched])).rows[0]
+    assert.deepEqual(savedReceipt?.trigger, trigger, 'reading the receipt does not rewrite the admitted request')
     await pool.query(`UPDATE schedule_occurrences SET status='failed',attempts=1,
       error=CASE WHEN id=$1 THEN 'scheduleDispatchUnavailable' ELSE 'unstructured private detail' END,
       trigger=jsonb_set(trigger, '{webhook,closedBy}', '"flush_batch"') WHERE id=ANY($2::uuid[])`, [finished[0], finished])

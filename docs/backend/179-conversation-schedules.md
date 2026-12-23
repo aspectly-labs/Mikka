@@ -287,10 +287,12 @@ Decision [2026-11-15-1830](../design/decisions/2026-11-15-1830-automation-webhoo
   removes the request bodies and hashes sender request IDs for redelivery checks.
   A repeat of the same action on that batch returns its prior result. An opposing
   action or a window already closed by time or capacity returns a conflict.
-- The occurrence's `trigger` is `{ webhook: { requests: [{ at, body, key? }] } }`; history
-  blanks it for members as it does GitHub triggers. The dispatch appends
-  `describeWebhook(requests)` and marks the submission `schedule.webhook: true`, which
-  eve's context names as data from whoever called the URL.
+- The stored occurrence `trigger` is `{ webhook: { requests: [{ at, body, key? }] } }`.
+  History still blanks it for ordinary members, and the authenticated automation page
+  retains its existing creator/owner/admin view. The model-facing `schedule_history`
+  returns only the ordered webhook receipt timestamps, not execution inputs or
+  sender request IDs. Dispatch still uses `describeWebhook(requests)` and marks
+  the submission `schedule.webhook: true`, which Eve treats as sender data.
 - `scrubString` masks `mwh_…` in exported traces.
 
 ## Linear triggers (2026-11-15)
