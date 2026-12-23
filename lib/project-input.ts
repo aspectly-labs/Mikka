@@ -31,7 +31,12 @@ export const projectVisibilityDefault = z.strictObject({
 })
 export type ProjectVisibilityDefault = z.infer<typeof projectVisibilityDefault>
 
-/** Read contract for the installed renderer’s personal project picker. */
+/**
+ * Read schema for the hosted renderer’s personal project picker, owned by Release and Hosted UI (#4500).
+ * Remove the export and this tag once no supported renderer pin, including rollback, imports the schema
+ * and the affected pinned Web builds and hosted UI audits pass without it.
+ * @public
+ */
 export const personalProjectSelection = z.object({
   organizationId: z.uuid().nullable(),
   projectId: z.uuid().nullable(),
