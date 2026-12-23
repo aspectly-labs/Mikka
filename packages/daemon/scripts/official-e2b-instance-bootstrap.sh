@@ -48,22 +48,42 @@ if [[ -e "$mikka_release" || -L "$mikka_release" ]]; then
   printf 'mikka-official-instance-staged %s %s\n' "$mikka_commit" "$mikka_sha"
   exit 0
 fi
+mikka_fetch_directory=
 if [[ "$mikka_mode" = stage ]]; then
   # A failed fetch/build leaves only a private diagnostic directory. The fixed
   # source path becomes visible only after the complete release is ready.
   umask 022
   mikka_release=$(mktemp -d "/opt/mikka/releases/.stage-$mikka_commit-XXXXXXXX")
+elif [[ "$mikka_prebuild" = 0 ]]; then
+  # A lost SDK connection cannot establish whether Git stopped. Reserve the
+  # canonical path only after the bounded source phase proves this revision.
+  mikka_fetch_directory=$(mktemp -d "/opt/mikka/releases/.fetch-$mikka_commit-XXXXXXXX")
+  mikka_release="$mikka_fetch_directory/release"
+  mkdir "$mikka_release"
 else
   mkdir "$mikka_release"
 fi
 mikka_phase_done validation
 git -c core.hooksPath=/dev/null init -q "$mikka_release/source"
 git -C "$mikka_release/source" -c core.hooksPath=/dev/null remote add origin https://github.com/alexj11324/Mikka.git
-git -C "$mikka_release/source" -c core.hooksPath=/dev/null fetch -q --depth=1 origin "$mikka_commit"
+mikka_fetch=(git -C "$mikka_release/source" -c core.hooksPath=/dev/null fetch -q --depth=1 origin "$mikka_commit")
+if [[ -n "$mikka_fetch_directory" ]]; then
+  # GNU timeout signals the foreground process group at the deadline. A
+  # single KILL stops its TERM-resistant children with the primary process.
+  timeout --signal=KILL 298s "${mikka_fetch[@]}"
+else
+  "${mikka_fetch[@]}"
+fi
 git -C "$mikka_release/source" -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD
 [[ "$(git -C "$mikka_release/source" rev-parse HEAD)" = "$mikka_commit" ]] || exit 3
 mikka_actual_sha=$(cd "$mikka_release/source" && python3 scripts/e2b/build-template.py --worker-hash --source-ref HEAD)
 [[ "$mikka_actual_sha" = "$mikka_sha" ]] || exit 3
+if [[ -n "$mikka_fetch_directory" ]]; then
+  mv -T --no-clobber "$mikka_release" "$mikka_destination"
+  [[ ! -e "$mikka_release" && ! -L "$mikka_release" ]] || exit 3
+  rmdir "$mikka_fetch_directory"
+  mikka_release=$mikka_destination
+fi
 mikka_cli_manifest="$mikka_release/source/.mikka-original-cli.json"
 mikka_cli_capture=(cli-capture "$mikka_cli_manifest" --kind "$mikka_kind")
 if [[ -f /opt/mikka/worker/.mikka-original-cli.json ]]; then

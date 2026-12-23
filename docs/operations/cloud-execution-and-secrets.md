@@ -38,6 +38,7 @@ Derived E2B releases are additive and gated ([2026-11-03-1430](../design/decisio
 
 - Build on top of E2B's official `claude`, `codex`, and `desktop` templates, installing Mikka software strictly under `/opt/mikka` without deleting or overwriting any original files.
 - Keep reusable templates free of task credentials or user identities.
+- On a new official instance, the pinned Git fetch is bounded in the guest and uses a disposable private path. The installer reserves the canonical release directory only after verifying the commit and worker digest. A failed fetch can retry without reusing partial files; this does not make later installation steps resumable.
 - CI verifies original-file conservation and template build readiness before publication (`#2789`, without a live subscription gate).
 - Retain previously published templates and immutable release receipts for rollback; a partial configuration write cannot replace the last valid release. See [`docs/dev-workflow.md#7-e2b-templates`](../dev-workflow.md#7-e2b-templates) and [`.github/workflows/README.md#cloud-worker-template-release`](../../.github/workflows/README.md#cloud-worker-template-release).
 
