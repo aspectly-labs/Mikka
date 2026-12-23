@@ -15,6 +15,15 @@ type Transport = (text: string, options: { idempotencyKey: string; auth: {
 } }) => Promise<{ sessionId: string; deliveryId: string }>
 
 test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !isolated, timeout: 20_000 }, async t => {
+  // Keep real commit effects and SQL, but never dispatch this fixture's invalidations to a configured gateway.
+  const background = await import('../background')
+  const notifications = t.mock.module(new URL('../background.ts', import.meta.url).href, {
+    namedExports: { ...background, afterJob: (...args: Parameters<typeof background.afterJob>) => {
+      if (args[0] !== 'after:live-notify' && args[0] !== 'after:device-wake') background.afterJob(...args)
+    } },
+  })
+  t.after(() => notifications.restore())
+
   const [{ pool }, { workspacePool }, { seedUser }, { registerSession }, { setOwnedBotArchived },
     { acceptEveMessage, commitEveIngress, deliverEveEvent }] = await Promise.all([
     import('../db'), import('../workspace-db'), import('../../tests/support/workspace-admin-db'), import('./scope'),
