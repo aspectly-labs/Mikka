@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #4464 Replace ACL constraints and functions for named Thread transcript access and scoped revocation without rewriting existing rows or issuing grants.
 -- target: MIKKA_DATABASE_URL
 -- #4066: Add a narrow, account-only Thread transcript capability to the
 -- existing ACL. Do not transfer old grants or modify anonymous shares.
