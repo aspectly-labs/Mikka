@@ -6,6 +6,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { orderMigrations } from '../../scripts/migration-order.mjs';
 import { createFactoryDispatchRecovery, recordFactoryDispatchFailure } from './dispatch-recovery';
+import { handleFactoryDispatchRecovery } from './dispatch-recovery-http';
+import { freezeWorkerDefinition } from '../agent-kit/worker';
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database';
 
 const base = process.env.E2E_DATABASE_URL;
@@ -18,7 +20,7 @@ function guarded(url: string) {
   return u;
 }
 
-test('dispatch failure, status and exactly-once re-dispatch on a real database', { skip: !base, timeout: 120_000 }, async () => {
+test('dispatch failure, status and exactly-once re-dispatch on a real database', { skip: !base, timeout: 120_000 }, async t => {
   const admin = guarded(base!);
   const name = `fac_x_${randomUUID().replaceAll('-', '')}_e2e`;
   const adminPool = new Pool({ connectionString: admin.toString(), max: 1 });
@@ -43,10 +45,13 @@ test('dispatch failure, status and exactly-once re-dispatch on a real database',
       await c.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,'owner',$2,$3,'{}','execute','running',$4,'fixture')`, [taskId, issueId, randomUUID(), attemptId]);
       await c.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$2,'execute',1,1,'running',$3,'fixture')`, [attemptId, taskId, runId]);
       await c.query('COMMIT'); c.release();
-      return { taskId, runId };
+      return { taskId, attemptId, runId };
     }
     const events = async (kind?: string) => (await pool.query(`SELECT 1 FROM coordinator_events${kind ? ' WHERE kind=$1' : ''}`, kind ? [kind] : [])).rowCount;
-    const record = async (runId: string) => { const c = await pool.connect(); try { return await recordFactoryDispatchFailure(c, 'owner', runId, null); } finally { c.release(); } };
+    const record = async (runId: string, attemptId: string | null = null) => {
+      const c = await pool.connect();
+      try { return await recordFactoryDispatchFailure(c, 'owner', runId, attemptId); } finally { c.release(); }
+    };
     // Write path: a run queued on the offline device records one failure event, however often the queue path repeats.
     const a = await task();
     assert.equal(await record(a.runId), 'deviceOffline');
@@ -100,6 +105,43 @@ test('dispatch failure, status and exactly-once re-dispatch on a real database',
     const cloud = await recovery.switchToCloud('owner', a.taskId);
     assert.deepEqual([cloud.status, cloud.body.error], [409, 'cloudDispatchUnavailable']);
     assert.equal((await recovery.switchToCloud('other', a.taskId)).status, 404);
+    await t.test('status and initial failure follow the frozen Run harness, with old-run Agent fallback', async () => {
+      const chooseInstalled = (harness: 'codex' | 'claude_code') => pool.query('UPDATE devices SET harnesses=$2::jsonb WHERE id=$1', [deviceId, JSON.stringify([{ harness, installed: true }])]);
+      const frozen = async () => {
+        const current = await task();
+        const definition = freezeWorkerDefinition({ harness: 'claude_code', instructions: '', prompt: 'p', parent: null, executionId: null });
+        await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2::jsonb WHERE id=$1`, [current.runId, JSON.stringify(definition)]);
+        return current;
+      };
+      const explain = async (taskId: string) => {
+        const result = await handleFactoryDispatchRecovery(recovery, { userId: 'owner', taskId, action: 'status' });
+        assert.equal(result.status, 200);
+        assert.equal(result.headers['Cache-Control'], 'private, no-store');
+        return result.body.failure;
+      };
+      const missing = await frozen(), legacy = await task();
+      // The registered Agent is Codex, but this Run was frozen on Claude.
+      await chooseInstalled('codex');
+      assert.deepEqual(await explain(missing.taskId), { reasonCode: 'harnessUnavailable' });
+      assert.equal(await record(missing.runId, missing.attemptId), 'harnessUnavailable');
+      assert.equal(await record(missing.runId, missing.attemptId), 'harnessUnavailable');
+      assert.equal(await explain(legacy.taskId), null, 'a historical Run still follows its Agent');
+      assert.equal(await record(legacy.runId, legacy.attemptId), null);
+
+      await chooseInstalled('claude_code');
+      const ready = await frozen();
+      assert.equal(await explain(missing.taskId), null, 'restoring the frozen CLI clears the live reason');
+      assert.equal(await explain(ready.taskId), null, 'the live Agent CLI is not an extra requirement for the projection');
+      assert.equal(await record(ready.runId, ready.attemptId), null, 'no initial failure for a supported frozen CLI');
+      assert.deepEqual(await explain(legacy.taskId), { reasonCode: 'harnessUnavailable' });
+      assert.equal(await record(legacy.runId, legacy.attemptId), 'harnessUnavailable', 'legacy absent snapshot retains the existing Agent fallback');
+
+      const { rows: receipts } = await pool.query(`SELECT kind,payload FROM coordinator_events
+        WHERE "runId"=$1 AND kind='run_dispatch_failed'`, [missing.runId]);
+      assert.deepEqual(receipts, [{ kind: 'run_dispatch_failed', payload: { taskId: missing.taskId, deviceId, reasonCode: 'harnessUnavailable' } }]);
+      const { rows: state } = await pool.query(`SELECT status,"deviceId" FROM agent_runs WHERE id=ANY($1::uuid[])`, [[missing.runId, ready.runId, legacy.runId]]);
+      assert.deepEqual(state, Array.from({ length: 3 }, () => ({ status: 'queued', deviceId })), 'the projection and outcome never alter scheduling or custody');
+    });
   } finally {
     await dropTestDatabase(adminPool, name, pool);
     await adminPool.end();

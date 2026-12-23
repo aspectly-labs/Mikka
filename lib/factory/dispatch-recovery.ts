@@ -66,7 +66,9 @@ export type CloudKeyConfigured = (tx: PoolClient, userId: string) => Promise<boo
 /** main has no BYO key store yet (#436/#438 unmerged), so nothing is configured. */
 export const noByoCloudKey: CloudKeyConfigured = async () => false;
 
-const taskRunSql = `SELECT t.id AS "taskId", t."botId", t."issueId", a."runId", r.status AS "runStatus", r."deviceId", ag.harness,
+// Match device claim: a registered Agent is the fallback only for an older unfrozen Run.
+const runHarnessSql = `COALESCE(r."agentDefinition"->>'harness', ag.harness)`;
+const taskRunSql = `SELECT t.id AS "taskId", t."botId", t."issueId", a."runId", r.status AS "runStatus", r."deviceId", ${runHarnessSql} AS harness,
     d.id AS "dId", d.name, d.enabled, d."lastSeenAt", d."sessionOpenedAt", d."sessionClosedAt", d.harnesses
   FROM factory_tasks t
   JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
@@ -88,7 +90,7 @@ async function insertEvent(tx: PoolClient, row: { userId: string; botId: string 
  * take it right now, records one `run_dispatch_failed:<runId>:<reasonCode>`. Returns the reason or null.
  */
 export async function recordFactoryDispatchFailure(tx: PoolClient, userId: string, runId: string, attemptId: string | null = null): Promise<FactoryDispatchFailureReason | null> {
-  const { rows: [row] } = await tx.query(`SELECT r.status, r."issueId", r."botId", ag.harness, d.id AS "dId", d.name, d.enabled, d."lastSeenAt", d."sessionOpenedAt", d."sessionClosedAt", d.harnesses,
+  const { rows: [row] } = await tx.query(`SELECT r.status, r."issueId", r."botId", ${runHarnessSql} AS harness, d.id AS "dId", d.name, d.enabled, d."lastSeenAt", d."sessionOpenedAt", d."sessionClosedAt", d.harnesses,
       (SELECT a."taskId" FROM factory_attempts a WHERE a.id=$3) AS "taskId"
     FROM agent_runs r
     LEFT JOIN agents ag ON ag.id=r."agentId" AND ag."userId"=r."userId"
