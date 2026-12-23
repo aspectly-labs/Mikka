@@ -1,0 +1,187 @@
+{
+  "identity": {
+    "owner": "upgrade-fixture-e10797c1-25f7-449b-879b-7e95b8cfea49",
+    "issue": "aab86e5d-f007-49d4-8978-b4e56c476225"
+  },
+  "workspace": "f231f102-65c0-4632-9c13-efe04d1e1205",
+  "epoch": "a954115b-f688-4738-bcef-7a8c2c8bfea2",
+  "taskId": "648f66ca-1a09-4a6d-9894-f9894cf3972d",
+  "attemptId": "233d3ec6-5134-4fcb-ac00-6b684b53afd7",
+  "x": "af079941-e56e-4b63-8ce4-f10578b7d0ff",
+  "before": [
+    {
+      "eventId": "531f7927-23a6-4065-9998-a10b6f4e99ba",
+      "eventIdType": "uuid",
+      "request": {
+        "change": {
+          "action": "resolve",
+          "needsSpec": false,
+          "rationale": "Date supplied.",
+          "sourceEventId": "af079941-e56e-4b63-8ce4-f10578b7d0ff",
+          "missingInformation": [
+            "Audience?",
+            "Format?"
+          ],
+          "missingPermissions": []
+        },
+        "binding": {
+          "taskId": "648f66ca-1a09-4a6d-9894-f9894cf3972d",
+          "revision": 1
+        }
+      },
+      "result": {
+        "task": {
+          "id": "648f66ca-1a09-4a6d-9894-f9894cf3972d",
+          "botId": null,
+          "route": {
+            "eventId": "8cd092d8-4fbc-4005-93e4-cd16629a3b63",
+            "issueId": "aab86e5d-f007-49d4-8978-b4e56c476225",
+            "needsSpec": false,
+            "rationale": "Three details.",
+            "flowVersion": 2,
+            "sourceEventId": "a954115b-f688-4738-bcef-7a8c2c8bfea2",
+            "missingInformation": [
+              "Date?",
+              "Audience?",
+              "Format?"
+            ],
+            "missingPermissions": []
+          },
+          "stage": "clarify",
+          "reason": "Date supplied.",
+          "status": "waiting",
+          "userId": "upgrade-fixture-e10797c1-25f7-449b-879b-7e95b8cfea49",
+          "issueId": "aab86e5d-f007-49d4-8978-b4e56c476225",
+          "revision": 2,
+          "attemptId": "233d3ec6-5134-4fcb-ac00-6b684b53afd7",
+          "createdAt": "2026-12-23T02:30:17.500Z",
+          "updatedAt": "2026-12-23T02:30:17.500Z",
+          "candidateId": null,
+          "workspaceId": "f231f102-65c0-4632-9c13-efe04d1e1205",
+          "scopeVersion": 1,
+          "sourceEventId": "a954115b-f688-4738-bcef-7a8c2c8bfea2"
+        },
+        "attempts": [
+          {
+            "id": "233d3ec6-5134-4fcb-ac00-6b684b53afd7",
+            "runId": null,
+            "stage": "clarify",
+            "output": {
+              "unresolved": {
+                "action": "resolve",
+                "needsSpec": false,
+                "rationale": "Date supplied.",
+                "sourceEventId": "af079941-e56e-4b63-8ce4-f10578b7d0ff",
+                "missingInformation": [
+                  "Audience?",
+                  "Format?"
+                ],
+                "missingPermissions": []
+              },
+              "sourceEventId": "af079941-e56e-4b63-8ce4-f10578b7d0ff"
+            },
+            "reason": "Date supplied.",
+            "status": "waiting",
+            "taskId": "648f66ca-1a09-4a6d-9894-f9894cf3972d",
+            "ordinal": 1,
+            "evidence": [],
+            "position": 1,
+            "createdAt": "2026-12-23T02:30:17.500Z",
+            "sessionId": null,
+            "finishedAt": null,
+            "candidateId": null
+          }
+        ],
+        "candidates": [],
+        "contractVersion": 1
+      }
+    },
+    {
+      "eventId": "4b051202-3e50-44d2-9587-68c9b3a4afa0",
+      "eventIdType": "uuid",
+      "request": {
+        "change": {
+          "action": "resolve",
+          "needsSpec": false,
+          "rationale": "Date supplied.",
+          "sourceEventId": "af079941-e56e-4b63-8ce4-f10578b7d0ff",
+          "missingInformation": [
+            "Audience?",
+            "Format?"
+          ],
+          "missingPermissions": []
+        },
+        "binding": {
+          "taskId": "648f66ca-1a09-4a6d-9894-f9894cf3972d",
+          "revision": 2
+        }
+      },
+      "result": {
+        "task": {
+          "id": "648f66ca-1a09-4a6d-9894-f9894cf3972d",
+          "botId": null,
+          "route": {
+            "eventId": "8cd092d8-4fbc-4005-93e4-cd16629a3b63",
+            "issueId": "aab86e5d-f007-49d4-8978-b4e56c476225",
+            "needsSpec": false,
+            "rationale": "Three details.",
+            "flowVersion": 2,
+            "sourceEventId": "a954115b-f688-4738-bcef-7a8c2c8bfea2",
+            "missingInformation": [
+              "Date?",
+              "Audience?",
+              "Format?"
+            ],
+            "missingPermissions": []
+          },
+          "stage": "clarify",
+          "reason": "Date supplied.",
+          "status": "waiting",
+          "userId": "upgrade-fixture-e10797c1-25f7-449b-879b-7e95b8cfea49",
+          "issueId": "aab86e5d-f007-49d4-8978-b4e56c476225",
+          "revision": 3,
+          "attemptId": "233d3ec6-5134-4fcb-ac00-6b684b53afd7",
+          "createdAt": "2026-12-23T02:30:17.500Z",
+          "updatedAt": "2026-12-23T02:30:17.515Z",
+          "candidateId": null,
+          "workspaceId": "f231f102-65c0-4632-9c13-efe04d1e1205",
+          "scopeVersion": 1,
+          "sourceEventId": "a954115b-f688-4738-bcef-7a8c2c8bfea2"
+        },
+        "attempts": [
+          {
+            "id": "233d3ec6-5134-4fcb-ac00-6b684b53afd7",
+            "runId": null,
+            "stage": "clarify",
+            "output": {
+              "unresolved": {
+                "action": "resolve",
+                "needsSpec": false,
+                "rationale": "Date supplied.",
+                "sourceEventId": "af079941-e56e-4b63-8ce4-f10578b7d0ff",
+                "missingInformation": [
+                  "Audience?",
+                  "Format?"
+                ],
+                "missingPermissions": []
+              },
+              "sourceEventId": "af079941-e56e-4b63-8ce4-f10578b7d0ff"
+            },
+            "reason": "Date supplied.",
+            "status": "waiting",
+            "taskId": "648f66ca-1a09-4a6d-9894-f9894cf3972d",
+            "ordinal": 1,
+            "evidence": [],
+            "position": 1,
+            "createdAt": "2026-12-23T02:30:17.500Z",
+            "sessionId": null,
+            "finishedAt": null,
+            "candidateId": null
+          }
+        ],
+        "candidates": [],
+        "contractVersion": 1
+      }
+    }
+  ]
+}

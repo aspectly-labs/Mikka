@@ -6,11 +6,11 @@ import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool, type PoolClient } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { createFactoryStore } from "./store";
+import { createFactoryStore, type FactorySnapshot } from "./store";
 import { factoryCheckIndependent } from "./check-independence";
 import { handleFactoryRoute } from "./route-http";
 import { persistFactoryHandoff } from "./handoff";
-import type { FactoryBinding } from "./contract";
+import type { FactoryBinding, FactoryBindingInput, FactoryChange } from "./contract";
 import { isE2eTarget, E2E_DB_RULE } from "../../tests/helpers/e2e-target.mjs";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
 
@@ -18,7 +18,100 @@ const url = process.env.E2E_DATABASE_URL;
 if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
 else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
-test("POST /api/factory/tasks/route routes once, replays, masks and is owner-only", { skip: !url, timeout: 180000 }, async () => {
+type LegacyReceipt = {
+  eventId: string;
+  eventIdType: "uuid";
+  request: { binding: FactoryBindingInput; change: Extract<FactoryChange, { action: "resolve" }> };
+  result: FactorySnapshot;
+};
+
+async function assertCapturedLegacyReplay(pool: Pool, store: ReturnType<typeof createFactoryStore>) {
+  // Synthetic rows actually produced by the old Store blob 850a3fe882f747a2db543f451d14cfecaa38c3ae
+  // (#4066); both operations accepted the same canonical answer before the
+  // upgrade. Preserve request and result JSON, not a simulated old writer.
+  const { identity, workspace, epoch, taskId, attemptId, x: answer, before } = JSON.parse(
+    await readFile(new URL("./fixtures/legacy-clarification-receipts.json", import.meta.url), "utf8"),
+  ) as { identity: { owner: string; issue: string }; workspace: string; epoch: string;
+    taskId: string; attemptId: string; x: string; before: [LegacyReceipt, LegacyReceipt] };
+  const { owner, issue } = identity;
+  const [first, last] = before;
+  assert.equal(before.length, 2);
+  assert.notEqual(first.eventId, last.eventId);
+  for (const receipt of before) {
+    assert.equal(receipt.request.change.sourceEventId, answer);
+    assert.equal(receipt.result.task.attemptId, attemptId);
+    assert.deepEqual(Object.keys(receipt.result.attempts[0].output).sort(), ["sourceEventId", "unresolved"]);
+  }
+
+  const author = (tx: Pick<Pool, "query">, id: string, text: string) => tx.query(
+    `INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
+     VALUES($1::uuid,$2,$3,'user_message',$1::text,$4)`, [id, owner, issue, { text }],
+  );
+  const tx = await pool.connect();
+  try {
+    await tx.query("BEGIN");
+    await tx.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt")
+      VALUES($1,'Legacy fixture',$2,true,now(),now())`, [owner, `${owner}@example.invalid`]);
+    await seedFixtureWorkspace(tx, owner, "personal", workspace);
+    await tx.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",title,content,status,priority)
+      VALUES($1,$2,$3,'bound','Legacy fixture','{"type":"doc","content":[]}','todo','normal')`, [issue, owner, workspace]);
+    await author(tx, epoch, "Confirm date, audience and format for the brief.");
+    await author(tx, answer, "Use Tuesday.");
+    await tx.query(`INSERT INTO factory_tasks (id,"userId","issueId","workspaceId","sourceEventId",route,stage,status,
+      revision,"attemptId","candidateId",reason,"botId","scopeVersion","createdAt","updatedAt")
+      SELECT id,"userId","issueId","workspaceId","sourceEventId",route,stage,status,revision,"attemptId","candidateId",
+        reason,"botId","scopeVersion","createdAt","updatedAt" FROM jsonb_populate_record(NULL::factory_tasks,$1::jsonb)`,
+      [last.result.task]);
+    await tx.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason,output,evidence,"createdAt")
+      SELECT id,"taskId",stage,ordinal,position,status,reason,output,evidence,"createdAt"
+      FROM jsonb_populate_record(NULL::factory_attempts,$1::jsonb)`, [last.result.attempts[0]]);
+    await tx.query(`INSERT INTO factory_events ("taskId","eventId",request,result)
+      SELECT $1,"eventId",request,result FROM jsonb_to_recordset($2::jsonb)
+      AS legacy("eventId" uuid,request jsonb,result jsonb)`, [taskId, JSON.stringify(before)]);
+    await tx.query("COMMIT");
+  } catch (error) {
+    await tx.query("ROLLBACK");
+    throw error;
+  } finally {
+    tx.release();
+  }
+
+  const readReceipts = async () => (await pool.query<LegacyReceipt>(`SELECT "eventId",pg_typeof("eventId")::text AS "eventIdType",request,result
+    FROM factory_events WHERE "taskId"=$1 ORDER BY (result#>>'{task,revision}')::int,"eventId"`, [taskId])).rows;
+  const replayOld = async () => {
+    for (const receipt of before)
+      assert.deepEqual(await store.apply(owner, receipt.request.binding, receipt.eventId, receipt.request.change), receipt.result);
+  };
+  assert.deepEqual(await readReceipts(), before);
+  await replayOld();
+  const binding = { taskId, revision: last.result.task.revision };
+  await assert.rejects(store.apply(owner, first.request.binding, first.eventId,
+    { ...first.request.change, rationale: "Changed body." }), { code: "factoryReplayMismatch" });
+  await assert.rejects(store.apply(owner, binding, first.eventId, first.request.change), { code: "factoryReplayMismatch" });
+  await assert.rejects(store.apply(owner, binding, randomUUID(), first.request.change), { code: "factorySourceMismatch" });
+  assert.deepEqual(await readReceipts(), before);
+
+  const fresh = randomUUID();
+  await author(pool, fresh, "The design team is the audience.");
+  const nextEvent = "00000000-0000-4000-8000-00000000000C";
+  const resumed = await store.apply(owner, binding, nextEvent,
+    { ...last.request.change, sourceEventId: fresh, rationale: "Audience supplied.", missingInformation: ["Format?"] });
+  const prefix = [{ eventId: first.eventId, sourceEventId: answer }, { eventId: nextEvent.toLowerCase(), sourceEventId: fresh }];
+  assert.equal(resumed.task.attemptId, attemptId);
+  assert.deepEqual(resumed.attempts[0].output.clarificationTurns, prefix);
+  const finishSource = randomUUID(), finishEvent = randomUUID();
+  await author(pool, finishSource, "Use exactly one Markdown page.");
+  const finished = await store.apply(owner, { taskId, revision: resumed.task.revision }, finishEvent,
+    { ...last.request.change, sourceEventId: finishSource, rationale: "Format supplied.", missingInformation: [] });
+  assert.equal(finished.attempts[0].output.requestEpoch, epoch);
+  assert.deepEqual(finished.attempts[0].output.clarificationTurns, [...prefix, { eventId: finishEvent, sourceEventId: finishSource }]);
+  await replayOld();
+  const rows = await readReceipts();
+  assert.deepEqual(rows.slice(0, 2), before);
+  assert.deepEqual(rows.slice(2).map(row => row.eventId), [nextEvent.toLowerCase(), finishEvent]);
+}
+
+test("POST /api/factory/tasks/route routes once, replays, masks and is owner-only", { skip: !url, timeout: 180000 }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `fac_route_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');
@@ -131,6 +224,9 @@ test("POST /api/factory/tasks/route routes once, replays, masks and is owner-onl
       next.attempts[1].output.requestEpoch,
       handoff.completed.find(a => a.attemptId === initial.binding.attemptId)?.requestEpoch,
     ], [originalRequest, originalRequest, originalRequest, originalRequest]);
+
+    await assertCapturedLegacyReplay(pool, store);
+    t.diagnostic("canonical old-writer receipt replay, upgrade continuation and immutable prefix passed");
   } finally {
     await dropTestDatabase(admin, database, pool);
     await admin.end();
