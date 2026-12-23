@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { Socket } from 'node:net'
 import test from 'node:test'
 import { assertE2eTarget, disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
@@ -195,6 +195,92 @@ test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !is
     }), eventId), receipt)
     assert.ok((await state(eventId)).deliveredAt)
     assert.deepEqual(await projection(eventId), [{ accepted: 'true' }])
+  })
+
+  // Seed via the real persistence owner; mount the service-signed recovery
+  // handler, not the human Web submission endpoint or an Eve network listener.
+  await t.test('signed ordinary recovery denies a foreign signer and cannot resend a leased or accepted input', async () => {
+    const fixtureKey = randomBytes(32).toString('hex')
+    const previousKey = process.env.BETTER_AUTH_SECRET
+    process.env.BETTER_AUTH_SECRET = fixtureKey
+    try {
+      const { mikkaEveChannel } = await import('./channel')
+      const { internalEveAuthorization } = await import('./auth')
+      const { signInternalEveAuthorization } = await import('./host-authorization.mjs')
+      const { conversationAddress } = await import('./scope')
+      const path = '/eve/v1/mikka/events'
+      const route = mikkaEveChannel().routes.find(entry => entry.transport !== 'websocket' && entry.method === 'POST' && entry.path === path)
+      assert.ok(route && route.transport !== 'websocket')
+      const message = 'Synthetic signed ordinary recovery'
+      const { eventId, submissionId } = await record(message)
+      const registered = () => pool.query(`SELECT session_id,owner_id,bot_id,workspace_id,surface
+        FROM eve_sessions WHERE session_id=$1`, [sessionId]).then(result => result.rows)
+      const snapshot = async () => ({ event: await state(eventId), projections: await projection(eventId), sessions: await registered() })
+      const initial = await snapshot()
+      assert.deepEqual(initial.sessions, [{ session_id: sessionId, owner_id: ownerId, bot_id: botId, workspace_id: workspaceId, surface: 'web' }])
+      assert.equal(initial.event.payload.submissionId, submissionId)
+      assert.equal(initial.event.payload.source, 'person')
+      assert.equal(initial.event.deliveredAt, null)
+      assert.equal(initial.event.wakeLeaseUntil, null)
+      assert.deepEqual(initial.projections, [])
+      let sends = 0, factories = 0
+      const entered = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const receipt = { sessionId, deliveryId: 'fixture-signed-recovery' }
+      const fake = session(async (text, options) => {
+        assert.equal(++sends, 1)
+        assert.equal(text, message)
+        assert.equal(options.idempotencyKey, 'mikka-event:' + eventId)
+        assert.equal(options.auth.principalId, ownerId)
+        assert.deepEqual(options.auth.attributes, { botId, workspaceId, surface: 'web', sourceEventId: eventId })
+        entered.resolve()
+        await release.promise
+        return receipt
+      })
+      const args = { from(address: string) {
+        assert.equal(address, conversationAddress(scope))
+        factories++
+        return { create: async () => ({ session: fake }) }
+      } } as unknown as Parameters<typeof route.handler>[1]
+      const call = (authorization: string) => route.handler(new Request('https://fixture.invalid' + path, {
+        method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify({ eventId }),
+      }), args)
+      const denied = await call(signInternalEveAuthorization(scope, randomBytes(32).toString('hex')))
+      assert.equal(denied.status, 401)
+      assert.deepEqual(await denied.json(), { ok: false, error: 'authRequired' })
+      assert.deepEqual([factories,sends], [0,0])
+      assert.deepEqual(await snapshot(), initial)
+
+      const first = call(internalEveAuthorization(scope))
+      try {
+        await Promise.race([entered.promise, Promise.resolve(first).then(() => assert.fail('signed request must first enter the fake send'))])
+        const held = await snapshot()
+        assert.ok(held.event.wakeLeaseUntil instanceof Date)
+        assert.deepEqual({ ...held, event: { ...held.event, wakeLeaseUntil: null } }, initial)
+        const replay = await call(internalEveAuthorization(scope))
+        assert.equal(replay.status, 200)
+        assert.deepEqual(await replay.json(), { ok: true, ...pending })
+        assert.deepEqual(await snapshot(), held)
+        assert.equal(sends, 1)
+      } finally { release.resolve(); await first }
+      const accepted = await first
+      assert.equal(accepted.status, 200)
+      assert.deepEqual(await accepted.json(), { ok: true, ...receipt })
+      const post = await snapshot()
+      assert.ok(post.event.deliveredAt instanceof Date)
+      assert.deepEqual(post.event.payload, initial.event.payload)
+      assert.deepEqual(post.sessions, initial.sessions)
+      assert.deepEqual(post.projections, [{ accepted: 'true' }])
+
+      const replay = await call(internalEveAuthorization(scope))
+      assert.equal(replay.status, 200)
+      assert.deepEqual(await replay.json(), { ok: true, ...pending })
+      assert.equal(sends, 1)
+      assert.deepEqual(await snapshot(), post)
+    } finally {
+      if (previousKey === undefined) delete process.env.BETTER_AUTH_SECRET
+      else process.env.BETTER_AUTH_SECRET = previousKey
+    }
   })
 
   await t.test('without a registered session, no lease is taken and no work is sent', async () => {
