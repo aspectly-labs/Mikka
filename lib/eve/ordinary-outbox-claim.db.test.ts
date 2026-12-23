@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import test from 'node:test'
+import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
+import type { EveScope } from './scope'
+import type { deliverEveEvent as deliveryEntry } from './submission'
+
+const target = process.env.E2E_DATABASE_URL
+const isolated = disposableDatabase() && target === process.env.MIKKA_DATABASE_URL && target === process.env.DATABASE_URL
+if (process.env.REQUIRE_DB === '1' && !isolated) throw new Error('Ordinary Eve claim tests require matching isolated loopback _e2e databases')
+
+type Session = Parameters<typeof deliveryEntry>[1]
+type Transport = (text: string, options: { idempotencyKey: string; auth: {
+  principalId: string; attributes: Record<string, unknown>
+} }) => Promise<{ sessionId: string; deliveryId: string }>
+
+test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !isolated, timeout: 20_000 }, async t => {
+  const [{ pool }, { workspacePool }, { seedBot, seedUser, seedWorkspace }, { registerSession },
+    { acceptEveMessage, commitEveIngress, deliverEveEvent }] = await Promise.all([
+    import('../db'), import('../workspace-db'), import('../../tests/support/workspace-admin-db'), import('./scope'), import('./submission'),
+  ])
+  const ownerId = await seedUser(pool, 'ordinary-eve-claim')
+  // A disposable database is required; this suite owns only its generated rows.
+  t.after(async () => {
+    try { await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId]) }
+    finally { await Promise.all([pool.end(), workspacePool.end()]) }
+  })
+  const { id: workspaceId } = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
+  const botId = await seedBot(pool, workspaceId, ownerId)
+  const scope: EveScope = { ownerId, botId, workspaceId, surface: 'web' }
+  const sessionId = 'ordinary-claim-' + randomUUID()
+  await registerSession(scope, sessionId)
+  const pending = { sessionId, deliveryId: '', deferred: true }
+  const session = (send: Transport, id = sessionId) => ({ id, send }) as unknown as Session
+  const noSend = session(async () => assert.fail('an unclaimed ordinary input cannot reach Eve'))
+  const record = async (text: string) => {
+    const submissionId = randomUUID()
+    const request = new Request('https://fixture.invalid/eve/v1/session', {
+      method: 'POST', headers: { 'x-mikka-submission-id': submissionId },
+    })
+    const { eventId } = await acceptEveMessage(scope, text, {}, request, undefined, sessionId)
+    return { eventId, submissionId, request }
+  }
+  const state = async (eventId: string) => (await pool.query<{
+    deliveredAt: Date | null; wakeLeaseUntil: Date | null; payload: Record<string, unknown>
+  }>('SELECT "deliveredAt","wakeLeaseUntil",payload FROM coordinator_events WHERE id=$1', [eventId])).rows[0]!
+  const projection = async (eventId: string) => (await pool.query<{ accepted: string }>(`SELECT message->>'mikkaEveAccepted' AS accepted
+    FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 AND message#>>'{mikkaUserEvent,id}'=$3`,
+  [ownerId, botId, eventId])).rows
+
+  await t.test('already-accepted input returns a no-delivery acknowledgement without changing its attribution', async () => {
+    const { eventId, submissionId, request } = await record('Already admitted fixture')
+    await commitEveIngress(request, sessionId, Response.json({ sessionId, deliveryId: 'fixture-direct' }, { status: 202 }))
+    const accepted = await state(eventId)
+    assert.ok(accepted.deliveredAt)
+    assert.equal(accepted.payload.submissionId, submissionId)
+    assert.equal(accepted.payload.source, 'person')
+    assert.deepEqual(await deliverEveEvent(scope, noSend, eventId), pending)
+    assert.deepEqual(await state(eventId), accepted, 'the recovery acknowledgement is not an original receipt or a fresh lease')
+    assert.deepEqual(await projection(eventId), [{ accepted: 'true' }])
+  })
+
+  await t.test('a live claim keeps its lease and is the only attempt handed to Eve', async () => {
+    const { eventId } = await record('Claimed input fixture')
+    const entered = Promise.withResolvers<void>()
+    const receipt = { sessionId, deliveryId: 'fixture-outbox' }
+    const accept = Promise.withResolvers<typeof receipt>()
+    const inFlight = deliverEveEvent(scope, session(async (text, options) => {
+      assert.equal(text, 'Claimed input fixture')
+      assert.equal(options.idempotencyKey, 'mikka-event:' + eventId)
+      assert.equal(options.auth.principalId, ownerId)
+      assert.deepEqual(options.auth.attributes, { botId, workspaceId, surface: 'web', sourceEventId: eventId })
+      entered.resolve()
+      return await accept.promise
+    }), eventId)
+    try {
+      await Promise.race([entered.promise, inFlight.then(() => assert.fail('the initial claim must be sent'))])
+      const owned = await state(eventId)
+      assert.ok(owned.wakeLeaseUntil)
+      assert.equal(owned.deliveredAt, null)
+      assert.deepEqual(await deliverEveEvent(scope, noSend, eventId), pending)
+      assert.deepEqual(await state(eventId), owned, 'a deferred attempt cannot extend the current lease')
+      assert.deepEqual(await projection(eventId), [])
+    } finally {
+      accept.resolve(receipt)
+      assert.deepEqual(await inFlight, receipt)
+    }
+    assert.ok((await state(eventId)).deliveredAt)
+    assert.deepEqual(await projection(eventId), [{ accepted: 'true' }])
+  })
+
+  await t.test('a failed attempt stays pending until the existing recovery lease expires', async () => {
+    const { eventId } = await record('Retryable input fixture')
+    const keys: string[] = []
+    const fail = session(async (_text, options) => {
+      keys.push(options.idempotencyKey)
+      throw new Error('synthetic Eve transport failure')
+    })
+    await assert.rejects(deliverEveEvent(scope, fail, eventId), /synthetic Eve transport failure/)
+    const failed = await state(eventId)
+    assert.ok(failed.wakeLeaseUntil)
+    assert.equal(failed.deliveredAt, null)
+    assert.deepEqual(await deliverEveEvent(scope, noSend, eventId), pending)
+    assert.deepEqual(await state(eventId), failed)
+
+    // Advance only this synthetic event's existing retry state without sleeping through the lease.
+    await pool.query('UPDATE coordinator_events SET "wakeLeaseUntil"=statement_timestamp()-interval \'1 second\' WHERE id=$1', [eventId])
+    const receipt = { sessionId, deliveryId: 'fixture-retry' }
+    const retry = session(async (_text, options) => {
+      keys.push(options.idempotencyKey)
+      return receipt
+    })
+    assert.deepEqual(await deliverEveEvent(scope, retry, eventId), receipt)
+    assert.deepEqual(keys, ['mikka-event:' + eventId, 'mikka-event:' + eventId])
+    assert.ok((await state(eventId)).deliveredAt)
+    assert.deepEqual(await projection(eventId), [{ accepted: 'true' }])
+  })
+
+  await t.test('without a registered session, no lease is taken and no work is sent', async () => {
+    const { eventId } = await record('Not yet sent fixture')
+    const before = await state(eventId)
+    const missingId = 'ordinary-unregistered-' + randomUUID()
+    const missing = session(async () => assert.fail('a missing scoped session cannot claim an ordinary input'), missingId)
+    assert.deepEqual(await deliverEveEvent(scope, missing, eventId), { ...pending, sessionId: missingId })
+    assert.deepEqual(await state(eventId), before)
+    assert.deepEqual(await projection(eventId), [])
+  })
+})

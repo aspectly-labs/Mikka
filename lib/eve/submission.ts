@@ -272,11 +272,17 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
   if (!event) throw new Error('notFound')
   if (goalStart && goalStart.sessionId !== session.id) throw new Error('operationBindingConflict')
   const planMode = event.payload.planMode === true
+  // Only keyed personal queue input takes this claim. Specialized and legacy producers keep their recovery contract.
+  const ordinary = scope.surface === 'web' && event.kind === 'user_message' && event.payload.source === 'person'
+    && event.issueId === null && event.runId === null && !planMode && !goalStart
+    && z.uuid().safeParse(event.payload.submissionId).success
+    && !['turnPolicy', 'schedule', 'retryOf', 'taskRequestSourceEventId', 'taskCommand', 'taskDestination',
+      'threadRunSettings', 'profileId', 'taskTitle'].some(key => Object.hasOwn(event.payload, key))
   // Claim it under the chat's lock: a stop that reached it first keeps it from ever starting a turn, and a stop that
   // comes while it is on its way finds it claimed and asks markEventAccepted to stop the turn (stop-before-turn.ts).
   const { db } = await import('../db')
   const { sql } = await import('drizzle-orm')
-  // A delivered event may be sent again (its idempotency key keeps one turn); only one the person stopped is not.
+  // Specialized and legacy recoveries preserve their existing idempotent replay behavior.
   const recorded = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId,scope.botId)},0))`)
     const { rows: [row] } = await tx.execute<{ stopped: string | null; accepted: boolean; replaced: boolean }>(sql`
@@ -300,6 +306,23 @@ export async function deliverEveEvent(scope:EveScope,session:Session,eventId:str
       await tx.execute(sql`UPDATE coordinator_events SET "nextWakeAt"=now()+interval '2 minutes'
         WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL`)
       return { sessionId: session.id, deliveryId: '', deferred: true as const }
+    }
+    if (ordinary) {
+      // Queue selection can become stale. Only a successful claim for this registered session can send an ordinary input.
+      const { rows: [claim] } = await tx.execute<{ id: string }>(sql`UPDATE coordinator_events AS event
+        SET "wakeLeaseUntil"=statement_timestamp()+interval '2 minutes'
+        WHERE event.id=${eventId}::uuid AND event."userId"=${scope.ownerId} AND event."botId"=${scope.botId}::uuid
+          AND event."deliveredAt" IS NULL AND event.kind='user_message' AND event."issueId" IS NULL AND event."runId" IS NULL
+          AND event.payload->>'source'='person' AND event.payload->>'submissionId'=${event.payload.submissionId}
+          AND (event."wakeLeaseUntil" IS NULL OR event."wakeLeaseUntil" <= statement_timestamp())
+          AND EXISTS (
+            SELECT 1 FROM eve_sessions s JOIN bots b
+              ON b.id=s.bot_id AND b."ownerId"=s.owner_id AND b."workspaceId"=s.workspace_id
+            WHERE s.session_id=${session.id} AND s.owner_id=event."userId" AND s.bot_id=event."botId"
+              AND s.workspace_id=${scope.workspaceId}::uuid AND s.surface=${scope.surface}
+          )
+        RETURNING event.id`)
+      return claim ? null : { sessionId: session.id, deliveryId: '', deferred: true as const }
     }
     await tx.execute(sql`UPDATE coordinator_events SET "wakeLeaseUntil"=now()+interval '2 minutes'
       WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL`)
