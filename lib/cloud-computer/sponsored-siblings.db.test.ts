@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { createConnection, type AddressInfo } from 'node:net'
 import type { Duplex } from 'node:stream'
 import test, { type TestContext } from 'node:test'
+import { basePath } from '@mikka/protocol/app-paths'
 import { DEVICE_SESSION_HEADER, DEVICE_SESSION_VERSION, SOURCE_DAEMON_VERSION } from '@mikka/protocol/device'
 import { machineGrant, sameGrant, workspaceName, type MachineGrant } from '@mikka/protocol/task-machine-grant'
 import { CLIENT_VERSION_HEADER, HOSTED_API_HEADERS } from '@mikka/protocol/version'
@@ -19,7 +20,8 @@ import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from '../../t
 
 if (dbUrl) assert.ok(disposableDatabase(), 'Sponsored sibling test requires a disposable loopback database')
 
-const fixtureOrigin = 'https://worker.example.invalid/mikka'
+const origin = 'https://worker.example.invalid'
+const fixtureOrigin = origin + basePath
 const bridgeToken = 'synthetic-sibling-bridge'
 const harnesses = [{ harness: 'codex', installed: true, version: null, subscriptionBroker: true, toolApproval: true, models: ['gpt-5'] }]
 
@@ -38,6 +40,7 @@ async function startProvider(t: TestContext, register: (payload: string, grant: 
     checkpoint: { id: string; sha256: string }
   }>()
   const errors: unknown[] = []
+  const loseParkAcknowledgement = new Set<string>()
   const settled = (op: NonNullable<ReturnType<typeof operations.get>>) => ({
     state: op.state, instanceId: op.instanceId, outcome: 'settled',
     stoppedAt: new Date().toISOString(), checkpoint: op.checkpoint,
@@ -54,7 +57,7 @@ async function startProvider(t: TestContext, register: (payload: string, grant: 
       assert.equal(request.method, 'POST')
       const chunks: Buffer[] = []
       for await (const chunk of request) chunks.push(chunk as Buffer)
-      const envelope = JSON.parse(Buffer.concat(chunks).toString()) as { grant: Record<string, unknown> }
+      const envelope = JSON.parse(Buffer.concat(chunks).toString()) as { grant: Record<string, unknown>; index?: number; rollover?: boolean }
       assert.equal('threadId' in envelope.grant, false, 'the actual Worker grant retains the existing wire format')
       const grant = machineGrant(envelope.grant)
       const path = request.url ?? ''
@@ -63,6 +66,9 @@ async function startProvider(t: TestContext, register: (payload: string, grant: 
         assert.ok(grant.expiresAt > Date.now())
         const instanceId = createHash('sha256').update(workspaceName(grant)).digest('hex')
         assert.equal(operations.has(grant.operationId), false)
+        assert.equal([...operations.values()].some(op =>
+          workspaceName(op.grant) === workspaceName(grant) && op.state === 'running'), false,
+        'the deployed Worker does not admit two active grants for one Task/repository')
         operations.set(grant.operationId, {
           grant, instanceId, state: 'running',
           checkpoint: { id: randomUUID(), sha256: createHash('sha256').update(grant.runId).digest('hex') },
@@ -72,9 +78,17 @@ async function startProvider(t: TestContext, register: (payload: string, grant: 
       const op = operations.get(grant.operationId)
       assert.ok(op && sameGrant(op.grant, grant), 'the bridge received the exact accepted tuple')
       if (path === '/v1/status') return reply(op.state === 'running' ? { state: 'running', instanceId: op.instanceId } : settled(op))
+      assert.equal(grant.expiresAt, 0, 'release and final measurement cannot convey live access')
+      if (path === '/v1/compute-meter') {
+        assert.equal(op.state, 'stopped')
+        assert.equal(envelope.index, 0)
+        assert.equal(envelope.rollover, false)
+        return reply({ index: 0, provisionedMs: 0, activeVcpuMs: 0, observedAt: Date.now() })
+      }
       assert.equal(path, '/v1/park')
-      assert.equal(grant.expiresAt, 0, 'release cannot convey live access')
       op.state = 'stopped'
+      // Provider effect happened; the application never got a stop receipt.
+      if (loseParkAcknowledgement.delete(grant.operationId)) return reply({ error: 'Unconfirmed' }, 503)
       return reply(settled(op))
     } catch (error) {
       errors.push(error)
@@ -134,7 +148,9 @@ async function startProvider(t: TestContext, register: (payload: string, grant: 
   const dispatcher = new Agent({
     connect(options, callback) {
       if (options.hostname !== 'task-machine.internal') {
-        callback(new Error('Unexpected external request in sponsored fixture'), null)
+        const error = new Error('Unexpected external request in sponsored fixture')
+        errors.push(error)
+        callback(error, null)
         return
       }
       const socket = createConnection({ host: '127.0.0.1', port })
@@ -154,11 +170,11 @@ async function startProvider(t: TestContext, register: (payload: string, grant: 
     await new Promise<void>(resolve => server.close(() => resolve()))
     await dispatcher.destroy()
   })
-  return { calls, operations, errors }
+  return { calls, operations, errors, loseParkAcknowledgement }
 }
 
 // Timeout includes the complete PostgreSQL migration chain and two normal worker registration handshakes.
-test('cleanup of one accepted Work Thread cannot release its same-Task sibling operation', { skip: !dbUrl, timeout: 150_000 }, async t => {
+test('owner End and durable retry preserve a same-Task Work Thread in another repository scope', { skip: !dbUrl, timeout: 150_000 }, async t => {
   const target = new URL(dbUrl!)
   const admin = new Pool({ connectionString: target.href, max: 1 })
   const name = 'sponsored_siblings_' + randomUUID().replaceAll('-', '') + '_e2e'
@@ -169,6 +185,11 @@ test('cleanup of one accepted Work Thread cannot release its same-Task sibling o
     DATABASE_URL: target.href, MIKKA_DATABASE_URL: target.href, MIKKA_EDITION: 'cloud',
     MIKKA_CLOUDFLARE_TASKS_DISABLED: '0', MIKKA_TASK_MACHINE_BRIDGE_TOKEN: bridgeToken,
     MIKKA_CLOUD_WORKER_URL: fixtureOrigin, MIKKA_THREAD_SNAPSHOTS: '0',
+    MIKKA_APP_ORIGIN: origin, MIKKA_BASE_PATH: basePath, BETTER_AUTH_URL: origin,
+    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+    // The ordinary post-commit jobs may still check configuration, but this
+    // fixture has no configured model gateway or Workflow transport.
+    NODE_ENV: 'test', VERCEL: '', WORKFLOW_TARGET_WORLD: '', MIKKA_LITELLM_URL: '',
     WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex'),
   }
   const before = new Map(Object.keys(overrides).map(key => [key, process.env[key]]))
@@ -192,7 +213,17 @@ test('cleanup of one accepted Work Thread cannot release its same-Task sibling o
   const { POST: register } = await import('../../app/v1/devices/register/route')
   const { queueCloudRun } = await import('../computer/queue-run')
   const { ensureThreadMachine } = await import('./thread-machines')
-  const { confirmOwnedTaskMachine, releaseOwnedCloudflareTaskMachine } = await import('../eve/cloudflare-task-bridge')
+  const { createApiHandler } = await import('../../apps/api/src/application')
+  const { routes } = await import('../../apps/api/generated/routes')
+  const { auth } = await import('../auth')
+  const { WORKSPACE_SELECTION_HEADER } = await import('../workspace-selection')
+  const { reconcileDueThreadMachines } = await import('./thread-lifecycle-due')
+  const { runRecoveryDueSweeps } = await import('../run-recovery-due')
+  const mounted = routes.filter(route => route.template === '/api/threads/[runId]/machine')
+  const [machineRoute] = mounted
+  assert.equal(mounted.length, 1)
+  assert.ok(machineRoute?.methods.includes('POST'))
+  const app = createApiHandler(mounted)
   const provider = await startProvider(t, async (payload, grant) => {
     const { runId, bootstrap } = JSON.parse(payload) as { runId: string; bootstrap: string }
     const { credential, deviceId, workspaceId, server } = JSON.parse(bootstrap) as {
@@ -219,6 +250,17 @@ test('cleanup of one accepted Work Thread cannot release its same-Task sibling o
 
   const owner = await seedUser(pool, 'sponsored-siblings')
   const { id: workspaceId } = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+  const { id: otherWorkspaceId } = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+  const session = await (await auth.$context).internalAdapter.createSession(owner)
+  assert.ok(session?.token)
+  const endOrResume = (runId: string, action: 'end' | 'resume', selectedWorkspaceId = workspaceId) =>
+    app.fetch(new Request(fixtureOrigin + '/api/threads/' + runId + '/machine', {
+      method: 'POST', headers: {
+        ...HOSTED_API_HEADERS, [WORKSPACE_SELECTION_HEADER]: selectedWorkspaceId,
+        origin, 'content-type': 'application/json', authorization: 'Bearer ' + session.token,
+      },
+      body: JSON.stringify({ action }),
+    }))
   const issueId = await seedIssue(pool, owner, workspaceId)
   const botId = await seedBoundBot(pool, workspaceId, owner, { workspacePool })
   const actor = { userId: owner, workspaceId }
@@ -247,7 +289,11 @@ test('cleanup of one accepted Work Thread cannot release its same-Task sibling o
 
   const receipt = async (runId: string) => (await pool.query<{
     threadId: string; operationId: string; repositoryKey: string | null; sandboxId: string | null; state: string
-  }>(`SELECT t.id AS "threadId",m."operationId",m.lifecycle->>'sponsoredRepositoryKey' AS "repositoryKey",m."sandboxId",m.state
+    runStatus: string; phase: string | null; lifecycleAt: Date | null; activeDeviceToken: boolean
+  }>(`SELECT t.id AS "threadId",m."operationId",m.lifecycle->>'sponsoredRepositoryKey' AS "repositoryKey",
+      m."sandboxId",m.state,r.status AS "runStatus",m.lifecycle->>'phase' AS phase,m."lifecycleAt",
+      EXISTS (SELECT 1 FROM device_tokens d WHERE d."boundDeviceId"=m."deviceId"
+        AND d."boundWorkspaceId"=m."workspaceId" AND d."userId"=m."ownerId" AND d."revokedAt" IS NULL) AS "activeDeviceToken"
     FROM agent_runs r JOIN threads t ON t.id=r.thread_id
     JOIN thread_machines m ON m."runId"=r.id AND m."workspaceId"=t.workspace_id AND m."ownerId"=t.owner_id AND m."issueId"=t.issue_id
     WHERE r.id=$1 AND t.owner_id=$2 AND t.workspace_id=$3 AND t.issue_id=$4 AND t.kind='work' AND m."botId"=$5
@@ -280,27 +326,68 @@ test('cleanup of one accepted Work Thread cannot release its same-Task sibling o
     siblings.push({ runId, admitted, op })
   }
   const [a, b] = siblings
+  assert.ok(a && b)
   assert.notEqual(a.admitted.threadId, b.admitted.threadId)
   assert.notEqual(a.admitted.operationId, b.admitted.operationId)
   assert.notEqual(a.admitted.repositoryKey, b.admitted.repositoryKey)
   assert.notEqual(a.admitted.sandboxId, b.admitted.sandboxId)
 
+  // Establish the ordinary future deadline for both admitted operations using
+  // the actual owner. Subsequent recovery must select A, not the untouched B.
+  assert.deepEqual(await reconcileDueThreadMachines(appPool), { reconciled: 2, pending: 0 })
+  const sibling = await receipt(b.runId)
+  assert.ok(sibling?.activeDeviceToken)
+  assert.equal((await runRecoveryDueSweeps(appPool, { factoryLifecycle: false })).due.has('taskMachines'), false)
   const start = provider.calls.length
-  await assert.rejects(() => releaseOwnedCloudflareTaskMachine(pool, actor, a.runId, b.admitted.operationId), /unavailable/)
-  await assert.rejects(() => releaseOwnedCloudflareTaskMachine(pool, actor, b.runId, a.admitted.operationId), /unavailable/)
-  assert.deepEqual(provider.calls.slice(start), [], 'crossed accepted receipts never reach the provider')
-  assert.deepEqual(await releaseOwnedCloudflareTaskMachine(pool, actor, a.runId, a.admitted.operationId), {
-    instanceId: a.op.instanceId, ...a.op.checkpoint,
-  })
-  assert.deepEqual(provider.calls.slice(start), ['/v1/status', '/v1/park'].map(path => ({
-    path, grant: {
-      ownerId: owner, workspaceId, taskId: issueId, repositoryKey: a.admitted.repositoryKey,
-      runId: a.runId, operationId: a.admitted.operationId, expiresAt: 0, metered: true,
-    },
-  })))
-  assert.equal(a.op.state, 'stopped')
-  assert.deepEqual(await receipt(b.runId), b.admitted, 'the other Work Thread retains its accepted operation')
-  await confirmOwnedTaskMachine(pool, actor, b.runId)
+  const denied = await endOrResume(a.runId, 'end', otherWorkspaceId)
+  assert.equal(denied.status, 404)
+  assert.deepEqual(await denied.json(), { error: 'Thread unavailable' })
+  assert.deepEqual(provider.calls.slice(start), [], 'workspace mismatch does not reach the bridge')
+
+  provider.loseParkAcknowledgement.add(a.admitted.operationId)
+  const unconfirmed = await endOrResume(a.runId, 'end')
+  assert.equal(unconfirmed.status, 503)
+  assert.deepEqual(await unconfirmed.json(), { error: 'Thread machine unavailable' })
+  const grant = {
+    ownerId: owner, workspaceId, taskId: issueId, repositoryKey: a.admitted.repositoryKey,
+    runId: a.runId, operationId: a.admitted.operationId, expiresAt: 0, metered: true,
+  }
+  assert.deepEqual(provider.calls.slice(start), ['/v1/status', '/v1/park'].map(path => ({ path, grant })))
+  assert.equal(a.op.state, 'stopped', 'the provider applied the stop even though its receipt was lost')
+  const pending = await receipt(a.runId)
+  assert.ok(pending?.lifecycleAt, 'unconfirmed cleanup leaves a persisted retry')
+  assert.deepEqual([pending.state, pending.runStatus, pending.phase, pending.operationId, pending.sandboxId, pending.activeDeviceToken],
+    ['ended', 'stopped', 'retire_failed', a.admitted.operationId, a.op.instanceId, false])
+  assert.deepEqual(await receipt(b.runId), sibling)
+
+  // No caller chooses a retry target. The normal clock selector and bounded
+  // recovery owner read the durable rows; the lost ACK takes the status path.
+  assert.ok((await runRecoveryDueSweeps(appPool, { factoryLifecycle: false })).due.has('taskMachines'))
+  const retry = provider.calls.length
+  assert.deepEqual(await reconcileDueThreadMachines(appPool), { reconciled: 1, pending: 0 })
+  assert.deepEqual(provider.calls.slice(retry), ['/v1/status', '/v1/compute-meter'].map(path => ({ path, grant })),
+    'recovery observes the same stopped operation and never issues another Park')
+  const retired = await receipt(a.runId)
+  assert.ok(retired)
+  assert.deepEqual([retired.state, retired.phase, retired.operationId, retired.sandboxId, retired.lifecycleAt],
+    ['ended', 'retired', a.admitted.operationId, null, null])
+  assert.deepEqual(await receipt(b.runId), sibling, 'the other Work Thread keeps its operation, deadline and live device')
+
+  const replay = provider.calls.length
+  const finished = await endOrResume(a.runId, 'end')
+  assert.equal(finished.status, 200)
+  assert.deepEqual(await finished.json(), { runId: a.runId, state: 'ended' })
+  assert.deepEqual(await reconcileDueThreadMachines(appPool), { reconciled: 0, pending: 0 })
+  assert.deepEqual(provider.calls.slice(replay), [], 'a confirmed retirement no longer selects a provider call')
+  const retained = await endOrResume(b.runId, 'resume')
+  assert.equal(retained.status, 200)
+  assert.deepEqual(await retained.json(), { runId: b.runId, state: 'running' })
+  assert.deepEqual(provider.calls.slice(replay).map(({ path, grant: { runId, operationId } }) => [path, runId, operationId]),
+    [['/v1/status', b.runId, b.admitted.operationId]])
   assert.equal(b.op.state, 'running')
+  const resumed = await receipt(b.runId)
+  assert.ok(resumed?.activeDeviceToken)
+  assert.deepEqual([resumed.threadId, resumed.operationId, resumed.sandboxId, resumed.state],
+    [sibling.threadId, sibling.operationId, sibling.sandboxId, 'running'])
   assert.deepEqual(provider.errors, [])
 })
