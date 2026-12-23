@@ -4,7 +4,9 @@
 -- existing ACL. Do not transfer old grants or modify anonymous shares.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+-- The runner records this file after COMMIT. A retry can find its own check already installed.
 ALTER TABLE resource_access_grants DROP CONSTRAINT resource_access_grants_capabilities_check,
+  DROP CONSTRAINT IF EXISTS resource_access_grants_named_transcript_scope,
   ADD CONSTRAINT resource_access_grants_capabilities_check CHECK (
     cardinality(capabilities)>0 AND capabilities <@ ARRAY['canDiscover','canReadMetadata','canReadContent','canComment','canSteer','canApprove','canManageAccess','canTransfer','canUseCredential','canUseMachine','canViewUsage','canViewBilling','canReadThreadTranscript']::text[]),
   ADD CONSTRAINT resource_access_grants_named_transcript_scope CHECK (
