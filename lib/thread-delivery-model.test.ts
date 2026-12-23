@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-type Fault = 'none' | 'duplicate dispatch' | 'lost work' | 'stale receipt' | 'false delivery'
+type Fault = 'none' | 'duplicate dispatch' | 'lost work' | 'stale receipt' | 'relabelled stale receipt' | 'false delivery'
 type State = { granted: boolean; prExists: boolean; starts: number; generation: number; live: boolean; stopped: boolean; receipt: number }
 type Event = 'trigger' | 'claim' | 'revoke' | 'crash/expire' | 'receipt/1' | 'receipt/2'
 const initial: State = { granted:true, prExists:true, starts:0, generation:0, live:false, stopped:false, receipt:0 }
@@ -17,6 +17,8 @@ function step(s: State, e: Event, fault: Fault): State {
   if (e==='crash/expire') return !s.live ? s : {...s,live:false,stopped:fault==='lost work'}
   if ((!s.prExists || !s.granted) && fault!=='false delivery') return s
   const generation=e==='receipt/1'?1:2
+  if (fault==='relabelled stale receipt' && generation<s.generation && s.live)
+    return {...s,live:false,receipt:s.generation}
   return (generation===s.generation && s.live) || (fault==='stale receipt' && generation<=s.generation)
     ? {...s,live:false,receipt:generation} : s
 }
@@ -36,6 +38,7 @@ function violation(fault: Fault): string | null {
       if (n.starts>1) return 'duplicate dispatch: '+trace.join('>')
       if (n.receipt!==s.receipt && (!s.granted || !s.prExists)) return 'false delivery: '+trace.join('>')
       if (n.receipt!==s.receipt && (!s.live || s.generation!==n.receipt)) return 'stale receipt: '+trace.join('>')
+      if (n.receipt!==s.receipt && e!==`receipt/${n.receipt}`) return 'relabelled stale receipt: '+trace.join('>')
       q.push({s:n,path:trace})
     }
   }
@@ -46,4 +49,5 @@ test('occurrence retry and late PR receipt: exhaustive two-generation model and 
   assert.equal(violation('none'),null)
   for (const fault of ['duplicate dispatch','lost work','stale receipt','false delivery'] as const)
     assert.ok(violation(fault)?.startsWith(fault+':'),fault)
+  assert.equal(violation('relabelled stale receipt'), 'relabelled stale receipt: trigger>claim>crash/expire>claim>receipt/1')
 })
