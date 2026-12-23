@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { Socket } from 'node:net'
 import test from 'node:test'
-import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
+import { assertE2eTarget, disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import type { EveScope } from './scope'
 import type { deliverEveEvent as deliveryEntry } from './submission'
 
@@ -14,7 +15,45 @@ type Transport = (text: string, options: { idempotencyKey: string; auth: {
   principalId: string; attributes: Record<string, unknown>
 } }) => Promise<{ sessionId: string; deliveryId: string }>
 
+/** Fence this test worker's HTTP and sockets before any app module loads. */
+function isolateFixtureTransport(target: string) {
+  const endpoint = assertE2eTarget(target)
+  assert.equal(endpoint.hostname, '127.0.0.1', 'Ordinary Eve fixture requires a numeric loopback database')
+  const port = endpoint.port || '5432'
+  const env = process.env, fetch = globalThis.fetch, connect = Socket.prototype.connect
+  let attempts = 0
+  const deny = () => { attempts++; throw new Error('Unexpected network transport in ordinary Eve fixture') }
+  // Do not pass inherited provider settings or credentials to application imports.
+  process.env = { NODE_ENV: 'test', E2E_DATABASE_URL: target, MIKKA_DATABASE_URL: target, DATABASE_URL: target }
+  globalThis.fetch = async () => deny()
+  Socket.prototype.connect = function (this: Socket, ...input: unknown[]) {
+    const [address, host] = Array.isArray(input[0]) ? input[0] : input
+    const options = typeof address === 'object' && address !== null
+      ? address as { host?: unknown; port?: unknown; path?: unknown; fd?: unknown }
+      : { host, port: address, path: undefined, fd: undefined }
+    if (options.path !== undefined || options.fd !== undefined || options.host !== endpoint.hostname ||
+      (options.port !== port && options.port !== Number(port))) deny()
+    return Reflect.apply(connect, this, input)
+  } as typeof Socket.prototype.connect
+  return () => {
+    Socket.prototype.connect = connect
+    globalThis.fetch = fetch
+    process.env = env
+    assert.equal(attempts, 0, 'no network attempts outside the disposable PostgreSQL transport')
+  }
+}
+
 test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !isolated, timeout: 20_000 }, async t => {
+  const restoreTransport = isolateFixtureTransport(target!)
+  let cleanup = async () => {}
+  let restoreNotifications = () => {}
+  t.after(async () => {
+    try { await cleanup() }
+    finally {
+      try { restoreNotifications() }
+      finally { restoreTransport() }
+    }
+  })
   // Keep real commit effects and SQL, but never dispatch this fixture's invalidations to a configured gateway.
   const background = await import('../background')
   const notifications = t.mock.module(new URL('../background.ts', import.meta.url).href, {
@@ -22,24 +61,26 @@ test('ordinary Eve recovery only sends newly claimed, scoped input', { skip: !is
       if (args[0] !== 'after:live-notify' && args[0] !== 'after:device-wake') background.afterJob(...args)
     } },
   })
-  t.after(() => notifications.restore())
+  restoreNotifications = () => notifications.restore()
 
   const [{ pool }, { workspacePool }, { seedUser }, { registerSession }, { setOwnedBotArchived },
     { acceptEveMessage, commitEveIngress, deliverEveEvent }] = await Promise.all([
     import('../db'), import('../workspace-db'), import('../../tests/support/workspace-admin-db'), import('./scope'),
     import('../bot-lifecycle'), import('./submission'),
   ])
+  const closePools = async () => { await Promise.all([pool.end(), workspacePool.end()]) }
+  cleanup = closePools
   const ownerId = await seedUser(pool, 'ordinary-eve-claim')
   const workspaceId = randomUUID(), botId = randomUUID()
   // App and Workspace are separate ownership domains; owner deletion alone does not remove the Workspace rows.
-  t.after(async () => {
+  cleanup = async () => {
     try {
       await pool.query('DELETE FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [botId, ownerId, workspaceId])
       await workspacePool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, ownerId])
       await workspacePool.query('DELETE FROM mikka_workspaces WHERE id=$1 AND "userId"=$2', [workspaceId, ownerId])
       await pool.query('DELETE FROM "user" WHERE id=$1', [ownerId])
-    } finally { await Promise.all([pool.end(), workspacePool.end()]) }
-  })
+    } finally { await closePools() }
+  }
   await workspacePool.query(`INSERT INTO mikka_workspaces(id,"userId",name,slug) VALUES($1,$2,'Eve claim fixture',$3)`,
     [workspaceId, ownerId, 'eve-claim-' + workspaceId])
   await workspacePool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status)
