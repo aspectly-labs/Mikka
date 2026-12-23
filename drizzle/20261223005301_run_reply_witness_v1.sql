@@ -1,5 +1,5 @@
 -- target: MIKKA_DATABASE_URL
--- migrate: reviewed-data #4072 Add the fixed run-reply index predicate without modifying stored history.
+-- migrate: reviewed-data #4466 Add the fixed run-reply index predicate without modifying stored history.
 -- Do not replace this version in place while an index can depend on it.
 CREATE FUNCTION public.mikka_run_reply_witness_v1(chunk jsonb) RETURNS boolean
 LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
