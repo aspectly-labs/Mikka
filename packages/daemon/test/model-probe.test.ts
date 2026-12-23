@@ -9,7 +9,7 @@ import { EventEmitter } from "node:events"
 import { PassThrough } from "node:stream"
 import type { spawn } from "node:child_process"
 
-import { afterEach, describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { NoSandbox } from "../src/agents/sandbox"
 import { Daemon } from "../src/main"
@@ -20,6 +20,8 @@ import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
 const FIXTURES = resolve(import.meta.dirname, "fixtures")
 const codexAnswer = JSON.parse(readFileSync(join(FIXTURES, "codex-0.163.0-model-list.json"), "utf8"))
 const claudeAnswer = JSON.parse(readFileSync(join(FIXTURES, "claude-code-2.1.309-initialize.json"), "utf8"))
+
+const inheritedCanaries = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "ANTHROPIC_DEFAULT_OPUS_MODEL"] as const
 
 afterEach(() => cleanupTempDirs())
 
@@ -58,10 +60,13 @@ describe("parsing what the CLIs answer", () => {
 function fakeCli(dir: string, harness: "codex" | "claude_code", options: { silent?: boolean } = {}) {
   const path = join(dir, `fake-${harness}.mjs`)
   const homes = join(dir, `${harness}-homes.log`)
+  const metadata = join(dir, harness + "-metadata.log")
+  const inherited = join(dir, harness + "-inherited.json")
   const answer = harness === "codex" ? codexAnswer : claudeAnswer
   writeFileSync(path, `#!/usr/bin/env node
 import { appendFileSync, writeFileSync } from "node:fs"
 appendFileSync(${JSON.stringify(homes)}, process.env.HOME + "\\n")
+writeFileSync(${JSON.stringify(inherited)}, JSON.stringify(${JSON.stringify(inheritedCanaries)}.filter(key => Object.hasOwn(process.env, key))))
 writeFileSync(${JSON.stringify(join(dir, `${harness}.pid`))}, String(process.pid))
 writeFileSync(process.env.HOME + "/written-by-cli", "x")
 if (${options.silent ? "true" : "false"}) setInterval(() => {}, 1000)
@@ -72,6 +77,12 @@ process.stdin.on("data", chunk => {
   while ((i = buffer.indexOf("\\n")) >= 0) {
     const message = JSON.parse(buffer.slice(0, i)); buffer = buffer.slice(i + 1)
     if (${options.silent ? "true" : "false"}) continue
+    // Keep only recognized metadata request labels, not message bodies or environment values.
+    const action = message.type === "control_request" && message.request?.subtype === "initialize"
+      ? "claude:initialize"
+      : message.type === undefined && ["initialize", "initialized", "model/list"].includes(message.method)
+        ? "codex:" + message.method : "unexpected"
+    appendFileSync(${JSON.stringify(metadata)}, action + "\\n")
     if (message.id === 1) process.stdout.write(JSON.stringify({ id: 1, result: { userAgent: "fake" } }) + "\\n")
     else if (message.id === 2 && message.method === "model/list") process.stdout.write(JSON.stringify(${JSON.stringify({ ...answer, id: 2 })}) + "\\n")
     else if (message.type === "control_request") process.stdout.write(JSON.stringify(${JSON.stringify(answer)}) + "\\n")
@@ -79,7 +90,12 @@ process.stdin.on("data", chunk => {
 })
 `)
   chmodSync(path, 0o755)
-  return { path, homes: () => existsSync(homes) ? readFileSync(homes, "utf8").trim().split("\n") : [] }
+  return {
+    path,
+    homes: () => existsSync(homes) ? readFileSync(homes, "utf8").trim().split("\n") : [],
+    metadata: () => readFileSync(metadata, "utf8").trim().split("\n"),
+    inherited: () => JSON.parse(readFileSync(inherited, "utf8")),
+  }
 }
 
 describe("probing a CLI", () => {
@@ -103,18 +119,27 @@ describe("probing a CLI", () => {
     expect(readdirSync(scratch)).toEqual([])
   })
 
-  it("runs it in a throwaway home under the scratch dir, never the person's, and removes that home", async () => {
+  it("only asks for metadata in a throwaway home, without inheriting credentials or model overrides", async () => {
     const dir = tempDir(), scratch = tempDir()
-    for (const harness of ["codex", "claude_code"] as const) {
-      const cli = fakeCli(dir, harness)
-      const report = await probeHarnessModels(harness, cli.path, { scratchDir: scratch })
-      expect(report?.defaultModelSlot).toBe(harness === "codex" ? "gpt-6.1-sol" : "default")
-      const [home] = cli.homes()
-      expect(home.startsWith(scratch)).toBe(true)
-      expect(home).not.toBe(process.env.HOME)
-      expect(existsSync(home)).toBe(false)
+    for (const key of inheritedCanaries) vi.stubEnv(key, "synthetic-probe-canary")
+    try {
+      for (const harness of ["codex", "claude_code"] as const) {
+        const cli = fakeCli(dir, harness)
+        const report = await probeHarnessModels(harness, cli.path, { scratchDir: scratch })
+        expect(report?.defaultModelSlot).toBe(harness === "codex" ? "gpt-6.1-sol" : "default")
+        expect(cli.metadata()).toEqual(harness === "codex"
+          ? ["codex:initialize", "codex:initialized", "codex:model/list"]
+          : ["claude:initialize"])
+        expect(cli.inherited()).toEqual([])
+        const [home] = cli.homes()
+        expect(home.startsWith(scratch)).toBe(true)
+        expect(home).not.toBe(process.env.HOME)
+        expect(existsSync(home)).toBe(false)
+      }
+      expect(readdirSync(scratch)).toEqual([])
+    } finally {
+      vi.unstubAllEnvs()
     }
-    expect(readdirSync(scratch)).toEqual([])
   })
 
   it("hands the answer back only once the CLI has exited, so its home is never removed under it", async () => {
