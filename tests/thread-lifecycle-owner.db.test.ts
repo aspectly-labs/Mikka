@@ -39,6 +39,113 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
   const actor = (runId: string, ownerId = owner, workspaceId = workspace.id) => ({ ownerId, workspaceId, runId })
   const deletedAt = async (ids: string[]) => (await pool.query('SELECT id::text,"deletedAt" FROM agent_runs WHERE id=ANY($1::uuid[])', [ids])).rows
 
+  const saveVersion = async (root: string, anchor: string, result: string | null) => {
+    const id = randomUUID()
+    await pool.query(`INSERT INTO thread_reply_versions
+      (id,"userId","workspaceId","rootRunId","anchorRunId","admissionRunId","anchorKey",operation,"originalText",text,"executionNote","sourceEventId","resultRunId")
+      VALUES ($1,$2,$3,$4,$5,$5,'answer','rerun','Original','Version','Version',$6,$7)`,
+    [id,owner,workspace.id,root,anchor,randomUUID(),result])
+    return id
+  }
+  const persistedThread = async (taskId: string | null) => {
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const { createThread } = await import('../lib/threads/store')
+    return createThread(drizzle(pool), { ownerId: owner, workspaceId: workspace.id, issueId: taskId })
+  }
+
+  await t.test('the actual reply version action reads a deeply persisted same-Task history', async () => {
+    const { getThreadReplyVersions } = await import('../app/actions/agents')
+    const { actAs } = await import('../lib/acting-user')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const taskId = await seedIssue(pool, owner, workspace.id, { registered: true })
+    const work = await persistedThread(taskId)
+    const ids = Array.from({ length: 70 }, () => randomUUID())
+    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",thread_id,status,"continuesRunId","lastReply","createdAt")
+      SELECT step.id,$1,$2,$3,$4,$5,'succeeded',lag(step.id) OVER (ORDER BY step.ordinal),
+        'Archived answer',now()+step.ordinal*interval '1 second'
+      FROM unnest($6::uuid[]) WITH ORDINALITY step(id,ordinal)`,
+    [owner,agent,workspace.id,taskId,work.id,ids])
+    const root = ids[0]!, anchor = ids[1]!, result = ids[2]!, latest = ids.at(-1)!
+    const version = await saveVersion(root, anchor, result)
+    await assert.rejects(() => readRunChain(pool, owner, latest), /runChainDepthExceeded/)
+    const asOwner = () => ({ id: owner, [tokenWorkspace]: workspace.id })
+    const rows = await actAs(asOwner(), () => getThreadReplyVersions(taskId, latest))
+    assert.deepEqual(rows, [{ id: version, anchorRunId: anchor, anchorKey: 'answer', originalText: 'Original',
+      text: 'Version', resultRunId: result, output: 'Archived answer', pullRequest: null,
+      originalOutput: 'Original', originalPullRequest: null }])
+    assert.deepEqual(await actAs(asOwner(), () => getThreadReplyVersions(taskId, root)), rows)
+  })
+
+  await t.test('partial reply backfill in either direction uses the existing exact reader', async () => {
+    const { readReplyVersions } = await import('../lib/thread-reply-versions')
+    const { readBoundReplyHistoryRoot } = await import('../lib/tenant-data/thread-reply-history-root')
+    const { root, next } = await thread()
+    const work = await persistedThread(issueId)
+    const pin = { workspaceId: workspace.id, issueId }
+    const version = await saveVersion(root, root, next)
+    const legacy = await readReplyVersions(pool, owner, root)
+    assert.deepEqual(legacy.map(item => item.id), [version])
+    for (const bound of [root,next]) {
+      await pool.query('UPDATE agent_runs SET thread_id=CASE WHEN id=$2 THEN $3::uuid END WHERE id=ANY($1::uuid[])', [[root,next],bound,work.id])
+      assert.deepEqual(await readBoundReplyHistoryRoot(pool, { ...pin, ownerId: owner, runId: bound }), { rootRunId: null })
+      for (const selected of [root,next]) assert.deepEqual(await readReplyVersions(pool, owner, selected, pin), legacy)
+    }
+  })
+
+  await t.test('a differing persisted Thread Task keeps reply history on the compatibility reader', async () => {
+    const { readReplyVersions } = await import('../lib/thread-reply-versions')
+    const { readBoundReplyHistoryRoot } = await import('../lib/tenant-data/thread-reply-history-root')
+    const { root, next } = await thread()
+    const olderTask = await seedIssue(pool, owner, workspace.id)
+    const taskFreeThread = await persistedThread(null)
+    const olderTaskThread = await persistedThread(olderTask)
+    const matching = await persistedThread(issueId)
+    const pin = { workspaceId: workspace.id, issueId }
+    const version = await saveVersion(root, root, next)
+    const baseline = await readReplyVersions(pool, owner, next)
+    assert.deepEqual(baseline.map(item => item.id), [version])
+    for (const work of [taskFreeThread,olderTaskThread,matching]) {
+      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=ANY($1::uuid[])', [[root,next],work.id])
+      assert.deepEqual(await readBoundReplyHistoryRoot(pool, { ...pin, ownerId: owner, runId: next }),
+        { rootRunId: work === matching ? root : null })
+      assert.deepEqual(await readReplyVersions(pool, owner, next, pin), baseline)
+    }
+  })
+
+  await t.test('two Task scopes on one durable Thread retain their own exact reply roots', async () => {
+    const { readReplyVersions } = await import('../lib/thread-reply-versions')
+    const { readBoundReplyHistoryRoot } = await import('../lib/tenant-data/thread-reply-history-root')
+    const work = await persistedThread(issueId)
+    const other = await seedIssue(pool, owner, workspace.id)
+    const runs = await Promise.all([issueId,other].map(taskId =>
+      seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: taskId })))
+    await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=ANY($1::uuid[])', [runs,work.id])
+    const versions = await Promise.all(runs.map(runId => saveVersion(runId,runId,null)))
+    for (const [index,taskId] of [issueId,other].entries()) {
+      const runId = runs[index]!, pin = { workspaceId: workspace.id, issueId: taskId }
+      assert.deepEqual(await readBoundReplyHistoryRoot(pool, { ...pin, ownerId: owner, runId }), { rootRunId: null })
+      assert.deepEqual((await readReplyVersions(pool, owner, runId, pin)).map(item => item.id), [versions[index]])
+    }
+  })
+
+  await t.test('reply lookup keeps the admitted Task even when a Run later becomes Task-free', async () => {
+    const { readReplyVersions } = await import('../lib/thread-reply-versions')
+    const taskId = await seedIssue(pool, owner, workspace.id)
+    const work = await persistedThread(taskId)
+    const root = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: taskId })
+    await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [root,work.id])
+    const version = await saveVersion(root, root, null)
+    const attached = { workspaceId: workspace.id, issueId: taskId }
+    const taskFree = { workspaceId: workspace.id, issueId: null }
+    const initial = await readReplyVersions(pool, owner, root, attached)
+    assert.deepEqual(initial.map(item => item.id), [version])
+    await assert.rejects(readReplyVersions(pool, owner, root, taskFree), { code: 'runNotFound' })
+    assert.equal((await pool.query('DELETE FROM issues WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3',
+      [taskId,owner,workspace.id])).rowCount, 1)
+    await assert.rejects(readReplyVersions(pool, owner, root, attached), { code: 'runNotFound' })
+    assert.deepEqual(await readReplyVersions(pool, owner, root, taskFree), initial)
+  })
+
   await t.test('the owner deletes every run of the thread; a teammate, an outsider, another workspace and a foreign run cannot', async () => {
     const { root, next } = await thread()
     assert.equal(await lifecycle.deleteThread(pool, actor(next, teammate)), null)

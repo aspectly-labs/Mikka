@@ -9,6 +9,10 @@ import { readRunChain } from './run-chain'
 import { factoryEventId } from './factory/event-id'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { withFactoryBackgroundWorkspace } from './factory/background-workspace'
+import { readBoundReplyHistoryRoot } from './tenant-data/thread-reply-history-root'
+import { readBoundedPostgres } from './workspace-read-budget'
+import { DB_EXECUTION_DEADLINES } from './db/execution-deadline'
+import { taskReaderScope } from './task-workspace'
 
 export const versionInput = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('edit'), anchorRunId: z.uuid(), anchorKey: z.uuid(), requestId: z.uuid(), text: z.string().trim().min(1).max(10_000), expectedCodexPlan: z.boolean().optional() }).strict(),
@@ -117,31 +121,50 @@ export async function createReplyVersion(pool: Pool, userId: string, runId: stri
   })
 }
 
+async function replyVersionsAtRoot(reader: Pick<Pool, 'query'>, userId: string, rootRunId: string) {
+  return (await reader.query<{ id:string; anchorRunId:string; anchorKey:string; originalText:string; text:string; resultRunId:string|null; output:string|null; pullRequest:string|null; originalOutput:string|null; originalPullRequest:string|null }>(`
+    SELECT v.id,v."anchorRunId",v."anchorKey",v."originalText",v.text,r.id AS "resultRunId",r."lastReply" AS output,
+      p."pullRequest"->>'url' AS "pullRequest", CASE WHEN v.operation='rerun' THEN v."originalText" ELSE original.output END AS "originalOutput",prior."pullRequest"->>'url' AS "originalPullRequest"
+      FROM thread_reply_versions v JOIN agent_runs source ON source.id=v."anchorRunId" AND source."workspaceId"=v."workspaceId" AND source."userId"=v."userId"
+    LEFT JOIN run_messages anchor ON v.operation='edit' AND anchor.id::text=v."anchorKey"
+      AND anchor."runId"=source.id AND anchor."userId"=v."userId"
+    LEFT JOIN LATERAL (
+      SELECT string_agg(c.chunk->>'delta','' ORDER BY c.seq) AS output
+      FROM run_chunks c WHERE c."runId"=source.id AND c.chunk->>'type'='text-delta'
+        AND c."createdAt">=anchor."createdAt" AND c."createdAt"<coalesce((
+          SELECT min(m."createdAt") FROM run_messages m WHERE m."runId"=source.id AND m."userId"=v."userId"
+            AND m.origin='owner' AND m."deliveredAt" IS NOT NULL AND m.failure IS NULL AND m."createdAt">anchor."createdAt"
+        ),'infinity'::timestamptz)
+      GROUP BY c.chunk->>'id' ORDER BY min(c.seq) LIMIT 1
+    ) original ON true
+    LEFT JOIN run_publications prior ON prior."runId"=source.id AND prior."userId"=v."userId"
+    JOIN agent_runs root ON root.id=v."rootRunId" AND root."userId"=v."userId" AND root."workspaceId"=v."workspaceId"
+    LEFT JOIN agent_runs r ON r.id=v."resultRunId" AND r."userId"=v."userId" AND r."workspaceId"=v."workspaceId"
+    LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=v."userId"
+    WHERE v."rootRunId"=$1 AND v."userId"=$2 ORDER BY v."createdAt",v.id`,[rootRunId,userId])).rows
+}
+
+async function legacyReplyVersions(reader: Pick<Pool, 'query'>, userId: string, runId: string) {
+  const chain = await readRunChain(reader, userId, runId)
+  if (!chain) throw new ActionFailureError('runNotFound')
+  return replyVersionsAtRoot(reader, userId, chain.rootRunId)
+}
+
 /** Lists immutable inputs and the exact corresponding output, never modifying
  * the active task, native session, publication or another reader's selection. */
-export async function readReplyVersions(pool: Pool, userId: string, runId: string) {
-  return withFactoryBackgroundWorkspace(pool,userId,{kind:'run',id:runId},async () => {
-    const chain = await readRunChain(pool,userId,runId)
-    if (!chain) throw new ActionFailureError('runNotFound')
-    return (await pool.query<{ id:string; anchorRunId:string; anchorKey:string; originalText:string; text:string; resultRunId:string|null; output:string|null; pullRequest:string|null; originalOutput:string|null; originalPullRequest:string|null }>(`
-      SELECT v.id,v."anchorRunId",v."anchorKey",v."originalText",v.text,r.id AS "resultRunId",r."lastReply" AS output,
-        p."pullRequest"->>'url' AS "pullRequest", CASE WHEN v.operation='rerun' THEN v."originalText" ELSE original.output END AS "originalOutput",prior."pullRequest"->>'url' AS "originalPullRequest"
-        FROM thread_reply_versions v JOIN agent_runs source ON source.id=v."anchorRunId" AND source."workspaceId"=v."workspaceId" AND source."userId"=v."userId"
-      LEFT JOIN run_messages anchor ON v.operation='edit' AND anchor.id::text=v."anchorKey"
-        AND anchor."runId"=source.id AND anchor."userId"=v."userId"
-      LEFT JOIN LATERAL (
-        SELECT string_agg(c.chunk->>'delta','' ORDER BY c.seq) AS output
-        FROM run_chunks c WHERE c."runId"=source.id AND c.chunk->>'type'='text-delta'
-          AND c."createdAt">=anchor."createdAt" AND c."createdAt"<coalesce((
-            SELECT min(m."createdAt") FROM run_messages m WHERE m."runId"=source.id AND m."userId"=v."userId"
-              AND m.origin='owner' AND m."deliveredAt" IS NOT NULL AND m.failure IS NULL AND m."createdAt">anchor."createdAt"
-          ),'infinity'::timestamptz)
-        GROUP BY c.chunk->>'id' ORDER BY min(c.seq) LIMIT 1
-      ) original ON true
-      LEFT JOIN run_publications prior ON prior."runId"=source.id AND prior."userId"=v."userId"
-      JOIN agent_runs root ON root.id=v."rootRunId" AND root."userId"=v."userId" AND root."workspaceId"=v."workspaceId"
-      LEFT JOIN agent_runs r ON r.id=v."resultRunId" AND r."userId"=v."userId" AND r."workspaceId"=v."workspaceId"
-      LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=v."userId"
-      WHERE v."rootRunId"=$1 AND v."userId"=$2 ORDER BY v."createdAt",v.id`,[chain.rootRunId,userId])).rows
+export async function readReplyVersions(pool: Pool, userId: string, runId: string,
+  admitted?: { workspaceId: string; issueId: string | null }) {
+  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
+    if (!admitted) return legacyReplyVersions(pool, userId, runId)
+    if (taskReaderScope(userId).workspaceId !== admitted.workspaceId) throw new ActionFailureError('runNotFound')
+    return readBoundedPostgres(pool, { deadline: Date.now() + DB_EXECUTION_DEADLINES.read.statementTimeoutMs }, async snapshot => {
+      // Keep the action's original authorization pinned, including NULL, until
+      // the version rows are read. A moved Run is not a reason to fall back.
+      const target = await readBoundReplyHistoryRoot(snapshot, { ...admitted, ownerId: userId, runId })
+      if (!target) throw new ActionFailureError('runNotFound')
+      return target.rootRunId
+        ? replyVersionsAtRoot(snapshot, userId, target.rootRunId)
+        : legacyReplyVersions(snapshot, userId, runId)
+    }, undefined, { isolation: 'repeatable read' })
   })
 }
