@@ -9,8 +9,8 @@ import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from '@/lib/
 import { workspaceDb } from '@/lib/workspace-db'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { assertWorkVisibilityChange } from '@/lib/settings/work-creation'
-import { RESOURCE_ACTIONS, RESOURCE_KINDS, SHARING_GRANT_ACTIONS, deniedResourceCapabilities, resourceManagementMetadata,
-  type ResourceAction, type ResourceCapabilities, type ResourceKind, type ResourcePolicy, type ResourceReference } from './contract'
+import { RESOURCE_ACTIONS, RESOURCE_KINDS, SHARING_GRANT_ACTIONS, THREAD_TRANSCRIPT_ACTION, deniedResourceCapabilities, resourceManagementMetadata,
+  type InternalResourceAction, type ResourceAction, type ResourceCapabilities, type ResourceKind, type ResourcePolicy, type ResourceReference } from './contract'
 
 export type ResourceExecutor = Pick<typeof db, 'execute'>
 const referenceSchema = z.object({ kind: z.enum(RESOURCE_KINDS), id: z.uuid(), workspaceId: z.uuid() }).strict()
@@ -34,7 +34,7 @@ export function resourceAncestry(reference: ResourceReference) {
 
 /** The caller has already proved the exact Workspace. All content checks,
  * including list predicates, resolve this same ancestry and grant function. */
-export async function resourceActionAllowed(executor: ResourceExecutor, readerId: string, reference: ResourceReference, action: ResourceAction): Promise<boolean> {
+export async function resourceActionAllowed(executor: ResourceExecutor, readerId: string, reference: ResourceReference, action: InternalResourceAction): Promise<boolean> {
   const { rows: [row] } = await executor.execute<{ allowed: boolean }>(sql`select mikka_resource_acl_allowed('account',${readerId},${reference.workspaceId}::uuid,${reference.kind},${reference.id}::uuid,${action}) as allowed`)
   return row?.allowed === true
 }
@@ -49,7 +49,7 @@ export async function requireResourceAccess(reader: IssueReader, reference: Reso
  * have changed while locks were waiting, so compare the complete chain again
  * before authorizing. A grant mutation locks its policy row, too. This uses
  * row locks, never a Workspace-wide serial bottleneck or a stale ACL cache. */
-export async function lockResourceAccess(executor: ResourceExecutor, userId: string, reference: ResourceReference, action: ResourceAction, writePolicy = false): Promise<ResourcePolicy> {
+export async function lockResourceAccess(executor: ResourceExecutor, userId: string, reference: ResourceReference, action: InternalResourceAction, writePolicy = false): Promise<ResourcePolicy> {
   return (await lockResourcesAccess(executor, userId, [{ reference, action }], writePolicy))[0]
 }
 
@@ -57,7 +57,7 @@ export async function lockResourceAccess(executor: ResourceExecutor, userId: str
  * in one deterministic order before any content row, including overlapping
  * private parents; locking each resource separately can deadlock. */
 export async function lockResourcesAccess(executor: ResourceExecutor, userId: string,
-  requests: readonly { reference: ResourceReference; action: ResourceAction }[], writePolicy = false, returnPolicies = true): Promise<ResourcePolicy[]> {
+  requests: readonly { reference: ResourceReference; action: InternalResourceAction }[], writePolicy = false, returnPolicies = true): Promise<ResourcePolicy[]> {
   if (!requests.length) return []
   for (const { reference } of requests) referenceSchema.parse(reference)
   const roots = sql.join(requests.map(({ reference }) => sql`(${reference.kind}::text,${reference.id}::uuid)`), sql`, `)
@@ -145,7 +145,11 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
       const current = await lockResourceAccess(tx, userId, reference, 'canManageAccess', true)
       if (current.revision !== value.expectedRevision) throw new ActionFailureError('issueOutdated')
       await assertWorkVisibilityChange(tx, { userId, workspaceId: reference.workspaceId }, reference.kind, current.visibility, value.visibility)
-      const { rows: previous } = await tx.execute<{ subjectId: string; capabilities: ResourceAction[]; expiresAt: Date | null }>(sql`select "subjectId",capabilities,"expiresAt" from resource_access_grants where "resourceKind"=${reference.kind} and "resourceId"=${reference.id}::uuid and "subjectKind"='account'`)
+      const accountRows = sql`"resourceKind"=${reference.kind} and "resourceId"=${reference.id}::uuid and "subjectKind"='account'`
+      const transcript = sql`${THREAD_TRANSCRIPT_ACTION}=any(capabilities)`
+      const broad = sql`array_remove(capabilities,${THREAD_TRANSCRIPT_ACTION})`
+      const { rows: previous } = await tx.execute<{ subjectId: string; capabilities: ResourceAction[]; expiresAt: Date | null }>(sql`select "subjectId",${broad} as capabilities,"expiresAt"
+        from resource_access_grants where ${accountRows} and cardinality(${broad})>0`)
       const expansion = current.visibility !== 'shared' && value.visibility === 'shared'
         || value.grants.some(grant => {
           const old = previous.find(item => item.subjectId === grant.subjectId)
@@ -180,9 +184,16 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
       await tx.execute(sql`select set_config('mikka.acl_actor',${userId},true),set_config('mikka.acl_source','owner_access_change',true)`)
       await tx.execute(sql`update resource_access_policies set visibility=${value.visibility}
         where kind=${reference.kind} and id=${reference.id}::uuid`)
-      await tx.execute(sql`delete from resource_access_grants where "resourceKind"=${reference.kind} and "resourceId"=${reference.id}::uuid and "subjectKind"='account'`)
+      // This older operation replaces only broad grants. A transcript-only
+      // bit is neither included in its audience/stop decision nor erased.
+      await tx.execute(sql`delete from resource_access_grants where ${accountRows} and not (${transcript})`)
+      await tx.execute(sql`update resource_access_grants set capabilities=array[${THREAD_TRANSCRIPT_ACTION}]::text[],"expiresAt"=null
+        where ${accountRows} and ${transcript} and cardinality(${broad})>0 and not ("subjectId"=any(${sql.param(subjects)}::text[]))`)
       for (const grant of value.grants) await tx.execute(sql`insert into resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities,"expiresAt")
-        values(${reference.kind},${reference.id}::uuid,'account',${grant.subjectId},${sql.param([...new Set(grant.capabilities)])}::text[],${grant.expiresAt ?? null}::timestamptz)`)
+        values(${reference.kind},${reference.id}::uuid,'account',${grant.subjectId},${sql.param([...new Set(grant.capabilities)])}::text[],${grant.expiresAt ?? null}::timestamptz)
+        on conflict ("resourceKind","resourceId","subjectKind","subjectId") do update set "expiresAt"=excluded."expiresAt",
+          capabilities=case when ${THREAD_TRANSCRIPT_ACTION}=any(resource_access_grants.capabilities)
+            then array_append(excluded.capabilities,${THREAD_TRANSCRIPT_ACTION}) else excluded.capabilities end`)
       const { rows: [policy] } = await tx.execute<ResourcePolicy>(sql`select ${columns} from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid`)
       if (reference.kind === 'task') await (await import('@/lib/live/panels')).documentChanged(tx, reference.id)
       return resourceManagementMetadata(policy)
