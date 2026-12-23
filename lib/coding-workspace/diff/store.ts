@@ -123,9 +123,12 @@ export async function readDiffSnapshot(database: WorkspaceQuery, scope: ReviewSc
 }
 
 export async function latestDiffSnapshot(database: WorkspaceQuery, scope: ReviewScope, source?: DiffRevision['source']) {
+  // A Run keeps its repository binding when its optional Task changes. A
+  // newer snapshot on its previous board is not this board's latest snapshot.
   const { rows: [row] } = await database.query<{ id: string }>(`SELECT id FROM coding_workspace_snapshots
-    WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3 AND ($4::text IS NULL OR source=$4)
-    ORDER BY "createdAt" DESC,id DESC LIMIT 1`, [scope.identity.runId, scope.identity.repoId, scope.identity.workspaceId, source ?? null])
+    WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3 AND "boardId"=$4 AND "ownerId"=$5
+      AND ($6::text IS NULL OR source=$6) ORDER BY "createdAt" DESC,id DESC LIMIT 1`,
+  [scope.identity.runId, scope.identity.repoId, scope.identity.workspaceId, scope.boardId, scope.identity.ownerId, source ?? null])
   return row ? readDiffSnapshot(database, scope, row.id) : null
 }
 
