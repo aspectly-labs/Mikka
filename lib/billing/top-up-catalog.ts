@@ -92,8 +92,7 @@ export async function resolveStripeTopUpPrices(config: StripeConfig | null, fetc
 
 /** The displayed amount and selectable identity project the very same Stripe offer. */
 export function projectStripeTopUpCatalog(prices: readonly StripeTopUpPrice[]) {
-  const topUpPrices = prices.map(({ priceId, amountCents, currency }) => ({ priceId, amountCents, currency }))
-  return { topUpPrices, topUpAmountsUsd: topUpPrices.map(price => price.amountCents / 100) }
+  return { topUpPrices: prices.map(({ priceId, amountCents, currency }) => ({ priceId, amountCents, currency })) }
 }
 
 /** Fresh checkout only. Retries use their durable receipt, never a new selection. */

@@ -266,7 +266,7 @@ test('resolveBillingCatalog falls back gracefully without fabricating prices whe
   assert.equal(degraded.activeOffer, null)
 })
 
-test('catalog projects display amounts and opted-in buyer selection from the same Stripe Price', async () => {
+test('catalog preserves the released numeric menu and separately advertises opt-in native Stripe Prices', async () => {
   clearBillingCatalogCache()
   const env = { ...TEST_ENV, STRIPE_WEBHOOK_SECRET: 'whsec_topup_fixture', STRIPE_POINTS_PRODUCT_ID: 'prod_test_credits' }
   const seen: string[] = []
@@ -282,17 +282,22 @@ test('catalog projects display amounts and opted-in buyer selection from the sam
       product: { id: 'prod_test_credits', object: 'product', livemode: false, active: true, tax_code: 'txcd_10105002' },
     }] })
   }
-  const resolved = await resolveBillingCatalog({ env, fetchImpl, activeOfferOverride: null, includeTopUpPrices: true })
+  const legacy = await resolveBillingCatalog({ env, fetchImpl, activeOfferOverride: null, bypassCache: true })
+  assert.equal(legacy.configured, true)
+  assert.deepEqual(legacy.creditConversion.topUpAmountsUsd, [5, 10, 25, 50])
+  assert.equal(Object.hasOwn(legacy, 'topUpPrices'), false)
+  assert.deepEqual(seen.splice(0), ['/v1/prices/price_resource_pro'], 'old clients never need the Stripe top-up catalog')
+
+  const resolved = await resolveBillingCatalog({ env, fetchImpl, activeOfferOverride: null, includeTopUpPrices: true, bypassCache: true })
   assert.equal(resolved.configured, true)
   assert.equal(resolved.plans.length, 1)
   assert.deepEqual(seen.sort(), ['/v1/prices', '/v1/prices/price_resource_pro'])
-  assert.deepEqual(resolved.creditConversion, { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd: [7.35] })
-  assert.deepEqual(formatCreditRateParams(resolved.creditConversion).topUpAmounts, [{ usd: 7.35, points: 735, formattedAmount: '$7.35' }])
+  assert.deepEqual(resolved.creditConversion, legacy.creditConversion)
   assert.deepEqual(resolved.topUpPrices, [{ priceId: 'price_fixture_credit', amountCents: 735, currency: 'usd' }])
   const unconfigured = await resolveBillingCatalog({
     env: { ...env, STRIPE_WEBHOOK_SECRET: undefined }, fetchImpl, activeOfferOverride: null, includeTopUpPrices: true,
   })
-  assert.deepEqual(unconfigured.creditConversion.topUpAmountsUsd, [])
+  assert.deepEqual(unconfigured.creditConversion, legacy.creditConversion)
   assert.deepEqual(unconfigured.topUpPrices, [])
   assert.equal(seen.filter(path => path === '/v1/prices').length, 1)
 })
@@ -655,7 +660,7 @@ test('catalog-client pure formatters, keys, and fetchBillingCatalog work without
   const rateParams = formatCreditRateParams(DEFAULT_CREDIT_CONVERSION, 'en')
   assert.equal(rateParams.amount, '$1')
   assert.equal(rateParams.points, 100)
-  assert.deepEqual(rateParams.topUpAmounts, [])
+  assert.deepEqual(rateParams.topUpAmounts[0], { usd: 5, points: 500, formattedAmount: '$5' })
 
   assert.equal(billingCatalogPath(), '/api/billing/catalog')
   assert.equal(billingCatalogPath(WORKSPACE_ID), `/api/billing/catalog?workspace=${WORKSPACE_ID}`)

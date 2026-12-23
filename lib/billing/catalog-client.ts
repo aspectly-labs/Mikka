@@ -15,7 +15,7 @@ import {
   type E2BMachineSize,
   type MachineSize,
 } from '@/lib/cloud-computer/machine-pricing'
-import { POINTS_PER_USD } from './hosted-usage'
+import { POINTS_PER_USD, POINTS_PURCHASE_AMOUNTS } from './hosted-usage'
 
 const MICRO_USD_PER_POINT = 1_000_000 / POINTS_PER_USD
 const MACHINE_SIZE_IDS = Object.keys(MACHINE_SIZES) as [MachineSize, ...MachineSize[]]
@@ -118,7 +118,8 @@ export const DEFAULT_CREDIT_CONVERSION: CreditConversionMetadata = Object.freeze
   currency: 'usd',
   displayAmountCents: 100,
   displayPoints: POINTS_PER_USD,
-  topUpAmountsUsd: Object.freeze([]),
+  // Compatibility for released numeric-only clients. Native Checkout uses topUpPrices.
+  topUpAmountsUsd: Object.freeze([...POINTS_PURCHASE_AMOUNTS]),
 })
 
 /** Derives provisionable machine SKUs from the canonical machine-pricing table. */

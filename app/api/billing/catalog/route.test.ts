@@ -23,7 +23,9 @@ const topUpConfig = stripeConfig({
   MIKKA_EDITION: 'cloud', STRIPE_SECRET_KEY: 'sk_test_catalog_fixture',
   STRIPE_POINTS_PRODUCT_ID: topUpProduct, STRIPE_WEBHOOK_SECRET: 'whsec_catalog_fixture',
 })
+let stripePriceReads = 0
 const stripePriceList: typeof fetch = async (input, init) => {
+  stripePriceReads++
   assert.equal(new URL(String(input)).pathname, '/v1/prices')
   assert.equal(init?.method ?? 'GET', 'GET')
   return Response.json({ object: 'list', has_more: false, data: [{
@@ -81,9 +83,9 @@ before(async () => {
     namedExports: {
       resolveBillingCatalog: async (options: { workspaceId?: string | null; includeTopUpPrices?: boolean } = {}) => {
         resolvedWorkspaceCalls.push(options.workspaceId)
-        const { topUpPrices, topUpAmountsUsd } = projectStripeTopUpCatalog(
+        const nativeOffers = options.includeTopUpPrices ? projectStripeTopUpCatalog(
           await resolveStripeTopUpPrices(options.workspaceId === WORKSPACE_A ? topUpConfig : null, stripePriceList),
-        )
+        ) : {}
         return {
           currency: 'usd',
           configured: true,
@@ -100,8 +102,8 @@ before(async () => {
             seatModel: 'per_workspace' as const,
             active: true,
           }],
-          creditConversion: { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd },
-          ...(options.includeTopUpPrices ? { topUpPrices } : {}),
+          creditConversion: DEFAULT_CREDIT_CONVERSION,
+          ...nativeOffers,
           machineSkus: deriveMachineSkuCatalog(),
           activeOffer: options.workspaceId === WORKSPACE_A
             ? {
@@ -149,6 +151,8 @@ test('GET /api/billing/catalog returns validated catalog for default and explici
   assert.equal(defaultBody.configured, true)
   assert.equal(defaultBody.plans.length, 1)
   assert.equal(defaultBody.activeOffer?.id, 'intro-week-1')
+  assert.deepEqual(defaultBody.creditConversion.topUpAmountsUsd, [5, 10, 25, 50])
+  assert.equal(stripePriceReads, 0)
   assert.deepEqual(resolvedWorkspaceCalls, [WORKSPACE_A])
 
   const explicitRes = await routeModule.GET(
@@ -185,13 +189,12 @@ test('the catalog client keeps a pending read separate from an empty top-up list
   assert.equal(unavailable.configured, true, 'billing configuration is not top-up availability')
   assert.equal(unavailable.plans[0]?.id, 'pro')
   assert.deepEqual(unavailable.topUpPrices, [])
-  assert.deepEqual(unavailable.creditConversion.topUpAmountsUsd, [])
-  assert.deepEqual(formatCreditRateParams(unavailable.creditConversion).topUpAmounts, [])
-  assert.deepEqual(DEFAULT_CREDIT_CONVERSION.topUpAmountsUsd, [])
+  assert.deepEqual(unavailable.creditConversion, DEFAULT_CREDIT_CONVERSION)
+  assert.equal(formatCreditRateParams(unavailable.creditConversion).topUpAmounts[0]?.usd, 5)
   assert.deepEqual(resolvedWorkspaceCalls, [WORKSPACE_B])
 
   const available = await fetchBillingCatalog(WORKSPACE_A, fromRoute)
-  assert.deepEqual(formatCreditRateParams(available.creditConversion).topUpAmounts, [{ usd: 7.35, points: 735, formattedAmount: '$7.35' }])
+  assert.deepEqual(available.creditConversion, unavailable.creditConversion)
   const [published] = available.topUpPrices ?? []
   assert.deepEqual(published, { priceId: topUpPrice, amountCents: 735, currency: 'usd' })
   assert.equal(formatCatalogCurrency(published.amountCents, published.currency, 'en'), '$7.35')

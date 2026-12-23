@@ -701,7 +701,7 @@ export async function resolveBillingCatalog(
   const explicitNow = options.now !== undefined
   const nowMs = options.now instanceof Date ? options.now.getTime() : (options.now ?? Date.now())
   const config = stripeConfig(env)
-  const availableTopUps = resolveStripeTopUpPrices(config, fetchImpl)
+  const availableTopUps = options.includeTopUpPrices ? resolveStripeTopUpPrices(config, fetchImpl) : null
   const plans: BillingPlanCatalogEntry[] = []
   const planProductIds = new Map<string, string | null>()
 
@@ -774,13 +774,12 @@ export async function resolveBillingCatalog(
     }
   }
 
-  const { topUpPrices, topUpAmountsUsd } = projectStripeTopUpCatalog(await availableTopUps)
   return billingCatalogViewSchema.parse({
     currency: plans[0]?.currency ?? DEFAULT_CREDIT_CONVERSION.currency,
     configured: Boolean(config),
     plans,
-    creditConversion: { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd },
-    ...(options.includeTopUpPrices ? { topUpPrices } : {}),
+    creditConversion: DEFAULT_CREDIT_CONVERSION,
+    ...(availableTopUps ? projectStripeTopUpCatalog(await availableTopUps) : {}),
     machineSkus: deriveMachineSkuCatalog(),
     ...(options.includeE2BMachineSkus ? { e2bMachineSkus: deriveE2BMachineSkuCatalog() } : {}),
     activeOffer,

@@ -75,11 +75,11 @@ before(async () => {
   } })
   mock.module('@/lib/billing/catalog', { namedExports: {
     resolveBillingCatalog: async (options: { includeTopUpPrices?: boolean }) => {
-      const { topUpPrices, topUpAmountsUsd } = projectStripeTopUpCatalog(await resolveStripeTopUpPrices(config, stripeFixture))
+      const nativeOffers = options.includeTopUpPrices ? projectStripeTopUpCatalog(await resolveStripeTopUpPrices(config, stripeFixture)) : {}
       return {
         currency: 'usd', configured: true, plans: [], machineSkus: [], activeOffer: null,
-        creditConversion: { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd },
-        ...(options.includeTopUpPrices ? { topUpPrices } : {}), fetchedAt: '2026-12-22T12:00:00.000Z',
+        creditConversion: DEFAULT_CREDIT_CONVERSION,
+        ...nativeOffers, fetchedAt: '2026-12-22T12:00:00.000Z',
       }
     },
   } })
@@ -142,7 +142,7 @@ test('authenticated buyer selects the exact advertised Price and retries the sam
   const catalog = await fetchBillingCatalog(workspaceId, fromBrowser)
   const [offer] = catalog.topUpPrices ?? []
   assert.deepEqual(offer, { priceId, amountCents: 735, currency: 'usd' })
-  assert.deepEqual(catalog.creditConversion.topUpAmountsUsd, [7.35])
+  assert.deepEqual(catalog.creditConversion.topUpAmountsUsd, [5, 10, 25, 50])
   const attempt = createBillingTopUpCheckoutAttempt(workspaceId, offer)
   assert.ok(Object.isFrozen(attempt))
   pendingOnce = true

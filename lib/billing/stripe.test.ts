@@ -133,9 +133,8 @@ test('a fresh Checkout selection must still be the exact Price disclosed by the 
     reads++
     return pricePage(rows)
   }
-  const { topUpPrices: [displayed], topUpAmountsUsd } = projectStripeTopUpCatalog(await resolveStripeTopUpPrices(config, read))
+  const { topUpPrices: [displayed] } = projectStripeTopUpCatalog(await resolveStripeTopUpPrices(config, read))
   assert.deepEqual(displayed, { priceId: TOP_UP_PRICE.id, amountCents: 735, currency: 'usd' })
-  assert.deepEqual(topUpAmountsUsd, [7.35])
   assert.deepEqual(await resolveStripeTopUpPrice(config, displayed.priceId, read), {
     ...displayed, productId: TOP_UP_PRODUCT.id, livemode: false,
   })
