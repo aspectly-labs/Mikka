@@ -1100,6 +1100,33 @@ export function createFactoryStore(
           )
             fail("factorySourceMismatch");
           const stage = routeStage(change);
+          // Reuse the accepted action receipts, including pre-upgrade rounds
+          // on this still-waiting attempt. Only references live in output; the
+          // exact answer remains in its original receipt, not a second ledger.
+          const { rows: turns } = await tx.query<{ eventId: string; sourceEventId: string | null }>(
+            `SELECT "eventId",request#>>'{change,sourceEventId}' AS "sourceEventId" FROM factory_events
+            WHERE "taskId"=$1 AND request#>>'{change,action}'='resolve'
+              AND result#>>'{task,attemptId}'=$2 AND result#>>'{task,sourceEventId}'=$3
+              AND result#>>'{task,stage}'='clarify' AND result#>>'{task,status}'='waiting'
+            ORDER BY result#>'{task,revision}',"eventId"`, [task.id, attempt.id, task.sourceEventId]);
+          // Older writers could accept the same human turn under different
+          // action IDs. Keep its first accepted receipt in this projection,
+          // without rewriting any of the actual action receipts.
+          const turnEvents = new Map<string, string>();
+          for (const turn of turns) {
+            const source = z.uuid().safeParse(turn.sourceEventId);
+            if (!source.success) continue;
+            const sourceEventId = source.data.toLowerCase();
+            if (!turnEvents.has(sourceEventId)) turnEvents.set(sourceEventId, turn.eventId);
+          }
+          if (turnEvents.has(change.sourceEventId)) fail("factorySourceMismatch");
+          // The next read gets the canonical spelling from PostgreSQL's UUID
+          // column. Use it in the first snapshot too, without editing any receipt.
+          turnEvents.set(change.sourceEventId, eventId.toLowerCase());
+          const provenance = {
+            requestEpoch: task.sourceEventId, sourceEventId: change.sourceEventId,
+            clarificationTurns: Array.from(turnEvents, ([sourceEventId, eventId]) => ({ eventId, sourceEventId })),
+          };
           task.reason = change.rationale;
           if (stage !== "clarify") {
             await tx.query(
@@ -1108,7 +1135,7 @@ export function createFactoryStore(
                 attempt.id,
                 change.rationale,
                 JSON.stringify({
-                  sourceEventId: change.sourceEventId,
+                  ...provenance,
                   resolution: change,
                 }),
               ],
@@ -1120,7 +1147,7 @@ export function createFactoryStore(
               [
                 attempt.id,
                 JSON.stringify({
-                  sourceEventId: change.sourceEventId,
+                  ...provenance,
                   unresolved: change,
                 }),
               ],
