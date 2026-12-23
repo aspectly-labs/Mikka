@@ -66,13 +66,13 @@ fi
 mikka_phase_done validation
 git -c core.hooksPath=/dev/null init -q "$mikka_release/source"
 git -C "$mikka_release/source" -c core.hooksPath=/dev/null remote add origin https://github.com/alexj11324/Mikka.git
-mikka_fetch=(git -C "$mikka_release/source" -c core.hooksPath=/dev/null fetch -q --depth=1 origin "$mikka_commit")
+mikka_fetch=(git -C "$mikka_release/source" -c core.hooksPath=/dev/null fetch -q --depth=1)
 if [[ -n "$mikka_fetch_directory" ]]; then
-  # GNU timeout signals the foreground process group at the deadline. A
-  # single KILL stops its TERM-resistant children with the primary process.
-  timeout --signal=KILL 298s "${mikka_fetch[@]}"
+  # GNU timeout kills the foreground process group. Skip optional Git
+  # maintenance here so it cannot detach and outlive this private fetch.
+  timeout --signal=KILL 298s "${mikka_fetch[@]}" --no-auto-maintenance origin "$mikka_commit"
 else
-  "${mikka_fetch[@]}"
+  "${mikka_fetch[@]}" origin "$mikka_commit"
 fi
 git -C "$mikka_release/source" -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD
 [[ "$(git -C "$mikka_release/source" rev-parse HEAD)" = "$mikka_commit" ]] || exit 3

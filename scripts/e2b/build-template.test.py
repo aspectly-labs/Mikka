@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1048,10 +1049,13 @@ class OfficialSourceAcquisition(unittest.TestCase):
             tools.mkdir()
             home = root / 'home'
             home.mkdir()
+            git_binary = shutil.which('git')
+            self.assertIsNotNone(git_binary)
             env = {'PATH': str(tools) + ':/usr/bin:/bin', 'HOME': str(home), 'GIT_CONFIG_NOSYSTEM': '1',
-                   'GIT_ALLOW_PROTOCOL': 'file', 'FIXTURE_REPOSITORY': str(fixture), 'FIXTURE_DIR': str(root)}
+                   'GIT_ALLOW_PROTOCOL': 'file', 'FIXTURE_REPOSITORY': str(fixture), 'FIXTURE_DIR': str(root),
+                   'FIXTURE_GIT': git_binary}
             def git(*args):
-                return subprocess.check_output(['/usr/bin/git', '-C', str(fixture), '-c', 'user.name=Fixture',
+                return subprocess.check_output([git_binary, '-C', str(fixture), '-c', 'user.name=Fixture',
                                                 '-c', 'user.email=fixture@example.invalid', *args], env=env, text=True).strip()
             git('init', '-q')
             git('add', '.')
@@ -1077,7 +1081,8 @@ if 'fetch' in args:
         sys.exit(p.returncode)
     if mode=='refused':sys.exit(19)
     args[args.index('origin')]=os.environ['FIXTURE_REPOSITORY']
-os.execv('/usr/bin/git',['git',*args])
+    os.environ['GIT_TRACE2_EVENT']=str(root/'fetch-trace.jsonl')
+os.execv(os.environ['FIXTURE_GIT'],['git',*args])
 """)
             (tools / 'git').chmod(0o755)
             original = (Path(__file__).parents[2] / bt.INSTANCE_BOOTSTRAP).read_text()
@@ -1106,9 +1111,14 @@ os.execv('/usr/bin/git',['git',*args])
             self.assertEqual(acquired.returncode, 23, acquired.stderr)
             self.assertIn('mikka-bootstrap-phase source ', acquired.stdout)
             self.assertEqual(subprocess.check_output(
-                ['/usr/bin/git', '-C', str(destination / 'source'), 'rev-parse', 'HEAD'], text=True).strip(), commit)
+                [git_binary, '-C', str(destination / 'source'), 'rev-parse', 'HEAD'], env=env, text=True).strip(), commit)
             self.assertFalse((private / 'worker-source-sha').exists(), 'source acquisition is not instance readiness')
             self.assertEqual(run('available').returncode, 3, 'an existing canonical release is never overwritten')
+            records = [json.loads(line) for line in (root / 'fetch-trace.jsonl').read_text().splitlines()]
+            self.assertEqual(sum(row.get('event') == 'cmd_name' and row.get('name') == 'fetch' for row in records), 2)
+            background = [row['argv'] for row in records if row.get('event') == 'child_start'
+                          and {'maintenance', 'gc'}.intersection(row.get('argv', []))]
+            self.assertEqual(background, [], 'the bounded fetch must not launch optional background Git maintenance')
 
 
 class FreshConservationTransport(unittest.TestCase):
