@@ -31,6 +31,13 @@ export const projectVisibilityDefault = z.strictObject({
 })
 export type ProjectVisibilityDefault = z.infer<typeof projectVisibilityDefault>
 
+/** Read contract for the installed renderer’s personal project picker. */
+export const personalProjectSelection = z.object({
+  organizationId: z.uuid().nullable(),
+  projectId: z.uuid().nullable(),
+  revision: z.number().int().nonnegative(),
+  projects: z.array(z.object({ id: z.uuid(), name: z.string() })),
+})
 export const changePersonalProject = z.strictObject({
   readerId: z.string().min(1).max(255), organizationId: z.uuid(), projectId: z.uuid().nullable(),
   expectedRevision: z.number().int().nonnegative(),
