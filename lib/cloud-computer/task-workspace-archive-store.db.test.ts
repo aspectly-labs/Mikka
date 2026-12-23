@@ -137,12 +137,12 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'Archive fixture','cloud')`, [deviceId, ownerId])
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl")
       VALUES ($1,$2,$3,$4,'https://github.com/acme/task.git')`, [repoId, deviceId, ownerId, repositoryKey])
-    const machine = async (createdAt: string, threadId?: string) => {
+    const machine = async (createdAt: string, threadId?: string, selectedIssue = issueId) => {
       const runId = randomUUID(), epoch = 1, operationId = randomUUID(), sandboxId = `archive-${runId}`
       await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","issueId","deviceId","deviceRepoId",status,"createdAt","workspaceId",thread_id)
-        VALUES ($1,$2,$3,$4,$5,$6,'succeeded',$7,$8,$9)`, [runId, ownerId, agentId, issueId, deviceId, repoId, createdAt, workspaceId, threadId ?? null])
+        VALUES ($1,$2,$3,$4,$5,$6,'succeeded',$7,$8,$9)`, [runId, ownerId, agentId, selectedIssue, deviceId, repoId, createdAt, workspaceId, threadId ?? null])
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","issueId","deviceId","repoId","sandboxId","operationId","snapshotId",state)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'fixture','running')`, [runId, workspaceId, ownerId, issueId, deviceId, repoId, sandboxId, operationId])
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'fixture','running')`, [runId, workspaceId, ownerId, selectedIssue, deviceId, repoId, sandboxId, operationId])
       return { runId, epoch, operationId, sandboxId }
     }
     const early = await machine('2026-01-01T00:00:00.000001Z')
@@ -346,6 +346,65 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.equal(bucket.has(path(aFirstBytes)), false)
       await expectArchive(aNext.runId, aNextBytes)
       await expectArchive(sibling.runId, bArchive)
+    })
+    await t.test('a Work Thread keeps its published archive after its optional Task is removed', async () => {
+      const threadId = randomUUID()
+      const task = await seedIssue(pool, ownerId, workspaceId)
+      const selected = { ...scope, issueId: task }
+      await pool.query('INSERT INTO threads (id, workspace_id, owner_id, issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspaceId, ownerId, task])
+      const current = await machine('2026-02-01T00:00:00.000001Z', threadId, task)
+      const kept = snapshot('retained Work Thread workspace')
+      const staged = snapshot('expired unpublished workspace')
+      const key = (value: ReturnType<typeof snapshot>) => `/fixture/${taskWorkspaceArchiveKey(selected, value.manifest.id)}`
+      assert.equal(await save(current, kept, { scope: selected }), true)
+      await prepareTaskWorkspaceArchive(pool, selected, staged.manifest, staged.bytes)
+      await pool.query(`UPDATE task_workspace_archive_objects SET "expiresAt"='2000-01-01T00:00:00Z' WHERE id=$1`, [staged.manifest.id])
+
+      const legacyTask = await seedIssue(pool, ownerId, workspaceId)
+      const legacyScope = { ...scope, issueId: legacyTask }
+      const legacy = await machine('2026-02-01T00:00:00.000002Z', undefined, legacyTask)
+      const legacyBytes = snapshot('still-owned legacy workspace')
+      assert.equal(await save(legacy, legacyBytes, { scope: legacyScope }), true)
+
+      // A03 exercises the relational deletion using only synthetic rows in this disposable DB.
+      assert.equal((await pool.query('DELETE FROM issues WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3', [task, ownerId, workspaceId])).rowCount, 1)
+      const { rows: [witness] } = await pool.query(`SELECT t.owner_id AS owner, t.issue_id AS "threadTask", r."issueId" AS "runTask",
+        o."headIssueId" AS "headTask", o."headThreadId" AS "headThread", o."expiresAt"::text AS expiry
+        FROM task_workspace_archive_objects o JOIN threads t ON t.id=o."headThreadId"
+        JOIN agent_runs r ON r.id=o."headRunId" AND r.thread_id=t.id WHERE o.id=$1`, [kept.manifest.id])
+      assert.deepEqual(witness, { owner: ownerId, threadTask: null, runTask: null, headTask: null, headThread: threadId, expiry: 'infinity' })
+
+      const sweep = async () => {
+        for (let i = 0; i < 24; i++) if (!await pruneTaskWorkspaceArchives(pool)) return
+        assert.fail('disposable archive sweep did not reach a stable result')
+      }
+      await sweep()
+      assert.equal(bucket.has(key(kept)), true, 'removing the optional Task must not delete the live Thread archive')
+      assert.equal(bucket.has(key(staged)), false, 'an expired unpublished object is still reclaimed')
+      const prior = await loadTaskWorkspaceArchive(pool, legacyScope, legacy.runId)
+      assert.deepEqual(prior?.manifest, legacyBytes.manifest)
+      assert.deepEqual(new Uint8Array(await new Response(prior!.stream).arrayBuffer()), legacyBytes.bytes)
+
+      // If a custody row is being updated, defer rather than treating its old
+      // null owner as final. This fixture restores only the same existing owner.
+      await pool.query('UPDATE threads SET owner_id=NULL WHERE id=$1', [threadId])
+      const competing = new Pool({ connectionString: target.href, max: 1, connectionTimeoutMillis: 2_000 })
+      const client = await competing.connect()
+      try {
+        await client.query('BEGIN')
+        await client.query('UPDATE threads SET owner_id=$2 WHERE id=$1', [threadId, ownerId])
+        await sweep()
+        assert.equal(bucket.has(key(kept)), true, 'a concurrently changing custody row is not an orphan')
+        await client.query('COMMIT')
+      } finally {
+        try { await client.query('ROLLBACK') } finally { client.release(); await competing.end() }
+      }
+      await sweep()
+      assert.equal(bucket.has(key(kept)), true)
+      assert.equal((await pool.query('DELETE FROM threads WHERE id=$1 AND owner_id=$2 AND workspace_id=$3', [threadId, ownerId, workspaceId])).rowCount, 1)
+      await sweep()
+      assert.equal(bucket.has(key(kept)), false, 'without a Thread or legacy owner the orphan is reclaimable')
+      assert.equal((await pool.query('SELECT "deletedAt" IS NOT NULL AS deleted FROM task_workspace_archive_objects WHERE id=$1', [kept.manifest.id])).rows[0]?.deleted, true)
     })
   } finally {
     await dropTestDatabase(admin, database, pool)

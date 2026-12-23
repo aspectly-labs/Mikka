@@ -214,26 +214,31 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    const { rows: [object] } = await client.query<{ scopeHash: string; id: string }>(`
-      SELECT o."scopeHash", o.id FROM task_workspace_archive_objects o
+    const { rows: [object] } = await client.query<{ scopeHash: string; id: string; headThreadId: string | null }>(`
+      SELECT o."scopeHash", o.id, o."headThreadId" FROM task_workspace_archive_objects o
       WHERE o."deletedAt" IS NULL AND (o."expiresAt" <= now() OR o."headRunId" IS NOT NULL)
-        AND NOT (o."headIssueId" IS NOT NULL AND EXISTS (
-          SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM task_workspace_archives a WHERE a."scopeHash"=o."scopeHash" AND a."archiveId"=o.id)
       ORDER BY o."expiresAt", o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`)
     let deleted = false
     if (object) {
       const parts = [object.scopeHash, object.id]
-      // Recheck after acquiring the reservation lock. Publishers also hold it.
-      const { rowCount: reachable } = await client.query(`SELECT 1 FROM task_workspace_archives
-        WHERE "scopeHash"=$1 AND "archiveId"=$2
-        UNION ALL SELECT 1 FROM task_workspace_archive_objects o
-        JOIN threads t ON t.id=o."headThreadId" AND t.owner_id IS NOT NULL
-        WHERE o."scopeHash"=$1 AND o.id=$2 AND o."headIssueId" IS NOT NULL`, parts)
-      if (!reachable) {
-        await deleteArtifactObject(objectKey(object.scopeHash, object.id), signal, 'task-workspaces')
-        await client.query(`UPDATE task_workspace_archive_objects SET "deletedAt"=now() WHERE "scopeHash"=$1 AND id=$2`, parts)
-        deleted = true
+      // A published head follows its Thread, not its optional Task. Hold the
+      // object reservation used by publishers, then recheck Thread custody
+      // under a shared row lock. A busy custody row is not an orphan; skip it
+      // rather than deadlocking with Thread deletion and its SET NULL action.
+      const unowned = object.headThreadId === null || (await client.query<{ ownerId: string | null }>(
+        'SELECT owner_id AS "ownerId" FROM threads WHERE id=$1 FOR SHARE SKIP LOCKED',
+        [object.headThreadId],
+      )).rows[0]?.ownerId === null
+      if (unowned) {
+        const { rowCount: reachable } = await client.query(`SELECT 1 FROM task_workspace_archives
+          WHERE "scopeHash"=$1 AND "archiveId"=$2`, parts)
+        if (!reachable) {
+          await deleteArtifactObject(objectKey(object.scopeHash, object.id), signal, 'task-workspaces')
+          await client.query(`UPDATE task_workspace_archive_objects SET "deletedAt"=now() WHERE "scopeHash"=$1 AND id=$2`, parts)
+          deleted = true
+        }
       }
     }
     await client.query('COMMIT')
