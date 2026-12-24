@@ -44,7 +44,7 @@ import { threadLifecycleProvider, threadSnapshotName, threadSnapshotsEnabled } f
 import { readWorkerTail, saveWorkerTail, workerCommand, logRuntimeRefreshFailure, type RuntimeRefreshPhase } from './thread-worker-logs'
 import { registrationCommand, quoteShell, REGISTRATION_WAITING, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker, type WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
-import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
+import { finishThreadRegistration, hasRetainedThreadRegistration, prepareThreadRegistration } from './thread-registration'
 import { hostedSnapshot } from './sponsored-task'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
 import { captureE2BTaskWorkspace, portableTaskArchiveEnabled, stageE2BTaskWorkspace } from './e2b-task-workspace-archive'
@@ -529,7 +529,7 @@ type NativeAdoptionTarget = { issueId: string; repoPath: string; remoteUrl: stri
 type NativeAdoptionCandidate = {
   runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
   sandboxId: string; deviceId: string; repoId: string; operationId: string; matchesHeldLease?: boolean
-  lifecycle: { phase?: string; handoffRunId?: string; portableWorkspaceRestorePending?: boolean }
+  lifecycle: { phase?: string; handoffRunId?: string; transferredAt?: string; portableWorkspaceRestorePending?: boolean }
   filesystemSnapshotId: string | null; snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
 }
 type RunningHandoffMark = Pick<NativeAdoptionCandidate, 'runId' | 'epoch' | 'sandboxId' | 'deviceId' | 'repoId' | 'operationId'>
@@ -697,12 +697,22 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
 type PlannerCustodyRow = Omit<NativeAdoptionCandidate, 'sandboxId' | 'state'> & { sandboxId: string | null; state: string;
   ownerId: string; workspaceId: string; issueId: string | null; botId: string; workerLeaseId: string | null }
 
-function matchesPlannerCustody(machine: Pick<PlannerCustodyRow, 'runId' | 'operationId' | 'deviceId' | 'repoId' | 'lifecycle' | 'epoch'>, reuse: PausedPlannerReuse) {
+type PlannerTransferRow = Pick<PlannerCustodyRow, 'runId' | 'operationId' | 'deviceId' | 'repoId' | 'lifecycle' | 'epoch' | 'state' | 'sandboxId'>
+
+// Stock adoption stamps the transfer once. End and reconciliation may
+// reannotate its phase without undoing the previous committed transfer.
+function plannerTransferAt(machine: PlannerTransferRow) {
+  const at = machine.lifecycle?.transferredAt
+  return machine.state === 'ended' && machine.sandboxId === null && typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : null
+}
+
+function matchesPlannerCustody(machine: PlannerTransferRow, reuse: PausedPlannerReuse) {
+  const marked = machine.lifecycle?.phase === 'handoff', transferred = plannerTransferAt(machine)
   const sameMark = machine.lifecycle?.handoffRunId === reuse.targetRunId
   return machine.runId === reuse.predecessorRunId && machine.operationId === reuse.operationId &&
     machine.deviceId === reuse.deviceId && machine.repoId === reuse.repoId &&
-    (machine.lifecycle?.phase !== 'handoff' || sameMark) && (machine.epoch === reuse.epoch ||
-      (machine.epoch === reuse.epoch + 1 && sameMark && ['handoff', 'transferred'].includes(machine.lifecycle?.phase ?? '')))
+    (!marked || sameMark) && (machine.epoch === reuse.epoch ||
+      (machine.epoch === reuse.epoch + 1 && sameMark && (transferred || marked)))
 }
 
 /** A step retry may find the stock transfer already committed. Otherwise the
@@ -722,9 +732,10 @@ async function prepareBoundPlanner(pool: Pool, client: PoolClient, actor: Actor,
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "issueId"=$4 FOR UPDATE`,
   [reuse.predecessorRunId, actor.userId, actor.workspaceId, reuse.issueId])
   if (!source || !matchesPlannerCustody(source, reuse)) throw new PausedPlannerReuseUnavailable()
-  if (source.state === 'ended' && source.lifecycle?.phase === 'transferred' && source.sandboxId === null) {
+  const transferredAt = plannerTransferAt(source)
+  if (transferredAt) {
     if (target.sandboxId === reuse.sandboxId && target.deviceId === reuse.deviceId && target.repoId === reuse.repoId &&
-      target.issueId === reuse.issueId && ['paused', 'running', 'error'].includes(target.state) && target.epoch >= source.epoch + 2) return true
+      target.issueId === reuse.issueId && ['paused', 'running', 'error'].includes(target.state) && target.epoch >= source.epoch + 2) return transferredAt
     throw new PausedPlannerReuseUnavailable()
   }
   if (source.sandboxId !== reuse.sandboxId || source.snapshotId === hostedSnapshot || source.lifecycle?.portableWorkspaceRestorePending ||
@@ -735,7 +746,7 @@ async function prepareBoundPlanner(pool: Pool, client: PoolClient, actor: Actor,
   const reservation = await drizzle(client).execute(pristineNativeThreadReservationSql(actor, run.id))
   if (!reservation.rowCount) throw new PausedPlannerReuseUnavailable()
   await withDatabaseClient(client, () => park(pool, actor, source.runId, run.id, client))
-  return false
+  return null
 }
 
 /** Shared preflight for actual running retention and the read-only preview. */
@@ -1304,8 +1315,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     let machine = (await client.query('SELECT * FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [runId])).rows[0]
     if (machine?.snapshotId === hostedSnapshot || run.agentDefinition?.taskMachine) throw new ComputerError(409,'Task machine provider changed')
     const replayedTransfer = startup && await prepareBoundPlanner(pool, client, actor, run, machine, startup)
-    if (replayedTransfer && machine.state === 'running' &&
-      machine.lifecycle?.phase === 'resumed' && !machine.workerLeaseId && !machine.workerLeaseUntil && machine.deviceId === run.deviceId && machine.repoId === run.deviceRepoId) {
+    if (reuse && replayedTransfer && machine.state === 'running' && !machine.workerLeaseId && !machine.workerLeaseUntil &&
+      machine.deviceId === run.deviceId && machine.repoId === run.deviceRepoId &&
+      await hasRetainedThreadRegistration(client, actor, reuse, replayedTransfer)) {
       await client.query('COMMIT'); return { runId, state: 'running' }
     }
     // Stop check 1 shares the explicit Stop path's native-history and lease

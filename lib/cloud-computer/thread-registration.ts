@@ -1,4 +1,5 @@
 import { escapeLiteral, type PoolClient, type QueryResult } from 'pg'
+import type { PausedPlannerReuse } from './paused-predecessor-maintenance'
 
 // A new token is not handed off until its insertion commits; lastUsedAt is null.
 export const THREAD_CREDENTIAL_SQL = "INSERT INTO device_tokens (id,\"userId\",name,\"tokenHash\",\"boundDeviceId\",\"boundWorkspaceId\",\"expiresAt\") VALUES ($1,$2,$3,$4,$5,$6,now()+interval '24 hours') RETURNING clock_timestamp() AS now"
@@ -12,6 +13,25 @@ AND r.id=m."runId" AND r."stopRequestedAt" IS NULL
 AND d.id=$3 AND m."deviceId"=d.id AND d."ownerId"=m."ownerId"
 AND t."tokenHash"=$4 AND t."revokedAt" IS NULL AND d."lastSeenAt">=$5 AND t."lastUsedAt">=$5
 RETURNING m."runId",m."issueId",m."sandboxId",m.epoch,m.lifecycle,m."computeSeconds"`
+
+/** Called only for an exact, already transferred, unclaimed target under its
+ * Run/machine locks. Reconciliation can see a running provider and annotate
+ * any phase without registering its worker. Issuance is a separate commit after
+ * transfer. Only the finish writer advances lastActiveAt while the fresh Run
+ * retains that token: park revokes it and human review needs a terminal Run.
+ * Compare the stock DB timestamps without truncating their precision. */
+export async function hasRetainedThreadRegistration(client: Pick<PoolClient, 'query'>, actor: { userId: string; workspaceId: string },
+  reuse: PausedPlannerReuse, transferredAt: string): Promise<boolean> {
+  return Boolean((await client.query(`SELECT 1 FROM thread_machines m
+    JOIN devices d ON d.id=m."deviceId" AND d."ownerId"=m."ownerId" AND d.kind='cloud' AND d.enabled=true AND d."removedAt" IS NULL
+    JOIN device_tokens t ON t."boundDeviceId"=d.id AND t."boundWorkspaceId"=m."workspaceId" AND t."userId"=m."ownerId"
+    WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."operationId"=$4 AND m."sandboxId"=$5
+      AND m."deviceId"=$6 AND m."repoId"=$7 AND m.state='running' AND m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL
+      AND t.name='Thread worker' AND t."revokedAt" IS NULL AND t."expiresAt">clock_timestamp()
+      AND t."createdAt">$8::timestamptz AND t."createdAt"<m."lastActiveAt" AND t."lastUsedAt">=t."createdAt"
+      AND d."lastSeenAt">=t."createdAt" LIMIT 1`, [reuse.targetRunId, actor.userId, actor.workspaceId, reuse.targetOperationId,
+    reuse.sandboxId, reuse.deviceId, reuse.repoId, transferredAt])).rowCount)
+}
 
 export type ThreadRegistrationMaintenance = {
   status: 'succeeded' | 'failed' | 'stopped' | 'cancelled'

@@ -1140,7 +1140,9 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           if (sibling) await pool.query(`UPDATE thread_machines SET state='running' WHERE "runId"=$1`, [sibling])
           if (scenario === 'owner-ended-planner') {
             await threadMachineAction(appPool, actor, planner, 'end')
-            assert.equal((await readMachine(planner)).state, 'ended', 'normal owner termination wins while the workflow waits')
+            const retired = await readMachine(planner)
+            assert.deepEqual([retired.state, retired.lifecycle.phase, retired.lifecycle.transferredAt],
+              ['ended', 'retired', undefined], 'normal termination before adoption does not create a transfer receipt')
           }
         } finally { await setFixturePlacement(original.agentDefinition, initial.run.agentDefinition) }
       } finally {
@@ -1177,6 +1179,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           const snapFlag = process.env.MIKKA_THREAD_SNAPSHOTS
           process.env.MIKKA_THREAD_SNAPSHOTS = '1'
           const noRestore = mock.method(threadLifecycleProvider, 'createFromSnapshot', async () => assert.fail('exact handoff must not restore a replacement'))
+          const noImageDelete = mock.method(threadLifecycleProvider, 'deleteSnapshot', async () => assert.fail('the adopted target still owns this snapshot reference'))
           const gone = mock.method(threadMachineProvider, 'connect', async (sandboxId: string) => {
             assert.equal(sandboxId, held.sandboxId)
             throw Object.assign(new Error('Fixture provider lost original VM'), { status: 404 })
@@ -1186,17 +1189,85 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             await assert.rejects(retry(), /Retained task machine unavailable/)
             assert.equal(gone.mock.callCount(), 1)
             assert.equal(noRestore.mock.callCount(), 0)
-            assert.equal((await readMachine(planner)).lifecycle.phase, 'transferred')
-            const committed = await readMachine(implementationRunId)
+            const transferred = await readMachine(planner), committed = await readMachine(implementationRunId)
+            assert.equal(transferred.lifecycle.phase, 'transferred')
+            assert.ok(transferred.lifecycle.transferredAt)
             assert.deepEqual([committed.operationId, committed.sandboxId, committed.workerLeaseId], [held.targetOperationId, held.sandboxId, null])
+            await threadMachineAction(appPool, actor, planner, 'end')
+            const retired = await readMachine(planner)
+            assert.deepEqual([retired.lifecycle.phase, retired.lifecycle.transferredAt, retired.operationId],
+              ['retired', transferred.lifecycle.transferredAt, transferred.operationId])
+            assert.notEqual(retired.operationId, held.targetOperationId, 'the old planner operation is a real but unrelated destination fence')
+            assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId, false,
+              { ...held, targetOperationId: retired.operationId }), false)
+            assert.equal(gone.mock.callCount(), 1, 'the nonmatching fence never connects to the adopted target')
+            assert.deepEqual(await readMachine(implementationRunId), committed)
+            assert.equal(noImageDelete.mock.callCount(), 0)
           } finally {
-            gone.mock.restore(); noRestore.mock.restore()
+            gone.mock.restore(); noRestore.mock.restore(); noImageDelete.mock.restore()
             if (snapFlag === undefined) delete process.env.MIKKA_THREAD_SNAPSHOTS
             else process.env.MIKKA_THREAD_SNAPSHOTS = snapFlag
           }
+
+          const { REGISTRATION_COMPLETE } = await import('../lib/computer/registration-command')
+          const realConnect = threadMachineProvider.connect
+          let usedBeforeFinish = false
+          const partial = mock.method(threadMachineProvider, 'connect', async (...args: Parameters<typeof realConnect>) => {
+            const sandbox = await realConnect(...args)
+            const commands = sandbox.commands as unknown as { run(...args: unknown[]): Promise<{ stdout: string }> }
+            const realRun = commands.run.bind(commands)
+            commands.run = async (...input) => {
+              const output = await realRun(...input)
+              if (!output.stdout.split('\n').includes(REGISTRATION_COMPLETE)) return output
+              usedBeforeFinish = true
+              return { ...output, stdout: '' }
+            }
+            return sandbox
+          })
+          const workerEvidence = async () => (await pool.query(`SELECT count(*)::int AS issued,
+            count(*) FILTER (WHERE t."revokedAt" IS NULL AND t."lastUsedAt" IS NOT NULL)::int AS used,
+            count(*) FILTER (WHERE t."revokedAt" IS NULL AND t."lastUsedAt" IS NOT NULL AND t."createdAt"<m."lastActiveAt")::int AS completed
+            FROM thread_machines m JOIN device_tokens t ON t."boundDeviceId"=m."deviceId" AND t."boundWorkspaceId"=m."workspaceId" AND t."userId"=m."ownerId"
+            WHERE m."runId"=$1 AND t.name='Thread worker'`, [implementationRunId])).rows[0]
+          const observeRunning = async () => {
+            const due = (await readMachine(implementationRunId)).lifecycleAt as Date
+            assert.ok(due instanceof Date && Number.isFinite(due.getTime()))
+            await reconcileThreadMachine(appPool, actor, implementationRunId, {
+              now: () => due.getTime() + 1, provider: { info: async sandboxId => {
+                assert.equal(sandboxId, held.sandboxId)
+                return { state: 'running', endAt: null }
+              } }, park: async () => assert.fail('idle observation must not pause'), end: async () => assert.fail('idle observation must not retire'),
+            })
+            const observed = await readMachine(implementationRunId)
+            assert.deepEqual([observed.state, observed.lifecycle.phase, observed.lifecycle.reason], ['running', 'active', 'unclaimed_idle'])
+            return observed
+          }
+          try {
+            await assert.rejects(retry(), /Retained task machine unavailable/)
+            assert.ok(usedBeforeFinish, 'the native worker used its credential before the fixture lost registration acknowledgement')
+          } finally { partial.mock.restore() }
+          await observeRunning()
+          const incomplete = await workerEvidence()
+          assert.deepEqual([incomplete.used, incomplete.completed], [1, 0], 'provider running plus a used token is not final registration')
+          const repaired = mock.method(threadMachineProvider, 'connect', async (...args: Parameters<typeof realConnect>) => realConnect(...args))
+          try {
+            assert.equal(await retry(), true, 'the same adopted VM can repair incomplete registration')
+            assert.equal(repaired.mock.callCount(), 1)
+          } finally { repaired.mock.restore() }
+          const healthy = await observeRunning(), registered = await workerEvidence()
+          assert.deepEqual([registered.issued, registered.used, registered.completed], [incomplete.issued + 1, 1, 1])
+          const noReconnect = mock.method(threadMachineProvider, 'connect', async () => assert.fail('registered target must not connect again'))
+          try {
+            assert.equal(await retry(), true, 'mutable active annotation does not erase committed registration')
+            const unchanged = await readMachine(implementationRunId)
+            assert.deepEqual([unchanged.epoch, unchanged.workerLeaseId, unchanged.workerLeaseUntil], [healthy.epoch, null, null])
+            assert.deepEqual(await workerEvidence(), registered, 'confirmed replay did not rotate credentials')
+            assert.equal(noReconnect.mock.callCount(), 0)
+          } finally { noReconnect.mock.restore() }
+        } else {
+          assert.equal(await retry(), true, 'the original bound workflow starts or replays the same VM')
+          assert.equal(await retry(), true, 'a committed registration can replay without a second allocation')
         }
-        assert.equal(await retry(), true, 'the original bound workflow starts or replays the same VM')
-        assert.equal(await retry(), true, 'a committed registration can replay without a second allocation')
       } finally {
         const allocations = noNewMachine.mock.callCount()
         noNewMachine.mock.restore()
