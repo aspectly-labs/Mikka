@@ -7,7 +7,8 @@ import { taskReaderScope } from '@/lib/task-workspace';
 import { currentRequestScope } from '@/apps/api/src/context';
 import { factoryBrowserSession } from './browser-human';
 import { FactoryError } from './contract';
-import { readAuthorizedFactoryHistoryLinks, type FactoryHistoryPlacement } from './history-link';
+import type { FactoryHistoryPlacement } from './history-link';
+import { readAuthorizedFactoryHistoryLinks } from './history-link-authorization';
 import { factoryHumanStore } from './server';
 import { factoryWorkspaceReader, withFactoryWorkspace } from './workspace-reader';
 

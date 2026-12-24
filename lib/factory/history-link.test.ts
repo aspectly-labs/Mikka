@@ -4,7 +4,8 @@ import test from 'node:test';
 import { QUIET_REPLY } from '../attention/handoff';
 import type { ChatItem } from '../coordinator/context';
 import { FactoryError } from './contract';
-import { readAuthorizedFactoryHistoryLinks, readFactoryHistoryCandidates } from './history-link';
+import { readFactoryHistoryCandidates } from './history-link';
+import { readAuthorizedFactoryHistoryLinks } from './history-link-authorization';
 
 const scope = { userId: 'fixture-owner', botId: randomUUID(), workspaceId: randomUUID() };
 

@@ -244,7 +244,7 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
       const origin = {text:'',source:'person',images:photos};
       await pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"deliveredAt")
         VALUES ($1,'owner',$2,'user_message',$1::uuid::text,$3,now())`, [firstSource,botId,JSON.stringify(origin)]);
-      const scoped = (bot: string | null) => createFactoryStore(pool, async (owner,id) => owner === 'owner' && [firstIssue,otherIssue].includes(id), bot, {});
+      const scoped = (bot: string | null) => createFactoryStore(pool, async (owner,id) => owner === 'owner' && (id === firstIssue || id === otherIssue), bot, {});
       const route = (issueId: string, sourceEventId: string) => scoped(botId).route('owner', {
         issueId, sourceEventId, eventId: randomUUID(), rationale: 'Fixture request',
       });
