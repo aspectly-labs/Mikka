@@ -1081,7 +1081,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             const { rows: [issue] } = await pool.query('SELECT revision FROM issues WHERE id=$1', [who.issueId])
             const closed = await actAs(apiOwner, () => updateIssueRelation({ id: who.issueId, targetId, revision: issue.revision, kind: 'duplicate' }))
             assert.ok('issue' in closed && closed.issue.status === 'duplicate', JSON.stringify(closed))
-            await waitFor(() => close.mock.calls.some(({ arguments: [target, ids] }) => target.runId === previousRunId && ids.includes(lease)),
+            await waitFor(() => close.mock.calls.some(({ arguments: [target, ids] }) => target?.runId === previousRunId && ids?.includes(lease)),
               'the stock duplicate action revokes the exact synthetic review lease')
           } else {
             const { rows: [legacy] } = await pool.query(`UPDATE issues
