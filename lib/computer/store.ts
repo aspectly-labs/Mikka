@@ -17,6 +17,12 @@ import { ActionFailureError } from '@/lib/action-error'
 export class ComputerError extends Error {
   constructor(public status: number, message: string, options?: ErrorOptions) { super(message, options) }
 }
+/** The exact paused provider runtime is still owned by its maintenance worker. */
+export class PausedPredecessorMaintenance extends ComputerError {
+  constructor(readonly predecessorRunId: string, readonly retryAt: number) {
+    super(409, 'Only an idle unclaimed thread can pause; an active run keeps its lease')
+  }
+}
 export class TaskWorkspaceArchiveUnavailable extends ComputerError {
   static readonly code = 'task_workspace_archive_unavailable'
   constructor() { super(503, 'Task workspace archive unavailable. Retry the run.') }

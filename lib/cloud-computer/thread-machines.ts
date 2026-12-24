@@ -23,7 +23,7 @@ import { NotFoundError, Sandbox, SandboxNotFoundError } from 'e2b'
 import { z } from 'zod'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { matchesRepositoryAdmission } from '@/lib/repository-admission'
-import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
+import { ComputerError, PausedPredecessorMaintenance, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { computerPermission } from '@/lib/computer/permission'
 import { connectComputer, connectRunningComputer, installComputerRuntime, startDesktop, syncDesktopLease } from '@/lib/computer/e2b-provider'
 import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
@@ -684,7 +684,7 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
   let intent: { sandboxId: string; epoch: number; failures: number } | undefined
   const locked = async () => {
     const run = (await client.query('SELECT status,"leaseExpiresAt","stopRequestedAt","stopReason","startedAt","sessionId","deviceTokenId","pauseReason",report,"agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, actor.userId])).rows[0]
-    const machine = (await client.query(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId" FROM thread_machines
+    const machine = (await client.query(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseId","workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId" FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
     if (!machine?.sandboxId || machine.state === 'ended' ||
       (expectedFence && (machine.epoch !== expectedFence.epoch || machine.sandboxId !== expectedFence.sandboxId))) {
@@ -712,6 +712,14 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
     const quotaWait = run?.status === 'paused' && run.pauseReason === 'quota_exhausted' && run.report?.safePoint?.session === 'exited' &&
       (!run.leaseExpiresAt || new Date(run.leaseExpiresAt).getTime() <= Date.now())
     const stopExpired = expectedFence?.suspendAfterStop === true && run?.stopRequestedAt && new Date(run.stopRequestedAt).getTime() + 30_000 <= Date.now()
+    const maintenanceUntil = new Date(machine.workerLeaseUntil ?? 0).getTime()
+    // Stock refresh owns the actual worker lease before it connects. Recovery
+    // can update the descriptive phase without releasing that worker's custody.
+    if (!expectedFence?.revokeReview && machine.snapshotId !== hostedSnapshot && machine.state === 'paused' &&
+      machine.deviceId && machine.workerLeaseId && Number.isFinite(maintenanceUntil) && maintenanceUntil > Date.now() &&
+      run?.status === 'succeeded' && run.stopReason === 'submitted' && run.sessionId && !run.stopRequestedAt &&
+      !machine.lifecycle?.requiresNativeExit && !machine.lifecycle?.portableWorkspaceRestorePending)
+      throw new PausedPredecessorMaintenance(runId, maintenanceUntil)
     if ((!terminal && !quotaWait && !stopExpired && (run?.status !== 'queued' || (run.leaseExpiresAt && new Date(run.leaseExpiresAt).getTime() > Date.now()))) ||
       (!stopExpired && machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now()))
       throw new ComputerError(409, 'Only an idle unclaimed thread can pause; an active run keeps its lease')

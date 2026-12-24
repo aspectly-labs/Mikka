@@ -886,20 +886,78 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const sessionId = randomUUID()
       await pool.query(`INSERT INTO "session" (id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, randomUUID(), who.id])
       const approval = { binding: { taskId: ready.task.id, revision: ready.task.revision }, eventId: randomUUID() }
-      const beforeHandoffs = stageHandoffs.length, previousEnqueue = factoryAutomaticRuntime.enqueue
-      factoryAutomaticRuntime.enqueue = threadMachines.enqueueDurable
-      let replies: Awaited<ReturnType<typeof approve>>[]
-      try { replies = await Promise.all([
-        withFactoryBackgroundWorkspace(pool, who.id, { kind: 'task', id: ready.task.id }, () => approve({ userId: who.id, sessionId }, approval)),
-        withFactoryBackgroundWorkspace(pool, who.id, { kind: 'task', id: ready.task.id }, () => approve({ userId: who.id, sessionId }, approval)),
-      ]) }
-      finally { factoryAutomaticRuntime.enqueue = previousEnqueue }
-      assert.equal(replies.filter(reply => reply.replayed).length, 1)
-      assert.equal(stageHandoffs.length, beforeHandoffs + 1, 'approval queues one durable host handoff, including concurrent replay')
-      const [handoffActor, previousRunId, implementationRunId] = stageHandoffs.at(-1)!
-      assert.equal(previousRunId, result.runId)
       const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
-      assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId), true, 'the normal host handoff starts the fresh executor after approval commits')
+      const { ensureThreadMachine, threadMachineProvider } = await import('../lib/cloud-computer/thread-machines')
+      const { reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+      const actor = { userId: who.id, workspaceId: who.workspaceId }, planner = result.runId!
+      const readMachine = async (runId: string) => (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [runId])).rows[0]
+      // An existing APP transaction gives the stock park writer only the
+      // fixture provider acknowledgment (no out-of-transaction snapshot).
+      const park = await appPool.connect()
+      try {
+        await park.query('BEGIN')
+        await factoryAutomaticRuntime.park(appPool, actor, planner, undefined, park)
+        await park.query('COMMIT')
+      } catch (error) { await park.query('ROLLBACK'); throw error }
+      finally { park.release() }
+      assert.equal((await readMachine(planner)).state, 'paused')
+      // Pause the real maintenance writer only after it commits its lease. No
+      // refresh or handoff can contact a provider: the connect boundary is fake.
+      let release!: () => void, entered!: () => void
+      const held = new Promise<void>(resolve => { release = resolve })
+      const connecting = new Promise<void>(resolve => { entered = resolve })
+      const unavailable = new Error('Fixture maintenance transport closed')
+      const refresh = ensureThreadMachine(appPool, actor, planner, { ...threadMachineProvider,
+        connect: async sandboxId => {
+          assert.equal(sandboxId, plannerMachine.sandboxId)
+          entered()
+          await held
+          throw unavailable
+        },
+      }, undefined, true).then(() => null, (error: unknown) => error)
+      const beforeHandoffs = stageHandoffs.length, previousEnqueue = factoryAutomaticRuntime.enqueue
+      let approvedHandoff: typeof stageHandoffs[number]
+      try {
+        await Promise.race([connecting, refresh.then(error => { throw error ?? new Error('Maintenance did not reach the fake transport') })])
+        const lease = await readMachine(planner)
+        assert.equal(lease.state, 'paused')
+        assert.ok(lease.workerLeaseId && lease.workerLeaseUntil.getTime() > Date.now())
+        factoryAutomaticRuntime.enqueue = threadMachines.enqueueDurable
+        const replies = await Promise.all([
+          withFactoryBackgroundWorkspace(pool, who.id, { kind: 'task', id: ready.task.id }, () => approve({ userId: who.id, sessionId }, approval)),
+          withFactoryBackgroundWorkspace(pool, who.id, { kind: 'task', id: ready.task.id }, () => approve({ userId: who.id, sessionId }, approval)),
+        ])
+        assert.equal(replies.filter(reply => reply.replayed).length, 1)
+        assert.equal(stageHandoffs.length, beforeHandoffs + 1, 'approval queues one durable host handoff, including concurrent replay')
+        approvedHandoff = stageHandoffs.at(-1)!
+        const [handoffActor, previousRunId, implementationRunId] = approvedHandoff
+        assert.equal(previousRunId, planner)
+        const before = await specState(who), reservation = await readMachine(implementationRunId)
+        assert.equal(before.run.status, 'queued')
+        for (const afterObservation of [false, true]) {
+          if (afterObservation) {
+            await reconcileThreadMachine(appPool, actor, planner, { provider: { info: async sandboxId => {
+              assert.equal(sandboxId, lease.sandboxId)
+              return { state: 'paused', endAt: null }
+            } } })
+          }
+          const maintained = await readMachine(planner)
+          if (afterObservation) assert.equal(maintained.lifecycle.phase, 'provisioning', 'stock lifecycle annotates but does not own the maintenance lease')
+          assert.deepEqual([maintained.workerLeaseId, maintained.sandboxId], [lease.workerLeaseId, lease.sandboxId])
+          assert.deepEqual(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId),
+            { retryAt: lease.workerLeaseUntil.getTime() }, 'the stock handoff waits for the exact maintenance lease')
+          assert.deepEqual(await specState(who), before, 'the approved attempt stays queued without failure')
+          assert.deepEqual(await readMachine(implementationRunId), reservation, 'the target does not acquire a worker lease')
+          assert.deepEqual(await readMachine(planner), maintained, 'the original maintenance owner and sandbox stay untouched')
+        }
+      } finally {
+        factoryAutomaticRuntime.enqueue = previousEnqueue
+        release()
+        assert.equal(await refresh, unavailable)
+      }
+      assert.equal((await readMachine(planner)).workerLeaseId, null, 'stock maintenance cleanup releases its own lease')
+      const [handoffActor, previousRunId, implementationRunId] = approvedHandoff
+      assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId), true, 'the same handoff starts after maintenance releases its lease')
       const implementation = await specState(who)
       assert.equal(implementation.task.id, ready.task.id)
       assert.equal(implementation.task.sourceEventId, ready.task.sourceEventId)

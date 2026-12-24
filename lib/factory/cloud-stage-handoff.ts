@@ -11,9 +11,26 @@ import { withDatabaseClient } from '../db'
 import type { agentRuns } from '../db/schema'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
+import { PausedPredecessorMaintenance } from '../computer/store'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 
 type Actor = { userId: string; workspaceId: string }
+type HandoffRun = typeof agentRuns.$inferSelect & { thread_id: typeof agentRuns.$inferSelect['threadId'] }
+
+/** Match the persisted human approval to this explicit planner and the active
+ * execute attempt. Finding a Task or a terminal Plan by itself is not enough. */
+async function isApprovedPlanner(pool: Pick<Pool, 'query'>, actor: Actor, issueId: string, previousRunId: string, runId: string) {
+  const { rows: [row] } = await pool.query<{ approved: boolean }>(`SELECT EXISTS (
+    SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
+    JOIN factory_spec_approvals approval ON approval."taskId"=t.id AND approval."userId"=t."userId"
+      AND approval."sourceEventId"=t."sourceEventId" AND approval."sourceEventId"::text=a.output->>'requestEpoch'
+      AND approval.result#>>'{binding,taskId}'=t.id::text AND approval.result#>>'{binding,attemptId}'=a.id::text
+    JOIN factory_attempts spec ON spec.id=approval."attemptId" AND spec."taskId"=t.id AND spec.stage='spec' AND spec.status='passed'
+    WHERE t."userId"=$1 AND t."workspaceId"=$2 AND t."issueId"=$3 AND t.status='running' AND t.stage='execute'
+      AND a.stage='execute' AND a.status='running' AND a."runId"=$5 AND spec."runId"=$4
+  ) AS approved`, [actor.userId, actor.workspaceId, issueId, previousRunId, runId])
+  return row?.approved === true
+}
 
 /** Host-only durable work: never called inside the completed worker's request. */
 export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, providerContinuation = false) {
@@ -46,6 +63,14 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
   // A lost step response can replay after the worker claimed. Continue this
   // durable workflow's lifecycle without parking or bootstrapping active work.
   if (handoff.status !== 'queued') return true
+  const target = handoff.run, source = handoff.previous
+  const approvedPlanner = previousRunId !== null && !providerContinuation && target.kind === 'implement' &&
+    source?.kind === 'plan' && source.status === 'succeeded' && source.stopReason === 'submitted' && source.sessionId &&
+    source.workspaceId === actor.workspaceId && admittedTaskCompute(target.agentDefinition)?.provider === 'e2b' &&
+    await isApprovedPlanner(pool, actor, target.issueId, previousRunId, runId)
+  let waitsForNativePlanner = false
+  const maintenanceRetry = (error: unknown) => waitsForNativePlanner && error instanceof PausedPredecessorMaintenance &&
+    error.predecessorRunId === previousRunId ? { retryAt: error.retryAt } : null
   try {
     return await withRunProjectResources(pool, handoff.run, async () => {
       let archiveSource: { epoch: number; sandboxId: string } | undefined
@@ -54,14 +79,19 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           const client = await pool.connect()
           try {
             await client.query('BEGIN')
-            const { rows: [current] } = await client.query<typeof agentRuns.$inferSelect>(`SELECT r.* FROM agent_runs r
+            const { rows: [current] } = await client.query<HandoffRun>(`SELECT r.* FROM agent_runs r
               JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
               WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND b."workspaceId"=r."workspaceId"
                 AND r."issueId"=$4 AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL FOR UPDATE OF r`,
             [runId, actor.userId, actor.workspaceId, handoff.run.issueId])
             if (!current) { await client.query('ROLLBACK'); return false }
             await assertRunProjectResources(client, current)
-            const destination = admittedTaskCompute(current.agentDefinition)?.sku
+            const placement = admittedTaskCompute(current.agentDefinition)
+            waitsForNativePlanner = approvedPlanner === true && placement?.provider === 'e2b' &&
+              current.kind === 'implement' && Boolean(current.thread_id) && !current.continuesRunId && !current.retryOf &&
+              !current.questionContinuation && !current.threadRelation && !current.startedAt && !current.finishedAt &&
+              !current.sessionId && !current.deviceTokenId && !current.worktreePath && !current.leaseExpiresAt
+            const destination = placement?.sku
             if (destination && !current.retryOf && !current.questionContinuation) {
               const { rows: [source] } = await client.query<{ epoch: number; sandboxId: string; snapshotId: string; size: string | null; hardwareVerified: boolean }>(`
                 SELECT m.epoch,m."sandboxId",m."snapshotId",
@@ -89,7 +119,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           finally { client.release() }
         }
       } catch (error) {
-        if (isProjectExecutionRefusal(error)) throw error
+        if (isProjectExecutionRefusal(error) || maintenanceRetry(error)) throw error
         await failFactoryCloudStage(pool, actor, runId, 'Previous stage artifacts could not be retained')
         return false
       }
@@ -108,6 +138,8 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
     })
   } catch (error) {
     if (isProjectExecutionRefusal(error)) return false
+    const deferred = maintenanceRetry(error)
+    if (deferred) return deferred
     throw error
   }
 }
