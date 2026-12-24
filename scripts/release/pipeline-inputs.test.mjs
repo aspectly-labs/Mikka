@@ -587,8 +587,7 @@ test('stock staging selects the verified ancestor, not off-lineage or unresolved
 })
 
 test('unproven qualification metadata, inventory and archive hold before an older selection', async t => {
-  const badExpiry = q => { q.artifact.expired = true }
-  const expiredCase = edit => q => { badExpiry(q); edit(q) }
+  const expiredCase = edit => q => { q.artifact.expired = true; edit(q) }
   const peer = (q, kind, name) => { q[kind + 's'] = [q[kind], { ...q[kind], id: q[kind].id + 1, name, expired: false }] }
   for (const [reason, variants, unread = []] of [
     ['owner_unproven', [q => { delete q.original.triggering_actor }, ...[null, {}, { id: 'unknown' }, { id: [183887963] }]
@@ -612,7 +611,8 @@ test('unproven qualification metadata, inventory and archive hold before an olde
     ['upload_unproven', [expiredCase(q => { q.log = '' }), expiredCase(q => { q.log = q.log.replace('Artifact ID 602', 'Artifact ID 603') }),
       expiredCase(q => { q.log = q.log.replace(q.artifact.digest.slice(7), '3'.repeat(64)) })], [expiredZip]],
     ['log_mismatch', [expiredCase(q => { q.log = q.log.split('\n').slice(1).join('\n') })], [expiredZip]],
-    ['receipt_invalid', [expiredCase(q => { q.log = q.log.replace(`"publicSource":"${source}"`, `"publicSource":"${offOps}"`) })], [expiredZip]],
+    ['receipt_invalid', [expiredCase(q => { q.log = q.log.replace(`"publicSource":"${source}"`, `"publicSource":"${offOps}"`) }),
+      expiredCase(q => { q.log = q.log.replace('"receipt":', '"extra":') })], [expiredZip]],
   ]) for (const [i, change] of variants.entries()) await t.test(`${reason} ${i + 1}`, async sub => {
     const q = latestQualification(); change(q)
     await checkQualification(sub, q, { reason, unread })
@@ -637,13 +637,13 @@ test('exact upload order, digest and stock single-member count apply even when b
   ]) await t.test(`${expired ? 'expired' : 'active'}: ${name}`, sub => checkQualification(sub,
     { ...q, artifact: { ...q.artifact, expired }, log: timestamped(log) },
     { reason, chosen: expired ? 501 : 502, reads: !expired && !reason ? [expiredZip] : [], unread: expired || reason ? [expiredZip] : [] }))
-  const wrongDigest = 'sha256:' + '2'.repeat(64), unrelated = { ...q.artifact, id: 699, name: 'unrelated-output' }
-  const log = stockUploadLog(unrelated)
+  const wrongDigest = 'sha256:' + '2'.repeat(64), log = stockUploadLog({ ...q.artifact, id: 699, name: 'unrelated-output' })
   await checkQualification(t, q, { qualifications: [{ ...q, log: log + q.log }] })
   await checkQualification(t, { ...q, log: marker + '\n' + log + stockUploadLog({ ...q.artifact, digest: wrongDigest }) }, { reason: 'upload_unproven' })
   const duplicate = { ...q, log: q.log + stockUploadLog({ ...q.artifact, id: 603, digest: wrongDigest }) }
   const held = await checkQualification(t, duplicate, { reason: 'upload_unproven', comparisons: divergence })
   assert.ok(!held.calls.includes(qualificationCompare(offOps)))
+  await checkQualification(t, { ...q, log: q.log + stockUploadLog({ ...q.artifact, name: 'unrelated-output' }) }, { reason: 'upload_unproven' })
 })
 
 test('known non-owner, retained expiry and named unrelated upload records preserve normal choices', async t => {
@@ -1362,10 +1362,9 @@ function qualificationFixture({ id = 501, artifactId = 601, privateSource = 'f'.
 
 function qualificationRequests(evidence, comparisons = {}, reportedRuns = evidence.length, historyPage) {
   return path => {
-    if (path.includes('workflows/cloud-services-ci.yml/runs?')) {
-      if (historyPage) return historyPage(Number(/(?:\?|&)page=(\d+)$/.exec(path)?.[1]), path)
-      return { total_count: reportedRuns, workflow_runs: evidence.map(value => value.listed ?? value.original) }
-    }
+    if (path.includes('workflows/cloud-services-ci.yml/runs?')) return historyPage
+      ? historyPage(Number(/(?:\?|&)page=(\d+)$/.exec(path)?.[1]), path)
+      : { total_count: reportedRuns, workflow_runs: evidence.map(value => value.listed ?? value.original) }
     for (const { original, attemptRun = original, artifact, artifacts = [artifact],
       artifactPage, bytes, job, jobs = [job], log } of evidence) {
       const attempt = `/runs/${original.id}/attempts/${original.run_attempt}`

@@ -479,7 +479,8 @@ function checkedQualificationReceipt(files, run) {
   assert.deepEqual(Object.keys(files), ['receipt.json'], code)
   const packet = files['receipt.json']
   assert.ok(packet?.version === 1 && packet.publication === 'registry-only', code)
-  assert.deepEqual(Object.keys(packet).sort(), ['cloudArtifact', 'context', 'publication', 'receipt', 'version'], code)
+  const keys = Object.keys(packet), expected = ['cloudArtifact', 'context', 'publication', 'receipt', 'version']
+  assert.ok(keys.length === expected.length && expected.every(key => keys.includes(key)), code)
   // The original receipt keeps its repository name even after an ownership transfer.
   const { repository: receiptRepo, privateSource } = packet.context ?? {}
   assert.ok(officialMikkaRepository(receiptRepo, String(run.repository.id)), code)
@@ -499,7 +500,7 @@ function checkedQualificationReceipt(files, run) {
 
 function checkQualificationUpload(log, artifact) {
   const code = 'pipeline_operations_qualification_upload_unproven'
-  const finalization = /(?:^|\s)Artifact (.+?)\.zip successfully finalized\.(.*)$/
+  const prefix = 'Artifact ', finalization = '.zip successfully finalized.', id = ` Artifact ID ${artifact.id}`
   const zipDigest = /(?:^|\s)SHA256 digest of uploaded artifact zip is(?:\s+(.*))?$/
   const uploadPhases = [
     { line: /(?:^|\s)##\[group\]Run actions\/upload-artifact@/ },
@@ -519,12 +520,14 @@ function checkQualificationUpload(log, artifact) {
     }
     const digest = zipDigest.exec(line)
     if (digest) { digests.push({ value: digest[1], index }); continue }
-    const finalized = finalization.exec(line)
-    if (!finalized) continue
-    const id = ` Artifact ID ${artifact.id}`
-    if (finalized[1] === artifact.name || finalized[2] === id) {
+    let start = line.indexOf(prefix)
+    while (start > 0 && line[start - 1].trim() !== '') start = line.indexOf(prefix, start + prefix.length)
+    const nameStart = start + prefix.length, nameEnd = start < 0 ? -1 : line.indexOf(finalization, nameStart + 1)
+    if (nameEnd < 0) continue
+    const name = line.slice(nameStart, nameEnd), tail = line.slice(nameEnd + finalization.length)
+    if (name === artifact.name || tail === id) {
       // A declared count must agree with the workflow's single receipt.json path.
-      assert.ok(selected === undefined && finalized[1] === artifact.name && finalized[2] === id &&
+      assert.ok(selected === undefined && name === artifact.name && tail === id &&
         digests.length === 1 && digests[0].value === artifact.digest.slice(7) &&
         progress.some(step => uploadPhases[step.phase].beforeTransfer) &&
         progress.every((step, order) => (step.files === undefined || step.files === '1 file') &&
