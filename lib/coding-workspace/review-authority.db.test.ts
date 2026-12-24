@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
-import test from 'node:test'
+import test, { type TestContext } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import type { ApiSession } from '../api-auth'
 import { tokenWorkspace } from '../tokens/principal'
@@ -40,7 +40,7 @@ test('task review: current owner, session, tenant and immutable physical checkou
   const checkout = async (userId: string, workspaceId: string, taskId: string, sponsored = false) => {
     const botId = await seedBot(pool, workspaceId, userId), agentId = await seedAgent(pool, userId)
     const deviceId = randomUUID(), repoId = randomUUID(), deviceTokenId = randomUUID(), runId = randomUUID()
-    const remoteKey = 'v2/github.com/mikka-ci/review-fixture', sandboxId = sponsored ? 'a'.repeat(64) : `synthetic-${randomUUID()}`, worktreePath = sponsored ? `/workspace/worktrees/${runId}` : `/home/user/.mikka/worktrees/${runId}`
+    const remoteKey = 'v2/github.com/mikka-ci/review-fixture', sandboxId = sponsored ? randomBytes(32).toString('hex') : `synthetic-${randomUUID()}`, worktreePath = sponsored ? `/workspace/worktrees/${runId}` : `/home/user/.mikka/worktrees/${runId}`
     await pool.query('INSERT INTO devices(id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt") VALUES($1,$2,\'Review fixture\',\'cloud\',true,now(),now())', [deviceId, userId])
     await pool.query('INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl") VALUES($1,$2,$3,$4,\'https://github.com/mikka-ci/review-fixture.git\')', [repoId, deviceId, userId, remoteKey])
     await pool.query('INSERT INTO device_tokens(id,"userId","tokenHash","boundDeviceId","boundWorkspaceId","expiresAt") VALUES($1::uuid,$2,$1::text,$3,$4,now()+interval \'1 hour\')', [deviceTokenId, userId, deviceId, workspaceId])
@@ -340,13 +340,14 @@ test('task review: current owner, session, tenant and immutable physical checkou
   })
 
   const { beginReviewSession, readReviewSession, closeReviewSession, revokeReviewSession,
-    revokeReviewSessions, reconcileReviewSessions, expireReviewSessions, reviewSessionTransport } = await import('./review-sessions')
+    revokeReviewSessions, reconcileReviewSessions, expireReviewSessions, drainRevokedReviewSessions, reviewSessionTransport } = await import('./review-sessions')
   const { resumeReviewMachine } = await import('./review-machine')
   const { TerminalError } = await import('@mikka/protocol/coding-terminal')
   type Kind = 'terminal' | 'preview'
   const closeCalls: Array<{ kind: Kind; ids: string[]; sandboxId: string; expiresAt: string }> = []
   const failingKinds = new Set<Kind>()
   let beforeClose: (() => Promise<void>) | undefined
+  let hostedCloseReceipt: Awaited<ReturnType<typeof reviewSessionTransport.close>>
   t.mock.method(reviewSessionTransport, 'close', async (...[target, ids, expiresAt, kind]: Parameters<typeof reviewSessionTransport.close>) => {
     const pending = await pool.query('SELECT "revokedAt" FROM coding_review_sessions WHERE id=ANY($1::uuid[])', [ids])
     assert.equal(pending.rowCount, ids.length)
@@ -354,16 +355,17 @@ test('task review: current owner, session, tenant and immutable physical checkou
     await beforeClose?.()
     closeCalls.push({ kind, ids, sandboxId: target.sandboxId, expiresAt })
     if (failingKinds.has(kind)) throw new Error('synthetic close acknowledgement unavailable')
+    return target.sponsored ? hostedCloseReceipt : undefined
   })
   const grant = (f: Fixture, kind: Kind = 'terminal', session = f.session, expiresAt?: string) =>
     resolve(pool, pool, session, f.taskId, {}, async (authority, client) => ({ authority,
       lease: await beginReviewSession(authority, { kind, expiresAt }, client) }))
   const leaseRow = async (id: string) => (await pool.query('SELECT * FROM coding_review_sessions WHERE id=$1', [id])).rows[0]
-  const leaseTest = async (name: string, operation: () => Promise<void>) => t.test(name, async () => {
+  const leaseTest = async (name: string, operation: (context: TestContext) => Promise<void>) => t.test(name, async context => {
     // Every row belongs to this suite's throwaway database; no real gateway is issued.
     await pool.query('DELETE FROM coding_review_sessions')
-    closeCalls.length = 0; failingKinds.clear(); beforeClose = undefined
-    await operation()
+    closeCalls.length = 0; failingKinds.clear(); beforeClose = undefined; hostedCloseReceipt = undefined
+    await operation(context)
   })
   const waitForBlockedGrant = async (writerPid: number) => {
     const deadline = Date.now() + 3_000
@@ -856,6 +858,98 @@ test('task review: current owner, session, tenant and immutable physical checkou
     assert.deepEqual(closeCalls.map(call => call.kind), ['terminal'])
     assert.equal((await leaseRow(preview.lease.id)).expiresAt.toISOString(), preview.lease.expiresAt)
   })
+  const enableSponsoredReviewFixture = (context: TestContext) => {
+    const config = {
+      MIKKA_CLOUDFLARE_TASKS_DISABLED: undefined,
+      MIKKA_TASK_MACHINE_BRIDGE_TOKEN: 'synthetic-fixture-only',
+      MIKKA_FACTORY_ROUTING_ENABLED: '0',
+    }
+    const previous = Object.keys(config).map(key => [key, process.env[key]] as const)
+    for (const [key, value] of Object.entries(config))
+      if (value === undefined) delete process.env[key]; else process.env[key] = value
+    context.after(() => {
+      for (const [key, value] of previous)
+        if (value === undefined) delete process.env[key]; else process.env[key] = value
+    })
+  }
+  for (const route of ['logout', 'due retry', 'close acknowledgement'] as const)
+    await leaseTest('sponsored stale recovery claim: ' + route, async context => {
+      enableSponsoredReviewFixture(context)
+      const { threadMachineAction } = await import('../cloud-computer/thread-machines')
+      const { reconcileThreadMachine } = await import('../cloud-computer/thread-lifecycle')
+      const f = await fixture(true), actor = { userId: f.userId, workspaceId: f.workspaceId }
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL,report=$2 WHERE id=$1`,
+        [f.runId, JSON.stringify({ safePoint: { session: 'exited', observedAt: new Date().toISOString() } })])
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object('sponsoredUntil',$2::text,
+        'sponsoredRepositoryKey',$3::text,'sponsoredInstanceId',$4::text) WHERE "runId"=$1`,
+        [f.runId, new Date(Date.now() + 120_000).toISOString(), f.remoteKey, f.sandboxId])
+      const { authority, lease } = await grant(f)
+      assert.ok(lease.reviewOperationId)
+      failingKinds.add('terminal')
+      const started = Promise.withResolvers<void>(), allow = Promise.withResolvers<void>()
+      let checks = 0
+      context.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        assert.equal(String(input), 'http://task-machine.internal/v1/status')
+        const body = JSON.parse(String(init?.body))
+        assert.deepEqual([body.grant.runId, body.grant.operationId, body.grant.expiresAt], [f.runId, authority.machineOperationId, 0])
+        if (++checks === 1) return new Response(null, { status: 503 }) // End persists retirement before confirmation.
+        started.resolve()
+        await allow.promise
+        return Response.json({ state: 'absent' })
+      })
+      const machine = async () => (await pool.query('SELECT to_jsonb(m) AS row FROM thread_machines m WHERE "runId"=$1', [f.runId])).rows[0].row
+      let recovery: ReturnType<typeof reconcileThreadMachine> | undefined
+      try {
+        await assert.rejects(threadMachineAction(pool, actor, f.runId, 'end'), error =>
+          error instanceof Error && 'status' in error && error.status === 503)
+        const retired = await machine()
+        assert.equal(retired.state, 'ended')
+        assert.equal(retired.sandboxId, f.sandboxId)
+        const pending = await leaseRow(lease.id)
+        assert.ok(pending.revokedAt && pending.retryAt)
+        const due = Math.max(Date.now(), Date.parse(retired.lifecycleAt)) + 1
+        recovery = reconcileThreadMachine(pool, actor, f.runId, { now: () => due })
+        await Promise.race([started.promise, recovery.then(() => assert.fail('recovery never reached its outstanding stop check'))])
+        const before = await machine()
+        assert.ok(before.lifecycle.reconcileId && before.lifecycle.reconcileUntil > due)
+        closeCalls.length = 0
+        if (route === 'logout') {
+          await pool.query('DELETE FROM "session" WHERE id=$1', [f.session.session.id])
+          const fenced = await leaseRow(lease.id)
+          assert.equal(fenced.reviewOperationId, lease.reviewOperationId)
+          assert.equal(fenced.revokedAt.toISOString(), pending.revokedAt.toISOString())
+          assert.ok(fenced.retryAt)
+          assert.deepEqual(closeCalls, [])
+        } else {
+          failingKinds.clear()
+          hostedCloseReceipt = { checkpoint: { instanceId: f.sandboxId, id: randomUUID(), sha256: 'a'.repeat(64) } }
+          if (route === 'due retry') {
+            await pool.query(`UPDATE coding_review_sessions SET "retryAt"=clock_timestamp()-interval '1 second' WHERE id=$1`, [lease.id])
+            assert.deepEqual(await expireReviewSessions(pool), { closed: 1, pending: 0 })
+          } else assert.deepEqual(await drainRevokedReviewSessions(pool, [lease.id]), { closed: 1, pending: 0 })
+          assert.equal(await leaseRow(lease.id), undefined)
+          assert.deepEqual(closeCalls.map(call => [call.ids, call.sandboxId]), [[[lease.id], f.sandboxId]])
+        }
+        assert.deepEqual(await machine(), before)
+      } finally {
+        allow.resolve()
+        await recovery?.catch(() => undefined)
+      }
+    })
+
+  await leaseTest('a current sponsored review fence still invalidates its own recovery claim', async context => {
+    enableSponsoredReviewFixture(context)
+    const f = await fixture(true), { lease } = await grant(f)
+    const claim = { owner: 'run-recovery', reconcileId: randomUUID(), reconcileUntil: Date.now() + 60_000 }
+    await pool.query(`UPDATE thread_machines SET "lifecycleAt"=to_timestamp($2::double precision/1000),lifecycle=$3::jsonb WHERE "runId"=$1`,
+      [f.runId, claim.reconcileUntil, JSON.stringify(claim)])
+    await pool.query('DELETE FROM "session" WHERE id=$1', [f.session.session.id])
+    const { rows: [m] } = await pool.query('SELECT lifecycle,"lifecycleAt" FROM thread_machines WHERE "runId"=$1', [f.runId])
+    assert.deepEqual(m.lifecycle, { owner: 'run-recovery' })
+    assert.ok(m.lifecycleAt.getTime() < claim.reconcileUntil)
+    assert.ok((await leaseRow(lease.id)).revokedAt)
+  })
+
   await leaseTest('deleting a source preserves its remote-close target until acknowledged', async () => {
     const f = await fixture(), current = await grant(f)
     await pool.query('DELETE FROM agent_runs WHERE id=$1', [f.runId])
