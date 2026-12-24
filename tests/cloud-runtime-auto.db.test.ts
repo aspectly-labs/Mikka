@@ -72,7 +72,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, { namedExports: {
     invokeDecision: async (purpose: string) => { assert.fail(`unexpected Decision call: ${purpose}`) },
   } })
-  const { Pool } = await import('pg')
+  const { DatabaseError, Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const threadMachines = await fakeThreadMachines(pool, [{ harness: 'codex', installed: true, subscriptionBroker: true, toolApproval: true }])
   // The person's live authorized repository list, as GitHub would answer their own token.
@@ -82,6 +82,21 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   const { botRuntimeProvisioner } = await import('../lib/computer/auto-runtime')
   const { ensureBotRuntime } = await import('../lib/computer/bot-runtime')
   const { db, pool: appPool } = await import('../lib/db')
+  const observe = (client: PoolClient, statement: (text: string) => void | Promise<void>) => new Proxy(client, {
+    get(target, key) {
+      if (key === 'query') return (...args: unknown[]) => {
+        const first = args[0] as { text?: string } | string
+        const before = statement(typeof first === 'string' ? first : first.text ?? '')
+        const execute = () => Reflect.apply(target.query, target, args)
+        return before ? before.then(execute) : execute()
+      }
+      const value = Reflect.get(target, key, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+  const observedPool = (statement: Parameters<typeof observe>[1]) => ({
+    query: appPool.query.bind(appPool), connect: async () => observe(await appPool.connect(), statement),
+  }) as unknown as PgPool
   const { workspacePool } = await import('../lib/workspace-db')
   const { withFactoryBackgroundWorkspace } = await import('../lib/factory/background-workspace')
   const { withProjectResourceLease } = await import('../lib/project-resources/store')
@@ -1012,18 +1027,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           import('../lib/factory/cloud-stage-handoff'), import('../lib/factory/transaction'),
         ])
         // Observe real APP queries; only delay Cancel's issue update while it owns the old Run.
-        const observe = (client: PoolClient, statement: (text: string) => void | Promise<void>) => new Proxy(client, {
-          get(target, key) {
-            if (key === 'query') return (...args: unknown[]) => {
-              const first = args[0] as { text?: string } | string
-              const before = statement(typeof first === 'string' ? first : first.text ?? '')
-              const execute = () => Reflect.apply(target.query, target, args)
-              return before ? before.then(execute) : execute()
-            }
-            const value = Reflect.get(target, key, target)
-            return typeof value === 'function' ? value.bind(target) : value
-          },
-        })
         const cancelReached = Promise.withResolvers<void>(), allowCancel = Promise.withResolvers<void>()
         const cancelBinding = factoryBinding((await specState(who)).task)
         const cancel = withFactoryBackgroundWorkspace(appPool, who.id, { kind: 'task', id: cancelBinding.taskId }, async () => {
@@ -1039,13 +1042,10 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           finally { transactions.forgetFactoryTransaction(client); client.release() }
         })
         void cancel.catch(() => undefined)
-        const probedPool = (locks: string[]) => ({
-          query: appPool.query.bind(appPool),
-          connect: async () => observe(await appPool.connect(), text => {
-            const held = text.match(/FOR (UPDATE OF [tr]|SHARE OF i)\b/)?.[1]
-            if (held) locks.push(held)
-          }),
-        }) as unknown as PgPool
+        const probedPool = (locks: string[]) => observedPool(text => {
+          const held = text.match(/FOR (UPDATE OF [tr]|SHARE OF i)\b/)?.[1]
+          if (held) locks.push(held)
+        })
         const startLocks: string[] = [], handoffLocks: string[] = [], checks: Promise<unknown>[] = []
         const create = mock.method(threadMachineProvider, 'create', async () => assert.fail('cancelled owner cannot allocate'))
         const connect = mock.method(threadMachineProvider, 'connect', async () => assert.fail('cancelled owner cannot adopt'))
@@ -1062,7 +1062,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           assert.equal((await cancel).task.status, 'cancelled')
           assert.deepEqual(await Promise.all(checks), [false, undefined])
           const order = ['UPDATE OF t', 'SHARE OF i', 'UPDATE OF r']
-          assert.deepEqual([startLocks, handoffLocks], [order, order])
+          assert.deepEqual([startLocks, handoffLocks], [order, [...order, 'UPDATE OF r']])
           const stopped = await inspectQueue()
           assert.ok(stopped.stopRequestedAt)
           assert.deepEqual({ ...stopped, stopRequestedAt: null }, custody, 'Cancel commits without a reservation or a second startup')
@@ -1189,13 +1189,50 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             const next = await specState(who)
             const retired = await inspectQueue()
             assert.ok(retired.stopRequestedAt && hidden.deletedAt)
-            assert.deepEqual({ ...retired, status: 'queued', state: 'starting', stopRequestedAt: null }, hidden,
+            assert.ok(hidden.lifecycleAt)
+            assert.equal(retired.lifecycleAt, null, 'retiring the empty placeholder clears only its passive machine wake')
+            assert.deepEqual({ ...retired, status: 'queued', state: 'starting', stopRequestedAt: null, lifecycleAt: hidden.lifecycleAt }, hidden,
               'the authenticated epoch settles only old empty custody without changing its tombstone or receipts')
             assert.deepEqual([retired.status, retired.state, retired.explicitStopRequested], ['stopped', 'ended', false])
             assert.notEqual(next.task.attemptId, replies[0].binding.attemptId)
             assert.deepEqual([next.task.id, next.task.status, next.run.status, next.run.continuesRunId, next.counts.executions, next.counts.runs],
               [ready.task.id, 'running', 'queued', implementationRunId, 2, 3])
             assert.deepEqual(stageHandoffs.at(-1), [handoffActor, implementationRunId, next.run.id])
+            // The queued replacement is not an original approval. Its real
+            // retention transaction must take the same order as browser Delete.
+            const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
+            const handoff = (database: PgPool) => handoffFactoryCloudStage(database, handoffActor, implementationRunId, next.run.id)
+            const locks = (statements: string[]) => observedPool(text => {
+              if (text.includes('FOR UPDATE OF r')) statements.push(text)
+            })
+            const handoffLocks: string[] = [], deleteLocks: string[] = [], racing: Promise<unknown>[] = []
+            const [first, second] = [implementationRunId, next.run.id].sort()
+            const startReplacement = mock.method(factoryAutomaticRuntime, 'start', async (...args: Parameters<typeof realStart>) => {
+              assert.equal(args[1], next.run.id)
+              return { state: 'running' as const }
+            })
+            try {
+              const sqlAbort = Object.assign(new DatabaseError('synthetic SQL rollback', 0, 'error'), { code: '40P01' })
+              await assert.rejects(handoff(observedPool(text => {
+                if (text.includes('FOR UPDATE OF r')) throw sqlAbort
+              })), error => error === sqlAbort)
+              assert.equal(startReplacement.mock.callCount(), 0)
+              const blocker = await pool.connect()
+              try {
+                await blocker.query('BEGIN')
+                await blocker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE', [first])
+                racing.push(handoff(locks(handoffLocks)), deleteOwned(locks(deleteLocks), { ...ownership, runId: next.run.id }))
+                void Promise.allSettled(racing)
+                await waitFor(() => handoffLocks.length > 0 && deleteLocks.length > 0, 'both real writers reached their Run locks')
+                for (const statements of [handoffLocks, deleteLocks]) assert.match(statements[0], /ORDER BY r\.id FOR UPDATE OF r/)
+                await blocker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE NOWAIT', [second])
+              } finally { await blocker.query('ROLLBACK').finally(() => blocker.release()) }
+              assert.deepEqual(await Promise.all(racing), [true, 'working'])
+              assert.equal(startReplacement.mock.callCount(), 1)
+            } finally {
+              await Promise.allSettled(racing)
+              startReplacement.mock.restore()
+            }
             const { POST: mobileStop } = await import('../app/api/mobile/threads/[id]/stop/route')
             const stopAtAnchor = async () => {
               httpOwner = who.id; httpWorkspace = who.workspaceId

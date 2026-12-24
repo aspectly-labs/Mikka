@@ -1,17 +1,17 @@
 import 'server-only'
-import { sql } from 'drizzle-orm'
+import { DrizzleQueryError, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { recordCoordinatorEvent } from '../coordinator-event-store'
 import { runFinishedEvent } from '../coordinator-events'
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit'
 import { afterRunEnded } from '../run-completion-effects'
 import { serverRunFailure } from '../run-failure-details'
-import type { Pool } from 'pg'
+import { DatabaseError, type Pool } from 'pg'
 import { withDatabaseClient } from '../db'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
-import { lockApprovedQueueAuthority, lockFactoryCloudDestination, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
+import { lockApprovedQueueAuthority, lockFactoryCloudDestination, lockFactoryCloudRunPair, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
 import { THREAD_RESTORE_DAYS } from '../thread-lifecycle-owner'
 import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql, hiddenApprovedEmptyCloudQueueSql } from './approved-empty-cloud-queue'
 import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from './approved-cloud-queue-start'
@@ -68,6 +68,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
   try {
     return await withRunProjectResources(pool, handoff.run, async () => {
       let archiveSource: { epoch: number; sandboxId: string } | undefined
+      let retentionEntered = false
       try {
         if (previousRunId) {
           const client = await pool.connect()
@@ -76,6 +77,10 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             const owner = { ownerId: actor.userId, workspaceId: actor.workspaceId }
             if (resumeBy !== undefined && !await lockApprovedQueueAuthority(client, owner, runId))
               throw new ApprovedQueueStartRefused('owner_ended')
+            if (!await lockFactoryCloudRunPair(client, owner, previousRunId, runId, handoff.run.issueId)) {
+              await client.query('ROLLBACK')
+              return false
+            }
             const current = await lockFactoryCloudDestination(client, owner, runId, handoff.run.issueId)
             if (current && !providerContinuation) await assertApprovedQueueMayStart(client, current, resumeBy)
             if (!current || current.deletedAt) { await client.query('ROLLBACK'); return false }
@@ -102,6 +107,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             }
             // Same-runtime retention keeps the original destination lock.
             // Archive capture commits its own source intent before provider I/O.
+            retentionEntered = !archiveSource
             if (!archiveSource) await withDatabaseClient(client, () => factoryAutomaticRuntime.park(pool, actor, previousRunId, runId, client))
             await client.query('COMMIT')
           } catch (error) { await client.query('ROLLBACK'); throw error }
@@ -109,6 +115,10 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
         }
       } catch (error) {
         if (isProjectExecutionRefusal(error) || error instanceof ApprovedQueueStartRefused) throw error
+        // A known SQL abort before retention leaves no provider effect; the
+        // durable step can retry instead of terminally failing this queue.
+        const cause = error instanceof DrizzleQueryError ? error.cause : error
+        if (!retentionEntered && cause instanceof DatabaseError && (cause.code === '40P01' || cause.code === '40001')) throw cause
         if (resumeBy !== undefined && Date.now() >= resumeBy) return false
         const ended = await failFactoryCloudStage(pool, actor, runId, 'Previous stage artifacts could not be retained')
         return ended || providerContinuation ? false : approvedQueueDelay(pool, actor, runId)

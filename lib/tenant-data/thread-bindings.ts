@@ -101,6 +101,15 @@ export function restoreOwnedThreadRuns(q: Query, owner: Owner, ids: string[], da
       AND ${deletedAt} > now()-make_interval(days => ${days}) RETURNING r.id::text`)
 }
 
+/** Deletion holds the same chain Runs in UUID order. Lock only the two
+ * requested same-tenant, same-issue Runs before retention or reservation. */
+export async function lockFactoryCloudRunPair(q: Pick<PoolClient, 'query'>, owner: Owner, previousRunId: string, runId: string, issueId: string) {
+  return (await scopedRows(q, sql`SELECT r.id FROM ${agentRuns} r
+    WHERE r.id IN (${previousRunId},${runId}) AND ${threadOwner(owner)} AND r."issueId"=${issueId}
+      AND (r.id=${runId} OR r.status IN ('succeeded','failed','stopped','cancelled'))
+    ORDER BY r.id FOR UPDATE OF r`)).length === 2
+}
+
 export async function lockFactoryCloudDestination(q: Query, owner: Owner, runId: string, issueId: string) {
   return (await scopedRows<typeof agentRuns.$inferSelect>(q, sql`SELECT r.* FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
