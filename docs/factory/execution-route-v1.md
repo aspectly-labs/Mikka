@@ -59,7 +59,9 @@ walk; it adds no table and no second state machine.
 
 Each stage attempt entry carries: `taskId`, `attemptId`, `stage`,
 `stageStatus`, `runId`, `threadId` (the run-chain root over retryOf,
-`continuesRunId` and question continuations), the route receipt (or a
+`continuesRunId` and question continuations), `persistentThreadId` (the
+validated Thread ID for navigation, replies and stops, or null until
+bound), the route receipt (or a
 `derived`/`recorded` `routeSource`), `executor`, `place`, `harness`, `model`,
 `agent`, `device`, `sourceSha` (the candidate SHA), `artifacts` (evidence refs
 plus the published pull request), `cost` (`thread_machines` compute seconds,

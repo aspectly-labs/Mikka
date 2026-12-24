@@ -123,6 +123,9 @@ test('publication emits every verified task hardware tier and refuses inconsiste
   assert.deepEqual(catalogue.machineVariants.find(row => row.kind === 'codex' && row.size === 'small'),
     { kind: 'codex', size: 'small', templateId: 'tpl-codex-small', cpuCount: 1, memoryMB: 4096 })
   assert.equal(catalogue.machineVariants.length, 5)
+  releaseEvidence.machineVariants[0].templateId = 'claude'
+  assert.throws(() => assertReleaseEvidence(input), /runtime_release_template_invalid claude/)
+  releaseEvidence.machineVariants[0].templateId = 'tpl-claude-small'
   releaseEvidence.machineVariants[0].memoryMB = 8192
   assert.throws(() => assertReleaseEvidence(input), /variant_hardware_invalid/)
   releaseEvidence.machineVariants.pop()
@@ -405,6 +408,7 @@ test('refuses missing or short source identities and candidate mismatches before
 test('pair validation still rejects short worker SHA, odd or missing template IDs and unmeasured harnesses', () => {
   assert.throws(() => pairEnv({ templates: TEMPLATES, sourceSha: 'abc1234' }), /source_sha_invalid/)
   assert.throws(() => pairEnv({ templates: { ...TEMPLATES, claude: 'a/b' }, sourceSha: SHA }), /template_id_invalid claude/)
+  assert.throws(() => pairEnv({ templates: { desktop: 'desktop', claude: 'claude', codex: 'codex' }, sourceSha: OTHER, models: MODELS }), /template_id_invalid desktop/)
   assert.throws(() => pairEnv({ templates: { desktop: 'tpl1', claude: 'tpl2' }, sourceSha: SHA }), /template_id_invalid codex/)
   assert.throws(() => pairEnv({ templates: TEMPLATES, sourceSha: SHA }), /template_models_invalid/)
   assert.throws(() => pairEnv({ templates: TEMPLATES, sourceSha: SHA, models: { ...MODELS, desktop: [report('codex')] } }), /template_models_missing desktop claude_code/)
@@ -433,12 +437,25 @@ test('repairing a partial upsert keeps the last valid rollback snapshot', async 
   assert.equal(runtimeConfigurationSha(fake.stored), SHA)
 })
 
+test('a bare official tuple is rollback material, never the current additive release', () => {
+  const bare = {
+    E2B_BYO_COMPUTER_TEMPLATE: 'desktop', E2B_CLAUDE_TEMPLATE: 'claude', E2B_CODEX_TEMPLATE: 'codex',
+    MIKKA_CLOUD_WORKER_SHA: SHA, MIKKA_CLOUD_WORKER_SOURCE_COMMIT: COMMIT,
+    MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify({ version: 1, workerSha: SHA, sourceCommit: COMMIT,
+      templates: Object.fromEntries(Object.entries(MODELS).map(([kind, models]) => [kind, {
+        templateId: kind, baseTemplate: kind, preinstalled: false, models,
+      }])) }),
+  }
+  assert.equal(runtimeConfigurationSha(bare), '')
+})
+
 test('a valid legacy official catalogue can be backed up while requiring fresh validation', async () => {
-  const legacy = Object.fromEntries(pairEnv({ templates: { desktop: 'desktop', claude: 'claude', codex: 'codex' }, sourceSha: OTHER, models: MODELS }).map(row => [row.key, row.value]))
-  legacy.MIKKA_CLOUD_WORKER_SOURCE_COMMIT = OTHER
-  const catalogue = JSON.parse(legacy.MIKKA_CLOUD_TEMPLATE_MODELS)
-  for (const row of Object.values(catalogue.templates)) { delete row.baseTemplate; delete row.preinstalled }
-  legacy.MIKKA_CLOUD_TEMPLATE_MODELS = JSON.stringify(catalogue)
+  const legacy = {
+    E2B_BYO_COMPUTER_TEMPLATE: 'desktop', E2B_CLAUDE_TEMPLATE: 'claude', E2B_CODEX_TEMPLATE: 'codex',
+    MIKKA_CLOUD_WORKER_SHA: OTHER, MIKKA_CLOUD_WORKER_SOURCE_COMMIT: OTHER,
+    MIKKA_CLOUD_TEMPLATE_MODELS: JSON.stringify({ version: 1, workerSha: OTHER,
+      templates: Object.fromEntries(Object.entries(MODELS).map(([kind, models]) => [kind, { templateId: kind, models }])) }),
+  }
   assert.equal(runtimeConfigurationSha(legacy), '')
   assert.equal(runtimeConfigurationSha(legacy, { allowLegacy: true }), OTHER)
   const fake = fixture({ before: legacy })

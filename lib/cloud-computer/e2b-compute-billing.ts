@@ -218,9 +218,10 @@ export async function e2bCreationTimeout(ownerId: string, providerScope: string,
   return MACHINE_CHUNK_MS
 }
 
-export async function recordE2BComputeSandbox(ownerId: string, operationId: string, sandboxId: string, startedAt?: Date, endAt?: Date) {
+export async function recordE2BComputeSandbox(ownerId: string, operationId: string, sandboxId: string, startedAt?: Date, endAt?: Date,
+  query: Pick<Pool, 'query'> = pool) {
   if (!isCloudEdition()) return
-  const result = await pool.query(`UPDATE e2b_compute_leases SET "sandboxId"=$3,"creationMissingAt"=NULL,
+  const result = await query.query(`UPDATE e2b_compute_leases SET "sandboxId"=$3,"creationMissingAt"=NULL,
     "activeChunkStartedAt"=CASE WHEN "sandboxId" IS NULL AND "chunkIndex"=0
       THEN COALESCE($4::timestamptz,least("activeChunkStartedAt",now()),now()) ELSE "activeChunkStartedAt" END,
     "providerTimeoutAt"=CASE WHEN "sandboxId" IS NULL AND "chunkIndex"=0
@@ -464,6 +465,28 @@ export async function observeMissingE2BAllocation(ownerId: string, operationId: 
     RETURNING "creationMissingAt"<=now()-interval '30 seconds' AS confirmed`, [operationId, ownerId])
   if (row?.confirmed) await voidUnallocatedE2BCompute(ownerId, operationId, true)
   return row?.confirmed === true
+}
+
+/** In Cloud, only versioned durable facts prove that no provider create was
+ * sent. Every new creation intent writes creationProof=lease_v1 before
+ * provider I/O; the first reservation also atomically binds its operation
+ * account. This code path cannot send the external request unless its prepaid
+ * lease exists; therefore a proved row with no lease never reached the
+ * provider, whether or not that account row already exists.
+ * Once a lease exists, createPrepaidE2B increments creationAttempts before
+ * the external request, so zero attempts is conclusive for old and new rows.
+ * Rows without the proof marker may predate this ordering and remain
+ * deliberately ambiguous. */
+export async function e2bCreateOperationUnstarted(ownerId: string, workspaceId: string, operationId: string) {
+  if (!isCloudEdition()) return false
+  const result = await pool.query(`SELECT 1 FROM thread_machines m
+    WHERE m."operationId"=$1::uuid AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId" IS NULL
+      AND ((m.lifecycle->>'creationProof'='lease_v1'
+        AND NOT EXISTS (SELECT 1 FROM e2b_compute_leases l WHERE l."operationId"=m."operationId"))
+        OR EXISTS (SELECT 1 FROM e2b_compute_leases l WHERE l."operationId"=m."operationId"
+          AND l."ownerId"=m."ownerId" AND l."workspaceId"=m."workspaceId" AND l."sandboxId" IS NULL AND l."creationAttempts"=0))
+    LIMIT 1`, [operationId, ownerId, workspaceId])
+  return result.rowCount === 1
 }
 
 /** Only a confirmed-unused operation permits rotating its provider idempotency key. */

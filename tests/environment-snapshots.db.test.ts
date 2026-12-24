@@ -5,6 +5,7 @@ import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { repositorySeed, eligibleConfiguration } from '../lib/project-resources/environment-snapshot-contract'
 import { environmentConfiguration, portableEnvironmentDefinition, PORTABLE_ENVIRONMENT_BASE } from '../lib/project-resources/contracts'
+import { templateModelsFixture } from './support/template-models'
 
 test('prebuilt GitHub checkouts use the daemon cache identity and credential-bearing setup is never captured', () => {
   const key = 'v2/github.com/acme/test'
@@ -385,23 +386,23 @@ test(
 )
 
 test(
-  'locked E2B SDK builds a filesystem-only image, creates independent tasks, and kills unsuccessful builders',
+  'locked E2B SDK builds a filesystem-only additive image, creates independent tasks, and kills unsuccessful builders',
   { skip: !dbUrl },
   async (t) => {
     const { Sandbox } = await import('e2b')
     const { applicationEnvironment } = await import('../cloudflare/api/ingress/environment.mjs')
     const { LOCAL_E2B_KEY } = await import('./fakes/e2b.mjs')
     const { startExternalServices } = await import('./fakes/external-services.mjs')
-    const sha = 'd'.repeat(40),
-      commit = 'c'.repeat(40)
+    const catalogue = templateModelsFixture(['gpt-5'], { hostedSizes: true })
+    t.after(() => catalogue.restore())
+    const sha = catalogue.sha,
+      commit = 'c'.repeat(40),
+      templateId = catalogue.templates.codex.templateId
     const services = await startExternalServices({
       e2b: {
+        templates: Object.values(catalogue.templates).map(row => row.templateId),
+        initialFiles: { '/opt/mikka/worker-source-sha': sha },
         commands(command: string) {
-          if (command.startsWith('bash -s -- '))
-            return {
-              stdout: 'mikka-official-instance-ready ' + commit + ' ' + sha,
-              files: { '/opt/mikka/worker-source-sha': sha },
-            }
           if (command === 'prepare-dependencies') return { files: { '/fixture/dependency': 'prepared' } }
           return { exitCode: 0 }
         },
@@ -421,7 +422,6 @@ test(
       E2B_HTTP_VERSION: '1.1',
       HTTPS_PROXY: '',
       https_proxy: '',
-      MIKKA_CLOUD_WORKER_SHA: sha,
       MIKKA_CLOUD_WORKER_SOURCE_COMMIT: commit,
       MIKKA_FLAG_OVERRIDES: '{"mikka-environment-snapshots":true}',
     }
@@ -450,7 +450,7 @@ test(
       },
     })
     const { enqueueEnvironmentBuild, reserveEnvironmentBuild } = await import('../lib/project-resources/environment-snapshots')
-    const seed = { workspaceId:ws.id,environmentId,revision,userId:user,templateId:'codex',templateKind:'codex' as const,workerSha:sha }
+    const seed = { workspaceId:ws.id,environmentId,revision,userId:user,templateId,templateKind:'codex' as const,workerSha:sha }
     const first = await Promise.all([reserveEnvironmentBuild(seed,'manual'),reserveEnvironmentBuild(seed,'save')])
     assert.equal(first[0].id,first[1].id)
     const scheduled: string[] = []
@@ -485,11 +485,13 @@ test(
     services.e2b.state.filesystemSnapshotsEnabled = false
     const retry = randomUUID()
     await db.query(`INSERT INTO environment_snapshots(id,"workspaceId","environmentId",revision,"requestedBy","providerScope","templateKind","templateId","workerSha",state)
-       VALUES($1,$2,$3,$4,$5,$6,'codex','codex',$7,'building')`,[retry,ws.id,environmentId,revision,user,environmentSnapshotScope(),sha])
+       VALUES($1,$2,$3,$4,$5,$6,'codex',$7,$8,'building')`,[retry,ws.id,environmentId,revision,user,environmentSnapshotScope(),templateId,sha])
     const failed = await build(retry)
     assert.equal(failed.state, 'failed')
     assert.match(failed.logTail, /snapshot/)
     assert.equal(services.e2b.sandboxes.get(failed.sandboxId).state, 'killed')
+    const bootstraps = services.e2b.requests.filter(item => String(item.body?.process?.args?.at(-1) ?? '').includes('MIKKA_OFFICIAL_INSTANCE_BOOTSTRAP'))
+    assert.equal(bootstraps.length, 0, 'the verified additive image is never re-bootstrapped')
     const creates = services.e2b.requests.filter(item => item.method === 'POST' && item.path.endsWith('/v2/sandboxes'))
     assert.equal(creates.length,4)
     assert.doesNotMatch(JSON.stringify(creates.map(item => item.body)), /mikka-local-e2b|E2B_API_KEY|E2B_TEAM_ID|sdk-team/)
