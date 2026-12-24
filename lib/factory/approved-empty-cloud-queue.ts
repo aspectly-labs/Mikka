@@ -1,23 +1,37 @@
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { issues } from '../db/schema'
+import { taskDeletedAt } from '../task-deletion'
 import { pristineNativeThreadPlaceholderSql } from '../computer/queued-thread-placeholder'
 
 type RunAlias = 'r' | 'live'
 
-/** Fresh, exact tenant and human-approval proof, independent of native custody. */
-export function currentApprovedCloudQueueSql(r: RunAlias) {
+type ApprovalScope = 'current' | 'original'
+
+const currentIssue = new PgDialect().sqlToQuery(sql`JOIN ${issues} i
+  ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
+  AND i.status NOT IN ('done','canceled','duplicate') AND ${taskDeletedAt(sql.raw('i.content'))} IS NULL`).sql
+
+function approvedCloudQueueReceiptSql(r: RunAlias, scope: ApprovalScope) {
+  const current = scope === 'current'
   return `EXISTS (
     SELECT 1 FROM factory_attempts a
-    JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
+    JOIN factory_tasks t ON t.id=a."taskId"
     JOIN factory_spec_approvals approval ON approval."taskId"=t.id AND approval."userId"=t."userId"
-      AND approval."sourceEventId"=t."sourceEventId" AND approval.result->'binding'->>'attemptId'=a.id::text
-      AND approval.revision<t.revision AND approval.result->>'stage'='implement'
-      AND approval.result->'binding'->>'taskId'=t.id::text AND approval.result->'binding'->>'issueId'=t."issueId"::text
-    JOIN issues i ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
-    WHERE a."runId"=${r}.id AND t."userId"=${r}."userId" AND t."workspaceId"=${r}."workspaceId" AND t."issueId"=${r}."issueId"
+      AND approval."sourceEventId"::text=a.output->>'requestEpoch' AND approval.result->'binding'->>'attemptId'=a.id::text
+      AND approval.result->>'stage'='implement' AND approval.result->'binding'->>'taskId'=t.id::text
+      AND approval.result->'binding'->>'issueId'=t."issueId"::text
+    ${current ? currentIssue : ''}
+    WHERE a."runId"=${r}.id AND a.stage='execute' AND t."userId"=${r}."userId" AND t."workspaceId"=${r}."workspaceId" AND t."issueId"=${r}."issueId"
+    ${current ? `AND t."attemptId"=a.id AND t."sourceEventId"=approval."sourceEventId" AND approval.revision<t.revision
       AND t.route->'flowVersion'='2'::jsonb AND t.stage='execute' AND t.status='running'
-      AND a.stage='execute' AND a.status='running' AND a."sessionId" IS NULL AND a.output->>'requestEpoch'=t."sourceEventId"::text
-      AND i.status NOT IN ('done','canceled','duplicate')
-      AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
+      AND a.status='running' AND a."sessionId" IS NULL` : ''}
   )`
+}
+
+/** Current execution authority, not inferred from a historical approval. */
+export function currentApprovedCloudQueueSql(r: RunAlias) {
+  return approvedCloudQueueReceiptSql(r, 'current')
 }
 
 function pristineNativeCloudQueueSql(r: RunAlias) {
@@ -30,16 +44,17 @@ function pristineNativeCloudQueueSql(r: RunAlias) {
 }
 
 /** The first executor from a persisted approval, not a retry or a Run with native custody. */
-export function approvedEmptyCloudQueueSql(r: RunAlias) {
+export function approvedEmptyCloudQueueSql(r: RunAlias, scope: ApprovalScope = 'current') {
   return `${r}.kind='implement' AND ${r}.status='queued' AND ${r}."stopRequestedAt" IS NULL
     AND ${r}."explicitStopRequested" IS FALSE AND ${r}."startedAt" IS NULL
     AND ${r}."finishedAt" IS NULL AND ${r}."leaseExpiresAt" IS NULL
     AND ${r}."sessionId" IS NULL AND ${r}."deviceTokenId" IS NULL AND ${r}."worktreePath" IS NULL
     AND ${r}."retryOf" IS NULL AND ${r}."continuesRunId" IS NULL AND ${r}."questionContinuation" IS NULL
     AND ${r}."agentDefinition"#>>'{taskMachine,provider}' IS DISTINCT FROM 'cloudflare'
-    AND ${currentApprovedCloudQueueSql(r)} AND ${pristineNativeCloudQueueSql(r)}`
+    AND ${approvedCloudQueueReceiptSql(r, scope)} AND ${pristineNativeCloudQueueSql(r)}`
 }
 
 export function hiddenApprovedEmptyCloudQueueSql(r: RunAlias) {
-  return `${r}."deletedAt" IS NOT NULL AND (${approvedEmptyCloudQueueSql(r)})`
+  // A revoked issue cannot turn an already-hidden original into a generic queue.
+  return `${r}."deletedAt" IS NOT NULL AND (${approvedEmptyCloudQueueSql(r, 'original')})`
 }

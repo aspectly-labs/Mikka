@@ -11,7 +11,7 @@ import { notifyDeviceWork } from './device-gateway-notify'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
 import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
-import { approvedEmptyCloudQueueSql } from './factory/approved-empty-cloud-queue'
+import { hiddenApprovedEmptyCloudQueueSql } from './factory/approved-empty-cloud-queue'
 
 export type RunControlDatabase = Pick<typeof db, 'transaction'>
 export type RunMessageWriter = Pick<typeof db, 'select' | 'insert'>
@@ -79,7 +79,7 @@ export async function stopOwnedRun(database: RunControlDatabase, userId: string,
     // not intercept allocated-machine ownership or authenticated replacement.
     if (explicitStopRequested && run.deletedAt && run.status === 'queued' && !run.stopRequestedAt &&
       (await tx.execute(sql`SELECT 1 FROM agent_runs r WHERE r.id=${runId} AND r."userId"=${userId}
-        AND (${sql.raw(approvedEmptyCloudQueueSql('r'))})`)).rowCount) throw new ActionFailureError('runNotFound')
+        AND (${sql.raw(hiddenApprovedEmptyCloudQueueSql('r'))})`)).rowCount) throw new ActionFailureError('runNotFound')
     const now = new Date()
     // A queued cloud run with a thread_machines binding may already hold (or be acquiring) a
     // sandbox. Ending it here would skip machine release, so it keeps the stop-request path

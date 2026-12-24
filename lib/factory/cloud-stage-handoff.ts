@@ -11,9 +11,9 @@ import { withDatabaseClient } from '../db'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
-import { lockFactoryCloudDestination, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
+import { lockApprovedQueueIssue, lockFactoryCloudDestination, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
 import { THREAD_RESTORE_DAYS } from '../thread-lifecycle-owner'
-import { approvedEmptyCloudQueueSql, hiddenApprovedEmptyCloudQueueSql } from './approved-empty-cloud-queue'
+import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql, hiddenApprovedEmptyCloudQueueSql } from './approved-empty-cloud-queue'
 import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from './approved-cloud-queue-start'
 
 type Actor = { userId: string; workspaceId: string }
@@ -30,7 +30,8 @@ async function approvedQueueDelay(pool: Pool, actor: Actor, runId: string) {
 /** Host-only durable work: never called inside the completed worker's request. */
 export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, providerContinuation = false, window?: RestoredQueueWindow) {
   const { rows: [handoff] } = await pool.query(`SELECT r.status,to_jsonb(r) AS run,to_jsonb(previous) AS previous,to_jsonb(i) AS issue,
-    CASE WHEN r.status='queued' AND NOT $5::boolean THEN ${approvedEmptyCloudQueueSql('r')} ELSE false END AS "approvedQueue"
+    CASE WHEN r.status='queued' AND NOT $5::boolean AND (${approvedEmptyCloudQueueSql('r', 'original')})
+      THEN CASE WHEN ${currentApprovedCloudQueueSql('r')} THEN 'current' ELSE 'revoked' END END AS "approvedQueue"
     FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
     JOIN issues i ON i.id=r."issueId"
@@ -46,7 +47,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m.state='running' AND m."sandboxId" IS NOT NULL)))
       AND ($4::uuid IS NULL OR (previous."userId"=r."userId" AND previous."issueId"=r."issueId"
         AND previous.status IN ('succeeded','failed','stopped','cancelled')))`, [runId, actor.userId, actor.workspaceId, previousRunId, providerContinuation])
-  if (!handoff) return false
+  if (!handoff || handoff.approvedQueue === 'revoked') return false
   const resumeBy = handoff.approvedQueue ? window?.before : undefined
   if (handoff.approvedQueue && (resumeBy === undefined || Date.now() >= resumeBy)) return false
   if (handoff.status === 'queued' && handoff.run.deletedAt)
@@ -72,7 +73,9 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           const client = await pool.connect()
           try {
             await client.query('BEGIN')
-            const current = await lockFactoryCloudDestination(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId, handoff.run.issueId)
+            const owner = { ownerId: actor.userId, workspaceId: actor.workspaceId }
+            if (resumeBy !== undefined) await lockApprovedQueueIssue(client, owner, runId)
+            const current = await lockFactoryCloudDestination(client, owner, runId, handoff.run.issueId)
             if (current && !providerContinuation) await assertApprovedQueueMayStart(client, current, resumeBy)
             if (!current || current.deletedAt) { await client.query('ROLLBACK'); return false }
             await assertRunProjectResources(client, current)

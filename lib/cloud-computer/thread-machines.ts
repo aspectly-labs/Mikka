@@ -53,7 +53,7 @@ async function releaseOwnedCloudflareTaskMachine(...args:Parameters<typeof impor
   return (await import('../eve/cloudflare-task-bridge')).releaseOwnedCloudflareTaskMachine(...args)
 }
 import { factoryEventId } from '../factory/event-id'
-import { lockThreadRunForEnd, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
+import { lockApprovedQueueIssue, lockThreadRunForEnd, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
 import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from '../factory/approved-cloud-queue-start'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
@@ -1112,6 +1112,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
       unclaimedQuestionRecovery = await lockUnclaimedQuestionRuntimeRecovery(client, actor, runId)
     }
+    if (approvedQueueResumeBy !== undefined) await lockApprovedQueueIssue(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId)
     const run = (await client.query(`SELECT r.*${refreshRuntime ? ',r."stopRequestedAt"::text AS "registrationStopRequestedAt"' : ''},r."baseBranch" AS "runBaseBranch",COALESCE(r."agentDefinition"->>'harness',agent.harness) AS "runHarness",b."workspaceId",b."botId" AS "runtimeBotId",repo."repoPath",repo."remoteUrl",repo."baseBranch",repo."verifyCommand"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       LEFT JOIN agents agent ON agent.id=r."agentId"
@@ -1833,7 +1834,7 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
       const lockedRun = await lockThreadRunForEnd(client, actor.userId, runId)
       const locked = (await client.query('SELECT "sandboxId","deviceId","operationId","snapshotId","workerLeaseId","workerLeaseUntil",epoch,state,"filesystemSnapshotId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
       if (!locked || (interactiveEnd && lockedRun?.deletedAt && lockedRun.status === 'queued' &&
-        await readApprovedEmptyThreadQueue(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId)))
+        await readApprovedEmptyThreadQueue(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId, 'original')))
         throw new ComputerError(404, 'Thread unavailable')
       if (expectedFence && (locked.epoch !== expectedFence.epoch || locked.sandboxId !== expectedFence.sandboxId)) {
         await client.query('COMMIT')
@@ -1844,11 +1845,12 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
         return { runId, state: locked.state }
       }
       if (expectedFence?.requireArchived) {
-        const proof = lockedRun?.report?.safePoint
+        const storedProof = lockedRun?.report?.safePoint
+        const proof = storedProof && typeof storedProof === 'object' ? storedProof as Record<string, unknown> : undefined
         const checkpoint = (await client.query('SELECT "takenAt","unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2', [runId, actor.userId])).rows[0]
         const checkpointAt = typeof proof?.checkpointTakenAt === 'string' ? new Date(proof.checkpointTakenAt).getTime() : NaN
         const observedAt = typeof proof?.observedAt === 'string' ? new Date(proof.observedAt).getTime() : NaN
-        if (!['succeeded', 'failed', 'stopped', 'cancelled'].includes(lockedRun?.status) || proof?.session !== 'exited' || proof.checkpoint !== 'ready' ||
+        if (!lockedRun || !['succeeded', 'failed', 'stopped', 'cancelled'].includes(lockedRun.status) || proof?.session !== 'exited' || proof.checkpoint !== 'ready' ||
           !checkpoint || checkpoint.unavailableReason || !Number.isFinite(checkpointAt) || !Number.isFinite(observedAt) ||
           checkpointAt !== new Date(checkpoint.takenAt).getTime() || observedAt < checkpointAt || observedAt > Date.now()) {
           await client.query('COMMIT')

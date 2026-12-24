@@ -2,7 +2,7 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts } from '../db/schema'
+import { agentRuns, factoryAttempts, issues } from '../db/schema'
 import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql } from '../factory/approved-empty-cloud-queue'
 
 const dialect = new PgDialect()
@@ -108,6 +108,13 @@ export async function lockFactoryCloudDestination(q: Query, owner: Owner, runId:
       AND r."stopRequestedAt" IS NULL FOR UPDATE OF r`))[0]
 }
 
+/** Match the issue editor's lock before locking a Run for an approved start. */
+export function lockApprovedQueueIssue(q: Query, owner: Owner, runId: string) {
+  return scopedRows(q, sql`SELECT i.id FROM ${agentRuns} r
+    JOIN ${issues} i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId"
+    WHERE r.id=${runId} AND ${threadOwner(owner)} FOR SHARE OF i`)
+}
+
 /** The paired Machine lock proves its Workspace; keep stock historical Run
  * ownership under the same owner even when its old Workspace field is absent. */
 export async function lockThreadRunForEnd(q: Query, ownerId: string, runId: string) {
@@ -115,9 +122,9 @@ export async function lockThreadRunForEnd(q: Query, ownerId: string, runId: stri
     sql`SELECT status,report,"deletedAt" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${ownerId} FOR UPDATE`))[0]
 }
 
-export async function readApprovedEmptyThreadQueue(q: Query, owner: Owner, runId: string) {
+export async function readApprovedEmptyThreadQueue(q: Query, owner: Owner, runId: string, scope?: Parameters<typeof approvedEmptyCloudQueueSql>[1]) {
   return (await scopedRows<{ deletedAt: Date | null }>(q, sql`SELECT r."deletedAt" FROM ${agentRuns} r
-    WHERE r.id=${runId} AND ${threadOwner(owner)} AND ${sql.raw(approvedEmptyCloudQueueSql('r'))}`))[0]
+    WHERE r.id=${runId} AND ${threadOwner(owner)} AND ${sql.raw(approvedEmptyCloudQueueSql('r', scope))}`))[0]
 }
 
 export async function hasCurrentApprovedThreadQueue(q: Query, owner: Owner, runId: string) {

@@ -48,7 +48,7 @@ async function hiddenQueueUnderWatchdogLock(tx: PoolClient, task: FactoryTask) {
   const { rows: [run] } = await tx.query<{ id: string }>(`SELECT r.id FROM factory_attempts a
     JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2
       AND r."userId"=$3 AND r."workspaceId"=$4 AND r."issueId"=$5
-      AND (${approvedEmptyCloudQueueSql('r')}) FOR UPDATE OF r`,
+      AND (${approvedEmptyCloudQueueSql('r', 'original')}) FOR UPDATE OF r`,
   [task.attemptId, task.id, task.userId, task.workspaceId, task.issueId])
   if (!run) return false
   const result = await tx.query(`SELECT 1 FROM agent_runs r WHERE r.id=$1 AND (${hiddenApprovedEmptyCloudQueueSql('r')})`, [run.id])

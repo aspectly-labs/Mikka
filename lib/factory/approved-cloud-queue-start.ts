@@ -15,7 +15,7 @@ export async function assertApprovedQueueMayStart(tx: Pick<PoolClient, 'query'>,
   run: Pick<typeof agentRuns.$inferSelect, 'id' | 'userId' | 'workspaceId' | 'kind' | 'status' | 'deletedAt' | 'stopRequestedAt'>, resumeBy?: number) {
   if (run.status !== 'queued' || run.kind !== 'implement' || !run.workspaceId) return
   const owner = { ownerId: run.userId, workspaceId: run.workspaceId }
-  if ((run.deletedAt || resumeBy === undefined) && await readApprovedEmptyThreadQueue(tx, owner, run.id))
+  if ((run.deletedAt || resumeBy === undefined) && await readApprovedEmptyThreadQueue(tx, owner, run.id, 'original'))
     throw new ApprovedQueueStartRefused(run.deletedAt ? 'hidden' : 'owner_ended')
   if (resumeBy !== undefined && (run.deletedAt || run.stopRequestedAt || Date.now() >= resumeBy ||
     !await hasCurrentApprovedThreadQueue(tx, owner, run.id)))
