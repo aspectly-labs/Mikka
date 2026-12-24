@@ -88,3 +88,12 @@ workflow callbacks must return 409 and 403 before the second VM stops. The recei
 source and unprivileged host response. The engineering DO removes this run’s archive when
 its seven-day receipt retention ends. A cancelled job releases compute through the same
 stop path as the other profiles.
+
+
+## E2B non-production acceptance
+
+Use Mikka’s connected Infisical MCP first to confirm the project, the non-production environment, the folder, and the exact key. Use supported MCP updates when the value can be handled without exposing plaintext. Use the secure vault editor for a newly issued key if the connector has no secure transfer path. Do not put a key in chat, command arguments, reports, or source control, or switch identities to bypass a connector denial.
+
+Rotate only the intended non-production entry. Verify that the saved key starts a short-lived isolated Linux sandbox and runs an innocuous command before updating a second environment. A rejected key is not a reason to fall back to production. Do not modify deployed workload identities, production values, or CI OIDC as part of this workflow.
+
+The E2B credential belongs to the launcher, not inside the guest. In the guest, use the exact candidate SHA, the repository-pinned Node and pnpm versions, disposable PostgreSQL 17 and synthetic fixtures. Report the infrastructure smoke, the actual app checks, and merge readiness separately. Preserve the test receipts and terminate the sandbox when done.
