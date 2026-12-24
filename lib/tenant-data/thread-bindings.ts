@@ -1,8 +1,9 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import type { PoolClient } from 'pg'
+import type { PoolClient, QueryResultRow } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { agentRuns, factoryAttempts } from '../db/schema'
+import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql } from '../factory/approved-empty-cloud-queue'
 
 const dialect = new PgDialect()
 type Owner = { ownerId: string; workspaceId: string }
@@ -59,4 +60,67 @@ export function fenceSupersededFactoryRuns(tx: Pick<PoolClient, 'query'>,
       AND ${and(eq(agentRuns.userId, task.userId), eq(agentRuns.issueId, task.issueId), inArray(agentRuns.status, UNFINISHED_RUN_STATUSES))}
     RETURNING ${agentRuns.id},${agentRuns.status},${agentRuns.workspaceId}`)
   return tx.query<Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'workspaceId'>>(statement.sql, statement.params)
+}
+
+async function scopedRows<T extends QueryResultRow>(q: Query, statement: SQL): Promise<T[]> {
+  const { sql: text, params } = dialect.sqlToQuery(statement)
+  return (await q.query(text, params)).rows as T[]
+}
+
+function threadOwner(owner: Owner) {
+  return sql`r."userId"=${owner.ownerId} AND r."workspaceId"=${owner.workspaceId}`
+}
+
+export async function ownedThreadRunVisibility(q: Query, owner: Owner, runId: string) {
+  return (await scopedRows<{ issueId: string | null; deletedAt: Date | null }>(q, sql`SELECT r."issueId",r."deletedAt"
+    FROM ${agentRuns} r WHERE r.id=${runId} AND ${threadOwner(owner)}`))[0]
+}
+
+/** Caller owns the thread admission guards and this transaction. Lock the
+ * same Runs as provisioning; read current queue custody after any lock wait. */
+export async function tombstoneOwnedThreadRuns(q: Query, owner: Owner, ids: string[], issueId: string | null) {
+  const scope = sql`r.id=ANY(${sql.param(ids)}::uuid[]) AND ${threadOwner(owner)}
+    AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`
+  const locked = await scopedRows<{ id: string }>(q, sql`SELECT r.id FROM ${agentRuns} r WHERE ${scope} ORDER BY r.id FOR UPDATE OF r`)
+  if (locked.length !== ids.length) return null
+  const runs = await scopedRows<{ status: string; approvedEmpty: boolean }>(q, sql`SELECT r.status,
+    (${sql.raw(approvedEmptyCloudQueueSql('r'))}) AS "approvedEmpty" FROM ${agentRuns} r WHERE ${scope}`)
+  if (runs.some(run => (UNFINISHED_RUN_STATUSES as readonly string[]).includes(run.status) && !run.approvedEmpty)) return 'working' as const
+  return scopedRows<{ id: string; deletedAt: Date }>(q, sql`UPDATE ${agentRuns} r SET "deletedAt"=now(),"deletedBy"=${owner.ownerId},"updatedAt"=now()
+    WHERE ${scope} AND r."deletedAt" IS NULL RETURNING r.id::text,r."deletedAt"`)
+}
+
+/** The browser action restores its chain during the root's window. Legacy REST
+ * retains its per-run cutoff and does not touch activity timestamps. */
+export function restoreOwnedThreadRuns(q: Query, owner: Owner, ids: string[], days: number, rootRunId?: string) {
+  const deletedAt = rootRunId
+    ? sql`(SELECT r."deletedAt" FROM ${agentRuns} r WHERE r.id=${rootRunId} AND ${threadOwner(owner)})`
+    : sql`r."deletedAt"`
+  return scopedRows<{ id: string }>(q, sql`UPDATE ${agentRuns} r SET "deletedAt"=NULL,"deletedBy"=NULL${rootRunId ? sql`,"updatedAt"=now()` : sql``}
+    WHERE r.id=ANY(${sql.param(ids)}::uuid[]) AND ${threadOwner(owner)} AND r."deletedAt" IS NOT NULL
+      AND ${deletedAt} > now()-make_interval(days => ${days}) RETURNING r.id::text`)
+}
+
+export async function lockFactoryCloudDestination(q: Query, owner: Owner, runId: string, issueId: string) {
+  return (await scopedRows<typeof agentRuns.$inferSelect>(q, sql`SELECT r.* FROM ${agentRuns} r
+    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
+    WHERE r.id=${runId} AND ${threadOwner(owner)} AND r."issueId"=${issueId} AND r.status='queued'
+      AND r."stopRequestedAt" IS NULL FOR UPDATE OF r`))[0]
+}
+
+/** The paired Machine lock proves its Workspace; keep stock historical Run
+ * ownership under the same owner even when its old Workspace field is absent. */
+export async function lockThreadRunForEnd(q: Query, ownerId: string, runId: string) {
+  return (await scopedRows<Pick<typeof agentRuns.$inferSelect, 'status' | 'report' | 'deletedAt'>>(q,
+    sql`SELECT status,report,"deletedAt" FROM ${agentRuns} WHERE id=${runId} AND "userId"=${ownerId} FOR UPDATE`))[0]
+}
+
+export async function readApprovedEmptyThreadQueue(q: Query, owner: Owner, runId: string) {
+  return (await scopedRows<{ deletedAt: Date | null }>(q, sql`SELECT r."deletedAt" FROM ${agentRuns} r
+    WHERE r.id=${runId} AND ${threadOwner(owner)} AND ${sql.raw(approvedEmptyCloudQueueSql('r'))}`))[0]
+}
+
+export async function hasCurrentApprovedThreadQueue(q: Query, owner: Owner, runId: string) {
+  return (await scopedRows(q, sql`SELECT 1 FROM ${agentRuns} r
+    WHERE r.id=${runId} AND ${threadOwner(owner)} AND ${sql.raw(currentApprovedCloudQueueSql('r'))}`)).length > 0
 }

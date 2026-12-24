@@ -9,6 +9,7 @@ import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { readRunChain, RUN_CHAIN_MAX_DEPTH, selectedChainSql } from '@/lib/run-chain'
 import { lockThreadLifecycleScope, readOwnedThread, THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
 import { approvedEmptyCloudQueueSql } from './factory/approved-empty-cloud-queue'
+import { restoreOwnedThreadRuns } from './tenant-data/thread-bindings'
 import { threadHistorySql } from './threads/history-sql'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { runOutsideToken } from '@/lib/tokens/scope'
@@ -531,11 +532,8 @@ export async function restoreThread(user: ApiUser, runId: string): Promise<boole
   if (!source) return null
   const chain = await readRunChain(pool, user.id, source.id)
   if (!chain) return null
-  const { rows } = await pool.query<{ id: string }>(
-    `UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL
-     WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
-       AND "deletedAt" > now()-make_interval(days => $4) RETURNING id::text`,
-    [chain.attempts.map(attempt => attempt.runId), user.id, source.workspaceId, THREAD_RESTORE_DAYS])
+  const rows = await restoreOwnedThreadRuns(pool, { ownerId: user.id, workspaceId: source.workspaceId },
+    chain.attempts.map(attempt => attempt.runId), THREAD_RESTORE_DAYS)
   if (!rows.length) return false
   await runListChanged(pool, chain.rootRunId)
   for (const id of new Set([chain.rootRunId, ...rows.map(row => row.id)])) await runChanged(pool, id)

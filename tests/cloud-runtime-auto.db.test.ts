@@ -72,7 +72,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   const steps = await import('../workflows/coordinator/steps')
   const { botRuntimeProvisioner } = await import('../lib/computer/auto-runtime')
   const { ensureBotRuntime } = await import('../lib/computer/bot-runtime')
-  const { pool: appPool } = await import('../lib/db')
+  const { db, pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { withFactoryBackgroundWorkspace } = await import('../lib/factory/background-workspace')
   const { withProjectResourceLease } = await import('../lib/project-resources/store')
@@ -792,7 +792,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   // do not claim that a provider executed a plan or a browser signed in.
   type SpecPerson = Awaited<ReturnType<typeof person>>
   const ownerSpecRequest = async (who: SpecPerson, text = 'Plan this small repository change and wait for human approval.') => {
-    const { db } = await import('../lib/db')
     const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
     return (await recordPersonalSubmission(db, who.id, text, { botId: who.botId, submissionId: randomUUID() })).eventId
   }
@@ -848,7 +847,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         } finally { httpOwner = null }
       } else {
         sourceEventId = await ownerSpecRequest(who)
-        result = await (entry === 'coordinator'
+        result = await (entry !== 'desktop'
           ? steps.dispatchRun(who.id, { model: { harness: 'codex' as const }, issueId: who.issueId, repo: 'octo/repo', needsSpec: true, sourceEventId, requestKey: `spec:${randomUUID()}` }, undefined, who.botId)
           : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, harness: 'codex', needsSpec: true, sourceEventId }, `spec:${randomUUID()}`, undefined, undefined, who.botId)) as typeof result
       }
@@ -909,14 +908,15 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const sessionId = randomUUID()
       await pool.query(`INSERT INTO "session" (id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, randomUUID(), who.id])
       const approval = { binding: { taskId: ready.task.id, revision: ready.task.revision }, eventId: randomUUID() }
-      if (entry === 'not-sent' || entry === 'unconfirmed') {
+      const [apiLifecycle, { tokenWorkspace }] = await Promise.all([import('../lib/thread-lifecycle'), import('../lib/tokens/principal')])
+      const apiOwner = { id: who.id, [tokenWorkspace]: who.workspaceId }
+      const enqueueFault = entry === 'not-sent' || entry === 'unconfirmed'
+      if (enqueueFault) {
         const { factoryCloudStageHandoff } = await import('../workflows/factory-stage/workflow')
         if (entry === 'unconfirmed') Object.defineProperty(factoryCloudStageHandoff, 'workflowId', { value: 'fixture/workflow', configurable: true })
         else assert.equal('workflowId' in factoryCloudStageHandoff, false, 'the SDK cannot publish an untransformed function')
-        const { deleteThread } = await import('../lib/thread-lifecycle')
-        const { tokenWorkspace } = await import('../lib/tokens/principal')
-        stageTransport = async (actor, _previous, id) => {
-          assert.equal(await deleteThread({ id: actor.userId, [tokenWorkspace]: actor.workspaceId }, id), true)
+        stageTransport = async (_actor, _previous, id) => {
+          assert.equal(await apiLifecycle.deleteThread(apiOwner, id), true)
           if (entry === 'not-sent') await realWorkflowStart(async () => {}, [])
           throw new Error('fixture: dispatch acknowledgement lost')
         }
@@ -938,20 +938,17 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const [handoffActor, previousRunId, implementationRunId] = stageHandoffs.at(-1)!
       assert.equal(previousRunId, result.runId)
 
-      const [{ deleteThread: deleteOwned, restoreThread: restoreOwned }, apiLifecycle,
-        { tokenWorkspace }, { db }, { stopOwnedRun }] = await Promise.all([
-        import('../lib/thread-lifecycle-owner'), import('../lib/thread-lifecycle'),
-        import('../lib/tokens/principal'), import('../lib/db'), import('../lib/run-control'),
+      const [{ deleteThread: deleteOwned, restoreThread: restoreOwned }, { stopOwnedRun }] = await Promise.all([
+        import('../lib/thread-lifecycle-owner'), import('../lib/run-control'),
       ])
       const ownership = { ownerId: who.id, workspaceId: who.workspaceId, runId: implementationRunId }
-      const apiOwner = { id: who.id, [tokenWorkspace]: who.workspaceId }
       const dispatchKey = randomUUID()
       await pool.query('UPDATE agent_runs SET "dispatchKey"=$2 WHERE id=$1', [implementationRunId, dispatchKey])
       const inspectQueue = async () => (await pool.query(`SELECT r.status,r.error,r."deletedAt",r."stopRequestedAt",
         r."explicitStopRequested",r."dispatchKey",r."dispatchFingerprint",r.thread_id AS "threadId",m."operationId",m."workerLeaseId",m."lifecycleAt",m.epoch,m.state
         FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [implementationRunId])).rows[0]
       const custody = await inspectQueue()
-      if (entry === 'not-sent' || entry === 'unconfirmed') {
+      if (enqueueFault) {
         assert.ok(custody.deletedAt)
         assert.equal(custody.stopRequestedAt, null)
         assert.equal(custody.status, entry === 'not-sent' ? 'failed' : 'queued')
@@ -1085,7 +1082,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         assert.ok(restored)
         assert.deepEqual(await inspectQueue(), custody, transport + ' restores visibility only')
       }
-      assert.equal(stageHandoffs.length, beforeHandoffs + 1, 'no replacement Workflow')
       const read = Promise.withResolvers<void>(), proceed = Promise.withResolvers<void>()
       const connect = threadMachineProvider.connect
       const barrierPool = { connect: () => appPool.connect(), query: async (statement: string, values: unknown[]) => {

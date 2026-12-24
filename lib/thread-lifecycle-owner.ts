@@ -1,9 +1,7 @@
 import { z } from 'zod'
 import type { Pool } from 'pg'
-import { executionBinding, threadAnchor, uniqueThreadBinding } from './tenant-data/thread-bindings'
+import { executionBinding, ownedThreadRunVisibility, restoreOwnedThreadRuns, threadAnchor, tombstoneOwnedThreadRuns, uniqueThreadBinding } from './tenant-data/thread-bindings'
 import { readRunChain, type RunChain, type RunChainQueryable } from './run-chain'
-import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
-import { approvedEmptyCloudQueueSql } from './factory/approved-empty-cloud-queue'
 
 /**
  * A thread's lifecycle (#2936, Figma 1318:2 section 13): delete and restore, tags, and the seed of an automation made
@@ -68,32 +66,16 @@ export async function deleteThread(q: Pick<Pool, 'connect' | 'query'>, actor: Ac
   return writeTransaction(q, async tx => {
     const before = await readOwnedThread(tx, actor)
     if (!before) return null
-    const { rows: [source] } = await tx.query<{ issueId: string | null }>(
-      'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3', [before.rootRunId, actor.ownerId, actor.workspaceId])
+    const source = await ownedThreadRunVisibility(tx, actor, before.rootRunId)
     if (!source) return null
     await lockThreadLifecycleScope(tx, actor.ownerId, source.issueId)
     const chain = await readOwnedThread(tx, actor)
     if (!chain || chain.rootRunId !== before.rootRunId || chain.threadId !== before.threadId) return null
-    const values = [chain.attempts.map(attempt => attempt.runId), actor.ownerId, actor.workspaceId, source.issueId]
-    const scope = 'r.id=ANY($1::uuid[]) AND r."userId"=$2 AND r."workspaceId"=$3 AND r."issueId" IS NOT DISTINCT FROM $4::uuid'
-    // A reservation or daemon claim uses this same Run lock. Read the machine
-    // and approval only *after* waiting for it, on a fresh statement snapshot.
-    const locked = await tx.query(`SELECT r.id FROM agent_runs r WHERE ${scope} ORDER BY r.id FOR UPDATE OF r`, values)
-    if (locked.rowCount !== chain.attempts.length) return null
-    const { rows: runs } = await tx.query<{ status: string; approvedEmpty: boolean }>(`SELECT r.status,
-      (${approvedEmptyCloudQueueSql('r')}) AS "approvedEmpty" FROM agent_runs r WHERE ${scope}`, values)
-    if (runs.some(run => (UNFINISHED_RUN_STATUSES as readonly string[]).includes(run.status) && run.approvedEmpty !== true))
-      return 'working'
-    const { rows } = await tx.query<{ id: string; deletedAt: Date }>(`UPDATE agent_runs r
-      SET "deletedAt"=now(),"deletedBy"=$2,"updatedAt"=now() WHERE ${scope} AND r."deletedAt" IS NULL
-      RETURNING r.id::text,r."deletedAt"`, values)
-    if (rows.length) {
-      const { runChanged } = await import('./live/panels')
-      for (const { id } of rows) await runChanged(tx, id)
-    }
-    const root = rows.find(row => row.id === chain.rootRunId) ?? (await tx.query<{ deletedAt: Date }>(
-      'SELECT "deletedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3',
-      [chain.rootRunId, actor.ownerId, actor.workspaceId])).rows[0]
+    const rows = await tombstoneOwnedThreadRuns(tx, actor, chain.attempts.map(attempt => attempt.runId), source.issueId)
+    if (rows === null || rows === 'working') return rows
+    const { runChanged } = await import('./live/panels')
+    for (const { id } of rows) await runChanged(tx, id)
+    const root = rows.find(row => row.id === chain.rootRunId) ?? await ownedThreadRunVisibility(tx, actor, chain.rootRunId)
     return root ? deletion(chain.threadId, root.deletedAt) : null
   })
 }
@@ -103,16 +85,13 @@ export async function restoreThread(q: RunChainQueryable, actor: Actor): Promise
   const chain = await readOwnedThread(q, actor)
   if (!chain) return null
   const ids = chain.attempts.map(attempt => attempt.runId)
-  const { rows: [root] } = await q.query('SELECT "deletedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2', [chain.rootRunId, actor.ownerId])
+  const root = await ownedThreadRunVisibility(q, actor, chain.rootRunId)
   if (!root) return null
   if (!root.deletedAt) return deletion(chain.threadId, null)
-  const { rows } = await q.query(`UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL,"updatedAt"=now()
-    WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NOT NULL
-      AND (SELECT "deletedAt" FROM agent_runs WHERE id=$4) > now()-make_interval(days => $5)
-    RETURNING id::text`, [ids, actor.ownerId, actor.workspaceId, chain.rootRunId, THREAD_RESTORE_DAYS])
+  const rows = await restoreOwnedThreadRuns(q, actor, ids, THREAD_RESTORE_DAYS, chain.rootRunId)
   if (!rows.length) return null
   const { runChanged } = await import('./live/panels')
-  for (const { id } of rows) await runChanged(q, String(id))
+  for (const { id } of rows) await runChanged(q, id)
   return deletion(chain.threadId, null)
 }
 

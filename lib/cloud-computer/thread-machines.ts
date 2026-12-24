@@ -53,7 +53,7 @@ async function releaseOwnedCloudflareTaskMachine(...args:Parameters<typeof impor
   return (await import('../eve/cloudflare-task-bridge')).releaseOwnedCloudflareTaskMachine(...args)
 }
 import { factoryEventId } from '../factory/event-id'
-import { hiddenApprovedEmptyCloudQueueSql } from '../factory/approved-empty-cloud-queue'
+import { lockThreadRunForEnd, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
 import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from '../factory/approved-cloud-queue-start'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
@@ -1830,11 +1830,11 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
       const issue = expectedFence?.requireClosedTask && machine.issueId
         ? (await client.query('SELECT status,content FROM issues WHERE id=$1 FOR SHARE', [machine.issueId])).rows[0]
         : undefined
-      const lockedRun = (await client.query('SELECT status,report,"deletedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, actor.userId])).rows[0]
+      const lockedRun = await lockThreadRunForEnd(client, actor.userId, runId)
       const locked = (await client.query('SELECT "sandboxId","deviceId","operationId","snapshotId","workerLeaseId","workerLeaseUntil",epoch,state,"filesystemSnapshotId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
-      if (!locked || (interactiveEnd && lockedRun?.deletedAt && lockedRun.status === 'queued' && (await client.query(
-        `SELECT 1 FROM agent_runs r WHERE r.id=$1 AND r."workspaceId"=$2 AND ${hiddenApprovedEmptyCloudQueueSql('r')}`,
-        [runId, actor.workspaceId])).rowCount)) throw new ComputerError(404, 'Thread unavailable')
+      if (!locked || (interactiveEnd && lockedRun?.deletedAt && lockedRun.status === 'queued' &&
+        await readApprovedEmptyThreadQueue(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId)))
+        throw new ComputerError(404, 'Thread unavailable')
       if (expectedFence && (locked.epoch !== expectedFence.epoch || locked.sandboxId !== expectedFence.sandboxId)) {
         await client.query('COMMIT')
         return { runId, state: locked.state }

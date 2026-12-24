@@ -1,8 +1,9 @@
 import { withThreadWorkflowAuthority } from '@/lib/enterprise/execution-authority'
-import type { RestoredQueueWindow } from '@/lib/factory/cloud-stage-handoff'
 import type { QuestionWake } from '@/lib/factory/questions/wake'
 
-export async function handoffStage(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake, workflowRunId?: string, window?: RestoredQueueWindow) {
+type HandoffWindow = Parameters<typeof import('@/lib/factory/cloud-stage-handoff').handoffFactoryCloudStage>[5]
+
+export async function handoffStage(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake, workflowRunId?: string, window?: HandoffWindow) {
   'use step'
   return withThreadWorkflowAuthority(actor, runId, async () => {
     const [{ pool }, { handoffFactoryCloudStage }] = await Promise.all([import('@/lib/db'), import('@/lib/factory/cloud-stage-handoff')])

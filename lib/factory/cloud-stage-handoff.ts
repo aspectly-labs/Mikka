@@ -8,21 +8,19 @@ import { afterRunEnded } from '../run-completion-effects'
 import { serverRunFailure } from '../run-failure-details'
 import type { Pool } from 'pg'
 import { withDatabaseClient } from '../db'
-import type { agentRuns } from '../db/schema'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
+import { lockFactoryCloudDestination, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
 import { THREAD_RESTORE_DAYS } from '../thread-lifecycle-owner'
 import { approvedEmptyCloudQueueSql, hiddenApprovedEmptyCloudQueueSql } from './approved-empty-cloud-queue'
 import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from './approved-cloud-queue-start'
 
 type Actor = { userId: string; workspaceId: string }
-export type RestoredQueueWindow = { before: number; retryAt?: number }
+type RestoredQueueWindow = { before: number; retryAt?: number }
 
 async function approvedQueueDelay(pool: Pool, actor: Actor, runId: string) {
-  const { rows: [queue] } = await pool.query<{ deletedAt: Date | null }>(`SELECT r."deletedAt" FROM agent_runs r
-    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND (${approvedEmptyCloudQueueSql('r')})`,
-  [runId, actor.userId, actor.workspaceId])
+  const queue = await readApprovedEmptyThreadQueue(pool, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId)
   if (!queue) return false
   // A restore can win immediately after a blocked reservation. The caller
   // must arm/reuse its hook and re-read without sleeping in that case.
@@ -74,11 +72,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           const client = await pool.connect()
           try {
             await client.query('BEGIN')
-            const { rows: [current] } = await client.query<typeof agentRuns.$inferSelect>(`SELECT r.* FROM agent_runs r
-              JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-              WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND b."workspaceId"=r."workspaceId"
-                AND r."issueId"=$4 AND r.status='queued' AND r."stopRequestedAt" IS NULL FOR UPDATE OF r`,
-            [runId, actor.userId, actor.workspaceId, handoff.run.issueId])
+            const current = await lockFactoryCloudDestination(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId, handoff.run.issueId)
             if (current && !providerContinuation) await assertApprovedQueueMayStart(client, current, resumeBy)
             if (!current || current.deletedAt) { await client.query('ROLLBACK'); return false }
             await assertRunProjectResources(client, current)

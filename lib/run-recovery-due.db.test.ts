@@ -215,7 +215,8 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     await clear()
   })
 
-  await t.test('a hidden exact approved queue disarms only its watchdog; undo keeps the old due time and acquired custody is not hidden from recovery', async () => {
+  await t.test('a hidden exact approved queue disarms only its watchdog; undo keeps the old due time and acquired custody is not hidden from recovery', async t => {
+    t.after(clear)
     const [task, attempt, prior, issue, workspace, bot, source] = Array.from({ length: 7 }, () => randomUUID())
     const updated = new Date(await dbNow() - 65_000)
     const expectedDue = updated.getTime() + 60_001
@@ -230,8 +231,8 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
       VALUES($1,$2,$3,$4,'owner',$5,1,$6)`, [task, prior, source, randomUUID(), '1'.repeat(64),
       { binding: { taskId: task, issueId: issue, attemptId: attempt }, stage: 'implement' }])
     await pool.query(`INSERT INTO computer_run_bindings("runId","ownerId","workspaceId","botId") VALUES($1,'owner',$2,$3)`, [id, workspace, bot])
-    await pool.query(`INSERT INTO thread_machines("runId","ownerId","workspaceId","botId","snapshotId","operationId",state,lifecycle)
-      VALUES($1,'owner',$2,$3,'pending',$4,'starting','{"owner":"run-recovery","phase":"needs_reconciliation","reason":"provider_missing","observedStatus":"queued","observedStop":"false","observedClosed":"false"}')`,
+    await pool.query(`INSERT INTO thread_machines("runId","ownerId","workspaceId","botId","snapshotId","operationId",state,"lifecycleAt",lifecycle)
+      VALUES($1,'owner',$2,$3,'pending',$4,'starting',NULL,'{"owner":"run-recovery","phase":"needs_reconciliation","reason":"provider_missing","observedStatus":"queued","observedStop":"false","observedClosed":"false"}')`,
     [id, workspace, bot, randomUUID()])
     assert.equal(await due(), null, 'the hidden unallocated queue does not arm the task watchdog')
     await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [id])
@@ -239,7 +240,6 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [id])
     await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$1,"workerLeaseUntil"=now()+interval '1 minute' WHERE "runId"=$2`, [randomUUID(), id])
     assert.equal(await due(), expectedDue, 'an allocated or reserving owner still receives recovery')
-    await clear()
   })
 
   await t.test('a pass runs only the sweeps due now (#1371)', async () => {
