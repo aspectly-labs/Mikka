@@ -404,7 +404,8 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
     // Resource withdrawal is not a failed VM provision. Preserve the queued
     // receipt and every retained machine/token; the durable handoff stops.
     if (isProjectExecutionRefusal(error)) return { state: 'unavailable' as const, reason: 'project_resources' as const }
-    const { RetainedTaskMachineUnavailable } = await import('@/lib/cloud-computer/thread-machines')
+    const { FactoryHandoffAdmissionClosed, RetainedTaskMachineUnavailable } = await import('@/lib/cloud-computer/thread-machines')
+    if (error instanceof FactoryHandoffAdmissionClosed) return { state: 'unavailable' as const, reason: 'factory_admission_closed' as const }
     if (error instanceof RetainedTaskMachineUnavailable) return { state: 'unavailable' as const, reason: 'retained_runtime' as const }
     // A concurrent durable handoff owns this run's provisioning lease. Its
     // first VM is not a failed attempt, and only that lease may finish/clean it.
@@ -444,9 +445,9 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
 /** A startup error is an infrastructure failure, never an Owner stop. Commit
  * that distinction before machine cleanup invokes the Factory end hook. */
 export async function failUnclaimedCloudStart(actor: { userId: string; workspaceId: string }, runId: string, error: unknown, discardFork?: true): Promise<boolean> {
-  const { RetainedTaskMachineUnavailable, TaskComputeUnavailable, TaskMachineOccupied, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
+  const { FactoryHandoffAdmissionClosed, RetainedTaskMachineUnavailable, TaskComputeUnavailable, TaskMachineOccupied, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
   const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')
-  if (error instanceof RetainedTaskMachineUnavailable ||
+  if (error instanceof FactoryHandoffAdmissionClosed || error instanceof RetainedTaskMachineUnavailable ||
     (error instanceof ComputerError && error.status === 409 && error.message === 'Thread provisioning in progress' &&
       !(discardFork && error instanceof TaskMachineOccupied))) return false
   const provisionFailure = threadMachineStartFailure(error)

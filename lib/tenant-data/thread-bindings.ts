@@ -49,6 +49,22 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
   return (await q.query(statement.sql, statement.params)).rows[0]
 }
 
+type RunQuery = Pick<PoolClient, 'query'>
+type BoundRunActor = { userId: string; workspaceId: string }
+type BoundRun = typeof agentRuns.$inferSelect & { thread_id: typeof agentRuns.$inferSelect.threadId }
+
+async function boundComputerRun(q: RunQuery, actor: BoundRunActor, runId: string, lockedQueue?: { issueId: string }) {
+  const statement = dialect.sqlToQuery(sql`SELECT r.* FROM ${agentRuns} r
+    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+      ${lockedQueue ? sql`AND r."issueId"=${lockedQueue.issueId} AND r.status='queued' FOR UPDATE OF r`
+        : sql`AND r."deletedAt" IS NULL`}`)
+  return (await q.query<BoundRun>(statement.sql, statement.params)).rows[0]
+}
+export const readLiveBoundComputerRun = (q: RunQuery, actor: BoundRunActor, runId: string) => boundComputerRun(q, actor, runId)
+export const lockBoundQueuedComputerRun = (q: RunQuery, actor: BoundRunActor, runId: string, issueId: string) =>
+  boundComputerRun(q, actor, runId, { issueId })
+
 /** The authorized Factory task is already locked on this client. Premark and
  * return its exact owned Runs together, retaining those locks for the caller. */
 export function fenceSupersededFactoryRuns(tx: Pick<PoolClient, 'query'>,
@@ -59,4 +75,13 @@ export function fenceSupersededFactoryRuns(tx: Pick<PoolClient, 'query'>,
       AND ${and(eq(agentRuns.userId, task.userId), eq(agentRuns.issueId, task.issueId), inArray(agentRuns.status, UNFINISHED_RUN_STATUSES))}
     RETURNING ${agentRuns.id},${agentRuns.status},${agentRuns.workspaceId}`)
   return tx.query<Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'workspaceId'>>(statement.sql, statement.params)
+}
+
+/** Preserve an exact legacy restore while premarking the watchdog's other Runs. */
+export function fenceWatchdogFactoryRuns(tx: RunQuery, task: { id: string; userId: string }, preserved: string | null) {
+  const statement = dialect.sqlToQuery(sql`UPDATE ${agentRuns} SET "stopRequestedAt"=COALESCE(${agentRuns.stopRequestedAt},now()),"updatedAt"=now()
+    WHERE ${agentRuns.id} IN (SELECT ${factoryAttempts.runId} FROM ${factoryAttempts} WHERE ${eq(factoryAttempts.taskId, task.id)})
+      AND ${and(eq(agentRuns.userId, task.userId), inArray(agentRuns.status, UNFINISHED_RUN_STATUSES))} AND ${agentRuns.id} IS DISTINCT FROM ${preserved}::uuid
+    RETURNING ${agentRuns.id}`)
+  return tx.query<{ id: string }>(statement.sql, statement.params)
 }
