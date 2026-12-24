@@ -10,6 +10,31 @@ const FAILED_RETRY_MS = 10 * 60 * 1000
 let cached: { at: number; models: CatalogModel[]; live: boolean } | null = null
 let pending: Promise<CatalogModel[]> | null = null
 
+/** Positive routing evidence only: fallback and omitted models cannot
+ * authorize a credits run or prove permanent absence. Never refresh here. */
+function pricedOffer(model: string, now: number) {
+  if (!cached?.live || now < cached.at || now - cached.at >= TTL_MS) return
+  const pricing = cached.models.find(entry => entry.id === model && entry.pricing)?.pricing
+  const valid = (rate: number) => Number.isFinite(rate) && rate >= 0 && !Object.is(rate, -0)
+  if (!pricing || !valid(pricing.input) || !valid(pricing.output) ||
+    (pricing.cacheRead !== undefined && !valid(pricing.cacheRead))) return
+  return { snapshot: cached, input: pricing.input, output: pricing.output, cacheRead: pricing.cacheRead }
+}
+
+export const cachedGatewayCatalogueOffers = (model: string, now = Date.now()) => Boolean(pricedOffer(model, now))
+
+/** Keep the same unexpired price observation on both sides of the DB
+ * decision. A refresh/replacement during the read is not the same proof. */
+export function observeCachedGatewayCatalogueOffer(model: string, now = Date.now()) {
+  const before = pricedOffer(model, now)
+  if (!before) return undefined
+  return (at = Date.now()) => {
+    const after = pricedOffer(model, at)
+    return after?.snapshot === before.snapshot && after.input === before.input && after.output === before.output &&
+      after.cacheRead === before.cacheRead
+  }
+}
+
 /**
  * The catalogue Mikka 额度 can run: the Gateway's language models with tool
  * use, featured ones first. Read on demand and kept for a day; when the

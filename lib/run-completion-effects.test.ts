@@ -34,6 +34,7 @@ stub('./self-improvement/server.ts', { skillEvaluations: { authorizeEvaluation, 
 stub('./issue-access.ts', { issueForUser: async () => ({ id: 'issue' }) })
 stub('./factory/server.ts', { factoryMonitor: { probeRun: monitor }, factoryQuestions: questions })
 stub('./factory/runtime.ts', { factoryRuntimeForBot: runtime })
+stub('./factory/thread-work.ts', { settleFactoryThreadWork: async () => assert.fail('Task completion must not call Thread work settlement') })
 stub('./factory/watchdog.ts', { sweepFactoryWatchdog: sweepWatchdog })
 stub('./factory/activity-live.ts', { taskActivityChanged: activityChanged })
 stub('./db/index.ts', { pool: dbPool })

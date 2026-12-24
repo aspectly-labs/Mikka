@@ -1,3 +1,4 @@
+import { readFactoryVisualProducer } from '../tenant-data/factory-thread-runs'
 import { factoryFlowVersion } from './contract'
 import { repositoryExecutionMatches } from './execution-receipt'
 import { createHash } from "node:crypto";
@@ -20,27 +21,22 @@ export const factoryEvidenceBlockReason = (code: string) => code === FACTORY_PUB
 
 /** The producer's stored media, never a reviewer capture, text claim or an old
  * candidate's evidence. Upload completion owns byte validation and storage. */
-export async function hasFactoryVisualEvidence(tx: PoolClient, task: Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'candidateId'>,
+type VisualEvidenceWork = Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'candidateId'> |
+  Pick<import('./thread-work').ThreadFactoryTask, 'id' | 'userId' | 'issueId' | 'threadId' | 'workspaceId' | 'candidateId'>
+export async function hasFactoryVisualEvidence(tx: PoolClient, task: VisualEvidenceWork,
   /** Only the store's private completed-run recovery authority supplies this,
    * before its immutable owner receipt is written in the same transaction. */
   completedProducer?: { runId: string; sessionId: string }): Promise<boolean> {
   if (!task.candidateId) return false;
-  const { rows: [producer] } = await tx.query(`SELECT c.*,r.report,r."sessionId",
-      EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=c."taskId" AND a."runId"=r.id
-        AND a.stage='execute' AND a."sessionId"=r."sessionId") AS "sessionMatches"
-    FROM factory_candidates c JOIN agent_runs r ON r.id=c."runId" AND r."userId"=$3 AND r."issueId"=$4
-    WHERE c.id=$1 AND c."taskId"=$2 AND r.status='succeeded' AND r."stopReason"='submitted'
-      AND r."stopRequestedAt" IS NULL AND r."sessionId" IS NOT NULL AND r."sessionId"<>''
-      AND r."startedAt" IS NOT NULL AND r."finishedAt" IS NOT NULL
-      AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=c."taskId" AND a."runId"=r.id AND a.stage='execute') FOR SHARE OF c,r`,
-  [task.candidateId, task.id, task.userId, task.issueId]);
-  if (!producer || (producer.kind === 'report'
+  const { rows: [producer] } = await readFactoryVisualProducer(tx, task.candidateId, task.id, task.userId, task.issueId, task.issueId === null ? task.threadId : null,
+    task.issueId === null ? task.workspaceId : null);
+  if (!producer || (task.issueId === null ? !producer.sha || producer.verifiedPullHead !== producer.sha : producer.kind === 'report'
     ? !/^[a-f0-9]{40}$/.test(producer.sha ?? '') || producer.report?.sourceCommit !== producer.sha
     : producer.kind === 'deliverable'
       ? producer.sha !== null || !/^[a-f0-9]{40}$/.test(producer.report?.sourceCommit ?? '')
       : !repositoryExecutionMatches(producer.report, producer.sha))) return false;
   if (!producer.sessionMatches && !(completedProducer && completedProducer.runId === producer.runId && completedProducer.sessionId === producer.sessionId)) {
-    const recovered = await recoveredExecutionEvidence(tx, task, producer);
+    const recovered = task.issueId === null ? null : await recoveredExecutionEvidence(tx, task, producer);
     if (!recovered || recovered.sessionId !== producer.sessionId) return false;
   }
   const { rowCount } = await tx.query(`SELECT id FROM run_captures WHERE "runId"=$1 AND "userId"=$2 AND status='ready'

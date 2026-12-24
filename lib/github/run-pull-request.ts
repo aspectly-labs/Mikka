@@ -4,6 +4,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import { bodyWithPublicationEvidence, factoryPullRequestText, validPublicationEvidence, type PublicationEvidence } from '@/lib/captures/publication-contract'
 import { maskCredentials } from '@/lib/secrets/mask'
 import { readReviewChecks } from './review-checks'
+import { threadPullIdentity } from '@mikka/protocol/run'
 import { validPublicationBranch } from '@/lib/run-publication-policy'
 import { pullRequestTitlePrefix } from '@/lib/code-review/settings-contract'
 
@@ -118,7 +119,9 @@ async function repositoryAccess(options: Options) {
  * Every request uses the run owner's own GitHub token (decision 2026-11-02-1600).
  */
 export async function openRunPullRequest(options: Options & {
-  issueId: string; identifier: string; title: string; summary: string
+  issueId: string | null; identifier: string; title: string; summary: string
+  /** An existing PR from a standalone Thread: provider GET only, never create, edit, or merge. */
+  threadPull?: { threadId: string; number: number }
   branch: string; commit: string; baseBranch: string | null
   allowCreate?: boolean
   existingOnly?: boolean
@@ -136,7 +139,13 @@ export async function openRunPullRequest(options: Options & {
   // Factory's private identifier/title are intentionally unused. Its frozen
   // host branch and issue-bound evidence remain the publication authority.
   const branchIdentifier = options.visualEvidence ? options.branch.slice(options.branch.lastIndexOf('/') + 1) : options.identifier
-  if (!validPublicationBranch(options.branch, branchIdentifier) || !/^[a-f0-9]{40,64}$/i.test(options.commit) || !z.uuid().safeParse(options.issueId).success) throw new PublicationError('publication_mismatch')
+  const thread = options.threadPull && z.uuid().safeParse(options.threadPull.threadId).success
+    ? threadPullIdentity(options.threadPull.threadId) : null
+  const bound = options.threadPull ? thread && options.issueId === null && options.branch === thread.branch &&
+    Number.isSafeInteger(options.threadPull.number) && options.threadPull.number > 0 && options.existingOnly === true &&
+    !options.visualEvidence && !options.autoMerge && !options.draft && !options.titlePrefix && options.allowCreate !== true :
+    validPublicationBranch(options.branch, branchIdentifier) && z.uuid().safeParse(options.issueId).success
+  if (!bound || !/^[a-f0-9]{40,64}$/i.test(options.commit)) throw new PublicationError('publication_mismatch')
   const prefix = pullRequestTitlePrefix.safeParse(options.titlePrefix ?? '')
   if (!prefix.success) throw new PublicationError('publication_mismatch')
   if (options.autoMerge && (options.draft || options.verificationStatus !== 'passed')) throw new PublicationError('publication_mismatch')
@@ -154,8 +163,7 @@ export async function openRunPullRequest(options: Options & {
     const ref = parse(z.object({ object: z.object({ sha: z.string() }) }), await request(branchRef, writeToken, missing ? { missing } : undefined))
     if (ref.object.sha.toLowerCase() !== expected) throw new PublicationError('branch_changed')
   }
-  await assertHeadUnchanged(undefined, 'branch_not_pushed')
-  const marker = `<!-- mikka-issue:${options.issueId} -->`
+  const marker = thread?.marker ?? `<!-- mikka-issue:${options.issueId} -->`
   const write = <T>(operation: () => Promise<T>) => options.withWrite ? options.withWrite(operation) : operation()
   const verified = (raw: unknown) => {
     const pr = parse(prSchema, raw)
@@ -169,7 +177,7 @@ export async function openRunPullRequest(options: Options & {
   const result = async (pr: ReturnType<typeof verified>, readChecks = true): Promise<PublishedPullRequest> => {
     let evidenceDigest: string | undefined
     if (visualEvidence) {
-      const expectedBody = bodyWithPublicationEvidence(pr.body!, options.issueId, visualEvidence)
+      const expectedBody = bodyWithPublicationEvidence(pr.body!, visualEvidence.issueId, visualEvidence)
       if (!expectedBody) throw new PublicationError('pull_request_conflict')
       if (pr.state === 'open' && !pr.merged_at) {
         // Read the current description inside the authority fence, preserving
@@ -181,7 +189,7 @@ export async function openRunPullRequest(options: Options & {
             || latest.base.repo.id !== binding.repositoryId || !latest.body?.trimEnd().endsWith(marker)
             || latest.state !== 'open' || latest.merged_at) throw new PublicationError('pull_request_conflict')
           await assertHeadUnchanged(latest)
-          const body = bodyWithPublicationEvidence(latest.body, options.issueId, visualEvidence)
+          const body = bodyWithPublicationEvidence(latest.body, visualEvidence.issueId, visualEvidence)
           if (!body) throw new PublicationError('pull_request_conflict')
           if (body === latest.body) return latest
           const saved = parse(prSchema, await request(`${path}/pulls/${pr.number}`, writeToken, { method: 'PATCH', body: { body } }))
@@ -192,7 +200,7 @@ export async function openRunPullRequest(options: Options & {
         })
         pr = updated
       }
-      if (pr.body === bodyWithPublicationEvidence(pr.body!, options.issueId, visualEvidence)) evidenceDigest = visualEvidence.digest
+      if (pr.body === bodyWithPublicationEvidence(pr.body!, visualEvidence.issueId, visualEvidence)) evidenceDigest = visualEvidence.digest
       else throw new PublicationError('factory_public_evidence_required')
     }
     // The native agent may already have opened this task's PR. Apply a saved
@@ -301,6 +309,14 @@ export async function openRunPullRequest(options: Options & {
     // bound PR during ingestion, never from the inbox/flow read route.
     return enriched(own)
   }
+  if (options.threadPull) {
+    const pr = verified(await request(`${path}/pulls/${options.threadPull.number}`, writeToken, { missing: 'pull_request_missing' }))
+    if (pr.number !== options.threadPull.number || pr.head.sha?.toLowerCase() !== options.commit.toLowerCase())
+      throw new PublicationError('publication_mismatch')
+    return result(pr)
+  }
+  // Writes need a live branch. A PR read does not: GitHub can delete the branch after merge.
+  await assertHeadUnchanged(undefined, 'branch_not_pushed')
   const existing = await find()
   if (existing) return existing
   if (options.existingOnly) throw new PublicationError('pull_request_missing')
@@ -310,17 +326,17 @@ export async function openRunPullRequest(options: Options & {
     created = parse(prSchema, await write(async () => {
       if (visualEvidence) await assertHeadUnchanged()
       return request(`${path}/pulls`, writeToken, { method: 'POST', body: {
-      title: `${prefix.data ? `${maskCredentials(prefix.data)} ` : ''}${visualEvidence ? factoryPullRequestText(options.issueId).title : `${options.identifier}: ${maskCredentials(options.title)}`}`.slice(0, 256),
+      title: `${prefix.data ? `${maskCredentials(prefix.data)} ` : ''}${visualEvidence ? factoryPullRequestText(visualEvidence.issueId).title : `${options.identifier}: ${maskCredentials(options.title)}`}`.slice(0, 256),
       head: options.branch, base: options.baseBranch ?? binding.defaultBranch,
       ...(options.draft ? { draft: true } : {}),
       body: (() => {
-        const prose = visualEvidence ? factoryPullRequestText(options.issueId)
+        const prose = visualEvidence ? factoryPullRequestText(visualEvidence.issueId)
           : { key: options.identifier, title: maskCredentials(options.title), summary: maskCredentials(options.summary) }
         const draftNote = !options.draft ? '' : options.verificationStatus === 'passed' ? '\n\nOpened as a draft by the pull request defaults.'
           : options.verificationStatus === 'failed' ? '\n\nVerification failed. This draft needs human review.'
           : '\n\nVerification was not run: no repository verification command is configured. This draft needs human review.'
         const body = `${pullRequestBody(undefined, prose)}${draftNote}\n\n${marker}`
-        const value = visualEvidence ? bodyWithPublicationEvidence(body, options.issueId, visualEvidence) : body
+        const value = visualEvidence ? bodyWithPublicationEvidence(body, visualEvidence.issueId, visualEvidence) : body
         if (!value) throw new PublicationError('pull_request_conflict')
         return value
       })(),

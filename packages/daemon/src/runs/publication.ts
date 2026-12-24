@@ -108,7 +108,7 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   const initialStopReason = context.getStopReason()
   const error =
     event.error ??
-    (initialStopReason === "turn_ended"
+    (initialStopReason === "turn_ended" && assignment.issueId !== null
       ? "Session ended without a submission"
       : initialStopReason === "timeout"
         ? "No progress before the watchdog limit"
@@ -140,6 +140,7 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   const policy = runPolicy(assignment.policy)
   const { publisher } = context.deps
   if (
+    assignment.issueId !== null &&
     stopReason === "submitted" &&
     report.verify.status !== "failed" &&
     tree &&
@@ -220,7 +221,9 @@ export function finishRun(
   // A trusted daemon push can hand unverified work in for a draft PR.
   // Without that approved publication, the existing unverified stop stays.
   let state = runStateForStop(stopReason)
-  if (stopReason === "submitted" && report.verify.status !== "passed") {
+  if (entry?.assignment.issueId === null && stopReason === "turn_ended")
+    state = report.verify.status === "failed" ? "failed" : "succeeded"
+  if (entry?.assignment.issueId !== null && stopReason === "submitted" && report.verify.status !== "passed") {
     const failed = report.verify.status === "failed"
     if (!planning && !readOnlyTask) state = failed ? "failed" : report.publish?.pushed === true ? "succeeded" : "stopped"
     // A `plan` run writes no code, so a verify that did not run says
@@ -289,9 +292,16 @@ async function collectReport(
     const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.baseBranch, signal).catch(() => null)
     if (fixed) report = { ...report, check: { sha: fixed.sha, readOnly: true } }
   }
+  // A report-only Factory review must attest the actual fixed head even when
+  // its work belongs directly to a Thread rather than to an Issue.
+  if (stopReason === 'submitted' && fixedCandidateCheck(assignment) && assignment.factoryCheck?.reportOnly) {
+    const fixed = await fixedCheckSnapshot(repo.path, worktree, assignment.baseBranch, signal)
+    context.assertLive()
+    return { report: { ...report, filesChanged, check: { sha: fixed.sha, readOnly: true }, verify: { status: 'not_run' } } }
+  }
   // A `plan` run writes no code: there is nothing for the issue's verify
   // command to check (ADR ORV-205).
-  if (stopReason !== "submitted" || assignment.kind === "plan" || isReadOnlyTask(assignment) || assignment.factoryExecuteKind === 'deliverable')
+  if (assignment.issueId === null || stopReason !== "submitted" || assignment.kind === "plan" || isReadOnlyTask(assignment) || assignment.factoryExecuteKind === 'deliverable')
     return {
       report: { ...report, filesChanged, verify: { status: "not_run" } },
     }
@@ -461,6 +471,7 @@ function profileSkillReport(runId: string, assignment: RunAssignment, adapterSta
 function pickAgentReport(agent: AgentReport | undefined): AgentReport {
   if (!agent) return {}
   const picked: AgentReport = {}
+  if (agent.existingThreadPull) picked.existingThreadPull = agent.existingThreadPull
   if (agent.awaitingCi) picked.awaitingCi = agent.awaitingCi
   if (agent.repositorySelection) picked.repositorySelection = agent.repositorySelection
   if (agent.verificationCommand && typeof agent.verificationCommand.command === 'string' && agent.verificationCommand.command.trim() && typeof agent.verificationCommand.basis === 'string' && agent.verificationCommand.basis.trim())

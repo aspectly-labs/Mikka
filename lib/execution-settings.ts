@@ -47,8 +47,8 @@ export class ExecutionSettings {
     return binding ? [binding] : [];
   }
   /** Public model identities only: quota is read once per connection by credentialStates. */
-  async modelCandidates(scope: ExecutionSettingsScope, query: Pick<PoolClient, "query"> = this.pool) {
-    return executionModelOptions(query, scope, true);
+  async modelCandidates(scope: ExecutionSettingsScope, query: Pick<PoolClient, "query"> = this.pool, includeRevision = false) {
+    return executionModelOptions(query, scope, true, undefined, includeRevision);
   }
 
   /** False once the owner left or was suspended and the bot was archived (§8.3), or when it is not theirs. */

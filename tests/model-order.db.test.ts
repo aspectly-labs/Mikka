@@ -837,3 +837,266 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   })
 
 })
+
+test('Factory review routing retains one observed payer and its compatible Agent', { skip: !dbUrl }, async t => {
+  const name = ['WORKSPACE_SECRETS_KEY', 'MIKKA_EDITION', 'MIKKA_BYOS_ENABLED', 'MIKKA_LITELLM_URL', 'MIKKA_LITELLM_MASTER_KEY'] as const
+  const saved = new Map(name.map(key => [key, process.env[key]]))
+  Object.assign(process.env, {
+    WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex'), MIKKA_EDITION: 'cloud', MIKKA_BYOS_ENABLED: '1',
+    MIKKA_LITELLM_URL: 'https://review-catalogue.example.test/v1', MIKKA_LITELLM_MASTER_KEY: 'fixture-only',
+  })
+  const { Pool } = await import('pg')
+  const pool = new Pool({ connectionString: dbUrl, max: 2 })
+  const { resetModelCatalogForTests } = await import('../lib/model-catalog-server')
+  const { resolveModelDispatch, bindAgentToConnection } = await import('../lib/model-dispatch')
+  const keys = await import('../lib/model-api-keys')
+  const { changeEnabledModels } = await import('../lib/enabled-models')
+  const { providerModelCatalogue, readOrder } = await import('../lib/model-order')
+  const { reviewCreditsAuthority } = await import('../lib/model-review-authority')
+  const { matchesModelRouteOffer } = await import('../lib/model-route-offer')
+  const { runCredentialSource } = await import('../lib/run-credential-source')
+  type Policy = NonNullable<NonNullable<Parameters<typeof resolveModelDispatch>[5]>['reviewRoute']>
+  const users: string[] = []
+  t.after(async () => {
+    resetModelCatalogForTests()
+    for (const [key, value] of saved) if (value === undefined) delete process.env[key]; else process.env[key] = value
+    try {
+      for (const [table, column] of [['model_order_entries','ownerId'], ['model_order_settings','ownerId'], ['byos_bindings','ownerId'], ['byos_connections','ownerId'], ['model_api_keys','ownerId'],
+        ['agents','userId'], ['devices','ownerId'], ['mikka_workspace_members','userId'], ['mikka_workspaces','userId'], ['"user"','id']] as const) {
+        await pool.query(`DELETE FROM ${table} WHERE "${column}" = ANY($1)`, [users])
+      }
+    } finally { await pool.end() }
+  })
+  const actor = async () => {
+    const ownerId = await seedUser(pool, 'fixture-review-route')
+    users.push(ownerId)
+    const workspace = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role:'admin' }])
+    await pool.query(`INSERT INTO model_order_settings ("ownerId","workspaceId","preferredHarness") VALUES ($1,$2,'codex')`,[ownerId,workspace.id])
+    return { ownerId, workspaceId:workspace.id, botId:null }
+  }
+  const model = 'anthropic/claude-sonnet-5.5'
+  const hostedCatalogue = () => Response.json({data:[{id:model,type:'language',tags:['tool-use'],pricing:{input:'0.000001',output:'0.000002'}}]})
+  let reads = 0
+  t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init)
+    assert.equal(request.method, 'GET')
+    assert.equal(request.url, 'https://review-catalogue.example.test/v1/mikka/catalog')
+    reads++
+    return hostedCatalogue()
+  })
+  const models = (ids: string[], has_more = false): typeof fetch => async () => Response.json({ data:ids.map(id => ({ id })), has_more })
+  const add = (ownerId: string, provider: 'anthropic' | 'openai' | 'kimi', ids: string[]) =>
+    keys.addApiKey(pool,ownerId,{provider,apiKey:'synthetic-review-fixture-key'},{env:process.env,fetch:models(ids)})
+  const route = (): Policy => ({
+    remember(value) { this.pinned ??= value },
+  })
+  const decide = (scope: Awaited<ReturnType<typeof actor>>, model: string, reviewRoute: Policy,
+    opts: { inferReviewHarness?: true; ready?: boolean; harness?: 'codex' | 'claude_code' } = {}) =>
+    resolveModelDispatch(pool,scope,{ harness:opts.harness ?? 'codex',model },'cloud',undefined,{
+      cloudPurpose:opts.ready ? 'repository_admission' : 'task',
+      skipCatalogueRefresh:true,probeQuota:false,bindSubscription:false,confirmExplicitCatalogueRefusal:true,
+      inferReviewHarness:opts.inferReviewHarness,harness:opts.harness,reviewRoute,
+    })
+
+  await t.test('partial native authority cannot admit a priced alternate; an already selected credits payer remains fixed', async () => {
+    const scope = await actor(), payer = route()
+    const key = await add(scope.ownerId,'anthropic',['claude-haiku-5-5'])
+    await keys.refreshApiKeyModels(pool,scope.ownerId,key.id,{env:process.env,fetch:models(['claude-haiku-5-5'],true)})
+    const unknown = await decide(scope,model,payer,{inferReviewHarness:true,ready:true})
+    assert.equal(unknown.kind === 'none' && unknown.catalogueRefusal,'unconfirmed')
+    assert.equal(Boolean(payer.pinned),false)
+    assert.ok(reads > 0,'a valid priced offer is already known from the synthetic metadata read')
+    await keys.refreshApiKeyModels(pool,scope.ownerId,key.id,{env:process.env,fetch:models(['claude-haiku-5-5'])})
+    assert.equal((await decide(scope,model,payer,{inferReviewHarness:true})).kind,'none','no E2B fixture was allocated')
+    assert.equal(payer.pinned?.source.kind,'credits','only a confirmed priced source defers with a receipt')
+    await add(scope.ownerId,'anthropic',[model])
+    const retries = await decide(scope,model,payer,{inferReviewHarness:true,ready:true})
+    assert.equal(retries.kind === 'cloud' && retries.entry.source.kind,'credits')
+    const native = await decide(scope,model,route(),{inferReviewHarness:true,ready:true})
+    assert.equal(native.kind === 'cloud' && native.harness,'claude_code','the same observed offer selects the compatible Agent')
+    assert.equal(native.kind === 'cloud' && native.entry.source.kind,'api_key')
+    const fixed = await decide(scope,model,route(),{harness:'codex',inferReviewHarness:true,ready:true})
+    assert.equal(fixed.kind === 'none' && fixed.catalogueRefusal,'unconfirmed','an explicit Agent is not replaced')
+    assert.equal(await reviewCreditsAuthority(pool,scope,{ harness:'codex',model },false),false,
+      'the final same-policy read also sees a known Claude offer, without changing the chosen Agent')
+  })
+
+  await t.test('the CLI provider owns aliases, not the catalogue label', async () => {
+    const scope = await actor()
+    const kimi = await add(scope.ownerId,'kimi',['kimi-fixture-review'])
+    const anthropic = await add(scope.ownerId,'anthropic',['claude-sonnet-5-5'])
+    for (const [model, harness, actual, keyId] of [
+      ['moonshotai/kimi-fixture-review','codex','kimi-fixture-review',kimi.id],
+      ['anthropic/claude-sonnet-5.5','claude_code','claude-sonnet-5-5',anthropic.id],
+    ] as const) {
+      const payer = route()
+      const target = await decide(scope,model,payer,{inferReviewHarness:true,ready:true})
+      assert.equal(target.kind === 'none' && target.catalogueRefusal,'unconfirmed','unsupported cloud aliases remain on their native route')
+      assert.deepEqual(payer.pinned,{harness,model:actual,source:{kind:'api_key',keyId}})
+      const selection = await runCredentialSource(pool,{ ...scope,harness,model,keyId,
+        botWorkspaceId:null,choiceWorkspaceId:scope.workspaceId,subscription:null,localLogin:true })
+      assert.deepEqual(selection.apiKey,{keyId,model:actual},'queue-time selection uses the same provider-native spelling')
+      assert.equal(selection.credits,undefined)
+    }
+    assert.equal(matchesModelRouteOffer('anthropic/claude-sonnet-5.5','anthropic','claude-sonnet-5-5-20261201'),false)
+    assert.equal(matchesModelRouteOffer('unknown/kimi-fixture-review','kimi','kimi-fixture-review'),false)
+  })
+
+  await t.test('same payer survives native spelling changes; stale saved offers do not mask valid ones', async () => {
+    const scope = await actor(), payer = route()
+    const bare = 'claude-sonnet-5-5', dotted = 'claude-sonnet-5.5'
+    const original = await add(scope.ownerId,'anthropic',[bare])
+    const alternate = await add(scope.ownerId,'anthropic',[model])
+    const deviceId = randomUUID(), agentId = randomUUID()
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt",harnesses)
+      VALUES ($1,$2,'Fixture reviewer','local',true,now(),now(),'[{"harness":"claude_code","installed":true}]')`,[deviceId,scope.ownerId])
+    await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'claude_code','fixture reviewer')`,[agentId,scope.ownerId,deviceId])
+    await pool.query('UPDATE model_order_settings SET customized=true WHERE "ownerId"=$1',[scope.ownerId])
+    await pool.query(`INSERT INTO model_order_entries (id,"ownerId","workspaceId",harness,model,"sourceKind","sourceId",position)
+      VALUES ($1,$2,$3,'claude_code',$4,'api_key',$5,0)`,[randomUUID(),scope.ownerId,scope.workspaceId,bare,original.id])
+    const local = (reviewRoute: Policy, asked = bare) => resolveModelDispatch(pool,scope,{harness:'claude_code',model:asked},'local',deviceId,{
+      harness:'claude_code',agentId,skipCatalogueRefresh:true,probeQuota:false,bindSubscription:false,
+      confirmExplicitCatalogueRefusal:true,reviewRoute,
+    })
+    const expectKey = (result: Awaited<ReturnType<typeof local>>, keyId: string, advertised: string) => {
+      assert.equal(result.kind, 'device')
+      if (result.kind !== 'device') assert.fail('the authorized local reviewer model must be runnable')
+      assert.equal(result.model, advertised)
+      assert.deepEqual(result.entry.source,{kind:'api_key',keyId})
+    }
+    const report = async (ids: string[]) => {
+      await keys.refreshApiKeyModels(pool,scope.ownerId,original.id,{ env:process.env,fetch:models(ids) })
+      for (const id of ids) await changeEnabledModels(pool,scope,original.id,{kind:'model',modelId:id,enabled:true})
+    }
+    expectKey(await local(payer),original.id,bare)
+    const receipt = payer.pinned
+    await report([dotted])
+    expectKey(await local(payer),original.id,dotted)
+    await report([model])
+    expectKey(await local(payer),original.id,model)
+    expectKey(await local(route()),original.id,model)
+    assert.deepEqual(payer.pinned,receipt,'spelling is not a new payer decision')
+    assert.equal(matchesModelRouteOffer(bare,'anthropic',model),true)
+    assert.equal(matchesModelRouteOffer(bare,'anthropic',dotted),true)
+    assert.equal(matchesModelRouteOffer(bare,'custom',model),false)
+    assert.equal(matchesModelRouteOffer(bare,'anthropic','other/claude-sonnet-5.5'),false)
+
+    await report(['claude-haiku-5-5'])
+    assert.ok((await readOrder(pool,scope)).entries.some(entry => entry.model === bare &&
+      entry.source.kind === 'api_key' && entry.source.keyId === original.id))
+    const held = await local(payer)
+    assert.equal(held.kind === 'none' && held.catalogueRefusal,'unconfirmed','an already chosen payer cannot be replaced')
+    expectKey(await local(route()),alternate.id,model)
+    const inferred = route()
+    const cloud = await decide(scope,bare,inferred,{inferReviewHarness:true,ready:true})
+    assert.equal(cloud.kind === 'none' && cloud.catalogueRefusal,'unconfirmed','cloud does not gain a new alias launch path')
+    assert.deepEqual(inferred.pinned,{harness:'claude_code',model,source:{kind:'api_key',keyId:alternate.id}})
+    const fixed = await decide(scope,bare,route(),{harness:'codex',ready:true})
+    assert.equal(fixed.kind === 'none' && fixed.catalogueRefusal,'unconfirmed','a valid offer on another Agent is not a terminal absence')
+    await keys.refreshApiKeyModels(pool,scope.ownerId,alternate.id,{env:process.env,fetch:models([model,bare])})
+    await changeEnabledModels(pool,scope,alternate.id,{kind:'model',modelId:bare,enabled:true})
+    const literal = await decide(scope,bare,inferred,{inferReviewHarness:true,ready:true})
+    assert.equal(literal.kind === 'cloud' && literal.model,bare)
+    assert.deepEqual(literal.kind === 'cloud' && literal.entry.source,{kind:'api_key',keyId:alternate.id},
+      'when the same payer advertises the existing cloud spelling it can resume without translation')
+  })
+
+  await t.test('an unpinned stale preference needs complete eligible-cohort evidence', async () => {
+    const scope = await actor(), payer = route()
+    const original = await add(scope.ownerId,'anthropic',[model])
+    const other = await add(scope.ownerId,'anthropic',['claude-haiku-5-5'])
+    const unrelated = await add(scope.ownerId,'openai',['gpt-fixture-unrelated'])
+    const seat = randomUUID()
+    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject",paused)
+      VALUES ($1,$2,$3,'claude','connected',1,$4,$5,$4,true)`,[seat,scope.ownerId,scope.workspaceId,`fixture-${seat}`,'a'.repeat(64)])
+    await pool.query('UPDATE model_order_settings SET customized=true WHERE "ownerId"=$1',[scope.ownerId])
+    const saveOrder = () => pool.query(`INSERT INTO model_order_entries (id,"ownerId","workspaceId",harness,model,"sourceKind","sourceId",position)
+      VALUES ($1,$2,$3,'claude_code',$4,'api_key',$5,0)`,[randomUUID(),scope.ownerId,scope.workspaceId,model,original.id])
+    await saveOrder()
+    const selection = () => decide(scope,model,payer,{harness:'claude_code',ready:true})
+    const fresh = () => decide(scope,model,route(),{harness:'claude_code',ready:true})
+    const first = await selection()
+    assert.equal(first.kind,'cloud')
+    assert.deepEqual(payer.pinned?.source,{kind:'api_key',keyId:original.id})
+
+    await keys.refreshApiKeyModels(pool,scope.ownerId,original.id,{env:process.env,fetch:models(['claude-haiku-5-5'])})
+    await keys.refreshApiKeyModels(pool,scope.ownerId,other.id,{env:process.env,fetch:models(['claude-haiku-5-5'],true)})
+    const wanted = {harness:'claude_code' as const,model}
+    assert.equal(await providerModelCatalogue(pool,scope,wanted,{kind:'api_key',keyId:original.id}),'absent')
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'unconfirmed')
+    assert.equal((await readOrder(pool,scope)).entries[0]?.model,model,'the exact stale preference is still stored')
+    const pending = await fresh()
+    assert.equal(pending.kind === 'none' && pending.catalogueRefusal,'unconfirmed')
+    const pinned = await selection()
+    assert.equal(pinned.kind === 'none' && pinned.catalogueRefusal,'unconfirmed')
+    assert.deepEqual(payer.pinned?.source,{kind:'api_key',keyId:original.id})
+
+    await pool.query('DELETE FROM model_order_entries WHERE "ownerId"=$1',[scope.ownerId])
+    const noPreference = await fresh()
+    assert.equal(noPreference.kind === 'none' && noPreference.catalogueRefusal,'unconfirmed','incomplete native authority never permits credits')
+    await saveOrder()
+
+    await keys.refreshApiKeyModels(pool,scope.ownerId,other.id,{env:process.env,fetch:models(['claude-haiku-5-5'])})
+    await keys.refreshApiKeyModels(pool,scope.ownerId,unrelated.id,{env:process.env,fetch:models(['gpt-fixture-unrelated'],true)})
+    const absence = await fresh()
+    assert.equal(absence.kind === 'none' && absence.catalogueRefusal,'modelGone',
+      'the paused subscription and an unrelated provider do not keep a complete eligible cohort pending')
+    const pinnedAfterEvidence = await selection()
+    assert.equal(pinnedAfterEvidence.kind === 'none' && pinnedAfterEvidence.catalogueRefusal,'unconfirmed','a selected payer still owns its retry')
+    await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1',[seat])
+    const activeSeat = await fresh()
+    assert.equal(activeSeat.kind === 'none' && activeSeat.catalogueRefusal,'unconfirmed','the same unresolved seat counts once eligible')
+  })
+
+  await t.test('qualified foreign models consider actual observations, not unrelated seats', async () => {
+    const scope = await actor(), connection = randomUUID()
+    const wanted = { harness:'codex' as const, model:'google/gemini-fixture-review' }
+    await add(scope.ownerId,'openai',['gpt-fixture-unrelated'])
+    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog")
+      VALUES ($1,$2,$3,'codex','connected',2,$4,$5,$4,$6)`,
+    [connection,scope.ownerId,scope.workspaceId,`fixture-${connection}`,'a'.repeat(64),{revision:'1',models:[wanted.model]}])
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'noSource','foreign name plus an old catalogue is not an eligible seat')
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1',[connection,{revision:'2',models:[wanted.model]}])
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'unconfirmed','an exact current report must still be honored')
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1',[connection])
+    const custom = await keys.addApiKey(pool,scope.ownerId,{provider:'custom',protocol:'openai',apiKey:'synthetic-review-fixture-key',
+      name:'Fixture proxy',baseUrl:'https://review-proxy.example.test/v1'},
+    {env:process.env,fetch:models(['fixture-proxy-catalogue'],true),resolve:async()=>['93.184.216.34']})
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'unconfirmed','an incomplete authorized custom route is relevant')
+    await keys.removeApiKey(pool,scope.ownerId,custom.id)
+    assert.equal(await providerModelCatalogue(pool,scope,wanted),'noSource')
+  })
+
+  await t.test('a subscription deferral keeps its exact account and revision', async () => {
+    const scope = await actor(), payer = route()
+    const seatModel = 'gpt-fixture-review-seat'
+    const connectionId = randomUUID()
+    const catalog = (revision: string) => ({ revision,models:[seatModel] })
+    const quota = (used: number) => ({ vendor:'codex',source:'official',status:'ok',plan:null,observedAt:new Date().toISOString(),
+      windows:[{kind:'five_hour',used,resetsAt:new Date(Date.now()+3_600_000).toISOString()}] })
+    const bind = (epoch: number) => pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+      VALUES ($1,$2,$3,'catalogue',$4,$5,'codex_cpa',$6)`, [randomUUID(),scope.ownerId,scope.workspaceId,connectionId,epoch,seatModel])
+    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
+      VALUES ($1,$2,$3,'codex','connected',1,'fixture',$4,'fixture-seat-a',$5,$6)`,
+    [connectionId,scope.ownerId,scope.workspaceId,'a'.repeat(64),catalog('1'),quota(1)])
+    await bind(1)
+    const first = await decide(scope,seatModel,payer,{ready:true})
+    assert.equal(first.kind==='none' && first.catalogueRefusal,'unconfirmed')
+    assert.deepEqual(payer.pinned,{harness:'codex',model:seatModel,source:{kind:'subscription',connectionId},connectionRevision:'1'})
+    await add(scope.ownerId,'openai',[seatModel])
+    const alternate = await decide(scope,seatModel,payer,{ready:true})
+    assert.equal(alternate.kind==='none' && alternate.catalogueRefusal,'unconfirmed')
+    await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1',[connectionId,quota(.2)])
+    const recovered = await decide(scope,seatModel,payer,{ready:true})
+    assert.equal(recovered.kind==='cloud' && recovered.reviewConnectionRevision,'1')
+    assert.deepEqual(recovered.kind==='cloud' && recovered.entry.source,payer.pinned?.source)
+    await pool.query('UPDATE byos_connections SET epoch=2,"providerSubject"=$2,"modelCatalog"=$3 WHERE id=$1',[connectionId,'fixture-seat-b',catalog('2')])
+    await bind(2)
+    const agentId = randomUUID()
+    await pool.query('INSERT INTO agents (id,"userId",harness,name) VALUES ($1,$2,\'codex\',\'fixture reviewer\')',[agentId,scope.ownerId])
+    await assert.rejects(bindAgentToConnection(pool,scope,agentId,'codex',connectionId,seatModel,'1'),{code:'executionAccountUnavailable'})
+    const replacement = await decide(scope,seatModel,payer,{ready:true})
+    assert.equal(replacement.kind==='none' && replacement.catalogueRefusal,'unconfirmed')
+    assert.equal(payer.pinned?.connectionRevision,'1')
+  })
+})

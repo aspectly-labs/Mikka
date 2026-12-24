@@ -54,7 +54,7 @@ test('ended, stopped, unowned or expired runs cannot get a token', async () => {
   assert.equal((await handle(request())).status, 403)
 })
 
-for (const change of [null, { ...scope, runId: 'run-two' }, { ...scope, userId: 'peer' }]) {
+for (const change of [null, { ...scope, runId: 'run-two' }, { ...scope, userId: 'peer' }, { ...scope, readOnly: true as const }]) {
   test(`authority changed during issuance withholds the token: ${change ? JSON.stringify(change) : 'stopped'}`, async () => {
     let calls = 0
     const handle = createRunGitHubTokenExchange({ authorize: async () => ++calls === 1 ? scope : change, issue: async () => ({ token: 'synthetic-user-token', expiresAt: null }) })

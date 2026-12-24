@@ -788,7 +788,7 @@ export async function dispatchComputerTask(userId: string, input: { sourceEventI
     // unclaimed run, before cleanup can reconcile it as a cancelled task.
     const forkBusy = input.forkParentRunId && error instanceof (await import('@/lib/cloud-computer/thread-machines')).TaskMachineOccupied
     if (queuedRunId) {
-      const failed = await (await import('@/lib/run-leases')).failUnclaimedCloudStart({ userId, workspaceId: target.workspaceId }, queuedRunId, error, input.forkParentRunId ? true : undefined)
+      const failed = await (await import('@/lib/run-leases')).failUnclaimedCloudStart({ userId, workspaceId: target.workspaceId }, queuedRunId, error, input.forkParentRunId ? { kind: 'refused_fork' } : undefined)
       if (forkBusy) return { error: 'threadWorking' as const }
       if (failed) {
         if (error instanceof TaskWorkspaceArchiveUnavailable) return { error: TaskWorkspaceArchiveUnavailable.code, failedRunId: queuedRunId }

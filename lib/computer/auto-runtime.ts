@@ -1,7 +1,7 @@
 import { readDefaultBot } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import { createHash } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { DEFAULT_BOT_SHAPE } from '../bot-shapes'
 
 type Actor = { userId: string; workspaceId: string }
@@ -15,13 +15,17 @@ export const botRuntimeProvisioner = {
   },
 }
 
-/** Route to an active Bot in this workspace. Seed a normal Bot on first use only;
- * a display name, including "Coordinator", never grants access or overrides history. */
-export async function ensureCoordinatorBot(pool: Pool, actor: Actor) {
-  const found = (await readDefaultBot(pool, actor)).rows[0]
-  if (found) return found.botId
+/** Routing only, not a permission. Callers with an APP transaction see their own rows. */
+async function activeDefaultBot(executor: Pick<PoolClient, 'query'>, actor: Actor) {
+  return (await readDefaultBot(executor, actor)).rows[0]?.botId ?? null
+}
+
+/** Seed an ordinary Bot only for the first use of this workspace. */
+export async function ensureCoordinatorBot(pool: Pool, actor: Actor, existing?: PoolClient) {
+  const found = await activeDefaultBot(existing ?? pool, actor)
+  if (found) return found
   const { createOwnedBot } = await import('../bot-create')
-  const bot = await createOwnedBot({ ownerId: actor.userId, workspaceId: actor.workspaceId }, { name: 'Coordinator', shape: DEFAULT_BOT_SHAPE }, { seed: true })
+  const bot = await createOwnedBot({ ownerId: actor.userId, workspaceId: actor.workspaceId }, { name: 'Coordinator', shape: DEFAULT_BOT_SHAPE }, { seed: true, existing })
   return bot.id
 }
 

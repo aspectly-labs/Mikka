@@ -6,7 +6,9 @@ import { questionFingerprint } from "./questions/contract";
 export interface FactoryCheckTaskIdentity {
   id: string;
   userId: string;
-  issueId: string;
+  issueId: string | null;
+  threadId?: string;
+  workspaceId?: string | null;
   sourceEventId: string;
   stage: string;
   status: string;
@@ -59,7 +61,9 @@ type FactoryQuestion = {
 type CheckRun = {
   id: string;
   userId: string;
-  issueId: string;
+  issueId: string | null;
+  thread_id?: string;
+  workspaceId?: string | null;
   sessionId: string | null;
   kind: string;
   retryOf: string | null;
@@ -122,6 +126,7 @@ export async function factoryCheckIndependent(
     a.run?.id === a.runId &&
     a.run?.userId === task.userId &&
     a.run?.issueId === task.issueId &&
+    (task.issueId !== null || (a.run.thread_id === task.threadId && a.run.workspaceId === task.workspaceId)) &&
     a.run?.kind === "acceptance" &&
     !a.run?.retryOf &&
     !a.run?.stopRequestedAt &&

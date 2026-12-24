@@ -131,6 +131,7 @@ before(async () => {
     assert.deepEqual(params, [actor.userId, actor.workspaceId])
     return { rows: [] }
   } },
+    withDatabaseClient: () => assert.fail('unexpected database client outside the settings transaction'),
     db: { ...database,
       // Keep the shared fixture's BEGIN/COMMIT/rollback semantics while also
       // serving the P3 reads: execute() for workspace_setting_values and the

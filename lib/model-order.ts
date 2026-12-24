@@ -138,11 +138,11 @@ export async function creditsModelSpeedModes(model: string): Promise<readonly Mo
 }
 
 /** What the person can add here: their usable subscriptions' models and their usable keys' models. */
-export async function orderCandidates(query: Query, scope: OrderScope, cached: ModelCandidateSnapshot = {}): Promise<(OrderCandidate & { provider: string; credentialOwnerId: string; responsesApi?: boolean; speedModes?: readonly ModelSpeedMode[] })[]> {
+export async function orderCandidates(query: Query, scope: OrderScope, cached: ModelCandidateSnapshot = {}): Promise<(OrderCandidate & { provider: string; credentialOwnerId: string; connectionRevision?: string; responsesApi?: boolean; speedModes?: readonly ModelSpeedMode[] })[]> {
   const { ExecutionSettings } = await import('./execution-settings')
   const { usableApiKeys } = await import('./model-api-keys')
   const settings = new ExecutionSettings(query as Pool)
-  const rows = cached.rows ?? await settings.modelCandidates(scope, query)
+  const rows = cached.rows ?? await settings.modelCandidates(scope, query, true)
   // Only candidates can use Gateway metadata. Start the read once a scoped
   // subscription is known, while its account metadata and keys are loaded.
   const gatewayCatalogRead = rows.length ? liveCatalogIndex() : undefined
@@ -192,6 +192,7 @@ export async function orderCandidates(query: Query, scope: OrderScope, cached: M
     return {
       harness, model, name: model,
       source: { kind: 'subscription' as const, connectionId: connId }, provider, credentialOwnerId: String(row.ownerId),
+      ...(typeof row.connectionRevision === 'string' ? { connectionRevision: row.connectionRevision } : {}),
       ...(speedModes.length ? { speedModes } : {}),
     }
   }).map((item, at) => ({ item, at })).sort((a, b) => a.item.source.connectionId === b.item.source.connectionId
@@ -338,6 +339,8 @@ export async function readOrder(query: Query, scope: OrderScope, candidates?: (O
 }
 
 export { dispatchOrder } from './model-order-plan'
+
+export { providerModelCatalogue } from './model-review-authority'
 
 export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal, credentialOwnerId?: string) => Promise<void>
 const quotaRefreshes = new WeakMap<Query, Map<string, Promise<void>>>()

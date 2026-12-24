@@ -17,7 +17,7 @@ test('Factory eligibility uses the unchanged scoped reconciliation sweep and bou
   assert.equal(await pendingFactoryReconciliation(pool, 'first-owner', 'first-bot'), rows)
   assert.equal(await pendingFactoryReconciliation(pool, 'second-owner', null), rows)
   assert.deepEqual(calls.map(call => call.values), [['first-owner', 'first-bot'], ['second-owner', null]])
-  assert(calls.every(call => call.sql === `SELECT t.id FROM factory_tasks t WHERE t."userId"=$1 AND t."botId" IS NOT DISTINCT FROM $2::uuid AND ${expected} ORDER BY t."updatedAt" LIMIT 50`))
+  assert(calls.every(call => call.sql.replace(/\s+/g,' ') === `SELECT t.id FROM factory_tasks t WHERE t."issueId" IS NOT NULL AND t."userId"=$1 AND t."botId" IS NOT DISTINCT FROM $2::uuid AND ${expected.replace(/\s+/g,' ')} ORDER BY t."updatedAt" LIMIT 50`))
 })
 
 test('Factory eligibility propagates the current store failure', async () => {

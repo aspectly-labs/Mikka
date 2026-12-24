@@ -3,15 +3,15 @@ import { and, eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { agentRuns, deviceRepos, devices } from '@/lib/db/schema'
 import { verifyRunToken, workerRun } from '@/lib/mcp/worker'
-import type { RunGitHubScope } from './run-token-exchange'
+import { standaloneGitHubReadOnly, type RunGitHubScope } from './run-token-exchange'
 
 const LIVE = ['preparing', 'running']
 
 /**
  * A live run of this person, on their own enabled device, holding its lease:
  * its run token may fetch the person's own GitHub credential (decision
- * 2026-11-02-1600). Any run kind, read-only or not; the request names no
- * repository, branch or person, so it can only ever reach the run owner's.
+ * 2026-11-02-1600). Read-only Work Threads only receive repository checkout
+ * authority. The request does not choose the person, scope, or repository.
  */
 export async function authorizeRunGitHubToken(request: Request): Promise<RunGitHubScope | null> {
   const bearer = /^Bearer (mkw_[A-Za-z0-9_-]+)$/.exec(request.headers.get('authorization') ?? '')?.[1]
@@ -28,5 +28,7 @@ export async function authorizeRunGitHubToken(request: Request): Promise<RunGitH
   if (run.userId !== worker.userId || !LIVE.includes(run.status) || run.stopRequestedAt || !run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now() ||
     !device.enabled || device.ownerId !== worker.userId) return null
   const remoteKey = row.repoUserId === worker.userId && row.repoPath?.startsWith('v2/github.com/') ? row.repoPath : undefined
-  return { runId: run.id, userId: worker.userId, ...(remoteKey ? { remoteKey } : {}) }
+  const readOnly = standaloneGitHubReadOnly(run)
+  if (readOnly && !remoteKey) return null
+  return { runId: run.id, userId: worker.userId, ...(remoteKey ? { remoteKey } : {}), ...(readOnly ? { readOnly:true as const } : {}) }
 }

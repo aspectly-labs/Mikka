@@ -123,8 +123,10 @@ const chainRow = (run = current.run) => ({ rootRunId: current.run.id, runId: run
 const chainReads: string[] = []
 async function runChainQuery(sql: string, params: unknown[]) {
   // Non-owners also miss the persisted Thread fallback after the run lookup.
-  if (sql.includes('OR thread_id=')) {
-    assert.match(sql, /"userId" = \$1 and "agent_runs"\."workspaceId" = \$2/i)
+  if (sql.startsWith('SELECT r.id FROM "agent_runs" r')) {
+    assert.match(sql, /"r"\."userId" = \$1 and "r"\."workspaceId" = \$2/i)
+    assert.match(sql, /\(r\.id=\$3 OR r\.thread_id=\$4\)/)
+    assert.match(sql, /fa\.stage='review' AND f\.thread_id=r\.thread_id/)
     assert.deepEqual(params, [viewer, workspaceId, runId, runId, runId])
     assert.notEqual(viewer, current.run.userId)
     return { rows: [] }
@@ -170,7 +172,7 @@ before(async () => {
       assert.deepEqual(params, [live.id, current.run.userId])
       assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2/)
       assert.match(sql, /d\.id=r\."deviceId" AND d\."ownerId"=r\."userId"/)
-      return { rows: [{ workspaceId, status: live.status, stopRequestedAt: live.stopRequestedAt,
+      return { rows: [{ workspaceId, issueId: live.issueId, status: live.status, stopRequestedAt: live.stopRequestedAt,
         harness: live.harness, canSteer: false, continuable: Boolean(live.deviceRepoId), interrupt: false }] }
     }
     if (sql.startsWith('SELECT id,text,status,"failureCode","requestId","canSendNow" FROM (')) {

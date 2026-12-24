@@ -1,4 +1,6 @@
 import 'server-only'
+import { readOwnedThreadPullReceipts, type OwnedPullRow } from './tenant-data/factory-thread-runs'
+import { THREAD_PULL_PAGE_SIZE } from './thread-pull-limits'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
@@ -7,7 +9,7 @@ import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge
  * plus whether the owner armed a "merge when ready" intent on it. */
 export type ThreadPullRef = {
   runId: string
-  issueId: string
+  issueId: string | null
   repo: string
   number: number
   url: string
@@ -43,19 +45,20 @@ function repoNumber(url: string): { repo: string; number: number } | null {
 
 /** Pull requests published by any run of a thread's chain, newest chain run
  * first, with the armed merge intent joined on (runId, repo, number). */
-export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: string, runIds: readonly string[]): Promise<ThreadPullRef[]> {
-  if (!runIds.length) return []
-  const { rows } = await database.query<{
-    runId: string; issueId: string; pullRequest: { url?: unknown; title?: unknown; state?: unknown; headSha?: unknown } | null
-    intentState: string | null
-  }>(
+export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: string,
+  scope: readonly string[] | { threadId: string; workspaceId: string }): Promise<ThreadPullRef[]> {
+  if (!('threadId' in scope) && !scope.length) return []
+  const { rows } = 'threadId' in scope
+    ? await readOwnedThreadPullReceipts(database,ownerId,scope.workspaceId,scope.threadId,THREAD_PULL_PAGE_SIZE)
+    : await database.query<OwnedPullRow>(
     `SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState"
      FROM run_publications p
      LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId" AND i.repo=(regexp_match(p."pullRequest"->>'url','^https://github\\.com/([^/]+/[^/]+)/pull/[0-9]+'))[1]
        AND i.number=(regexp_match(p."pullRequest"->>'url','/pull/([0-9]+)'))[1]::integer AND i."ownerId"=$2
-     WHERE p."runId"=ANY($1::uuid[]) AND p."userId"=$2 AND p."pullRequest"->>'url' IS NOT NULL
-     ORDER BY p."updatedAt" DESC`,
-    [[...runIds], ownerId])
+     WHERE p."runId"=ANY($1::uuid[]) AND p."issueId" IS NOT NULL
+       AND p."userId"=$2 AND p."pullRequest"->>'url' IS NOT NULL
+     ORDER BY p."updatedAt" DESC,p."runId" LIMIT $3`,
+    [[...scope],ownerId,THREAD_PULL_PAGE_SIZE])
   const pulls: ThreadPullRef[] = []
   for (const row of rows) {
     const url = typeof row.pullRequest?.url === 'string' ? row.pullRequest.url : null

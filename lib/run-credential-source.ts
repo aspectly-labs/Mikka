@@ -2,7 +2,8 @@ import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { apiKeyAfterQuota, botApiKeyChoice, usableApiKeys } from '@/lib/model-api-keys'
 import { gatewayKeyHarnesses, type ApiKeyView } from '@/lib/model-api-key-providers'
-import { isCatalogId, vendorOf } from '@/lib/model-catalog'
+import { isCatalogId } from '@/lib/model-catalog'
+import { catalogueNativeProvider, matchesModelRouteOffer } from './model-route-offer'
 import { subscriptionAvailability } from './subscription-quota'
 
 type Query = Pick<Pool | PoolClient, 'query'>
@@ -35,20 +36,19 @@ export function runKeyHarnesses(key: Pick<ApiKeyView, 'provider' | 'protocol' | 
   return gatewayKeyHarnesses(key)
 }
 
-/** The presets that sell a catalogue vendor's models under their own ids. */
-const VENDOR_PRESET: Record<string, ApiKeyView['provider']> = { anthropic: 'anthropic', openai: 'openai', deepseek: 'deepseek', moonshotai: 'kimi' }
-
 /**
  * The person's key for a catalogue model (`vendor/model`): a preset key of that
  * vendor listing the model under its own id. "Same model, another source"
  * (decision 2026-11-15-1900): a key the person pays for comes before Mikka 额度.
  */
 function keyForCatalogModel(keys: RunKey[], harness: string, model: string): RunApiKey | undefined {
-  const vendor = vendorOf(model), preset = VENDOR_PRESET[vendor]
-  if (!preset) return
-  const native = model.slice(model.indexOf('/') + 1)
-  const key = keys.find(item => item.provider === preset && item.models.includes(native) && runKeyHarnesses(item).includes(harness))
-  return key ? { keyId: key.id, model: native } : undefined
+  const native = catalogueNativeProvider(model)
+  if (!native) return
+  for (const key of keys) {
+    if (key.provider !== native || !runKeyHarnesses(key).includes(harness)) continue
+    const offered = key.models.find(item => matchesModelRouteOffer(model, key.provider, item))
+    if (offered) return { keyId: key.id, model: offered }
+  }
 }
 
 /** The first compatible key serving the asked model; a default is chosen only with no model. */

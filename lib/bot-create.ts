@@ -2,7 +2,8 @@ import 'server-only'
 import { z } from 'zod'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
-import { db, pool, withDatabaseTransaction } from '@/lib/db'
+import type { PoolClient } from 'pg'
+import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
 import { bots, coordinatorBots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
 import { ACCEPTED_BOT_SHAPES, DEFAULT_BOT_COLOR, isStoredBotColor } from '@/lib/bot-shapes'
 import { defaultBotEnvironment } from '@/lib/bot-environment'
@@ -26,6 +27,12 @@ export interface CreateBotInput extends BotSettingsInput {
   subscribers?: string[]
 }
 
+/** Resolve the same workspace binding before or during ordinary Bot onboarding. */
+export async function ownedBotDefaultEnvironment(ownerId: string, workspaceId: string, repository?: string | null) {
+  return defaultBotEnvironment(ownerId, workspaceId, repository === undefined
+    ? (await workspaceBotDefaults(workspaceId)).defaultRepository : repository)
+}
+
 /**
  * 新建 Bot, for the web's action and the iOS app's route: a name, a colour and
  * a shape, and Captain's settings (decision 2026-11-19-2105): the Environment
@@ -35,7 +42,7 @@ export interface CreateBotInput extends BotSettingsInput {
  * repository, else the workspace default Environment, made now when there is
  * none. The Bot row, its access and its followers are one transaction.
  */
-export async function createOwnedBot(owner: { ownerId: string; workspaceId: string }, input: CreateBotInput, options: { seed?: true; requestId?: string } = {}) {
+export async function createOwnedBot(owner: { ownerId: string; workspaceId: string }, input: CreateBotInput, options: { seed?: true; requestId?: string; existing?: PoolClient } = {}) {
   const { name, color, shape, model: requestedModel, repository: requestedRepository, visibility, subscribers, ...rest } = input
   const parsed = z.object({
     name: z.string().trim().min(1).max(60), color: z.string().refine(isStoredBotColor).default(DEFAULT_BOT_COLOR), shape: z.enum(ACCEPTED_BOT_SHAPES),
@@ -54,10 +61,10 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
   const defaults = model === undefined || (!settings.environmentId && repository === undefined) ? await workspaceBotDefaults(owner.workspaceId) : null
   // Every new Bot has an Environment: the one picked, else the default (made now in a workspace with none).
   const environmentId = settings.environmentId
-    ?? await defaultBotEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
+    ?? await ownedBotDefaultEnvironment(owner.ownerId, owner.workspaceId, repository === undefined ? defaults!.defaultRepository : repository)
   const bot = { id: options.requestId ?? crypto.randomUUID(), ...look }
   // The Bot, its access and its followers commit together or not at all.
-  return withTaskWorkspace(owner.ownerId, owner.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+  const write = async (tx: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0]) => {
     if (options.seed) {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'coordinator-bot:' + owner.ownerId + ':' + owner.workspaceId},0))`)
       const [existing] = await tx.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape }).from(bots)
@@ -96,5 +103,8 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
     // Access and followers need the Bot's policy row, which its insert registered.
     if (subscribers?.length) await access_.setBotSubscribers(actor, bot.id, subscribers)
     return bot
-  })))
+  }
+  return withTaskWorkspace(owner.ownerId, owner.workspaceId, () => options.existing
+    ? withDatabaseClient(options.existing, () => write(db))
+    : db.transaction(tx => withDatabaseTransaction(tx, () => write(tx))))
 }

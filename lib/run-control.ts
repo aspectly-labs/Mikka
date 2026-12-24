@@ -4,6 +4,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { ActionFailureError } from './action-error'
 import { agentRuns, bots, deviceRepos, runMessages } from './db/schema'
 import { matchesRepositoryAdmission } from './repository-admission'
+import { standaloneRunBinding } from './tenant-data/thread-bindings'
 import { remoteKey } from '@mikka/protocol/repository'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import type { db } from './db'
@@ -26,7 +27,7 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
   input: { runId: string; text: string; messageId?: string }, origin: 'user' | 'peer' = 'user') {
   const [run] = await tx.select({ id: agentRuns.id, status: agentRuns.status, stopRequestedAt: agentRuns.stopRequestedAt,
     agentDefinition: agentRuns.agentDefinition, deviceRepoId: agentRuns.deviceRepoId, deviceId: agentRuns.deviceId,
-    issueId: agentRuns.issueId, agentId: agentRuns.agentId, botId: agentRuns.botId, workspaceId: agentRuns.workspaceId })
+    issueId: agentRuns.issueId, threadId: agentRuns.threadId, agentId: agentRuns.agentId, botId: agentRuns.botId, workspaceId: agentRuns.workspaceId })
     .from(agentRuns).where(and(eq(agentRuns.id, input.runId), eq(agentRuns.userId, userId))).limit(1).for('update')
   if (!run) throw new ActionFailureError('runNotFound')
   if (input.messageId) {
@@ -39,13 +40,25 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
   }
   if (run.stopRequestedAt || !UNFINISHED_RUN_STATUSES.some(status => status === run.status)) throw new ActionFailureError('runNotFound')
   if (run.deviceRepoId) {
-    const [repo] = await tx.select().from(deviceRepos).where(and(eq(deviceRepos.id, run.deviceRepoId), eq(deviceRepos.userId, userId))).limit(1)
-    if (!repo || !repo.remoteUrl) throw new ActionFailureError('runInvalid')
-    let key: string
-    try { key = remoteKey(repo.remoteUrl) } catch (error) { throw Object.assign(new ActionFailureError('runInvalid'), { cause: error }) }
+    const standalone = !run.issueId && run.threadId && run.workspaceId
+      ? standaloneRunBinding(userId, run.workspaceId, run.id) : null
+    const [repo] = await tx.select().from(deviceRepos).where(and(
+      eq(deviceRepos.id, run.deviceRepoId), eq(deviceRepos.userId, userId),
+      standalone ? sql`(${standalone})=${run.threadId}` : undefined,
+    )).limit(1)
+    if (!repo) throw new ActionFailureError('runInvalid')
+    const expectedKey = run.agentDefinition?.projectExecution?.repositoryKey
+    const isolated = standalone && expectedKey === null && repo.remoteUrl === null &&
+      repo.localPath === null && repo.baseBranch === null && repo.repoPath === `thread:${run.threadId}`
+    if ((!repo.remoteUrl && !isolated) || (standalone && repo.deviceId !== run.deviceId))
+      throw new ActionFailureError('runInvalid')
+    let key: string | undefined
+    try { if (repo.remoteUrl) key = remoteKey(repo.remoteUrl) } catch (error) { throw Object.assign(new ActionFailureError('runInvalid'), { cause: error }) }
+    if (standalone && !isolated && (key !== expectedKey || repo.repoPath !== key)) throw new ActionFailureError('runInvalid')
     // The receipt binds the task to its repository and branch.
     const receipt = run.agentDefinition?.repositoryAdmission
     if (receipt) {
+      if (!key || !repo.remoteUrl) throw new ActionFailureError('runInvalid')
       const [bot] = run.botId ? await tx.select().from(bots).where(and(eq(bots.id, run.botId), eq(bots.ownerId, userId))).for('share') : []
       if ((run.botId && bot?.workspaceId !== run.workspaceId) || !run.issueId || !run.deviceId || repo.deviceId !== run.deviceId || repo.repoPath !== key || !matchesRepositoryAdmission(receipt, { userId, issueId: run.issueId, deviceId: run.deviceId, agentId: run.agentId,
         remoteKey: key, remoteUrl: repo.remoteUrl, targetBranch: receipt.targetBranch, workspaceId: run.workspaceId ?? undefined, workspaceLinked: receipt.workspaceLinked, requestEventId: receipt.requestEventId })
