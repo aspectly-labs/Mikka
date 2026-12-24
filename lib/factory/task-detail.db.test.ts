@@ -1,5 +1,6 @@
 import { measured } from '../../tests/helpers/read-metrics';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
+import { seedBoundBot } from '../../tests/support/workspace-admin-db';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -222,14 +223,15 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
 
     await t.test('old Bot messages locate only the exact persisted Factory Work Thread', async () => {
       const workspaceId = await seedFixtureWorkspace(pool, 'owner');
-      const [botId, firstIssue, otherIssue, firstSource, nextSource, oldMessage, newMessage, reply, unprojected, unlinked,
-        producerThread, checkThread, otherThread, firstRun, nextRun, checkRun, otherRun, checkAttempt, quietReply, stoppedReply, hiddenPhoto] = Array.from({length:21}, () => randomUUID());
-      await pool.query(`INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,'owner','History fixture')`, [botId,workspaceId]);
+      const botId = await seedBoundBot(pool, workspaceId, 'owner', { name: 'History fixture' });
+      const { rows: [{ environmentId }] } = await pool.query<{ environmentId: string }>(`SELECT "environmentId" FROM bots WHERE id=$1`, [botId]);
+      const [firstIssue, otherIssue, firstSource, nextSource, oldMessage, newMessage, reply, unprojected, unlinked,
+        producerThread, checkThread, otherThread, firstRun, nextRun, checkRun, otherRun, checkAttempt, quietReply, stoppedReply, hiddenPhoto] = Array.from({length:20}, () => randomUUID());
       await pool.query(`INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState")
         VALUES ($1,'owner','Original work','{}','todo','normal',$3,'bound'),($2,'owner','Other work','{}','todo','normal',$3,'bound')`, [firstIssue,otherIssue,workspaceId]);
-      await pool.query(`INSERT INTO threads (id,workspace_id,owner_id,kind,bot_id,issue_id)
-        VALUES ($1,$4,'owner','work',$5,$6),($2,$4,'owner','work',$5,$6),($3,$4,'owner','work',$5,$7)`,
-      [producerThread,checkThread,otherThread,workspaceId,botId,firstIssue,otherIssue]);
+      await pool.query(`INSERT INTO threads (id,workspace_id,owner_id,kind,bot_id,issue_id,environment_id)
+        VALUES ($1,$4,'owner','work',$5,$6,$8),($2,$4,'owner','work',$5,$6,$8),($3,$4,'owner','work',$5,$7,$8)`,
+      [producerThread,checkThread,otherThread,workspaceId,botId,firstIssue,otherIssue,environmentId]);
       const insertRun = (id: string, issue: string, thread: string, kind: string, prior: string | null = null) => pool.query(
         `INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId","botId","workspaceId",thread_id,status,kind,"continuesRunId")
          VALUES ($1,'owner',$2,$3,$4,$5,$6,$7,'queued',$8,$9)`, [id,agentId,deviceId,issue,botId,workspaceId,thread,kind,prior]);
