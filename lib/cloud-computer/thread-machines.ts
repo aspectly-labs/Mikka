@@ -25,6 +25,7 @@ import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { matchesRepositoryAdmission } from '@/lib/repository-admission'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { PausedPredecessorMaintenance } from './paused-predecessor-maintenance'
+import { pristineNativeThreadPlaceholderSql } from '../computer/queued-thread-placeholder'
 import { computerPermission } from '@/lib/computer/permission'
 import { connectComputer, connectRunningComputer, installComputerRuntime, startDesktop, syncDesktopLease } from '@/lib/computer/e2b-provider'
 import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
@@ -520,6 +521,120 @@ export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, i
   if (busy.length) throw new TaskMachineOccupied()
 }
 
+type NativeAdoptionTarget = { issueId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }
+type NativeAdoptionCandidate = {
+  runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
+  sandboxId: string; deviceId: string; repoId: string; operationId: string; workerLeaseId: string | null
+  filesystemSnapshotId: string | null; snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
+}
+
+async function hasNativeAdoptionReview(client: PoolClient, actor: Actor, runId: string, issueId: string) {
+  return (await client.query(`SELECT 1 FROM coding_review_sessions s
+    WHERE s."taskId"=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."runId"<>$4 LIMIT 1`,
+  [issueId, actor.userId, actor.workspaceId, runId])).rowCount
+}
+
+async function runningNativeAdoptionSource(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget) {
+  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
+  const { rows: [running] } = await drizzle(client).execute<{ runId: string }>(sql`SELECT m."runId" FROM thread_machines m
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
+      AND m.state='running' AND m."sandboxId" IS NOT NULL
+    ORDER BY m."lastActiveAt" DESC LIMIT 1`)
+  return running
+}
+
+/** Preview uses the same eligibility and ordering as actual adoption. It can
+ * consider only the held source lease already observed by the caller. It
+ * takes no locks or custody and requires an unambiguous winner. */
+async function rankedNativeAdoptionSources(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget,
+  templateKind: CloudTemplateKind, maintenance?: PausedPredecessorMaintenance) {
+  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
+  const held = maintenance ? sql` OR (m."runId"=${maintenance.predecessorRunId} AND m.state='paused'
+    AND m."sandboxId"=${maintenance.fence.sandboxId} AND m."operationId"=${maintenance.fence.operationId}
+    AND m.epoch=${maintenance.fence.epoch} AND m."workerLeaseId"=${maintenance.fence.workerLeaseId}
+    AND m."workerLeaseUntil">clock_timestamp())` : sql``
+  const end = maintenance ? sql`FETCH FIRST 1 ROW WITH TIES` : sql`LIMIT 1 FOR UPDATE OF m`
+  const { rows } = await drizzle(client).execute<NativeAdoptionCandidate>(sql`SELECT m.* FROM thread_machines m
+      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+      JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
+    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
+      AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=${runId}::text
+        AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
+        AND COALESCE(${sql.raw(jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil'))},0)<=extract(epoch FROM clock_timestamp())*1000))
+      AND NOT (m.lifecycle ? 'portableWorkspaceRestorePending')
+      AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()${held}) AND m."sandboxId" IS NOT NULL AND m."deviceId" IS NOT NULL
+      AND r.status IN ('succeeded','failed','stopped','cancelled')
+      AND NOT ${sql.raw(unconfirmedNativeExitSql)}
+      AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
+      AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
+    ORDER BY m."lastActiveAt" DESC ${end}`)
+  return rows
+}
+
+async function retainedNativeDeviceIdle(client: PoolClient, actor: Actor, runId: string, deviceId: string) {
+  return (await client.query(`SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='cloud' AND d.enabled=true
+    AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=d.id AND active.id<>$3
+      AND active.status NOT IN ('succeeded','failed','stopped','cancelled'))`, [deviceId, actor.userId, runId])).rowCount
+}
+
+type NativeTaskPlacementRun = Pick<typeof agentRuns.$inferSelect, 'agentDefinition' | 'issueId' | 'retryOf' | 'questionContinuation'> &
+  Pick<NativeAdoptionTarget, 'repoPath' | 'remoteUrl'>
+
+async function nativeTaskSourcePlan(client: PoolClient, actor: Actor, runId: string, run: NativeTaskPlacementRun,
+  compute: NonNullable<ReturnType<typeof admittedTaskCompute>>, allowPriorSource: boolean) {
+  const machineSize = compute.sku?.provider === 'e2b' ? compute.sku.size : run.agentDefinition?.projectExecution?.environment?.e2bMachineSize ?? undefined
+  const requireVerifiedHardware = run.agentDefinition?.taskCompute?.requireVerifiedHardware === true
+  const priorSource = compute.sku && allowPriorSource && !run.retryOf && !run.questionContinuation && run.remoteUrl && run.issueId
+    ? await previousTaskComputeSource(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, runId, repositoryKey: run.repoPath })
+    : null
+  const requiredPortableSource = priorSource && (allocatedTaskProvider(priorSource) !== 'e2b' ||
+    (priorSource.size !== null && priorSource.size !== machineSize) || (requireVerifiedHardware && !priorSource.hardwareVerified))
+    ? priorSource : null
+  return { machineSize, requireVerifiedHardware, requiredPortableSource }
+}
+
+const nativeHandoffTemplateKind = (remoteUrl: string | null, harness: string | null): CloudTemplateKind | null =>
+  !remoteUrl ? 'desktop' : harness === 'claude_code' ? 'claude' : harness === 'codex' ? 'codex' : null
+
+type NativeHandoffRun = Pick<typeof agentRuns.$inferSelect, 'id' | 'userId' | 'workspaceId' | 'issueId' | 'agentId' | 'agentDefinition' |
+  'deviceId' | 'deviceRepoId' | 'continuesRunId' | 'retryOf' | 'questionContinuation'> & Pick<NativeAdoptionTarget, 'thread_id'>
+
+/** Called under the Factory target and observed planner locks. Confirm only
+ * the prospective source, never startup permission or provider readiness. */
+export async function selectsPausedPlannerForHandoff(client: PoolClient, actor: Actor, target: NativeHandoffRun, maintenance: PausedPredecessorMaintenance) {
+  if (target.userId !== actor.userId || target.workspaceId !== actor.workspaceId || !target.issueId || maintenance.retryAt <= Date.now()) return false
+  const { rows: [repository] } = await client.query<{ repoPath: string; remoteUrl: string | null; runHarness: string | null }>(`
+    SELECT repo."repoPath",repo."remoteUrl",COALESCE($5::text,agent.harness) AS "runHarness"
+    FROM device_repos repo JOIN agents agent ON agent.id=$4 AND agent."userId"=repo."userId"
+    WHERE repo.id=$1 AND repo."userId"=$2 AND repo."deviceId"=$3`,
+  [target.deviceRepoId, actor.userId, target.deviceId, target.agentId, target.agentDefinition?.harness ?? null])
+  if (!repository?.remoteUrl || !repositoryBindingMatches(repository.repoPath, repository.remoteUrl)) return false
+  const kind = nativeHandoffTemplateKind(repository.remoteUrl, repository.runHarness)
+  const compute = admittedTaskCompute(target.agentDefinition)
+  if (!kind || compute?.provider !== 'e2b') return false
+
+  const { rows: [reservation] } = await client.query<{ pristine: boolean }>(`
+    SELECT m."ownerId"=$2 AND m."workspaceId"=$3 AND m."botId"=b."botId" AND (${pristineNativeThreadPlaceholderSql}) AS pristine
+    FROM thread_machines m LEFT JOIN computer_run_bindings b ON b."runId"=m."runId" AND b."ownerId"=$2 AND b."workspaceId"=$3
+    WHERE m."runId"=$1`, [target.id, actor.userId, actor.workspaceId])
+  if (reservation && reservation.pristine !== true) return false
+  const run = { ...target, ...repository, issueId: target.issueId }
+  if ((await nativeTaskSourcePlan(client, actor, target.id, run, compute, true)).requiredPortableSource) return false
+  // The allocator first tries to retain a running source and fences reviews.
+  // A read-only check must not try either mutation or predict its success.
+  if (await hasNativeAdoptionReview(client, actor, target.id, run.issueId) ||
+      await runningNativeAdoptionSource(client, actor, target.id, run)) return false
+  const [selected, competing] = await rankedNativeAdoptionSources(client, actor, target.id, run, kind, maintenance)
+  const fence = maintenance.fence
+  return !competing && selected?.runId === maintenance.predecessorRunId && selected.state === 'paused' &&
+    selected.sandboxId === fence.sandboxId && selected.operationId === fence.operationId && selected.epoch === fence.epoch &&
+    selected.workerLeaseId === fence.workerLeaseId && Boolean(await retainedNativeDeviceIdle(client, actor, target.id, selected.deviceId)) &&
+    maintenance.retryAt > Date.now()
+}
+
 /**
  * One task, one sandbox (Alex, 2026-11-01: 「任务跟沙箱机器应该是强绑定。不能一个任务用完之后，
  * 另外一个任务接着去用，这是不允许的。」). A new run of a task takes over the task's
@@ -530,49 +645,15 @@ export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, i
  * the worker survive. No other task's machine can match. Caller holds BEGIN
  * and the new run's lock.
  */
-async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }, templateKind: CloudTemplateKind) {
-  // The Task still owns occupancy, but a durable continuation owns only its
-  // own Thread's worktree. Legacy Task-scoped admissions keep their old lookup.
-  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
-  const db = drizzle(client)
+async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget & { runtimeBotId: string }, templateKind: CloudTemplateKind) {
   // New-run admission revokes the previous run's review capability. Its VM
   // cannot change hands until the root gateways close PTY/HTTP/WS and ACK.
-  const pendingReview = await client.query(`SELECT 1 FROM coding_review_sessions s
-    WHERE s."taskId"=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."runId"<>$4 LIMIT 1`,
-  [run.issueId, actor.userId, actor.workspaceId, runId])
-  if (pendingReview.rowCount) throw new RetainedTaskMachineUnavailable()
-  // The run's bot runtime is recorded on the new row; the old row's bot does not have to match.
-  // A repository task's machine holds only its harness's CLI. Keep the same
-  // harness's VM across additive releases; its private worker upgrades below.
+  if (await hasNativeAdoptionReview(client, actor, runId, run.issueId)) throw new RetainedTaskMachineUnavailable()
   // A person can continue immediately after the terminal receipt, before the
-  // lifecycle parks the VM. Use the same locked handoff as adjacent stages;
-  // a terminal status without native exit never authorizes this transfer.
-  const { rows: [running] } = await db.execute<{ runId: string }>(sql`SELECT m."runId" FROM thread_machines m
-    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
-    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
-      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
-      AND m.state='running' AND m."sandboxId" IS NOT NULL
-    ORDER BY m."lastActiveAt" DESC LIMIT 1`)
+  // lifecycle parks the VM. Keep the existing locked transfer for that path.
+  const running = await runningNativeAdoptionSource(client, actor, runId, run)
   if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
-  const { rows: [previous] } = await db.execute<{
-    runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
-    sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
-    snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
-  }>(sql`SELECT m.* FROM thread_machines m
-      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
-      JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
-    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
-      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
-      AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=${runId}::text
-        AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
-        AND COALESCE(${sql.raw(jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil'))},0)<=extract(epoch FROM clock_timestamp())*1000))
-      AND NOT (m.lifecycle ? 'portableWorkspaceRestorePending')
-      AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()) AND m."sandboxId" IS NOT NULL AND m."deviceId" IS NOT NULL
-      AND r.status IN ('succeeded','failed','stopped','cancelled')
-      AND NOT ${sql.raw(unconfirmedNativeExitSql)}
-      AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
-      AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
-    ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`)
+  const [previous] = await rankedNativeAdoptionSources(client, actor, runId, run, templateKind)
   if (!previous) {
     const busy = await client.query(`SELECT 1 FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
@@ -722,7 +803,9 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
       machine.deviceId && machine.workerLeaseId && Number.isFinite(maintenanceUntil) && maintenanceUntil > Date.now() &&
       run?.status === 'succeeded' && run.stopReason === 'submitted' && run.sessionId && !run.stopRequestedAt &&
       !machine.lifecycle?.requiresNativeExit && !machine.lifecycle?.portableWorkspaceRestorePending)
-      throw new PausedPredecessorMaintenance(runId, maintenanceUntil)
+      throw new PausedPredecessorMaintenance(runId, maintenanceUntil, {
+        sandboxId: machine.sandboxId, operationId: machine.operationId, epoch: machine.epoch, workerLeaseId: machine.workerLeaseId,
+      })
     if ((!terminal && !quotaWait && !stopExpired && (run?.status !== 'queued' || (run.leaseExpiresAt && new Date(run.leaseExpiresAt).getTime() > Date.now()))) ||
       (!stopExpired && machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now()))
       throw new ComputerError(409, 'Only an idle unclaimed thread can pause; an active run keeps its lease')
@@ -1141,14 +1224,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const repositoryTask = Boolean(run.remoteUrl)
     const compute = admittedTaskCompute(run.agentDefinition)
     if (!compute || compute.provider !== 'e2b') throw new ComputerError(409, 'Task machine provider changed')
-    const machineSize = compute.sku?.provider === 'e2b' ? compute.sku.size : run.agentDefinition?.projectExecution?.environment?.e2bMachineSize ?? undefined
-    const requireVerifiedHardware = run.agentDefinition?.taskCompute?.requireVerifiedHardware === true
-    const priorSource = compute.sku && !exactQuestionMachine && !refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
-      ? await previousTaskComputeSource(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, runId, repositoryKey: run.repoPath })
-      : null
-    const requiresPortableSource = priorSource && (allocatedTaskProvider(priorSource) !== 'e2b' ||
-      (priorSource.size !== null && priorSource.size !== machineSize) || (requireVerifiedHardware && !priorSource.hardwareVerified))
-    if (requiresPortableSource && (priorSource.capture !== 'ready' || !portableTaskArchiveEnabled()))
+    const { machineSize, requireVerifiedHardware, requiredPortableSource } =
+      await nativeTaskSourcePlan(client, actor, runId, run, compute, !exactQuestionMachine && !refreshRuntime)
+    if (requiredPortableSource && (requiredPortableSource.capture !== 'ready' || !portableTaskArchiveEnabled()))
       throw new TaskWorkspaceArchiveUnavailable()
     const freshTemplate = () => repositoryTask ? sizedTaskTemplate(run.runHarness, machineSize, runtimeEnv(), requireVerifiedHardware) : computerTemplate()
     let machine = (await client.query('SELECT * FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [runId])).rows[0]
@@ -1256,9 +1334,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       // with Mikka's worker, decision 2026-11-01-2335): the daemon clones its admitted
       // remote and creates the task worktree from the configured base branch.
       // Non-repository work starts from the official desktop template too.
-      const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
+      const kind = nativeHandoffTemplateKind(run.remoteUrl, run.runHarness)
       const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
-      const adopted = !newThread && !requiresPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind) : null
+      const adopted = !newThread && !requiredPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind) : null
       if (adopted) { machine = adopted; retainedSandboxId = adopted.sandboxId }
       else {
         if (run.issueId) await assertTaskMachineAvailable(client, actor, run.issueId, runId)
@@ -1277,10 +1355,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       if (run.status !== 'queued' || run.stopRequestedAt || (run.leaseExpiresAt && new Date(run.leaseExpiresAt).getTime() > Date.now()) ||
         (machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now()))
         throw new ComputerError(409, 'Retained task runtime is busy')
-      const idle = await client.query(`SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='cloud' AND d.enabled=true
-        AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=d.id AND active.id<>$3
-          AND active.status NOT IN ('succeeded','failed','stopped','cancelled'))`, [machine.deviceId, actor.userId, runId])
-      if (!idle.rowCount) throw new ComputerError(409, 'Retained task runtime is busy')
+      if (!await retainedNativeDeviceIdle(client, actor, runId, machine.deviceId)) throw new ComputerError(409, 'Retained task runtime is busy')
       refreshDeadline = Date.now() + 240_000
       refreshBudget = budgetUntil(refreshDeadline)
     }
@@ -1322,7 +1397,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     // workspace, repository and template kind before any provider I/O.
     const pendingPortableRestore = machine.lifecycle?.portableWorkspaceRestorePending === true
     if ((!connected || pendingPortableRestore) && !refreshRuntime && !exactQuestionMachine && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
-      && (!run.agentDefinition?.readOnly || requiresPortableSource || pendingPortableRestore) && portableTaskArchiveEnabled()) {
+      && (!run.agentDefinition?.readOnly || requiredPortableSource || pendingPortableRestore) && portableTaskArchiveEnabled()) {
       const { rows: [last] } = await drizzle(client).execute<{ state: string; runId: string; epoch: string | null; operationId: string | null }>(sql`
         SELECT m.lifecycle->>'portableWorkspaceCapture' AS state, m."runId",
           m.lifecycle->>'portableWorkspaceSourceEpoch' AS epoch, m.lifecycle->>'portableWorkspaceSourceOperationId' AS "operationId"
@@ -1342,8 +1417,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         throw new ComputerError(409, 'Latest task workspace archive is unavailable')
     }
     const portableWorkspace = portableTransfer.archive
-    if (requiresPortableSource && !connected && (portableWorkspace
-      ? portableWorkspace.source.runId !== priorSource.runId : run.threadRelation !== 'fork'))
+    if (requiredPortableSource && !connected && (portableWorkspace
+      ? portableWorkspace.source.runId !== requiredPortableSource.runId : run.threadRelation !== 'fork'))
       throw new TaskWorkspaceArchiveUnavailable()
     if (pendingPortableRestore && !portableWorkspace)
       throw new ComputerError(409, 'Pending task workspace restore is unavailable')

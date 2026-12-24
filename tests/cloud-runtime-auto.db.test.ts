@@ -802,10 +802,15 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual([ready.task.stage, ready.task.status, ready.counts.executions, ready.counts.publications, ready.counts.approvals], ['spec', 'passed', 0, 0, 0])
     return ready
   }
-  for (const [index, entry] of ['coordinator', 'desktop', 'http'].entries()) await t.test(`normal ${entry} cloud needsSpec starts a genuine plan without publication authority`, async () => {
+  const normalSpecEntries = [
+    ['coordinator', null], ['desktop', null], ['http', null],
+    ['coordinator', 'remote-alias'], ['coordinator', 'older-writable-archive'],
+  ] as const
+  for (const [index, [entry, nonReuse]] of normalSpecEntries.entries()) await t.test(nonReuse ? `approved native handoff does not defer for ${nonReuse}`
+    : `normal ${entry} cloud needsSpec starts a genuine plan without publication authority`, async () => {
     // The writable executor must receive its own branch; changing document
     // metadata after creation cannot rename the already issued CLOU-7.
-    const who = await person(`cloud-spec-${entry}`, true, 1201 + index)
+    const who = await person(`cloud-spec-${nonReuse ?? entry}`, true, 1201 + index)
     const { rows: [taskIdentity] } = await pool.query('SELECT "issuedIdentifier" FROM issues WHERE id=$1', [who.issueId])
     assert.equal(taskIdentity.issuedIdentifier, `CLOU-${1201 + index}`)
     // With custom Profiles present, nothing chooses one: both stages run with none.
@@ -943,6 +948,54 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         const sku = (size: 'small' | 'medium') => ({ provider: 'e2b', size })
         const producer = { ...original.agentDefinition, taskCompute: sku('medium') }
         try {
+          if (nonReuse) {
+            await setFixturePlacement(producer, { ...initial.run.agentDefinition, taskCompute: sku('medium') })
+            const { rows: [targetRepo] } = await pool.query<{ repoPath: string; remoteUrl: string }>(
+              'SELECT "repoPath","remoteUrl" FROM device_repos WHERE id=$1', [initial.run.deviceRepoId])
+            const { rows: [sourceRepo] } = await pool.query<{ repoPath: string; remoteUrl: string }>(
+              'SELECT "repoPath","remoteUrl" FROM device_repos WHERE id=$1', [plannerMachine.repoId])
+            assert.notEqual(initial.run.deviceRepoId, plannerMachine.repoId, 'the queue and held VM have separate repository rows')
+            assert.deepEqual(sourceRepo, targetRepo)
+            let restoreAlias = false
+            const unexpectedStart = mock.method(factoryAutomaticRuntime, 'start', async () => assert.fail('source compatibility is a read, not permission to start'))
+            try {
+              if (nonReuse === 'remote-alias') {
+                const bare = sourceRepo.remoteUrl.replace(/\.git$/, '')
+                const alias = bare === sourceRepo.remoteUrl ? `${bare}.git` : bare
+                assert.notEqual(alias, targetRepo.remoteUrl)
+                assert.equal(normalizeRepository(alias).key, targetRepo.repoPath)
+                await pool.query('UPDATE device_repos SET "remoteUrl"=$2 WHERE id=$1', [plannerMachine.repoId, alias])
+                restoreAlias = true
+              } else {
+                // Seed an older, normally scoped writable archive candidate, not
+                // a provider result. The actual picker skips the read-only plan.
+                const older = randomUUID()
+                await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","botId","agentId","deviceId","deviceRepoId",
+                  kind,status,prompt,"agentDefinition","createdAt","finishedAt")
+                  SELECT $1,"userId","workspaceId","issueId","botId","agentId","deviceId","deviceRepoId",
+                    'implement','succeeded','Previous writable fixture',$3,"createdAt"-interval '2 hours',"createdAt"-interval '1 hour'
+                  FROM agent_runs WHERE id=$2`, [older, planner, { harness: 'codex', readOnly: false, taskCompute: sku('small') }])
+                await pool.query(`INSERT INTO thread_machines ("runId","ownerId","workspaceId","issueId","botId","repoId","snapshotId","operationId",state,lifecycle)
+                  VALUES ($1,$2,$3,$4,$5,$6,'codex',$7,'ended','{"portableWorkspaceCapture":"ready"}')`,
+                [older, who.id, who.workspaceId, who.issueId, who.botId, plannerMachine.repoId, randomUUID()])
+                const { previousTaskComputeSource } = await import('../lib/cloud-computer/task-compute-provider')
+                const actual = await previousTaskComputeSource(pool, { ownerId: who.id, workspaceId: who.workspaceId,
+                  issueId: who.issueId, runId: implementationRunId, repositoryKey: targetRepo.repoPath })
+                assert.deepEqual([actual?.runId, actual?.size, actual?.capture], [older, 'small', 'ready'])
+              }
+              assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId), false,
+                'the existing park refusal owns a non-reuse path')
+              assert.equal(unexpectedStart.mock.callCount(), 0)
+              const refused = await specState(who)
+              assert.deepEqual([refused.run.status, refused.run.stopReason], ['failed', 'device_lost'], 'the unproven reuse keeps the stock refusal')
+              assert.deepEqual(await readMachine(implementationRunId), reservation)
+              assert.deepEqual(await readMachine(planner), lease)
+            } finally {
+              unexpectedStart.mock.restore()
+              if (restoreAlias) await pool.query('UPDATE device_repos SET "remoteUrl"=$2 WHERE id=$1', [plannerMachine.repoId, sourceRepo.remoteUrl])
+            }
+            return
+          }
           // Change only the synthetic frozen SKU inputs to the real picker.
           // No provider, commercial plan, or billing behavior is modeled.
           await setFixturePlacement(producer, { ...initial.run.agentDefinition, taskCompute: sku('small') })

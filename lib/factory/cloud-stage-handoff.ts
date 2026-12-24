@@ -114,6 +114,8 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
               try { await withDatabaseClient(client, () => factoryAutomaticRuntime.park(pool, actor, previousRunId, runId, client)) }
               catch (error) {
                 if (!waitsForNativePlanner || !(error instanceof PausedPredecessorMaintenance) || error.predecessorRunId !== previousRunId) throw error
+                const { selectsPausedPlannerForHandoff } = await import('../cloud-computer/thread-machines')
+                if (!await selectsPausedPlannerForHandoff(client, actor, current, error)) throw error
                 await client.query('ROLLBACK')
                 return { retryAt: error.retryAt }
               }
