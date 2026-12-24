@@ -31,8 +31,8 @@ export const pristineNativeThreadPlaceholderSql = `m.state='starting' AND m."end
       AND ${recoveryObservationSql}-ARRAY['observedStatus','observedStop','observedClosed','phase','reason','failures']='{}'::jsonb))
     ELSE false END)`
 
-export const retiredNativeThreadPlaceholderSql = `m.state='ended' AND m."endedAt" IS NOT NULL AND m."lifecycleAt" IS NULL
-  AND ${recoveryVersionSql}>0 AND NOT (m.lifecycle ?| ${recoveryClaimKeys}) AND (${unallocatedNativeThreadPlaceholderSql})`
+// A delayed observer can leave claim metadata on an ended, never-allocated row.
+export const retiredNativeThreadPlaceholderSql = `m.state='ended' AND m."endedAt" IS NOT NULL AND (${unallocatedNativeThreadPlaceholderSql})`
 
 export async function writeQueuedThreadPlaceholder(client: Pick<PoolClient, 'query'>,
   actor: { userId: string; workspaceId: string }, runId: string, runtimeBotId: string, sponsoredIssueId: string | null) {

@@ -82,7 +82,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   const { botRuntimeProvisioner } = await import('../lib/computer/auto-runtime')
   const { ensureBotRuntime } = await import('../lib/computer/bot-runtime')
   const { db, pool: appPool } = await import('../lib/db')
-  const observe = (client: PoolClient, statement: (text: string) => void | Promise<void>) => new Proxy(client, {
+  const observe = <T extends PgPool | PoolClient>(client: T, statement: (text: string) => void | Promise<void>) => new Proxy(client, {
     get(target, key) {
       if (key === 'query') return (...args: unknown[]) => {
         const first = args[0] as { text?: string } | string
@@ -1242,10 +1242,31 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
                 return { status: response.status, body: await response.json() }
               } finally { httpOwner = null; httpWorkspace = undefined }
             }
-            assert.deepEqual(await stopAtAnchor(), { status: 404, body: { error: 'runNotFound' } })
+            const refusedAnchor = { status: 404, body: { error: 'runNotFound' } }
+            assert.deepEqual(await stopAtAnchor(), refusedAnchor)
+            // A recovery callback selected earlier can claim after retirement.
+            // Lose its final write, leaving the real passive claim on old A.
+            const { reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+            const lostFinish = new Error('synthetic passive reconciliation write unavailable')
+            const noProvider = mock.fn(async () => assert.fail('passive reconciliation must not reach a provider'))
+            const observeOld = (database: PgPool, now: number) => reconcileThreadMachine(database, handoffActor, implementationRunId, {
+              now: () => now, provider: { info: noProvider, findCreated: noProvider },
+              park: noProvider, end: noProvider, acknowledgeStop: noProvider, stop: noProvider, recover: noProvider, settleAwake: noProvider,
+            })
+            await assert.rejects(observeOld(observe(appPool, text => {
+              if (text.startsWith("UPDATE thread_machines SET lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')")) throw lostFinish
+            }), Date.now()), error => error === lostFinish)
+            const { rows: [stranded] } = await pool.query<{ reconcileId: string | null; lifecycleAt: Date | null }>(`
+              SELECT lifecycle->>'reconcileId' AS "reconcileId","lifecycleAt" FROM thread_machines WHERE "runId"=$1`, [implementationRunId])
+            assert.ok(stranded?.reconcileId && stranded.lifecycleAt)
+            assert.deepEqual(await inspectQueue(), { ...retired, lifecycleAt: stranded.lifecycleAt })
+            assert.deepEqual(await stopAtAnchor(), refusedAnchor, 'stranded observer bookkeeping is not native custody or Stop authority')
             const afterStaleStop = (await specState(who)).run
             assert.deepEqual([afterStaleStop.id, afterStaleStop.status, afterStaleStop.stopRequestedAt], [next.run.id, 'queued', null],
               'interactive Stop on a hidden superseded anchor never reaches its visible replacement')
+            assert.equal(await observeOld(appPool, stranded.lifecycleAt.getTime() + 1), false)
+            assert.equal(noProvider.mock.callCount(), 0)
+            assert.deepEqual(await inspectQueue(), retired, 'stock passive reconciliation clears its expired claim without changing custody')
             assert.equal(await visibility(), true, 'Undo exposes only stopped history, not a new start')
             assert.equal(await replace(), true)
             assert.deepEqual(await inspectQueue(), { ...retired, deletedAt: null })
