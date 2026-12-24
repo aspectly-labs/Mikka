@@ -24,6 +24,7 @@ import { hasE2BRuntimeCredential } from '../secrets/e2b-owner-sql'
 import { RunModelMissingError } from './run-model'
 import { runCredentialSource, type RunApiKey } from '@/lib/run-credential-source'
 import { cloudTaskTarget } from './cloud-task-target'
+import { writeQueuedThreadPlaceholder } from './queued-thread-placeholder'
 import { isMachineSize, provisionableMachineSize } from '../cloud-computer/machine-pricing'
 import { hostedTaskEnabled, verifiedMachineQuota } from '../cloud-computer/sponsored-task'
 import { selectTaskProvider, taskComputeSku, taskMachinePlanLimit, TaskProviderAdmissionUnavailable } from '../cloud-computer/task-provider-admission'
@@ -299,7 +300,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true)`, [runId, push.publication.userId, push.publication.issueId, push.publication.scopeVersion, push.publication.issueTitle, push.publication.remoteUrl, push.publication.remoteKey, push.publication.identifier, push.publication.branch, push.publication.baseBranch])
     if (settings.pin) await client.query('UPDATE agent_runs SET "conversationPinnedAt"=clock_timestamp() WHERE id=$1', [runId])
     await client.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, input.botId, actor.workspaceId, actor.userId])
-    await client.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","snapshotId","operationId",state,"issueId") VALUES ($1,$2,$3,$4,$5,$6,'starting',$7) ON CONFLICT DO NOTHING`, [runId, actor.workspaceId, actor.userId, input.botId, frozen.taskMachine ? 'cloudflare-task-v1' : 'pending', randomUUID(), frozen.taskMachine ? input.issueId : null])
+    await writeQueuedThreadPlaceholder(client, actor, runId, input.botId, frozen.taskMachine ? input.issueId : null)
     await runListChanged(client, runId)
     await runChanged(client, runId)
     if (!existing) await client.query('COMMIT')
