@@ -20,7 +20,7 @@ export function currentApprovedCloudQueueSql(r: RunAlias) {
   )`
 }
 
-export function pristineNativeCloudQueueSql(r: RunAlias) {
+function pristineNativeCloudQueueSql(r: RunAlias) {
   return `EXISTS (
     SELECT 1 FROM computer_run_bindings b JOIN thread_machines m ON m."runId"=b."runId"
       AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId"
@@ -36,6 +36,7 @@ export function approvedEmptyCloudQueueSql(r: RunAlias) {
     AND ${r}."finishedAt" IS NULL AND ${r}."leaseExpiresAt" IS NULL
     AND ${r}."sessionId" IS NULL AND ${r}."deviceTokenId" IS NULL AND ${r}."worktreePath" IS NULL
     AND ${r}."retryOf" IS NULL AND ${r}."continuesRunId" IS NULL AND ${r}."questionContinuation" IS NULL
+    AND ${r}."agentDefinition"#>>'{taskMachine,provider}' IS DISTINCT FROM 'cloudflare'
     AND ${currentApprovedCloudQueueSql(r)} AND ${pristineNativeCloudQueueSql(r)}`
 }
 

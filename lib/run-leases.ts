@@ -448,7 +448,7 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
 export async function failUnclaimedCloudStart(actor: { userId: string; workspaceId: string }, runId: string, error: unknown, discardFork?: true): Promise<boolean> {
   const { RetainedTaskMachineUnavailable, TaskComputeUnavailable, TaskMachineOccupied, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
   const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')
-  if (error instanceof RetainedTaskMachineUnavailable ||
+  if (error instanceof ApprovedQueueStartRefused || error instanceof RetainedTaskMachineUnavailable ||
     (error instanceof ComputerError && error.status === 409 && error.message === 'Thread provisioning in progress' &&
       !(discardFork && error instanceof TaskMachineOccupied))) return false
   const provisionFailure = threadMachineStartFailure(error)

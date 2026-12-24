@@ -345,7 +345,8 @@ test('provider-selected task runs keep their pin and restore the same workspace 
     assert.equal((await row(next)).status, 'queued')
     assert.equal((await sourceAt(issueId)).rowCount, 0)
     await pool.query(`UPDATE coding_review_sessions SET "createdAt"=clock_timestamp()-interval '1 minute',"expiresAt"=clock_timestamp() WHERE id=$1`, [review])
-    assert.equal(await handoffFactoryCloudStage(pool, actor, first, next), true)
+    assert.equal(await handoffFactoryCloudStage(pool, actor, first, next, false, { before: Date.now() - 1 }), true,
+      'sponsored custody is not subject to the pristine approved native owner window')
     const pointer = (await sourceAt(issueId)).rows[0]
     assert.equal(pointer.sourceRunId, first)
     const restored = await row(next)

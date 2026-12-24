@@ -19,7 +19,10 @@ before(async () => {
     namedExports: { loadWorkspaceContext: async () => ({ workspace: { id: 'workspace-a' } }), requireWorkspace: async () => undefined, WorkspaceError },
   })
   mock.module(new URL('./thread-machines.ts', import.meta.url).href, {
-    namedExports: { threadMachineAction: async (_pool: unknown, _actor: unknown, runId: string, action: string) => { calls.push(action); return { runId, state: action } } },
+    namedExports: { threadMachineAction: async (_pool: unknown, _actor: unknown, runId: string, action: string, _fence?: unknown, interactiveEnd = false) => {
+      assert.equal(interactiveEnd, action === 'end', 'only the owner-facing End takes the interactive fence')
+      calls.push(action); return { runId, state: action }
+    } },
   })
   route = await import('../../app/api/threads/[runId]/machine/route')
 })

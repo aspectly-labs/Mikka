@@ -929,6 +929,9 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(frozen.agentDefinition.executionIdentity.billingAccount.model.ownerId, f.actor.userId)
     assert.deepEqual(await chooseCloudRunModel(pool, f.scope, current.agentId, 'claude_code', 'fixture-claude-a'),
       { error: 'machineUnavailable', reason: 'pickedUnavailable' }, 'an explicitly selected failed model is still refused')
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [queued.runId])
+    assert.deepEqual(await threadMachineAction(appPool, f.actor, queued.runId, 'resume'), { runId: queued.runId, state: 'running' },
+      'the approved-queue visibility rule must not alter an ordinary native reservation')
     assert.equal(networkAttempts, 0)
   })
 })

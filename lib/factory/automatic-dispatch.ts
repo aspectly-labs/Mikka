@@ -13,13 +13,15 @@ import { configureFactoryCheck } from './checks'
 import { profileFixedModel } from './agent-profile-definition'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { observeFactoryProfileDispatch } from './reconcile'
-import { FactoryError } from './contract'
+import { FactoryError, factoryFlowVersion } from './contract'
 import { notifyDeviceWork } from '../device-gateway-notify'
 import type { FactoryTask, createFactoryStore } from './store'
 import { assertRecoveredCheck, type FrozenFactoryCheck } from './check-start-recovery'
 import { candidateRecheckRound, candidateRecheckDispatchSource, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { withDatabaseClient } from '@/lib/db'
 import { codeReviewConfiguration } from '@/lib/code-review/settings-storage'
+
+class FactoryHandoffNotSent extends Error {}
 
 /** Provider I/O boundary; no model input selects these callbacks. */
 export const factoryAutomaticRuntime = {
@@ -32,8 +34,16 @@ export const factoryAutomaticRuntime = {
   // non-idempotent child workflow from its retried handoff step.
   start: async (actor: { userId: string; workspaceId: string }, runId: string, approvedQueueResumeBy?: number) => (await import('@/lib/run-leases')).startThreadMachine(actor, runId, false, approvedQueueResumeBy),
   enqueue: async (_pool: Pool, actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string) => {
-    const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
-    await start(factoryCloudStageHandoff, [actor, previousRunId, runId])
+    let mayHaveSent = false
+    try {
+      const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
+      // The SDK refuses a function without generated registration before any write.
+      mayHaveSent = !!(factoryCloudStageHandoff as typeof factoryCloudStageHandoff & { workflowId?: string }).workflowId
+      await start(factoryCloudStageHandoff, [actor, previousRunId, runId])
+    } catch (error) {
+      if (!mayHaveSent) throw new FactoryHandoffNotSent('Factory handoff was not sent', { cause: error })
+      throw error
+    }
   },
 }
 
@@ -245,7 +255,12 @@ export function automaticFactoryDispatch(pool: Pool) {
       // worker's device token; its request must not perform the next stage's
       // database work under that now-revoked device authority.
       try { await factoryAutomaticRuntime.enqueue(pool, actor, typeof _run.id === 'string' ? _run.id : null, result.runId) }
-      catch { await (await import('./cloud-stage-handoff')).failFactoryCloudStage(pool, actor, result.runId, 'Cloud stage handoff could not be queued') }
+      catch (error) {
+        const outcome = firstImplementation && factoryFlowVersion(task) === 2
+          ? error instanceof FactoryHandoffNotSent ? 'not_sent' : 'unconfirmed' : undefined
+        const ended = await (await import('./cloud-stage-handoff')).failFactoryCloudStage(pool, actor, result.runId, 'Cloud stage handoff could not be queued', outcome)
+        if (!ended && outcome === 'unconfirmed') console.warn('Factory handoff enqueue unconfirmed', { runId: result.runId })
+      }
     }
   })
 }

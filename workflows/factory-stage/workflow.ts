@@ -17,7 +17,7 @@ export async function factoryCloudStageHandoff(actor: { userId: string; workspac
     for (;;) {
       const now = Date.now()
       if (resumeBy !== undefined && now >= resumeBy) return
-      const window = resumeBy === undefined ? undefined : { before: resumeBy, retryAt: retryAt > now ? retryAt : undefined }
+      const window = { before: resumeBy ?? capAt, retryAt: resumeBy !== undefined && retryAt > now ? retryAt : undefined }
       const handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId, window)
       if (!handoff) return
       if (handoff === true) break
