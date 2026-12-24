@@ -67,6 +67,7 @@ export function fakeWorkflowRuntime(start = Date.UTC(2026, 10, 5)) {
     settle,
     created,
     pendingTimers: () => timers.length,
+    deadlines: () => timers.map(timer => timer.at),
   }
 }
 

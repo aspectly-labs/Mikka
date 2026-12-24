@@ -53,6 +53,7 @@ async function releaseOwnedCloudflareTaskMachine(...args:Parameters<typeof impor
   return (await import('../eve/cloudflare-task-bridge')).releaseOwnedCloudflareTaskMachine(...args)
 }
 import { factoryEventId } from '../factory/event-id'
+import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from '../factory/approved-cloud-queue-start'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
 import type { FactoryTask } from '../factory/store'
@@ -1027,20 +1028,21 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
   // Admission precedes even retained-machine connect/refresh. A refusal must
   // not acquire provisioning custody, rewrite its timer, or disturb an old VM.
   return withRunProjectResources(pool, run, async () => {
-    let resourceRefused = false
+    let startRefused = false
     const compute = admittedTaskCompute(run.agentDefinition)
     try {
       return await cloudStartupSpan('cloud.thread.ensure', cloudStartupRunAttributes(args[2]), async () => {
         if (!compute) throw new ComputerError(409, 'Task machine placement is unavailable')
         if (compute.provider === 'cloudflare') {
+          if (args[6] !== undefined) throw new ApprovedQueueStartRefused('owner_ended')
           if (args[5]) throw new ComputerError(409,'Cloudflare task images are release-bound')
           return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool,actor,runId)
         }
         return ensureThreadMachineInternal(...args)
       })
     } catch (error) {
-      resourceRefused = isProjectExecutionRefusal(error)
-      if (compute?.sku && !resourceRefused) {
+      startRefused = isProjectExecutionRefusal(error) || error instanceof ApprovedQueueStartRefused
+      if (compute?.sku && !startRefused) {
         const { CloudflareTaskProviderError } = await import('../eve/cloudflare-task-bridge')
         const unavailable = compute.provider === 'cloudflare'
           ? error instanceof CloudflareTaskProviderError && (error.status === 429 || error.status >= 500)
@@ -1057,7 +1059,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
       // Every admitted wake, including resume/replay/retained-stage adoption,
       // leaves the existing durable timer responsible if its request disappears.
       // The provisioning transaction already stored a deadline before E2B I/O.
-      if (!resourceRefused) {
+      if (!startRefused) {
         await pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()
           WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
             AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)`, [runId, actor.userId, actor.workspaceId])
@@ -1068,7 +1070,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
   })
 }
 
-async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false) {
+async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, approvedQueueResumeBy?: number) {
   z.uuid().parse(runId)
   let refreshDeadline = refreshRuntime ? Date.now() + 240_000 : undefined
   const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
@@ -1116,6 +1118,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
       WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r FOR SHARE OF repo`, [runId, actor.userId, actor.workspaceId])).rows[0]
     if (!run || !(refreshRuntime ? ['succeeded','failed','stopped','cancelled'] : ['queued', 'preparing', 'running', 'waiting_input']).includes(run.status)) throw new ComputerError(404, 'Thread unavailable')
+    await assertApprovedQueueMayStart(client, run, approvedQueueResumeBy)
     // The public preflight can precede a placement change. Recheck the locked
     // Run/target on this APP executor, borrowing its already-held WS lease.
     await assertRunProjectResources(client, { ...run, baseBranch: run.runBaseBranch })
@@ -1273,6 +1276,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       refreshDeadline = Date.now() + 240_000
       refreshBudget = budgetUntil(refreshDeadline)
     }
+    if (approvedQueueResumeBy !== undefined && Date.now() >= approvedQueueResumeBy) throw new ApprovedQueueStartRefused('owner_ended')
     // Persist the official template and operation ID before provider requests.
     await client.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
       lifecycle=(lifecycle-'pausedAt')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
@@ -1780,7 +1784,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     await workerBroker?.close().catch(() => undefined)
     // A placement change can invalidate the locked target after preflight.
     // No provisioning lease was acquired, so there is nothing to clean up.
-    if (isProjectExecutionRefusal(error) && !reservedStartLease) throw error
+    if ((isProjectExecutionRefusal(error) || error instanceof ApprovedQueueStartRefused) && !reservedStartLease) throw error
     if (runtimeRollback) {
       try { await runtimeRollback() } catch (rollbackError) { logRuntimeRefreshFailure(runId, 'rollback', rollbackError) }
     }

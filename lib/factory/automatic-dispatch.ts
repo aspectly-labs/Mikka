@@ -30,7 +30,7 @@ export const factoryAutomaticRuntime = {
   },
   // The durable Factory workflow owns its lifecycle; do not spawn a second,
   // non-idempotent child workflow from its retried handoff step.
-  start: async (actor: { userId: string; workspaceId: string }, runId: string) => (await import('@/lib/run-leases')).startThreadMachine(actor, runId, false),
+  start: async (actor: { userId: string; workspaceId: string }, runId: string, approvedQueueResumeBy?: number) => (await import('@/lib/run-leases')).startThreadMachine(actor, runId, false, approvedQueueResumeBy),
   enqueue: async (_pool: Pool, actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string) => {
     const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
     await start(factoryCloudStageHandoff, [actor, previousRunId, runId])

@@ -37,6 +37,7 @@ import { resolveRunOrigin } from '@/lib/run-origin'
 import { withRunWorkspace } from './run-completion'
 import { withProjectResourceLease } from './project-resources/store'
 import { assertRunProjectResources, isProjectExecutionRefusal } from './project-resources/run-lease'
+import { ApprovedQueueStartRefused } from './factory/approved-cloud-queue-start'
 
 
 // Run leases on the server (ADR 0012, decision 2026-11-17-2215). A claim's
@@ -391,9 +392,9 @@ async function moveToCloud(run: Run, cloud: CloudTarget, attempt: number, now: D
 }
 
 /** Provisions a queued cloud run; exact native continuation failures retain its original VM. */
-export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true) {
+export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true, approvedQueueResumeBy?: number) {
   try {
-    await (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, runId)
+    await (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, runId, undefined, undefined, false, approvedQueueResumeBy)
     if (startLifecycle) {
       const { start } = await import('workflow/api')
       const { threadMachineLifecycle } = await import('@/workflows/thread-machine/workflow')
@@ -404,6 +405,7 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
     // Resource withdrawal is not a failed VM provision. Preserve the queued
     // receipt and every retained machine/token; the durable handoff stops.
     if (isProjectExecutionRefusal(error)) return { state: 'unavailable' as const, reason: 'project_resources' as const }
+    if (error instanceof ApprovedQueueStartRefused) return { state: 'unavailable' as const, reason: error.reason }
     const { RetainedTaskMachineUnavailable } = await import('@/lib/cloud-computer/thread-machines')
     if (error instanceof RetainedTaskMachineUnavailable) return { state: 'unavailable' as const, reason: 'retained_runtime' as const }
     // A concurrent durable handoff owns this run's provisioning lease. Its

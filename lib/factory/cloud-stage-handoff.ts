@@ -12,11 +12,25 @@ import type { agentRuns } from '../db/schema'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
+import { THREAD_RESTORE_DAYS } from '../thread-lifecycle-owner'
+import { approvedEmptyCloudQueueSql, hiddenApprovedEmptyCloudQueueSql } from './approved-empty-cloud-queue'
+import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from './approved-cloud-queue-start'
 
 type Actor = { userId: string; workspaceId: string }
+export type RestoredQueueWindow = { before: number; retryAt?: number }
+
+async function approvedQueueDelay(pool: Pool, actor: Actor, runId: string) {
+  const { rows: [queue] } = await pool.query<{ deletedAt: Date | null }>(`SELECT r."deletedAt" FROM agent_runs r
+    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND (${approvedEmptyCloudQueueSql('r')})`,
+  [runId, actor.userId, actor.workspaceId])
+  if (!queue) return false
+  // A restore can win immediately after a blocked reservation. The caller
+  // must arm/reuse its hook and re-read without sleeping in that case.
+  return { restoreUntil: queue.deletedAt ? queue.deletedAt.getTime() + THREAD_RESTORE_DAYS * 86_400_000 : null }
+}
 
 /** Host-only durable work: never called inside the completed worker's request. */
-export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, providerContinuation = false) {
+export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, providerContinuation = false, window?: RestoredQueueWindow) {
   const { rows: [handoff] } = await pool.query(`SELECT r.status,to_jsonb(r) AS run,to_jsonb(previous) AS previous,to_jsonb(i) AS issue
     FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
@@ -27,13 +41,15 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
         WHERE a."runId"=r.id AND t."userId"=r."userId" AND t."issueId"=r."issueId" AND t.status='running')
         OR ($5::boolean AND NOT EXISTS (SELECT 1 FROM factory_attempts a WHERE a."runId" IN (r.id,$4::uuid))))
       AND r."stopRequestedAt" IS NULL
-      AND ((r.status='queued' AND r."deletedAt" IS NULL) OR (r.status IN ('preparing','running','waiting_input') AND r."leaseExpiresAt">now()
+      AND (r.status='queued' OR (r.status IN ('preparing','running','waiting_input') AND r."leaseExpiresAt">now()
         AND EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=r.id AND m."ownerId"=r."userId"
           AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId" AND m."issueId"=r."issueId"
           AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m.state='running' AND m."sandboxId" IS NOT NULL)))
       AND ($4::uuid IS NULL OR (previous."userId"=r."userId" AND previous."issueId"=r."issueId"
         AND previous.status IN ('succeeded','failed','stopped','cancelled')))`, [runId, actor.userId, actor.workspaceId, previousRunId, providerContinuation])
-  if (!handoff) return false // A cancelled, superseded or unowned handoff has no work.
+  if (!handoff || (window && Date.now() >= window.before)) return false
+  if (handoff.status === 'queued' && handoff.run.deletedAt)
+    return providerContinuation ? false : approvedQueueDelay(pool, actor, runId)
   if (providerContinuation) {
     const [{ providerContinuationLaunchMatches }, { mayCompleteIssue }] = await Promise.all([import('../run-provider-fallback'), import('../run-completion')])
     // The same lifecycle can serve a non-Factory provider continuation only
@@ -46,6 +62,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
   // A lost step response can replay after the worker claimed. Continue this
   // durable workflow's lifecycle without parking or bootstrapping active work.
   if (handoff.status !== 'queued') return true
+  if (window?.retryAt !== undefined) return { retryAt: window.retryAt }
   try {
     return await withRunProjectResources(pool, handoff.run, async () => {
       let archiveSource: { epoch: number; sandboxId: string } | undefined
@@ -57,9 +74,10 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             const { rows: [current] } = await client.query<typeof agentRuns.$inferSelect>(`SELECT r.* FROM agent_runs r
               JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
               WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND b."workspaceId"=r."workspaceId"
-                AND r."issueId"=$4 AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL FOR UPDATE OF r`,
+                AND r."issueId"=$4 AND r.status='queued' AND r."stopRequestedAt" IS NULL FOR UPDATE OF r`,
             [runId, actor.userId, actor.workspaceId, handoff.run.issueId])
-            if (!current) { await client.query('ROLLBACK'); return false }
+            if (current && !providerContinuation) await assertApprovedQueueMayStart(client, current, window?.before)
+            if (!current || current.deletedAt) { await client.query('ROLLBACK'); return false }
             await assertRunProjectResources(client, current)
             const destination = admittedTaskCompute(current.agentDefinition)?.sku
             if (destination && !current.retryOf && !current.questionContinuation) {
@@ -89,17 +107,21 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           finally { client.release() }
         }
       } catch (error) {
-        if (isProjectExecutionRefusal(error)) throw error
-        await failFactoryCloudStage(pool, actor, runId, 'Previous stage artifacts could not be retained')
-        return false
+        if (isProjectExecutionRefusal(error) || error instanceof ApprovedQueueStartRefused) throw error
+        if (window && Date.now() >= window.before) return false
+        const ended = await failFactoryCloudStage(pool, actor, runId, 'Previous stage artifacts could not be retained')
+        return ended || providerContinuation ? false : approvedQueueDelay(pool, actor, runId)
       }
       if (previousRunId && archiveSource) {
         const { parkThreadMachine } = await import('../cloud-computer/thread-machines')
         const parked = await parkThreadMachine(pool, actor, previousRunId, undefined, undefined, undefined, archiveSource)
         if (parked?.reviewHeldUntil) return { retryAt: parked.reviewHeldUntil }
       }
-      const started = await factoryAutomaticRuntime.start(actor, runId)
-      if (started?.state === 'unavailable' && started.reason === 'project_resources') return false
+      const started = await factoryAutomaticRuntime.start(actor, runId, window?.before)
+      if (started?.state === 'unavailable') {
+        if (started.reason === 'hidden') return providerContinuation ? false : approvedQueueDelay(pool, actor, runId)
+        if (started.reason === 'project_resources' || started.reason === 'owner_ended') return false
+      }
       // Native continuations and later stages retain the task's existing VM on
       // wake failure. Retry this durable step instead of discarding its history.
       if (started?.state === 'unavailable') throw new Error(started.reason === 'retained_runtime' ? 'Retained task machine unavailable'
@@ -107,6 +129,8 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
       return started?.state === 'running'
     })
   } catch (error) {
+    if (error instanceof ApprovedQueueStartRefused)
+      return error.reason === 'hidden' ? approvedQueueDelay(pool, actor, runId) : false
     if (isProjectExecutionRefusal(error)) return false
     throw error
   }
@@ -117,7 +141,8 @@ export async function failFactoryCloudStage(pool: Pool, actor: Actor, runId: str
     const { rows: [run] } = await tx.execute<Parameters<typeof runFinishedEvent>[0]>(sql`UPDATE agent_runs r
       SET status='failed',"stopReason"='device_lost',error=${message},"failureDetails"=${JSON.stringify(serverRunFailure(runId, new Date()))}::jsonb,
         "finishedAt"=now(),"updatedAt"=now()
-      WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status='queued' AND EXISTS (
+      WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status='queued'
+        AND NOT (${sql.raw(hiddenApprovedEmptyCloudQueueSql('r'))}) AND EXISTS (
         SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=${actor.workspaceId}) RETURNING r.*`)
     if (!run) return false
     await recordCoordinatorEvent(tx, runFinishedEvent(run))
@@ -127,4 +152,5 @@ export async function failFactoryCloudStage(pool: Pool, actor: Actor, runId: str
     return true
   })
   if (ended) await afterRunEnded(actor.userId, runId)
+  return ended
 }

@@ -34,6 +34,16 @@ beforeEach(() => {
   handOffThreadMachine.mock.mockImplementation(async () => {})
 })
 
+test('arming the existing token buffers a restore during the visibility re-read', async () => {
+  const { workflowWakes } = await import('../wake')
+  const token = wakeTokens.threadMachine('run-restore-between-arm-and-wait')
+  const until = workflowWakes(token)
+  assert.equal(await until.arm(), true)
+  fake.resume(token)
+  await until(fake.now() + FALLBACK)
+  assert.equal(fake.created.filter(key => key === token).length, 1)
+})
+
 test('an idle live machine is maintained at its deadlines: 13 passes in an hour where the 30 s loop made 120', async () => {
   const start = fake.now()
   const lifecycle = maintainUntilCap(actor, 'run-idle')
