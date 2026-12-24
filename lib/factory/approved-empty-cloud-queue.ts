@@ -34,6 +34,11 @@ export function currentApprovedCloudQueueSql(r: RunAlias) {
   return approvedCloudQueueReceiptSql(r, 'current')
 }
 
+/** Identify the original attempt without granting it current execution authority. */
+export function originalApprovedCloudQueueSql(r: RunAlias) {
+  return approvedCloudQueueReceiptSql(r, 'original')
+}
+
 function pristineNativeCloudQueueSql(r: RunAlias) {
   return `EXISTS (
     SELECT 1 FROM computer_run_bindings b JOIN thread_machines m ON m."runId"=b."runId"

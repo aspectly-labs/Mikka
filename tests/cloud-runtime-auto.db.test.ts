@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
-import type { Pool as PgPool } from 'pg'
+import type { Pool as PgPool, PoolClient } from 'pg'
 import type { StartOptions } from 'workflow/api'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedPersonalWorkspace } from './support/workspace-admin-db'
@@ -830,7 +830,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual([ready.task.stage, ready.task.status, ready.counts.executions, ready.counts.publications, ready.counts.approvals], ['spec', 'passed', 0, 0, 0])
     return ready
   }
-  for (const [index, entry] of ['coordinator', 'desktop', 'http', 'superseded', 'delayed', 'expired', 'closed', 'legacy-closed', 'not-sent', 'unconfirmed'].entries()) await t.test(`cloud needsSpec: ${entry} admission and approved queue lifecycle`, { timeout: 30_000 }, async t => {
+  for (const [index, entry] of ['coordinator', 'desktop', 'http', 'superseded', 'delayed', 'expired', 'closed', 'legacy-closed', 'cancel-race', 'not-sent', 'unconfirmed'].entries()) await t.test(`cloud needsSpec: ${entry} admission and approved queue lifecycle`, { timeout: 30_000 }, async t => {
     // The writable executor must receive its own branch; changing document
     // metadata after creation cannot rename the already issued CLOU-7.
     const who = await person(`cloud-spec-${entry}`, true, 1201 + index)
@@ -1003,6 +1003,72 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       t.after(() => { wakeTransport.resume = previousResume })
       const workflow = () => factoryCloudStageHandoff(handoffActor, previousRunId, implementationRunId)
       const visibility = () => apiLifecycle.restoreThread(apiOwner, implementationRunId)
+      if (entry === 'cancel-race') {
+        assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
+        assert.equal(await visibility(), true)
+        const [{ handoffFactoryCloudStage }, transactions] = await Promise.all([
+          import('../lib/factory/cloud-stage-handoff'), import('../lib/factory/transaction'),
+        ])
+        // Observe real APP queries; only delay Cancel's issue update while it owns the old Run.
+        const observe = (client: PoolClient, statement: (text: string) => void | Promise<void>) => new Proxy(client, {
+          get(target, key) {
+            if (key === 'query') return (...args: unknown[]) => {
+              const first = args[0] as { text?: string } | string
+              const before = statement(typeof first === 'string' ? first : first.text ?? '')
+              const execute = () => Reflect.apply(target.query, target, args)
+              return before ? before.then(execute) : execute()
+            }
+            const value = Reflect.get(target, key, target)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        })
+        const cancelReached = Promise.withResolvers<void>(), allowCancel = Promise.withResolvers<void>()
+        const cancelBinding = factoryBinding((await specState(who)).task)
+        const cancel = withFactoryBackgroundWorkspace(appPool, who.id, { kind: 'task', id: cancelBinding.taskId }, async () => {
+          const client = observe(await appPool.connect(), text => {
+            if (text.includes("UPDATE issues i SET status='canceled'")) { cancelReached.resolve(); return allowCancel.promise }
+          })
+          try {
+            await transactions.beginFactoryTransaction(client)
+            const canceled = await runtime.store.apply(who.id, cancelBinding, randomUUID(), { action: 'cancel', reason: 'Owner cancelled restored work' }, client)
+            await transactions.commitFactoryTransaction(client)
+            return canceled
+          } catch (error) { await transactions.rollbackFactoryTransaction(client); throw error }
+          finally { transactions.forgetFactoryTransaction(client); client.release() }
+        })
+        void cancel.catch(() => undefined)
+        const probedPool = (locks: string[]) => ({
+          query: appPool.query.bind(appPool),
+          connect: async () => observe(await appPool.connect(), text => {
+            const held = text.match(/FOR (UPDATE OF [tr]|SHARE OF i)\b/)?.[1]
+            if (held) locks.push(held)
+          }),
+        }) as unknown as PgPool
+        const startLocks: string[] = [], handoffLocks: string[] = [], checks: Promise<unknown>[] = []
+        const create = mock.method(threadMachineProvider, 'create', async () => assert.fail('cancelled owner cannot allocate'))
+        const connect = mock.method(threadMachineProvider, 'connect', async () => assert.fail('cancelled owner cannot adopt'))
+        t.after(() => { create.mock.restore(); connect.mock.restore() })
+        try {
+          await Promise.race([cancelReached.promise, cancel.then(() => assert.fail('Cancel did not reach its issue write'))])
+          const before = Date.now() + THREAD_MACHINE_LIFETIME_MS
+          checks.push(handoffFactoryCloudStage(probedPool(handoffLocks), handoffActor, previousRunId, implementationRunId, false, { before }))
+          checks.push(assert.rejects(ensureThreadMachine(probedPool(startLocks), handoffActor, implementationRunId, undefined, undefined, false, before), { reason: 'owner_ended' }))
+          void Promise.allSettled(checks)
+          await waitFor(() => startLocks.length > 0 && handoffLocks.length > 0, 'both original-owner paths reached their first lock')
+          assert.deepEqual([startLocks, handoffLocks], [['UPDATE OF t'], ['UPDATE OF t']], 'the same Factory Task fence precedes access to the issue on both clients')
+          allowCancel.resolve()
+          assert.equal((await cancel).task.status, 'cancelled')
+          assert.deepEqual(await Promise.all(checks), [false, undefined])
+          const order = ['UPDATE OF t', 'SHARE OF i', 'UPDATE OF r']
+          assert.deepEqual([startLocks, handoffLocks], [order, order])
+          const stopped = await inspectQueue()
+          assert.ok(stopped.stopRequestedAt)
+          assert.deepEqual({ ...stopped, stopRequestedAt: null }, custody, 'Cancel commits without a reservation or a second startup')
+          assert.equal(stageHandoffs.length, beforeHandoffs + 1)
+          assert.equal(create.mock.callCount() + connect.mock.callCount(), 0)
+        } finally { allowCancel.resolve(); await Promise.allSettled([cancel, ...checks]) }
+        return
+      }
       const issueRevoked = entry === 'closed' || entry === 'legacy-closed'
       if (entry === 'superseded' || entry === 'delayed' || entry === 'expired' || issueRevoked) {
         // Each original lifetime begins independently of other fake-clock scenarios.

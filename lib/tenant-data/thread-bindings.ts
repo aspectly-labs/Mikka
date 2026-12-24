@@ -2,8 +2,8 @@ import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts, issues } from '../db/schema'
-import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql } from '../factory/approved-empty-cloud-queue'
+import { agentRuns, factoryAttempts, factoryTasks, issues } from '../db/schema'
+import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql, originalApprovedCloudQueueSql } from '../factory/approved-empty-cloud-queue'
 
 const dialect = new PgDialect()
 type Owner = { ownerId: string; workspaceId: string }
@@ -108,11 +108,18 @@ export async function lockFactoryCloudDestination(q: Query, owner: Owner, runId:
       AND r."stopRequestedAt" IS NULL FOR UPDATE OF r`))[0]
 }
 
-/** Match the issue editor's lock before locking a Run for an approved start. */
-export function lockApprovedQueueIssue(q: Query, owner: Owner, runId: string) {
-  return scopedRows(q, sql`SELECT i.id FROM ${agentRuns} r
-    JOIN ${issues} i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId"
-    WHERE r.id=${runId} AND ${threadOwner(owner)} FOR SHARE OF i`)
+/** Cancel owns this Factory Task before touching the Run or its issue. The
+ * original Workflow must take that same Task fence before issue -> Run. */
+export async function lockApprovedQueueAuthority(q: Query, owner: Owner, runId: string) {
+  const [task] = await scopedRows<{ issueId: string }>(q, sql`SELECT t."issueId" FROM ${agentRuns} r
+    JOIN ${factoryAttempts} a ON a."runId"=r.id
+    JOIN ${factoryTasks} t ON t.id=a."taskId" AND t."attemptId"=a.id AND t."issueId"=r."issueId"
+      AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId"
+    WHERE r.id=${runId} AND ${threadOwner(owner)} AND (${sql.raw(originalApprovedCloudQueueSql('r'))}) FOR UPDATE OF t`)
+  if (!task) return false
+  const [issue] = await scopedRows(q, sql`SELECT i.id FROM ${issues} i
+    WHERE i.id=${task.issueId} AND i."workspaceId"=${owner.workspaceId} AND i."ownershipState"='bound' FOR SHARE OF i`)
+  return Boolean(issue)
 }
 
 /** The paired Machine lock proves its Workspace; keep stock historical Run

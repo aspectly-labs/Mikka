@@ -11,7 +11,7 @@ import { withDatabaseClient } from '../db'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
-import { lockApprovedQueueIssue, lockFactoryCloudDestination, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
+import { lockApprovedQueueAuthority, lockFactoryCloudDestination, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
 import { THREAD_RESTORE_DAYS } from '../thread-lifecycle-owner'
 import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql, hiddenApprovedEmptyCloudQueueSql } from './approved-empty-cloud-queue'
 import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from './approved-cloud-queue-start'
@@ -74,7 +74,8 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
           try {
             await client.query('BEGIN')
             const owner = { ownerId: actor.userId, workspaceId: actor.workspaceId }
-            if (resumeBy !== undefined) await lockApprovedQueueIssue(client, owner, runId)
+            if (resumeBy !== undefined && !await lockApprovedQueueAuthority(client, owner, runId))
+              throw new ApprovedQueueStartRefused('owner_ended')
             const current = await lockFactoryCloudDestination(client, owner, runId, handoff.run.issueId)
             if (current && !providerContinuation) await assertApprovedQueueMayStart(client, current, resumeBy)
             if (!current || current.deletedAt) { await client.query('ROLLBACK'); return false }

@@ -53,7 +53,7 @@ async function releaseOwnedCloudflareTaskMachine(...args:Parameters<typeof impor
   return (await import('../eve/cloudflare-task-bridge')).releaseOwnedCloudflareTaskMachine(...args)
 }
 import { factoryEventId } from '../factory/event-id'
-import { lockApprovedQueueIssue, lockThreadRunForEnd, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
+import { lockApprovedQueueAuthority, lockThreadRunForEnd, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
 import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from '../factory/approved-cloud-queue-start'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
@@ -1112,7 +1112,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
       unclaimedQuestionRecovery = await lockUnclaimedQuestionRuntimeRecovery(client, actor, runId)
     }
-    if (approvedQueueResumeBy !== undefined) await lockApprovedQueueIssue(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId)
+    if (approvedQueueResumeBy !== undefined && !await lockApprovedQueueAuthority(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId))
+      throw new ApprovedQueueStartRefused('owner_ended')
     const run = (await client.query(`SELECT r.*${refreshRuntime ? ',r."stopRequestedAt"::text AS "registrationStopRequestedAt"' : ''},r."baseBranch" AS "runBaseBranch",COALESCE(r."agentDefinition"->>'harness',agent.harness) AS "runHarness",b."workspaceId",b."botId" AS "runtimeBotId",repo."repoPath",repo."remoteUrl",repo."baseBranch",repo."verifyCommand"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       LEFT JOIN agents agent ON agent.id=r."agentId"
