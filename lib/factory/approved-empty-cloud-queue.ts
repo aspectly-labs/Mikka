@@ -43,15 +43,25 @@ function pristineNativeCloudQueueSql(r: RunAlias) {
   )`
 }
 
-/** The first executor from a persisted approval, not a retry or a Run with native custody. */
-export function approvedEmptyCloudQueueSql(r: RunAlias, scope: ApprovalScope = 'current') {
-  return `${r}.kind='implement' AND ${r}.status='queued' AND ${r}."stopRequestedAt" IS NULL
+function approvedUnstartedCloudRunSql(r: RunAlias, scope: ApprovalScope) {
+  return `${r}.kind='implement' AND ${r}.status='queued'
     AND ${r}."explicitStopRequested" IS FALSE AND ${r}."startedAt" IS NULL
     AND ${r}."finishedAt" IS NULL AND ${r}."leaseExpiresAt" IS NULL
     AND ${r}."sessionId" IS NULL AND ${r}."deviceTokenId" IS NULL AND ${r}."worktreePath" IS NULL
     AND ${r}."retryOf" IS NULL AND ${r}."continuesRunId" IS NULL AND ${r}."questionContinuation" IS NULL
     AND ${r}."agentDefinition"#>>'{taskMachine,provider}' IS DISTINCT FROM 'cloudflare'
-    AND ${approvedCloudQueueReceiptSql(r, scope)} AND ${pristineNativeCloudQueueSql(r)}`
+    AND ${approvedCloudQueueReceiptSql(r, scope)}`
+}
+
+/** The first executor from a persisted approval, not a retry or a Run with native custody. */
+export function approvedEmptyCloudQueueSql(r: RunAlias, scope: ApprovalScope = 'current') {
+  return `${r}."stopRequestedAt" IS NULL AND ${approvedUnstartedCloudRunSql(r, scope)} AND ${pristineNativeCloudQueueSql(r)}`
+}
+
+/** Only the owner epoch transaction can settle its already-fenced hidden Run.
+ * The caller's UPDATE must still prove that the exact machine has no custody. */
+export function supersededHiddenApprovedQueueSql(r: RunAlias) {
+  return `${r}."deletedAt" IS NOT NULL AND ${r}."stopRequestedAt" IS NOT NULL AND ${approvedUnstartedCloudRunSql(r, 'original')}`
 }
 
 export function hiddenApprovedEmptyCloudQueueSql(r: RunAlias) {

@@ -1108,15 +1108,35 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           await waitFor(() => clock.pendingTimers() >= timers + 3, 'existing owner saw Undo')
           assert.ok(clock.deadlines().slice(-3).every(at => at === reviewDeadline), 'Delete and Undo do not repin the original review deadline')
           assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
+          const hidden = await inspectQueue()
           const { continueActiveFactoryRequest } = await import('../lib/factory/request-epoch')
-          assert.equal(await continueActiveFactoryRequest(appPool, who.id, implementationRunId, 'Owner supplied a different request.'), true)
-          await owner
-          assert.equal(await visibility(), true, 'old history can still be restored without authorizing a start')
-          assert.notEqual((await specState(who)).task.attemptId, replies[0].binding.attemptId)
+          const request = 'Owner supplied a different request.'
+          const event = await ownerSpecRequest(who, request)
+          const replace = () => continueActiveFactoryRequest(appPool, who.id, implementationRunId, request, event)
+          const enqueue = factoryAutomaticRuntime.enqueue
+          factoryAutomaticRuntime.enqueue = threadMachines.enqueueDurable
+          try {
+            assert.deepEqual(await Promise.all([replace(), replace()]), [true, true])
+            await owner
+            const next = await specState(who)
+            const retired = await inspectQueue()
+            assert.ok(retired.stopRequestedAt && hidden.deletedAt)
+            assert.deepEqual({ ...retired, status: 'queued', state: 'starting', stopRequestedAt: null }, hidden,
+              'the authenticated epoch settles only old empty custody without changing its tombstone or receipts')
+            assert.deepEqual([retired.status, retired.state, retired.explicitStopRequested], ['stopped', 'ended', false])
+            assert.notEqual(next.task.attemptId, replies[0].binding.attemptId)
+            assert.deepEqual([next.task.id, next.task.status, next.run.status, next.run.continuesRunId, next.counts.executions, next.counts.runs],
+              [ready.task.id, 'running', 'queued', implementationRunId, 2, 3])
+            assert.deepEqual(stageHandoffs.at(-1), [handoffActor, implementationRunId, next.run.id])
+            assert.equal(await visibility(), true, 'Undo exposes only stopped history, not a new start')
+            assert.equal(await replace(), true)
+            assert.deepEqual(await inspectQueue(), { ...retired, deletedAt: null })
+            assert.deepEqual((await specState(who)).counts, next.counts, 'replay and Undo do not dispatch a third execution')
+          } finally { factoryAutomaticRuntime.enqueue = enqueue }
         }
         assert.ok(start.mock.calls.every(call => call.arguments[1] !== implementationRunId))
         assert.equal(clock.created.filter(key => key === token).length, 1)
-        assert.equal(stageHandoffs.length, beforeHandoffs + 1)
+        assert.equal(stageHandoffs.length, beforeHandoffs + (entry === 'superseded' ? 2 : 1))
         return
       }
       const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
