@@ -256,10 +256,6 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     const sourceEventId = await followup(old, 'Use the new request before the original executor starts.')
     const request = { issueId: old.issueId, sourceEventId, eventId: randomUUID(), rationale: 'Owner replacement' }
     if (entry === 'owner') {
-      // Run the real after-commit handoff explicitly below against this fixture's
-      // queue; no background configuration or external provider is needed.
-      const { MIKKA_FACTORY_LIFECYCLE_ENABLED: prior } = process.env
-      process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
       const { reconcileThreadMachine } = await import('../cloud-computer/thread-lifecycle')
       const claimed = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
       const observerPool = { query: async (text: string, values?: unknown[]) => {
@@ -284,8 +280,6 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
       } finally {
         release.resolve()
         await observer
-        if (prior === undefined) delete process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED
-        else process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = prior
       }
     } else await store.route(owner, request)
     const after = await read(old.runId)
