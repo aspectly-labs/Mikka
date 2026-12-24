@@ -805,7 +805,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   const normalSpecEntries = [
     ['coordinator', null], ['desktop', null], ['http', null],
     ['coordinator', 'remote-alias'], ['coordinator', 'older-writable-archive'],
-    ['coordinator', 'expired-lease'], ['coordinator', 'changed-custody'], ['coordinator', 'sibling-order'],
+    ['coordinator', 'expired-lease'], ['coordinator', 'changed-custody'],
+    ['coordinator', 'sibling-order'], ['coordinator', 'sibling-tie'], ['coordinator', 'sibling-ahead'],
   ] as const
   for (const [index, [entry, scenario]] of normalSpecEntries.entries()) await t.test(scenario ? `approved native handoff: ${scenario}`
     : `normal ${entry} cloud needsSpec starts a genuine plan without publication authority`, async () => {
@@ -910,7 +911,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       finally { park.release() }
       assert.equal((await readMachine(planner)).state, 'paused')
       let sibling: string | null = null
-      if (scenario === 'sibling-order') {
+      const siblingPriority = scenario === 'sibling-tie' ? 0 : scenario === 'sibling-ahead' ? 1 : null
+      if (scenario === 'sibling-order' || siblingPriority !== null) {
         const threadId = randomUUID(), deviceId = randomUUID(), repoId = randomUUID()
         sibling = randomUUID()
         // A normal sibling Fork has its own durable Thread, device and repo.
@@ -929,8 +931,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         [sibling, who.id, who.workspaceId, who.issueId, who.botId, repoId, deviceId, randomUUID(), `fixture-sibling-${sibling}`])
         await pool.query(`UPDATE thread_machines SET "lastActiveAt"=now()-interval '2 minutes' WHERE "runId"=$1`, [planner])
       }
-      // Pause the real maintenance writer only after it commits its lease. No
-      // refresh or handoff can contact a provider: the connect boundary is fake.
+      const siblingActivity = sibling && (await readMachine(sibling)).lastActiveAt
+      // The real maintenance writer commits before reaching the fake transport.
       let release!: () => void, entered!: () => void
       const held = new Promise<void>(resolve => { release = resolve })
       const connecting = new Promise<void>(resolve => { entered = resolve })
@@ -950,6 +952,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         const lease = await readMachine(planner)
         assert.equal(lease.state, 'paused')
         assert.ok(lease.workerLeaseId && lease.workerLeaseUntil.getTime() > Date.now())
+        if (siblingActivity) assert.ok(siblingActivity > lease.lastActiveAt, 'the stock park touch must supersede the old planner rank')
         factoryAutomaticRuntime.enqueue = threadMachines.enqueueDurable
         const replies = await Promise.all([
           withFactoryBackgroundWorkspace(pool, who.id, { kind: 'task', id: ready.task.id }, () => approve({ userId: who.id, sessionId }, approval)),
@@ -1040,7 +1043,12 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           }
           await setFixturePlacement(producer, { ...initial.run.agentDefinition, taskCompute: sku('medium') })
           const before = await specState(who)
-          if (scenario === 'expired-lease' || scenario === 'changed-custody') {
+          const exitSibling = async (id: string) => {
+            await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [id])
+            await recordNativeExit(id)
+          }
+          if (sibling && siblingPriority !== null) await exitSibling(sibling)
+          if (scenario === 'expired-lease' || scenario === 'changed-custody' || siblingPriority !== null) {
             const { PausedPredecessorMaintenance } = await import('../lib/cloud-computer/paused-predecessor-maintenance')
             const park = factoryAutomaticRuntime.park
             let observed: number | undefined
@@ -1059,10 +1067,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
                 if (scenario === 'expired-lease') {
                   await client.query('SELECT pg_sleep_until($1::timestamptz)', [new Date(error.retryAt + 50)])
                   assert.ok(Date.now() > error.retryAt)
-                } else {
+                } else if (scenario === 'changed-custody') {
                   const changed = await client.query(`UPDATE thread_machines SET "operationId"=$2,"workerLeaseId"=$3,epoch=epoch+1 WHERE "runId"=$1`,
                     [source, randomUUID(), randomUUID()])
                   assert.equal(changed.rowCount, 1, 'fixture advances the incarnation on the same executor before preview')
+                } else {
+                  const ranked = await client.query(`UPDATE thread_machines SET "lastActiveAt"=now()+$2::int*interval '1 millisecond'
+                    WHERE "runId"=$1`, [sibling, siblingPriority])
+                  assert.equal(ranked.rowCount, 1, 'the eligible running mark ties or outranks the hypothetical park')
                 }
                 observed = error.retryAt
                 throw error
@@ -1075,7 +1087,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
               assert.equal(start.mock.callCount(), 0)
               assert.deepEqual(await readMachine(implementationRunId), reservation)
               assert.deepEqual(await readMachine(planner), lease, 'the held preview did not publish any changes')
-              if (scenario === 'changed-custody') {
+              if (scenario !== 'expired-lease') {
                 assert.equal(result, false)
                 const refused = await specState(who)
                 assert.deepEqual([refused.run.status, refused.run.stopReason], ['failed', 'device_lost'])
@@ -1085,31 +1097,29 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
               assert.deepEqual(await specState(who), before)
             } finally { start.mock.restore(); interpose.mock.restore() }
           }
-          const siblingBefore = sibling && await readMachine(sibling)
           if (sibling) assert.equal(await retainThreadMachineForHandoff(appPool, actor, sibling, implementationRunId), false,
             'the real running-retention writer refuses a nonterminal Fork')
-          for (const afterObservation of [false, true]) {
-            if (afterObservation && sibling) {
-              assert.deepEqual(await readMachine(sibling), siblingBefore, 'preview leaves the running Fork alone')
-              await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [sibling])
-              await pool.query(`UPDATE thread_machines SET state='paused' WHERE "runId"=$1`, [sibling])
-              assert.ok((await readMachine(sibling)).lastActiveAt > lease.lastActiveAt, 'only actual park would rank the older planner first')
-            }
-            if (afterObservation) {
+          for (const step of sibling ? [0, 1, 2] : [0, 1]) {
+            if (sibling && step === 1) await exitSibling(sibling)
+            if (sibling && step === 2) await pool.query(`UPDATE thread_machines SET state='paused' WHERE "runId"=$1`, [sibling])
+            const siblingBefore = sibling && await readMachine(sibling)
+            if (step === 1) {
               await reconcileThreadMachine(appPool, actor, planner, { provider: { info: async sandboxId => {
                 assert.equal(sandboxId, lease.sandboxId)
                 return { state: 'paused', endAt: null }
               } } })
             }
             const maintained = await readMachine(planner)
-            if (afterObservation) assert.equal(maintained.lifecycle.phase, 'provisioning', 'stock lifecycle annotates but does not own the maintenance lease')
+            if (step > 0) assert.equal(maintained.lifecycle.phase, 'provisioning', 'stock lifecycle annotates but does not own the maintenance lease')
             assert.deepEqual([maintained.workerLeaseId, maintained.sandboxId], [lease.workerLeaseId, lease.sandboxId])
             assert.deepEqual(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId),
               { retryAt: lease.workerLeaseUntil.getTime() }, 'the compatible handoff waits for the exact maintenance lease')
             assert.deepEqual(await specState(who), before, 'the approved attempt stays queued without failure')
             assert.deepEqual(await readMachine(implementationRunId), reservation, 'the target does not acquire a worker lease')
             assert.deepEqual(await readMachine(planner), maintained, 'the original maintenance owner and sandbox stay untouched')
+            if (sibling) assert.deepEqual(await readMachine(sibling), siblingBefore, 'preview leaves the Fork untouched')
           }
+          if (sibling) await pool.query(`UPDATE thread_machines SET state='running' WHERE "runId"=$1`, [sibling])
         } finally { await setFixturePlacement(original.agentDefinition, initial.run.agentDefinition) }
       } finally {
         factoryAutomaticRuntime.enqueue = previousEnqueue
@@ -1123,7 +1133,11 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(implementation.task.id, ready.task.id)
       assert.equal(implementation.task.sourceEventId, ready.task.sourceEventId)
       assert.deepEqual([implementation.task.stage, implementation.task.status, implementation.counts.approvals, implementation.counts.executions, implementation.counts.runs], ['execute', 'running', 1, 1, sibling ? 3 : 2])
-      if (sibling) assert.deepEqual([(await readMachine(sibling)).state, (await readMachine(sibling)).sandboxId], ['paused', `fixture-sibling-${sibling}`])
+      if (sibling) {
+        const marked = await readMachine(sibling)
+        assert.deepEqual([marked.state, marked.sandboxId, marked.lifecycle.handoffRunId, marked.lastActiveAt],
+          ['running', `fixture-sibling-${sibling}`, implementationRunId, siblingActivity], 'the stock allocator marks the eligible Fork but does not rerank it')
+      }
       assert.notEqual(implementation.task.attemptId, ready.task.attemptId)
       assert.notEqual(implementation.run.id, planned.run.id)
       assert.equal(implementation.run.kind, 'implement')

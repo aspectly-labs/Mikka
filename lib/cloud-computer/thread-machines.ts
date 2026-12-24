@@ -527,9 +527,10 @@ const parkedActivityTimeSql = 'now()'
 type NativeAdoptionTarget = { issueId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }
 type NativeAdoptionCandidate = {
   runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
-  sandboxId: string; deviceId: string; repoId: string; operationId: string; workerLeaseId: string | null; workerLeaseUntil: Date | null
+  sandboxId: string; deviceId: string; repoId: string; operationId: string; matchesHeldLease?: boolean
   filesystemSnapshotId: string | null; snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
 }
+type RunningHandoffMark = Pick<NativeAdoptionCandidate, 'runId' | 'epoch' | 'sandboxId' | 'deviceId' | 'repoId' | 'operationId'>
 
 async function hasNativeAdoptionReview(client: PoolClient, actor: Actor, runId: string, issueId: string) {
   return (await client.query(`SELECT 1 FROM coding_review_sessions s
@@ -537,38 +538,43 @@ async function hasNativeAdoptionReview(client: PoolClient, actor: Actor, runId: 
   [issueId, actor.userId, actor.workspaceId, runId])).rowCount
 }
 
-async function runningNativeAdoptionSource(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget) {
+async function runningNativeAdoptionSources(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget, preview = false) {
   const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
-  const { rows: [running] } = await drizzle(client).execute<{ runId: string }>(sql`SELECT m."runId" FROM thread_machines m
+  const end = preview ? sql`FETCH FIRST 1 ROW WITH TIES` : sql`LIMIT 1`
+  const { rows } = await drizzle(client).execute<{ runId: string }>(sql`SELECT m."runId" FROM thread_machines m
     JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
     WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
       AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
       AND m.state='running' AND m."sandboxId" IS NOT NULL
-    ORDER BY m."lastActiveAt" DESC LIMIT 1`)
-  return running
+    ORDER BY m."lastActiveAt" DESC ${end}`)
+  return rows
 }
 
-/** Preview uses the same eligibility and ordering as actual adoption. It can
- * consider only the held source lease already observed by the caller. It
- * takes no locks or custody and requires an unambiguous winner. */
+/** The read-only preview ranks the exact locked planner after its known
+ * park touch and any stock running mark without mutating either row. */
 async function rankedNativeAdoptionSources(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget,
-  templateKind: CloudTemplateKind, maintenance?: PausedPredecessorMaintenance) {
+  templateKind: CloudTemplateKind, preview?: { maintenance: PausedPredecessorMaintenance; marks: RunningHandoffMark[] }) {
   const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
-  const held = maintenance ? sql`(m."runId"=${maintenance.predecessorRunId} AND m.state='paused'
+  const maintenance = preview?.maintenance, deadline = maintenance && new Date(maintenance.retryAt)
+  if (deadline && !Number.isFinite(deadline.getTime())) return []
+  const held = maintenance && deadline ? sql`(m."runId"=${maintenance.predecessorRunId} AND m.state='paused'
     AND m."sandboxId"=${maintenance.fence.sandboxId} AND m."operationId"=${maintenance.fence.operationId}
     AND m.epoch=${maintenance.fence.epoch} AND m."workerLeaseId"=${maintenance.fence.workerLeaseId}
-    AND date_trunc('milliseconds',m."workerLeaseUntil")=${new Date(maintenance.retryAt).toISOString()}::timestamptz)` : null
-  // Compare as after the ordinary park, but only for the exact locked source.
+    AND date_trunc('milliseconds',m."workerLeaseUntil")=${deadline.toISOString()}::timestamptz)` : null
+  const marks = preview?.marks.map(m => sql`(m."runId"=${m.runId} AND m."sandboxId"=${m.sandboxId} AND m."operationId"=${m.operationId}
+    AND m.epoch=${m.epoch} AND m."repoId"=${m.repoId} AND m."deviceId"=${m.deviceId})`)
+  const marked = marks?.length ? sql` OR (m.state='running' AND (${sql.join(marks, sql` OR `)}))` : sql``
   const activity = held ? sql`CASE WHEN ${held} THEN ${sql.raw(parkedActivityTimeSql)} ELSE m."lastActiveAt" END` : sql`m."lastActiveAt"`
+  const proof = held ? sql`, ${held} IS TRUE AS "matchesHeldLease"` : sql``
   const end = held ? sql`FETCH FIRST 1 ROW WITH TIES` : sql`LIMIT 1 FOR UPDATE OF m`
-  const { rows } = await drizzle(client).execute<NativeAdoptionCandidate>(sql`SELECT m.* FROM thread_machines m
+  const { rows } = await drizzle(client).execute<NativeAdoptionCandidate>(sql`SELECT m.*${proof} FROM thread_machines m
       JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
     WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
       AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
       AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=${runId}::text
         AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
-        AND COALESCE(${sql.raw(jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil'))},0)<=extract(epoch FROM clock_timestamp())*1000))
+        AND COALESCE(${sql.raw(jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil'))},0)<=extract(epoch FROM clock_timestamp())*1000)${marked})
       AND NOT (m.lifecycle ? 'portableWorkspaceRestorePending')
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()${held ? sql` OR ${held}` : sql``}) AND m."sandboxId" IS NOT NULL AND m."deviceId" IS NOT NULL
       AND r.status IN ('succeeded','failed','stopped','cancelled')
@@ -629,18 +635,15 @@ export async function selectsPausedPlannerForHandoff(client: PoolClient, actor: 
   const run = { ...target, ...repository, issueId: target.issueId }
   if ((await nativeTaskSourcePlan(client, actor, target.id, run, compute, true)).requiredPortableSource) return false
   if (await hasNativeAdoptionReview(client, actor, target.id, run.issueId)) return false
-  // A running sibling that the stock preflight would refuse does not displace
-  // a paused source. Do not preview the effects of a viable running transfer.
-  const running = await runningNativeAdoptionSource(client, actor, target.id, run)
-  if (running && await runningHandoffCandidate(client, actor, running.runId, target.id, false)) return false
-  const [selected, competing] = await rankedNativeAdoptionSources(client, actor, target.id, run, kind, maintenance)
-  const fence = maintenance.fence
-  // Park proved this lease was live under the same locks. Natural expiry
-  // changes when the workflow retries, not the identity of the held source.
-  return !competing && selected?.runId === maintenance.predecessorRunId && selected.state === 'paused' &&
-    selected.sandboxId === fence.sandboxId && selected.operationId === fence.operationId && selected.epoch === fence.epoch &&
-    selected.workerLeaseId === fence.workerLeaseId && selected.workerLeaseUntil?.getTime() === maintenance.retryAt &&
-    Boolean(await retainedNativeDeviceIdle(client, actor, target.id, selected.deviceId))
+  const marks: RunningHandoffMark[] = []
+  for (const running of await runningNativeAdoptionSources(client, actor, target.id, run, true)) {
+    const mark = await runningHandoffCandidate(client, actor, running.runId, target.id, false)
+    if (mark === 'fence-review') return false
+    if (mark) marks.push(mark) // Marking does not touch the actual rank timestamp.
+  }
+  const [selected, competing] = await rankedNativeAdoptionSources(client, actor, target.id, run, kind, { maintenance, marks })
+  // PG evaluates the exact lease proof; raw Drizzle timestamps are strings.
+  return !competing && selected?.matchesHeldLease === true && Boolean(await retainedNativeDeviceIdle(client, actor, target.id, selected.deviceId))
 }
 
 /**
@@ -659,7 +662,7 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
   if (await hasNativeAdoptionReview(client, actor, runId, run.issueId)) throw new RetainedTaskMachineUnavailable()
   // A person can continue immediately after the terminal receipt, before the
   // lifecycle parks the VM. Keep the existing locked transfer for that path.
-  const running = await runningNativeAdoptionSource(client, actor, runId, run)
+  const [running] = await runningNativeAdoptionSources(client, actor, runId, run)
   if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
   const [previous] = await rankedNativeAdoptionSources(client, actor, runId, run, templateKind)
   if (!previous) {
@@ -692,7 +695,7 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
 
 /** Shared preflight for actual running retention and the read-only preview. */
 async function runningHandoffCandidate(client: PoolClient, actor: Actor, runId: string, nextRunId: string,
-  lockRows: boolean): Promise<{ deviceId: string } | 'fence-review' | null> {
+  lockRows: boolean): Promise<RunningHandoffMark | 'fence-review' | null> {
     const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
     SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
@@ -706,7 +709,7 @@ async function runningHandoffCandidate(client: PoolClient, actor: Actor, runId: 
             AND b."ownerId"=r."userId" AND b."workspaceId"=${actor.workspaceId})
       ${lockRows ? sql`FOR UPDATE OF r` : sql``}`)
     if (!run) return null
-    const { rows: [machine] } = await client.query(`SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
+    const { rows: [machine] } = await client.query<NativeAdoptionCandidate>(`SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
       AND "snapshotId"<>'cloudflare-task-v1' AND state='running' AND "sandboxId" IS NOT NULL AND ("workerLeaseUntil" IS NULL OR "workerLeaseUntil"<=now())
       AND COALESCE(lifecycle->>'phase','') IN ('','created','resumed','active','handoff')
       AND COALESCE(${jsonbSafeDoubleSql('lifecycle', 'reconcileUntil')},0)<=extract(epoch FROM clock_timestamp())*1000
