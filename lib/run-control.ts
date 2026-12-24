@@ -11,6 +11,7 @@ import { notifyDeviceWork } from './device-gateway-notify'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
 import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
+import { approvedEmptyCloudQueueSql } from './factory/approved-empty-cloud-queue'
 
 export type RunControlDatabase = Pick<typeof db, 'transaction'>
 export type RunMessageWriter = Pick<typeof db, 'select' | 'insert'>
@@ -70,9 +71,15 @@ export async function stopOwnedRun(database: RunControlDatabase, userId: string,
   let wake: string | null = null
   await database.transaction(async tx => {
     const [run] = await tx.select({ id: agentRuns.id, status: agentRuns.status, pauseReason: agentRuns.pauseReason,
-      stopRequestedAt: agentRuns.stopRequestedAt, deviceId: agentRuns.deviceId, workspaceId: agentRuns.workspaceId })
+      stopRequestedAt: agentRuns.stopRequestedAt, deviceId: agentRuns.deviceId, workspaceId: agentRuns.workspaceId,
+      deletedAt: agentRuns.deletedAt })
       .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId))).limit(1).for('update')
     if (!run || !UNFINISHED_RUN_STATUSES.some(status => status === run.status)) throw new ActionFailureError('runNotFound')
+    // An old Stop click cannot poison a reversible deletion. This guard does
+    // not intercept allocated-machine ownership or authenticated replacement.
+    if (explicitStopRequested && run.deletedAt && run.status === 'queued' && !run.stopRequestedAt &&
+      (await tx.execute(sql`SELECT 1 FROM agent_runs r WHERE r.id=${runId} AND r."userId"=${userId}
+        AND (${sql.raw(approvedEmptyCloudQueueSql('r'))})`)).rowCount) throw new ActionFailureError('runNotFound')
     const now = new Date()
     // A queued cloud run with a thread_machines binding may already hold (or be acquiring) a
     // sandbox. Ending it here would skip machine release, so it keeps the stop-request path

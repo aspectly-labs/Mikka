@@ -898,6 +898,43 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(stageHandoffs.length, beforeHandoffs + 1, 'approval queues one durable host handoff, including concurrent replay')
       const [handoffActor, previousRunId, implementationRunId] = stageHandoffs.at(-1)!
       assert.equal(previousRunId, result.runId)
+
+      // Check both real owner stores before the Workflow consumes its queue.
+      // This does not claim yet that an already-waiting Workflow survives Delete.
+      const [{ deleteThread: deleteOwned, restoreThread: restoreOwned }, apiLifecycle,
+        { tokenWorkspace }, { db }, { stopOwnedRun }] = await Promise.all([
+        import('../lib/thread-lifecycle-owner'), import('../lib/thread-lifecycle'),
+        import('../lib/tokens/principal'), import('../lib/db'), import('../lib/run-control'),
+      ])
+      const ownership = { ownerId: who.id, workspaceId: who.workspaceId, runId: implementationRunId }
+      const apiOwner = { id: who.id, [tokenWorkspace]: who.workspaceId }
+      const dispatchKey = randomUUID()
+      await pool.query('UPDATE agent_runs SET "dispatchKey"=$2 WHERE id=$1', [implementationRunId, dispatchKey])
+      const inspectQueue = async () => (await pool.query(`SELECT r.status,r."deletedAt",r."stopRequestedAt",
+        r."explicitStopRequested",r."dispatchKey",r."dispatchFingerprint",r.thread_id AS "threadId",m."operationId",m."lifecycleAt",m.epoch,m.state
+        FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [implementationRunId])).rows[0]
+      const custody = await inspectQueue()
+      assert.deepEqual([custody.status, custody.deletedAt, custody.stopRequestedAt, custody.state], ['queued', null, null, 'starting'])
+      assert.equal(custody.dispatchKey, dispatchKey)
+      assert.ok(custody.dispatchFingerprint)
+      assert.equal(await deleteOwned(appPool, { ...ownership, workspaceId: randomUUID() }), null)
+      assert.equal(await apiLifecycle.deleteThread({ ...apiOwner, id: 'foreign-owner' }, implementationRunId), null)
+      for (const transport of ['owner', 'api'] as const) {
+        if (transport === 'owner') {
+          const removed = await deleteOwned(appPool, ownership)
+          assert.ok(removed && removed !== 'working')
+          assert.equal(removed.threadId, custody.threadId)
+        } else assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
+        const hidden = await inspectQueue()
+        assert.ok(hidden.deletedAt, transport)
+        assert.deepEqual({ ...hidden, deletedAt: null }, custody, transport + ' preserves the queue, deadline and receipts')
+        await assert.rejects(stopOwnedRun(db, who.id, implementationRunId, true), { code: 'runNotFound' })
+        assert.equal(await restoreOwned(appPool, { ...ownership, ownerId: 'foreign-owner' }), null)
+        const restored = transport === 'owner' ? await restoreOwned(appPool, ownership) : await apiLifecycle.restoreThread(apiOwner, implementationRunId)
+        assert.ok(restored)
+        assert.deepEqual(await inspectQueue(), custody, transport + ' restores visibility only')
+      }
+      assert.equal(stageHandoffs.length, beforeHandoffs + 1, 'no replacement Workflow')
       const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
       assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId), true, 'the normal host handoff starts the fresh executor after approval commits')
       const implementation = await specState(who)
@@ -920,6 +957,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         ownerId: who.id, workspaceId: who.workspaceId, botId: who.botId, issueId: who.issueId,
         deviceId: plannerMachine.deviceId, repoId: plannerMachine.repoId, sandboxId: plannerMachine.sandboxId, state: 'running',
       }, 'the executor owns this same task runtime after the real handoff')
+      assert.equal(await deleteOwned(appPool, ownership), 'working', 'a queued Run with allocated custody is not reversible')
       const tokens = (await pool.query('SELECT id,"revokedAt" FROM device_tokens WHERE "boundDeviceId"=$1', [plannerMachine.deviceId])).rows
       assert.ok(tokens.find(token => token.id === plannerMachine.tokenId)?.revokedAt, 'the planner worker credential is revoked')
       const activeTokens = tokens.filter(token => token.revokedAt === null)
