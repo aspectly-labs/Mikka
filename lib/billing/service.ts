@@ -226,7 +226,7 @@ export async function applyStripeEvent(raw: unknown, options: PointsWebhookOptio
   const inserted = await db.transaction(async tx => {
     const inserted = await tx.insert(stripeWebhookEvents).values({ id: event.id, type: event.type }).onConflictDoNothing().returning({ id: stripeWebhookEvents.id })
     if (!inserted.length) return false
-    await applyPointsEvent(tx, event.type, event.data.object, options)
+    await applyPointsEvent(tx, event.type, event.data.object, options, raw)
     await applyPlanRefundEvent(tx, event, options)
     await applySubscriptionEvent(tx, event, options)
     return true

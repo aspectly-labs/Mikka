@@ -20,6 +20,8 @@ const optionalHttpUrl = z.preprocess(
   z.url({ protocol: /^https?$/ }).optional(),
 )
 
+export const stripeProductIdSchema = z.string().trim().regex(/^prod_[A-Za-z0-9_]+$/)
+
 export const serverEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).optional(),
   MIKKA_EDITION: z.preprocess(
@@ -45,6 +47,7 @@ export const serverEnvSchema = z.object({
   STRIPE_PRO_RESOURCE_PRICE_ID: optionalNonEmpty,
   STRIPE_TEAM_RESOURCE_PRICE_ID: optionalNonEmpty,
   STRIPE_ENTERPRISE_RESOURCE_PRICE_ID: optionalNonEmpty,
+  STRIPE_POINTS_PRODUCT_ID: stripeProductIdSchema.optional(),
   STRIPE_WEBHOOK_SECRET: optionalNonEmpty,
   LITELLM_BASE_URL: optionalHttpUrl,
   E2B_API_KEY: optionalNonEmpty,
@@ -72,6 +75,7 @@ export function parseServerEnv(env: EnvMap = runtimeEnv()): ServerEnv {
     STRIPE_PRO_RESOURCE_PRICE_ID: env.STRIPE_PRO_RESOURCE_PRICE_ID,
     STRIPE_TEAM_RESOURCE_PRICE_ID: env.STRIPE_TEAM_RESOURCE_PRICE_ID,
     STRIPE_ENTERPRISE_RESOURCE_PRICE_ID: env.STRIPE_ENTERPRISE_RESOURCE_PRICE_ID,
+    STRIPE_POINTS_PRODUCT_ID: env.STRIPE_POINTS_PRODUCT_ID,
     STRIPE_WEBHOOK_SECRET: env.STRIPE_WEBHOOK_SECRET,
     LITELLM_BASE_URL: env.LITELLM_BASE_URL,
     E2B_API_KEY: env.E2B_API_KEY,
