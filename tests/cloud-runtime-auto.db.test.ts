@@ -847,6 +847,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual([ready.task.stage, ready.task.status, ready.counts.executions, ready.counts.publications, ready.counts.approvals], ['spec', 'passed', 0, 0, 0])
     return ready
   }
+  const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
   for (const [index, entry] of ['coordinator', 'desktop', 'http', 'superseded', 'delayed', 'expired', 'closed', 'legacy-closed', 'cancel-race', 'not-sent', 'unconfirmed'].entries()) await t.test(`cloud needsSpec: ${entry} admission and approved queue lifecycle`, { timeout: 30_000 }, async t => {
     // The writable executor must receive its own branch; changing document
     // metadata after creation cannot rename the already issued CLOU-7.
@@ -994,14 +995,13 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [implementationRunId])).rows[0]
       const custody = await inspectQueue()
       if (enqueueFault) {
-        assert.deepEqual(sends, entry === 'not-sent' ? [] : ['create', 'queue'])
+        const expected = entry === 'not-sent' ? ['failed', 'Cloud stage handoff could not be queued', []] : ['queued', null, ['create', 'queue']]
+        assert.deepEqual([custody.status, custody.error, sends], expected)
         assert.ok(custody.deletedAt)
         assert.equal(custody.stopRequestedAt, null)
-        assert.equal(custody.status, entry === 'not-sent' ? 'failed' : 'queued')
-        assert.equal(custody.error, entry === 'not-sent' ? 'Cloud stage handoff could not be queued' : null)
         assert.equal(await apiLifecycle.restoreThread(apiOwner, implementationRunId), true)
-        assert.equal((await inspectQueue()).status, custody.status, 'Undo never silently retries an unconfirmed or refused enqueue')
-        assert.equal(stageHandoffs.length, beforeHandoffs + 1)
+        assert.deepEqual([(await inspectQueue()).status, stageHandoffs.length], [custody.status, beforeHandoffs + 1],
+          'Undo never silently retries an unconfirmed or refused enqueue')
         return
       }
       assert.deepEqual([custody.status, custody.deletedAt, custody.stopRequestedAt, custody.state], ['queued', null, null, 'starting'])
@@ -1023,33 +1023,25 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       if (entry === 'cancel-race') {
         assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
         assert.equal(await visibility(), true)
-        const [{ handoffFactoryCloudStage }, transactions] = await Promise.all([
-          import('../lib/factory/cloud-stage-handoff'), import('../lib/factory/transaction'),
+        const [{ createFactoryStore }, { factoryAuthorize }, { syncFactoryPresentation }] = await Promise.all([
+          import('../lib/factory/store'), import('../lib/factory/authorize'), import('../lib/factory/stage-progress'),
         ])
-        // Observe real APP queries; only delay Cancel's issue update while it owns the old Run.
         const cancelReached = Promise.withResolvers<void>(), allowCancel = Promise.withResolvers<void>()
-        const cancelBinding = factoryBinding((await specState(who)).task)
-        const cancel = withFactoryBackgroundWorkspace(appPool, who.id, { kind: 'task', id: cancelBinding.taskId }, async () => {
-          const client = observe(await appPool.connect(), text => {
-            if (text.includes("UPDATE issues i SET status='canceled'")) { cancelReached.resolve(); return allowCancel.promise }
-          })
-          try {
-            await transactions.beginFactoryTransaction(client)
-            const canceled = await runtime.store.apply(who.id, cancelBinding, randomUUID(), { action: 'cancel', reason: 'Owner cancelled restored work' }, client)
-            await transactions.commitFactoryTransaction(client)
-            return canceled
-          } catch (error) { await transactions.rollbackFactoryTransaction(client); throw error }
-          finally { transactions.forgetFactoryTransaction(client); client.release() }
+        const cancelPool = observedPool(text => {
+          if (text.includes("UPDATE issues i SET status='canceled'")) { cancelReached.resolve(); return allowCancel.promise }
         })
+        const cancelBinding = factoryBinding((await specState(who)).task)
+        const cancelStore = createFactoryStore(cancelPool, factoryAuthorize, who.botId, { onTransition: syncFactoryPresentation })
+        const cancel = withFactoryBackgroundWorkspace(appPool, who.id, { kind: 'task', id: cancelBinding.taskId, botId: who.botId },
+          () => cancelStore.apply(who.id, cancelBinding, randomUUID(), { action: 'cancel', reason: 'Owner cancelled restored work' }))
         void cancel.catch(() => undefined)
         const probedPool = (locks: string[]) => observedPool(text => {
           const held = text.match(/FOR (UPDATE OF [tr]|SHARE OF i)\b/)?.[1]
           if (held) locks.push(held)
         })
         const startLocks: string[] = [], handoffLocks: string[] = [], checks: Promise<unknown>[] = []
-        const create = mock.method(threadMachineProvider, 'create', async () => assert.fail('cancelled owner cannot allocate'))
-        const connect = mock.method(threadMachineProvider, 'connect', async () => assert.fail('cancelled owner cannot adopt'))
-        t.after(() => { create.mock.restore(); connect.mock.restore() })
+        const create = t.mock.method(threadMachineProvider, 'create', async () => assert.fail('cancelled owner cannot allocate'))
+        const connect = t.mock.method(threadMachineProvider, 'connect', async () => assert.fail('cancelled owner cannot adopt'))
         try {
           await Promise.race([cancelReached.promise, cancel.then(() => assert.fail('Cancel did not reach its issue write'))])
           const before = Date.now() + THREAD_MACHINE_LIFETIME_MS
@@ -1059,15 +1051,13 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           await waitFor(() => startLocks.length > 0 && handoffLocks.length > 0, 'both original-owner paths reached their first lock')
           assert.deepEqual([startLocks, handoffLocks], [['UPDATE OF t'], ['UPDATE OF t']], 'the same Factory Task fence precedes access to the issue on both clients')
           allowCancel.resolve()
-          assert.equal((await cancel).task.status, 'cancelled')
-          assert.deepEqual(await Promise.all(checks), [false, undefined])
+          assert.deepEqual([(await cancel).task.status, ...await Promise.all(checks)], ['cancelled', false, undefined])
           const order = ['UPDATE OF t', 'SHARE OF i', 'UPDATE OF r']
           assert.deepEqual([startLocks, handoffLocks], [order, [...order, 'UPDATE OF r']])
           const stopped = await inspectQueue()
           assert.ok(stopped.stopRequestedAt)
           assert.deepEqual({ ...stopped, stopRequestedAt: null }, custody, 'Cancel commits without a reservation or a second startup')
-          assert.equal(stageHandoffs.length, beforeHandoffs + 1)
-          assert.equal(create.mock.callCount() + connect.mock.callCount(), 0)
+          assert.deepEqual([stageHandoffs.length, create.mock.callCount(), connect.mock.callCount()], [beforeHandoffs + 1, 0, 0])
         } finally { allowCancel.resolve(); await Promise.allSettled([cancel, ...checks]) }
         return
       }
@@ -1080,7 +1070,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         // A real persisted review lease fixes the earliest cross-size handoff,
         // independently of the Workflow cap and the visibility Undo window.
         const lease = randomUUID()
-        let reviewDeadline: number | undefined
+        let reviewDeadline: number | null = null
         if (entry !== 'expired') {
           await recordNativeExit(result.runId!)
           const { size } = (await specState(who)).run.agentDefinition.taskCompute
@@ -1092,20 +1082,17 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             FROM thread_machines m WHERE m."runId"=$2 RETURNING "expiresAt"`, [lease, previousRunId, plannerMachine.tokenId, '1'.repeat(64), sessionId])
           reviewDeadline = review.expiresAt.getTime()
           const { Sandbox } = await import('e2b')
-          const pause = mock.method(Sandbox, 'pause', async () => assert.fail('the live review lease must block provider pause'))
-          t.after(() => pause.mock.restore())
+          t.mock.method(Sandbox, 'pause', async () => assert.fail('the live review lease must block provider pause'))
           t.after(async () => { await pool.query('DELETE FROM coding_review_sessions WHERE id=$1', [lease]) })
         } else assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
         await clock.advanceTo(Date.now())
         let overdue = 0
-        const now = mock.method(Date, 'now', () => clock.now() + overdue)
-        t.after(() => now.mock.restore())
+        t.mock.method(Date, 'now', () => clock.now() + overdue)
         const realStart = factoryAutomaticRuntime.start
-        const start = mock.method(factoryAutomaticRuntime, 'start', async (...args: Parameters<typeof realStart>) => {
+        const start = t.mock.method(factoryAutomaticRuntime, 'start', async (...args: Parameters<typeof realStart>) => {
           assert.notEqual(args[1], implementationRunId, 'the obsolete execution cannot start a machine')
           return realStart(...args)
         })
-        t.after(() => start.mock.restore())
         let finished = false
         const owner = workflow().finally(() => { finished = true })
         void owner.catch(() => undefined)
@@ -1113,8 +1100,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         await waitFor(() => clock.pendingTimers() > timers || finished, 'original owner reached its wait')
         if (finished) await owner
         assert.equal(finished, false)
-        if (reviewDeadline !== undefined) assert.equal(clock.deadlines().at(-1), reviewDeadline, 'the original Workflow waits for the persisted lease deadline')
-        if (entry === 'expired') {
+        if (reviewDeadline !== null) assert.ok(reviewDeadline && clock.deadlines().at(-1) === reviewDeadline, 'the original Workflow waits for the persisted lease deadline')
+        if (reviewDeadline === null) {
           await clock.advance(THREAD_MACHINE_LIFETIME_MS + 1)
           await owner
           assert.equal(await visibility(), true, '30-day Undo remains a visibility operation after the 12h Workflow cap')
@@ -1124,7 +1111,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           assert.equal(await visibility(), false, 'the stock 30-day visibility window still closes')
           assert.equal(await restoreOwned(appPool, ownership), null)
         } else if (entry === 'delayed') {
-          assert.ok(reviewDeadline)
           wakeTransport.resume = async () => {}
           assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
           assert.equal(await visibility(), true)
@@ -1134,7 +1120,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           await owner
           assert.deepEqual(await inspectQueue(), custody)
         } else if (issueRevoked) {
-          assert.ok(reviewDeadline)
           if (entry === 'legacy-closed') wakeTransport.resume = async () => {}
           assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
           if (entry === 'closed') {
@@ -1143,8 +1128,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             const [{ actAs }, { updateIssueRelation }, { reviewSessionTransport }] = await Promise.all([
               import('../lib/acting-user'), import('../app/actions/issue-operations'), import('../lib/coding-workspace/review-sessions'),
             ])
-            const close = mock.method(reviewSessionTransport, 'close', async () => undefined)
-            t.after(() => close.mock.restore())
+            const close = t.mock.method(reviewSessionTransport, 'close', async () => undefined)
             const targetId = await anotherTask(who.id, 1801)
             const { rows: [issue] } = await pool.query('SELECT revision FROM issues WHERE id=$1', [who.issueId])
             const closed = await actAs(apiOwner, () => updateIssueRelation({ id: who.issueId, targetId, revision: issue.revision, kind: 'duplicate' }))
@@ -1169,7 +1153,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
           assert.deepEqual(await inspectQueue(), custody)
           assert.equal((await specState(who)).task.attemptId, replies[0].binding.attemptId, 'the same attempt lost authority without replacement')
         } else {
-          assert.ok(reviewDeadline)
           assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
           await waitFor(() => clock.pendingTimers() >= timers + 2, 'existing owner saw Delete')
           assert.equal(await visibility(), true)
@@ -1188,8 +1171,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             await owner
             const next = await specState(who)
             const retired = await inspectQueue()
-            assert.ok(retired.stopRequestedAt && hidden.deletedAt)
-            assert.ok(hidden.lifecycleAt)
+            assert.ok(retired.stopRequestedAt && hidden.deletedAt && hidden.lifecycleAt)
             assert.equal(retired.lifecycleAt, null, 'retiring the empty placeholder clears only its passive machine wake')
             assert.deepEqual({ ...retired, status: 'queued', state: 'starting', stopRequestedAt: null, lifecycleAt: hidden.lifecycleAt }, hidden,
               'the authenticated epoch settles only old empty custody without changing its tombstone or receipts')
@@ -1200,12 +1182,12 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             assert.deepEqual(stageHandoffs.at(-1), [handoffActor, implementationRunId, next.run.id])
             // The queued replacement is not an original approval. Its real
             // retention transaction must take the same order as browser Delete.
-            const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
             const handoff = (database: PgPool) => handoffFactoryCloudStage(database, handoffActor, implementationRunId, next.run.id)
             const locks = (statements: string[]) => observedPool(text => {
               if (text.includes('FOR UPDATE OF r')) statements.push(text)
             })
-            const handoffLocks: string[] = [], deleteLocks: string[] = [], racing: Promise<unknown>[] = []
+            const handoffLocks: string[] = [], deleteLocks: string[] = []
+            let racing: Promise<PromiseSettledResult<unknown>[]> | undefined
             const [first, second] = [implementationRunId, next.run.id].sort()
             const startReplacement = mock.method(factoryAutomaticRuntime, 'start', async (...args: Parameters<typeof realStart>) => {
               assert.equal(args[1], next.run.id)
@@ -1221,16 +1203,15 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
               try {
                 await blocker.query('BEGIN')
                 await blocker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE', [first])
-                racing.push(handoff(locks(handoffLocks)), deleteOwned(locks(deleteLocks), { ...ownership, runId: next.run.id }))
-                void Promise.allSettled(racing)
+                racing = Promise.allSettled([handoff(locks(handoffLocks)), deleteOwned(locks(deleteLocks), { ...ownership, runId: next.run.id })])
                 await waitFor(() => handoffLocks.length > 0 && deleteLocks.length > 0, 'both real writers reached their Run locks')
                 for (const statements of [handoffLocks, deleteLocks]) assert.match(statements[0], /ORDER BY r\.id FOR UPDATE OF r/)
                 await blocker.query('SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE NOWAIT', [second])
               } finally { await blocker.query('ROLLBACK').finally(() => blocker.release()) }
-              assert.deepEqual(await Promise.all(racing), [true, 'working'])
+              assert.deepEqual(await racing, [true, 'working'].map(value => ({ status: 'fulfilled', value })))
               assert.equal(startReplacement.mock.callCount(), 1)
             } finally {
-              await Promise.allSettled(racing)
+              await racing
               startReplacement.mock.restore()
             }
             const { POST: mobileStop } = await import('../app/api/mobile/threads/[id]/stop/route')
@@ -1264,9 +1245,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             const afterStaleStop = (await specState(who)).run
             assert.deepEqual([afterStaleStop.id, afterStaleStop.status, afterStaleStop.stopRequestedAt], [next.run.id, 'queued', null],
               'interactive Stop on a hidden superseded anchor never reaches its visible replacement')
-            assert.equal(await observeOld(appPool, stranded.lifecycleAt.getTime() + 1), false)
-            assert.equal(noProvider.mock.callCount(), 0)
-            assert.deepEqual(await inspectQueue(), retired, 'stock passive reconciliation clears its expired claim without changing custody')
+            assert.deepEqual([await observeOld(appPool, stranded.lifecycleAt.getTime() + 1), noProvider.mock.callCount(), await inspectQueue()],
+              [false, 0, retired], 'stock passive reconciliation clears its expired claim without changing custody')
             assert.equal(await visibility(), true, 'Undo exposes only stopped history, not a new start')
             assert.equal(await replace(), true)
             assert.deepEqual(await inspectQueue(), { ...retired, deletedAt: null })
@@ -1336,13 +1316,12 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       } finally { proceed.resolve(); await raced.catch(() => undefined) }
 
       const reserved = Promise.withResolvers<void>(), provision = Promise.withResolvers<void>()
-      const provider = mock.method(threadMachineProvider, 'connect', async (...args: Parameters<typeof connect>) => {
+      const provider = t.mock.method(threadMachineProvider, 'connect', async (...args: Parameters<typeof connect>) => {
         reserved.resolve(); await provision.promise
         return connect(...args)
       })
       const owner = workflow()
       void owner.catch(() => undefined)
-      t.after(() => provider.mock.restore())
       try {
         await waitFor(() => clock.created.includes(token), 'same Workflow armed its original token while hidden')
         assert.equal(provider.mock.callCount(), 0)
