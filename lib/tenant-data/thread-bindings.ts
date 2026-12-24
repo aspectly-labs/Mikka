@@ -1,6 +1,8 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns } from '../db/schema'
+import type { PoolClient } from 'pg'
+import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
+import { agentRuns, factoryAttempts } from '../db/schema'
 
 const dialect = new PgDialect()
 type Owner = { ownerId: string; workspaceId: string }
@@ -45,4 +47,16 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
         AND ${agentRuns.id}<>ALL(${sql.param(ids)}::uuid[])
     )`)
   return (await q.query(statement.sql, statement.params)).rows[0]
+}
+
+/** The authorized Factory task is already locked on this client. Premark and
+ * return its exact owned Runs together, retaining those locks for the caller. */
+export function fenceSupersededFactoryRuns(tx: Pick<PoolClient, 'query'>,
+  task: { id: string; userId: string; issueId: string }) {
+  const statement = dialect.sqlToQuery(sql`UPDATE ${agentRuns}
+    SET "stopRequestedAt"=COALESCE(${agentRuns.stopRequestedAt},now()),"updatedAt"=now()
+    WHERE ${agentRuns.id} IN (SELECT ${factoryAttempts.runId} FROM ${factoryAttempts} WHERE ${eq(factoryAttempts.taskId, task.id)})
+      AND ${and(eq(agentRuns.userId, task.userId), eq(agentRuns.issueId, task.issueId), inArray(agentRuns.status, UNFINISHED_RUN_STATUSES))}
+    RETURNING ${agentRuns.id},${agentRuns.status},${agentRuns.workspaceId}`)
+  return tx.query<Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'workspaceId'>>(statement.sql, statement.params)
 }

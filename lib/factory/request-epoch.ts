@@ -5,6 +5,7 @@ import { runChanged } from '../live/panels'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
+import { fenceSupersededFactoryRuns } from '../tenant-data/thread-bindings'
 import { FactoryError, factoryFlowVersion } from './contract'
 import { factoryEventId } from './event-id'
 import { factoryDispatchDatabase } from './transaction'
@@ -83,9 +84,7 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
   await tx.query(`UPDATE factory_attempts SET output=output || $2::jsonb WHERE "taskId"=$1 AND NOT(output ? 'requestEpoch')`, [task.id, JSON.stringify({ requestEpoch: previousEpoch })])
   // The old worker cannot publish or submit for the new request. A still-running
   // executor is stopped before the existing dispatcher may start the next one.
-  const { rows: fencedRuns } = await tx.query<{ id: string; status: string; workspaceId: string | null }>(`UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"updatedAt"=now()
-    WHERE id IN (SELECT "runId" FROM factory_attempts WHERE "taskId"=$1)
-      AND "userId"=$2 AND "issueId"=$3 AND status IN ('queued','preparing','running','paused','waiting_input','finishing') RETURNING id,status,"workspaceId"`, [task.id, task.userId, task.issueId])
+  const { rows: fencedRuns } = await fenceSupersededFactoryRuns(tx, task)
   // A native placeholder with no worker will never acknowledge a premarked
   // stop. Close only the exact old unallocated Factory Runs while the epoch
   // owner still holds Task -> Run; both continuation entry points share this.
