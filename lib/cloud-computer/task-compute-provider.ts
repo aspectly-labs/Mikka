@@ -38,6 +38,26 @@ type PreviousTaskSource = {
   hardwareVerified: boolean
 }
 
+/** Independent stage archive selection, shared with a same-VM recheck. */
+export async function taskStageArchiveSource(query: PoolClient, scope: {
+  sourceRunId: string; userId: string; workspaceId: string; issueId: string; deviceRepoId: string | null
+}, destination: MachineSku, requiresHardware: boolean) {
+  const { rows: [source] } = await drizzle(query).execute<{ epoch: number; sandboxId: string; snapshotId: string; size: string | null; hardwareVerified: boolean }>(sql`
+    SELECT m.epoch,m."sandboxId",m."snapshotId",
+      COALESCE(m.lifecycle->>'sponsoredSize', l.size, r."agentDefinition"#>>'{taskCompute,size}') AS size,
+      (l."operationId" IS NOT NULL OR COALESCE(r."agentDefinition"#>'{taskCompute,requireVerifiedHardware}'='true'::jsonb,false)) AS "hardwareVerified"
+    FROM thread_machines m
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+    JOIN device_repos source_repo ON source_repo.id=m."repoId" AND source_repo."userId"=m."ownerId"
+    JOIN device_repos target_repo ON target_repo.id=${scope.deviceRepoId} AND target_repo."userId"=m."ownerId"
+    LEFT JOIN e2b_compute_leases l ON l."sandboxId"=m."sandboxId" AND l."ownerId"=m."ownerId"
+    WHERE m."runId"=${scope.sourceRunId} AND m."ownerId"=${scope.userId} AND m."workspaceId"=${scope.workspaceId} AND m."issueId"=${scope.issueId}
+      AND m.state<>'ended' AND m."sandboxId" IS NOT NULL
+      AND source_repo."repoPath"=target_repo."repoPath" AND target_repo."remoteUrl" IS NOT NULL`)
+  if (source && (allocatedTaskProvider(source) !== destination.provider || (source.size !== null && source.size !== destination.size) ||
+    (requiresHardware && !source.hardwareVerified))) return { epoch: source.epoch, sandboxId: source.sandboxId }
+}
+
 /** Queries bind r to the source Run. An explicit continuation with no
  * durable Thread may still inherit its exact historical predecessor. */
 export function taskMachineContinuationSource(continuesRunId: SQL, threadId: SQL) {

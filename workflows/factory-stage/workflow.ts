@@ -4,6 +4,7 @@ import { wakeTokens } from '@/lib/workflow-wake-tokens'
 import { workflowWakes } from '../wake'
 import { maintainUntilCap } from '../thread-machine/lifecycle'
 import type { QuestionWake } from '@/lib/factory/questions/wake'
+import type { PausedPlannerReuse } from '@/lib/cloud-computer/paused-predecessor-maintenance'
 
 export async function factoryCloudStageHandoff(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake) {
   'use workflow'
@@ -11,9 +12,11 @@ export async function factoryCloudStageHandoff(actor: { userId: string; workspac
   const until = workflowWakes(wakeTokens.threadMachine(runId))
   try {
     let handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId)
+    let reuse: PausedPlannerReuse | undefined
     while (typeof handoff === 'object') {
+      reuse ??= handoff.reuse // Keep the first exact receipt across step replays.
       await until(handoff.retryAt)
-      handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId)
+      handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId, reuse)
     }
     if (!handoff) return
   } catch (error) {

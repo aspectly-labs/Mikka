@@ -8,32 +8,20 @@ import { afterRunEnded } from '../run-completion-effects'
 import { serverRunFailure } from '../run-failure-details'
 import type { Pool } from 'pg'
 import { withDatabaseClient } from '../db'
-import type { agentRuns } from '../db/schema'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
-import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
-import { PausedPredecessorMaintenance } from '../cloud-computer/paused-predecessor-maintenance'
+import { admittedTaskCompute, taskStageArchiveSource } from '../cloud-computer/task-compute-provider'
+import { PausedPlannerReuseUnavailable, PausedPredecessorMaintenance, type PausedPlannerReuse } from '../cloud-computer/paused-predecessor-maintenance'
+import { pristineNativeThreadReservationSql } from '../computer/queued-thread-placeholder'
+import { approvedNativeHandoffSql, isUnstartedApprovedExecution, matchesNativePlannerApproval, type NativeHandoffRun, type NativePlannerApproval } from './approved-native-handoff'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 
 type Actor = { userId: string; workspaceId: string }
-type HandoffRun = typeof agentRuns.$inferSelect & { thread_id: typeof agentRuns.$inferSelect['threadId'] }
-
-/** Match the persisted human approval to this explicit planner and the active
- * execute attempt. Finding a Task or a terminal Plan by itself is not enough. */
-async function isApprovedPlanner(pool: Pick<Pool, 'query'>, actor: Actor, issueId: string, previousRunId: string, runId: string) {
-  const { rows: [row] } = await pool.query<{ approved: boolean }>(`SELECT EXISTS (
-    SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-    JOIN factory_spec_approvals approval ON approval."taskId"=t.id AND approval."userId"=t."userId"
-      AND approval."sourceEventId"=t."sourceEventId" AND approval."sourceEventId"::text=a.output->>'requestEpoch'
-      AND approval.result#>>'{binding,taskId}'=t.id::text AND approval.result#>>'{binding,attemptId}'=a.id::text
-    JOIN factory_attempts spec ON spec.id=approval."attemptId" AND spec."taskId"=t.id AND spec.stage='spec' AND spec.status='passed'
-    WHERE t."userId"=$1 AND t."workspaceId"=$2 AND t."issueId"=$3 AND t.status='running' AND t.stage='execute'
-      AND a.stage='execute' AND a.status='running' AND a."runId"=$5 AND spec."runId"=$4
-  ) AS approved`, [actor.userId, actor.workspaceId, issueId, previousRunId, runId])
-  return row?.approved === true
-}
+type HandoffResult = boolean | { retryAt: number; reuse?: PausedPlannerReuse }
 
 /** Host-only durable work: never called inside the completed worker's request. */
-export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string, providerContinuation = false) {
+export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previousRunId: string | null, runId: string,
+  providerContinuation = false, reuse?: PausedPlannerReuse): Promise<HandoffResult> {
+  if (reuse && (providerContinuation || reuse.predecessorRunId !== previousRunId || reuse.targetRunId !== runId)) return false
   const { rows: [handoff] } = await pool.query(`SELECT r.status,to_jsonb(r) AS run,to_jsonb(previous) AS previous,to_jsonb(i) AS issue
     FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
@@ -47,9 +35,12 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
       AND ((r.status='queued' AND r."deletedAt" IS NULL) OR (r.status IN ('preparing','running','waiting_input') AND r."leaseExpiresAt">now()
         AND EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=r.id AND m."ownerId"=r."userId"
           AND m."workspaceId"=b."workspaceId" AND m."botId"=b."botId" AND m."issueId"=r."issueId"
-          AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m.state='running' AND m."sandboxId" IS NOT NULL)))
+          AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId" AND m.state='running' AND m."sandboxId" IS NOT NULL${reuse
+            ? ' AND m."operationId"=$6 AND m."sandboxId"=$7 AND m."deviceId"=$8 AND m."repoId"=$9' : ''})))
       AND ($4::uuid IS NULL OR (previous."userId"=r."userId" AND previous."issueId"=r."issueId"
-        AND previous.status IN ('succeeded','failed','stopped','cancelled')))`, [runId, actor.userId, actor.workspaceId, previousRunId, providerContinuation])
+        AND previous.status IN ('succeeded','failed','stopped','cancelled')))`,
+  [runId, actor.userId, actor.workspaceId, previousRunId, providerContinuation,
+    ...(reuse ? [reuse.targetOperationId, reuse.sandboxId, reuse.deviceId, reuse.repoId] : [])])
   if (!handoff) return false // A cancelled, superseded or unowned handoff has no work.
   if (providerContinuation) {
     const [{ providerContinuationLaunchMatches }, { mayCompleteIssue }] = await Promise.all([import('../run-provider-fallback'), import('../run-completion')])
@@ -62,21 +53,26 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
   }
   // A lost step response can replay after the worker claimed. Continue this
   // durable workflow's lifecycle without parking or bootstrapping active work.
-  if (handoff.status !== 'queued') return true
+  if (handoff.status !== 'queued') {
+    if (!reuse) return true
+    const { rows } = await drizzle(pool).execute<NativePlannerApproval>(approvedNativeHandoffSql(actor, reuse.issueId, reuse.predecessorRunId, runId))
+    return matchesNativePlannerApproval(rows, reuse.approval)
+  }
   const target = handoff.run, source = handoff.previous
-  const approvedPlanner = previousRunId !== null && !providerContinuation && target.kind === 'implement' &&
-    source?.kind === 'plan' && source.status === 'succeeded' && source.stopReason === 'submitted' && source.sessionId &&
-    source.workspaceId === actor.workspaceId && admittedTaskCompute(target.agentDefinition)?.provider === 'e2b' &&
-    await isApprovedPlanner(pool, actor, target.issueId, previousRunId, runId)
+  const mayWaitForPlanner = !providerContinuation && target.kind === 'implement' && source?.kind === 'plan' &&
+    source.status === 'succeeded' && source.stopReason === 'submitted' && source.sessionId && source.workspaceId === actor.workspaceId &&
+    admittedTaskCompute(target.agentDefinition)?.provider === 'e2b'
   try {
     return await withRunProjectResources(pool, handoff.run, async () => {
       let archiveSource: { epoch: number; sandboxId: string } | undefined
       try {
-        if (previousRunId) {
+        if (previousRunId && !reuse) {
           const client = await pool.connect()
           try {
             await client.query('BEGIN')
-            const { rows: [current] } = await client.query<HandoffRun>(`SELECT r.* FROM agent_runs r
+            const approvals = mayWaitForPlanner ? (await drizzle(client).execute<NativePlannerApproval>(
+              approvedNativeHandoffSql(actor, target.issueId, previousRunId, runId, true))).rows : []
+            const { rows: [current] } = await client.query<NativeHandoffRun>(`SELECT r.* FROM agent_runs r
               JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
               WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND b."workspaceId"=r."workspaceId"
                 AND r."issueId"=$4 AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL FOR UPDATE OF r`,
@@ -85,41 +81,21 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             await assertRunProjectResources(client, current)
             const placement = admittedTaskCompute(current.agentDefinition)
             const destination = placement?.sku
-            if (destination && !current.retryOf && !current.questionContinuation) {
-              const { rows: [source] } = await client.query<{ epoch: number; sandboxId: string; snapshotId: string; size: string | null; hardwareVerified: boolean }>(`
-                SELECT m.epoch,m."sandboxId",m."snapshotId",
-                  COALESCE(m.lifecycle->>'sponsoredSize', l.size, r."agentDefinition"#>>'{taskCompute,size}') AS size,
-                  (l."operationId" IS NOT NULL OR COALESCE(r."agentDefinition"#>'{taskCompute,requireVerifiedHardware}'='true'::jsonb,false)) AS "hardwareVerified"
-                FROM thread_machines m
-                JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
-                JOIN device_repos source_repo ON source_repo.id=m."repoId" AND source_repo."userId"=m."ownerId"
-                JOIN device_repos target_repo ON target_repo.id=$5 AND target_repo."userId"=m."ownerId"
-                LEFT JOIN e2b_compute_leases l ON l."sandboxId"=m."sandboxId" AND l."ownerId"=m."ownerId"
-                WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."issueId"=$4
-                  AND m.state<>'ended' AND m."sandboxId" IS NOT NULL
-                  AND source_repo."repoPath"=target_repo."repoPath" AND target_repo."remoteUrl" IS NOT NULL
-              `, [previousRunId, actor.userId, actor.workspaceId, current.issueId, current.deviceRepoId])
-              const requiresHardware = destination.provider === 'e2b' && current.agentDefinition?.taskCompute?.requireVerifiedHardware === true
-              if (source && (allocatedTaskProvider(source) !== destination.provider ||
-                (source.size !== null && source.size !== destination.size) || (requiresHardware && !source.hardwareVerified)))
-                archiveSource = { epoch: source.epoch, sandboxId: source.sandboxId }
-            }
+            if (destination && current.issueId && !current.retryOf && !current.questionContinuation)
+              archiveSource = await taskStageArchiveSource(client, { ...actor, issueId: current.issueId, deviceRepoId: current.deviceRepoId, sourceRunId: previousRunId },
+                destination, destination.provider === 'e2b' && current.agentDefinition?.taskCompute?.requireVerifiedHardware === true)
             // Same-runtime retention keeps the original destination lock.
             // Archive capture commits its own source intent before provider I/O.
             if (!archiveSource) {
-              const waitsForNativePlanner = approvedPlanner === true && placement?.provider === 'e2b' &&
-                current.kind === 'implement' && Boolean(current.thread_id) && !current.continuesRunId && !current.retryOf &&
-                !current.questionContinuation && !current.threadRelation && !current.startedAt && !current.finishedAt &&
-                !current.sessionId && !current.deviceTokenId && !current.worktreePath && !current.leaseExpiresAt
+              const waitsForNativePlanner = approvals.length === 1 && placement?.provider === 'e2b' && isUnstartedApprovedExecution(current)
               try { await withDatabaseClient(client, () => factoryAutomaticRuntime.park(pool, actor, previousRunId, runId, client)) }
               catch (error) {
                 if (!waitsForNativePlanner || !(error instanceof PausedPredecessorMaintenance) || error.predecessorRunId !== previousRunId) throw error
-                const { selectsPausedPlannerForHandoff } = await import('../cloud-computer/thread-machines')
-                if (!await selectsPausedPlannerForHandoff(client, actor, current, error)) throw error
+                const { pausedPlannerReuseForHandoff } = await import('../cloud-computer/thread-machines')
+                const binding = await pausedPlannerReuseForHandoff(client, actor, current, error, approvals[0])
+                if (!binding) throw error
                 await client.query('ROLLBACK')
-                // An elapsed deadline still yields to the existing durable
-                // retry; it rechecks in a new transaction before starting.
-                return { retryAt: error.retryAt }
+                return { retryAt: error.retryAt, reuse: binding }
               }
             }
             await client.query('COMMIT')
@@ -136,7 +112,17 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
         const parked = await parkThreadMachine(pool, actor, previousRunId, undefined, undefined, undefined, archiveSource)
         if (parked?.reviewHeldUntil) return { retryAt: parked.reviewHeldUntil }
       }
-      const started = await factoryAutomaticRuntime.start(actor, runId)
+      let started: Awaited<ReturnType<typeof factoryAutomaticRuntime.start>>
+      try { started = reuse ? await factoryAutomaticRuntime.start(actor, runId, reuse) : await factoryAutomaticRuntime.start(actor, runId) }
+      catch (error) {
+        if (!reuse) throw error
+        if (error instanceof PausedPredecessorMaintenance && error.predecessorRunId === reuse.predecessorRunId &&
+          error.fence.sandboxId === reuse.sandboxId && error.fence.operationId === reuse.operationId &&
+          error.fence.epoch === reuse.epoch && error.fence.workerLeaseId === reuse.workerLeaseId) return { retryAt: error.retryAt, reuse }
+        if (!(error instanceof PausedPlannerReuseUnavailable || error instanceof PausedPredecessorMaintenance)) throw error
+        await failFactoryCloudStage(pool, actor, runId, 'Approved planner machine could not be retained', reuse)
+        return false
+      }
       if (started?.state === 'unavailable' && started.reason === 'project_resources') return false
       // Native continuations and later stages retain the task's existing VM on
       // wake failure. Retry this durable step instead of discarding its history.
@@ -150,8 +136,17 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
   }
 }
 
-export async function failFactoryCloudStage(pool: Pool, actor: Actor, runId: string, message: string) {
+export async function failFactoryCloudStage(pool: Pool, actor: Actor, runId: string, message: string, reuse?: PausedPlannerReuse) {
   const ended = await drizzle(pool).transaction(async tx => {
+    if (reuse) {
+      const { rows: approvals } = await tx.execute<NativePlannerApproval>(approvedNativeHandoffSql(actor, reuse.issueId, reuse.predecessorRunId, runId, true))
+      if (!matchesNativePlannerApproval(approvals, reuse.approval)) return false
+      const { rows: [target] } = await tx.execute<NativeHandoffRun>(sql`SELECT r.* FROM agent_runs r
+        WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId} AND r."issueId"=${reuse.issueId} FOR UPDATE OF r`)
+      if (!target || !isUnstartedApprovedExecution(target)) return false
+      const { rows: [reservation] } = await tx.execute<{ operationId: string }>(pristineNativeThreadReservationSql(actor, runId, true))
+      if (reservation?.operationId !== reuse.targetOperationId) return false
+    }
     const { rows: [run] } = await tx.execute<Parameters<typeof runFinishedEvent>[0]>(sql`UPDATE agent_runs r
       SET status='failed',"stopReason"='device_lost',error=${message},"failureDetails"=${JSON.stringify(serverRunFailure(runId, new Date()))}::jsonb,
         "finishedAt"=now(),"updatedAt"=now()
