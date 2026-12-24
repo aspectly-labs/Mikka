@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { projectInput, projectPatch, projectPeople, hasDependencyCycle, DEFAULT_PROJECT_PROPERTIES } from '../lib/project-input'
+import { personalProjectSelection, projectInput, projectPatch, projectPeople, hasDependencyCycle, DEFAULT_PROJECT_PROPERTIES } from '../lib/project-input'
 
 const input = { name: '项目验收', summary: '', description: '', status: 'backlog', priority: 'none', lead: '', team: 'Mikka', startDate: '', targetDate: '', properties: DEFAULT_PROJECT_PROPERTIES }
 const a = '00000000-0000-4000-8000-000000000001'
@@ -36,9 +36,19 @@ test('rejects self dependencies', () => assert.equal(hasDependencyCycle(a, [a], 
 test('rejects indirect dependency cycles', () => assert.equal(hasDependencyCycle(a, [b], [node(b, [c]), node(c, [a])]), true))
 test('allows shared dependencies without cycles', () => assert.equal(hasDependencyCycle(a, [b, c], [node(b, [c]), node(c, [])]), false))
 test('replaces old dependency edges when validating an update', () => assert.equal(hasDependencyCycle(a, [], [node(a, [b]), node(b, [a])]), false))
-test('retired dead legacy Project schemas stay removed from lib/project-input exports', async () => {
+test('keeps the installed renderer’s personal project selection read contract', () => {
+  const empty = { organizationId: null, projectId: null, revision: 0, projects: [] }
+  assert.deepEqual(personalProjectSelection.parse(empty), empty)
+  const selected = { organizationId: a, projectId: b, revision: 2, projects: [{ id: b, name: '项目' }] }
+  assert.deepEqual(personalProjectSelection.parse(selected), selected)
+  for (const fields of [{ organizationId: 'invalid' }, { projectId: 'invalid' }, { revision: -1 }, { revision: 1.5 },
+    { projects: [{ id: 'invalid', name: '项目' }] }, { projects: [{ id: b }] }]) {
+    assert.equal(personalProjectSelection.safeParse({ ...selected, ...fields }).success, false)
+  }
+})
+test('unneeded Project input internals remain private', async () => {
   const mod = await import('../lib/project-input') as Record<string, unknown>
-  for (const retired of ['personalProjectSelection', 'projectProperties', 'projectFields']) {
+  for (const retired of ['projectProperties', 'projectFields']) {
     assert.equal(retired in mod, false, `${retired} must not be exported`)
   }
 })

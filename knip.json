@@ -32,6 +32,7 @@
         "scripts/**/*.{ts,mts,js,mjs,cjs}",
         "tests/**/*.{ts,mts,js,mjs}",
         "cloudflare/**/*.{ts,mts,js,mjs}!",
+        "lib/live/events.ts!",
         "cloudflare/**/*.test.*",
         "*.config.{ts,mts,js,mjs,cjs}"
       ],
