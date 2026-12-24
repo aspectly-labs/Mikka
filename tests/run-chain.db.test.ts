@@ -41,7 +41,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     await pool.query('INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$2,true,now(),now())', [userId, `${userId}@example.invalid`])
     await pool.query('INSERT INTO devices (id,"ownerId",name,kind,harnesses,"protocolVersion") VALUES ($1,$2,\'Chain CI computer\',\'local\',$3,3)', [deviceId, userId, JSON.stringify([{ harness: 'codex', installed: true }])])
     await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,\'codex\',\'Chain CI worker\')', [agentId, userId, deviceId])
-    return { userId, agentId, issue: () => issue(userId) }
+    return { userId, deviceId, agentId, issue: () => issue(userId) }
   }
   const issueNumbers = new Map<string, number>()
   async function issue(userId: string, scope = 'personal') {
@@ -127,6 +127,14 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     assert.equal(await stopRequested(b), true)
     assert.equal(await stopRequested(c), false)
     assert.deepEqual(await requestRunStop(me.userId, a), { stoppedRunIds: [b] }, 'from A too: B is the only unfinished run onward')
+  })
+
+  await t.test('an ordinary hidden local Run still accepts its owner Stop', async () => {
+    const me = await owner(), issueId = await me.issue()
+    const id = await run(me, issueId, 'running')
+    await pool.query('UPDATE agent_runs SET "deviceId"=$2,"deletedAt"=now(),"deletedBy"=$3 WHERE id=$1', [id, me.deviceId, me.userId])
+    assert.deepEqual(await requestRunStop(me.userId, id), { stoppedRunIds: [id] })
+    assert.deepEqual(await row(id).then(r => [r.status, Boolean(r.stopRequestedAt)]), ['running', true], 'the local daemon still owns the acknowledgement')
   })
 
   await t.test('QA 3: whole chain ended -> 409 runChainEnded with latestRunId; nothing written', async () => {
@@ -281,7 +289,8 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
         id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"botId" uuid,status text,outcome text,"pauseReason" text,"failureDetails" jsonb,
         "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,"deletedAt" timestamptz,
         "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false,
-        "agentDefinition" jsonb, thread_id uuid) ON COMMIT DROP`)
+        "agentDefinition" jsonb, thread_id uuid, kind text, "explicitStopRequested" boolean, "startedAt" timestamptz,
+        "leaseExpiresAt" timestamptz, "sessionId" text, "deviceTokenId" uuid, "worktreePath" text) ON COMMIT DROP`)
       await history.query(`INSERT INTO agent_runs (id,"userId","workspaceId",status,"retryOf","continuesRunId","questionContinuation","createdAt") VALUES
         ($1,$7,$8,'succeeded',NULL,NULL,NULL,now()-interval '10 seconds'),
         ($2,$7,$8,'running',$1,NULL,NULL,now()-interval '5 seconds'),

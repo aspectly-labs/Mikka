@@ -1,9 +1,9 @@
-import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, eq, getTableName, inArray, sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { agentRuns, factoryAttempts, factoryTasks, issues } from '../db/schema'
-import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql, originalApprovedCloudQueueSql } from '../factory/approved-empty-cloud-queue'
+import { approvedEmptyCloudQueueSql, currentApprovedCloudQueueSql, hiddenRetiredSupersededQueueSql, originalApprovedCloudQueueSql } from '../factory/approved-empty-cloud-queue'
 
 const dialect = new PgDialect()
 type Owner = { ownerId: string; workspaceId: string }
@@ -70,6 +70,8 @@ async function scopedRows<T extends QueryResultRow>(q: Query, statement: SQL): P
 function threadOwner(owner: Owner) {
   return sql`r."userId"=${owner.ownerId} AND r."workspaceId"=${owner.workspaceId}`
 }
+
+export const interactiveStopAnchorFenceSql = ` AND "workspaceId" = $4::uuid AND (${hiddenRetiredSupersededQueueSql(getTableName(agentRuns))}) IS NOT TRUE FOR SHARE`
 
 export async function ownedThreadRunVisibility(q: Query, owner: Owner, runId: string) {
   return (await scopedRows<{ issueId: string | null; deletedAt: Date | null }>(q, sql`SELECT r."issueId",r."deletedAt"

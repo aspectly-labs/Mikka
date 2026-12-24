@@ -4,6 +4,7 @@ import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
 import { readCompactRunFailure, type CompactRunFailure } from './run-failure-view'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
+import { interactiveStopAnchorFenceSql } from './tenant-data/thread-bindings'
 
 /**
  * Run chains (BE-18), the GitHub Actions run_id + run_attempt model. A run's parent is
@@ -18,7 +19,6 @@ import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
  * exceed it are rejected, including corrupt cycles; no path arrays or fallback
  * roots are maintained. Within a chain, attempts are ordered by createdAt then
  * uuid; the last one is latestRunId (deterministic on ties).
- * History reads do not lock rows. Interactive Stop resolves against one locked visible anchor.
  */
 export interface RunChainQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>
@@ -169,7 +169,7 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
 
 /** Shared chain query: run ID, owner, depth as $1–$3; Stop adds its workspace as $4. */
 export function selectedChainSql(stopAnchor = false) {
-  const anchor = stopAnchor ? ' AND "workspaceId" = $4::uuid AND "deletedAt" IS NULL FOR SHARE' : ''
+  const anchor = stopAnchor ? interactiveStopAnchorFenceSql : ''
   return `start AS (
       SELECT "issueId","workspaceId" FROM agent_runs WHERE id = $1::uuid AND "userId" = $2 AND "workspaceId" IS NOT NULL${anchor}
     ), ${runChainSql(`r."userId" = $2 AND EXISTS (SELECT 1 FROM start s WHERE r."issueId" IS NOT DISTINCT FROM s."issueId" AND r."workspaceId"=s."workspaceId")`, '$3')},
@@ -231,14 +231,12 @@ export type StopTargets =
  * What a stop on `runId` stops (Tech Lead, BE-18): the requested run and every later attempt
  * of its chain that is still unfinished. A(succeeded)→B(running)→C(running): stop B stops B
  * and C; stop A stops B and C. B(running)→C(ended): stop B stops only B.
- * - hidden/unknown run, or not the caller's → notFound (404, `runNotFound`);
+ * - unknown/not the caller's, or a hidden superseded empty approval → notFound (404, `runNotFound`);
  * - nothing unfinished from the requested run onward → chainEnded (409, `runChainEnded`,
  *   with latestRunId). Never a silent no-op.
  * Only the caller's own chain on one issue is considered, so another chain is never reached.
  */
 export async function resolveStopTargets(q: RunChainQueryable, userId: string, runId: string, workspaceId: string): Promise<StopTargets> {
-  // Delete/Undo update this same anchor row. Prove current visibility before
-  // reaching descendants within this statement, without locking its history.
   const chain = await readAnchoredChain(q, userId, runId, workspaceId)
   if (!chain) return { kind: 'notFound' }
   const from = chain.attempts.findIndex(attempt => attempt.runId === runId)

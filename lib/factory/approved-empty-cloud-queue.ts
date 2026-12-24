@@ -1,10 +1,10 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { issues } from '../db/schema'
+import { issues, type agentRuns } from '../db/schema'
 import { taskDeletedAt } from '../task-deletion'
-import { pristineNativeThreadPlaceholderSql } from '../computer/queued-thread-placeholder'
+import { pristineNativeThreadPlaceholderSql, retiredNativeThreadPlaceholderSql } from '../computer/queued-thread-placeholder'
 
-type RunAlias = 'r' | 'live'
+type RunAlias = 'r' | 'live' | typeof agentRuns._.name
 
 type ApprovalScope = 'current' | 'original'
 
@@ -12,7 +12,7 @@ const currentIssue = new PgDialect().sqlToQuery(sql`JOIN ${issues} i
   ON i.id=t."issueId" AND i."workspaceId"=t."workspaceId" AND i."ownershipState"='bound'
   AND i.status NOT IN ('done','canceled','duplicate') AND ${taskDeletedAt(sql.raw('i.content'))} IS NULL`).sql
 
-function approvedCloudQueueReceiptSql(r: RunAlias, scope: ApprovalScope) {
+function approvedCloudQueueReceiptSql(r: RunAlias, scope: ApprovalScope, superseded = false) {
   const current = scope === 'current'
   return `EXISTS (
     SELECT 1 FROM factory_attempts a
@@ -26,6 +26,9 @@ function approvedCloudQueueReceiptSql(r: RunAlias, scope: ApprovalScope) {
     ${current ? `AND t."attemptId"=a.id AND t."sourceEventId"=approval."sourceEventId" AND approval.revision<t.revision
       AND t.route->'flowVersion'='2'::jsonb AND t.stage='execute' AND t.status='running'
       AND a.status='running' AND a."sessionId" IS NULL` : ''}
+    ${superseded ? `AND EXISTS (SELECT 1 FROM factory_events e WHERE e."taskId"=t.id AND e.request->>'kind'='request_epoch'
+      AND e.request->>'sourceEventId'<>approval."sourceEventId"::text AND e.request->>'previousEpoch'=approval."sourceEventId"::text
+      AND (e.request->'supersededRunIds') @> jsonb_build_array(${r}.id::text))` : ''}
   )`
 }
 
@@ -48,14 +51,15 @@ function pristineNativeCloudQueueSql(r: RunAlias) {
   )`
 }
 
-function approvedUnstartedCloudRunSql(r: RunAlias, scope: ApprovalScope) {
-  return `${r}.kind='implement' AND ${r}.status='queued'
-    AND ${r}."explicitStopRequested" IS FALSE AND ${r}."startedAt" IS NULL
-    AND ${r}."finishedAt" IS NULL AND ${r}."leaseExpiresAt" IS NULL
+function unclaimedNativeApprovalRunSql(r: RunAlias) {
+  return `${r}.kind='implement' AND ${r}."explicitStopRequested" IS FALSE AND ${r}."startedAt" IS NULL AND ${r}."leaseExpiresAt" IS NULL
     AND ${r}."sessionId" IS NULL AND ${r}."deviceTokenId" IS NULL AND ${r}."worktreePath" IS NULL
     AND ${r}."retryOf" IS NULL AND ${r}."continuesRunId" IS NULL AND ${r}."questionContinuation" IS NULL
-    AND ${r}."agentDefinition"#>>'{taskMachine,provider}' IS DISTINCT FROM 'cloudflare'
-    AND ${approvedCloudQueueReceiptSql(r, scope)}`
+    AND ${r}."agentDefinition"#>>'{taskMachine,provider}' IS DISTINCT FROM 'cloudflare'`
+}
+
+function approvedUnstartedCloudRunSql(r: RunAlias, scope: ApprovalScope) {
+  return `${r}.status='queued' AND ${r}."finishedAt" IS NULL AND (${unclaimedNativeApprovalRunSql(r)}) AND ${approvedCloudQueueReceiptSql(r, scope)}`
 }
 
 /** The first executor from a persisted approval, not a retry or a Run with native custody. */
@@ -72,4 +76,13 @@ export function supersededHiddenApprovedQueueSql(r: RunAlias) {
 export function hiddenApprovedEmptyCloudQueueSql(r: RunAlias) {
   // A revoked issue cannot turn an already-hidden original into a generic queue.
   return `${r}."deletedAt" IS NOT NULL AND (${approvedEmptyCloudQueueSql(r, 'original')})`
+}
+
+/** Unlike ordinary hidden Runs, this obsolete approval must not forward BE-18 Stop. */
+export function hiddenRetiredSupersededQueueSql(r: RunAlias) {
+  return `${r}."deletedAt" IS NOT NULL AND ${r}.status='stopped' AND ${r}."stopRequestedAt" IS NOT NULL
+    AND ${r}."finishedAt" IS NOT NULL AND (${unclaimedNativeApprovalRunSql(r)})
+    AND ${approvedCloudQueueReceiptSql(r, 'original', true)}
+    AND EXISTS (SELECT 1 FROM thread_machines m WHERE m."runId"=${r}.id AND m."ownerId"=${r}."userId" AND m."workspaceId"=${r}."workspaceId"
+      AND (${retiredNativeThreadPlaceholderSql}))`
 }
