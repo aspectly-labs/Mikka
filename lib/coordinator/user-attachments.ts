@@ -3,11 +3,12 @@ import { z } from 'zod'
 import type { UserModelMessage } from 'ai'
 
 export const MAX_USER_IMAGES = 2
+export const USER_IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
 export const MAX_USER_IMAGE_BYTES = 1024 * 1024
 export const MAX_PERSONAL_SUBMISSION_BYTES = 3 * 1024 * 1024
 export const userImageInputSchema = z.strictObject({ dataUrl: z.string().max(Math.ceil(MAX_USER_IMAGE_BYTES / 3) * 4 + 64) })
 export type UserImageInput = z.infer<typeof userImageInputSchema>
-export interface StoredUserImage { dataUrl: string; mediaType: 'image/png' | 'image/jpeg' | 'image/webp'; byteLength: number; sha256: string }
+export interface StoredUserImage { dataUrl: string; mediaType: typeof USER_IMAGE_MEDIA_TYPES[number]; byteLength: number; sha256: string }
 function normalize(image: UserImageInput): StoredUserImage {
   const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(image.dataUrl)
   if (!match || match[2].length % 4 !== 0) throw new Error('userImageInvalid')
@@ -26,7 +27,7 @@ export const userImageInputsSchema = z.array(userImageInputSchema).max(MAX_USER_
 export function normalizeUserImages(input: unknown): StoredUserImage[] {
   return input === undefined ? [] : userImageInputsSchema.parse(input).map(normalize)
 }
-const storedImageSchema = z.strictObject({ dataUrl:userImageInputSchema.shape.dataUrl,mediaType:z.enum(['image/png','image/jpeg','image/webp']),byteLength:z.number().int().positive().max(MAX_USER_IMAGE_BYTES),sha256:z.string().regex(/^[a-f0-9]{64}$/) })
+const storedImageSchema = z.strictObject({ dataUrl:userImageInputSchema.shape.dataUrl,mediaType:z.enum(USER_IMAGE_MEDIA_TYPES),byteLength:z.number().int().positive().max(MAX_USER_IMAGE_BYTES),sha256:z.string().regex(/^[a-f0-9]{64}$/) })
 /** Read only from the stored host user_message event, never from peer/tool prose. */
 export function userImageContent(input: unknown): Extract<UserModelMessage['content'], unknown[]> {
   if (input === undefined) return []

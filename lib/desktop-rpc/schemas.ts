@@ -333,7 +333,7 @@ export const desktopActionSchemas = {
   'collaboration.setMemberSubscribed': tuple(uuid, id, bool),
   'coordinator.pollCoordinatorChat': coordinatorRead,
   'coordinator.syncCoordinatorChat': coordinatorRead,
-  'coordinator.coordinatorHistory': tuple(bot, count, z.number().int().min(1).max(200).optional()),
+  'coordinator.coordinatorHistory': tuple(bot, count, z.number().int().min(1).max(200).optional(), z.literal(true).optional()),
   'coordinator.coordinatorCitationSources': tuple(z.array(uuid).min(1).max(50)),
   'coordinator.coordinatorReasoning': tuple(bot, z.array(positive).min(1).max(50)),
   'coordinator.coordinatorToolCall': tuple(bot, positive, text(200).min(1)),
