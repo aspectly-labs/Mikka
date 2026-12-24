@@ -23,7 +23,8 @@ import { NotFoundError, Sandbox, SandboxNotFoundError } from 'e2b'
 import { z } from 'zod'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { matchesRepositoryAdmission } from '@/lib/repository-admission'
-import { ComputerError, PausedPredecessorMaintenance, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
+import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
+import { PausedPredecessorMaintenance } from './paused-predecessor-maintenance'
 import { computerPermission } from '@/lib/computer/permission'
 import { connectComputer, connectRunningComputer, installComputerRuntime, startDesktop, syncDesktopLease } from '@/lib/computer/e2b-provider'
 import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
@@ -715,7 +716,9 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
     const maintenanceUntil = new Date(machine.workerLeaseUntil ?? 0).getTime()
     // Stock refresh owns the actual worker lease before it connects. Recovery
     // can update the descriptive phase without releasing that worker's custody.
-    if (!expectedFence?.revokeReview && machine.snapshotId !== hostedSnapshot && machine.state === 'paused' &&
+    // An independent fenced park (including archive capture) retains its
+    // normal busy refusal; only a caller-owned compatible park may yield.
+    if (existing && !expectedFence && machine.snapshotId !== hostedSnapshot && machine.state === 'paused' &&
       machine.deviceId && machine.workerLeaseId && Number.isFinite(maintenanceUntil) && maintenanceUntil > Date.now() &&
       run?.status === 'succeeded' && run.stopReason === 'submitted' && run.sessionId && !run.stopRequestedAt &&
       !machine.lifecycle?.requiresNativeExit && !machine.lifecycle?.portableWorkspaceRestorePending)

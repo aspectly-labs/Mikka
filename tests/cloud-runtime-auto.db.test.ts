@@ -22,6 +22,7 @@ mock.module(new URL('../lib/api-auth.ts',import.meta.url).href,{namedExports:{au
 const harnesses = [{ harness: 'codex', installed: true, subscriptionBroker: true, computerBroker: true }]
 
 test('cloud runs: the bot runtime is created on dispatch, once; the kill switch falls back to the card', { skip: !dbUrl }, async t => {
+  // This suite uses the Community native path, even on a Cloud-configured runner.
   const savedEdition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'community'
   t.after(() => {
@@ -932,24 +933,47 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         approvedHandoff = stageHandoffs.at(-1)!
         const [handoffActor, previousRunId, implementationRunId] = approvedHandoff
         assert.equal(previousRunId, planner)
-        const before = await specState(who), reservation = await readMachine(implementationRunId)
-        assert.equal(before.run.status, 'queued')
-        for (const afterObservation of [false, true]) {
-          if (afterObservation) {
-            await reconcileThreadMachine(appPool, actor, planner, { provider: { info: async sandboxId => {
-              assert.equal(sandboxId, lease.sandboxId)
-              return { state: 'paused', endAt: null }
-            } } })
+        const { ComputerError } = await import('../lib/computer/store')
+        const { rows: [original] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [planner])
+        const initial = await specState(who), reservation = await readMachine(implementationRunId)
+        assert.equal(initial.run.status, 'queued')
+        const setFixturePlacement = (source: object, target: object) => pool.query(`UPDATE agent_runs
+          SET "agentDefinition"=CASE id WHEN $1::uuid THEN $3::jsonb ELSE $4::jsonb END WHERE id IN ($1,$2)`,
+        [planner, implementationRunId, source, target])
+        const sku = (size: 'small' | 'medium') => ({ provider: 'e2b', size })
+        const producer = { ...original.agentDefinition, taskCompute: sku('medium') }
+        try {
+          // Change only the synthetic frozen SKU inputs to the real picker.
+          // No provider, commercial plan, or billing behavior is modeled.
+          await setFixturePlacement(producer, { ...initial.run.agentDefinition, taskCompute: sku('small') })
+          const crossSize = await specState(who)
+          await assert.rejects(handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId), error =>
+            error instanceof ComputerError && error.constructor === ComputerError && error.status === 409 &&
+            error.message === 'Only an idle unclaimed thread can pause; an active run keeps its lease',
+          'a different SKU takes the independent archive park and preserves its ordinary busy refusal')
+          assert.deepEqual(await specState(who), crossSize)
+          assert.deepEqual(await readMachine(implementationRunId), reservation)
+          assert.deepEqual(await readMachine(planner), lease)
+
+          await setFixturePlacement(producer, { ...initial.run.agentDefinition, taskCompute: sku('medium') })
+          const before = await specState(who)
+          for (const afterObservation of [false, true]) {
+            if (afterObservation) {
+              await reconcileThreadMachine(appPool, actor, planner, { provider: { info: async sandboxId => {
+                assert.equal(sandboxId, lease.sandboxId)
+                return { state: 'paused', endAt: null }
+              } } })
+            }
+            const maintained = await readMachine(planner)
+            if (afterObservation) assert.equal(maintained.lifecycle.phase, 'provisioning', 'stock lifecycle annotates but does not own the maintenance lease')
+            assert.deepEqual([maintained.workerLeaseId, maintained.sandboxId], [lease.workerLeaseId, lease.sandboxId])
+            assert.deepEqual(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId),
+              { retryAt: lease.workerLeaseUntil.getTime() }, 'the compatible handoff waits for the exact maintenance lease')
+            assert.deepEqual(await specState(who), before, 'the approved attempt stays queued without failure')
+            assert.deepEqual(await readMachine(implementationRunId), reservation, 'the target does not acquire a worker lease')
+            assert.deepEqual(await readMachine(planner), maintained, 'the original maintenance owner and sandbox stay untouched')
           }
-          const maintained = await readMachine(planner)
-          if (afterObservation) assert.equal(maintained.lifecycle.phase, 'provisioning', 'stock lifecycle annotates but does not own the maintenance lease')
-          assert.deepEqual([maintained.workerLeaseId, maintained.sandboxId], [lease.workerLeaseId, lease.sandboxId])
-          assert.deepEqual(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId),
-            { retryAt: lease.workerLeaseUntil.getTime() }, 'the stock handoff waits for the exact maintenance lease')
-          assert.deepEqual(await specState(who), before, 'the approved attempt stays queued without failure')
-          assert.deepEqual(await readMachine(implementationRunId), reservation, 'the target does not acquire a worker lease')
-          assert.deepEqual(await readMachine(planner), maintained, 'the original maintenance owner and sandbox stay untouched')
-        }
+        } finally { await setFixturePlacement(original.agentDefinition, initial.run.agentDefinition) }
       } finally {
         factoryAutomaticRuntime.enqueue = previousEnqueue
         release()

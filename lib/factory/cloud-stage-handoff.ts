@@ -11,7 +11,7 @@ import { withDatabaseClient } from '../db'
 import type { agentRuns } from '../db/schema'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
-import { PausedPredecessorMaintenance } from '../computer/store'
+import { PausedPredecessorMaintenance } from '../cloud-computer/paused-predecessor-maintenance'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 
 type Actor = { userId: string; workspaceId: string }
@@ -68,9 +68,6 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
     source?.kind === 'plan' && source.status === 'succeeded' && source.stopReason === 'submitted' && source.sessionId &&
     source.workspaceId === actor.workspaceId && admittedTaskCompute(target.agentDefinition)?.provider === 'e2b' &&
     await isApprovedPlanner(pool, actor, target.issueId, previousRunId, runId)
-  let waitsForNativePlanner = false
-  const maintenanceRetry = (error: unknown) => waitsForNativePlanner && error instanceof PausedPredecessorMaintenance &&
-    error.predecessorRunId === previousRunId ? { retryAt: error.retryAt } : null
   try {
     return await withRunProjectResources(pool, handoff.run, async () => {
       let archiveSource: { epoch: number; sandboxId: string } | undefined
@@ -87,10 +84,6 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             if (!current) { await client.query('ROLLBACK'); return false }
             await assertRunProjectResources(client, current)
             const placement = admittedTaskCompute(current.agentDefinition)
-            waitsForNativePlanner = approvedPlanner === true && placement?.provider === 'e2b' &&
-              current.kind === 'implement' && Boolean(current.thread_id) && !current.continuesRunId && !current.retryOf &&
-              !current.questionContinuation && !current.threadRelation && !current.startedAt && !current.finishedAt &&
-              !current.sessionId && !current.deviceTokenId && !current.worktreePath && !current.leaseExpiresAt
             const destination = placement?.sku
             if (destination && !current.retryOf && !current.questionContinuation) {
               const { rows: [source] } = await client.query<{ epoch: number; sandboxId: string; snapshotId: string; size: string | null; hardwareVerified: boolean }>(`
@@ -113,13 +106,24 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             }
             // Same-runtime retention keeps the original destination lock.
             // Archive capture commits its own source intent before provider I/O.
-            if (!archiveSource) await withDatabaseClient(client, () => factoryAutomaticRuntime.park(pool, actor, previousRunId, runId, client))
+            if (!archiveSource) {
+              const waitsForNativePlanner = approvedPlanner === true && placement?.provider === 'e2b' &&
+                current.kind === 'implement' && Boolean(current.thread_id) && !current.continuesRunId && !current.retryOf &&
+                !current.questionContinuation && !current.threadRelation && !current.startedAt && !current.finishedAt &&
+                !current.sessionId && !current.deviceTokenId && !current.worktreePath && !current.leaseExpiresAt
+              try { await withDatabaseClient(client, () => factoryAutomaticRuntime.park(pool, actor, previousRunId, runId, client)) }
+              catch (error) {
+                if (!waitsForNativePlanner || !(error instanceof PausedPredecessorMaintenance) || error.predecessorRunId !== previousRunId) throw error
+                await client.query('ROLLBACK')
+                return { retryAt: error.retryAt }
+              }
+            }
             await client.query('COMMIT')
           } catch (error) { await client.query('ROLLBACK'); throw error }
           finally { client.release() }
         }
       } catch (error) {
-        if (isProjectExecutionRefusal(error) || maintenanceRetry(error)) throw error
+        if (isProjectExecutionRefusal(error)) throw error
         await failFactoryCloudStage(pool, actor, runId, 'Previous stage artifacts could not be retained')
         return false
       }
@@ -138,8 +142,6 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
     })
   } catch (error) {
     if (isProjectExecutionRefusal(error)) return false
-    const deferred = maintenanceRetry(error)
-    if (deferred) return deferred
     throw error
   }
 }
