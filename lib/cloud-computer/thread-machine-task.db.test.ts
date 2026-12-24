@@ -1514,6 +1514,41 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.deepEqual(await machine(before.runId), { state: "ended", sandboxId: null, deviceId: before.device, issueId }, "the old row gives the sandbox up without a kill");
     });
 
+    for (const [requestedSize, reviewSize, expected] of [
+      ['large', 'medium', 'create'],
+      ['medium', 'large', 'create'],
+      ['large', 'large', 'review'],
+      ['large', null, 'review'],
+      [null, 'medium', 'review'],
+      ['large', 'medium', 'producer'],
+    ] as const) await t.test(`paused E2B placement: ${requestedSize ?? 'legacy'} after a ${reviewSize ?? 'unrecorded'} read-only stage (${expected})`, async t => {
+      const edition = process.env.MIKKA_EDITION;
+      process.env.MIKKA_EDITION = 'community'; // A fake create does not need a paid template inventory.
+      t.after(() => { if (edition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = edition; });
+
+      const issueId = await task(), producer = await parked(issueId), review = await parked(issueId), next = await run(issueId);
+      const sku = (size: 'medium' | 'large' | null) => size ? { taskCompute: { provider: 'e2b', size } } : {};
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2,"createdAt"=now()-interval '2 minutes' WHERE id=$1`,
+        [producer.runId, sku(requestedSize ?? 'large')]);
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2,kind='plan' WHERE id=$1`,
+        [review.runId, { ...sku(reviewSize), readOnly: true }]);
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2,"continuesRunId"=$3 WHERE id=$1`,
+        [next, sku(requestedSize), expected === 'producer' ? producer.runId : null]);
+      await pool.query(`UPDATE thread_machines SET "lastActiveAt"=CASE WHEN "runId"=$1 THEN now()-interval '1 minute' ELSE now() END
+        WHERE "runId" IN ($1,$2)`, [producer.runId, review.runId]);
+
+      const fixture = fake(), selected = new Error('fixture stopped after machine selection');
+      fixture.provider.create = async () => { fixture.calls.push('create'); throw selected; };
+      fixture.provider.connect = async id => { fixture.calls.push(`connect:${id}`); throw selected; };
+      await assert.rejects(ensureThreadMachine(pool, actor, next, fixture.provider), (error: unknown) => expected === 'create'
+        ? error === selected : error instanceof RetainedTaskMachineUnavailable && error.cause === selected);
+      const adopted = expected === 'create' ? null : expected === 'producer' ? producer.sandboxId : review.sandboxId;
+      assert.deepEqual(fixture.calls, adopted ? [`connect:${adopted}`] : ['create']);
+      assert.equal((await machine(review.runId)).sandboxId, expected === 'review' ? null : review.sandboxId);
+      assert.equal((await machine(producer.runId)).sandboxId, expected === 'producer' ? null : producer.sandboxId);
+      assert.equal((await machine(next)).sandboxId, adopted);
+    });
+
     for (const [label, other] of [
       ["another task", async (_issueId: string) => run(await task())],
       ["another repository on the same task", async (issueId: string) => run(issueId, { repo: otherRepo })],
