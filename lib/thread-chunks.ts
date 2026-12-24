@@ -1,3 +1,4 @@
+import { threadHistoryScopeKey } from './thread-history-scope-key'
 import 'server-only'
 import { and, asc, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
@@ -30,7 +31,7 @@ type Row = { runId: string; seq: number; chunk: Record<string, unknown>; at: Dat
  * so the caller's copy plus these equals a full read. Otherwise the full read.
  */
 export async function readThreadChunks(runIds: string[], after: ThreadChunkCursor | null) {
-  const chain = runIds.join(',')
+  const chain = threadHistoryScopeKey(runIds)
   const select = { runId: runChunks.runId, seq: runChunks.seq, chunk: runChunks.chunk, at: runChunks.createdAt }
   if (after && after.chain === chain && (after.runId === null || runIds.includes(after.runId))) {
     const later = after.runId === null
