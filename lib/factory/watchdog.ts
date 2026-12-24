@@ -6,7 +6,8 @@ import { agentRuns } from '../db/schema'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
-import { FactoryError } from './contract'
+import { FactoryError, factoryFlowVersion } from './contract'
+import { approvedEmptyCloudQueueSql, hiddenApprovedEmptyCloudQueueSql } from './approved-empty-cloud-queue'
 import { ActionFailureError } from '../action-error'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
@@ -38,6 +39,20 @@ export function factoryWatchdogDecision(value: Progress, now: Date) {
   const threshold = value.task.stage === 'execute' ? 45 * 60_000 : 20 * 60_000
   if (['pending', 'running'].includes(value.task.status) && now.getTime() - value.progressAt.getTime() >= threshold) return 'stalled' as const
   return 'wait' as const
+}
+
+/** The inventory is only a hint. Delete and reserve both use the Run lock;
+ * a hidden approved queue observed after this lock must not acquire Stop. */
+async function hiddenQueueUnderWatchdogLock(tx: PoolClient, task: FactoryTask) {
+  if (task.stage !== 'execute' || task.status !== 'running' || factoryFlowVersion(task) !== 2) return false
+  const { rows: [run] } = await tx.query<{ id: string }>(`SELECT r.id FROM factory_attempts a
+    JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2
+      AND r."userId"=$3 AND r."workspaceId"=$4 AND r."issueId"=$5
+      AND (${approvedEmptyCloudQueueSql('r')}) FOR UPDATE OF r`,
+  [task.attemptId, task.id, task.userId, task.workspaceId, task.issueId])
+  if (!run) return false
+  const result = await tx.query(`SELECT 1 FROM agent_runs r WHERE r.id=$1 AND (${hiddenApprovedEmptyCloudQueueSql('r')})`, [run.id])
+  return Boolean(result.rowCount)
 }
 
 type Runtime = { store: ReturnType<typeof createFactoryStore>; reconcile: { run(userId: string, runId: string): Promise<unknown> } }
@@ -89,6 +104,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       AND t.stage IN ('spec','execute','review','verify','monitor')
       AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
       AND live.report->>'awaitingCi' IS NULL
+      AND NOT (${sql.raw(hiddenApprovedEmptyCloudQueueSql('live'))})
       AND ((${completed?.userId ?? null}::text IS NULL AND t."updatedAt" < ${now}::timestamptz - interval '1 minute'
         AND NOT EXISTS(SELECT 1 FROM factory_events w WHERE w."taskId"=t.id AND w.request->>'kind'='task_watchdog'
           AND w.request->>'attemptId'=t."attemptId"::text AND (w.result->>'nextAt')::timestamptz>${now}::timestamptz))
@@ -147,6 +163,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       await beginFactoryTransaction(tx)
       const task = await runtime.store.lockTask(tx, candidate.userId, candidate.id)
       if (!['pending', 'running', 'blocked'].includes(task.status)) { await commitFactoryTransaction(tx); return }
+      if (await hiddenQueueUnderWatchdogLock(tx, task)) { await commitFactoryTransaction(tx); return }
       const { rows: [state] } = await tx.query(`SELECT a."runId",r.status AS "runStatus",a.output->'watchdog' AS watchdog,
         (r."stopRequestedAt" IS NULL AND (
           (r.status='failed' AND r."stopReason"='provider_failure' AND r.report->'modelFallback'->>'state'='pending')

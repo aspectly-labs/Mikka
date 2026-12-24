@@ -28,3 +28,7 @@ export function approvedEmptyCloudQueueSql(r: 'r' | 'live') {
         AND (${pristineNativeThreadPlaceholderSql})
     )`
 }
+
+export function hiddenApprovedEmptyCloudQueueSql(r: 'r' | 'live') {
+  return `${r}."deletedAt" IS NOT NULL AND (${approvedEmptyCloudQueueSql(r)})`
+}

@@ -4,6 +4,7 @@ import { ENDED_RUN_STATUSES } from './run-outcome'
 import { LEASED_RUN_STATUSES } from './run-retry'
 import { pendingTaskReportsSql } from './coordinator/group-factory'
 import { THREAD_MACHINE_DUE_AT_SQL } from './cloud-computer/thread-lifecycle-due'
+import { hiddenApprovedEmptyCloudQueueSql } from './factory/approved-empty-cloud-queue'
 import { eveEventSubscriptionsEnabled } from './eve/subscription-release'
 
 /** Mirrors OUTCOME_WINDOW_DAYS in lib/run-outcome-judge.ts (kept import-free for this query). */
@@ -87,6 +88,7 @@ export const RUN_RECOVERY_DUE_SQL = `
       WHERE $3 AND (t.status IN ('pending','running') OR (t.status = 'blocked' AND a.output->'watchdog'->>'reasonCode' = 'task_stalled'))
         AND t.stage IN ('spec','execute','review','verify','monitor') AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
         AND live.report->>'awaitingCi' IS NULL
+        AND NOT (${hiddenApprovedEmptyCloudQueueSql('live')})
 `
 
 export const runRecoveryDueParams = (factoryLifecycle: boolean) => [[...LEASED_RUN_STATUSES], [...ENDED_RUN_STATUSES], factoryLifecycle, eveEventSubscriptionsEnabled()]

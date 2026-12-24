@@ -15,7 +15,8 @@ const valid = isE2eTarget(target) && target === process.env.MIKKA_DATABASE_URL &
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Run recovery tests require matching isolated loopback _e2e URLs')
 
 const TABLES = ['agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage', 'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns',
-  'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events', 'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'thread_queued_messages']
+  'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events', 'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'thread_queued_messages',
+  'factory_spec_approvals', 'computer_run_bindings', 'e2b_resource_accounts', 'thread_machine_sessions', 'byos_native_runs']
 
 test('run-recovery due times match what each sweep selects', { skip: !valid }, async t => {
   const schema = `run_recovery_due_${randomUUID().replaceAll('-', '')}`
@@ -211,6 +212,33 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     await pool.query(`INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)`,
       [task, randomUUID(), { kind: 'task_watchdog', attemptId: attempt }, { nextAt: nextAt.toISOString() }])
     assert.equal(await due(), nextAt.getTime())
+    await clear()
+  })
+
+  await t.test('a hidden exact approved queue disarms only its watchdog; undo keeps the old due time and acquired custody is not hidden from recovery', async () => {
+    const [task, attempt, prior, issue, workspace, bot, source] = Array.from({ length: 7 }, () => randomUUID())
+    const updated = new Date(await dbNow() - 65_000)
+    const expectedDue = updated.getTime() + 60_001
+    const id = await run({ status: 'queued', kind: 'implement', workspaceId: workspace, issueId: issue, deletedAt: new Date() })
+    await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",title,content,status,priority)
+      VALUES($1,'owner',$2,'bound','Fixture','{}','todo','normal')`, [issue, workspace])
+    await pool.query(`INSERT INTO factory_attempts(id,"taskId","runId",stage,ordinal,position,status,reason,output)
+      VALUES($1,$2,$3,'execute',1,2,'running','fixture',$4)`, [attempt, task, id, { requestEpoch: source }])
+    await pool.query(`INSERT INTO factory_tasks(id,"userId","issueId","workspaceId","sourceEventId",route,"attemptId",status,stage,revision,reason,"updatedAt")
+      VALUES($1,'owner',$2,$3,$4,'{"flowVersion":2}',$5,'running','execute',3,'fixture',$6)`, [task, issue, workspace, source, attempt, updated])
+    await pool.query(`INSERT INTO factory_spec_approvals("taskId","attemptId","sourceEventId","eventId","userId","sessionDigest",revision,result)
+      VALUES($1,$2,$3,$4,'owner',$5,1,$6)`, [task, prior, source, randomUUID(), '1'.repeat(64),
+      { binding: { taskId: task, issueId: issue, attemptId: attempt }, stage: 'implement' }])
+    await pool.query(`INSERT INTO computer_run_bindings("runId","ownerId","workspaceId","botId") VALUES($1,'owner',$2,$3)`, [id, workspace, bot])
+    await pool.query(`INSERT INTO thread_machines("runId","ownerId","workspaceId","botId","snapshotId","operationId",state,lifecycle)
+      VALUES($1,'owner',$2,$3,'pending',$4,'starting','{"owner":"run-recovery","phase":"needs_reconciliation","reason":"provider_missing","observedStatus":"queued","observedStop":"false","observedClosed":"false"}')`,
+    [id, workspace, bot, randomUUID()])
+    assert.equal(await due(), null, 'the hidden unallocated queue does not arm the task watchdog')
+    await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [id])
+    assert.equal(await due(), expectedDue, 'undo does not reset the stage clock')
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [id])
+    await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$1,"workerLeaseUntil"=now()+interval '1 minute' WHERE "runId"=$2`, [randomUUID(), id])
+    assert.equal(await due(), expectedDue, 'an allocated or reserving owner still receives recovery')
     await clear()
   })
 

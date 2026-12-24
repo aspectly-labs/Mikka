@@ -919,12 +919,32 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.ok(custody.dispatchFingerprint)
       assert.equal(await deleteOwned(appPool, { ...ownership, workspaceId: randomUUID() }), null)
       assert.equal(await apiLifecycle.deleteThread({ ...apiOwner, id: 'foreign-owner' }, implementationRunId), null)
+      const { sweepFactoryWatchdog } = await import('../lib/factory/watchdog')
+      // Use the real stale threshold against the committed task, without
+      // moving a DB clock or waiting 45 minutes. Restrict the sweep to this Run.
+      const staleAt = new Date(Date.now() + 46 * 60_000)
+      const watchdog = (beforeLock?: () => Promise<void>) => sweepFactoryWatchdog(appPool, {
+        runtime: factoryRuntimeForBot,
+        dispatch: async () => assert.fail('the watchdog may not dispatch a replacement'),
+        wake: async () => assert.fail('the watchdog may not post a report for this control'),
+        withWorkspace: async (userId, taskId, work) => {
+          await beforeLock?.()
+          return withFactoryBackgroundWorkspace(appPool, userId, { kind: 'task', id: taskId }, work)
+        },
+      }, staleAt, Date.now() + 10_000, { userId: who.id, runId: implementationRunId })
       for (const transport of ['owner', 'api'] as const) {
         if (transport === 'owner') {
-          const removed = await deleteOwned(appPool, ownership)
-          assert.ok(removed && removed !== 'working')
-          assert.equal(removed.threadId, custody.threadId)
+          // The watchdog already selected this Run, but Delete wins its Run
+          // lock before the watchdog's owned pass can write a stall or a Stop.
+          const raced = await watchdog(async () => {
+            const removed = await deleteOwned(appPool, ownership)
+            assert.ok(removed && removed !== 'working')
+            assert.equal(removed.threadId, custody.threadId)
+          })
+          assert.deepEqual([raced.scanned, raced.blocked, raced.failed], [1, 0, 0])
         } else assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
+        const skipped = await watchdog()
+        assert.deepEqual([skipped.scanned, skipped.blocked, skipped.failed], [0, 0, 0])
         const hidden = await inspectQueue()
         assert.ok(hidden.deletedAt, transport)
         assert.deepEqual({ ...hidden, deletedAt: null }, custody, transport + ' preserves the queue, deadline and receipts')
@@ -975,6 +995,14 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.match(implementation.run.prompt, /Factory implementation owns validation/)
       assert.match(implementation.run.prompt, /APPROVED_SPEC_CONTEXT_1276/, 'the fresh executor receives the actual approved plan content')
       assert.match(implementation.run.prompt, /OWNER_PLAN_CONTEXT_1276/, 'the fresh executor retains the Owner clarification consumed during planning')
+      // Existing REST hides an allocated Run from lists but does not give up
+      // its machine custody. The ordinary aged watchdog still owns that case.
+      assert.equal(await apiLifecycle.deleteThread(apiOwner, implementationRunId), true)
+      const allocated = await watchdog()
+      assert.deepEqual([allocated.scanned, allocated.blocked, allocated.failed], [1, 1, 0])
+      const afterAllocatedWatch = await inspectQueue()
+      assert.ok(afterAllocatedWatch.stopRequestedAt)
+      assert.equal(afterAllocatedWatch.state, 'running', 'the watchdog requests Stop; it does not usurp the worker custody')
     } finally { /* nothing to restore */ }
   })
 
