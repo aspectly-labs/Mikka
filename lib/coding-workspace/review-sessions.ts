@@ -150,9 +150,10 @@ export const reviewSessionTransport = {
 }
 
 const attachedSponsoredMachine = `m."snapshotId"='cloudflare-task-v1' AND m.state IN ('running','paused')`
-const sponsoredCloseFence = `${attachedSponsoredMachine} AND m."runId"=$1
-  AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m.epoch=$5 AND m."operationId"=$6
-  AND m."issueId"=$7 AND m."deviceId"=$8 AND m."repoId"=$9`
+const exactSponsoredPlacement = `${attachedSponsoredMachine}
+  AND m."ownerId"=s."ownerId" AND m."workspaceId"=s."workspaceId" AND m."sandboxId"=s."sandboxId"
+  AND m.epoch=s."machineEpoch" AND m."operationId"=s."machineOperationId"
+  AND m."issueId"=s."taskId" AND m."deviceId"=s."deviceId" AND m."repoId"=s."repoId"`
 
 async function closeRevoked(database: Database, rows: StoredLease[]) {
   const groups = new Map<string, StoredLease[]>()
@@ -170,22 +171,29 @@ async function closeRevoked(database: Database, rows: StoredLease[]) {
         target.sponsored = {taskId:first.taskId, repositoryKey:first.repositoryKey, operationId:first.reviewOperationId}
       }
       const receipt = await reviewSessionTransport.close(target, ids, new Date(Math.max(...group.map(row => row.expiresAt.getTime()))).toISOString(), first.kind)
-      // An old ACK releases only the recorded review lease. It is not an
-      // instruction to pause or wake a machine now owned by recovery.
-      const placement = first.provider === 'cloudflare' ? [first.runId, first.ownerId, first.workspaceId,
-        first.sandboxId, first.machineEpoch, first.machineOperationId, first.taskId, first.deviceId, first.repoId] : undefined
-      if (receipt && placement) {
-        await database.query(`UPDATE thread_machines m SET state='paused',"runningSince"=NULL,"computeSeconds"="computeSeconds"+
-          CASE WHEN "runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-"runningSince")))::integer END,
-          lifecycle=(lifecycle-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$10::jsonb)),
-          "lifecycleAt"=clock_timestamp() WHERE ${sponsoredCloseFence}`,
-        [...placement, JSON.stringify(receipt.checkpoint ?? null)])
-      }
-      await database.query('DELETE FROM coding_review_sessions WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
-      const closeFence = placement ? sponsoredCloseFence : `m."runId"=$1 AND m.epoch=$2 AND m."sandboxId"=$3
-        AND m."snapshotId" IS DISTINCT FROM 'cloudflare-task-v1'`
-      await database.query(`UPDATE thread_machines m SET "lifecycleAt"=clock_timestamp(),
-        lifecycle=lifecycle-'reconcileId'-'reconcileUntil' WHERE ${closeFence}`, placement ?? [first.runId, first.machineEpoch, first.sandboxId])
+      // The exact lease IDs are the durable receipt. Only the transaction
+      // that consumes them may update the machine; a duplicate ACK is a no-op.
+      const stopped = first.provider === 'cloudflare' ? receipt : undefined
+      const lifecycle = "m.lifecycle-'reconcileId'-'reconcileUntil'"
+      const machinePatch = stopped
+        ? `state='paused',"runningSince"=NULL,"computeSeconds"=m."computeSeconds"+
+          CASE WHEN m."runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-m."runningSince")))::integer END,
+          lifecycle=(${lifecycle}-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$3::jsonb))`
+        : `lifecycle=${lifecycle}`
+      // As with revoke/begin, lock the machine before changing its leases.
+      // If the machine no longer exists, the old lease can still be settled.
+      await database.query(`WITH locked AS MATERIALIZED (
+        SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR UPDATE
+      ), settled AS (
+        DELETE FROM coding_review_sessions s WHERE s.id=ANY($2::uuid[]) AND s."revokedAt" IS NOT NULL
+          AND s."runId" IN (SELECT "runId" FROM locked UNION ALL SELECT $1::uuid WHERE NOT EXISTS (SELECT 1 FROM locked))
+        RETURNING s.*
+      ) UPDATE thread_machines m SET ${machinePatch},"lifecycleAt"=clock_timestamp()
+      WHERE m."runId"=$1 AND EXISTS (SELECT 1 FROM settled s WHERE s."runId"=m."runId"
+        AND ((s.provider='e2b' AND m."snapshotId" IS DISTINCT FROM 'cloudflare-task-v1'
+          AND m.epoch=s."machineEpoch" AND m."sandboxId"=s."sandboxId")
+          OR (s.provider='cloudflare' AND ${exactSponsoredPlacement})))`,
+      stopped ? [first.runId, ids, JSON.stringify(stopped.checkpoint ?? null)] : [first.runId, ids])
       closed += group.length
     } catch {
       await database.query('UPDATE coding_review_sessions SET "retryAt"=clock_timestamp()+interval \'15 seconds\' WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
@@ -216,10 +224,7 @@ async function markRevokedRows(database: Database, target: ReviewSessionTarget, 
       UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),lifecycle=lifecycle-'reconcileId'-'reconcileUntil'
       WHERE "runId" IN (SELECT m."runId" FROM locked m JOIN fenced s ON s."runId"=m."runId"
         WHERE (s.provider='e2b' AND m."snapshotId" IS DISTINCT FROM 'cloudflare-task-v1')
-          OR (s.provider='cloudflare' AND ${attachedSponsoredMachine}
-            AND m."ownerId"=s."ownerId" AND m."workspaceId"=s."workspaceId" AND m."sandboxId"=s."sandboxId"
-            AND m.epoch=s."machineEpoch" AND m."operationId"=s."machineOperationId"
-            AND m."issueId"=s."taskId" AND m."deviceId"=s."deviceId" AND m."repoId"=s."repoId"))
+          OR (s.provider='cloudflare' AND ${exactSponsoredPlacement}))
     ) SELECT * FROM fenced`, [...values, reason])
   return rows
 }
