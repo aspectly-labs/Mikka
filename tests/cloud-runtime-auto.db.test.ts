@@ -14,13 +14,15 @@ import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { fakeWorkflowRuntime } from './support/fake-workflow'
 import { wakeTokens } from '../lib/workflow-wake-tokens'
+import { tokenWorkspace } from '../lib/tokens/principal'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
 
 mock.module('@/lib/intl/i18n-server',{namedExports:{getLocale:async()=> 'en',getTranslations:async()=> (key:string)=> key}})
 mock.module('@/lib/server-runtime/headers',{namedExports:{cookies:async()=>({get:()=>undefined}),headers:async()=>new Headers()}})
 let httpOwner: string | null = null
-mock.module(new URL('../lib/api-auth.ts',import.meta.url).href,{namedExports:{auth:{api:{getSession:async()=>httpOwner?{user:{id:httpOwner,email:`${httpOwner}@example.test`,name:"Fixture owner"}}:null}},apiWorkspaceAllowed:()=>true}})
+let httpWorkspace: string | undefined
+mock.module(new URL('../lib/api-auth.ts',import.meta.url).href,{namedExports:{auth:{api:{getSession:async()=>httpOwner?{user:{id:httpOwner,email:`${httpOwner}@example.test`,name:"Fixture owner",[tokenWorkspace]:httpWorkspace}}:null}},apiWorkspaceAllowed:()=>true}})
 
 const harnesses = [{ harness: 'codex', installed: true, subscriptionBroker: true, computerBroker: true }]
 
@@ -915,7 +917,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const sessionId = randomUUID()
       await pool.query(`INSERT INTO "session" (id,token,"userId","expiresAt","createdAt","updatedAt") VALUES ($1,$2,$3,now()+interval '1 hour',now(),now())`, [sessionId, randomUUID(), who.id])
       const approval = { binding: { taskId: ready.task.id, revision: ready.task.revision }, eventId: randomUUID() }
-      const [apiLifecycle, { tokenWorkspace }] = await Promise.all([import('../lib/thread-lifecycle'), import('../lib/tokens/principal')])
+      const apiLifecycle = await import('../lib/thread-lifecycle')
       const apiOwner = { id: who.id, [tokenWorkspace]: who.workspaceId }
       const enqueueFault = entry === 'not-sent' || entry === 'unconfirmed'
       const sends: string[] = []
@@ -1194,10 +1196,26 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
             assert.deepEqual([next.task.id, next.task.status, next.run.status, next.run.continuesRunId, next.counts.executions, next.counts.runs],
               [ready.task.id, 'running', 'queued', implementationRunId, 2, 3])
             assert.deepEqual(stageHandoffs.at(-1), [handoffActor, implementationRunId, next.run.id])
+            const { POST: mobileStop } = await import('../app/api/mobile/threads/[id]/stop/route')
+            const stopAtAnchor = async () => {
+              httpOwner = who.id; httpWorkspace = who.workspaceId
+              try {
+                const response = await mobileStop(new Request(`https://mikka.example/api/mobile/threads/${implementationRunId}/stop`, { method: 'POST' }),
+                  { params: Promise.resolve({ id: implementationRunId }) })
+                return { status: response.status, body: await response.json() }
+              } finally { httpOwner = null; httpWorkspace = undefined }
+            }
+            assert.deepEqual(await stopAtAnchor(), { status: 404, body: { error: 'runNotFound' } })
+            const afterStaleStop = (await specState(who)).run
+            assert.deepEqual([afterStaleStop.id, afterStaleStop.status, afterStaleStop.stopRequestedAt], [next.run.id, 'queued', null],
+              'interactive Stop on a hidden superseded anchor never reaches its visible replacement')
             assert.equal(await visibility(), true, 'Undo exposes only stopped history, not a new start')
             assert.equal(await replace(), true)
             assert.deepEqual(await inspectQueue(), { ...retired, deletedAt: null })
             assert.deepEqual((await specState(who)).counts, next.counts, 'replay and Undo do not dispatch a third execution')
+            assert.deepEqual(await stopAtAnchor(), { status: 200, body: { stoppedRunIds: [next.run.id] } },
+              'a visible terminal anchor keeps normal BE-18 later-attempt Stop')
+            assert.deepEqual(await inspectQueue(), { ...retired, deletedAt: null })
           } finally { factoryAutomaticRuntime.enqueue = enqueue }
         }
         assert.ok(start.mock.calls.every(call => call.arguments[1] !== implementationRunId))

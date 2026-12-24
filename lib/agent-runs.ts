@@ -648,7 +648,7 @@ export async function requestRunStop(userId: string, runId: string): Promise<{ s
   // unfinished, it is a 409 runChainEnded with latestRunId — never a silent no-op. A run that
   // ends between the read and its stop is skipped; if that leaves nothing stopped it is also
   // runChainEnded. A continuation created after the chain was read is not stopped: accepted window.
-  const target = await resolveStopTargets(pool, userId, parsed.data)
+  const target = await resolveStopTargets(pool, userId, parsed.data, authorized.workspaceId)
   if (target.kind === 'notFound') throw new ActionFailureError('runNotFound')
   if (target.kind === 'chainEnded') throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
   const stoppedRunIds: string[] = []

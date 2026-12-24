@@ -18,7 +18,7 @@ import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
  * exceed it are rejected, including corrupt cycles; no path arrays or fallback
  * roots are maintained. Within a chain, attempts are ordered by createdAt then
  * uuid; the last one is latestRunId (deterministic on ties).
- * Reads are plain SELECTs: no row locks.
+ * History reads do not lock rows. Interactive Stop resolves against one locked visible anchor.
  */
 export interface RunChainQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>
@@ -167,26 +167,33 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
     })
 }
 
-/** Shared by chain readers and lifecycle mutations. Uses run ID, owner and depth as $1–$3. */
-export function selectedChainSql() {
+/** Shared chain query: run ID, owner, depth as $1–$3; Stop adds its workspace as $4. */
+export function selectedChainSql(stopAnchor = false) {
+  const anchor = stopAnchor ? ' AND "workspaceId" = $4::uuid AND "deletedAt" IS NULL FOR SHARE' : ''
   return `start AS (
-      SELECT "issueId","workspaceId" FROM agent_runs WHERE id = $1::uuid AND "userId" = $2 AND "workspaceId" IS NOT NULL
+      SELECT "issueId","workspaceId" FROM agent_runs WHERE id = $1::uuid AND "userId" = $2 AND "workspaceId" IS NOT NULL${anchor}
     ), ${runChainSql(`r."userId" = $2 AND EXISTS (SELECT 1 FROM start s WHERE r."issueId" IS NOT DISTINCT FROM s."issueId" AND r."workspaceId"=s."workspaceId")`, '$3')},
     selected AS (
       SELECT * FROM assigned WHERE root = (SELECT root FROM assigned WHERE id = $1::uuid)
     )`
 }
 
-/** The whole chain containing `runId`, if `userId` owns that run; null otherwise. */
-export async function readRunChain(q: RunChainQueryable, userId: string, runId: string): Promise<RunChain | null> {
+async function readAnchoredChain(q: RunChainQueryable, userId: string, runId: string, stopWorkspaceId?: string): Promise<RunChain | null> {
   if (!new RegExp(UUID.slice(1, -1)).test(runId)) return null
+  const stop = stopWorkspaceId !== undefined
   const { rows } = await q.query(`
-    WITH RECURSIVE ${selectedChainSql()}
+    WITH RECURSIVE ${selectedChainSql(stop)}
     SELECT ${selectAttempts(true)}, now() AS "rootCreatedAt", root."codexPlanEnabled"
-    FROM selected a JOIN agent_runs x ON x.id = a.id JOIN agent_runs root ON root.id = a.root`, [runId, userId, RUN_CHAIN_MAX_DEPTH])
+    FROM selected a JOIN agent_runs x ON x.id = a.id JOIN agent_runs root ON root.id = a.root`,
+  stop ? [runId, userId, RUN_CHAIN_MAX_DEPTH, stopWorkspaceId] : [runId, userId, RUN_CHAIN_MAX_DEPTH])
   const [chain] = foldChains(rows)
   if (!chain || !chain.attempts.some(attempt => attempt.runId === runId)) return null
   return rows[0]?.codexPlanEnabled === true ? { ...chain, codexPlanEnabled: true } : chain
+}
+
+/** The whole chain containing `runId`, if `userId` owns that run; null otherwise. */
+export function readRunChain(q: RunChainQueryable, userId: string, runId: string): Promise<RunChain | null> {
+  return readAnchoredChain(q, userId, runId)
 }
 
 /** Read one checkpoint for the authorized chain without transporting every
@@ -224,13 +231,15 @@ export type StopTargets =
  * What a stop on `runId` stops (Tech Lead, BE-18): the requested run and every later attempt
  * of its chain that is still unfinished. A(succeeded)→B(running)→C(running): stop B stops B
  * and C; stop A stops B and C. B(running)→C(ended): stop B stops only B.
- * - unknown run, or not the caller's → notFound (404, `runNotFound`);
+ * - hidden/unknown run, or not the caller's → notFound (404, `runNotFound`);
  * - nothing unfinished from the requested run onward → chainEnded (409, `runChainEnded`,
  *   with latestRunId). Never a silent no-op.
  * Only the caller's own chain on one issue is considered, so another chain is never reached.
  */
-export async function resolveStopTargets(q: RunChainQueryable, userId: string, runId: string): Promise<StopTargets> {
-  const chain = await readRunChain(q, userId, runId)
+export async function resolveStopTargets(q: RunChainQueryable, userId: string, runId: string, workspaceId: string): Promise<StopTargets> {
+  // Delete/Undo update this same anchor row. Prove current visibility before
+  // reaching descendants within this statement, without locking its history.
+  const chain = await readAnchoredChain(q, userId, runId, workspaceId)
   if (!chain) return { kind: 'notFound' }
   const from = chain.attempts.findIndex(attempt => attempt.runId === runId)
   const runIds = chain.attempts.slice(from).filter(attempt => (UNFINISHED_RUN_STATUSES as readonly string[]).includes(attempt.status)).map(attempt => attempt.runId)

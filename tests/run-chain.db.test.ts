@@ -132,7 +132,8 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
   await t.test('QA 3: whole chain ended -> 409 runChainEnded with latestRunId; nothing written', async () => {
     const me = await owner(), issueId = await me.issue()
     const a = await run(me, issueId, 'succeeded'), b = await run(me, issueId, 'failed', cont(a)), c = await run(me, issueId, 'succeeded', cont(b))
-    assert.deepEqual(await resolveStopTargets(pool, me.userId, a), { kind: 'chainEnded', latestRunId: c })
+    const { rows: [{ workspaceId }] } = await pool.query('SELECT "workspaceId" FROM agent_runs WHERE id=$1', [a])
+    assert.deepEqual(await resolveStopTargets(pool, me.userId, a, workspaceId), { kind: 'chainEnded', latestRunId: c })
     for (const from of [a, b, c]) await assert.rejects(requestRunStop(me.userId, from), (e: { code?: string; params?: unknown }) => e.code === 'runChainEnded')
     for (const id of [a, b, c]) assert.equal(await stopRequested(id), false)
   })
@@ -278,7 +279,7 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
       // production guard remains enabled on the real table throughout.
       await history.query(`CREATE TEMP TABLE agent_runs (
         id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"botId" uuid,status text,outcome text,"pauseReason" text,"failureDetails" jsonb,
-        "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,
+        "createdAt" timestamptz DEFAULT now(),"finishedAt" timestamptz,"stopRequestedAt" timestamptz,"deletedAt" timestamptz,
         "questionContinuation" jsonb,"retryOf" uuid,"continuesRunId" uuid,"codexPlanEnabled" boolean NOT NULL DEFAULT false,
         "agentDefinition" jsonb, thread_id uuid) ON COMMIT DROP`)
       await history.query(`INSERT INTO agent_runs (id,"userId","workspaceId",status,"retryOf","continuesRunId","questionContinuation","createdAt") VALUES
@@ -293,10 +294,10 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
         assert.deepEqual(ids(chain), [root, tail])
         assert.equal(chain?.threadId, undefined)
       }
-      assert.deepEqual(await resolveStopTargets(history, ownerId, root), { kind: 'stop', runIds: [tail], latestRunId: tail })
+      assert.deepEqual(await resolveStopTargets(history, ownerId, root, alpha), { kind: 'stop', runIds: [tail], latestRunId: tail })
       for (const runId of [retry, continued, question]) assert.deepEqual(ids(await readRunChain(history, ownerId, runId)), [runId])
       assert.equal(await readRunChain(history, ownerId, unresolved), null)
-      assert.deepEqual(await resolveStopTargets(history, ownerId, unresolved), { kind: 'notFound' })
+      assert.deepEqual(await resolveStopTargets(history, ownerId, unresolved, alpha), { kind: 'notFound' })
     } finally { await history.query('ROLLBACK'); history.release() }
   })
 
