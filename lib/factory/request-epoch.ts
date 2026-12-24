@@ -7,6 +7,7 @@ import type { Pool, PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
 import { FactoryError, factoryFlowVersion } from './contract'
 import { factoryEventId } from './event-id'
+import { factoryDispatchDatabase } from './transaction'
 import type { FactoryTask } from './store'
 
 /** Derive a continuation only from the raw authenticated owner event. A model's
@@ -82,9 +83,19 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
   await tx.query(`UPDATE factory_attempts SET output=output || $2::jsonb WHERE "taskId"=$1 AND NOT(output ? 'requestEpoch')`, [task.id, JSON.stringify({ requestEpoch: previousEpoch })])
   // The old worker cannot publish or submit for the new request. A still-running
   // executor is stopped before the existing dispatcher may start the next one.
-  const { rows: fencedRuns } = await tx.query<{ id: string }>(`UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"updatedAt"=now()
+  const { rows: fencedRuns } = await tx.query<{ id: string; status: string; workspaceId: string | null }>(`UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"updatedAt"=now()
     WHERE id IN (SELECT "runId" FROM factory_attempts WHERE "taskId"=$1)
-      AND "userId"=$2 AND "issueId"=$3 AND status IN ('queued','preparing','running','paused','waiting_input','finishing') RETURNING id`, [task.id, task.userId, task.issueId])
+      AND "userId"=$2 AND "issueId"=$3 AND status IN ('queued','preparing','running','paused','waiting_input','finishing') RETURNING id,status,"workspaceId"`, [task.id, task.userId, task.issueId])
+  // A native placeholder with no worker will never acknowledge a premarked
+  // stop. Close only the exact old unallocated Factory Runs while the epoch
+  // owner still holds Task -> Run; both continuation entry points share this.
+  const queued = fencedRuns.filter(run => run.status === 'queued' && run.workspaceId === task.workspaceId)
+  if (task.workspaceId && queued.length) {
+    const { stopOwnedRun } = await import('../run-control')
+    const database = factoryDispatchDatabase(tx)
+    for (const { id } of queued)
+      await stopOwnedRun(database, task.userId, id, false, { taskId: task.id, workspaceId: task.workspaceId })
+  }
   const stoppedRunIds = fencedRuns.map(run => run.id)
   runControlChanged(tx, { runIds: stoppedRunIds })
   supersededRunIds?.push(...stoppedRunIds)

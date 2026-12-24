@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool, type PoolClient } from 'pg'
-import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { threadPromptView } from '../thread-prompt'
 import { cleanAllowedModels, seedAllowedModel } from '../../tests/support/allowed-model'
 import { createFactoryStore, type FactoryTask } from './store'
@@ -126,6 +126,8 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     await cleanAllowedModels(pool, [owner])
     await pool.query('DELETE FROM agents WHERE "userId"=$1', [owner])
     await pool.query('DELETE FROM devices WHERE "ownerId"=$1', [owner])
+    await pool.query('DELETE FROM bots WHERE "ownerId"=$1', [owner])
+    await pool.query('DELETE FROM workspace_environments WHERE "workspaceId"=$1', [workspace.id])
     await pool.query('DELETE FROM issues WHERE "userId"=$1', [owner])
     await pool.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [workspace.id])
     await pool.query('DELETE FROM mikka_workspaces WHERE id=$1', [workspace.id])
@@ -233,6 +235,101 @@ test('PG: request epochs, stale completion fences and unattended handoff are dur
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2', [owner, original.issueId])).rows[0].n, 1);
     await store.apply(owner, factoryBinding(next.task), randomUUID(), { action: 'cancel', reason: 'Fixture complete' });
   });
+
+  for (const entry of ['owner', 'route', 'allocated'] as const) await t.test(`a new request epoch handles its exact native queue (${entry})`, async () => {
+    const old = await fixture(), workspaceId = workspace.id, actor = { userId: owner, workspaceId }
+    const botId = await seedBoundBot(pool, workspaceId, owner)
+    const { writeQueuedThreadPlaceholder } = await import('../computer/queued-thread-placeholder')
+    await pool.query(`UPDATE factory_tasks SET status='running' WHERE id=$1`, [old.id])
+    await pool.query(`UPDATE factory_attempts SET status='running',"finishedAt"=NULL WHERE id=$1`, [old.attemptId])
+    await pool.query(`UPDATE agent_runs SET status='queued',"workspaceId"=$2 WHERE id=$1`, [old.runId, workspaceId])
+    const unrelated = await seedRun(pool, { userId: owner, workspaceId, agentId, issueId: old.issueId, status: 'queued' })
+    for (const runId of [old.runId, unrelated]) {
+      await pool.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, botId, workspaceId, owner])
+      await writeQueuedThreadPlaceholder(pool, actor, runId, botId, null)
+    }
+    if (entry === 'allocated') await pool.query(`UPDATE thread_machines SET "snapshotId"='codex',"templateKind"='codex',"issueId"=$2,
+      "workerLeaseId"=$3,"workerLeaseUntil"=now()+interval '1 minute',epoch=epoch+1 WHERE "runId"=$1`, [old.runId, old.issueId, randomUUID()])
+    const read = async (id: string) => (await pool.query(`SELECT r.status,r."stopRequestedAt",r."explicitStopRequested",r."finishedAt",to_jsonb(m) AS machine
+      FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`, [id])).rows[0]
+    const original = await read(old.runId), neighbor = await read(unrelated)
+    const sourceEventId = await followup(old, 'Use the new request before the original executor starts.')
+    const request = { issueId: old.issueId, sourceEventId, eventId: randomUUID(), rationale: 'Owner replacement' }
+    if (entry === 'owner') {
+      // Run the real after-commit handoff explicitly below against this fixture's
+      // queue; no background configuration or external provider is needed.
+      const { MIKKA_FACTORY_LIFECYCLE_ENABLED: prior } = process.env
+      process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
+      const { reconcileThreadMachine } = await import('../cloud-computer/thread-lifecycle')
+      const claimed = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+      const observerPool = { query: async (text: string, values?: unknown[]) => {
+        const result = await pool.query(text, values)
+        if (text.includes("'reconcileId',$6::text,'reconcileUntil'") && result.rowCount === 1) {
+          claimed.resolve()
+          await release.promise
+        }
+        return result
+      } } as unknown as Pool
+      const observer = reconcileThreadMachine(observerPool, actor, old.runId, {
+        provider: { info: async () => assert.fail('only bookkeeping is in flight') },
+      })
+      try {
+        await Promise.race([claimed.promise, observer.then(() => assert.fail('expected a persisted observer claim'))])
+        assert.equal(await continueActiveFactoryRequest(pool, owner, old.runId, 'Use the new request.', sourceEventId,
+          { recordOwnerMessage: true, interrupt: true }), true)
+        const stopped = await read(old.runId)
+        release.resolve()
+        await observer
+        assert.deepEqual(await read(old.runId), stopped, 'the released old observer cannot undo the terminal record')
+      } finally {
+        release.resolve()
+        await observer
+        if (prior === undefined) delete process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED
+        else process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = prior
+      }
+    } else await store.route(owner, request)
+    const after = await read(old.runId)
+    assert.ok(after.stopRequestedAt)
+    assert.equal(after.explicitStopRequested, false, 'supersession is not an individual Stop click')
+    assert.deepEqual(await read(unrelated), neighbor)
+    if (entry === 'allocated') {
+      assert.deepEqual([after.status, after.finishedAt, after.machine], ['queued', null, original.machine],
+        'an allocated predecessor still awaits its own worker/provider acknowledgement')
+    } else {
+      assert.deepEqual([after.status, after.machine.state, after.machine.sandboxId, after.machine.operationId],
+        ['stopped', 'ended', null, original.machine.operationId])
+      assert.ok(after.finishedAt && after.machine.endedAt)
+    }
+
+    const { createFactoryReconciler } = await import('./reconcile')
+    const { rows: [next] } = await pool.query<FactoryTask>('SELECT * FROM factory_tasks WHERE id=$1', [old.id])
+    assert.equal(next.sourceEventId, sourceEventId)
+    assert.notEqual(next.attemptId, old.attemptId)
+    const runs: string[] = []
+    const reconcile = createFactoryReconciler(pool, store, undefined, {}, null, async (tx, authority, task) => {
+      assert.equal(task.attemptId, next.attemptId)
+      const runId = randomUUID()
+      await tx.query(`INSERT INTO agent_runs (id,"userId","workspaceId","agentId","issueId",status)
+        VALUES ($1,$2,$3,$4,$5,'queued')`, [runId, owner, workspaceId, agentId, old.issueId])
+      await tx.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, botId, workspaceId, owner])
+      await writeQueuedThreadPlaceholder(tx, actor, runId, botId, null)
+      await authority.apply(owner, factoryBinding(task), task.attemptId, { action: 'bind_run', runId }, tx)
+      runs.push(runId)
+      return undefined
+    })
+    await reconcile.run(owner, old.runId)
+    await reconcile.run(owner, old.runId)
+    assert.equal(runs.length, entry === 'allocated' ? 0 : 1, 'only the prior native acknowledgement may block the exact replacement')
+    if (entry !== 'owner') {
+      const replay = await store.route(owner, request)
+      assert.equal(replay.task.attemptId, next.attemptId)
+      assert.deepEqual(await read(old.runId), after)
+      if (runs[0]) {
+        const successor = await read(runs[0])
+        assert.deepEqual([successor.status, successor.stopRequestedAt, successor.machine.state], ['queued', null, 'starting'])
+      }
+    }
+  })
 
   await t.test('cancel closes the task and its waiting marker in the same transaction (#1863)', async () => {
     const original = await fixture()

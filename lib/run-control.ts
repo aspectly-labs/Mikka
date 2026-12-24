@@ -10,9 +10,11 @@ import type { db } from './db'
 import { notifyDeviceWork } from './device-gateway-notify'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
+import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
 
 export type RunControlDatabase = Pick<typeof db, 'transaction'>
 export type RunMessageWriter = Pick<typeof db, 'select' | 'insert'>
+type SupersededFactoryQueue = Readonly<{ taskId: string; workspaceId: string }>
 
 /** Lock the owned run before checking its state so completion and messages serialize. */
 export async function sendOwnedRunMessage(database: RunControlDatabase, userId: string, input: { runId: string; text: string; messageId?: string }, origin: 'user' | 'peer' = 'user') {
@@ -59,30 +61,54 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
   return run.deviceId
 }
 
-/**
- * Repeated stop requests preserve the original timestamp; foreign runs are rejected.
- * A queued run has no daemon to acknowledge the stop, so it ends here: status 'stopped'
- * in the same locked transaction (the claim route only takes status='queued' with no
- * stopRequestedAt, so it cannot pick it up). Returns true when this call ended the run;
- * the caller then runs afterRunEnded after commit.
- */
-export async function stopOwnedRun(database: RunControlDatabase, userId: string, runId: string, explicitStopRequested = false): Promise<boolean> {
+/** Stop requests preserve the original timestamp. A queue without native
+ * custody can stop in this transaction; an allocated machine owns its ACK.
+ * True means this call ended the Run; invoke afterRunEnded after commit. */
+export async function stopOwnedRun(database: RunControlDatabase, userId: string, runId: string, explicitStopRequested = false,
+  supersededFactoryQueue?: SupersededFactoryQueue): Promise<boolean> {
   let ended = false
   let wake: string | null = null
   await database.transaction(async tx => {
-    const [run] = await tx.select({ id: agentRuns.id, status: agentRuns.status, pauseReason: agentRuns.pauseReason, stopRequestedAt: agentRuns.stopRequestedAt, deviceId: agentRuns.deviceId })
+    const [run] = await tx.select({ id: agentRuns.id, status: agentRuns.status, pauseReason: agentRuns.pauseReason,
+      stopRequestedAt: agentRuns.stopRequestedAt, deviceId: agentRuns.deviceId, workspaceId: agentRuns.workspaceId })
       .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId))).limit(1).for('update')
     if (!run || !UNFINISHED_RUN_STATUSES.some(status => status === run.status)) throw new ActionFailureError('runNotFound')
     const now = new Date()
     // A queued cloud run with a thread_machines binding may already hold (or be acquiring) a
     // sandbox. Ending it here would skip machine release, so it keeps the stop-request path
     // and the machine lifecycle acknowledges it. (Follow-up: release the binding directly.)
-    const machineBound = run.status === 'queued'
+    let machineBound = run.status === 'queued'
       && (await tx.execute(sql`SELECT 1 FROM thread_machines WHERE "runId"=${runId} LIMIT 1`)).rows.length > 0
+    // Request replacement composes under its Task and pre-fenced Run; leave
+    // non-machine and actually allocated Runs to their existing stop owner.
+    if (supersededFactoryQueue && !machineBound) return false
+    const queueWorkspace = supersededFactoryQueue?.workspaceId ?? (explicitStopRequested ? run.workspaceId : null)
+    let nativePlaceholderEnded = false
+    if (machineBound && queueWorkspace) {
+      // Owner replacement and explicit Stop can fence a passive observer.
+      // Neither can end a Run whose exact reservation has native custody.
+      const endedPlaceholder = await tx.execute(sql`UPDATE thread_machines m
+        SET state='ended',"endedAt"=now(),"lifecycleAt"=NULL,lifecycle=${sql.raw(retireNativePlaceholderLifecycleSql)}
+        FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
+        WHERE r.id=${runId} AND r."userId"=${userId} AND r."workspaceId"=${queueWorkspace} AND r.status='queued'
+          AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."worktreePath" IS NULL
+          AND r."finishedAt" IS NULL AND r."leaseExpiresAt" IS NULL AND r."questionContinuation" IS NULL AND r."deletedAt" IS NULL
+          AND (${explicitStopRequested} OR r."stopRequestedAt" IS NOT NULL)
+          AND EXISTS (SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
+            WHERE a."runId"=r.id AND t.id=COALESCE(${supersededFactoryQueue?.taskId ?? null}::uuid,t.id)
+              AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId" AND t."issueId"=r."issueId")
+          AND m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
+          AND (${sql.raw(pristineNativeThreadPlaceholderSql)})
+        RETURNING m."runId"`)
+      if (!endedPlaceholder.rowCount && supersededFactoryQueue) return false
+      nativePlaceholderEnded = Boolean(endedPlaceholder.rowCount)
+      if (nativePlaceholderEnded) machineBound = false
+    }
     // A run paused on its quota has no machine working on it: it ends here too.
     const quotaPaused = run.status === 'paused' && run.pauseReason === 'quota_exhausted'
     if ((run.status === 'queued' && !machineBound) || quotaPaused) {
-      await tx.update(agentRuns).set({ status: 'stopped', pauseReason: null, stopRequestedAt: run.stopRequestedAt ?? now, finishedAt: now, updatedAt: now })
+      await tx.update(agentRuns).set({ status: 'stopped', pauseReason: null, stopRequestedAt: run.stopRequestedAt ?? now, finishedAt: now, updatedAt: now,
+        ...(nativePlaceholderEnded && explicitStopRequested ? { explicitStopRequested: true } : {}) })
         .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId)))
       await runListChanged(tx, runId)
       ended = true
