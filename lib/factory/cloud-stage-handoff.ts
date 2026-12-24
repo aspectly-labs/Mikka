@@ -117,6 +117,8 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
                 const { selectsPausedPlannerForHandoff } = await import('../cloud-computer/thread-machines')
                 if (!await selectsPausedPlannerForHandoff(client, actor, current, error)) throw error
                 await client.query('ROLLBACK')
+                // An elapsed deadline still yields to the existing durable
+                // retry; it rechecks in a new transaction before starting.
                 return { retryAt: error.retryAt }
               }
             }
