@@ -114,7 +114,34 @@ export async function checkBaseUrl(raw: string, env: Env = runtimeEnv(), resolve
   if (!addresses.length || addresses.some(isPrivateAddress)) throw new WorkspaceError('apiKeyBaseUrlInvalid')
   return url.href.replace(/\/+$/, '')
 }
-const defaultResolve = (host: string) => lookup(host, { all: true }).then(rows => rows.map(row => row.address), () => [])
+const defaultResolve = (host: string) => lookup(host, { all: true }).then(
+  rows => rows.map(row => row.address),
+  () => /* boundary-fallback: DNS resolution errors fail closed as no public addresses for checkBaseUrl SSRF guard */ [],
+)
+
+function discardResponseBody(response: Response): void {
+  void response.body?.cancel().catch(() => { /* boundary-fallback: cancelling an unread HTTP response body is best-effort socket cleanup */ })
+}
+
+function sealApiKeySecret(secret: string, aad: string, env: Env): ReturnType<typeof sealSecret> {
+  try { return sealSecret(secret, aad, env) } catch (error) {
+    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
+    throw error
+  }
+}
+
+async function fetchProviderJson(url: string, headers: Record<string, string>, fetchImpl: typeof fetch): Promise<{ ok: true; body: { data?: unknown; models?: unknown } } | { ok: false; code: 'invalid' | 'unavailable' }> {
+  try {
+    const response = await fetchImpl(url, { headers, redirect: 'manual', signal: AbortSignal.timeout(10_000), cache: 'no-store' })
+    if (response.status === 401 || response.status === 403) { discardResponseBody(response); return { ok: false, code: 'invalid' } }
+    if (!response.ok) { discardResponseBody(response); return { ok: false, code: 'unavailable' } }
+    const text = await response.text()
+    if (text.length > MAX_BODY) return { ok: false, code: 'unavailable' }
+    const parsed = JSON.parse(text) as unknown
+    if (!parsed || typeof parsed !== 'object') return { ok: false, code: 'unavailable' }
+    return { ok: true, body: parsed as { data?: unknown; models?: unknown } }
+  } catch { return { ok: false, code: 'unavailable' } }
+}
 
 /** GET the provider's model list with the key. Reads nothing else, creates nothing, costs nothing. */
 export async function verifyApiKey(
@@ -124,51 +151,32 @@ export async function verifyApiKey(
 ): Promise<ApiKeyVerifyResult> {
   const authHeaders: Record<string, string> = target.auth === 'anthropic'
     ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
-    : target.auth === 'gemini'
-      ? { 'x-goog-api-key': apiKey }
-      : { authorization: `Bearer ${apiKey}` }
+    : target.auth === 'gemini' ? { 'x-goog-api-key': apiKey } : { authorization: `Bearer ${apiKey}` }
   const extraHeaders = target.customHeaders ? parseCustomHeaders(target.customHeaders) : undefined
   // Apply custom headers first so protocol auth and accept headers always win.
   const headers: Record<string, string> = { ...extraHeaders, ...authHeaders, accept: 'application/json' }
-  try {
-    const response = await fetchImpl(target.modelsUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(10_000), cache: 'no-store' })
-    if (response.status === 401 || response.status === 403) { void response.body?.cancel().catch(() => {}); return { ok: false, code: 'invalid' } }
-    if (!response.ok) { void response.body?.cancel().catch(() => {}); return { ok: false, code: 'unavailable' } }
-    const text = await response.text()
-    if (text.length > MAX_BODY) return { ok: false, code: 'unavailable' }
-    const body = JSON.parse(text) as { data?: unknown; models?: unknown }
-    if (target.auth === 'gemini') {
-      if (!Array.isArray(body.models)) return { ok: false, code: 'unavailable' }
-      const seen = new Set<string>()
-      const models: string[] = []
-      for (const item of body.models) {
-        const rawName = item && typeof item === 'object' ? (item as { name?: unknown }).name : undefined
-        if (typeof rawName !== 'string') continue
-        const normalized = rawName.trim().replace(/^models\//, '')
-        if (!modelId.safeParse(normalized).success || seen.has(normalized)) continue
-        seen.add(normalized)
-        models.push(normalized)
-        if (models.length >= MAX_MODELS) break
-      }
-      return { ok: true, models }
-    }
-    if (!Array.isArray(body.data)) return { ok: false, code: 'unavailable' }
-    const seen = new Set<string>()
-    const models: string[] = []
-    const speedModes: Record<string, readonly ModelSpeedMode[]> = {}
-    for (const item of body.data) {
-      const id = item && typeof item === 'object' ? (item as { id?: unknown }).id : undefined
-      if (typeof id !== 'string' || !modelId.safeParse(id).success) continue
-      const trimmed = id.trim()
-      if (seen.has(trimmed)) continue
-      seen.add(trimmed)
-      models.push(trimmed)
+  const fetched = await fetchProviderJson(target.modelsUrl, headers, fetchImpl)
+  if (!fetched.ok) return fetched
+  const isGemini = target.auth === 'gemini'
+  const rawItems = isGemini ? fetched.body.models : fetched.body.data
+  if (!Array.isArray(rawItems)) return { ok: false, code: 'unavailable' }
+  const seen = new Set<string>(), models: string[] = []
+  const speedModes: Record<string, readonly ModelSpeedMode[]> = {}
+  for (const item of rawItems) {
+    if (!item || typeof item !== 'object') continue
+    const raw = isGemini ? (item as { name?: unknown }).name : (item as { id?: unknown }).id
+    if (typeof raw !== 'string') continue
+    const normalized = isGemini ? raw.trim().replace(/^models\//, '') : raw.trim()
+    if (!modelId.safeParse(normalized).success || seen.has(normalized)) continue
+    seen.add(normalized)
+    models.push(normalized)
+    if (!isGemini) {
       const advertised = extractProviderSpeedModes(item)
-      if (advertised !== undefined) speedModes[trimmed] = advertised
-      if (models.length >= MAX_MODELS) break
+      if (advertised !== undefined) speedModes[normalized] = advertised
     }
-    return Object.keys(speedModes).length ? { ok: true, models, speedModes } : { ok: true, models }
-  } catch { return { ok: false, code: 'unavailable' } }
+    if (models.length >= MAX_MODELS) break
+  }
+  return Object.keys(speedModes).length ? { ok: true, models, speedModes } : { ok: true, models }
 }
 
 export interface DetectApiKeyProtocolResult {
@@ -353,11 +361,7 @@ export async function addApiKey(query: Query, ownerInput: string | ApiKeyOwner, 
   } else {
     id = randomUUID()
   }
-  let sealed: ReturnType<typeof sealSecret>
-  try { sealed = sealSecret(parsed.apiKey, keyAad(id, aadOwner(owner)), env) } catch (error) {
-    if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
-    throw error
-  }
+  const sealed = sealApiKeySecret(parsed.apiKey, keyAad(id, aadOwner(owner)), env)
   const result = await verifyApiKey(target, parsed.apiKey, options.fetch)
   if (!result.ok) throw new WorkspaceError(result.code === 'invalid' ? 'apiKeyInvalid' : 'apiKeyUnverifiable')
   // A custom provider's own list, when given, is what its models are; otherwise what the provider listed.
@@ -435,11 +439,7 @@ export async function updateApiKey(query: Query, ownerInput: string | ApiKeyOwne
   if (endpointChanged) await stopRunsUsingApiKeys(query, { keyId: id })
   const customHeadersJson = nextCustomHeaders ? JSON.stringify(nextCustomHeaders) : null
   if (parsed.apiKey !== undefined) {
-    let sealed: ReturnType<typeof sealSecret>
-    try { sealed = sealSecret(parsed.apiKey, keyAad(id, row), env) } catch (error) {
-      if (error instanceof SecretsKeyMissingError) throw new WorkspaceError('secretsUnavailable', { cause: error })
-      throw error
-    }
+    const sealed = sealApiKeySecret(parsed.apiKey, keyAad(id, row), env)
     const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys
       SET name=$3,"baseUrl"=$4,protocol=$5,ciphertext=$6,iv=$7,"keyVersion"=$8,last4=$9,models=$10::jsonb,"modelsError"=$11,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$12')},"customHeaders"=$13::jsonb,daybreak=NULL,"updatedAt"=now()
       WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
@@ -478,7 +478,11 @@ export async function refreshApiKeyModels(query: Query, ownerInput: string | Api
   const env = options.env ?? runtimeEnv()
   const { row, apiKey } = await openKey(query, id, env)
   // A custom provider's host is checked again on every refetch: its name may now point at a private address (DNS rebinding).
-  const reachable = row.provider !== 'custom' || await checkBaseUrl(row.baseUrl!, env, options.resolve).then(() => true, () => false)
+  const reachable = row.provider !== 'custom' || await checkBaseUrl(row.baseUrl!, env, options.resolve).then(
+    () => true,
+    // boundary-fallback: SSRF/DNS-rebinding check rejection records modelsError='unavailable' without contacting host
+    () => false,
+  )
   const result: ApiKeyVerifyResult = reachable ? await verifyApiKey(modelsTarget(row), apiKey, options.fetch) : { ok: false, code: 'unavailable' }
   const models = result.ok ? (result.models.length || row.provider !== 'custom' ? result.models : row.models) : row.models
   const responsesApi = result.ok ? true : row.responsesApi
@@ -530,6 +534,38 @@ function extractCatalogueDaybreakTiers(item: unknown, id: string): { tiers: Dayb
   return { tiers: DAYBREAK_TIERS.filter(tier => tiers.has(tier)), explicit, denied: false }
 }
 
+async function probeDaybreakResponses(
+  fetchImpl: typeof fetch,
+  responsesUrl: string,
+  headers: Record<string, string>,
+  candidates: readonly string[],
+  blue: Set<string>,
+  red: Set<string>,
+): Promise<'invalid' | 'unavailable' | null> {
+  for (const model of candidates) {
+    for (const tier of DAYBREAK_TIERS) {
+      let response: Response
+      try {
+        response = await fetchImpl(responsesUrl, {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body: JSON.stringify({ model, input: '', max_output_tokens: 16, store: false, access_programs: { cyber: cyberAccessProgram(tier) } }),
+          redirect: 'manual',
+          signal: AbortSignal.timeout(10_000),
+          cache: 'no-store',
+        })
+      } catch {
+        return 'unavailable'
+      }
+      discardResponseBody(response)
+      if (response.status === 401) return 'invalid'
+      if (response.ok) (tier === 'blue' ? blue : red).add(model)
+      else if (response.status >= 500 || response.status === 429) return 'unavailable'
+    }
+  }
+  return null
+}
+
 /**
  * Checks an owned OpenAI API key's Trusted Access for Cyber (Daybreak) grants
  * and persists the verified `DaybreakAccess` metadata on `model_api_keys.daybreak`
@@ -556,41 +592,22 @@ export async function refreshApiKeyDaybreak(
   }
   const preset = API_KEY_PRESET_ENDPOINTS.openai
   const headers = { authorization: `Bearer ${apiKey}`, accept: 'application/json' }
-  let modelsBody: { data?: unknown }
-  try {
-    const response = await fetchImpl(preset.modelsUrl, { headers, redirect: 'manual', signal: AbortSignal.timeout(10_000), cache: 'no-store' })
-    if (response.status === 401 || response.status === 403) {
-      void response.body?.cancel().catch(() => {})
-      return { access: priorAccess, failure: 'invalid', key: view(row) }
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {})
-      return { access: priorAccess, failure: 'unavailable', key: view(row) }
-    }
-    const text = await response.text()
-    if (text.length > MAX_BODY) return { access: priorAccess, failure: 'unavailable', key: view(row) }
-    modelsBody = JSON.parse(text) as { data?: unknown }
-    if (!Array.isArray(modelsBody.data)) return { access: priorAccess, failure: 'unavailable', key: view(row) }
-  } catch {
-    return { access: priorAccess, failure: 'unavailable', key: view(row) }
-  }
+  const fetched = await fetchProviderJson(preset.modelsUrl, headers, fetchImpl)
+  if (!fetched.ok) return { access: priorAccess, failure: fetched.code, key: view(row) }
+  if (!Array.isArray(fetched.body.data)) return { access: priorAccess, failure: 'unavailable', key: view(row) }
 
   const blue = new Set<string>()
   const red = new Set<string>()
   const listedIds = new Set<string>()
   const explicitModels = new Set<string>()
-  for (const item of modelsBody.data) {
+  for (const item of fetched.body.data) {
     const rawId = item && typeof item === 'object' ? (item as { id?: unknown }).id : undefined
     if (typeof rawId !== 'string' || !modelId.safeParse(rawId).success) continue
     const trimmed = rawId.trim()
     listedIds.add(trimmed)
     const extracted = extractCatalogueDaybreakTiers(item, trimmed)
     if (extracted.explicit) explicitModels.add(trimmed)
-    if (extracted.denied) {
-      blue.delete(trimmed)
-      red.delete(trimmed)
-      continue
-    }
+    if (extracted.denied) { blue.delete(trimmed); red.delete(trimmed); continue }
     if (extracted.tiers.includes('blue')) blue.add(trimmed)
     if (extracted.tiers.includes('red')) red.add(trimmed)
   }
@@ -604,45 +621,16 @@ export async function refreshApiKeyDaybreak(
     const candidates = (options.probeModels?.length
       ? options.probeModels.filter(model => listedIds.has(model) && !explicitModels.has(model))
       : reportedCandidates).slice(0, 8)
-    for (const model of candidates) {
-      for (const tier of DAYBREAK_TIERS) {
-        try {
-          const response = await fetchImpl(responsesUrl, {
-            method: 'POST',
-            headers: { ...headers, 'content-type': 'application/json' },
-            body: JSON.stringify({
-              model,
-              input: '',
-              max_output_tokens: 16,
-              store: false,
-              access_programs: { cyber: cyberAccessProgram(tier) },
-            }),
-            redirect: 'manual',
-            signal: AbortSignal.timeout(10_000),
-            cache: 'no-store',
-          })
-          void response.body?.cancel().catch(() => {})
-          if (response.status === 401) return { access: priorAccess, failure: 'invalid', key: view(row) }
-          if (response.ok) {
-            if (tier === 'blue') blue.add(model)
-            else red.add(model)
-          } else if (response.status >= 500 || response.status === 429) {
-            return { access: priorAccess, failure: 'unavailable', key: view(row) }
-          }
-        } catch {
-          return { access: priorAccess, failure: 'unavailable', key: view(row) }
-        }
-      }
-    }
+    const probeFailure = await probeDaybreakResponses(fetchImpl, responsesUrl, headers, candidates, blue, red)
+    if (probeFailure) return { access: priorAccess, failure: probeFailure, key: view(row) }
   }
 
   const grants: { tier: DaybreakTier; granted: string[] }[] = []
   if (blue.size) grants.push({ tier: 'blue', granted: [...blue] })
   if (red.size) grants.push({ tier: 'red', granted: [...red] })
   const tiers = grants.map(grant => grant.tier)
-  const granted = [...new Set([...blue, ...red])]
   const access: DaybreakAccess = {
-    granted,
+    granted: [...new Set([...blue, ...red])],
     ...(tiers.length ? { tiers } : {}),
     ...(grants.length ? { grants } : {}),
     checkedAt: now.toISOString(),

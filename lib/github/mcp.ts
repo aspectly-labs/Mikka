@@ -49,7 +49,10 @@ function decodeCursor(userId: string, cursor?: string): Page | null {
       !(value[1] === null || (typeof value[1] === 'string' && value[1].length <= 2048)) ||
       !Number.isSafeInteger(value[2]) || value[2] < 0) return null
     return { remote: value[1], offset: value[2] }
-  } catch { return null }
+  } catch {
+    // boundary-fallback: malformed caller pagination cursor base64url/JSON fails closed to null (githubToolCursorInvalid)
+    return null
+  }
 }
 
 function cataloguePage(userId: string, result: Record<string, unknown>, page: Page, name?: string) {

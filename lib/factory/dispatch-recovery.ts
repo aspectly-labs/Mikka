@@ -152,7 +152,12 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured: Cl
       }
       await tx.query('COMMIT');
       return resumed;
-    } catch (error) { await tx.query('ROLLBACK').catch(() => {}); throw error; } finally { tx.release(); }
+    } catch (error) {
+      await tx.query('ROLLBACK').catch(() => {
+        // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
+      });
+      throw error;
+    } finally { tx.release(); }
   }
 
   /**

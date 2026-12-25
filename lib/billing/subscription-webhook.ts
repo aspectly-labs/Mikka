@@ -88,6 +88,84 @@ export function resolveSubscriptionGrantPoints(input: {
   return Math.min(input.monthlyPoints, Math.floor((introCreditCents * POINTS_PER_USD) / 100))
 }
 
+async function applyApprovedResourceInvoiceGrant(
+  tx: Transaction,
+  input: {
+    event: { id: string; type: string; data: { object: Record<string, unknown> } }
+    workspaceId: string
+    sub: z.infer<typeof subscriptionSchema>
+    approved: ReturnType<typeof resourcePrice>
+    latest: unknown
+    get: (path: string) => Promise<unknown>
+  },
+) {
+  const { event, workspaceId, sub, approved, latest, get } = input
+  // A late paid invoice still gets its own historical receipt, even when the
+  // subscription has since renewed/canceled. Expiry prevents old points revival.
+  const candidate = invoiceTypes.has(event.type) ? await get(`invoices/${stripeId.parse(event.data.object.id)}`) : latest
+  const invoice = invoiceSchema.safeParse(candidate)
+  if (candidate != null && !invoice.success) throw new Error('billing_invoice_shape_invalid', { cause: invoice.error })
+  if (!invoice.success || invoice.data.status !== 'paid' || invoice.data.currency !== 'usd') return
+
+  const grantPlanInvoice = async (
+    invoiceData: z.infer<typeof invoiceSchema>,
+    grantPoints: number,
+    periodStart: number,
+    periodEnd: number,
+  ) => {
+    const [existing] = await tx.select().from(workspaceCreditGrants).where(eq(workspaceCreditGrants.externalId, `invoice:${invoiceData.id}`)).limit(1)
+    if (existing && (existing.workspaceId !== workspaceId || existing.stripeInvoiceId !== invoiceData.id
+      || existing.bucket !== 'plan' || existing.reason !== 'subscription')) throw new Error('billing_invoice_grant_scope_mismatch')
+    const paymentAllocations = existing?.paymentAllocations ?? await invoicePaymentAllocations(invoiceData, get)
+    const granted = await tx.insert(workspaceCreditGrants).values({ id: randomUUID(), workspaceId, bucket: 'plan', points: grantPoints,
+      reason: 'subscription', externalId: `invoice:${invoiceData.id}`, amountCents: invoiceData.amount_paid, currency: 'usd',
+      stripeInvoiceId: invoiceData.id, paymentAllocations,
+      stripePaymentIntentId: Object.keys(paymentAllocations).length === 1 ? Object.keys(paymentAllocations)[0] : null,
+      receiptUrl: invoiceData.hosted_invoice_url ?? null, periodStart: new Date(periodStart * 1000), expiresAt: new Date(periodEnd * 1000),
+    }).onConflictDoNothing({ target: workspaceCreditGrants.externalId }).returning()
+    const grant = existing ?? granted[0]
+    if (!grant) throw new Error('billing_invoice_grant_missing')
+    await reconcilePlanRefunds(tx, event.id, grant)
+  }
+
+  if (['subscription_create', 'subscription_cycle'].includes(invoice.data.billing_reason ?? '')) {
+    if (invoice.data.customer !== sub.customer || invoiceSubscription(invoice.data) !== sub.id) throw new Error('billing_invoice_subscription_mismatch')
+    if (invoice.data.lines.has_more) throw new Error('billing_resource_invoice_lines_incomplete')
+    const lines = invoice.data.lines.data.filter(line => (line.price?.id ?? line.pricing?.price_details?.price) === approved.id
+      && !(line.proration ?? line.parent?.subscription_item_details?.proration ?? false)
+      && (approved.seatModel === 'per_seat' ? (line.quantity ?? 0) >= 1 : line.quantity === 1))
+    if (lines.length !== 1 || lines[0].period.end <= lines[0].period.start) throw new Error('billing_resource_invoice_period_invalid')
+    const period = lines[0].period
+    const lineSeats = approved.seatModel === 'per_seat' ? (lines[0].quantity ?? 1) : 1
+    const grantPoints = resolveSubscriptionGrantPoints({
+      billingReason: invoice.data.billing_reason,
+      monthlyPoints: approved.monthlyPoints * lineSeats,
+      invoiceMetadata: invoice.data.metadata,
+      subscriptionMetadata: sub.metadata,
+    })
+    await grantPlanInvoice(invoice.data, grantPoints, period.start, period.end)
+  } else if (approved.seatModel === 'per_seat'
+    && invoice.data.billing_reason === 'subscription_update'
+    && invoice.data.amount_paid > 0) {
+    if (invoice.data.customer !== sub.customer || invoiceSubscription(invoice.data) !== sub.id) throw new Error('billing_invoice_subscription_mismatch')
+    if (invoice.data.lines.has_more) throw new Error('billing_resource_invoice_lines_incomplete')
+    const prorationLines = invoice.data.lines.data.filter(line => (line.price?.id ?? line.pricing?.price_details?.price) === approved.id && line.period.end > line.period.start)
+    if (!prorationLines.length) throw new Error('billing_resource_invoice_period_invalid')
+    const periodStart = Math.min(...prorationLines.map(line => line.period.start))
+    const periodEnd = Math.max(...prorationLines.map(line => line.period.end))
+    const hasPreTaxLines = prorationLines.some(line => line.amount_excluding_tax != null || line.amount != null)
+    const linesNetCents = hasPreTaxLines
+      ? Math.max(0, prorationLines.reduce((sum, line) => sum + (line.amount_excluding_tax ?? line.amount ?? 0), 0))
+      : null
+    const preTaxCap = Math.max(0, invoice.data.total_excluding_tax ?? invoice.data.subtotal_excluding_tax ?? invoice.data.amount_paid)
+    const netCents = linesNetCents !== null ? Math.min(linesNetCents, preTaxCap) : preTaxCap
+    const grantPoints = Math.floor((netCents * POINTS_PER_USD) / 100)
+    if (grantPoints > 0) {
+      await grantPlanInvoice(invoice.data, grantPoints, periodStart, periodEnd)
+    }
+  }
+}
+
 /** Canonical Stripe reads occur under the account lock, so event arrival order cannot restore an old plan. */
 export async function applySubscriptionEvent(tx: Transaction, event: { id: string; type: string; data: { object: Record<string, unknown> } }, options: PointsWebhookOptions) {
   if (!subscriptionTypes.has(event.type) && !invoiceTypes.has(event.type)) return
@@ -150,70 +228,7 @@ export async function applySubscriptionEvent(tx: Transaction, event: { id: strin
     expiresAt: entitlement.expiresAt, revision, billingModel })
   armDueTimerAfterCommit(tx, 'billing-entitlements')
   if (approved) {
-    // A late paid invoice still gets its own historical receipt, even when the
-    // subscription has since renewed/canceled. Expiry prevents old points revival.
-    const candidate = invoiceTypes.has(event.type) ? await get(`invoices/${stripeId.parse(object.id)}`) : latest
-    const invoice = invoiceSchema.safeParse(candidate)
-    if (candidate != null && !invoice.success) throw new Error('billing_invoice_shape_invalid', { cause: invoice.error })
-    const grantPlanInvoice = async (
-      invoiceData: z.infer<typeof invoiceSchema>,
-      grantPoints: number,
-      periodStart: number,
-      periodEnd: number,
-    ) => {
-      const [existing] = await tx.select().from(workspaceCreditGrants).where(eq(workspaceCreditGrants.externalId, `invoice:${invoiceData.id}`)).limit(1)
-      if (existing && (existing.workspaceId !== workspaceId || existing.stripeInvoiceId !== invoiceData.id
-        || existing.bucket !== 'plan' || existing.reason !== 'subscription')) throw new Error('billing_invoice_grant_scope_mismatch')
-      const paymentAllocations = existing?.paymentAllocations ?? await invoicePaymentAllocations(invoiceData, get)
-      const granted = await tx.insert(workspaceCreditGrants).values({ id: randomUUID(), workspaceId, bucket: 'plan', points: grantPoints,
-        reason: 'subscription', externalId: `invoice:${invoiceData.id}`, amountCents: invoiceData.amount_paid, currency: 'usd',
-        stripeInvoiceId: invoiceData.id, paymentAllocations,
-        stripePaymentIntentId: Object.keys(paymentAllocations).length === 1 ? Object.keys(paymentAllocations)[0] : null,
-        receiptUrl: invoiceData.hosted_invoice_url ?? null, periodStart: new Date(periodStart * 1000), expiresAt: new Date(periodEnd * 1000),
-      }).onConflictDoNothing({ target: workspaceCreditGrants.externalId }).returning()
-      const grant = existing ?? granted[0]
-      if (!grant) throw new Error('billing_invoice_grant_missing')
-      await reconcilePlanRefunds(tx, event.id, grant)
-    }
-
-    if (invoice.success && invoice.data.status === 'paid' && invoice.data.currency === 'usd'
-      && ['subscription_create', 'subscription_cycle'].includes(invoice.data.billing_reason ?? '')) {
-      if (invoice.data.customer !== sub.customer || invoiceSubscription(invoice.data) !== sub.id) throw new Error('billing_invoice_subscription_mismatch')
-      if (invoice.data.lines.has_more) throw new Error('billing_resource_invoice_lines_incomplete')
-      const lines = invoice.data.lines.data.filter(line => (line.price?.id ?? line.pricing?.price_details?.price) === approved.id
-        && !(line.proration ?? line.parent?.subscription_item_details?.proration ?? false)
-        && (approved.seatModel === 'per_seat' ? (line.quantity ?? 0) >= 1 : line.quantity === 1))
-      if (lines.length !== 1 || lines[0].period.end <= lines[0].period.start) throw new Error('billing_resource_invoice_period_invalid')
-      const period = lines[0].period
-      const lineSeats = approved.seatModel === 'per_seat' ? (lines[0].quantity ?? 1) : 1
-      const grantPoints = resolveSubscriptionGrantPoints({
-        billingReason: invoice.data.billing_reason,
-        monthlyPoints: approved.monthlyPoints * lineSeats,
-        invoiceMetadata: invoice.data.metadata,
-        subscriptionMetadata: sub.metadata,
-      })
-      await grantPlanInvoice(invoice.data, grantPoints, period.start, period.end)
-    } else if (invoice.success && invoice.data.status === 'paid' && invoice.data.currency === 'usd'
-      && approved.seatModel === 'per_seat'
-      && invoice.data.billing_reason === 'subscription_update'
-      && invoice.data.amount_paid > 0) {
-      if (invoice.data.customer !== sub.customer || invoiceSubscription(invoice.data) !== sub.id) throw new Error('billing_invoice_subscription_mismatch')
-      if (invoice.data.lines.has_more) throw new Error('billing_resource_invoice_lines_incomplete')
-      const prorationLines = invoice.data.lines.data.filter(line => (line.price?.id ?? line.pricing?.price_details?.price) === approved.id && line.period.end > line.period.start)
-      if (!prorationLines.length) throw new Error('billing_resource_invoice_period_invalid')
-      const periodStart = Math.min(...prorationLines.map(line => line.period.start))
-      const periodEnd = Math.max(...prorationLines.map(line => line.period.end))
-      const hasPreTaxLines = prorationLines.some(line => line.amount_excluding_tax != null || line.amount != null)
-      const linesNetCents = hasPreTaxLines
-        ? Math.max(0, prorationLines.reduce((sum, line) => sum + (line.amount_excluding_tax ?? line.amount ?? 0), 0))
-        : null
-      const preTaxCap = Math.max(0, invoice.data.total_excluding_tax ?? invoice.data.subtotal_excluding_tax ?? invoice.data.amount_paid)
-      const netCents = linesNetCents !== null ? Math.min(linesNetCents, preTaxCap) : preTaxCap
-      const grantPoints = Math.floor((netCents * POINTS_PER_USD) / 100)
-      if (grantPoints > 0) {
-        await grantPlanInvoice(invoice.data, grantPoints, periodStart, periodEnd)
-      }
-    }
+    await applyApprovedResourceInvoiceGrant(tx, { event, workspaceId, sub, approved, latest, get })
   }
   await hostedBillingChanged(tx, workspaceId)
 }

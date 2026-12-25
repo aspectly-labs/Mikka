@@ -92,7 +92,10 @@ const PART_TIMEOUT_MS = 3_000
 async function read<T>(work: () => Promise<T>, timeoutMs: number): Promise<T | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([
-    work().catch(() => null),
+    work().catch(() => {
+      // boundary-fallback: optional prompt execution-fact source failure omits only that section instead of blocking the turn
+      return null
+    }),
     new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs) }),
   ]).finally(() => clearTimeout(timer))
 }

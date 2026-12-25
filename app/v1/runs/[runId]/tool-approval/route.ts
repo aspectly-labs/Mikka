@@ -30,7 +30,9 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   const caller = await authenticateDevice(request)
   if (!caller) { note.reason = 'unauthorized'; return Response.json({ error: 'unauthorized' }, { status: 401 }) }
   const { runId } = await params
-  const parsed = payload.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { note.reason = 'invalid_request'; return Response.json({ error: 'invalidRequest' }, { status: 400 }) }
+  const parsed = payload.safeParse(raw)
   if (!z.uuid().safeParse(runId).success || !parsed.success || (caller.scopeDeviceId && caller.scopeDeviceId !== parsed.data.deviceId)) { note.reason = 'invalid_request'; return Response.json({ error: 'invalidRequest' }, { status: 400 }) }
   const input = parsed.data; const actor = { userId: caller.userId, deviceId: input.deviceId }; const store = new AgentToolApprovalStore(pool)
   try {
@@ -74,13 +76,20 @@ export async function POST(request: Request, context: { params: Promise<{ runId:
     status = response.status
     return response
   } finally {
-    const runId = await context.params.then(p => p.runId, () => null)
+    const runId = await context.params.then(p => p.runId, () => {
+      // boundary-fallback: finally audit log must not mask route outcome if params promise rejected
+      return null
+    })
     const entry = {
       level: status === 200 ? 'info' : status >= 500 ? 'error' : 'warn', msg: 'tool_approval_check', timestamp: new Date().toISOString(),
       runId: runId && z.uuid().safeParse(runId).success ? runId : null, live: note.live ?? false,
       reason: note.reason ?? (status === 401 ? 'unauthorized' : 'error'), status, durationMs: Math.round(performance.now() - started),
       ...(note.databaseCode ? { databaseCode: note.databaseCode } : {}),
     }
-    try { (entry.level === 'info' ? console.log : entry.level === 'warn' ? console.warn : console.error)(JSON.stringify(entry)) } catch { /* logging never breaks a check */ }
+    try {
+      (entry.level === 'info' ? console.log : entry.level === 'warn' ? console.warn : console.error)(JSON.stringify(entry))
+    } catch {
+      // boundary-fallback: structured audit log write failure in finally must never break liveness check response
+    }
   }
 }

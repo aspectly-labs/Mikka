@@ -151,7 +151,10 @@ export async function retainedDeliverableForRecovery(tx: DeliverableRecoveryQuer
   if (!completion) return null
   let patch: Buffer
   try { patch = gunzipSync(row.patch, { maxOutputLength: MAX_RETAINED_DIFF_BYTES }) }
-  catch { return null }
+  catch {
+    // boundary-fallback: corrupt or oversized (>16 MiB) daemon checkpoint gzip payload fails closed as ineligible
+    return null
+  }
   if (!patch.length) return null
   const continuation = producer.questionContinuation
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/

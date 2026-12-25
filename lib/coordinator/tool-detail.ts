@@ -58,7 +58,9 @@ export function previewFields(text: string | undefined): Record<string, unknown>
   try {
     const parsed: unknown = JSON.parse(text)
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : Array.isArray(parsed) ? { items: parsed } : {}
-  } catch { /* cut short: read what is whole */ }
+  } catch {
+    // boundary-fallback: stored 200-char tool previews are truncated mid-JSON; fall back to incremental leading-pair parser
+  }
   const fields: Record<string, unknown> = {}
   const pair = /"([^"\\]+)"\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null)\s*[,}]/y
   pair.lastIndex = text.indexOf('{') + 1
@@ -75,7 +77,10 @@ export function previewFields(text: string | undefined): Record<string, unknown>
   const cut = tail.exec(text)
   if (cut) {
     const partial = cut[2].replace(/\\u[0-9a-fA-F]{0,3}$/, '')
-    try { fields[cut[1]] = `${(JSON.parse(`"${partial}"`) as string).trimEnd()}…` } catch { /* an escape cut in half: leave it out */ }
+    try { fields[cut[1]] = `${(JSON.parse(`"${partial}"`) as string).trimEnd()}…` }
+    catch {
+      // boundary-fallback: partial trailing string escape split by 200-char truncation cannot be unescaped; omit only that tail field
+    }
   }
   return fields
 }

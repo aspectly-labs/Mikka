@@ -150,7 +150,7 @@ export class SubscriptionService {
             else if (codexTierIntent === 'priority' && authorized.codexPrioritySupport === 'supported') payload.service_tier = 'priority'
             if (codexTierIntent) {
               const capability = codexTierIntent === 'ultrafast' ? (authorized.codexUltrafastSupport ?? 'unknown') : (authorized.codexPrioritySupport ?? 'unknown')
-              try { console.info(JSON.stringify({ level: 'info', msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...await stepIdentity() })) } catch { /* diagnostics cannot change authorization or the request */ }
+              await writeSubscriptionLog('info', identity => ({ msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...identity }))
             }
             const cyberTier = daybreakTierFromProgram(codexCyberIntent)
             if (codexCyberIntent && cyberTier && authorized.codexDaybreakTiers?.includes(cyberTier)) {
@@ -231,7 +231,7 @@ export class SubscriptionService {
       try {
         await new ExecutionSettings(pool).refreshBotModels({ ownerId: use.ownerId, workspaceId: use.workspaceId }, row.id,
           (ownerId, connectionId) => this.models(ownerId, connectionId, AbortSignal.timeout(8000)))
-      } catch { return }
+      } catch { /* boundary-fallback: upstream catalogue refresh timeout or provider failure fails closed to disabling native web search */ return }
       row = await this.repository.connection(use.ownerId, binding.connectionId)
     }
     if (!ready() || !subscriptionWebSearchSupported(row.modelCatalog, Number(row.epoch), binding.modelId)) return
@@ -296,10 +296,8 @@ export class SubscriptionService {
     return {
       ...authorized,
       ...(includePrioritySupport ? {
-        codexPrioritySupport: access.codexPrioritySupport,
-        codexUltrafastSupport: access.codexUltrafastSupport,
-        claudeFastSupport: access.claudeFastSupport,
-        codexDaybreakTiers: access.codexDaybreakTiers,
+        codexPrioritySupport: access.codexPrioritySupport, codexUltrafastSupport: access.codexUltrafastSupport,
+        claudeFastSupport: access.claudeFastSupport, codexDaybreakTiers: access.codexDaybreakTiers,
       } : {}),
     }
   }
@@ -386,6 +384,10 @@ export class SubscriptionService {
     }
     return { modelId: selectedModel, executionOwnerId }
   }
+  private async notifyIfConnectionStateChanged(ownerId: string, id: string, previousState: string) {
+    const now = await this.repository.connection(ownerId, id).catch(() => /* boundary-fallback: connection may be removed concurrently while refreshing list state */ null)
+    if (now && now.state !== previousState) await ownerSettingsChanged(this.repository.pool, ownerId)
+  }
   /** Fresh allowance for model admission, under the same owner custody as Usage.
    * Settings-only account/profile reads and account writes stay in usage(). */
   async allowance(ownerId: string, id: string, signal?: AbortSignal): Promise<void> {
@@ -401,10 +403,7 @@ export class SubscriptionService {
       const hasUpstreamTier = row.provider === 'codex' && result.status === 200
         && isUpstreamCodexQuotaTier(upstreamTier) && typeof quota.plan === 'string' && quota.plan.length > 0
       await this.repository.saveQuota(row, quota, hasUpstreamTier ? undefined : { preservePlan: true })
-    } catch {
-      const now = await this.repository.connection(ownerId, id).catch(() => null)
-      if (now && now.state !== row.state) await (await import('./live/lists')).ownerSettingsChanged(this.repository.pool, ownerId)
-    }
+    } catch { await this.notifyIfConnectionStateChanged(ownerId, id, row.state) }
   }
   /** The owner's own Settings read: no binding, a connected revision only.
    * Never throws for a provider or worker failure: the row degrades instead,
@@ -418,12 +417,12 @@ export class SubscriptionService {
       // use. saveQuota fences the read to this owner and connected revision.
       await this.repository.saveQuota(row, quotaSnapshotSchema.parse(await this.quota(row.provider, result)))
       const usage = parseSubscriptionUsage(row.id, row.provider, result)
-      if (usage.account && usage.account !== row.accountLabel) await this.repository.saveAccountLabel(row, usage.account).catch(() => undefined)
+      if (usage.account && usage.account !== row.accountLabel)
+        await this.repository.saveAccountLabel(row, usage.account).catch(() => /* boundary-fallback: caching refreshed account email is optional during usage read */ undefined)
       return { ...usage, account: usage.account ?? accountLabel(row.accountLabel) }
     } catch {
       // The list shows a connection the runtime itself moved to reconnect_required; open 模型与订阅 pages re-read it.
-      const now = await this.repository.connection(ownerId, id).catch(() => null)
-      if (now && now.state !== row.state) await (await import('./live/lists')).ownerSettingsChanged(this.repository.pool, ownerId)
+      await this.notifyIfConnectionStateChanged(ownerId, id, row.state)
       return failedUsage(row.id, 'unavailable', row.accountLabel)
     }
   }
@@ -439,16 +438,13 @@ export class SubscriptionService {
     const options = new Map<string, SubscriptionCatalogueModel & { name: string }>()
     for (const item of result) {
       if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(item.id) || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 200 || Array.from(item.name as string).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_entry_invalid' })
-      if (item.prioritySupported !== undefined && typeof item.prioritySupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
-      if (item.ultrafastSupported !== undefined && typeof item.ultrafastSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
-      if (item.fastSupported !== undefined && typeof item.fastSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
+      if ([item.prioritySupported, item.ultrafastSupported, item.fastSupported].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
       if (item.webSearchSupported !== undefined && typeof item.webSearchSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_web_search_flag_invalid' })
       if (item.efforts !== undefined && (!Array.isArray(item.efforts) || item.efforts.length > 12 || item.efforts.some((level: unknown) => typeof level !== 'string' || !EFFORT_NAME.test(level)))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
       if (item.defaultEffort !== undefined && (typeof item.defaultEffort !== 'string' || !item.efforts?.includes(item.defaultEffort))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
       if (item.daybreak !== undefined && (!Array.isArray(item.daybreak) || item.daybreak.length > 2 || item.daybreak.some((tier: unknown) => tier !== 'blue' && tier !== 'red'))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_daybreak_invalid' })
       if (!options.has(item.id)) options.set(item.id, {
-        id: item.id,
-        name: item.name,
+        id: item.id, name: item.name,
         ...(row.provider === 'codex' && typeof item.prioritySupported === 'boolean' ? { prioritySupported: item.prioritySupported } : {}),
         ...(row.provider === 'codex' && typeof item.ultrafastSupported === 'boolean' ? { ultrafastSupported: item.ultrafastSupported } : {}),
         ...(row.provider === 'claude' && typeof item.fastSupported === 'boolean' ? { fastSupported: item.fastSupported } : {}),
@@ -521,16 +517,17 @@ export function generationFailureCode(error: unknown): string {
   if ((error instanceof SubscriptionRefusal || error instanceof WorkerRefusal) && (GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code))) return error.code
   return generationFailureDetails(error).errorClass
 }
-async function logGenerationFailure(stage: 'start' | 'stream' | 'stream_part', error: unknown) {
+
+async function writeSubscriptionLog(level: 'info' | 'warn', build: (identity: Awaited<ReturnType<typeof stepIdentity>>) => Record<string, unknown>) {
   try {
-    const identity = await stepIdentity()
-    console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_generation_failed', stage, code: generationFailureCode(error), ...generationFailureDetails(error), workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null }))
-  } catch { /* diagnostics cannot change the model result */ }
+    const line = JSON.stringify({ level, ...build(await stepIdentity()) })
+    if (level === 'info') console.info(line); else console.warn(line)
+  } catch { /* boundary-fallback: stdout/console diagnostic logging failure must never alter authorization or model refusal */ }
 }
 
-async function logRequestFailure(reason: 'body_invalid' | 'payload_too_large', bytes: number | null) {
-  try {
-    const identity = await stepIdentity()
-    console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_request_failure', phase: 'host_input', reason, bytes, limit: MODEL_REQUEST_MAX_BYTES, workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null }))
-  } catch { /* diagnostics cannot change the model result */ }
-}
+const nullableIdentity = (identity: Awaited<ReturnType<typeof stepIdentity>>) =>
+  ({ workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null })
+const logGenerationFailure = (stage: 'start' | 'stream' | 'stream_part', error: unknown) =>
+  writeSubscriptionLog('warn', identity => ({ msg: 'subscription_generation_failed', stage, code: generationFailureCode(error), ...generationFailureDetails(error), ...nullableIdentity(identity) }))
+const logRequestFailure = (reason: 'body_invalid' | 'payload_too_large', bytes: number | null) =>
+  writeSubscriptionLog('warn', identity => ({ msg: 'subscription_request_failure', phase: 'host_input', reason, bytes, limit: MODEL_REQUEST_MAX_BYTES, ...nullableIdentity(identity) }))

@@ -121,7 +121,9 @@ export class TabShare {
     // Woken by the same push: the lowest claim reads; a result that already arrived is taken.
     if (answered || this.live(key).some(other => other < id)) {
       // Losing candidates will not publish a result for their own claim.
-      try { channel.postMessage({ type: 'release', key, id } satisfies Message) } catch { /* closing */ }
+      try { channel.postMessage({ type: 'release', key, id } satisfies Message) } catch {
+        // boundary-fallback: BroadcastChannel.postMessage throws InvalidStateError if closed during claim window
+      }
       return take(await result)
     }
     this.waiters.get(key)?.clear()
@@ -133,7 +135,9 @@ export class TabShare {
       catch { channel.postMessage({ type: 'failed', key, id } satisfies Message) } // Not cloneable: the others read.
       return data
     } catch (error) {
-      try { channel.postMessage({ type: 'failed', key, id } satisfies Message) } catch { /* closing */ }
+      try { channel.postMessage({ type: 'failed', key, id } satisfies Message) } catch {
+        // boundary-fallback: BroadcastChannel.postMessage throws InvalidStateError if closed; must not mask read error
+      }
       throw error
     }
   }

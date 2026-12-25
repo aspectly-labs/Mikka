@@ -163,7 +163,10 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
   }
   const previous=operation==='continue' ? await runtime.latest(scope.userId,issueId) : null
   const continueRepository = operation === 'continue'
-    ? (previous?.remoteUrl ?? (await runtime.executionBot(scope).catch(() => null))?.repository ?? null)
+    ? (previous?.remoteUrl ?? (await runtime.executionBot(scope).catch(() => {
+        // boundary-fallback: optional reporter-bot repository lookup during continuation only informs hasRepository envelope hint
+        return null
+      }))?.repository ?? null)
     : repository
   const delegationEnvelope=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(continueRepository) })
   await sourceEvent(client,{id:eventId,userId:scope.userId,botId,issueId,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution:delegationEnvelope,...(previous?{previousRunId:previous.id}:{})})

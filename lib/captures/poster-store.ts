@@ -34,7 +34,13 @@ const objectStorage: CapturePosterStorage = {
         if (size > maximum) throw new Error('capturePosterObjectTooLarge')
         parts.push(value)
       }
-    } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
+    } finally {
+      await reader.cancel().catch(() => {
+        // boundary-fallback: cancelling an aborted or oversized R2 stream can reject during finally cleanup
+        return undefined
+      })
+      reader.releaseLock()
+    }
     const bytes = new Uint8Array(size)
     let position = 0
     for (const part of parts) { bytes.set(part,position); position += part.length }
@@ -109,12 +115,22 @@ export function createCapturePosters(database: Pool, storage: CapturePosterStora
     } catch (error) { if (!committed) await tx.query('ROLLBACK'); throw error }
     finally {
       tx.release()
-      if (written && !committed) await storage.remove(key).catch(() => undefined)
+      if (written && !committed) {
+        await storage.remove(key).catch(() => {
+          // boundary-fallback: best-effort R2 cleanup of uncommitted poster must not mask transaction error
+          return undefined
+        })
+      }
     }
     const saved = await cached(original)
     // Concurrent generation may use a different decoder release during a
     // rolling deploy. Delete only this loser's distinct object, never the winner.
-    if (written && saved?.storageKey !== key) await storage.remove(key).catch(() => undefined)
+    if (written && saved?.storageKey !== key) {
+      await storage.remove(key).catch(() => {
+        // boundary-fallback: best-effort R2 cleanup of losing concurrent poster must not fail serving the winner
+        return undefined
+      })
+    }
     return saved ? file(original,saved,signal) : null
   }
 }

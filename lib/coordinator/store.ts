@@ -1,22 +1,21 @@
-import { chatProjectionHash } from './chat-projection-version'
 import { z } from 'zod'
 import { conversationUsage, type ConversationUsage } from './context-usage'
 import { type RunFailure } from '@mikka/protocol/run-failure'
 import { sourcedEventMessage } from './message-safety'
 import { visibleRuns } from '@/lib/agent-runs'
 import { threadNamePrompt } from '@/lib/run-bot-name'
-import { credentialMasker, maskCredentials, maskDeep } from '@/lib/secrets/mask'
+import { credentialMasker, maskDeep } from '@/lib/secrets/mask'
 import { toolCitations } from './tool-detail'
 import { issuesForUser } from '@/lib/issues-for-user'
 import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
 import 'server-only'
 import { taskReviewSummaries } from '../coding-workspace/task-review/summaries'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
-import { and, asc, desc, eq, gt, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { ModelMessage } from 'ai'
 import { db, pool } from '@/lib/db'
 import { botReadState } from '@/lib/conversation-reads-store'
-import { agentRuns, bots, coordinatorEvents, coordinatorMessages, coordinatorSessions, issues, runChunks, type CoordinatorEventTier } from '@/lib/db/schema'
+import { agentRuns, bots, coordinatorEvents, coordinatorMessages, coordinatorSessions, issues, runChunks } from '@/lib/db/schema'
 import { chatItems, eventPrompt, type ChatItem, type StoredMessage } from '@/lib/coordinator/context'
 import { citedIds, namedCitations, type CitationName, type CitationSource } from '@/lib/coordinator/citations'
 import { readIssueMetadata } from '@/lib/issue-metadata'
@@ -28,142 +27,38 @@ import { runSummaryText } from '@/lib/issue-run-conversation'
 import { threadName } from '@/lib/issue-threads'
 import { SUBAGENT_FACTS_SQL, subagentFacts } from '@/lib/subagent-run-read'
 import { coordinatorChatState, coordinatorTurnStoppable } from './chat-state'
-import { compactChatMessage, compactChatToolMetadata, summaryChatMessage } from './chat-projection'
+import { compactChatMessage, summaryChatMessage } from './chat-projection'
 import { projectMessageDisplays } from './display-projection'
-import type { ChatToolMetadata, ChatToolMetadataRow } from './chat-tool-metadata'
+import type { ChatToolMetadata } from './chat-tool-metadata'
 import { coordinatorLeaseActive } from './lease'
 import { readPreferences } from '@/lib/preferences'
-import { TRIAGE_RETRY_COOLDOWN_MS, triageDecisionReceipt } from './triage-batch'
-import { decisionTimeoutMs } from './decision-timeout'
-import type { TriageCompletion } from './triage-batch'
-import type { DecisionFailureReason } from './decision-failure'
-import { jsonbFlagIsNotTrue } from '../primitives/jsonb-predicates'
 import { scheduleChatResultSchema } from '@/lib/schedules/chat-result'
-import { botChatChanged } from '../live/chats'
 import { tokenWorkspace } from '@/lib/tokens/principal'
-import { activeTaskWorkspaces, requireTaskWorkspace } from '@/lib/task-workspace'
+import { activeTaskWorkspaces } from '@/lib/task-workspace'
 import { ActionFailureError } from '@/lib/action-error'
 import type { TaskReviewSummary } from '../coding-workspace/task-review/projection'
 import { taskReviewSourceHint } from '../coding-workspace/task-review/summary-selection'
 import { nativePendingForChat } from '../eve/pending'
+import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
+import { chatPrefix, chatPrefixMetadata, chatReadObservation, chatVersion, type ChatReadObservation } from './chat-version-store'
+
+export {
+  claimTriageAttempt,
+  completeTriageAttempt,
+  editMemory,
+  pendingEveDeliveryEvents,
+  recordTriageFailure,
+  sendRetryOf,
+  setEventTier,
+  storedReasoning,
+  untriagedEvents,
+  wakingChats,
+} from './triage-store'
+export { chatVersion, chatVersionState } from './chat-version-store'
+export { loadProductPromptContext } from './prompt-context'
 
 // Product history projection, triage, personal memory and retry bookkeeping.
 // eve owns conversation execution, queueing, cancellation and live streams.
-
-/** Inbox events moved into the conversation per take. */
-const INBOX_BATCH = 50
-
-
-// Every bot chats on this harness, the Coordinator included (it is a bot row,
-// lib/coordinator/coordinator-bot.ts). `botId` picks the chat; each chat has
-// its own conversation, memory, inbox and lease.
-const sessionOf = (userId: string, botId: string) => and(eq(coordinatorSessions.userId, userId), eq(coordinatorSessions.botId, botId))
-const messagesOf = (userId: string, botId: string) => and(eq(coordinatorMessages.userId, userId), eq(coordinatorMessages.botId, botId))
-const eventsOf = (userId: string, botId: string) => and(eq(coordinatorEvents.userId, userId), eq(coordinatorEvents.botId, botId))
-
-async function chatReader(userId: string, botId: string): Promise<Exclude<IssueReader, string>> {
-  const [bot] = await db.select({ workspaceId: bots.workspaceId }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, userId))).limit(1)
-  if (!bot) throw new ActionFailureError('botNotFound')
-  await requireTaskWorkspace(userId, bot.workspaceId)
-  return { id: userId, [tokenWorkspace]: bot.workspaceId }
-}
-
-/** The person's chats (the Coordinator's among them) with events that should start a turn. */
-export async function wakingChats(userId: string): Promise<(string | null)[]> {
-  const rows = await db.selectDistinct({ botId: coordinatorEvents.botId }).from(coordinatorEvents).where(and(eq(coordinatorEvents.userId, userId), isNull(coordinatorEvents.deliveredAt), or(isNull(coordinatorEvents.tier), ne(coordinatorEvents.tier, 'background'))))
-  return rows.map(row => row.botId)
-}
-
-export async function pendingEveDeliveryEvents(userId: string, botId: string, eventId?: string) {
-  return db.select({ id: coordinatorEvents.id, workspaceId: bots.workspaceId }).from(coordinatorEvents)
-    .innerJoin(bots, and(eq(bots.id, coordinatorEvents.botId), eq(bots.ownerId, coordinatorEvents.userId)))
-    .where(and(eventsOf(userId, botId), isNull(coordinatorEvents.deliveredAt),
-      or(eq(coordinatorEvents.kind, 'user_message'), ne(coordinatorEvents.tier, 'background')),
-      or(jsonbFlagIsNotTrue(coordinatorEvents.payload, 'planMode'), lte(coordinatorEvents.nextWakeAt, sql`now()`)),
-      eventId ? eq(coordinatorEvents.id, eventId) : undefined))
-    .orderBy(asc(coordinatorEvents.createdAt), asc(coordinatorEvents.id)).limit(INBOX_BATCH)
-}
-
-/** Direct user delivery first. Runtime ordering uses the last attempt, falling
- * back to original creation time. Trying a slow event advances the durable
- * cursor instead of repeatedly hiding all events after the oldest batch. */
-export async function untriagedEvents(userId: string, botId: string, priorityEventId?: string) {
-  const reader = await chatReader(userId, botId)
-  const retryBefore = new Date(Date.now() - TRIAGE_RETRY_COOLDOWN_MS - decisionTimeoutMs())
-  const events = await db.select().from(coordinatorEvents)
-    .where(and(eventsOf(userId, botId), isNull(coordinatorEvents.deliveredAt), isNull(coordinatorEvents.tier),
-      or(eq(coordinatorEvents.kind, 'user_message'), isNull(coordinatorEvents.lastTriageAttemptAt), lt(coordinatorEvents.lastTriageAttemptAt, retryBefore))))
-    .orderBy(...(priorityEventId ? [desc(eq(coordinatorEvents.id, priorityEventId))] : []), desc(eq(coordinatorEvents.kind, 'user_message')), asc(sql`coalesce(${coordinatorEvents.lastTriageAttemptAt}, ${coordinatorEvents.createdAt})`), asc(coordinatorEvents.id)).limit(INBOX_BATCH)
-  const runIds = [...new Set(events.flatMap(event => event.runId ? [event.runId] : []))]
-  // Reuse the existing visibility gate; teammate projections stay restricted.
-  const observed = new Map((runIds.length ? await visibleRuns(reader, { runIds, limit: runIds.length, brief: true }) : [])
-    .map(run => [run.id, { id: run.id, status: run.status, finishedAt: run.finishedAt }]))
-  return events.map(event => ({ ...event, observedRun: event.runId ? observed.get(event.runId) ?? null : null }))
-}
-
-export async function setEventTier(id: string, tier: CoordinatorEventTier, scope: { userId: string; botId: string }): Promise<boolean> {
-  const applied = await db.update(coordinatorEvents).set({ tier }).where(and(eq(coordinatorEvents.id, id), isNull(coordinatorEvents.deliveredAt), isNull(coordinatorEvents.tier), eventsOf(scope.userId, scope.botId))).returning({ id: coordinatorEvents.id })
-  if (applied.length) await botChatChanged(db, scope.userId, scope.botId)
-  return applied.length === 1
-}
-
-type TriageEventRecord = typeof coordinatorEvents.$inferSelect
-export async function claimTriageAttempt(event: TriageEventRecord, scope: { userId: string; botId: string }): Promise<Date | null> {
-  const now = new Date(), retryBefore = new Date(now.getTime() - TRIAGE_RETRY_COOLDOWN_MS - decisionTimeoutMs())
-  const [claimed] = await db.update(coordinatorEvents).set({ lastTriageAttemptAt: now })
-    .where(and(eventsOf(scope.userId, scope.botId), eq(coordinatorEvents.id, event.id), ne(coordinatorEvents.kind, 'user_message'),
-      isNull(coordinatorEvents.deliveredAt), isNull(coordinatorEvents.tier),
-      event.lastTriageAttemptAt ? sql`date_trunc('milliseconds', ${coordinatorEvents.lastTriageAttemptAt}) = ${event.lastTriageAttemptAt}` : isNull(coordinatorEvents.lastTriageAttemptAt),
-      or(isNull(coordinatorEvents.lastTriageAttemptAt), lt(coordinatorEvents.lastTriageAttemptAt, retryBefore))))
-    .returning({ attemptedAt: coordinatorEvents.lastTriageAttemptAt })
-  return claimed?.attemptedAt ?? null
-}
-
-/** Winning attempt and the exact event payload must still match. Persisting the
- * actual host receipt with the tier does not turn that choice into permission. */
-export async function completeTriageAttempt(event: TriageEventRecord & { observedRun?: { id: string; status: string; finishedAt: Date | string | null } | null }, scope: { userId: string; botId: string }, attemptedAt: Date, judgment: TriageCompletion): Promise<boolean> {
-  const receipt = triageDecisionReceipt(event, attemptedAt, judgment)
-  const applied = await db.update(coordinatorEvents).set({ tier: judgment.tier, triageDecision: receipt })
-    .where(and(eventsOf(scope.userId, scope.botId), eq(coordinatorEvents.id, event.id), eq(coordinatorEvents.kind, event.kind),
-      event.runId ? eq(coordinatorEvents.runId, event.runId) : isNull(coordinatorEvents.runId),
-      event.issueId ? eq(coordinatorEvents.issueId, event.issueId) : isNull(coordinatorEvents.issueId),
-      // pg Date values expose milliseconds, whereas default now() can contain
-      // microseconds. Compare the same observable precision, not a rounded
-      // parameter against the full timestamp (which would reject real events).
-      sql`date_trunc('milliseconds', ${coordinatorEvents.createdAt}) = ${event.createdAt}`,
-      eq(coordinatorEvents.payload, event.payload), eq(coordinatorEvents.lastTriageAttemptAt, attemptedAt),
-      isNull(coordinatorEvents.deliveredAt), isNull(coordinatorEvents.tier)))
-    .returning({ id: coordinatorEvents.id })
-  if (applied.length) await botChatChanged(db, scope.userId, scope.botId)
-  return applied.length === 1
-}
-
-export async function recordTriageFailure(event: TriageEventRecord, scope: { userId: string; botId: string }, attemptedAt: Date, reason: DecisionFailureReason): Promise<void> {
-  await db.update(coordinatorEvents).set({ triageDecision: sql`coalesce(${coordinatorEvents.triageDecision}, '{}'::jsonb) || ${JSON.stringify({ lastErrorReason: reason, lastErrorAt: attemptedAt.toISOString() })}::jsonb` })
-    .where(and(eventsOf(scope.userId, scope.botId), eq(coordinatorEvents.id, event.id),
-      eq(coordinatorEvents.lastTriageAttemptAt, attemptedAt), eq(coordinatorEvents.payload, event.payload),
-      isNull(coordinatorEvents.deliveredAt), isNull(coordinatorEvents.tier)))
-}
-
-/**
- * 重新发送 on a failed message: marks it retried (`mikkaRetried`) and sends its
- * text again in one transaction, so the chat and the model's history keep only
- * the new attempt. The mark is set only on this person's own user message in
- * this chat that carries a failure; any other position is ignored and the send
- * goes ahead as an ordinary message, saying nothing about what that position
- * holds. The message and its failure stay stored. A message already retried
- * (a double click, two sends at once) sends nothing more: null.
- */
-export async function sendRetryOf<T>(userId: string, botId: string, position: number, send: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<T>): Promise<T | null> {
-  return db.transaction(async tx => {
-    const target = sql`"userId"=${userId} AND "botId"=${botId}::uuid AND position=${position} AND message->>'role'='user' AND message ? 'mikkaFailure'`
-    // The row lock makes a second send wait, then find the mark and stop.
-    const marked = await tx.execute(sql`UPDATE coordinator_messages SET message = message || '{"mikkaRetried":true}'::jsonb
-      WHERE ${target} AND NOT message ? 'mikkaRetried' RETURNING position`)
-    if (!marked.rows.length && (await tx.execute(sql`SELECT 1 FROM coordinator_messages WHERE ${target} AND message ? 'mikkaRetried'`)).rows.length) return null
-    return send(tx)
-  })
-}
 
 /** The summary so far, the memory, and every message after the summary, oldest first. */
 type LoadedConversation = { summary: string | null; memory: string; messages: StoredMessage[] }
@@ -206,26 +101,10 @@ export async function loadConversation(userId: string, botId: string): Promise<L
   return conversationWithMemory(conversation, (await readPreferences(userId)).memoryEnabled)
 }
 
-export { loadProductPromptContext } from './prompt-context'
-
 /** Replaces every message at or before `through` with `summary`. The messages stay stored. */
 export async function saveSummary(userId: string, summary: string, through: number, botId: string): Promise<void> {
   await db.update(coordinatorSessions).set({ summary, summaryThrough: through, updatedAt: new Date() })
     .where(sessionOf(userId, botId))
-}
-
-/** Rewrites the memory with `edit`, under a row lock so two edits do not lose each other. */
-export async function editMemory<T>(userId: string, edit: (memory: string) => { memory: string; result: T } | { error: string }, botId: string): Promise<T | { error: string }> {
-  return db.transaction(async tx => {
-    await tx.insert(coordinatorSessions).values({ userId, botId }).onConflictDoNothing()
-    const [session] = await tx.select({ memory: coordinatorSessions.memory }).from(coordinatorSessions)
-      .where(sessionOf(userId, botId)).for('update')
-    const outcome = edit(session?.memory ?? '')
-    if ('error' in outcome) return outcome
-    // A credential never persists in memory.
-    await tx.update(coordinatorSessions).set({ memory: maskCredentials(outcome.memory), updatedAt: new Date() }).where(sessionOf(userId, botId))
-    return outcome.result
-  })
 }
 
 export interface ChatView {
@@ -261,17 +140,6 @@ export interface ChatView {
    * window Mikka does not store.
    */
   context?: ConversationUsage
-}
-
-/** The reasoning text of this person's stored messages at `positions` in one chat, in order; stored messages are already masked (appendMessages). */
-export async function storedReasoning(userId: string, botId: string, positions: readonly number[]): Promise<string[]> {
-  await chatReader(userId, botId)
-  if (!positions.length) return []
-  const rows = await db.select({ message: coordinatorMessages.message }).from(coordinatorMessages)
-    .where(and(messagesOf(userId, botId), inArray(coordinatorMessages.position, [...positions]))).orderBy(asc(coordinatorMessages.position))
-  return rows.flatMap(({ message }) => message.role === 'assistant' && Array.isArray(message.content)
-    ? (message.content as { type?: unknown; text?: unknown }[]).flatMap(part => part.type === 'reasoning' && typeof part.text === 'string' && part.text.trim() ? [part.text] : [])
-    : [])
 }
 
 /** Keep marker IDs stable while the existing visibility gate reads execution data.
@@ -324,9 +192,9 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
   // The prompt and tool count belong to the same authorized owner runs. One
   // bounded projection avoids opening a third APP connection beside tasks.
   const ownedRuns = ownIds.length ? await db.select({ id: agentRuns.id, prompt: threadNamePrompt, title: agentRuns.title, facts: sql<unknown>`${sql.raw(SUBAGENT_FACTS_SQL('agent_runs'))}`,
-      steps: sql<number>`(select count(*) from ${runChunks} c where c."runId" = agent_runs.id
-        and c.chunk->>'type' = 'tool-input-available')`.mapWith(Number),
-    }).from(agentRuns).where(and(inArray(agentRuns.id, ownIds), eq(agentRuns.userId, userId))) : []
+    steps: sql<number>`(select count(*) from ${runChunks} c where c."runId" = agent_runs.id
+      and c.chunk->>'type' = 'tool-input-available')`.mapWith(Number),
+  }).from(agentRuns).where(and(inArray(agentRuns.id, ownIds), eq(agentRuns.userId, userId))) : []
   const prompts = new Map(ownedRuns.map(row => [row.id, row.prompt]))
   const titles = new Map(ownedRuns.map(row => [row.id, row.title]))
   const steps = new Map(ownedRuns.map(row => [row.id, row.steps]))
@@ -390,16 +258,6 @@ export async function citationNames(reader: IssueReader, texts: readonly string[
   return names
 }
 
-type ChatReadObservation = { expiries: Date[]; observedAt: number }
-
-/** Both full and version reads derive their deadline from the session/inbox they already read. */
-function chatReadObservation(session: Parameters<typeof coordinatorChatState>[0], waiting: Parameters<typeof coordinatorChatState>[1], now: Date): ChatReadObservation {
-  return { expiries: [
-    ...(coordinatorLeaseActive(session, now) && session?.leaseUntil ? [session.leaseUntil] : []),
-    ...waiting.flatMap(event => event.tier !== 'background' && event.kind !== 'matter_handoff' && event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now ? [event.wakeLeaseUntil] : []),
-  ], observedAt: now.getTime() }
-}
-
 /** The latest of the conversation for the chat, oldest first. */
 export async function chatView(userId: string, limit = 200, botId: string, window: { after?: number; through?: number } = {}): Promise<ChatView> {
   return (await chatViewState(userId, limit, botId, window)).chat
@@ -428,11 +286,11 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
   // Claiming an inbox atomically changes all three tables. A session read from
   // before that commit with messages/inbox from after it invents a failed turn.
   // One bounded statement keeps their snapshot together without a held lock.
-  const [snapshot] = await db.select({ nativePending:nativePendingForChat(userId,botId), leaseHolder: sessionRead.leaseHolder, leaseUntil: sessionRead.leaseUntil, lastError: sessionRead.lastError, lastErrorAt: sessionRead.lastErrorAt, lastFailure: sessionRead.lastFailure,
+  const [snapshot] = await db.select({ nativePending: nativePendingForChat(userId, botId), leaseHolder: sessionRead.leaseHolder, leaseUntil: sessionRead.leaseUntil, lastError: sessionRead.lastError, lastErrorAt: sessionRead.lastErrorAt, lastFailure: sessionRead.lastFailure,
     summary: sessionRead.summary, summaryThrough: sessionRead.summaryThrough, rows: storedRead.rows,
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
-  const session = { nativePending:snapshot.nativePending, leaseHolder: snapshot.leaseHolder, leaseUntil: snapshot.leaseUntil, lastError: snapshot.lastError, lastErrorAt: snapshot.lastErrorAt, lastFailure: snapshot.lastFailure }
+  const session = { nativePending: snapshot.nativePending, leaseHolder: snapshot.leaseHolder, leaseUntil: snapshot.leaseUntil, lastError: snapshot.lastError, lastErrorAt: snapshot.lastErrorAt, lastFailure: snapshot.lastFailure }
   const rows = await projectMessageDisplays(db, userId, snapshot.rows.map(row => ({ ...row, createdAt: new Date(row.createdAt) })))
   const hasMore = rows.length > limit
   rows.splice(limit)
@@ -443,7 +301,7 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
   // A retry (重试, or an interrupted turn) re-answers a message already in the chat (postedToChat): no second bubble.
   const pending = waiting.filter(event => event.kind === 'user_message' && event.payload.postedToChat !== true && event.payload.source !== 'coordinator_welcome'
     && (event.payload.source === 'person' || !String(event.payload.text ?? '').startsWith(COORDINATOR_WELCOME_MARK))).map((event, index) => ({
-    position: last + index + 1, createdAt: event.createdAt, message: maskDeep(sourcedEventMessage(event, eventPrompt(event)),credentialMasker), pending: true as const,
+    position: last + index + 1, createdAt: event.createdAt, message: maskDeep(sourcedEventMessage(event, eventPrompt(event)), credentialMasker), pending: true as const,
   }))
   const read = chatItems([...rows.reverse().map(row => ({ ...row, message: row.message as unknown as ModelMessage })), ...pending])
   // An older page (history): a welcome failure there was answered by what came after it, so it is not shown.
@@ -459,7 +317,7 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
   const chat: ChatView = {
     items,
     cursor: last,
-    persistedStreamIds: [...new Set(rows.flatMap(({message}) => message.role === 'assistant' && typeof message.mikkaStreamId === 'string' ? [message.mikkaStreamId] : []))],
+    persistedStreamIds: [...new Set(rows.flatMap(({ message }) => message.role === 'assistant' && typeof message.mikkaStreamId === 'string' ? [message.mikkaStreamId] : []))],
     ...(coordinatorLeaseActive(session) && session?.leaseHolder?.startsWith('wrun_') ? { streamRunId: session.leaseHolder } : {}),
     ...coordinatorChatState(session, waiting, now, lastMessage),
     sources: await citationSources(reader, sourceTexts, sourceThreads),
@@ -480,27 +338,6 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
     if (current[tokenWorkspace] !== reader[tokenWorkspace]) throw new ActionFailureError('botNotFound')
   }
   return { chat, ...chatReadObservation(session, waiting, now) }
-}
-
-/** Hash only the bounded prefix that preceded the last rendered item; no message body crosses the wire. */
-async function chatPrefix(userId: string, botId: string, through: number) {
-  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message }).from(coordinatorMessages)
-    .where(and(messagesOf(userId, botId), sql`${coordinatorMessages.position} <= ${through}`)).orderBy(desc(coordinatorMessages.position)).limit(200).as('chat_prefix')
-  const [result] = await db.select({ hash: sql<string>`md5(coalesce(string_agg(${rows.id}::text || ':' || md5(${rows.message}::text), ',' order by ${rows.position}), ''))` }).from(rows)
-  return chatProjectionHash(result.hash)
-}
-
-/** Hash and metadata share one statement snapshot, so a concurrent prefix edit
- * cannot pair an old proof with new tool labels. Only these aggregates leave
- * PostgreSQL; the stored message is read there solely to prove the prefix. */
-async function chatPrefixMetadata(userId: string, botId: string, through: number, cursor: number) {
-  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message, parts: compactChatToolMetadata.as('parts') })
-    .from(coordinatorMessages).where(and(messagesOf(userId, botId), sql`${coordinatorMessages.position} <= ${through}`)).orderBy(desc(coordinatorMessages.position)).limit(200).as('chat_prefix')
-  const [result] = await db.select({
-    hash: sql<string>`md5(coalesce(string_agg(${rows.id}::text || ':' || md5(${rows.message}::text), ',' order by ${rows.position}), ''))`,
-    rows: sql<ChatToolMetadataRow[]>`coalesce(jsonb_agg(jsonb_build_object('position', ${rows.position}, 'parts', ${rows.parts}) order by ${rows.position}) filter (where ${rows.position} >= ${Math.max(0, cursor - 199)} and jsonb_array_length(${rows.parts}) > 0), '[]'::jsonb)`,
-  }).from(rows)
-  return { ...result, hash: chatProjectionHash(result.hash) }
 }
 
 /** The web chat's first screen: the latest messages, older ones a page at a time
@@ -525,65 +362,6 @@ export async function chatUpdate(userId: string, botId: string, continuation?: N
     }
   }
   return chatView(userId, CHAT_FIRST_PAGE, botId)
-}
-
-/** What a chat poll needs to know without reading the conversation: its version and live state. */
-export interface ChatVersion {
-  /** Changes whenever the chat's stored messages (the latest `limit`) or its waiting inbox change. */
-  version: string
-  cursor: number
-  streamRunId?: string
-  working: boolean
-  error: string | null
-  cause?: string
-}
-
-/** The version plus when `working` changes with no write: the active turn's or a first wake's lease runs out. */
-export type ChatVersionState = ChatVersion & ChatReadObservation
-
-/**
- * The chat's version, computed in the database from the same latest `limit`
- * messages `chatView` shows (a hash of each message), plus its waiting inbox
- * and state. Only a few dozen bytes leave the database, where `chatView`
- * sends the messages themselves.
- */
-export async function chatVersion(userId: string, limit = 200, botId: string): Promise<ChatVersion> {
-  const { expiries: _expiries, observedAt: _observedAt, ...version } = await chatVersionState(userId, limit, botId)
-  return version
-}
-
-export async function chatVersionState(userId: string, limit = 200, botId: string): Promise<ChatVersionState> {
-  await chatReader(userId, botId)
-  const sessionRead = db.select({ leaseHolder: coordinatorSessions.leaseHolder, leaseUntil: coordinatorSessions.leaseUntil, lastError: coordinatorSessions.lastError, lastErrorAt: coordinatorSessions.lastErrorAt, failureVersion: sql<string>`md5(coalesce(${coordinatorSessions.lastFailure}::text, ''))`.as('failureVersion') })
-    .from(coordinatorSessions).where(sessionOf(userId, botId)).limit(1).as('chat_session')
-  const latest = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message, createdAt: coordinatorMessages.createdAt })
-    .from(coordinatorMessages).where(messagesOf(userId, botId)).orderBy(desc(coordinatorMessages.position)).limit(limit).as('latest')
-  const storedRead = db.select({
-    last: sql<number>`coalesce(max(${latest.position}), 0)::int`.as('last'),
-    hash: sql<string>`md5(coalesce(string_agg(${latest.id}::text || ':' || md5(${latest.message}::text), ',' order by ${latest.position}), ''))`.as('hash'),
-    role: sql<string | null>`(array_agg(${latest.message}->>'role' order by ${latest.position} desc))[1]`.as('role'),
-    streamId: sql<string | null>`(array_agg(${latest.message}->>'mikkaStreamId' order by ${latest.position} desc))[1]`.as('streamId'),
-    createdAt: sql<string | null>`(array_agg(${latest.createdAt} order by ${latest.position} desc))[1]`.as('createdAt'),
-  }).from(latest).as('chat_stored')
-  const waitingRead = db.select({ id: coordinatorEvents.id, payloadVersion: sql<string>`md5(${coordinatorEvents.payload}::text)`.as('payloadVersion'), kind: coordinatorEvents.kind, tier: coordinatorEvents.tier, wakeAttempts: coordinatorEvents.wakeAttempts, wakeLeaseUntil: coordinatorEvents.wakeLeaseUntil, wakeLastError: coordinatorEvents.wakeLastError, createdAt: coordinatorEvents.createdAt }).from(coordinatorEvents)
-    .where(and(eventsOf(userId, botId), isNull(coordinatorEvents.deliveredAt)))
-    .orderBy(asc(coordinatorEvents.createdAt)).limit(INBOX_BATCH).as('chat_waiting')
-  type WaitingRow = Pick<typeof coordinatorEvents.$inferSelect, 'id' | 'kind' | 'tier' | 'wakeAttempts' | 'wakeLastError'> & { payloadVersion: string; wakeLeaseUntil: string | null; createdAt: string }
-  const [snapshot] = await db.select({ nativePending:nativePendingForChat(userId,botId), leaseHolder: sessionRead.leaseHolder, leaseUntil: sessionRead.leaseUntil, lastError: sessionRead.lastError, lastErrorAt: sessionRead.lastErrorAt, failureVersion: sessionRead.failureVersion,
-    stored: { last: storedRead.last, hash: storedRead.hash, role: storedRead.role, streamId: storedRead.streamId, createdAt: storedRead.createdAt },
-    waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
-  }).from(storedRead).leftJoin(sessionRead, sql`true`)
-  const session = { nativePending:snapshot.nativePending, leaseHolder: snapshot.leaseHolder, leaseUntil: snapshot.leaseUntil, lastError: snapshot.lastError, lastErrorAt: snapshot.lastErrorAt }, stored = snapshot.stored
-  const waiting = snapshot.waiting.map(event => ({ ...event, createdAt: new Date(event.createdAt), wakeLeaseUntil: event.wakeLeaseUntil ? new Date(event.wakeLeaseUntil) : null }))
-  const lastMessage = stored.role ? { role: stored.role, ...(stored.streamId ? { streamId: stored.streamId } : {}), ...(stored.createdAt ? { createdAt: new Date(stored.createdAt) } : {}) } : undefined
-  const now = new Date()
-  return {
-    version: chatProjectionHash(`${limit}|${stored.hash}|${snapshot.failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}`),
-    cursor: stored.last,
-    ...(coordinatorLeaseActive(session) && session?.leaseHolder?.startsWith('wrun_') ? { streamRunId: session.leaseHolder } : {}),
-    ...coordinatorChatState(session, waiting, now, lastMessage),
-    ...chatReadObservation(session, waiting, now),
-  }
 }
 
 export interface BotChatSummary {
@@ -615,7 +393,7 @@ export async function botChatSnapshot(reader: IssueReader) {
   const readableBots = workspaces.length ? await db.select({ id: bots.id }).from(bots).where(and(eq(bots.ownerId, userId), inArray(bots.workspaceId, workspaces.map(workspace => workspace.id)))) : []
   if (!readableBots.length) return { items: {} as Record<string, BotChatSummary>, expiries: [] as Date[], observedAt: Date.now() }
   const botIds = readableBots.map(bot => bot.id)
-  const latest = await db.selectDistinctOn([coordinatorMessages.botId], { id: coordinatorMessages.id, botId: coordinatorMessages.botId, nativePending:nativePendingForChat(userId,sql.raw('"coordinator_messages"."botId"')), message: summaryChatMessage, createdAt: coordinatorMessages.createdAt })
+  const latest = await db.selectDistinctOn([coordinatorMessages.botId], { id: coordinatorMessages.id, botId: coordinatorMessages.botId, nativePending: nativePendingForChat(userId, sql.raw('"coordinator_messages"."botId"')), message: summaryChatMessage, createdAt: coordinatorMessages.createdAt })
     .from(coordinatorMessages).where(and(eq(coordinatorMessages.userId, userId), inArray(coordinatorMessages.botId, botIds), sql`${coordinatorMessages.message}->>'role' <> 'tool'`))
     .orderBy(coordinatorMessages.botId, desc(coordinatorMessages.position))
   const sessions = await db.select({ botId: coordinatorSessions.botId, leaseHolder: coordinatorSessions.leaseHolder, leaseUntil: coordinatorSessions.leaseUntil, lastError: coordinatorSessions.lastError }).from(coordinatorSessions).where(and(eq(coordinatorSessions.userId, userId), inArray(coordinatorSessions.botId, botIds)))
@@ -637,7 +415,7 @@ export async function botChatSnapshot(reader: IssueReader) {
   for (const [botId, events] of waitingByBot) {
     if (botId) result[botId] = { line: null, at: null, working: coordinatorTurnStoppable(undefined, events, now) }
   }
-  for(const row of latest)if(row.botId&&row.nativePending)result[row.botId]={line:null,at:null,working:true}
+  for (const row of latest) if (row.botId && row.nativePending) result[row.botId] = { line: null, at: null, working: true }
   const projected = await projectMessageDisplays(db, userId, latest)
   const lines = projected.flatMap(row => {
     if (!row.botId) return []

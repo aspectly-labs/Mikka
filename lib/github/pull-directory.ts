@@ -4,6 +4,7 @@ import {
   githubRepositoryReadCredential,
   GitHubAccessError,
 } from "./user-access";
+import { readBoundedJsonResponse } from "./http-json";
 import { requestBudgetSignal, type RequestBudget } from "../request-budget";
 import { pullPageInput, type PullDirectoryPage } from "../pull-directory";
 
@@ -209,27 +210,10 @@ export async function githubGraphql(
       response.status === 401 ? 401 : response.status === 403 ? 403 : 502,
     );
   }
-  const reader = response.body?.getReader();
-  if (!reader) throw new GitHubAccessError("githubUnavailable", 502);
-  let raw: unknown;
-  try {
-    let size = 0;
-    const chunks: Uint8Array[] = [];
-    while (true) {
-      const item = await reader.read();
-      if (item.done) break;
-      size += item.value.byteLength;
-      if (size > 4 * 1024 * 1024) throw new Error("tooLarge");
-      chunks.push(item.value);
-    }
-    raw = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  } catch {
-    await reader.cancel().catch(() => {});
-    // error-cause: provider bodies and parsing errors can include private source or credentials.
-    throw new GitHubAccessError("githubUnavailable", 502);
-  } finally {
-    reader.releaseLock();
-  }
+  const raw = await readBoundedJsonResponse(response, {
+    maxBytes: 4 * 1024 * 1024,
+    onError: () => new GitHubAccessError("githubUnavailable", 502),
+  });
   // A partial GraphQL response is not a complete answer or a successful empty one.
   if (raw && typeof raw === "object" && "errors" in raw)
     throw new GitHubAccessError("githubUnavailable", 502);

@@ -38,7 +38,7 @@ export const billingPlanCatalogEntrySchema = z.object({
 
 export type BillingPlanCatalogEntry = z.infer<typeof billingPlanCatalogEntrySchema>
 
-export const creditConversionSchema = z.object({
+const creditConversionSchema = z.object({
   pointsPerUsd: z.number().int().positive(),
   microUsdPerPoint: z.number().int().positive(),
   currency: z.string().min(1),
@@ -49,7 +49,7 @@ export const creditConversionSchema = z.object({
 
 export type CreditConversionMetadata = z.infer<typeof creditConversionSchema>
 
-export const machineSkuCatalogEntrySchema = z.object({
+const machineSkuCatalogEntrySchema = z.object({
   id: z.enum(MACHINE_SIZE_IDS),
   vcpu: z.number().positive(),
   memoryGib: z.number().positive(),
@@ -262,12 +262,16 @@ export async function fetchBillingCatalog(
     credentials: 'same-origin',
     cache: 'no-store',
   })
-  const payload = await response.json().catch(() => null)
   if (!response.ok) {
+    const payload = await response.json().catch(() => {
+      // boundary-fallback: non-OK HTTP proxy/gateway error responses may have non-JSON or empty bodies
+      return null
+    })
     const code = typeof (payload as { error?: unknown } | null)?.error === 'string'
       ? (payload as { error: string }).error
       : 'generic'
     throw new BillingCatalogError(code, response.status)
   }
+  const payload: unknown = await response.json()
   return billingCatalogViewSchema.parse(payload)
 }
