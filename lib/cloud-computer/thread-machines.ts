@@ -1,41 +1,134 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
+import { Sandbox } from 'e2b'
+import { alias } from 'drizzle-orm/pg-core'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../db/schema'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
 import { afterRunEnded } from '@/lib/run-completion-effects'
+import { cloudStartupSpan, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
+import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/secrets/e2b-resource'
+import { ComputerError } from '@/lib/computer/store'
+import { connectComputer, connectRunningComputer, startDesktop, syncDesktopLease } from '@/lib/computer/e2b-provider'
+import { cloudTemplateOrigin } from '@/lib/cloud-template-models'
+import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
+import { bootstrapOfficialInstance, isOfficialE2BTemplate, type RuntimeBudget } from '@/lib/computer/official-runtime'
+import { createPrepaidE2B, e2bCreationTimeout, verifyE2BAllocation } from './e2b-compute-billing'
 import type { Actor } from './subagents'
-import type { ParkThreadMachineResult, ThreadMachineActionResult } from './machine-types'
-import {
-  assertTaskMachineAvailableImpl,
-  threadDesktop,
-  threadMachineProvider,
-  type ThreadMachineFence,
-  type ThreadMachineSql,
-} from './thread-machine-shared'
-import { restoreThreadMachineFromSnapshotImpl } from './thread-machine-snapshots'
-import { parkThreadMachineImpl } from './thread-machine-park'
-import {
-  acknowledgeQueuedThreadStopImpl,
-  finalizeEndedThreadMachine,
-  prepareEndThreadMachine,
-  readOwnedThreadMachine,
-  retainThreadMachineForHandoffImpl,
-  threadMachineActionImpl,
-} from './thread-machine-actions'
-import { lockQuestionRuntimeUpgradeImpl, type QuestionRuntimeUpgrade } from './thread-machine-bootstrap'
-import { ensureThreadMachineImpl, type EnsureThreadMachineProvider } from './thread-machine-provision'
+import { e2bApiOptions, isE2bSandboxGone, isTimestampLive, type InstantValue, type ThreadMachineActionResult } from './machine-types'
+import { parkThreadMachine } from './thread-machine-park'
+import { finalizeEndedThreadMachine, prepareEndThreadMachine, readOwnedThreadMachine } from './thread-machine-actions'
+import { ensureThreadMachine } from './thread-machine-provision'
 
-export {
-  lockTaskMachine,
-  RetainedTaskMachineUnavailable,
-  sandboxGone,
-  TaskComputeUnavailable,
-  TaskMachineOccupied,
-  threadMachineArchiveProvider,
-  threadMachineProvider,
-  threadMachineStartFailure,
-  type ThreadMachineFence,
-} from './thread-machine-shared'
+export { restoreThreadMachineFromSnapshot } from './thread-machine-snapshots'
+export { parkThreadMachine } from './thread-machine-park'
+export { acknowledgeQueuedThreadStop, retainThreadMachineForHandoff } from './thread-machine-actions'
+export { lockQuestionRuntimeUpgrade } from './thread-machine-bootstrap'
+export { ensureThreadMachine } from './thread-machine-provision'
+
+export const COMPUTE_SECONDS_SQL = `"computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL`
+
+export const revokeDeviceTokens = (client: Pick<PoolClient, 'query'>, deviceId: string | null) =>
+  client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1', [deviceId])
+
+export const lockPolicy = (client: Pick<PoolClient, 'query'>, workspaceId: string) =>
+  client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
+
+export async function releaseOwnedCloudflareTaskMachine(...args: Parameters<typeof import('../eve/cloudflare-task-bridge').releaseOwnedCloudflareTaskMachine>) {
+  return (await import('../eve/cloudflare-task-bridge')).releaseOwnedCloudflareTaskMachine(...args)
+}
+
+export async function e2bSandboxOptions(ownerId: string, sandboxId: string) {
+  return e2bApiOptions((await e2bResourceAccount(ownerId, 'sandbox', sandboxId)).apiKey)
+}
+
+export const sandboxGone = isE2bSandboxGone
+
+export class TaskComputeUnavailable extends ComputerError {
+  readonly retryable = true
+  constructor(readonly provider: 'cloudflare' | 'e2b', cause: unknown) {
+    super(503, provider === 'cloudflare' ? 'Cloudflare task machine unavailable. Retry this run.' : 'E2B task machine unavailable. Retry this run.')
+    this.cause = cause
+  }
+}
+
+export class RetainedTaskMachineUnavailable extends ComputerError {
+  constructor() { super(503, 'Retained task machine unavailable') }
+}
+
+export class TaskMachineOccupied extends ComputerError {
+  constructor() { super(409, 'Thread provisioning in progress') }
+}
+
+export const isUnclaimedQueuedRun = (run: { status: string; stopRequestedAt: InstantValue; leaseExpiresAt: InstantValue }, now = Date.now()) =>
+  run.status === 'queued' && !run.stopRequestedAt && !isTimestampLive(run.leaseExpiresAt, now)
+
+export const isUnclaimedNeverStartedRun = (run: { status: string; startedAt: InstantValue; sessionId: string | null; stopRequestedAt: InstantValue; leaseExpiresAt: InstantValue }, now = Date.now()) =>
+  isUnclaimedQueuedRun(run, now) && !run.startedAt && !run.sessionId
+
+export const applyTxBudget = async (client: Pick<PoolClient, 'query'>, budget?: RuntimeBudget) => {
+  if (budget) await client.query("SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$1,true)", [`${budget(5_000)}ms`])
+}
+
+export const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
+  const remaining = Math.min(maximumMs, deadline - Date.now())
+  if (remaining <= 0) throw new ComputerError(503, 'Task runtime refresh timed out')
+  return remaining
+}
+
+type FailedThreadStart = Readonly<{ userId: string; workspaceId: string; runId: string; leaseId: string }>
+export type ThreadMachineFence = Readonly<{ epoch: number; sandboxId: string | null; requireClosedTask?: boolean; requireArchived?: boolean; suspendAfterStop?: boolean; revokeReview?: boolean }>
+
+const failedThreadStarts = new WeakMap<object, FailedThreadStart>()
+export const threadMachineStartFailure = (error: unknown): FailedThreadStart | null =>
+  error && typeof error === 'object' ? failedThreadStarts.get(error) ?? null : null
+export const recordFailedThreadStart = (error: object, failure: FailedThreadStart) => { failedThreadStarts.set(error, failure) }
+
+export const threadMachineArchiveProvider = { connectRunning: connectRunningComputer }
+export const threadDesktop = { startDesktop, syncDesktopLease }
+
+export const threadMachineProvider: {
+  prepareKill?: (ownerId: string, id: string) => Promise<(sandboxId: string) => Promise<void>>
+  connect: (sandboxId: string, workspaceId: string, budget?: RuntimeBudget) => ReturnType<typeof connectComputer>
+  create: (snapshotId: string, operationId: string, metadata: Record<string, string>, ownerId: string) => Promise<Sandbox>
+  kill: (sandboxId: string, ownerId: string, use?: { teardown?: boolean }) => Promise<string | void>
+} = {
+  prepareKill: async (ownerId, id) => {
+    const preparedOptions = await e2bSandboxOptions(ownerId, id)
+    return async (sandboxId) => {
+      if (sandboxId !== id) throw new ComputerError(409, 'Thread machine changed')
+      await Sandbox.kill(sandboxId, preparedOptions)
+    }
+  },
+  connect: (sandboxId, workspaceId, budget) => connectComputer(workspaceId, sandboxId, undefined, budget),
+  create: async (snapshotId, operationId, metadata, ownerId) => {
+    if (!cloudTemplateOrigin(snapshotId)) throw new ComputerError(409, 'Verified cloud template required')
+    const attributes = metadata.runId ? cloudStartupRunAttributes(metadata.runId) : {}
+    const account = await cloudStartupSpan('cloud.sandbox.credentials', attributes, () => e2bCreateAccount(ownerId, operationId))
+    const timeoutMs = await e2bCreationTimeout(ownerId, account.scope, operationId, snapshotId, { workspaceId: metadata.workspaceId, runId: metadata.runId }, 15 * 60_000)
+    const base = e2bApiOptions(account.apiKey)
+    const sandbox = await createPrepaidE2B(ownerId, operationId, () => cloudStartupSpan('cloud.sandbox.create', attributes,
+      () => withE2BErrors(ownerId, true, () => Sandbox.create(snapshotId, { ...base, retries: 0, idempotencyKey: operationId, timeoutMs,
+        metadata, lifecycle: { onTimeout: 'pause', autoResume: false } }))))
+    await verifyE2BAllocation(ownerId, operationId, sandbox.sandboxId, base)
+    await bindE2BResource(ownerId, 'sandbox', sandbox.sandboxId, account.scope)
+    if (isOfficialE2BTemplate(snapshotId)) await cloudStartupSpan('cloud.sandbox.bootstrap', attributes, () => bootstrapOfficialInstance(sandbox, snapshotId))
+    return sandbox
+  },
+  kill: async (sandboxId, ownerId, use = {}) => {
+    if (!use.teardown) { await Sandbox.kill(sandboxId, await e2bSandboxOptions(ownerId, sandboxId)); return }
+    const { e2bTeardownAccount } = await import('@/lib/secrets/e2b-resource')
+    const account = await e2bTeardownAccount(ownerId, 'sandbox', sandboxId)
+    await Sandbox.kill(sandboxId, e2bApiOptions(account.apiKey))
+    return account.keyId
+  },
+}
+
+export async function lockTaskMachine(tx: PoolClient, actor: Actor, issueId: string) {
+  await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-task-machine:${actor.userId}:${actor.workspaceId}:${issueId}`])
+}
 
 // These queries bind m to the machine and r to its source run. Host lease
 // recovery can write a terminal status without stopping a claimed native process.
@@ -44,7 +137,7 @@ const unconfirmedNativeExitSql = `((m.lifecycle->>'requiresNativeExit' IS NOT DI
     AND (r."startedAt" IS NOT NULL OR r."sessionId" IS NOT NULL OR r."deviceTokenId" IS NOT NULL)))
   IS TRUE AND r.report->'safePoint'->>'session' IS DISTINCT FROM 'exited')`
 
-const THREAD_MACHINE_SQL: ThreadMachineSql = {
+export const THREAD_MACHINE_SQL = {
   unconfirmedNativeExitSql,
   recordThreadSandbox: `WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 FOR KEY SHARE)
     UPDATE thread_machines m SET "sandboxId"=$2,"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
@@ -195,14 +288,13 @@ const THREAD_MACHINE_SQL: ThreadMachineSql = {
   endCheckpoint: 'SELECT "takenAt","unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2',
   endStopRun: `UPDATE agent_runs SET status='stopped',"stopRequestedAt"=COALESCE("stopRequestedAt",now()),"finishedAt"=COALESCE("finishedAt",now())
         WHERE id=$1 AND "userId"=$2 AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`,
-}
+} as const
 
-function buildBootstrapPublishCommand(handoff: string) {
+export function buildBootstrapPublishCommand(handoff: string) {
     const publish = `install -o user -g user -m 600 ${handoff} /home/user/.mikka/bootstrap.next && install -o user -g user -m 600 ${handoff}.run /home/user/.mikka/initial-run.next && mv /home/user/.mikka/initial-run.next /home/user/.mikka/initial-run.json && install -o user -g user -m 600 ${handoff}.claude /home/user/.mikka/anonymous-claude.next && mv /home/user/.mikka/anonymous-claude.next /home/user/.mikka/anonymous-claude.json && install -o user -g user -m 600 ${handoff}.codex /home/user/.mikka/anonymous-codex.next && mv /home/user/.mikka/anonymous-codex.next /home/user/.mikka/anonymous-codex.json && mv /home/user/.mikka/bootstrap.next /home/user/.mikka/bootstrap.json && unlink ${handoff} && unlink ${handoff}.run && unlink ${handoff}.claude && unlink ${handoff}.codex`
     return publish
 }
 
-/** Register only while this provisioning lease still owns a non-ended row. */
 export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, stagePortableWorkspace = false) {
   const recorded = Boolean((await pool.query(THREAD_MACHINE_SQL.recordThreadSandbox, [runId, sandboxId, leaseId, stagePortableWorkspace])).rowCount)
   if (recorded) taskActivityChanged(pool, runId)
@@ -215,53 +307,16 @@ export async function recordCancelledSandbox(pool: Pick<Pool, 'query'>, runId: s
   return recorded
 }
 
-export async function restoreThreadMachineFromSnapshot(
-  pool: Pool, actor: Actor, runId: string, leaseId: string,
-  expected: { sandboxId: string | null; kind?: string | null }, template: string,
-  provider: Pick<typeof threadMachineProvider, 'create'>,
-) {
-  return restoreThreadMachineFromSnapshotImpl(pool, actor, runId, leaseId, expected, template, provider, THREAD_MACHINE_SQL)
-}
-
-export async function acknowledgeQueuedThreadStop(
-  pool: Pool, actor: Actor, runId: string,
-  provider: Pick<typeof threadMachineProvider, 'kill' | 'prepareKill'> = threadMachineProvider,
-): Promise<boolean> {
-  return acknowledgeQueuedThreadStopImpl(pool, actor, runId, THREAD_MACHINE_SQL, provider)
-}
-
 export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, issueId: string, exceptRunId?: string) {
-  return assertTaskMachineAvailableImpl(tx, actor, issueId, unconfirmedNativeExitSql, exceptRunId)
-}
-
-export async function retainThreadMachineForHandoff(pool: Pool, actor: Actor, runId: string, nextRunId: string, existing?: PoolClient): Promise<boolean> {
-  return retainThreadMachineForHandoffImpl(pool, actor, runId, nextRunId, THREAD_MACHINE_SQL, existing)
-}
-
-export async function parkThreadMachine(
-  pool: Pool, actor: Actor, runId: string,
-  pause?: (sandboxId: string) => Promise<unknown>,
-  readTail?: (sandboxId: string) => Promise<string | null>,
-  existing?: PoolClient, expectedFence?: ThreadMachineFence,
-): Promise<ParkThreadMachineResult> {
-  return parkThreadMachineImpl(pool, actor, runId, THREAD_MACHINE_SQL, pause, readTail, existing, expectedFence)
-}
-
-export async function lockQuestionRuntimeUpgrade(tx: PoolClient, actor: Actor, runId: string, questionId: string, expected?: QuestionRuntimeUpgrade): Promise<QuestionRuntimeUpgrade> {
-  return lockQuestionRuntimeUpgradeImpl(tx, actor, runId, questionId, THREAD_MACHINE_SQL, expected)
-}
-
-export async function ensureThreadMachine(
-  pool: Pool, actor: Actor, runId: string,
-  provider: EnsureThreadMachineProvider = threadMachineProvider,
-  desktop = threadDesktop,
-  refreshRuntime = false,
-): Promise<ThreadMachineActionResult> {
-  return ensureThreadMachineImpl(
-    pool, actor, runId, provider, desktop, refreshRuntime, THREAD_MACHINE_SQL, buildBootstrapPublishCommand,
-    (sandboxId, leaseId, stagePortable) => recordThreadSandbox(pool, runId, sandboxId, leaseId, stagePortable),
-    (sandboxId, operationId) => recordCancelledSandbox(pool, runId, sandboxId, operationId),
-  )
+  const run = alias(agentRuns, 'r')
+  const busy = await drizzle(tx).select({ found: sql`1` }).from(sql`thread_machines m`)
+    .innerJoin(run, sql`${run.id}=m."runId" AND ${run.userId}=m."ownerId"`)
+    .where(sql`m."issueId"=${issueId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."runId" IS DISTINCT FROM ${exceptRunId ?? null}::uuid
+      AND (m.state IN ('starting','running','error') OR (m.state='paused' AND (${run.status} NOT IN ('succeeded','failed','stopped','cancelled')
+        OR ${sql.raw(unconfirmedNativeExitSql)})))
+      AND (m."sandboxId" IS NOT NULL OR m."workerLeaseUntil">now())`).limit(1)
+  if (busy.length) throw new TaskMachineOccupied()
 }
 
 export async function threadMachineAction(
@@ -275,15 +330,19 @@ export async function threadMachineAction(
     let committed: Awaited<ReturnType<typeof prepareEndThreadMachine>>
     try {
       await client.query('BEGIN')
-      committed = await prepareEndThreadMachine(client, actor, runId, machine, expectedFence, THREAD_MACHINE_SQL)
+      committed = await prepareEndThreadMachine(client, actor, runId, machine, expectedFence)
       await client.query('COMMIT')
     } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
     if ('early' in committed) return committed.early
-    // This is a terminal write outside the daemon completion path: finalize a
-    // bound Factory task after commit. Flag-gated, idempotent, never throws.
     await afterRunEnded(actor.userId, runId)
     await finalizeEndedThreadMachine(pool, actor, runId, machine, committed)
     return { runId, state: 'ended' }
   }
-  return threadMachineActionImpl(pool, actor, runId, action, THREAD_MACHINE_SQL, ensureThreadMachine, expectedFence)
+  const machine = await readOwnedThreadMachine(pool, actor, runId, false)
+  if (action === 'refresh_runtime') return ensureThreadMachine(pool, actor, runId, threadMachineProvider, threadDesktop, true)
+  if (action === 'resume') return ensureThreadMachine(pool, actor, runId)
+  if (!machine.sandboxId) throw new ComputerError(409, 'Thread machine has not started')
+  await parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, { ...expectedFence,
+    epoch: expectedFence?.epoch ?? machine.epoch, sandboxId: expectedFence?.sandboxId ?? machine.sandboxId, revokeReview: true })
+  return { runId, state: 'paused' }
 }

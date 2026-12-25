@@ -11,9 +11,15 @@ import { artifactStorage } from '../artifacts/storage'
 import { quoteShell } from '../computer/registration-command'
 import type { Masker } from '../secrets/mask'
 import { verifyTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
+import { cancelQuietly } from './machine-types'
 
 const directory = '/home/user/.mikka/worker'
 export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
+
+const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, user: 'root' | 'user') =>
+  sandbox.commands.run(command, { user, timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) })
+    // boundary-fallback: E2B sandbox may already be expired or unreachable when cleaning temp archive files
+    .catch(() => undefined)
 
 export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, receipt: z.infer<typeof receiptSchema>, mask: Masker) {
   const reader = source.getReader()
@@ -24,6 +30,7 @@ export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, recei
   void rejected.catch(() => undefined)
   const digest = createHash('sha256')
   let size = 0
+  const abort = async () => { validation.destroy(); await cancelQuietly(reader) }
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
@@ -41,33 +48,22 @@ export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, recei
         if (!validation.write(value)) await Promise.race([once(validation, 'drain'), rejected])
         controller.enqueue(value)
       } catch (error) {
-        validation.destroy()
-        // boundary-fallback: E2B file stream reader may already be closed or errored during abort cleanup
-        await reader.cancel().catch(() => undefined)
+        await abort()
         controller.error(error)
       }
     },
-    async cancel() {
-      validation.destroy()
-      // boundary-fallback: E2B file stream reader may already be closed when consumer cancels
-      await reader.cancel().catch(() => undefined)
-    },
+    cancel: abort,
   })
 }
 
 export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
   runId: string, mask: Masker, signal: AbortSignal) {
   const run = z.uuid().parse(runId)
-  const id = randomUUID(), path = '/tmp/mikka-task-workspace-' + id + '.tar.zst'
-  const sealedDirectory = '/run/mikka-task-archives'
-  const sealed = sealedDirectory + '/' + id + '.tar.zst'
+  const id = randomUUID(), path = `/tmp/mikka-task-workspace-${id}.tar.zst`, sealedDirectory = '/run/mikka-task-archives'
+  const sealed = `${sealedDirectory}/${id}.tar.zst`
   const source = await readFile(join(process.cwd(), 'packages/protocol/src/node-task-workspace-archive.mjs'), 'utf8')
-  const archiveRoot = `${directory}/worktrees/${run}`
-  const captureDriver = `process.stdout.write(JSON.stringify(await writeTaskArchive(${JSON.stringify(archiveRoot)}, ${JSON.stringify(path)})))\n`
-  const dispose = () => sandbox.commands.run(`rm -f -- ${path} ${sealed}`,
-    { user: 'root', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) })
-    // boundary-fallback: E2B sandbox may already be expired or unreachable when removing temp archive files
-    .catch(() => undefined)
+  const captureDriver = `process.stdout.write(JSON.stringify(await writeTaskArchive(${JSON.stringify(`${directory}/worktrees/${run}`)}, ${JSON.stringify(path)})))\n`
+  const dispose = () => cleanupSandbox(sandbox, `rm -f -- ${path} ${sealed}`, 'root')
   try {
     const response = await sandbox.commands.run(
       `env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C /opt/mikka/runtime/node/bin/node --input-type=module - <<'MIKKA_TASK_WORKSPACE_ARCHIVE'\n${source}${captureDriver}MIKKA_TASK_WORKSPACE_ARCHIVE`,
@@ -85,10 +81,7 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
     const readSealed = () => sandbox.files.read(sealed, { user: 'root', format: 'stream', requestTimeoutMs: 20_000, signal })
     const verified = checkedWorkspaceStream(await readSealed(), receipt, mask).getReader()
     try { while (!(await verified.read()).done) { /* verify all bytes before storage */ } }
-    finally {
-      // boundary-fallback: verification reader may already be closed or errored when releasing stream
-      await verified.cancel().catch(() => undefined)
-    }
+    finally { await cancelQuietly(verified) }
     return { manifest: { id, ...receipt }, stream: await readSealed(), dispose }
   } catch (error) {
     await dispose()
@@ -100,20 +93,15 @@ export async function stageE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 
   runId: string, workspace: { manifest: { size: number; sha256: string; headSha: string }; stream: ReadableStream<Uint8Array<ArrayBuffer>> }, signal: AbortSignal) {
   const run = z.uuid().parse(runId)
   const receipt = { size: workspace.manifest.size, sha256: workspace.manifest.sha256, headSha: workspace.manifest.headSha }
-  const staging = directory + '/portable-workspaces'
-  const scratch = staging + '/' + randomUUID()
-  const destination = staging + '/' + run + '.tar.zst'
-  const command = (script: string) => sandbox.commands.run(script, {
-    user: 'user', timeoutMs: 5_000, requestTimeoutMs: 8_000, signal,
-  })
+  const staging = `${directory}/portable-workspaces`, scratch = `${staging}/${randomUUID()}`, destination = `${staging}/${run}.tar.zst`
+  const command = (script: string) => sandbox.commands.run(script, { user: 'user', timeoutMs: 5_000, requestTimeoutMs: 8_000, signal })
   if ((await command(`install -d -m 700 ${quoteShell(scratch)}`)).exitCode !== 0) throw new Error('Portable task workspace staging unavailable')
-  // Older envd builds buffer a stream into a Blob. Keep each SDK write
-  // bounded and assemble the verified archive inside the fresh guest.
+  // Older envd builds buffer a stream into a Blob. Keep each SDK write bounded and assemble the verified archive inside the fresh guest.
   const reader = workspace.stream.getReader()
   const buffer = new Uint8Array(4 * 1024 * 1024)
   let part = 0, used = 0, length = 0
   const flush = async () => {
-    await sandbox.files.write(scratch + '/' + String(++part).padStart(12, '0') + '.part', buffer.slice(0, used).buffer,
+    await sandbox.files.write(`${scratch}/${String(++part).padStart(12, '0')}.part`, buffer.slice(0, used).buffer,
       { user: 'user', requestTimeoutMs: 20_000, signal })
     used = 0
   }
@@ -133,14 +121,11 @@ export async function stageE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 
     }
     if (length !== receipt.size) throw new Error('Portable task workspace size mismatch')
     if (used) await flush()
-    const assembled = await command(`umask 077; cat -- ${quoteShell(scratch)}/*.part > ${quoteShell(scratch + '/archive')} && mv -- ${quoteShell(scratch + '/archive')} ${quoteShell(destination)}`)
+    const assembled = await command(`umask 077; cat -- ${quoteShell(scratch)}/*.part > ${quoteShell(`${scratch}/archive`)} && mv -- ${quoteShell(`${scratch}/archive`)} ${quoteShell(destination)}`)
     if (assembled.exitCode !== 0) throw new Error('Portable task workspace staging unavailable')
     return receipt
   } finally {
-    // boundary-fallback: upstream archive stream reader may already be closed or errored during cleanup
-    void reader.cancel().catch(() => undefined)
-    // boundary-fallback: E2B sandbox may be expired or unreachable when cleaning scratch directory
-    await sandbox.commands.run(`rm -rf -- ${quoteShell(scratch)}`,
-      { user: 'user', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
+    void cancelQuietly(reader)
+    await cleanupSandbox(sandbox, `rm -rf -- ${quoteShell(scratch)}`, 'user')
   }
 }

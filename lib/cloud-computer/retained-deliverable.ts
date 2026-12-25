@@ -12,7 +12,7 @@ import { snapshotMatchesScope } from '../factory/deliverable-snapshot'
 import type { FactoryTask } from '../factory/store'
 import { retainedDeliverableProbeCommand } from './retained-deliverable-probe.mjs'
 import { recordThreadMaintenanceSession } from './thread-machine-sessions'
-import { e2bApiOptions } from './machine-types'
+import { e2bApiOptions, rollbackQuietly } from './machine-types'
 
 type Budget = (maximumMs: number) => number
 type ProbeOptions = { user: 'user'; timeoutMs: number; requestTimeoutMs: number; signal: AbortSignal }
@@ -30,28 +30,27 @@ const requestOptions = (budget: Budget, maximumMs: number) => {
   const requestTimeoutMs = budget(maximumMs)
   return { requestTimeoutMs, signal: AbortSignal.timeout(requestTimeoutMs), retries: 0 }
 }
-async function ownerOptions(scope: RetainedDeliverableScope) {
-  const account = await e2bResourceAccount(scope.ownerId, 'sandbox', scope.sandboxId)
-  return { providerScope: account.scope, ...e2bApiOptions(account.apiKey) }
+async function loadE2B(scope: RetainedDeliverableScope) {
+  const [{ Sandbox }, { withE2BErrors }, account] = await Promise.all([
+    import('e2b'), import('../secrets/e2b-runtime'), e2bResourceAccount(scope.ownerId, 'sandbox', scope.sandboxId),
+  ])
+  return { Sandbox, withE2BErrors, options: { providerScope: account.scope, ...e2bApiOptions(account.apiKey) } }
 }
 const defaultRuntime: RetainedDeliverableRuntime = {
   async state(scope, budget) {
-    const [{ Sandbox }, { withE2BErrors }, options] = await Promise.all([import('e2b'), import('../secrets/e2b-runtime'), ownerOptions(scope)])
+    const { Sandbox, withE2BErrors, options } = await loadE2B(scope)
     const info = await withE2BErrors(scope.ownerId, false, () => Sandbox.getInfo(scope.sandboxId, { ...options, ...requestOptions(budget, 8_000) }))
     if (info.sandboxId !== scope.sandboxId || info.lifecycle?.onTimeout !== 'pause' || info.lifecycle?.autoResume !== false) throw unavailable()
     return info.state
   },
   async connect(scope, budget) {
-    const [{ Sandbox }, { withE2BErrors }, options] = await Promise.all([import('e2b'), import('../secrets/e2b-runtime'), ownerOptions(scope)])
-    const { withE2BProviderTime, E2B_TIMEOUT_REQUEST_BUDGET_MS } = await import('./e2b-compute-billing')
+    const [{ Sandbox, withE2BErrors, options }, { withE2BProviderTime, E2B_TIMEOUT_REQUEST_BUDGET_MS }] = await Promise.all([loadE2B(scope), import('./e2b-compute-billing')])
     return withE2BProviderTime(scope.ownerId, scope.sandboxId, 60_000, { providerScope: options.providerScope,
       inspect: () => withE2BErrors(scope.ownerId, false, () => Sandbox.getInfo(scope.sandboxId, { ...options, ...requestOptions(budget, 8_000) })) },
-    timeoutMs => withE2BErrors(scope.ownerId, false, () => Sandbox.connect(scope.sandboxId, {
-      ...options, timeoutMs, ...requestOptions(budget, E2B_TIMEOUT_REQUEST_BUDGET_MS),
-    })))
+    timeoutMs => withE2BErrors(scope.ownerId, false, () => Sandbox.connect(scope.sandboxId, { ...options, timeoutMs, ...requestOptions(budget, E2B_TIMEOUT_REQUEST_BUDGET_MS) })))
   },
   async pause(scope, budget) {
-    const [{ Sandbox }, { withE2BErrors }, options] = await Promise.all([import('e2b'), import('../secrets/e2b-runtime'), ownerOptions(scope)])
+    const { Sandbox, withE2BErrors, options } = await loadE2B(scope)
     await withE2BErrors(scope.ownerId, false, () => Sandbox.pause(scope.sandboxId, { ...options, ...requestOptions(budget, 10_000) }))
   },
   script: () => readFile(join(process.cwd(), 'scripts/e2b/inspect-retained-deliverable.mjs'), 'utf8'),
@@ -72,27 +71,19 @@ async function bounded<T>(runtime: Pick<RetainedDeliverableRuntime, 'now'>, budg
   const ms = budget(maximumMs), operationBudget = budgetUntil(runtime, runtime.now() + ms)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    return await Promise.race([action(operationBudget), new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(unavailable()), ms)
-    })])
+    return await Promise.race([action(operationBudget), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(unavailable()), ms) })])
   } finally { clearTimeout(timer) }
 }
 
 type CustodyContext = {
-  pool: Pool
-  lockTask: (tx: PoolClient, scope: RetainedDeliverableScope) => Promise<FactoryTask>
-  runtime: RetainedDeliverableRuntime
-  scope: RetainedDeliverableScope
-  leaseId: string
-  markLeased: () => void
+  pool: Pool; lockTask: (tx: PoolClient, scope: RetainedDeliverableScope) => Promise<FactoryTask>
+  runtime: RetainedDeliverableRuntime; scope: RetainedDeliverableScope; leaseId: string; markLeased: () => void
 }
 
 async function verifyCustody(ctx: CustodyContext, budget: Budget, acquire = false, observation?: 'running' | 'paused') {
   const { pool, lockTask, runtime, scope, leaseId } = ctx
   let tx: PoolClient | undefined, abandoned = false, released = false
-  const releaseClient = (error?: Error) => {
-    if (tx && !released) { released = true; tx.release(error) }
-  }
+  const releaseClient = (error?: Error) => { if (tx && !released) { released = true; tx.release(error) } }
   try {
     await bounded(runtime, budget, 5_000, async transactionBudget => {
       tx = await pool.connect()
@@ -106,11 +97,9 @@ async function verifyCustody(ctx: CustodyContext, budget: Budget, acquire = fals
         if (computerPermission(policy?.permission) !== 'allow') throw unavailable()
         const eligible = await retainedDeliverableForRecovery(tx, task, acquire ? undefined : leaseId)
         if (!eligible || !isDeepStrictEqual(eligible.scope, scope)) throw unavailable()
-        // Session history's FK checks this run. Keep run→machine order
-        // before taking custody, as the normal lifecycle writers do.
-        await tx.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR KEY SHARE', [scope.machineRunId,scope.ownerId])
-        await tx.query(`SELECT "runId" FROM thread_machines
-          WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [scope.machineRunId, scope.ownerId, scope.workspaceId])
+        // Session history's FK checks this run. Keep run→machine order before taking custody.
+        await tx.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR KEY SHARE', [scope.machineRunId, scope.ownerId])
+        await tx.query(`SELECT "runId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [scope.machineRunId, scope.ownerId, scope.workspaceId])
         const locked = await retainedDeliverableForRecovery(tx, task, acquire ? undefined : leaseId)
         if (!locked || !isDeepStrictEqual(locked.scope, scope)) throw unavailable()
         transactionBudget(1)
@@ -121,7 +110,6 @@ async function verifyCustody(ctx: CustodyContext, budget: Budget, acquire = fals
               AND ("workerLeaseUntil" IS NULL OR "workerLeaseUntil"<=clock_timestamp()) RETURNING "runId"`,
           [scope.machineRunId, scope.ownerId, scope.workspaceId, scope.sandboxId, scope.machineOperationId, leaseId, scope.deviceId, scope.deviceRepoId, scope.machineSnapshotId])
           if (lease.rowCount !== 1) throw unavailable()
-          // Also clean up this token if the COMMIT response is uncertain.
           ctx.markLeased()
         }
         if (observation && !await recordThreadMaintenanceSession(tx, {
@@ -131,17 +119,12 @@ async function verifyCustody(ctx: CustodyContext, budget: Budget, acquire = fals
         transactionBudget(1)
         await tx.query('COMMIT')
       } catch (error) {
-        if (!released) {
-          // boundary-fallback: preserve primary custody transaction error if ROLLBACK fails on a broken connection
-          await tx.query('ROLLBACK').catch(() => undefined)
-        }
+        if (!released) await rollbackQuietly(tx)
         throw error
-      }
-      finally { releaseClient() }
+      } finally { releaseClient() }
     })
   } catch (error) {
     // A timed-out transaction must never continue on a reusable connection.
-    // A late pool acquisition is destroyed before it may issue BEGIN.
     abandoned = true; releaseClient(unavailable()); throw error
   }
 }
@@ -187,7 +170,6 @@ async function restorePausedMachine(checkCustody: (budget: Budget, acquire?: boo
     await checkCustody(restoreBudget, false, 'paused')
     return { confirmedPaused: true, restorePhase }
   } catch {
-    // boundary-fallback: E2B pause or custody verification failure leaves restore unconfirmed so caller retains error state and lease
     return { confirmedPaused: false, restorePhase }
   }
 }
@@ -200,29 +182,19 @@ export function createRetainedDeliverableObserver(pool: Pool,
   return async input => {
     const scope = structuredClone(input), leaseId = randomUUID(), started = runtime.now()
     const workBudget = budgetUntil(runtime, started + 35_000), restoreBudget = budgetUntil(runtime, started + 55_000)
-    const release = async () => {
-      await bounded(runtime, budgetUntil(runtime, runtime.now() + 2_000), 2_000, () => pool.query(`UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL
-        WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "operationId"=$5 AND "workerLeaseId"=$6`,
-      [scope.machineRunId, scope.ownerId, scope.workspaceId, scope.sandboxId, scope.machineOperationId, leaseId]))
-    }
-    const markUnconfirmed = async () => {
-      await bounded(runtime, budgetUntil(runtime, runtime.now() + 2_000), 2_000, () => pool.query(`UPDATE thread_machines SET state='error'
-        WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "operationId"=$5 AND "workerLeaseId"=$6 AND state<>'ended'`,
-      [scope.machineRunId, scope.ownerId, scope.workspaceId, scope.sandboxId, scope.machineOperationId, leaseId]))
-    }
+    const leaseParams = [scope.machineRunId, scope.ownerId, scope.workspaceId, scope.sandboxId, scope.machineOperationId, leaseId]
+    const leaseWhere = 'WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "operationId"=$5 AND "workerLeaseId"=$6'
+    const runLeaseUpdate = (sql: string) => bounded(runtime, budgetUntil(runtime, runtime.now() + 2_000), 2_000, () => pool.query(sql, leaseParams))
+    const release = async () => { await runLeaseUpdate(`UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL ${leaseWhere}`) }
     let leased = false, connectAttempted = false, connectConfirmed = false, confirmedPaused = false, initialStateMismatch = false
     let phase = 'admission', failure = false, probeCode: string | undefined, snapshot: RetainedDeliverableSnapshot | undefined
     const custodyCtx: CustodyContext = { pool, lockTask, runtime, scope, leaseId, markLeased: () => { leased = true } }
-    const checkCustody = (budget: Budget, acquire = false, observation?: 'running' | 'paused') =>
-      verifyCustody(custodyCtx, budget, acquire, observation)
+    const checkCustody = (budget: Budget, acquire = false, observation?: 'running' | 'paused') => verifyCustody(custodyCtx, budget, acquire, observation)
     try {
       await checkCustody(workBudget, true)
       phase = 'provider_state'
-      const state = await bounded(runtime, workBudget, 8_000, budget => runtime.state(scope, budget))
-      if (state !== 'paused') { initialStateMismatch = true; throw unavailable() }
+      if (await bounded(runtime, workBudget, 8_000, budget => runtime.state(scope, budget)) !== 'paused') { initialStateMismatch = true; throw unavailable() }
       phase = 'connect_custody'
-      // This also closes any earlier uncertain interval at the first proven
-      // pause observation, never at a guessed historical provider timestamp.
       await checkCustody(workBudget, false, 'paused')
       phase = 'connect'
       connectAttempted = true
@@ -242,24 +214,19 @@ export function createRetainedDeliverableObserver(pool: Pool,
       snapshot = probed.snapshot
     } catch { failure = true }
 
-    // Only the current custodian may restore this recorded VM. Owner end or a
-    // newer operation wins; never pause an unrelated returned sandbox object.
     if (connectAttempted) {
       const restored = await restorePausedMachine(checkCustody, runtime, scope, restoreBudget)
       confirmedPaused = restored.confirmedPaused
       if (!confirmedPaused) { failure = true; phase = restored.restorePhase; snapshot = undefined }
     }
-    // An aborted client wait does not prove the remote resume was cancelled.
-    // A late connect may follow the paused read: retain error + lease, never
-    // accept a snapshot or schedule unowned background provider operations.
+    const tryCleanup = async (op: () => Promise<unknown>) => {
+      // boundary-fallback: retain primary recovery failure if cleanup update fails during observer teardown
+      await op().catch(() => undefined)
+    }
     if (leased && ((connectAttempted && (!confirmedPaused || !connectConfirmed)) || initialStateMismatch)) {
-      // boundary-fallback: retain primary recovery failure if marking unconfirmed error state fails during cleanup
-      await markUnconfirmed().catch(() => undefined)
+      await tryCleanup(() => runLeaseUpdate(`UPDATE thread_machines SET state='error' ${leaseWhere} AND state<>'ended'`))
     }
-    if (failure && leased && (!connectAttempted || (connectConfirmed && confirmedPaused))) {
-      // boundary-fallback: retain primary recovery failure if releasing observer lease fails during cleanup
-      await release().catch(() => undefined)
-    }
+    if (failure && leased && (!connectAttempted || (connectConfirmed && confirmedPaused))) await tryCleanup(release)
     if (confirmedPaused && runtime === defaultRuntime) {
       const { settleE2BAwakeInterval } = await import('./e2b-compute-billing')
       await settleE2BAwakeInterval(scope.ownerId, scope.sandboxId)

@@ -2,20 +2,13 @@ import 'server-only'
 import type { PoolClient } from 'pg'
 import { taskActivityChanged } from '../factory/activity-live'
 
-export interface ThreadMachineSessionScope {
-  runId: string
-  ownerId: string
-  workspaceId: string
-  sandboxId: string
-  operationId: string
+interface ThreadMachineSessionScope {
+  runId: string; ownerId: string; workspaceId: string; sandboxId: string; operationId: string
 }
 
 const scopeValues = (scope: ThreadMachineSessionScope) =>
   [scope.runId, scope.ownerId, scope.workspaceId, scope.sandboxId, scope.operationId]
 
-/** The retained-delivery observer must keep custody state=paused while it
- * briefly resumes the VM. Record provider-confirmed observations separately,
- * inside its existing bounded custody transaction, without changing that row. */
 export async function recordThreadMaintenanceSession(tx: Pick<PoolClient, 'query'>,
   scope: ThreadMachineSessionScope, leaseId: string, observation: 'running' | 'paused'): Promise<boolean> {
   const held = `WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR KEY SHARE),
@@ -31,13 +24,11 @@ export async function recordThreadMaintenanceSession(tx: Pick<PoolClient, 'query
        FROM held m WHERE s."runId"=m."runId" AND s."ownerId"=m."ownerId" AND s."workspaceId"=m."workspaceId"
          AND s."botId" IS NOT DISTINCT FROM m."botId" AND s."sandboxId"=m."sandboxId" AND s."endedAt" IS NULL RETURNING s.id`
   const { rows: [result] } = await tx.query<{ held: boolean; changed: boolean }>(`${held}, changed AS (${write})
-    SELECT EXISTS(SELECT 1 FROM held) AS held,EXISTS(SELECT 1 FROM changed) AS changed`, [...scopeValues(scope),leaseId])
+    SELECT EXISTS(SELECT 1 FROM held) AS held,EXISTS(SELECT 1 FROM changed) AS changed`, [...scopeValues(scope), leaseId])
   if (result.changed) taskActivityChanged(tx, scope.runId)
   return result.held
 }
 
-/** A late create can finish after cancellation. Preserve the existing cleanup
- * owner and row while closing its interval only after this exact VM's kill ACK. */
 export async function recordCancelledThreadSessionEnd(tx: Pick<PoolClient, 'query'>, scope: ThreadMachineSessionScope) {
   const { rowCount } = await tx.query(`WITH held AS MATERIALIZED (SELECT m.* FROM thread_machines m
       WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."operationId"=$5 AND m.state='ended'
@@ -49,21 +40,14 @@ export async function recordCancelledThreadSessionEnd(tx: Pick<PoolClient, 'quer
   return Boolean(rowCount)
 }
 
-export interface FactoryComputerSession {
-  id: string
-  runId: string
-  startedAt: string
-  endedAt: string | null
+interface FactoryComputerSession {
+  id: string; runId: string; startedAt: string; endedAt: string | null
   reason: 'paused' | 'retired' | 'provider_missing' | 'transferred' | 'replaced' | 'scope_changed' | null
-  /** A recorded runningSince, provider-confirmed observation, or the one proven legacy interval. */
   source: 'running_since' | 'observed' | 'running_since_backfill'
 }
 
-/** Called inside the same authorized Factory task read. Keep historical rows
- * scoped even after current thread-machine custody moves to the next run. */
 export async function readFactoryComputerSessions(
-  tx: Pick<PoolClient, 'query'>,
-  task: { id: string; userId: string; issueId: string },
+  tx: Pick<PoolClient, 'query'>, task: { id: string; userId: string; issueId: string },
 ): Promise<FactoryComputerSession[]> {
   const { rows } = await tx.query<Omit<FactoryComputerSession, 'startedAt' | 'endedAt'> & {
     startedAt: Date | string; endedAt: Date | string | null

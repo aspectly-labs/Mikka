@@ -148,13 +148,16 @@ export async function findUniqueE2bSandbox(
 
 /** Validate an HTTPS cloud worker origin URL with no embedded credentials. */
 export function validateHttpsWorkerOrigin(rawUrl: string | undefined, rejectQueryOrHash = false): URL | null {
-  try {
-    const url = new URL(rawUrl ?? '')
-    if (url.protocol !== 'https:' || url.username || url.password) return null
-    if (rejectQueryOrHash && (url.search || url.hash)) return null
-    return url
-  } catch {
-    // boundary-fallback: invalid URL strings fail closed as null for caller-specific error mapping
-    return null
-  }
+  const url = URL.parse(rawUrl ?? '')
+  if (!url || url.protocol !== 'https:' || url.username || url.password) return null
+  if (rejectQueryOrHash && (url.search || url.hash)) return null
+  return url
 }
+
+export const cancelQuietly = (target?: { cancel(): Promise<unknown> } | null) =>
+  // boundary-fallback: stream or reader may already be consumed, closed, or errored during teardown
+  target?.cancel().catch(() => undefined)
+
+export const rollbackQuietly = (client: { query(sql: string): Promise<unknown> }) =>
+  // boundary-fallback: preserve primary transaction error if ROLLBACK fails on a broken connection
+  client.query('ROLLBACK').catch(() => undefined)

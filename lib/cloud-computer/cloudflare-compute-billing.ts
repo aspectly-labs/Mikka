@@ -11,34 +11,28 @@ import type { TaskMachineGrant } from '../eve/cloudflare-task-connection'
 import { readCloudflareComputeMeter } from '../eve/cloudflare-task-bridge'
 
 const measurement = z.object({
-  index: z.number().int().nonnegative(),
-  provisionedMs: z.number().int().nonnegative(),
-  activeVcpuMs: z.number().int().nonnegative(),
-  observedAt: z.number().int().nonnegative(),
+  index: z.number().int().nonnegative(), provisionedMs: z.number().int().nonnegative(),
+  activeVcpuMs: z.number().int().nonnegative(), observedAt: z.number().int().nonnegative(),
 })
 const rate = z.object({
-  version: z.string(),
-  effectiveFrom: z.string(),
-  effectiveUntil: z.string().nullable(),
-  minimumPrepaidSeconds: z.number().int(),
-  basis: z.literal('active_cpu'),
-  fixedHourlyMicroUsd: z.number().int().positive(),
-  activeVcpuHourlyMicroUsd: z.number().int().positive(),
+  version: z.string(), effectiveFrom: z.string(), effectiveUntil: z.string().nullable(),
+  minimumPrepaidSeconds: z.number().int(), basis: z.literal('active_cpu'),
+  fixedHourlyMicroUsd: z.number().int().positive(), activeVcpuHourlyMicroUsd: z.number().int().positive(),
 })
 
-/** A hold is authorization up to the requested SKU capacity. Actual charges
- * are settled only after the isolated provider returns measured usage. */
 export async function holdCloudflareCompute(pool: Pick<Pool, 'query'>, chunk: CloudflareMachineChunk) {
   const price = machineSkuListPrice(chunk)
   if (price?.basis !== 'active_cpu') return false
   const hold = machineListUsageMicroUsd(price, MACHINE_CHUNK_MS, machineSkuGeometry(chunk).vcpu * MACHINE_CHUNK_MS)
   if (!hold) return false
   const id = machineChunkId(chunk), label = machineLedgerLabel(chunk)
+  const isHeld = (row?: { state: string; model: string; outcome: string | null }) =>
+    Boolean(row && row.model === label && row.outcome === null && (row.state === 'unknown' || row.state === 'settled'))
   const read = async () => (await pool.query<{ state: string; model: string; outcome: string | null }>(`
     SELECT state,model,"machineCompute"->>'outcome' AS outcome FROM hosted_usage WHERE id=$1 AND "usageWorkspaceId"=$2 AND "executionOwnerId"=$3
       AND "machineCompute"->>'source'='cloudflare_cgroup_list'`, [id, chunk.workspaceId, chunk.ownerId])).rows[0]
   const prior = await read()
-  if (prior) return prior.model === label && prior.outcome === null && ['unknown', 'settled'].includes(prior.state)
+  if (prior) return isHeld(prior)
   const [{ hostedUsage }, { hostedBillingScope }, { withSharedCredits }] = await Promise.all([
     import('../abuse/runtime'), import('../abuse/context'), import('../credit-shares'),
   ])
@@ -47,24 +41,17 @@ export async function holdCloudflareCompute(pool: Pick<Pool, 'query'>, chunk: Cl
   if (!scope) return false
   const grant = await releaseGrant(pool, { userId: chunk.ownerId, workspaceId: chunk.workspaceId }, chunk.runId, chunk.operationId)
   try {
-    await hostedBillingScope.run(scope,
-    () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, label, id, runtimeEnv(), hold, {
+    await hostedBillingScope.run(scope, () => withSharedCredits(chunk.workspaceId, payer => hostedUsage.reserve(payer, label, id, runtimeEnv(), hold, {
       machineMeter: { source: 'cloudflare_cgroup_list', provider: 'cloudflare', operationId: chunk.operationId, index: chunk.index, price, grant },
     })))
   } catch (error) {
     if (!(error instanceof PaidResourceError)) throw error
     if (error.code !== 'usage_in_progress') return false
   }
-  const held = await read()
-  return held?.model === label && held.outcome === null && ['unknown', 'settled'].includes(held.state)
+  return isHeld(await read())
 }
 
-type MeterReceipt = {
-  id: string
-  state: string
-  machineCompute: { price: unknown; grant: TaskMachineGrant; index: number }
-  hold: number
-}
+type MeterReceipt = { id: string; state: string; machineCompute: { price: unknown; grant: TaskMachineGrant; index: number }; hold: number }
 
 async function settleCloudflareReceipt(receipt: MeterReceipt, rollover: boolean) {
   const { machineCompute: { grant, index } } = receipt
@@ -78,18 +65,15 @@ async function settleCloudflareReceipt(receipt: MeterReceipt, rollover: boolean)
   const price = rate.parse(receipt.machineCompute.price)
   const raw = await readCloudflareComputeMeter(grant, index, rollover)
   if (raw && typeof raw === 'object' && 'notStarted' in raw && raw.notStarted === true) {
-    await hostedUsage.settleMeasuredMachine(receipt.id, 0, { outcome: 'not_started' })
-    return null
+    await hostedUsage.settleMeasuredMachine(receipt.id, 0, { outcome: 'not_started' }); return null
   }
   if (raw && typeof raw === 'object' && 'measurementUnavailable' in raw && raw.measurementUnavailable === true) {
-    await hostedUsage.settleMeasuredMachine(receipt.id, 0, { outcome: 'measurement_unavailable' })
-    return null
+    await hostedUsage.settleMeasuredMachine(receipt.id, 0, { outcome: 'measurement_unavailable' }); return null
   }
   const sample = measurement.safeParse(raw)
   if (!sample.success || sample.data.index !== index) return null
   const measuredCost = machineListUsageMicroUsd(price, sample.data.provisionedMs, sample.data.activeVcpuMs)
   if (measuredCost === null) return null
-  // The platform absorbs any provider work past the authorized hold.
   await hostedUsage.settleMeasuredMachine(receipt.id, Math.min(receipt.hold, measuredCost), { ...sample.data, measuredCost })
   return sample.data
 }
@@ -103,8 +87,6 @@ export async function settleCloudflareCompute(pool: Pick<Pool, 'query'>, chunk: 
   return receipt ? settleCloudflareReceipt(receipt, rollover) : null
 }
 
-/** Retry using the original grant after a run moves operations. Expired holds
- * close without a charge if no provider receipt arrived within the review window. */
 export async function reconcileCloudflareCompute(pool: Pick<Pool, 'query'>) {
   const { rows } = await pool.query<MeterReceipt>(`WITH due AS (
     SELECT id FROM hosted_usage WHERE "machineComputeReviewAt"<=clock_timestamp()
