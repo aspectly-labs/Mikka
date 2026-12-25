@@ -408,14 +408,21 @@ test('Invariant 3 Round 2 hardening: blocks promise .catch/.then comment-scoping
   assert.deepEqual(legit.silentCatches, [])
 })
 
-test('validateBaselineSchema rejects loosened thresholds, unsorted keys, and invalid values', () => {
-  const valid = {
+test('validateBaselineSchema rejects loosened thresholds, unsorted keys, and invalid values while accepting optional summary/boundaryFallbacks', () => {
+  const legacyValid = {
     version: 1,
     thresholds: { ...DEFAULT_THRESHOLDS },
     fileLines: { 'lib/a.mjs': 500, 'lib/b.mts': 600, 'lib/c.ts': 700 },
     functionLines: { 'lib/a.mjs::big': 150 },
     functionNesting: { 'lib/b.mts::deep': 6 },
     silentCatches: { 'lib/c.ts': 2 },
+  }
+  assert.deepEqual(validateBaselineSchema(legacyValid), [])
+
+  const valid = {
+    ...legacyValid,
+    summary: { filesScanned: 3, totalProductionLines: 1800 },
+    boundaryFallbacks: { 'lib/c.ts': 1 },
   }
   assert.deepEqual(validateBaselineSchema(valid), [])
 
@@ -427,6 +434,12 @@ test('validateBaselineSchema rejects loosened thresholds, unsorted keys, and inv
 
   const belowCap = { ...valid, fileLines: { 'lib/a.ts': 450 } }
   assert.ok(validateBaselineSchema(belowCap).some(p => p.includes('must be an integer >= 451')))
+
+  const badSummary = { ...valid, summary: { filesScanned: 3, totalProductionLines: -1 } }
+  assert.ok(validateBaselineSchema(badSummary).some(p => p.includes('summary.totalProductionLines')))
+
+  const badFallbacks = { ...valid, boundaryFallbacks: { 'lib/c.ts': 0 } }
+  assert.ok(validateBaselineSchema(badFallbacks).some(p => p.includes('boundaryFallbacks["lib/c.ts"]')))
 })
 
 test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverged branch merge-base, and shallow PR fail-closed', t => {
@@ -444,12 +457,15 @@ test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverg
   const initialBaseline = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
   assert.equal(initialBaseline.fileLines['lib/legacy.ts'], 461)
   assert.equal(initialBaseline.silentCatches['lib/legacy.ts'], 1)
+  assert.deepEqual(initialBaseline.boundaryFallbacks, {})
+  assert.deepEqual(initialBaseline.summary, { filesScanned: 2, totalProductionLines: 462 })
   assert.equal(initialBaseline.fileLines['lib/ignored.test.ts'], undefined)
   assert.equal(initialBaseline.fileLines['lib/generated/gen.ts'], undefined)
   assert.deepEqual(productionSourceFiles(f.root), ['lib/clean.ts', 'lib/legacy.ts'])
 
   const directScan = scanAntiBloatRepository(f.root)
   assert.equal(directScan.filesScanned, 2)
+  assert.equal(directScan.totalProductionLines, 462)
   assert.equal(directScan.results.find(r => r.file === 'lib/legacy.ts')?.lineCount, 461)
 
   f.commit('base with initial anti-bloat baseline')
@@ -480,8 +496,8 @@ test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverg
   // Restore committed baseline (461) before testing downward shrink enforcement.
   f.git('checkout', '--', BASELINE_PATH)
 
-  // 4. Shrinking legacy file below baseline fails until baseline is shrunk with --write-baseline.
-  f.write('lib/legacy.ts', `${makeLines(455)}export function ok() {\n  try { return 1 }\n  // boundary-fallback: optional legacy fallback removed later\n  catch {}\n}\n`)
+  // 4. Shrinking legacy file and removing silent catch genuinely fails until baseline is shrunk with --write-baseline.
+  f.write('lib/legacy.ts', `${makeLines(456)}export function ok() {\n  try { return 1 }\n  catch (err) { throw err }\n}\n`)
   const stale = f.run(['--base', 'origin/main'])
   assert.equal(stale.status, 1)
   assert.match(stale.stderr, /stale fileLines entry lib\/legacy\.ts shrunk from 461 to 460/)
@@ -539,10 +555,173 @@ test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverg
   assert.equal(injectedFallback.base, forkSha)
 })
 
+test('Invariant 4 (boundaryFallbacks shrink-only ratchet) blocks comment-padding gaming and passes on removal; totalProductionLines delta is accurately computed and reported', t => {
+  const f = createGitFixture(t)
+  f.write(
+    'lib/adapter.ts',
+    [
+      'export async function readAdapter(p: Promise<unknown>) {',
+      '  // boundary-fallback: optional external adapter cache miss returns null',
+      '  const a = await p.catch(() => null)',
+      '  // boundary-fallback: optional secondary stream cleanup ignores abort',
+      '  await p.catch(() => {})',
+      '  return a',
+      '}',
+      '',
+    ].join('\n'),
+  )
+  f.write('lib/legacy-silent.ts', 'export function legacy() {\n  try { return 1 } catch {}\n}\n')
+  f.write('lib/clean.ts', 'export const literal = "// boundary-fallback: string literal is not a comment"\n')
+
+  const wrote = f.run(['--write-baseline'])
+  assert.equal(wrote.status, 0, wrote.stderr)
+  assert.match(wrote.stdout, /2 boundary-fallbacks across 1 files/)
+  assert.match(wrote.stdout, /11 total LOC/)
+
+  const baseBaseline = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
+  assert.deepEqual(baseBaseline.summary, { filesScanned: 3, totalProductionLines: 11 })
+  assert.deepEqual(baseBaseline.boundaryFallbacks, { 'lib/adapter.ts': 2 })
+  assert.deepEqual(baseBaseline.silentCatches, { 'lib/legacy-silent.ts': 1 })
+
+  f.commit('base with boundaryFallbacks and summary')
+  f.git('branch', '-M', 'main')
+  f.git('update-ref', 'refs/remotes/origin/main', 'main')
+
+  // (i) Adding a new // boundary-fallback: comment without baseline update FAILS immediately.
+  f.write(
+    'lib/clean.ts',
+    [
+      'export const literal = "// boundary-fallback: string literal is not a comment"',
+      'export async function sneak(p: Promise<unknown>) {',
+      '  // boundary-fallback: speculative catch padded onto new helper',
+      '  return p.catch(() => null)',
+      '}',
+      '',
+    ].join('\n'),
+  )
+  const paddedNoUpdate = f.run(['--base', 'origin/main'])
+  assert.equal(paddedNoUpdate.status, 1)
+  assert.match(paddedNoUpdate.stderr, /lib\/clean\.ts: 1 `\/\/ boundary-fallback:` annotation\(s\) \(L3\) not in shrink-only baseline/)
+  assert.match(paddedNoUpdate.stderr, /15 LOC \(delta \+4\)/)
+
+  // Attempting to game the gate via --write-baseline still FAILS git monotonicity!
+  f.run(['--write-baseline'])
+  const paddedWithUpdate = f.run(['--base', 'origin/main'])
+  assert.equal(paddedWithUpdate.status, 1)
+  assert.match(paddedWithUpdate.stderr, /cannot add lib\/clean\.ts to boundaryFallbacks; anti-bloat baseline is shrink-only/)
+
+  // Slapping // boundary-fallback: onto a baselined silentCatch to game silentCatches down ALSO fails!
+  f.git('checkout', '--', 'lib/clean.ts', BASELINE_PATH)
+  f.write(
+    'lib/legacy-silent.ts',
+    'export function legacy() {\n  // boundary-fallback: attempting to game silentCatches down\n  try { return 1 } catch {}\n}\n',
+  )
+  const gamedSilent = f.run(['--base', 'origin/main'])
+  assert.equal(gamedSilent.status, 1)
+  assert.match(gamedSilent.stderr, /lib\/legacy-silent\.ts: 1 `\/\/ boundary-fallback:` annotation\(s\) \(L2\) not in shrink-only baseline/)
+
+  // Increasing count in an already-baselined file also FAILS.
+  f.git('checkout', '--', 'lib/legacy-silent.ts', BASELINE_PATH)
+  f.write(
+    'lib/adapter.ts',
+    [
+      'export async function readAdapter(p: Promise<unknown>) {',
+      '  // boundary-fallback: optional external adapter cache miss returns null',
+      '  const a = await p.catch(() => null)',
+      '  // boundary-fallback: optional secondary stream cleanup ignores abort',
+      '  await p.catch(() => {})',
+      '  // boundary-fallback: third speculative fallback added later',
+      '  await p.catch(() => undefined)',
+      '  return a',
+      '}',
+      '',
+    ].join('\n'),
+  )
+  const increasedFallback = f.run(['--base', 'origin/main'])
+  assert.equal(increasedFallback.status, 1)
+  assert.match(increasedFallback.stderr, /lib\/adapter\.ts: 3 `\/\/ boundary-fallback:` annotations .* exceed shrink-only baseline \(2\)/)
+
+  // (ii) Removing an existing // boundary-fallback: annotation triggers downward ratchet and PASSES after --write-baseline!
+  f.write(
+    'lib/adapter.ts',
+    [
+      'export async function readAdapter(p: Promise<unknown>) {',
+      '  // boundary-fallback: optional external adapter cache miss returns null',
+      '  return p.catch(() => null)',
+      '}',
+      '',
+    ].join('\n'),
+  )
+  const staleRemoved = f.run(['--base', 'origin/main'])
+  assert.equal(staleRemoved.status, 1)
+  assert.match(staleRemoved.stderr, /stale boundaryFallbacks entry lib\/adapter\.ts shrunk from 2 to 1/)
+
+  f.run(['--write-baseline'])
+  const removedPass = f.run(['--base', 'origin/main'])
+  assert.equal(removedPass.status, 0, removedPass.stderr)
+  // (iii) totalProductionLines delta accurately reports net subtraction (-3 LOC) in BOTH CLI and --json!
+  assert.match(removedPass.stdout, /8 LOC \(delta -3\)/)
+  assert.match(removedPass.stdout, /1 boundary-fallbacks across 1 files/)
+
+  const jsonRun = f.run(['--json', '--base', 'origin/main'])
+  assert.equal(jsonRun.status, 0, jsonRun.stderr)
+  const payload = JSON.parse(jsonRun.stdout)
+  assert.equal(payload.ok, true)
+  assert.equal(payload.totalProductionLines, 8)
+  assert.equal(payload.baselineTotalProductionLines, 11)
+  assert.equal(payload.totalProductionLinesDelta, -3)
+  assert.equal(payload.summary.totalProductionLines, 8)
+  assert.equal(payload.summary.baselineTotalProductionLines, 11)
+  assert.equal(payload.summary.totalProductionLinesDelta, -3)
+  assert.equal(payload.summary.boundaryFallbacks, 1)
+  assert.equal(payload.summary.boundaryFallbackFiles, 1)
+
+  // Verify removing the last // boundary-fallback: removes the file from baseline and PASSES.
+  f.write('lib/adapter.ts', 'export async function readAdapter(p: Promise<unknown>) {\n  return p\n}\n')
+  f.run(['--write-baseline'])
+  const allRemoved = f.run(['--base', 'origin/main'])
+  assert.equal(allRemoved.status, 0, allRemoved.stderr)
+  const finalBaseline = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
+  assert.deepEqual(finalBaseline.boundaryFallbacks, {})
+  assert.equal(finalBaseline.summary.totalProductionLines, 7)
+
+  // Verify legacy baseline (missing boundaryFallbacks & summary) is handled gracefully and bootstraps cleanly.
+  f.write('lib/adapter.ts', 'export async function readAdapter(p: Promise<unknown>) {\n  // boundary-fallback: legacy pre-ratchet annotation\n  return p.catch(() => null)\n}\n')
+  const legacyBaseline = {
+    version: 1,
+    thresholds: { ...DEFAULT_THRESHOLDS },
+    fileLines: {},
+    functionLines: {},
+    functionNesting: {},
+    silentCatches: { 'lib/legacy-silent.ts': 1 },
+  }
+  f.write(BASELINE_PATH, `${JSON.stringify(legacyBaseline, null, 2)}\n`)
+  f.commit('legacy baseline without boundaryFallbacks or summary')
+  f.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  assert.equal(f.run(['--base', 'origin/main']).status, 0)
+
+  // Bootstrapping from legacy baseline via --write-baseline populates boundaryFallbacks & summary cleanly!
+  f.run(['--write-baseline'])
+  const bootstrapped = f.run(['--base', 'origin/main'])
+  assert.equal(bootstrapped.status, 0, bootstrapped.stderr)
+  const bootedJson = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
+  assert.deepEqual(bootedJson.boundaryFallbacks, { 'lib/adapter.ts': 1 })
+  assert.equal(bootedJson.summary.totalProductionLines, 8)
+
+  // Once adopted on origin/main, attempting to strip boundaryFallbacks from baseline FAILS!
+  f.commit('adopt boundaryFallbacks')
+  f.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
+  f.write(BASELINE_PATH, `${JSON.stringify(legacyBaseline, null, 2)}\n`)
+  const stripped = f.run(['--base', 'origin/main'])
+  assert.equal(stripped.status, 1)
+  assert.match(stripped.stderr, /cannot remove boundaryFallbacks section/)
+})
+
 test('auditAntiBloat and summarizeSubsystemHeatmap report subsystem totals accurately', () => {
   const scan = {
     thresholds: DEFAULT_THRESHOLDS,
     filesScanned: 2,
+    totalProductionLines: 700,
     durationMs: 1,
     results: [
       {
@@ -552,6 +731,7 @@ test('auditAntiBloat and summarizeSubsystemHeatmap report subsystem totals accur
         longFunctions: [{ file: 'lib/cloud-computer/a.ts', name: 'fnA', key: 'lib/cloud-computer/a.ts::fnA', line: 10, lineCount: 150 }],
         deepFunctions: [{ file: 'lib/cloud-computer/a.ts', name: 'fnA', key: 'lib/cloud-computer/a.ts::fnA', line: 10, maxDepth: 6 }],
         silentCatches: [{ file: 'lib/cloud-computer/a.ts', line: 20, kind: 'try-empty-catch', invalidReason: false }],
+        boundaryFallbacks: [{ file: 'lib/cloud-computer/a.ts', line: 35, reason: 'external timeout', valid: true }],
       },
       {
         file: 'app/api/v1/x/route.ts',
@@ -563,10 +743,13 @@ test('auditAntiBloat and summarizeSubsystemHeatmap report subsystem totals accur
           { file: 'app/api/v1/x/route.ts', line: 15, kind: 'promise-return-fallback', invalidReason: false },
           { file: 'app/api/v1/x/route.ts', line: 30, kind: 'try-return-fallback', invalidReason: false },
         ],
+        boundaryFallbacks: [],
       },
     ],
   }
   const baseline = buildBaselineFromScan(scan)
+  assert.deepEqual(baseline.summary, { filesScanned: 2, totalProductionLines: 700 })
+  assert.deepEqual(baseline.boundaryFallbacks, { 'lib/cloud-computer/a.ts': 1 })
   assert.deepEqual(auditAntiBloat(scan, baseline, baseline), [])
 
   const heatmap = summarizeSubsystemHeatmap(baseline)
@@ -576,14 +759,17 @@ test('auditAntiBloat and summarizeSubsystemHeatmap report subsystem totals accur
   assert.equal(heatmap[0].longFunctions, 1)
   assert.equal(heatmap[0].deepFunctions, 1)
   assert.equal(heatmap[0].silentCatches, 1)
+  assert.equal(heatmap[0].boundaryFallbacks, 1)
   assert.equal(heatmap[1].subsystem, 'app/api/v1/')
   assert.equal(heatmap[1].silentCatches, 2)
+  assert.equal(heatmap[1].boundaryFallbacks, 0)
 })
 
 test('live Mikka repository passes anti-bloat AST ratchet policy and is wired into package.json and source-checks CI', () => {
-  const { scan, baseline, problems } = runAntiBloatPolicy(REPO_ROOT)
+  const { scan, baseline, totalProductionLines, problems } = runAntiBloatPolicy(REPO_ROOT)
   assert.deepEqual(problems, [])
   assert.ok(scan && scan.filesScanned > 1000, `expected > 1000 production files, got ${scan?.filesScanned}`)
+  assert.ok(totalProductionLines > 100_000, `expected > 100k production LOC, got ${totalProductionLines}`)
   assert.ok(baseline && Object.keys(baseline.fileLines).length > 0)
 
   const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, 'package.json'), 'utf8'))

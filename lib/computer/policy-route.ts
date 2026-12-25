@@ -20,13 +20,9 @@ async function readPermission(request: Request): Promise<ComputerPermission | nu
   } finally { reader.releaseLock() }
   const bytes = new Uint8Array(size); let offset = 0
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
-  let body: unknown = null
-  try {
-    body = JSON.parse(new TextDecoder().decode(bytes))
-  } catch {
-    // boundary-fallback: malformed JSON in HTTP request body maps to 400 Invalid request
-    return null
-  }
+  let body: unknown
+  try { body = JSON.parse(new TextDecoder().decode(bytes)) }
+  catch (error) { if (error instanceof SyntaxError) return null; throw error }
   const parsed = input.safeParse(body)
   return parsed.success ? parsed.data.permission : null
 }
