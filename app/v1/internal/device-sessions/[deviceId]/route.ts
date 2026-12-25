@@ -19,10 +19,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ dev
   const config = gatewayConfig()
   if (!config || !await verifyBearer(request.headers.get('authorization'), config.secret)) return new Response(null, { status: 401, headers })
   const { deviceId } = await params
-  const text = await request.text().catch(() => null)
-  if (text === null || text.length > MAX_BODY_BYTES) return Response.json({ error: 'invalidSessionReport' }, { status: 400, headers })
   let body: unknown
-  try { body = JSON.parse(text) } catch { return Response.json({ error: 'invalidSessionReport' }, { status: 400, headers }) }
+  try {
+    const text = await request.text()
+    if (text.length > MAX_BODY_BYTES) return Response.json({ error: 'invalidSessionReport' }, { status: 400, headers })
+    body = JSON.parse(text)
+  } catch { return Response.json({ error: 'invalidSessionReport' }, { status: 400, headers }) }
   const report = deviceSessionReportSchema.safeParse(body)
   if (!report.success) return Response.json({ error: 'invalidSessionReport' }, { status: 400, headers })
   if (!z.uuid().safeParse(deviceId).success) return new Response(null, { status: 204, headers })

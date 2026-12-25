@@ -28,7 +28,10 @@ async function handleGET(request: Request, { params }: { params: Promise<{ devic
     try {
       const repository = normalizeRepository(repo.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) })
       return [{ ...repo, repoPath: repository.key }]
-    } catch { return [] }
+    } catch {
+      // boundary-fallback: skip legacy or unparseable remoteUrl rows rather than failing the device repository directory
+      return []
+    }
   })
   const repos = await Promise.all(records.map(async repo => {
     const settings = repo.remoteUrl ? await readRepositoryDaemonSettings(caller.userId, repo.remoteUrl) : null
