@@ -1,5 +1,12 @@
 import { threadItems, type ThreadItem } from './issue-run-conversation'
-import type { RunChain, RunChainQueryable } from './run-chain'
+
+interface ThreadForkQueryable {
+  query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>
+}
+
+interface ThreadForkChain {
+  attempts: readonly { runId: string }[]
+}
 
 /**
  * What a fork starts with (#2936, Figma 1318:2 sections 13 and 15): the source thread up to the chosen message.
@@ -19,7 +26,7 @@ const HEADING = '## Forked thread'
 type RunRow = { id: string; asked: string; status: string; stopReason: string | null; summary: string | null; lastReply: string | null; error: string | null }
 
 /** The chain's runs up to the fork point, in chain order, with their rows; null when the point is not in the chain. */
-async function runsUpTo(q: RunChainQueryable, ownerId: string, chain: RunChain, point: ForkPoint) {
+async function runsUpTo(q: ThreadForkQueryable, ownerId: string, chain: ThreadForkChain, point: ForkPoint) {
   const index = chain.attempts.findIndex(attempt => attempt.runId === point.runId)
   if (index < 0) return null
   const ids = chain.attempts.slice(0, index + 1).map(attempt => attempt.runId)
@@ -48,7 +55,7 @@ function tail(text: string, max: number) {
 
 const RUN_SCOPED_UUID_RE = /:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):/i
 
-function resolveEffectivePoint(chain: RunChain, point: ForkPoint): ForkPoint {
+function resolveEffectivePoint(chain: ThreadForkChain, point: ForkPoint): ForkPoint {
   if (!point.itemId) return point
   const embedded = RUN_SCOPED_UUID_RE.exec(point.itemId)?.[1]?.toLowerCase()
   if (embedded && chain.attempts.some(attempt => attempt.runId.toLowerCase() === embedded)) {
@@ -62,7 +69,7 @@ function resolveEffectivePoint(chain: RunChain, point: ForkPoint): ForkPoint {
  * The brief of the fork's first run, or null when the point is not a message of the owner's chain (an item id that
  * does not exist in its run included). The person's own instruction for the fork comes last.
  */
-export async function forkNote(q: RunChainQueryable, ownerId: string, chain: RunChain, point: ForkPoint, mode: ForkMode, instruction: string): Promise<{ note: string; sourceRunId: string } | null> {
+export async function forkNote(q: ThreadForkQueryable, ownerId: string, chain: ThreadForkChain, point: ForkPoint, mode: ForkMode, instruction: string): Promise<{ note: string; sourceRunId: string } | null> {
   const effective = resolveEffectivePoint(chain, point)
   let runs = await runsUpTo(q, ownerId, chain, effective)
   if (!runs?.length) return null
@@ -126,7 +133,7 @@ export async function forkNote(q: RunChainQueryable, ownerId: string, chain: Run
 }
 
 /** One run's messages as the thread view lists them, so an item id from the view names the same message here. */
-async function runItems(q: RunChainQueryable, ownerId: string, runId: string): Promise<ThreadItem[]> {
+async function runItems(q: ThreadForkQueryable, ownerId: string, runId: string): Promise<ThreadItem[]> {
   const [{ rows: chunks }, { rows: messages }] = await Promise.all([
     q.query('SELECT c.chunk,c."createdAt" AS at FROM run_chunks c JOIN agent_runs r ON r.id=c."runId" AND r."userId"=$2 WHERE c."runId"=$1 ORDER BY c.seq', [runId, ownerId]),
     q.query(`SELECT m.id::text, m.text, m."createdAt" AS at,

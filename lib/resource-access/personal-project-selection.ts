@@ -1,17 +1,22 @@
 import 'server-only'
 import { and, eq } from 'drizzle-orm'
-import type { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { organizationMemberProjectDefaults as defaults } from '@/lib/db/governance-schema'
 import { GovernanceError } from '@/lib/governance/errors'
 import { accessibleProjectNames, withReadableProject } from '@/lib/project-access'
-import type { changePersonalProject } from '@/lib/project-input'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { memberProjectOrganization } from './project-creation-default'
 
+type PersonalProjectSelectionChange = {
+  readerId: string
+  organizationId: string
+  projectId: string | null
+  expectedRevision: number
+}
+
 /** A saved choice never grants Project access. Resolve it against the visible
  * active Projects of this Workspace each time, including after a relink. */
-export function personalProjectSelectionFor(reader: { id: string }, workspaceId: string, change?: z.infer<typeof changePersonalProject>) {
+export function personalProjectSelectionFor(reader: { id: string }, workspaceId: string, change?: PersonalProjectSelectionChange) {
   return withTaskWorkspace(reader, workspaceId, async (workspace, tx) => {
     const organizationId = await memberProjectOrganization(tx, workspace, reader.id, Boolean(change))
     if (change && (change.readerId !== reader.id || !organizationId || change.organizationId !== organizationId)) throw new GovernanceError('access_denied')

@@ -6,7 +6,7 @@ import { requireUser } from '@/lib/issue-access'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { accessibleProjects } from '@/lib/project-access'
 import { db } from '@/lib/db'
-import { projectDb } from '@/lib/db/projects'
+import { workspaceDb } from '@/lib/workspace-db'
 import { deviceRepos, githubRepositoryInstallations } from '@/lib/db/schema'
 import { workspaceSecrets } from '@/lib/db/secrets-schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
@@ -70,14 +70,14 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
   return withTaskWorkspace(user, context.workspace.id, async (_workspace, tx) => {
     const [resources, projects] = await Promise.all([
       listProjectResources(user, context.workspace.id),
-      accessibleProjects(user, projectDb, context.workspace.id),
+      accessibleProjects(user, workspaceDb, context.workspace.id),
     ])
     const ids = projects.filter(project => !project.archivedAt).map(project => project.id)
     const [bindings, projectRepos, secretRows, githubRows, deviceRepoRows, memberRows] = await Promise.all([
-      ids.length ? projectDb.execute<{ projectId: string; environmentId: string }>(sql`
+      ids.length ? workspaceDb.execute<{ projectId: string; environmentId: string }>(sql`
         select "projectId","environmentId" from workspace_project_environments
         where "workspaceId"=${context.workspace.id} and "projectId" in (${sql.join(ids.map(id => sql`${id}::uuid`), sql`,`)}) and "isDefault"`) : Promise.resolve({ rows: [] }),
-      ids.length ? projectDb.execute<{ repositoryKey: string }>(sql`
+      ids.length ? workspaceDb.execute<{ repositoryKey: string }>(sql`
         select distinct "repositoryKey" from workspace_project_repositories
         where "workspaceId"=${context.workspace.id} and "projectId" in (${sql.join(ids.map(id => sql`${id}::uuid`), sql`,`)})`) : Promise.resolve({ rows: [] }),
       // Secret metadata only (never ciphertext/iv/values): members and admins may list workspace secrets per lib/secrets/permissions.ts.
