@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process'
 import { buildChildEnv } from '../env'
 import { CodedError } from '@mikka/protocol/coded-error'
 
-export const CLOUD_WORKSPACE_CONTROL_ROOT = '/run/mikka-review-control'
+const CLOUD_WORKSPACE_CONTROL_ROOT = '/run/mikka-review-control'
 
 /** flock is held by a tiny child for the whole run, not per native command.
  * EOF/crash leaves an active receipt: acquiring an orphaned lock alone never

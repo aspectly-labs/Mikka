@@ -25,7 +25,7 @@ import type { FreshCandidate } from './anonymous-claude-spare'
 type Child = Awaited<ReturnType<typeof spawnCli>>
 type Timing = Awaited<ReturnType<typeof startCliTimingCollector>>
 type Generations = Awaited<ReturnType<typeof startCodexGenerationCollector>>
-export type CodexAdoption = {
+type CodexAdoption = {
   child: Child; rpc: MessageConnection; initialized: { userAgent?: string }
   threadConfig: Record<string, unknown>; nativeGenerations?: Generations
 }

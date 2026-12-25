@@ -4,13 +4,71 @@ import { afterEach, describe, expect, it } from "vitest"
 import type { QuotaSnapshot } from "@mikka/protocol"
 
 import { Daemon } from "../src/main"
-import type { QuotaSource } from "../src/quota/poller"
+import { QuotaPoller, type QuotaSource } from "../src/quota/poller"
 import { connectDaemonInDataDir } from "../src/rpc/client"
 import { MemoryServer } from "../src/server-link"
 import { cleanupTempDirs, tempDir } from "./helpers"
 
 const SECRET = "sk-ant-api03-daemonheartbeatleak"
 const CLIENT = { name: "test", version: "0" }
+
+describe("QuotaPoller", () => {
+  it("turns a thrown read into unknown and strips bearer tokens, vendor keys, and JWTs from the log", async () => {
+    const lines: string[] = []
+    const jwt = `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from('{"sub":"u"}').toString("base64url")}.sig`
+    const source: QuotaSource = {
+      id: "local_credentials",
+      read: async () => {
+        throw new Error(`Bearer ${SECRET} sk-live-abcdef ya29.token ghp_abc ${jwt}`)
+      },
+    }
+    const poller = new QuotaPoller(source, {
+      log: {
+        info(bindings: unknown, message?: string) {
+          lines.push(`${message ?? ""} ${JSON.stringify(bindings)}`)
+        },
+        warn(bindings: unknown, message?: string) {
+          lines.push(`${message ?? ""} ${JSON.stringify(bindings)}`)
+        },
+      } as never,
+    })
+    await poller.refresh()
+    const report = poller.snapshot()
+    expect(report.observedAt).not.toBeNull()
+    expect(report.quotas.every((quota) => quota.status === "unknown")).toBe(true)
+    expect(JSON.stringify(report)).not.toContain(SECRET)
+    const logged = lines.join("\n")
+    expect(logged).not.toContain(SECRET)
+    expect(logged).not.toContain("sk-live-abcdef")
+    expect(logged).not.toContain("ya29.token")
+    expect(logged).not.toContain("ghp_abc")
+    expect(logged).not.toContain(jwt)
+    expect(logged).toContain("[REDACTED]")
+  })
+
+  it("does not start a second read while one is in flight", async () => {
+    let calls = 0
+    let release: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const source: QuotaSource = {
+      id: "local_credentials",
+      async read() {
+        calls += 1
+        await gate
+        return []
+      },
+    }
+    const poller = new QuotaPoller(source)
+    const first = poller.refresh()
+    const second = poller.refresh()
+    release?.()
+    await first
+    await second
+    expect(calls).toBe(1)
+  })
+})
 
 describe("quota on the daemon", () => {
   const daemons: Daemon[] = []

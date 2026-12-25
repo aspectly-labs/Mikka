@@ -59,7 +59,7 @@ export type AgentReport = Partial<
 /** Adapter output: UI message chunks, then exactly one `exit`. */
 export type AgentEvent = { type: "chunk"; chunk: RunChunk } | { type: 'progress' } | ExitEvent
 
-export interface AgentCapabilities {
+interface AgentCapabilities {
   /** `send` can deliver a user message while a turn is running. */
   supportsInterject: boolean
   /**
