@@ -1,9 +1,16 @@
+import {
+  HOSTED_API_FLOOR,
+  HOSTED_API_VERSION,
+  HOSTED_API_VERSION_HEADER,
+} from '@mikka/protocol/version'
+import type { ZodType } from 'zod'
 import type { ApiSession } from '@/lib/api-auth'
 import { ACTION_ERROR_CODES } from '@/lib/action-result'
 import * as cronAuth from '@/lib/cron-auth'
 import * as desktopAuth from '@/lib/desktop-auth'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import * as freshSessionModule from '@/lib/fresh-session'
+import { isMikkaErrorContract, type MikkaErrorContract } from './error-contract'
 import * as requestLog from '@/lib/request-log'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
@@ -31,11 +38,29 @@ export const ROUTE_WORKSPACE_POLICIES = [
   'pat-scoped',
 ] as const
 
+const ROUTE_IDEMPOTENCY_POLICIES = [
+  'required',
+  'optional',
+] as const
+
+export const REQUEST_ID_HEADER = 'X-Request-Id' as const
+export const API_VERSION_HEADER = 'X-Mikka-Api-Version' as const
+export const API_FLOOR_HEADER = 'X-Mikka-Api-Floor' as const
+export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key' as const
+export const DEFAULT_MAX_BODY_BYTES = 262_144
+
 export type SessionAuthMode = 'session' | 'mobile-or-session' | 'human-session-only'
 export type NonSessionAuthMode = 'public' | 'cron-secret' | 'webhook-signature'
 export type RouteAuthMode = (typeof ROUTE_AUTH_MODES)[number]
 export type RouteOriginPolicy = (typeof ROUTE_ORIGIN_POLICIES)[number]
 export type RouteWorkspacePolicy = (typeof ROUTE_WORKSPACE_POLICIES)[number]
+type RouteIdempotencyPolicy = (typeof ROUTE_IDEMPOTENCY_POLICIES)[number]
+
+type RouteErrorOptions = {
+  requestId?: string
+  param?: string
+  headers?: HeadersInit
+}
 
 export type RouteHandlerParams = Record<string, string | string[] | undefined>
 export type RouteAuthFailureReason = 'unauthenticated' | 'patNotAllowed' | 'humanSessionRequired'
@@ -78,7 +103,11 @@ type LoadedWorkspaceContext = {
   currentUser: { name: string; email: string; image: string | null }
 }
 
-type RouteSpecBase<P extends RouteHandlerParams> = {
+type RouteSpecBase<
+  P extends RouteHandlerParams,
+  TBody = undefined,
+  Idempotency extends RouteIdempotencyPolicy | undefined = RouteIdempotencyPolicy | undefined,
+> = {
   /** Route template for structured logging (`withRequestLog`), e.g. `/api/mobile/preferences`. */
   route?: string
   /** Explicit origin / CSRF boundary. */
@@ -89,6 +118,12 @@ type RouteSpecBase<P extends RouteHandlerParams> = {
   freshSession?: boolean
   /** Prevents Better Auth from renewing/extending the session cookie on read (`disableRefresh: true`). */
   disableRefresh?: boolean
+  /** Optional declarative Zod body schema validated after auth and size enforcement. */
+  bodySchema?: ZodType<TBody>
+  /** Maximum raw request body bytes (defaults to `DEFAULT_MAX_BODY_BYTES` / 256 KiB when `bodySchema` or `maxBodyBytes` is set). */
+  maxBodyBytes?: number
+  /** First-class Stripe-style `Idempotency-Key` header validation and response echo policy. */
+  idempotency?: Idempotency
   /** Optional extractor for routes whose target workspace ID comes from URL params or query string. */
   workspaceId?: (input: { request: Request; params: P }) => string | null | undefined
   /**
@@ -119,7 +154,9 @@ export type RouteSpec<
   Workspace extends RouteWorkspacePolicy = RouteWorkspacePolicy,
   P extends RouteHandlerParams = Record<string, string>,
   TWebhook = unknown,
-> = RouteSpecBase<P> & {
+  TBody = undefined,
+  Idempotency extends RouteIdempotencyPolicy | undefined = RouteIdempotencyPolicy | undefined,
+> = RouteSpecBase<P, TBody, Idempotency> & {
   auth: Auth
   workspace: Auth extends SessionAuthMode ? Workspace : 'none'
 } & (Auth extends 'webhook-signature'
@@ -131,9 +168,17 @@ export type RouteContext<
   Workspace extends RouteWorkspacePolicy,
   P extends RouteHandlerParams = Record<string, string>,
   TWebhook = unknown,
+  TBody = undefined,
+  Idempotency extends RouteIdempotencyPolicy | undefined = undefined,
 > = {
   request: Request
   params: P
+  /** Sanitized client correlation ID or generated `req_<uuid>` echoed on `X-Request-Id`. */
+  requestId: string
+  /** Validated `Idempotency-Key` header when `spec.idempotency` is declared; echoed on response. */
+  idempotencyKey: Idempotency extends 'required' ? string : string | undefined
+  /** Parsed, Zod-validated request body when `spec.bodySchema` is declared; undefined otherwise. */
+  body: TBody
   session: Auth extends SessionAuthMode ? ApiSession : null
   user: Auth extends SessionAuthMode ? ApiSession['user'] : null
   /** Pinned workspace ID when authenticated by a Personal Access Token; undefined otherwise. */
@@ -173,10 +218,14 @@ export const NO_STORE_PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store' }
 export const NO_STORE_PUBLIC_HEADERS = { 'Cache-Control': 'no-store' } as const
 
 const PAT_BEARER_PATTERN = /^Bearer\s+mkp_/i
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,255}$/
+const SAFE_PARAM_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
 const SESSION_AUTH_SET = new Set<string>(['session', 'mobile-or-session', 'human-session-only'])
 const AUTH_MODE_SET = new Set<string>(ROUTE_AUTH_MODES)
 const ORIGIN_POLICY_SET = new Set<string>(ROUTE_ORIGIN_POLICIES)
 const WORKSPACE_POLICY_SET = new Set<string>(ROUTE_WORKSPACE_POLICIES)
+const IDEMPOTENCY_POLICY_SET = new Set<string>(ROUTE_IDEMPOTENCY_POLICIES)
 const ACTION_ERROR_CODE_SET = new Set<string>(ACTION_ERROR_CODES)
 const FORBIDDEN_WORKSPACE_CODES = new Set<string>([
   'workspaceAccessDenied',
@@ -186,12 +235,214 @@ const FORBIDDEN_WORKSPACE_CODES = new Set<string>([
   'teamIssueAccessDenied',
 ])
 
+const VALIDATION_ERROR_CONTRACT: MikkaErrorContract = {
+  code: 'VALIDATION_ERROR',
+  category: 'validation',
+  httpStatus: 400,
+  retryable: false,
+  primaryAction: { kind: 'none' },
+}
+
+const PAYLOAD_TOO_LARGE_CONTRACT: MikkaErrorContract = {
+  code: 'MESSAGE_TOO_LONG',
+  category: 'validation',
+  httpStatus: 413,
+  retryable: false,
+  primaryAction: { kind: 'none' },
+}
+
+const INTERNAL_ERROR_CONTRACT: MikkaErrorContract = {
+  code: 'INTERNAL_ERROR',
+  category: 'internal',
+  httpStatus: 500,
+  retryable: false,
+  primaryAction: { kind: 'none' },
+}
+
+const REPLAY_BODY_PROPS = new Set<PropertyKey>([
+  'body',
+  'bodyUsed',
+  'arrayBuffer',
+  'blob',
+  'bytes',
+  'formData',
+  'json',
+  'text',
+  'clone',
+])
+
 export function routeJson(
   body: unknown,
   status = 200,
   headers: HeadersInit = NO_STORE_PRIVATE_HEADERS,
 ): Response {
   return Response.json(body, { status, headers })
+}
+
+/**
+ * Canonical Stripe-style single-CTA error envelope backed by `MikkaErrorContract`.
+ * Validates both `contract` and `requestId` fail-closed and attaches
+ * `NO_STORE_PRIVATE_HEADERS`, `X-Request-Id`, and API version/floor headers.
+ */
+export function routeError(
+  contract: MikkaErrorContract,
+  options: RouteErrorOptions = {},
+): Response {
+  const safeContract = isMikkaErrorContract(contract) ? contract : INTERNAL_ERROR_CONTRACT
+  const headers = new Headers(NO_STORE_PRIVATE_HEADERS)
+  if (options.headers) {
+    new Headers(options.headers).forEach((value, key) => {
+      headers.set(key, value)
+    })
+  }
+  const rawReqId = typeof options.requestId === 'string' ? options.requestId.trim() : ''
+  const safeRequestId = rawReqId
+    ? (REQUEST_ID_PATTERN.test(rawReqId) ? rawReqId : `req_${globalThis.crypto.randomUUID()}`)
+    : undefined
+  if (safeRequestId && !headers.has(REQUEST_ID_HEADER)) {
+    headers.set(REQUEST_ID_HEADER, safeRequestId)
+  }
+  if (!headers.has(HOSTED_API_VERSION_HEADER)) {
+    headers.set(API_VERSION_HEADER, String(HOSTED_API_VERSION))
+  }
+  if (!headers.has(API_FLOOR_HEADER)) {
+    headers.set(API_FLOOR_HEADER, String(HOSTED_API_FLOOR))
+  }
+  const rawParam = typeof options.param === 'string' ? options.param.trim() : ''
+  const param = rawParam && SAFE_PARAM_PATTERN.test(rawParam) ? rawParam : undefined
+  return Response.json(
+    {
+      error: {
+        ...safeContract,
+        ...(safeRequestId ? { requestId: safeRequestId } : {}),
+        ...(param ? { param } : {}),
+      },
+    },
+    { status: safeContract.httpStatus, headers },
+  )
+}
+
+function resolveRequestId(request?: Request): string {
+  const incoming = request?.headers?.get(REQUEST_ID_HEADER)?.trim()
+  if (incoming && REQUEST_ID_PATTERN.test(incoming)) {
+    return incoming
+  }
+  return `req_${globalThis.crypto.randomUUID()}`
+}
+
+function parseIdempotencyKeyHeader(
+  raw: string | null,
+): { ok: true; value: string | undefined } | { ok: false } {
+  if (raw === null) return { ok: true, value: undefined }
+  if (raw.length < 1 || raw.length > 255 || raw.trim().length === 0 || !IDEMPOTENCY_KEY_PATTERN.test(raw)) {
+    return { ok: false }
+  }
+  return { ok: true, value: raw }
+}
+
+function attachStripeResponseHeaders(
+  response: Response,
+  meta: { requestId: string; idempotencyKey?: string },
+): Response {
+  const apply = (headers: Headers) => {
+    if (!headers.has(REQUEST_ID_HEADER)) {
+      headers.set(REQUEST_ID_HEADER, meta.requestId)
+    }
+    if (!headers.has(HOSTED_API_VERSION_HEADER)) {
+      headers.set(API_VERSION_HEADER, String(HOSTED_API_VERSION))
+    }
+    if (!headers.has(API_FLOOR_HEADER)) {
+      headers.set(API_FLOOR_HEADER, String(HOSTED_API_FLOOR))
+    }
+    if (meta.idempotencyKey && !headers.has(IDEMPOTENCY_KEY_HEADER)) {
+      headers.set(IDEMPOTENCY_KEY_HEADER, meta.idempotencyKey)
+    }
+  }
+  try {
+    apply(response.headers)
+    return response
+  } catch {
+    const headers = new Headers(response.headers)
+    apply(headers)
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    })
+  }
+}
+
+async function readBoundedBodyBytes(
+  request: Request,
+  maxBytes: number,
+): Promise<{ ok: true; bytes: Uint8Array<ArrayBuffer> | null } | { ok: false; reason: 'too_large' | 'read_error' }> {
+  const contentLength = request.headers.get('content-length')
+  if (contentLength !== null) {
+    const parsedLength = Number(contentLength)
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      return { ok: false, reason: 'too_large' }
+    }
+  }
+  if (!request.body) return { ok: true, bytes: null }
+  if (request.bodyUsed || request.body.locked) {
+    return { ok: false, reason: 'read_error' }
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    reader = request.body.getReader()
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      total += chunk.value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        return { ok: false, reason: 'too_large' }
+      }
+      chunks.push(chunk.value)
+    }
+    const merged = new Uint8Array(new ArrayBuffer(total))
+    let offset = 0
+    for (const chunk of chunks) {
+      merged.set(chunk, offset)
+      offset += chunk.byteLength
+    }
+    return { ok: true, bytes: merged }
+  } catch {
+    return { ok: false, reason: 'read_error' }
+  } finally {
+    try {
+      reader?.releaseLock()
+    } catch {
+      // Ignore already-released reader locks.
+    }
+  }
+}
+
+/**
+ * Replays verified raw bytes for routes that set `maxBodyBytes` without `bodySchema`,
+ * preserving subclass properties (e.g. `AppRequest.parsedUrl`, `AppRequest.cookies`).
+ */
+function wrapReplayedRequest(request: Request, bytes: Uint8Array<ArrayBuffer>): Request {
+  const replay = new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body: bytes,
+  })
+  if (Object.getPrototypeOf(request) === Request.prototype && Object.keys(request).length === 0) {
+    return replay
+  }
+  return new Proxy(request, {
+    get(target, prop) {
+      if (REPLAY_BODY_PROPS.has(prop)) {
+        const value = Reflect.get(replay, prop, replay)
+        return typeof value === 'function' ? value.bind(replay) : value
+      }
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
 }
 
 /** Pure mobile-compatible write origin check matching `lib/mobile-api.ts#writeAllowed`. */
@@ -304,8 +555,8 @@ const defaultDependencies: RouteGuardDependencies = {
   mobileAppOrigin: 'mikka://',
 }
 
-function originFailureResponse<P extends RouteHandlerParams>(
-  spec: RouteSpecBase<P>,
+function originFailureResponse(
+  spec: { onOriginFailure?: () => Response },
 ): Response {
   if (spec.onOriginFailure) {
     const custom = spec.onOriginFailure()
@@ -316,8 +567,8 @@ function originFailureResponse<P extends RouteHandlerParams>(
   return routeJson({ error: 'originNotAllowed' }, 403)
 }
 
-function authFailureResponse<P extends RouteHandlerParams>(
-  spec: RouteSpecBase<P>,
+function authFailureResponse(
+  spec: { onAuthFailure?: (reason: RouteAuthFailureReason) => Response },
   reason: RouteAuthFailureReason,
 ): Response {
   if (spec.onAuthFailure) {
@@ -331,8 +582,8 @@ function authFailureResponse<P extends RouteHandlerParams>(
     : routeJson({ error: reason }, 403)
 }
 
-function routeWorkspaceErrorResponse<P extends RouteHandlerParams>(
-  spec: RouteSpecBase<P>,
+function routeWorkspaceErrorResponse(
+  spec: { onWorkspaceError?: (error: WorkspaceError) => Response },
   error: WorkspaceError,
 ): Response {
   if (spec.onWorkspaceError) {
@@ -347,8 +598,8 @@ function routeWorkspaceErrorResponse<P extends RouteHandlerParams>(
   return workspaceErrorResponse(error)
 }
 
-function authErrorResponse<P extends RouteHandlerParams>(
-  spec: RouteSpecBase<P>,
+function authErrorResponse(
+  spec: { onAuthError?: (error: unknown) => Response },
   error: unknown,
 ): Response {
   if (spec.onAuthError) {
@@ -360,8 +611,8 @@ function authErrorResponse<P extends RouteHandlerParams>(
   throw error
 }
 
-function buildSessionQuery<P extends RouteHandlerParams>(
-  spec: RouteSpecBase<P>,
+function buildSessionQuery(
+  spec: { freshSession?: boolean; disableRefresh?: boolean },
 ): { disableCookieCache?: boolean; disableRefresh?: boolean } | undefined {
   if (!spec.freshSession && !spec.disableRefresh) return undefined
   return {
@@ -428,6 +679,9 @@ function validateSpec(spec: {
   origin: string
   workspace: string
   verifyWebhook?: unknown
+  idempotency?: unknown
+  maxBodyBytes?: unknown
+  bodySchema?: unknown
 }): void {
   if (!AUTH_MODE_SET.has(spec.auth)) {
     throw new TypeError(`defineRoute: invalid auth mode "${String(spec.auth)}"`)
@@ -446,6 +700,18 @@ function validateSpec(spec: {
   if (spec.auth === 'webhook-signature' && typeof spec.verifyWebhook !== 'function') {
     throw new TypeError('defineRoute: auth "webhook-signature" requires a verifyWebhook function')
   }
+  if (spec.idempotency !== undefined && (typeof spec.idempotency !== 'string' || !IDEMPOTENCY_POLICY_SET.has(spec.idempotency))) {
+    throw new TypeError(`defineRoute: invalid idempotency policy "${String(spec.idempotency)}"`)
+  }
+  if (spec.maxBodyBytes !== undefined && (typeof spec.maxBodyBytes !== 'number' || !Number.isSafeInteger(spec.maxBodyBytes) || spec.maxBodyBytes <= 0)) {
+    throw new TypeError(`defineRoute: maxBodyBytes must be a positive safe integer (got "${String(spec.maxBodyBytes)}")`)
+  }
+  if (
+    spec.bodySchema !== undefined
+    && (typeof spec.bodySchema !== 'object' || spec.bodySchema === null || typeof (spec.bodySchema as { safeParse?: unknown }).safeParse !== 'function')
+  ) {
+    throw new TypeError('defineRoute: bodySchema must be a Zod schema exposing safeParse()')
+  }
 }
 
 /**
@@ -462,7 +728,14 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
   function defineRoute<
     P extends RouteHandlerParams = Record<string, string>,
   >(
-    spec: RouteSpec<'public', 'none', P> & { origin: 'any'; write?: false; route?: undefined },
+    spec: RouteSpec<'public', 'none', P> & {
+      origin: 'any'
+      write?: false
+      route?: undefined
+      bodySchema?: undefined
+      maxBodyBytes?: undefined
+      idempotency?: undefined
+    },
     handler: (ctx: RouteContext<'public', 'none', P>) => Promise<Response> | Response,
   ): PublicRouteHandler<P>
   function defineRoute<
@@ -470,211 +743,273 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
     Workspace extends RouteWorkspacePolicy,
     P extends RouteHandlerParams = Record<string, string>,
     TWebhook = unknown,
+    TBody = undefined,
+    Idempotency extends RouteIdempotencyPolicy | undefined = undefined,
   >(
-    spec: RouteSpec<Auth, Workspace, P, TWebhook>,
-    handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook>) => Promise<Response> | Response,
+    spec: RouteSpec<Auth, Workspace, P, TWebhook, TBody, Idempotency>,
+    handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>) => Promise<Response> | Response,
   ): RouteHandler<P>
   function defineRoute<
     Auth extends RouteAuthMode,
     Workspace extends RouteWorkspacePolicy,
     P extends RouteHandlerParams = Record<string, string>,
     TWebhook = unknown,
+    TBody = undefined,
+    Idempotency extends RouteIdempotencyPolicy | undefined = undefined,
   >(
-    spec: RouteSpec<Auth, Workspace, P, TWebhook>,
-    handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook>) => Promise<Response> | Response,
+    spec: RouteSpec<Auth, Workspace, P, TWebhook, TBody, Idempotency>,
+    handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>) => Promise<Response> | Response,
   ): PublicRouteHandler<P> {
     validateSpec(spec)
     const sessionQuery = buildSessionQuery(spec)
 
     const execute: PublicRouteHandler<P> = async (maybeRequest, context) => {
       const request = maybeRequest as Request
-      // 1. Origin / CSRF boundary (fail fast before any session or database I/O).
-      if (spec.origin === 'same-origin-or-desktop') {
-        if (!isSameOriginOrDesktopAllowed(request, deps)) {
-          return originFailureResponse(spec)
-        }
-      } else if (spec.origin === 'native-mobile-allowed' || spec.write === true) {
-        if (!(await isNativeMobileOriginAllowed(request, deps))) {
-          return originFailureResponse(spec)
-        }
-      }
+      const requestId = (typeof requestLog.currentRequestId === 'function' ? requestLog.currentRequestId() : undefined)
+        ?? resolveRequestId(maybeRequest)
+      let idempotencyKey: string | undefined
 
-      // 2. Authentication boundary.
-      let session: ApiSession | null = null
-      let webhookPayload: TWebhook | undefined
+      const run = async (): Promise<Response> => {
+        // 1. Origin / CSRF boundary (fail fast before any session or database I/O).
+        if (spec.origin === 'same-origin-or-desktop') {
+          if (!isSameOriginOrDesktopAllowed(request, deps)) {
+            return originFailureResponse(spec)
+          }
+        } else if (spec.origin === 'native-mobile-allowed' || spec.write === true) {
+          if (!(await isNativeMobileOriginAllowed(request, deps))) {
+            return originFailureResponse(spec)
+          }
+        }
 
-      if (spec.auth === 'cron-secret') {
-        const refused = await checkCronUnauthorized(request)
-        if (refused) return refused
-      } else if (spec.auth === 'webhook-signature') {
-        const verify = spec.verifyWebhook
-        if (!verify) return routeJson({ error: 'webhookVerifierRequired' }, 401, NO_STORE_PUBLIC_HEADERS)
-        const verified = await verify(request)
-        if (verified instanceof Response) return verified
-        if (!verified.ok) {
-          return routeJson(
-            { error: verified.error ?? 'invalidWebhookSignature' },
-            verified.status ?? 401,
-            NO_STORE_PUBLIC_HEADERS,
-          )
-        }
-        webhookPayload = verified.payload
-      } else if (spec.auth === 'human-session-only') {
-        // Explicit PAT bearer is refused immediately; ambient browser cookies cannot rescue it.
-        if (PAT_BEARER_PATTERN.test(request.headers.get('authorization') ?? '')) {
-          return authFailureResponse(spec, 'patNotAllowed')
-        }
-        const { humanSessionHeaders } = await import('@/lib/desktop-rpc/handler')
-        const headers = humanSessionHeaders(request)
-        if (!headers) {
-          logUser(null)
-          return authFailureResponse(spec, 'unauthenticated')
-        }
-        try {
-          session = await getSession({
-            headers,
-            ...(sessionQuery ? { query: sessionQuery } : {}),
-          })
-        } catch (error) {
-          return authErrorResponse(spec, error)
-        }
-        logUser(session?.user?.id)
-        if (!session?.user) {
-          return authFailureResponse(spec, 'unauthenticated')
-        }
-        if (isPatSession(session)) {
-          return authFailureResponse(spec, 'patNotAllowed')
-        }
-        const principal = session.user[enterprisePrincipal]
-        if (principal && principal.kind !== 'session') {
-          return authFailureResponse(spec, 'humanSessionRequired')
-        }
-      } else if (spec.auth === 'mobile-or-session') {
-        try {
-          if (spec.freshSession || spec.disableRefresh) {
+        // 2. Authentication boundary.
+        let session: ApiSession | null = null
+        let webhookPayload: TWebhook | undefined
+
+        if (spec.auth === 'cron-secret') {
+          const refused = await checkCronUnauthorized(request)
+          if (refused) return refused
+        } else if (spec.auth === 'webhook-signature') {
+          const verify = spec.verifyWebhook
+          if (!verify) return routeJson({ error: 'webhookVerifierRequired' }, 401, NO_STORE_PUBLIC_HEADERS)
+          const verified = await verify(request)
+          if (verified instanceof Response) return verified
+          if (!verified.ok) {
+            return routeJson(
+              { error: verified.error ?? 'invalidWebhookSignature' },
+              verified.status ?? 401,
+              NO_STORE_PUBLIC_HEADERS,
+            )
+          }
+          webhookPayload = verified.payload
+        } else if (spec.auth === 'human-session-only') {
+          // Explicit PAT bearer is refused immediately; ambient browser cookies cannot rescue it.
+          if (PAT_BEARER_PATTERN.test(request.headers.get('authorization') ?? '')) {
+            return authFailureResponse(spec, 'patNotAllowed')
+          }
+          const { humanSessionHeaders } = await import('@/lib/desktop-rpc/handler')
+          const headers = humanSessionHeaders(request)
+          if (!headers) {
+            logUser(null)
+            return authFailureResponse(spec, 'unauthenticated')
+          }
+          try {
+            session = await getSession({
+              headers,
+              ...(sessionQuery ? { query: sessionQuery } : {}),
+            })
+          } catch (error) {
+            return authErrorResponse(spec, error)
+          }
+          logUser(session?.user?.id)
+          if (!session?.user) {
+            return authFailureResponse(spec, 'unauthenticated')
+          }
+          if (isPatSession(session)) {
+            return authFailureResponse(spec, 'patNotAllowed')
+          }
+          const principal = session.user[enterprisePrincipal]
+          if (principal && principal.kind !== 'session') {
+            return authFailureResponse(spec, 'humanSessionRequired')
+          }
+        } else if (spec.auth === 'mobile-or-session') {
+          try {
+            if (spec.freshSession || spec.disableRefresh) {
+              session = await getSession({
+                headers: request.headers,
+                ...(sessionQuery ? { query: sessionQuery } : {}),
+              })
+              logUser(session?.user?.id)
+            } else {
+              const user = await mobileUser(request)
+              logUser(user?.id)
+              session = user ? sessionFromUser(user) : null
+            }
+          } catch (error) {
+            return authErrorResponse(spec, error)
+          }
+          if (!session?.user) {
+            return authFailureResponse(spec, 'unauthenticated')
+          }
+        } else if (spec.auth === 'session') {
+          try {
             session = await getSession({
               headers: request.headers,
               ...(sessionQuery ? { query: sessionQuery } : {}),
             })
-            logUser(session?.user?.id)
-          } else {
-            const user = await mobileUser(request)
-            logUser(user?.id)
-            session = user ? sessionFromUser(user) : null
+          } catch (error) {
+            return authErrorResponse(spec, error)
           }
-        } catch (error) {
-          return authErrorResponse(spec, error)
+          logUser(session?.user?.id)
+          if (!session?.user) {
+            return authFailureResponse(spec, 'unauthenticated')
+          }
         }
-        if (!session?.user) {
-          return authFailureResponse(spec, 'unauthenticated')
-        }
-      } else if (spec.auth === 'session') {
+
+        // 3. Params, workspace resolution, PAT fencing, Stripe input guards, and handler execution.
+        // Any WorkspaceError thrown during workspace resolution or inside the handler
+        // becomes a canonical 403/409 JSON payload rather than an unhandled 500.
         try {
-          session = await getSession({
-            headers: request.headers,
-            ...(sessionQuery ? { query: sessionQuery } : {}),
-          })
+          const params = (context?.params ? await context.params : {}) as P
+          const tokenWorkspaceId = extractTokenWorkspaceId(session)
+          const normalizedTokenWorkspaceId = tokenWorkspaceId?.toLowerCase()
+          const assertWorkspaceAllowed = (workspaceId: string): void => {
+            if (normalizedTokenWorkspaceId && normalizedTokenWorkspaceId !== workspaceId.toLowerCase()) {
+              throw new WorkspaceError('workspaceAccessDenied')
+            }
+          }
+
+          let requestedWorkspaceId: string | null = null
+          let workspace: ResolvedWorkspaceContext | null = null
+
+          if (spec.workspace !== 'none') {
+            const selection = workspaceSelection(request.headers)
+            if (selection.present && !selection.workspaceId) {
+              throw new WorkspaceError('workspaceAccessDenied')
+            }
+            const rawExplicit = spec.workspaceId ? spec.workspaceId({ request, params }) : undefined
+            let explicitWorkspaceId: string | null = null
+            if (rawExplicit !== undefined && rawExplicit !== null && rawExplicit !== '') {
+              explicitWorkspaceId = selectedWorkspaceId(rawExplicit)
+              if (!explicitWorkspaceId) {
+                throw new WorkspaceError('workspaceAccessDenied')
+              }
+            }
+
+            // Enforce PAT workspace fencing before hitting workspace lookups or handler business logic.
+            if (normalizedTokenWorkspaceId) {
+              if (explicitWorkspaceId && explicitWorkspaceId !== normalizedTokenWorkspaceId) {
+                throw new WorkspaceError('workspaceAccessDenied')
+              }
+              if (selection.workspaceId && selection.workspaceId !== normalizedTokenWorkspaceId) {
+                throw new WorkspaceError('workspaceAccessDenied')
+              }
+            }
+
+            requestedWorkspaceId = explicitWorkspaceId ?? selection.workspaceId ?? null
+
+            if (spec.workspace === 'member' || spec.workspace === 'admin') {
+              if (!session?.user) {
+                return routeJson({ error: 'authRequired' }, 401)
+              }
+              const loaded = await loadWorkspace(requestedWorkspaceId ?? undefined, session.user)
+              if (normalizedTokenWorkspaceId && loaded.workspace.id.toLowerCase() !== normalizedTokenWorkspaceId) {
+                throw new WorkspaceError('workspaceAccessDenied')
+              }
+              if (
+                selection.present
+                && selection.workspaceId
+                && !loaded.choices.some(choice => choice.id.toLowerCase() === selection.workspaceId)
+              ) {
+                throw new WorkspaceError('workspaceAccessDenied')
+              }
+              if (spec.workspace === 'admin' && loaded.role !== 'admin') {
+                throw new WorkspaceError('workspaceAccessDenied')
+              }
+              workspace = {
+                id: loaded.workspace.id,
+                name: loaded.workspace.name,
+                kind: loaded.workspace.kind,
+                role: loaded.role,
+                choices: loaded.choices,
+                currentUserId: loaded.currentUserId,
+                currentUser: loaded.currentUser,
+              }
+              requestedWorkspaceId = requestedWorkspaceId ?? loaded.workspace.id
+            }
+          }
+
+          // 4. First-class Idempotency-Key validation (when declared on route spec).
+          if (spec.idempotency) {
+            const parsedKey = parseIdempotencyKeyHeader(request.headers.get(IDEMPOTENCY_KEY_HEADER))
+            if (!parsedKey.ok) {
+              return routeError(VALIDATION_ERROR_CONTRACT, { requestId, param: IDEMPOTENCY_KEY_HEADER })
+            }
+            if (spec.idempotency === 'required' && parsedKey.value === undefined) {
+              return routeError(VALIDATION_ERROR_CONTRACT, { requestId, param: IDEMPOTENCY_KEY_HEADER })
+            }
+            idempotencyKey = parsedKey.value
+          }
+
+          // 5. Declarative raw byte limit and optional Zod body schema validation.
+          let forwardedRequest = request
+          let parsedBody: TBody = undefined as TBody
+          if (spec.bodySchema !== undefined || spec.maxBodyBytes !== undefined) {
+            const maxBytes = spec.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+            const rawRead = await readBoundedBodyBytes(request, maxBytes)
+            if (!rawRead.ok) {
+              return rawRead.reason === 'too_large'
+                ? routeError(PAYLOAD_TOO_LARGE_CONTRACT, { requestId, param: 'body' })
+                : routeError(VALIDATION_ERROR_CONTRACT, { requestId, param: 'body' })
+            }
+            if (spec.bodySchema !== undefined) {
+              if (!rawRead.bytes || rawRead.bytes.byteLength === 0) {
+                return routeError(VALIDATION_ERROR_CONTRACT, { requestId, param: 'body' })
+              }
+              let jsonPayload: unknown
+              try {
+                const decoded = new TextDecoder('utf-8', { fatal: true }).decode(rawRead.bytes)
+                jsonPayload = JSON.parse(decoded)
+              } catch {
+                return routeError(VALIDATION_ERROR_CONTRACT, { requestId, param: 'body' })
+              }
+              const parsed = spec.bodySchema.safeParse(jsonPayload)
+              if (!parsed.success) {
+                const issuePath = parsed.error.issues[0]?.path?.map(String).join('.') ?? ''
+                const param = issuePath && SAFE_PARAM_PATTERN.test(issuePath) ? issuePath : 'body'
+                return routeError(VALIDATION_ERROR_CONTRACT, { requestId, param })
+              }
+              parsedBody = parsed.data
+            } else if (rawRead.bytes !== null) {
+              forwardedRequest = wrapReplayedRequest(request, rawRead.bytes)
+            }
+          }
+
+          const routeCtx = {
+            request: forwardedRequest,
+            params,
+            requestId,
+            idempotencyKey,
+            body: parsedBody,
+            session,
+            user: session?.user ?? null,
+            tokenWorkspaceId,
+            requestedWorkspaceId,
+            workspace,
+            assertWorkspaceAllowed,
+            webhook: webhookPayload,
+          } as RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>
+
+          return await handler(routeCtx)
         } catch (error) {
-          return authErrorResponse(spec, error)
-        }
-        logUser(session?.user?.id)
-        if (!session?.user) {
-          return authFailureResponse(spec, 'unauthenticated')
+          if (error instanceof WorkspaceError) {
+            return routeWorkspaceErrorResponse(spec, error)
+          }
+          throw error
         }
       }
 
-      // 3. Params, workspace resolution, PAT fencing, and handler execution.
-      // Any WorkspaceError thrown during workspace resolution or inside the handler
-      // becomes a canonical 403/409 JSON payload rather than an unhandled 500.
-      try {
-        const params = (context?.params ? await context.params : {}) as P
-        const tokenWorkspaceId = extractTokenWorkspaceId(session)
-        const normalizedTokenWorkspaceId = tokenWorkspaceId?.toLowerCase()
-        const assertWorkspaceAllowed = (workspaceId: string): void => {
-          if (normalizedTokenWorkspaceId && normalizedTokenWorkspaceId !== workspaceId.toLowerCase()) {
-            throw new WorkspaceError('workspaceAccessDenied')
-          }
-        }
-
-        let requestedWorkspaceId: string | null = null
-        let workspace: ResolvedWorkspaceContext | null = null
-
-        if (spec.workspace !== 'none') {
-          const selection = workspaceSelection(request.headers)
-          if (selection.present && !selection.workspaceId) {
-            throw new WorkspaceError('workspaceAccessDenied')
-          }
-          const rawExplicit = spec.workspaceId ? spec.workspaceId({ request, params }) : undefined
-          let explicitWorkspaceId: string | null = null
-          if (rawExplicit !== undefined && rawExplicit !== null && rawExplicit !== '') {
-            explicitWorkspaceId = selectedWorkspaceId(rawExplicit)
-            if (!explicitWorkspaceId) {
-              throw new WorkspaceError('workspaceAccessDenied')
-            }
-          }
-
-          // Enforce PAT workspace fencing before hitting workspace lookups or handler business logic.
-          if (normalizedTokenWorkspaceId) {
-            if (explicitWorkspaceId && explicitWorkspaceId !== normalizedTokenWorkspaceId) {
-              throw new WorkspaceError('workspaceAccessDenied')
-            }
-            if (selection.workspaceId && selection.workspaceId !== normalizedTokenWorkspaceId) {
-              throw new WorkspaceError('workspaceAccessDenied')
-            }
-          }
-
-          requestedWorkspaceId = explicitWorkspaceId ?? selection.workspaceId ?? null
-
-          if (spec.workspace === 'member' || spec.workspace === 'admin') {
-            if (!session?.user) {
-              return routeJson({ error: 'authRequired' }, 401)
-            }
-            const loaded = await loadWorkspace(requestedWorkspaceId ?? undefined, session.user)
-            if (normalizedTokenWorkspaceId && loaded.workspace.id.toLowerCase() !== normalizedTokenWorkspaceId) {
-              throw new WorkspaceError('workspaceAccessDenied')
-            }
-            if (
-              selection.present
-              && selection.workspaceId
-              && !loaded.choices.some(choice => choice.id.toLowerCase() === selection.workspaceId)
-            ) {
-              throw new WorkspaceError('workspaceAccessDenied')
-            }
-            if (spec.workspace === 'admin' && loaded.role !== 'admin') {
-              throw new WorkspaceError('workspaceAccessDenied')
-            }
-            workspace = {
-              id: loaded.workspace.id,
-              name: loaded.workspace.name,
-              kind: loaded.workspace.kind,
-              role: loaded.role,
-              choices: loaded.choices,
-              currentUserId: loaded.currentUserId,
-              currentUser: loaded.currentUser,
-            }
-            requestedWorkspaceId = requestedWorkspaceId ?? loaded.workspace.id
-          }
-        }
-
-        const routeCtx = {
-          request,
-          params,
-          session,
-          user: session?.user ?? null,
-          tokenWorkspaceId,
-          requestedWorkspaceId,
-          workspace,
-          assertWorkspaceAllowed,
-          webhook: webhookPayload,
-        } as RouteContext<Auth, Workspace, P, TWebhook>
-
-        return await handler(routeCtx)
-      } catch (error) {
-        if (error instanceof WorkspaceError) {
-          return routeWorkspaceErrorResponse(spec, error)
-        }
-        throw error
-      }
+      const response = await run()
+      return attachStripeResponseHeaders(response, { requestId, idempotencyKey })
     }
 
     const withFreshness: PublicRouteHandler<P> = spec.freshSession
@@ -687,7 +1022,7 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
 
     return (
       spec.route && typeof requestLog.withRequestLog === 'function'
-        ? requestLog.withRequestLog(spec.route, withFreshness as RouteHandler<P>)
+        ? requestLog.withRequestLog(spec.route, withFreshness as RouteHandler<P>, undefined, { resolveRequestId })
         : withFreshness
     ) as PublicRouteHandler<P>
   }
@@ -700,7 +1035,9 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
  *
  * Every guarded route must explicitly declare `auth`, `origin`, and `workspace`.
  * Handles origin checks (including `mikka://` native mobile clients), session/PAT/cron/webhook
- * authentication, PAT workspace fencing, workspace membership/admin resolution, and canonical
- * `WorkspaceError` -> 403/409 JSON conversion so workspace refusals never surface as HTTP 500.
+ * authentication, PAT workspace fencing, workspace membership/admin resolution, canonical
+ * `WorkspaceError` -> 403/409 JSON conversion, and Stripe backend contracts (`X-Request-Id`,
+ * `X-Mikka-Api-Version`/`X-Mikka-Api-Floor`, `Idempotency-Key`, `bodySchema` + `maxBodyBytes`,
+ * and `routeError` single-CTA envelopes).
  */
 export const defineRoute = createRouteGuard()

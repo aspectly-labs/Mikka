@@ -272,7 +272,7 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
     const cards = await rpc(account, 'task-domain.getTaskPresentations', { workspaceId, issueIds: [issue.id], includeInboxReason: true })
     assert.deepEqual(cards.items[issue.id], { ...view, inboxReason: 'needsReply' })
     assert.deepEqual(view, { version: 1, primaryStatus: 'todo', factoryStage: 'triage', runStatus: null, needsAction: 'question', blockedReason: null, completion: null,
-      state: 'waiting', reason: 'needs_input', blockedBy: null, group: 'pending' })
+      state: 'waiting', reason: 'needs_input', blockedBy: null, group: 'pending', workStatus: 'needs_you' })
   }
   const sharedView = await rpc(accounts.peer, 'task-domain.getTaskPresentation', taskA.id)
   assert.equal(sharedView.primaryStatus, 'todo')

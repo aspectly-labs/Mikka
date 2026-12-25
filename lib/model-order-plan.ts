@@ -370,8 +370,8 @@ export const entryKey = (entry: Pick<OrderEntry, 'harness' | 'model' | 'source'>
  * Display-only grouping for prompt/catalogue listings: lists the preferred Agent's entries
  * first followed by the other Agent's entries so both configured Agents remain visible.
  * NEVER use this for dispatch fallback — dispatch must use `entriesForAgent` / `planDispatch`
- * with a single Agent (decision 2026-11-17-1800, #4074).
+ * with a single Agent (decision 2026-11-17-1800, ADR 2026-12-25-0600).
  */
-export function dispatchOrder<T extends { harness: OrderHarness }>(entries: readonly T[], preferred: OrderHarness): T[] {
+export function displayModelOrder<T extends { harness: OrderHarness }>(entries: readonly T[], preferred: OrderHarness): T[] {
   return [...entries.filter(entry => entry.harness === preferred), ...entries.filter(entry => entry.harness !== preferred)]
 }

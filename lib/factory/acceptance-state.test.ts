@@ -99,6 +99,8 @@ test('v2 merge controls use only canonical handoff/completion while preserving c
   assert.deepEqual(flowMergeAcceptance({ flow, candidateId: 'current', merges: [] }), { state: 'pending' })
   assert.deepEqual(flowMergeAcceptance({ flow, candidateId: 'current', merges: [merge] }), { state: 'merging' }, 'a receipt cannot overrule the public flow')
   assert.deepEqual(flowMergeAcceptance({ flow: { stage: 'completed' }, candidateId: 'current', merges: [] }), { state: 'merged' })
+  assert.deepEqual(flowMergeAcceptance({ flow: { stage: 'completed', completion: 'accepted' }, candidateId: 'current', merges: [] }), { state: 'accepted' })
+  assert.deepEqual(flowMergeAcceptance({ flow: { stage: 'completed', completion: 'answered' }, candidateId: null, merges: [] }), { state: 'unavailable' })
   assert.deepEqual(flowMergeAcceptance({ flow, candidateId: 'current', merges: [{ ...merge, status: 'failed', code: 'githubMergeBlocked' }] }), { state: 'pending', refusal: 'githubMergeBlocked' })
   assert.deepEqual(flowMergeAcceptance({ flow, candidateId: 'current', merges: [{ ...merge, candidateId: 'old', status: 'failed', code: 'githubMergeBlocked' }] }), { state: 'pending' })
   for (const pending of [null, { stage: 'review' as const }, { stage: 'handoff' as const, needsYou: { kind: 'question' as const, since: flow.needsYou.since } }])

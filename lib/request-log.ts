@@ -11,8 +11,14 @@ import { envValue } from './env/runtime.mjs'
 
 export type RequestLogOutcome = 'empty' | 'work' | 'ignored'
 type RequestMetadata = { requestId: string; userIdHash?: string; rpcAction?: string }
-type Store = { userId?: string; outcome?: RequestLogOutcome; metadata: RequestMetadata; sink?: LogSink; route?: string; method?: string; rpcItemCount?: number; invocationId?: string }
+type Store = { userId?: string; outcome?: RequestLogOutcome; metadata: RequestMetadata; logRequestId?: string; sink?: LogSink; route?: string; method?: string; rpcItemCount?: number; invocationId?: string }
 const requestScope = new AsyncLocalStorage<Store>()
+const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+
+/** Returns the active HTTP request's unified correlation ID when running inside `withRequestLog`. */
+export function currentRequestId(): string | undefined {
+  return requestScope.getStore()?.logRequestId
+}
 // Metadata-only readers for in-process diagnostics. Each module copy keeps its
 // own ALS reader: replacing one would silently attribute another copy's work.
 // Nothing calls these in production; no query, event or I/O is added here.
@@ -79,8 +85,10 @@ export function hashUserId(userId: string): string {
   return createHash('sha256').update(salt + userId).digest('hex').slice(0, 16)
 }
 
-/** Vercel's request id when present, otherwise a generated one. */
+/** Client X-Request-Id or edge request id when valid, otherwise a generated UUID. */
 export function requestIdFor(request: Request): string {
+  const explicit = request.headers.get('x-request-id')?.trim()
+  if (explicit && SAFE_REQUEST_ID_RE.test(explicit)) return explicit
   const id = request.headers.get('x-vercel-id')
   return id && /^[\w:.-]{1,128}$/.test(id) ? id : randomUUID()
 }
@@ -168,13 +176,15 @@ export function withRequestLog<R extends Request, A extends unknown[], T extends
   route: string,
   handler: (request: R, ...rest: A) => T | Promise<T>,
   sink: LogSink = defaultSink,
+  options?: { resolveRequestId?: (request: R) => string },
 ): (request: R, ...rest: A) => Promise<T> {
   return async (request, ...rest) => {
     const started = performance.now()
-    const requestId = requestIdFor(request), invocationId = randomUUID()
+    const requestId = options?.resolveRequestId ? options.resolveRequestId(request) : requestIdFor(request)
+    const invocationId = randomUUID()
     // This internal UUID is available before authentication SQL. External request
     // headers remain log context and never become the telemetry attribution key.
-    const store: Store = { metadata: { requestId: invocationId }, sink, route, method: request.method }
+    const store: Store = { metadata: { requestId: invocationId }, logRequestId: requestId, sink, route, method: request.method }
     publishMetadata(store.metadata)
     // A built-in diagnostic channel keeps plain-Node ops scripts independent of the tracing SDK.
     // Its only subscriber stamps the active Next span; requests work identically with tracing off.

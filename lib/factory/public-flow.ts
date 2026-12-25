@@ -1,6 +1,8 @@
 import type { PoolClient } from 'pg';
 import type { ReviewVerdict } from '@mikka/protocol/run';
 import type { FactoryTask } from './store';
+import { factoryOutcome, type FactoryOutcome } from './contract';
+import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
 
 // These fragments operate on the same latest, reader- and tenant-bound Factory
@@ -34,10 +36,12 @@ export function publicReviewSummary(pr: unknown, branch: unknown): FactoryReview
 export const FACTORY_PUBLIC_STAGES = ['triage','spec','implement','review','handoff','completed','cancelled'] as const;
 export type FactoryPublicStage = typeof FACTORY_PUBLIC_STAGES[number];
 export type FactoryNeedsYou = { kind: 'spec_review' | 'question' | 'pr_review' | 'blocked' | 'failed'; since: string };
+export type FactoryCompletion = 'merged' | 'accepted' | 'answered';
 export interface FactoryFlowView {
   version: 2; id: string; issueId: string; botId: string | null; revision: number;
   stage: FactoryPublicStage; stages: FactoryPublicStage[]; needsYou?: FactoryNeedsYou;
-  completion?: 'merged' | 'accepted';
+  completion?: FactoryCompletion;
+  workStatus: UserWorkStatus;
   review: { verdict: ReviewVerdict | null; candidateId: string | null; currentCandidateReviewed: boolean; summary: FactoryReviewSummary | null } | null;
   acceptance: { artifactId: string; version: number; runId: string; candidateId: string; counts: Record<string, number>; media: FactoryAcceptanceMedia[] } | null;
   pullRequest: { url: string; state: string } | null;
@@ -59,11 +63,41 @@ export function publicFactoryStage(stage: FactoryTask['stage'], status: FactoryT
     isHandoffStage(stage) ? 'handoff' : stage;
 }
 const iso = (value: Date | string) => new Date(value).toISOString();
-type FlowStateEvidence = { merged?: boolean; accepted?: boolean; createdAt?: Date | string; finishedAt?: Date | string | null; questionSince?: Date | string | null };
+export type FlowStateEvidence = {
+  merged?: boolean;
+  accepted?: boolean;
+  answered?: boolean;
+  outcome?: FactoryOutcome;
+  createdAt?: Date | string;
+  finishedAt?: Date | string | null;
+  questionSince?: Date | string | null;
+};
+
+/** Canonical 6-state user work status derived from a Factory task and its public flow state. */
+export function factoryWorkStatus(
+  task: Pick<FactoryTask, 'stage' | 'status'>,
+  flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
+): UserWorkStatus {
+  const terminal = flow.stage === 'completed' || flow.stage === 'cancelled';
+  const run: UserWorkStatusRun | null = terminal
+    ? null
+    : task.status === 'running'
+      ? { status: 'running', outcome: null }
+      : task.status === 'pending'
+        ? { status: 'queued', outcome: null }
+        : null;
+  const status = userWorkStatusSchema.parse(deriveUserWorkStatus({ factory: flow, ...(run ? { run } : {}) }));
+  return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
+}
 
 /** Full detail and batched summaries use the same task state and attention rules. */
-export function publicFactoryState(task: Pick<FactoryTask, 'stage' | 'status'>, evidence: FlowStateEvidence = {}): Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'> {
-  const stage = publicFactoryStage(task.stage, task.status, evidence.merged === true || evidence.accepted === true);
+export function publicFactoryState(
+  task: Pick<FactoryTask, 'stage' | 'status'> & { route?: unknown },
+  evidence: FlowStateEvidence = {},
+): Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'> {
+  const outcome = evidence.outcome ?? (task.route !== undefined ? factoryOutcome(task) : undefined);
+  const answered = task.status === 'passed' && (evidence.answered === true || (outcome === 'answer' && task.stage === 'execute'));
+  const stage = publicFactoryStage(task.stage, task.status, evidence.merged === true || evidence.accepted === true || answered);
   let needsYou: FactoryNeedsYou | undefined;
   const since = iso(evidence.finishedAt ?? evidence.createdAt ?? new Date());
   if (stage !== 'cancelled' && stage !== 'completed') {
@@ -74,13 +108,17 @@ export function publicFactoryState(task: Pick<FactoryTask, 'stage' | 'status'>, 
     else if (task.stage === 'spec' && task.status === 'passed') needsYou = { kind: 'spec_review', since };
     else if (stage === 'handoff') needsYou = { kind: 'pr_review', since: iso(evidence.createdAt ?? new Date()) };
   }
-  return { stage, ...(needsYou ? { needsYou } : {}), ...(stage === 'completed' ? { completion: evidence.accepted === true ? 'accepted' as const : 'merged' as const } : {}) };
+  const completion: FactoryCompletion | undefined = stage === 'completed'
+    ? (evidence.accepted === true ? 'accepted' : evidence.merged === true ? 'merged' : 'answered')
+    : undefined;
+  const flow = { stage, ...(needsYou ? { needsYou } : {}), ...(completion ? { completion } : {}) };
+  return { ...flow, workStatus: factoryWorkStatus(task, flow) };
 }
 
 /** One evidence read for an already-authorized issue list, never a detail read per task. */
-export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks: readonly Pick<FactoryTask, 'id' | 'stage' | 'status'>[]) {
-  if (!tasks.length) return new Map<string, Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>>();
-  const { rows } = await tx.query<FlowStateEvidence & { id: string }>(`SELECT t.id,current."createdAt",current."finishedAt",q."updatedAt" AS "questionSince",
+export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks: readonly (Pick<FactoryTask, 'id' | 'stage' | 'status'> & { route?: unknown })[]) {
+  if (!tasks.length) return new Map<string, Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'>>();
+  const { rows } = await tx.query<FlowStateEvidence & { id: string; route?: unknown }>(`SELECT t.id,t.route,current."createdAt",current."finishedAt",q."updatedAt" AS "questionSince",
     ${factoryMerged} AS merged,
     ${factoryAccepted} AS accepted
     FROM factory_tasks t LEFT JOIN factory_attempts current ON current.id=t."attemptId" AND current."taskId"=t.id
@@ -88,7 +126,11 @@ export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks
     LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions WHERE "taskId"=t.id AND "userId"=t."userId" AND status='waiting_user' ORDER BY "updatedAt",id LIMIT 1) q ON true
     WHERE t.id=ANY($1::uuid[])`, [tasks.map(task => task.id)]);
   const evidence = new Map(rows.map(row => [row.id, row]));
-  return new Map(tasks.map(task => [task.id, publicFactoryState(task, evidence.get(task.id))]));
+  return new Map(tasks.map(task => {
+    const row = evidence.get(task.id);
+    const taskWithRoute = task.route !== undefined ? task : (row?.route !== undefined ? { ...task, route: row.route } : task);
+    return [task.id, publicFactoryState(taskWithRoute, row)];
+  }));
 }
 
 /** Caller has performed the canonical owner/Bot/source/issue check. No report, transcript or run prompt is read. */

@@ -54,7 +54,7 @@ function defaultSource(userId: string, botId: string): ExecutionContextSource {
     },
     devices: async () => (await readDevices()).map(device => ({ name: device.name, online: device.online, enabled: device.enabled, agents: device.harnesses.filter(item => item.installed).map(item => agentName(item.harness)) })),
     order: async () => {
-      const [{ pool }, { dispatchOrder, orderView }] = await Promise.all([import('@/lib/db'), import('@/lib/model-order')])
+      const [{ pool }, { displayModelOrder, orderView }] = await Promise.all([import('@/lib/db'), import('@/lib/model-order')])
       const [view, devices] = await Promise.all([orderView(pool, await readScope(), readDevices, 'context'), readDevices()])
       const credentials = new Map(view.candidates.map(candidate => [`${candidate.source.kind}:${candidate.provider}`, { kind: candidate.source.kind, provider: candidate.provider }]))
       // Where each model can run: the person's own E2B cloud when it takes runs, and each server or computer whose daemon
@@ -69,8 +69,8 @@ function defaultSource(userId: string, botId: string): ExecutionContextSource {
       }).sort()
       return {
         location: view.location,
-        // In the order a new thread tries them: the 优先使用的 Agent's list, then the other's (decision 2026-11-05-0400).
-        entries: dispatchOrder(view.entries, view.preferredHarness).map(entry => ({ harness: entry.harness, agent: agentName(entry.harness), model: entry.model, source: entry.source.kind, provider: entry.provider, places: places(entry), unsupported: unsupported(entry), block: entry.block?.reason ?? null })),
+        // Display-only listing grouped with the preferred Agent first; dispatch stays single-Agent (decision 2026-11-17-1800).
+        entries: displayModelOrder(view.entries, view.preferredHarness).map(entry => ({ harness: entry.harness, agent: agentName(entry.harness), model: entry.model, source: entry.source.kind, provider: entry.provider, places: places(entry), unsupported: unsupported(entry), block: entry.block?.reason ?? null })),
         credentials: [...credentials.values()],
       }
     },

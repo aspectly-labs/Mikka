@@ -20,6 +20,12 @@ const env = {
 const stages = [
   'platform', 'github-source-download', 'submodule', 'install-private', 'install-public', 'browser-install',
   'browser-platform', 'ops-python', 'ops-contracts', 'typecheck-core', 'typecheck-models', 'typecheck-ui',
+  'postgres17-core-models-and-eve', 'node-build', 'artifact-check', 'browser-capture',
+  'worker-dry-run', 'docker-build', 'image-postgres-runtime', 'current-public-postgres17',
+].map(name => ({ name, exit: 0 }))
+const legacyStages = [
+  'platform', 'github-source-download', 'submodule', 'install-private', 'install-public', 'browser-install',
+  'browser-platform', 'ops-python', 'ops-contracts', 'typecheck-core', 'typecheck-models', 'typecheck-ui',
   'postgres17-core-models-and-eve', 'vercel-build', 'vercel-startup', 'browser-capture', 'node-build',
   'artifact-check', 'worker-dry-run', 'docker-build', 'image-postgres-runtime', 'current-public-postgres17',
 ].map(name => ({ name, exit: 0 }))
@@ -28,11 +34,11 @@ function qualifiedArtifact(context) {
     runId: context.runId, runAttempt: context.runAttempt, localImageId: 'sha256:' + 'f'.repeat(64),
     workerDigest: '1'.repeat(64), githubWebhookDigest: '3'.repeat(64), manifestSha256: '2'.repeat(64) }
 }
-function receipt(context) {
+function receipt(context, stageList = stages) {
   const { privateSource, ...shared } = context
   return {
     version: 1, qualifiedArtifact: qualifiedArtifact(context), context: { ...shared, sha: privateSource }, publicMainCompatibilitySha: 'c'.repeat(40),
-    stages, artifactSha256: 'd'.repeat(64), databaseIntegration: 'isolated-postgresql-17-core-models-and-eve',
+    stages: structuredClone(stageList), artifactSha256: 'd'.repeat(64), databaseIntegration: 'isolated-postgresql-17-core-models-and-eve',
     imageRuntimeExecutor: 'image-files-node24', publication: 'none',
   }
 }
@@ -60,7 +66,9 @@ test('public Actions identity binds owner, repository, workflow, main, source an
 
 test('public receipts contain only complete source-bound qualification metadata', () => {
   const context = sourceContext(env, env.GITHUB_SHA)
-  assert.deepEqual(verifyPublicReceipt(receipt(context), context), receipt(context))
+  // Both new 20-stage primary and transitional legacy 22-stage receipts pass cleanly.
+  assert.deepEqual(verifyPublicReceipt(receipt(context, stages), context), receipt(context, stages))
+  assert.deepEqual(verifyPublicReceipt(receipt(context, legacyStages), context), receipt(context, legacyStages))
   for (const key of Object.keys(receipt(context).context)) {
     const changed = receipt(context)
     changed.context[key] = 'drift'
@@ -73,6 +81,13 @@ test('public receipts contain only complete source-bound qualification metadata'
     value => { value.stages.pop() },
     value => { value.stages[0].exit = 1 },
     value => { value.stages[0].name = 'private-source-text' },
+    // Hybrid / reordered stage lists fail closed.
+    value => {
+      const idx = value.stages.findIndex(s => s.name === 'browser-capture')
+      const [cap] = value.stages.splice(idx, 1)
+      value.stages.splice(idx - 2, 0, cap)
+    },
+    value => { value.stages.splice(13, 0, { name: 'vercel-build', exit: 0 }) },
     value => { value.artifactSha256 = 'invalid' },
     value => { value.publicMainCompatibilitySha = 'main' },
     value => { value.databaseIntegration = 'external' },
