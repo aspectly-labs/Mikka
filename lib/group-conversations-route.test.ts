@@ -3,6 +3,7 @@ import { mock, test } from 'node:test'
 
 let status = 200
 let scheduled: string[] = []
+let groupRequests: Array<Record<string, unknown>> = []
 mock.module('@/lib/api-auth', { namedExports: {
   apiWorkspaceAllowed: () => true,
   auth: { api: { getSession: async () => ({ user: { id: 'user' }, tokenWorkspaceId: 'ws' }) } },
@@ -14,7 +15,10 @@ mock.module('@/lib/background', { namedExports: {
   runInBackground: () => {},
 } })
 mock.module('@/lib/group-conversations-store', { namedExports: {
-  handleGroup: async () => ({ status, body: {} }),
+  handleGroup: async (_pool: unknown, _dir: unknown, req: Record<string, unknown>) => {
+    groupRequests.push(req)
+    return { status, body: {} }
+  },
 } })
 mock.module('@/lib/group-conversations-directory', { namedExports: { groupDirectory: () => async () => [] } })
 mock.module('@/lib/coordinator/group-turns', { namedExports: { groupsWithPendingTurns: async () => [], processGroupTurn: async () => true } })
@@ -25,7 +29,8 @@ mock.module('@/lib/coordinator/group-decision-replay-api', { namedExports: { han
 mock.module('@/lib/abuse/context', { namedExports: { hostedBillingScope: { run: async (_: unknown, task: () => unknown) => task() } } })
 const { respondGroup } = await import('./group-conversations-route')
 
-const call = (method: string) => respondGroup(new Request('https://localhost/api/groups/conv/messages', { method }), 'messages', 'conv')
+const call = (method: string, idempotencyKey?: string) =>
+  respondGroup(new Request('https://localhost/api/groups/conv/messages', { method }), 'messages', 'conv', idempotencyKey)
 
 test('#2820: a history read never schedules group work', async () => {
   scheduled = []
@@ -35,12 +40,14 @@ test('#2820: a history read never schedules group work', async () => {
   assert.deepEqual(scheduled, [])
 })
 
-test('#2820: a successful send schedules the drain', async () => {
+test('#2820: a successful send schedules the drain and forwards Stripe Idempotency-Key', async () => {
   scheduled = []
+  groupRequests = []
   status = 201
-  const result = await call('POST')
+  const result = await call('POST', 'idem-group-123')
   assert.equal(result.status, 201)
   assert.deepEqual(scheduled, ['after:group-turn'])
+  assert.equal(groupRequests.at(-1)?.idempotencyKey, 'idem-group-123')
 })
 
 test('#2820: a rejected send schedules nothing', async () => {

@@ -103,7 +103,7 @@
     "check:cloud-boundary": "node scripts/cloud-boundary-policy.mjs && node --test scripts/cloud-boundary-policy.test.mjs",
     "check:sql-safety": "node --import tsx --test lib/primitives/jsonb-predicates.test.ts && node scripts/sql-safety-policy.mjs && node --test scripts/sql-safety-policy.test.mjs",
     "check:route-guard": "node scripts/route-guard-policy.mjs && node --test scripts/route-guard-policy.test.mjs && node --import tsx --test lib/primitives/define-route.test.ts",
-    "check:stripe-api-contract": "node scripts/stripe-api-contract-policy.mjs && node --test scripts/stripe-api-contract-policy.test.mjs",
+    "check:stripe-api-contract": "node scripts/stripe-api-contract-policy.mjs && node --test scripts/stripe-api-contract-policy.test.mjs scripts/legacy-project-api-retirement.test.mjs",
     "check:anti-bloat": "node scripts/anti-bloat-policy.mjs && node --test scripts/anti-bloat-policy.test.mjs",
     "check:rule-as-code": "node scripts/rule-as-code-audit.mjs && node --test scripts/rule-as-code-audit.test.mjs",
     "check:handbook": "node --test scripts/engineering-handbook.test.mjs scripts/no-competitor-source.test.mjs",

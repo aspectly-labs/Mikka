@@ -1,4 +1,10 @@
 'use server'
+/**
+ * @deprecated Legacy Project server actions (ADR 2026-12-06-1325; sunset 2027-03-01).
+ * Retained solely as a compatibility bridge for existing callers until full cutover
+ * to Environment (`app/actions/environments.ts` / `workspace_environments`).
+ * Do not add new callers or actions (`mikka/no-retired-module-import`).
+ */
 import { getTranslations } from '@/lib/intl/i18n-server'
 import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'

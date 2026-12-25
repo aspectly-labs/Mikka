@@ -19,14 +19,9 @@ test('Environment setup history restores only the recipe after fresh scope, reac
     variables: { CURRENT_VALUE: 'old' }, setup: { copyFiles: ['fixture.txt'], command: 'node --version', approved: true },
   } })
 
-  await t.test('the retired Project setup view stays readable and no longer selects a Run environment', async () => {
+  await t.test('the retired Project default binding no longer selects a Run environment', async () => {
     const projectId = await seedProject(database, member, [{ teamId: team.id, workspaceId: workspace.id }])
-    const read = () => store.readCurrentProjectSetup(member, { workspaceId: workspace.id, projectId })
-    assert.deepEqual(await read(), { defaultEnvironmentId: null, repositories: [], environments: [] })
-    // A binding written before the retirement is still shown, read-only.
     await database.query('INSERT INTO workspace_project_environments("projectId","workspaceId","environmentId","isDefault") VALUES($1,$2,$3,true)', [projectId, workspace.id, env.id])
-    const view = await read()
-    assert.equal(view.defaultEnvironmentId, env.id)
     const issueId = await seedIssue(database, member, workspace.id)
     await database.query('INSERT INTO workspace_project_tasks("issueId","projectId","workspaceId") VALUES($1,$2,$3)', [issueId, projectId, workspace.id])
     const snapshot = await store.withProjectExecution({ userId: member, workspaceId: workspace.id, issueId,

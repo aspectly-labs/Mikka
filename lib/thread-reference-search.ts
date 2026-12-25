@@ -58,9 +58,9 @@ async function searchDevices(userId: string, needle: string): Promise<ThreadRefe
 async function searchSubagents(userId: string, workspaceId: string, needle: string, runId?: string): Promise<ThreadReference[]> {
   let chainRunIds: string[] | null = null
   if (runId) {
-    const { readRunChain } = await import('@/lib/run-chain')
-    const chain = await readRunChain(pool, userId, runId)
-    chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [runId]
+    const { readThreadRunIds } = await import('@/lib/threads/read')
+    const thread = await readThreadRunIds(pool, userId, runId)
+    chainRunIds = thread ? thread.runIds : [runId]
   }
   const { rows } = chainRunIds
     ? await pool.query<{ id: string; name: string | null; title: string | null; status: string }>(

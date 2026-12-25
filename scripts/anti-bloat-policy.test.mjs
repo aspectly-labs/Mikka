@@ -58,8 +58,11 @@ function createGitFixture(t) {
     git('add', '-A')
     git('commit', '-q', '-m', msg)
   }
-  const run = (args = [], env = process.env) =>
-    spawnSync(process.execPath, [POLICY_SCRIPT, ...args], { cwd: root, encoding: 'utf8', env })
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('GITHUB_') && k !== 'CI'),
+  )
+  const run = (args = [], extraEnv = {}) =>
+    spawnSync(process.execPath, [POLICY_SCRIPT, ...args], { cwd: root, encoding: 'utf8', env: { ...cleanEnv, ...extraEnv } })
   return { root, git, write, commit, run }
 }
 
@@ -512,7 +515,6 @@ test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverg
   assert.equal(resolvedPrBase.missingRequiredBase, false)
   assert.equal(resolvedPrBase.base, forkSha, 'pull_request must resolve merge-base(HEAD, eventBase)')
   const divergedPr = f.run([], {
-    ...process.env,
     GITHUB_EVENT_NAME: 'pull_request',
     GITHUB_EVENT_PATH: prEventFile,
   })
@@ -523,7 +525,6 @@ test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverg
   writeFileSync(badEventFile, JSON.stringify({ pull_request: { base: { sha: 'deadbeef'.repeat(5) } } }))
   f.git('update-ref', '-d', 'refs/remotes/origin/main')
   const failClosed = f.run([], {
-    ...process.env,
     GITHUB_EVENT_NAME: 'pull_request',
     GITHUB_EVENT_PATH: badEventFile,
   })
