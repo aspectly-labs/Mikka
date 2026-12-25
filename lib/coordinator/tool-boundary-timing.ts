@@ -46,7 +46,9 @@ export async function withCoordinatorWebSearchTiming<T extends { ok: boolean }>(
       log({ msg: 'coordinator_tool_timing', tool: 'web_search', workflowRunId: runId(step.workflowRunId),
         stepId: stepId(step.stepId), attempt: typeof step.attempt === 'number' && Number.isSafeInteger(step.attempt) && step.attempt > 0 ? step.attempt : null,
         callRef: callRef(callId), startedAt, endedAt, outcome })
-    } catch { /* Diagnostics never mask the original tool result or failure. */ }
+    } catch {
+      // boundary-fallback: timing telemetry lookup or logger failure must never mask the tool result or original error
+    }
   }
 }
 
@@ -60,6 +62,8 @@ export async function withCoordinatorStopTiming<T>(
   const result = await deliver()
   const acknowledgedAt = now()
   try { log({ msg: 'coordinator_stop_timing', workflowRunId: runId(holder), requestedAt, acknowledgedAt, outcome: 'accepted' }) }
-  catch { /* A successful Stop stays successful if its logger is unavailable. */ }
+  catch {
+    // boundary-fallback: timing telemetry logger failure must never turn an accepted Stop delivery into a failure
+  }
   return result
 }

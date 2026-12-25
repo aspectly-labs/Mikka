@@ -79,7 +79,14 @@ export function toolObjectId(tool: Pick<ChatTool, 'input'>): string | null {
 export function toolFailure(tool: Pick<ChatTool, 'state' | 'output'>): { failed: boolean; reason: string | null } {
   const output = tool.output?.trim() ?? ''
   let top: Record<string, unknown> | null = null
-  try { const parsed: unknown = JSON.parse(output); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) top = parsed as Record<string, unknown> } catch { /* a preview cut at 200 characters */ }
+  if (output.startsWith('{')) {
+    try {
+      const parsed: unknown = JSON.parse(output)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) top = parsed as Record<string, unknown>
+    } catch {
+      // boundary-fallback: stored tool output preview may be truncated at 200 chars; fall back to leading-field regex
+    }
+  }
   // Only the answer's own fields count: an `error` or `ok: false` nested in a listed item is that item's, not the call's.
   const own = (key: string) => top ? (typeof top[key] === 'string' && top[key] ? top[key] as string : null) : field(output.match(new RegExp(`^\\{\\s*"${key}"\\s*:\\s*"[^"]*`))?.[0], [key])
   const reason = own('error') ?? own('code') ?? own('reason') ?? own('message')

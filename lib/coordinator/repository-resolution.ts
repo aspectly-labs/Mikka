@@ -67,6 +67,14 @@ function candidatesOf(repositories: readonly Repository[], context: RepositoryCo
   return [...listed.filter(item => item.usedByThisWorkspace), ...listed.filter(item => !item.usedByThisWorkspace)]
 }
 
+function readOptionalContext(context?: () => Promise<RepositoryContext | null>): Promise<RepositoryContext | null> {
+  if (!context) return Promise.resolve(null)
+  return context().catch(() => {
+    // boundary-fallback: optional workspace repository-usage query failure only omits candidate ordering hints
+    return null
+  })
+}
+
 /**
  * owner/repo and URLs pass unchanged. A bare name becomes a repository only when it is the one the person could
  * mean; whenever another authorized repository's name contains it too ("Mikka" and mikka-web), nothing is chosen:
@@ -80,7 +88,7 @@ export async function resolveRepository(userId: string, repo: string, list: Repo
   const related = relatedRepositories(name, own.repositories)
   if (related.length === 0) return { error: 'repositoryNotFound', card: repositoryNotFoundCard(name) }
   if (related.length === 1) return { repo: related[0]!.fullName }
-  const candidates = candidatesOf(related, context ? await context().catch(() => null) : null)
+  const candidates = candidatesOf(related, await readOptionalContext(context))
   return { error: 'repositoryAmbiguous', candidates, card: repositoryAmbiguousCard(name, candidates) }
 }
 
@@ -147,7 +155,7 @@ export async function findRepository(userId: string, name: string | undefined, l
   const wanted = name?.trim().replace(/^https:\/\/github\.com\//i, '').replace(/\.git$/i, '') ?? ''
   const about = (repository: Repository) => ({ description: repository.description ?? null, homepage: repository.homepage ?? null })
   if (!wanted) {
-    const used = context && own.repositories.length ? await context().catch(() => null) : null
+    const used = own.repositories.length ? await readOptionalContext(context) : null
     return { total: own.repositories.length,
       repositories: context ? candidatesOf(own.repositories, used) : own.repositories.map(repository => ({ fullName: repository.fullName, ...about(repository) })),
       ...(own.login !== undefined ? { login: own.login } : {}),
@@ -161,6 +169,6 @@ export async function findRepository(userId: string, name: string | undefined, l
   const related = relatedRepositories(wanted, own.repositories)
   if (related.length === 1) return { match: 'one' as const, repository: related[0]!.fullName, ...about(related[0]!) }
   if (related.length === 0) return { match: 'none' as const, card: repositoryNotFoundCard(wanted) }
-  const candidates = candidatesOf(related, context ? await context().catch(() => null) : null)
+  const candidates = candidatesOf(related, await readOptionalContext(context))
   return { match: 'several' as const, candidates, card: repositoryAmbiguousCard(wanted, candidates) }
 }
