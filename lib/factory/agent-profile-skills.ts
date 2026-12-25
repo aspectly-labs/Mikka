@@ -56,7 +56,7 @@ const official = new Map(catalog.map(skill => [skill.id, skill]))
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const REPOSITORY = /^repository:([a-z0-9][a-z0-9-]{0,63})$/i
 
-export type AgentProfileSkillUnavailableReason = 'missing' | 'disabled' | 'forbidden' | 'invalid'
+type AgentProfileSkillUnavailableReason = 'missing' | 'disabled' | 'forbidden' | 'invalid'
 export type AgentProfileSkillAvailability = { available: boolean; reason?: AgentProfileSkillUnavailableReason }
 export type AgentProfileSkillCatalogItem = Pick<AgentProfileSkill, 'id' | 'name' | 'description' | 'version' | 'digest'> & {
   source: AgentProfileSkillSource; available: boolean; reason?: AgentProfileSkillUnavailableReason
@@ -158,7 +158,7 @@ async function workspaceSkillsAllowed(workspaceId: string, skills: readonly { id
 
 /** One read of every selected source's current authorization. Content travels
  * only through `resolveAgentProfileSkillsFor`; availability checks stay small. */
-export async function agentProfileSkillStates(query: ProfileQuery, scope: AgentProfileScope, ids: readonly string[]): Promise<Map<string, SkillSourceState>> {
+async function agentProfileSkillStates(query: ProfileQuery, scope: AgentProfileScope, ids: readonly string[]): Promise<Map<string, SkillSourceState>> {
   const states = new Map<string, SkillSourceState>()
   const { personal, workspace, repository, invalid } = splitIds(ids)
   for (const raw of invalid) states.set(raw, { available: false, reason: 'invalid' })

@@ -15,10 +15,10 @@ export type ConversationRead = {
   lastReadPosition: number | null
   unreadCount: number
 }
-export type MarkReadBody = { messageId: string }
+type MarkReadBody = { messageId: string }
 
-export type ReadTarget = { messageId: string; position: number }
-export type ObservedMessage = { position: number; id?: string }
+type ReadTarget = { messageId: string; position: number }
+type ObservedMessage = { position: number; id?: string }
 
 /** A non-2xx answer from the read API; `status` is the HTTP status (422 unknown id, 403/404 no access). */
 export class ReadError extends Error {

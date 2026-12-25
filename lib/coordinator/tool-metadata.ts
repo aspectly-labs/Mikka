@@ -4,7 +4,7 @@ import type { ToolSet } from 'ai'
 export const TOOL_TARGET_CHARS = 160
 /** How long the chat's tool input and output previews are (context.ts): a preview this long may have been cut. */
 export const TOOL_PREVIEW_CHARS = 200
-export const TOOL_DISPLAY_NAME_CHARS = 128
+const TOOL_DISPLAY_NAME_CHARS = 128
 export const TOOL_OPERATION_CHARS = 128
 export const TOOL_IDENTIFIER_SOURCE = '[A-Za-z][A-Za-z0-9_.:-]{0,127}'
 export const TOOL_IDENTIFIER_PATTERN = '^' + TOOL_IDENTIFIER_SOURCE + '$'
@@ -41,7 +41,7 @@ export function toolLabel(value: unknown, limit: number): string | undefined {
   const chars = Array.from(text)
   return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : text
 }
-export function toolIdentifier(value: unknown): string | undefined {
+function toolIdentifier(value: unknown): string | undefined {
   return typeof value === 'string' && IDENTIFIER.exec(value)?.[0] === value ? value : undefined
 }
 const BRAND_WORDS: Record<string, string> = { api: 'API', github: 'GitHub', gmail: 'Gmail', mcp: 'MCP', notion: 'Notion', slack: 'Slack', url: 'URL', id: 'ID', pr: 'PR' }
@@ -57,18 +57,18 @@ function dynamic(name: string): { field: string; prefix: string } | undefined {
   return Object.hasOwn(DYNAMIC_TOOL_NAMES, name) ? DYNAMIC_TOOL_NAMES[name as keyof typeof DYNAMIC_TOOL_NAMES] : undefined
 }
 /** Kept whole for the live stream's secret check before shortening or humanizing. */
-export function rawToolOperation(name: string, input: unknown): string | undefined {
+function rawToolOperation(name: string, input: unknown): string | undefined {
   const entry = dynamic(name)
   return entry ? rawWords(record(input)?.[entry.field]) : undefined
 }
-export function toolDisplayName(name: string, operation?: unknown): string {
+function toolDisplayName(name: string, operation?: unknown): string {
   const entry = dynamic(name), called = words(operation)
   if (!entry || !called) return readableToolName(name)
   const title = readableToolName(Array.from(called).slice(0, TOOL_OPERATION_CHARS).join(''))
   return toolLabel(entry.prefix ? entry.prefix + ' · ' + title : title, TOOL_DISPLAY_NAME_CHARS)!
 }
 /** No lookup: an id-only input remains id-only; it does not invent a title. */
-export function rawToolTarget(name: string, input: unknown): string | undefined {
+function rawToolTarget(name: string, input: unknown): string | undefined {
   const root = record(input)
   const args = dynamic(name) ? record(root?.arguments) : root
   if (!args) return undefined

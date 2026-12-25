@@ -5,7 +5,7 @@ import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
 import { ActionFailureError } from '@/lib/action-error'
 import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
 
-export const botResponse = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
+const botResponse = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
 
 const notFound = new Set(['botNotFound'])
 const forbidden = new Set(['workspaceAccessDenied'])

@@ -78,7 +78,7 @@ export type ObserveRetainedDeliverable = (scope: RetainedDeliverableScope) => Pr
 export type DeliverableRecoveryTask = Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'botId' | 'stage' | 'status' | 'revision' | 'attemptId' | 'candidateId' | 'sourceEventId'>
 export type DeliverableRecoveryQuery = Pick<PoolClient, 'query'>
 
-export const MAX_RETAINED_DIFF_BYTES = 16 * 1024 * 1024
+const MAX_RETAINED_DIFF_BYTES = 16 * 1024 * 1024
 const sha256 = (value: Uint8Array) => createHash('sha256').update(value).digest('hex')
 const iso = (value: string | Date) => new Date(value).toISOString()
 

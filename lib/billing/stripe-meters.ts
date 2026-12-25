@@ -103,7 +103,6 @@ export type EmitMeterEventInput = z.input<typeof emitMeterEventInputSchema>
 export type StripeMeterEvent = z.infer<typeof stripeMeterEventResponseSchema>
 export type CreateCreditGrantInput = z.input<typeof createCreditGrantInputSchema>
 export type StripeCreditGrant = z.infer<typeof stripeCreditGrantResponseSchema>
-export type StripeCreditBalanceSummary = z.infer<typeof stripeCreditBalanceSummaryResponseSchema>
 
 export interface StripeCreditBalanceMicroUsd {
   customerId: string

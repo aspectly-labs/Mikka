@@ -128,7 +128,7 @@ export const PLAN_CAPABILITY_PROFILES: Readonly<Record<CapabilityPlan, PlanCapab
 })
 
 /** Adjustments applied to self-hosted community (unlicensed free) deployments. */
-export const COMMUNITY_CAPABILITY_ADJUSTMENTS: Readonly<Partial<WorkspaceCapabilities>> = Object.freeze({
+const COMMUNITY_CAPABILITY_ADJUSTMENTS: Readonly<Partial<WorkspaceCapabilities>> = Object.freeze({
   canUseUsageExport: true,
   canUseApprovalTemplates: true,
   approvalTemplateLimit: 100,
@@ -136,12 +136,12 @@ export const COMMUNITY_CAPABILITY_ADJUSTMENTS: Readonly<Partial<WorkspaceCapabil
 })
 
 /** Adjustments applied to all self-hosted deployments regardless of license tier. */
-export const SELFHOST_CAPABILITY_ADJUSTMENTS: Readonly<Partial<WorkspaceCapabilities>> = Object.freeze({
+const SELFHOST_CAPABILITY_ADJUSTMENTS: Readonly<Partial<WorkspaceCapabilities>> = Object.freeze({
   canManageOrgBilling: false,
 })
 
 /** Adjustments applied to personal workspaces (one owner, no organization billing). */
-export const PERSONAL_WORKSPACE_CAPABILITY_ADJUSTMENTS: Readonly<Partial<WorkspaceCapabilities>> = Object.freeze({
+const PERSONAL_WORKSPACE_CAPABILITY_ADJUSTMENTS: Readonly<Partial<WorkspaceCapabilities>> = Object.freeze({
   activeHumanLimit: 1,
   canManageOrgBilling: false,
 })

@@ -61,7 +61,7 @@ const machineSkuCatalogEntrySchema = z.object({
 
 export type MachineSkuCatalogEntry = z.infer<typeof machineSkuCatalogEntrySchema>
 
-export const e2bMachineSkuCatalogEntrySchema = z.object({
+const e2bMachineSkuCatalogEntrySchema = z.object({
   id: z.enum(E2B_MACHINE_SIZE_IDS),
   vcpu: z.number().positive(),
   memoryGib: z.number().positive(),

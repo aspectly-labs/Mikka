@@ -24,7 +24,7 @@ export type MonitorPublication = Awaited<
   ReturnType<typeof readFactoryPublicationReceiptV2>
 >;
 const iso = z.iso.datetime();
-export const monitorAuditSchema = z
+const monitorAuditSchema = z
   .object({
     version: z.union([z.literal(1), z.literal(2)]),
     publicationId: z.uuid(),
@@ -91,7 +91,7 @@ const proofSchema = z
     artifactHash: z.string().regex(/^[a-f0-9]{64}$/),
   })
   .strict();
-export type MonitorProof = z.infer<typeof proofSchema>;
+type MonitorProof = z.infer<typeof proofSchema>;
 export interface MonitorProbeAdapter {
   kind: "local-artifact" | "preview-deployment" | "production-deployment";
   target: string;
@@ -457,7 +457,7 @@ function probeIdentityMatches(a: MonitorAudit, r: MonitorPublication) {
   );
 }
 /** Translate only the persisted host probe fields into the shared V2 binding check. */
-export function monitorV2ObservationFromAudit(a: MonitorAudit, r: MonitorPublication): MonitorV2Observation | undefined {
+function monitorV2ObservationFromAudit(a: MonitorAudit, r: MonitorPublication): MonitorV2Observation | undefined {
   if (!a.health || !a.provider ||
       (a.health.immutableStatus === 200 && typeof a.health.immutableBodyValid !== "boolean") ||
       (r.action === "deploy_production" && a.health.aliasStatus === 200 && typeof a.health.aliasBodyValid !== "boolean")) return;

@@ -7,7 +7,6 @@
 // only `needs_code` asks for a code. Any other status (e.g. `submitted`, `guarded`,
 // `needs_login`, or none) means the result is not in yet: show waiting, never guess.
 
-export type CodeChannel = 'totp' | 'sms' | 'email'
 export type LoginView =
   | { kind: 'signed_in' }
   | { kind: 'rejected'; field: 'password' | 'code' | null; message: LoginCopy; retryAfterSeconds?: number }
@@ -18,7 +17,7 @@ export type LoginView =
   | { kind: 'error'; message: LoginCopy; attemptId: string | null }
 
 /** A key under `CredentialLogin.outcome` plus its ICU values. */
-export type OutcomeKey =
+type OutcomeKey =
   | 'invalidCredentials' | 'twoFactorInvalid' | 'rateLimited' | 'rateLimitedFor' | 'accountLocked' | 'rejected'
   | 'code' | 'codeTotp' | 'codeSms' | 'codeEmail' | 'captchaRequired' | 'needsUser' | 'outcomeUnknown'
   | 'submissionInvalid' | 'denied' | 'loginPending' | 'unavailable' | 'failed'

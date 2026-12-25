@@ -31,7 +31,7 @@ interface TransitionRow extends FactoryAttemptTransitionSource {
   id: string; createdAt: Instant; stage: FactoryTask['stage'] | null; status: FactoryTask['status'] | null
   revision: number | null; taskId: string | null; receiptCandidateId: string | null
 }
-export interface FactoryActivityWait {
+interface FactoryActivityWait {
   id: string; kind: FactoryNeedsYou['kind']; attemptId: string | null; runId: string | null
   startedAt: string; endedAt: string | null; durationMs: number
 }
@@ -112,7 +112,7 @@ export async function readFactoryActivity(pool: Pool, store: Pick<ReturnType<typ
 }
 
 /** Caller has already applied the canonical owner/Bot/source/issue boundary. */
-export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
+async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const flow = await readFactoryFlow(tx, task)
   const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; answeredAt: Instant; cancelledAt: Instant }>(
     `SELECT t."createdAt",transaction_timestamp() AS "observedAt",
@@ -242,6 +242,6 @@ export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) 
   }
 }
 
-export type FactoryActivitySnapshot = Awaited<ReturnType<typeof readFactoryActivity>>
+type FactoryActivitySnapshot = Awaited<ReturnType<typeof readFactoryActivity>>
 /** HTTP response: the route adds the authorized live subscription scope. */
 export type FactoryActivityView = FactoryActivitySnapshot & { liveWorkspaceId: string | null }

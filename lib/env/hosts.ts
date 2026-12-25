@@ -9,14 +9,11 @@
 import { z } from 'zod'
 import { runtimeEnv, type EnvMap } from './runtime.mjs'
 import {
-  CLAUDE_DESKTOP_CALLBACK_URL,
   DEFAULT_LOCAL_APP_ORIGIN,
   DEFAULT_LOCAL_DEV_ORIGIN,
   DEFAULT_LOCAL_EVE_ORIGIN,
   DEFAULT_LOCAL_SYNTHETIC_ORIGIN,
-  GITHUB_REDELIVERY_HOSTNAME,
   GITHUB_REDELIVERY_ORIGIN,
-  INTERNAL_PRODUCT_HOSTNAME,
   INTERNAL_PRODUCT_ORIGIN,
   LOCALHOST_HOSTNAME,
   LOOPBACK_HOSTS,
@@ -29,20 +26,15 @@ import {
 } from '@mikka/protocol/host-constants'
 
 export {
-  CLAUDE_DESKTOP_CALLBACK_URL,
   DEFAULT_LOCAL_APP_ORIGIN,
   DEFAULT_LOCAL_DEV_ORIGIN,
   DEFAULT_LOCAL_EVE_ORIGIN,
   DEFAULT_LOCAL_SYNTHETIC_ORIGIN,
-  GITHUB_REDELIVERY_HOSTNAME,
   GITHUB_REDELIVERY_ORIGIN,
-  INTERNAL_PRODUCT_HOSTNAME,
   INTERNAL_PRODUCT_ORIGIN,
   LOCALHOST_HOSTNAME,
   LOOPBACK_HOSTS,
   LOOPBACK_IPV4,
-  LOOPBACK_IPV6,
-  LOOPBACK_IPV6_BRACKETED,
   SANDBOX_RUNTIME_VERSION_URL,
   SANDBOX_VNC_PROBE_URL,
   loopbackUrl,
@@ -89,7 +81,7 @@ export function isLoopbackHttpOrigin(origin: string): boolean {
 }
 
 /** Normalizes any valid http(s) URL string to its `.origin` after Zod validation. */
-export function parseHttpOrigin(raw: string): string {
+function parseHttpOrigin(raw: string): string {
   return new URL(httpOriginSchema.parse(raw)).origin
 }
 

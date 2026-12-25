@@ -12,10 +12,8 @@ let client: PostHog | null = null
 let loading: Promise<PostHog> | null = null
 const readyListeners = new Set<(client: PostHog) => void>()
 
-export { setAnalyticsTransport, setFlagSource, type AnalyticsTransport, type FlagSource } from './client-source'
-
 /** Imports and starts PostHog once; every later call returns the same promise. */
-export function loadPostHog(): Promise<PostHog> {
+function loadPostHog(): Promise<PostHog> {
   loading ??= Promise.all([import('posthog-js'), import('./posthog-init')]).then(([module]) => {
     client = module.default
     for (const listener of readyListeners) listener(client)
@@ -31,9 +29,6 @@ export function loadPostHogAfterIdle(target: Window) {
   if (typeof target.requestIdleCallback === 'function') target.requestIdleCallback(start, { timeout: 3000 })
   else target.setTimeout(start, 1)
 }
-
-/** The started client, or null while it has not loaded (or analytics is off). */
-export const postHogClient = (): PostHog | null => client ?? (analyticsTransport() as PostHog | null)
 
 /** Runs `use` with the client: now if it is loaded, else once it loads. Without a token or a transport, never. */
 export function withPostHog(use: (client: PostHog) => void) {

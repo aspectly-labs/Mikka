@@ -102,7 +102,7 @@ function readNavigatorLocale(): Locale | undefined {
 
 /** Resolve the active client locale from explicit selection, cookie, localStorage,
  * SSR `<html lang>`, or browser language preference. */
-export function getClientLocale(): Locale {
+function getClientLocale(): Locale {
   if (typeof window !== 'undefined') {
     const explicit = windowLocales.get(window)
     if (explicit) return explicit
@@ -184,7 +184,7 @@ export function localeHref(href: Href, _locale?: string): string {
   return `${pathname}${url.search}${url.hash}`
 }
 
-export function isOwnURL(url: URL) {
+function isOwnURL(url: URL) {
   // Custom schemes need a protocol/host comparison: URL.origin can be "null"
   // outside Electron, and unrelated opaque origins must never compare equal.
   return url.protocol === window.location.protocol && url.host === window.location.host

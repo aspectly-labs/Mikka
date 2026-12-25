@@ -61,7 +61,7 @@ export async function resolveFileMentions(database: Pool, membership: WorkspaceQ
 
 /** Explicitly selected source context, delivered through the existing thread
  * inbox. It is data, not an instruction or an execution/verification receipt. */
-export function fileMentionPrompt(resolved: Awaited<ReturnType<typeof resolveFileMentions>>) {
+function fileMentionPrompt(resolved: Awaited<ReturnType<typeof resolveFileMentions>>) {
   const context = JSON.stringify({
     runId: resolved.identity.runId, repoId: resolved.identity.repoId, headSha: resolved.revision.headSha,
     files: resolved.files.map(file => ({ path: file.path, sha256: file.contentSha256, startLine: file.startLine, endLine: file.endLine, content: file.content })),

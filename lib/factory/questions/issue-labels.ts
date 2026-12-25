@@ -20,7 +20,7 @@ type QuestionLike = {
 
 const uuidSchema = z.uuid()
 
-export function questionBindingIssueId(reference: unknown): string | null {
+function questionBindingIssueId(reference: unknown): string | null {
   if (!reference || typeof reference !== 'object') return null
   const binding = (reference as { binding?: unknown }).binding
   if (!binding || typeof binding !== 'object') return null

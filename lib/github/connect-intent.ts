@@ -135,7 +135,7 @@ export async function claimConnectIntent(query: Query, token: string, browserUse
 }
 
 /** `al•••@acme.example`: enough for the person to recognise their own account. */
-export function maskEmail(email: string) {
+function maskEmail(email: string) {
   const at = email.lastIndexOf('@')
   if (at < 1) return '•••'
   return `${email.slice(0, Math.min(2, at))}•••${email.slice(at)}`

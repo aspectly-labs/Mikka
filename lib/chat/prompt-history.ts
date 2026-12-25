@@ -5,7 +5,7 @@
  */
 export const PROMPT_HISTORY_MAX = 50
 /** A prompt longer than this is not kept: recall is for re-sending a line, not for storing documents. */
-export const PROMPT_HISTORY_ENTRY_MAX = 4000
+const PROMPT_HISTORY_ENTRY_MAX = 4000
 
 export function rememberPrompt(history: readonly string[], prompt: string): string[] {
   const text = prompt.trim()

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { DecisionExecution, invokeDecision } from './decide'
+import type { invokeDecision } from './decide'
 import type { DecisionQuestion } from './decision'
 import { GroupJudgmentPendingError, type CorrectionInput, type CorrectionJudgment } from './group-correction'
 import type { GroupAction, GroupDelegation, GroupMessage, GroupRoute, RoutingCorrection, RoutingMember } from './group-routing'
@@ -194,4 +194,3 @@ export function createGroupJudgment(invoke: Invoke, policyVersion?: GroupPolicyV
     correction: (input: CorrectionInput) => judgeGroupCorrection(invoke, input),
   }
 }
-export type GroupDecisionExecution = DecisionExecution

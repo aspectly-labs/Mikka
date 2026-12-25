@@ -15,7 +15,7 @@ import { runtimeEnv } from '@/lib/env/server'
 const ROOT = '/run/mikka-preview'
 const SCRIPT = '/opt/mikka/preview/preview-gateway.py'
 const INGRESS = '/opt/mikka/runtime/ingress-v1/guard.py'
-export const PREVIEW_LIFETIME_MS = 5 * 60_000
+const PREVIEW_LIFETIME_MS = 5 * 60_000
 export type PreviewFailureDetail = 'configuration' | 'runtime' | 'protocol' | 'scope_changed' | 'limit'
 export class PreviewRuntimeError extends CodedError<'review_preview_unavailable'> {
   readonly status: number

@@ -17,7 +17,7 @@ import { armDueTimerSoon } from '@/lib/due-timer'
 import { GovernanceError } from '@/lib/governance/errors'
 import { lockAccountOrganizationOwnership } from '@/lib/governance/organization-ownership'
 
-export type DeletionStage = 'preparing' | 'requested' | 'external_pending' | 'main_deleted' | 'workspace_deleted' | 'storage_pending' | 'completed' | 'cancelled'
+type DeletionStage = 'preparing' | 'requested' | 'external_pending' | 'main_deleted' | 'workspace_deleted' | 'storage_pending' | 'completed' | 'cancelled'
 export interface AccountDeletionJob {
   id: string; subjectUserId: string; subjectEmailHash: string; requestedAt: Date; stage: DeletionStage
   plan: Plan | null; pendingObjects: string[]; storageNotBefore: Date | null
@@ -56,7 +56,7 @@ async function load(database: Pick<Pool, 'query'>, id: string): Promise<AccountD
   return job
 }
 /** Deliberately omits subject identity, object names and the workspace preservation plan. */
-export function deletionReceipt(job: AccountDeletionJob) {
+function deletionReceipt(job: AccountDeletionJob) {
   return { id: job.id, stage: job.stage, requestedAt: job.requestedAt.toISOString(), completedAt: job.completedAt?.toISOString() ?? null,
     remainingObjects: job.pendingObjects.length, blockedReasons: job.blockedReasons, warnings: job.warnings }
 }

@@ -81,7 +81,7 @@ const KEPT_FACTORY_TABLES = ['factory_evidence_reads', 'factory_approvals', 'fac
 export interface KeptThreads { bots: string[]; runs: string[]; agents: string[]; artifacts: string[]; factoryTasks: string[]; events: string[]; mailboxes: string[] }
 type TaskRetention = Pick<Plan, 'solo' | 'shared' | 'keptIssueIds'>
 
-export async function keptThreads(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<KeptThreads> {
+async function keptThreads(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<KeptThreads> {
   const bots = (await readBotsKeptAfterDeletion(client, userId, plan.solo)).rows.map(row => row.id)
   // Task rows are already locked by freezeTaskRetention. A departed member's
   // bound tenant still owns their history; the membership list is not provenance.

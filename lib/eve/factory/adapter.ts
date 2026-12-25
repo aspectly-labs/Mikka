@@ -183,7 +183,7 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
  * can pick the run up; `modelSource` records that the provider/model pair
  * went through Mikka's hosted model metering, not a subscription or API key.
  */
-export const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, runId) => {
+const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, runId) => {
   const { rows: [row] } = await tx.query<{
     id: string; userId: string; deviceId: string; prompt: string; agentDefinition: Record<string, unknown> | null
     repoPath: string | null; workspaceId: string; attemptOutput: Record<string, unknown>

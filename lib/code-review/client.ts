@@ -92,7 +92,7 @@ function parse<T>(schema: z.ZodType<T>, reply: Reply): T {
 }
 
 /** A 403 that names a known reason is a denial (R11); any other 403 is an error. */
-export function reviewDenial(reply: Reply): ReviewDenial | null {
+function reviewDenial(reply: Reply): ReviewDenial | null {
   if (reply.status !== 403) return null
   const parsed = deniedSchema.safeParse(reply.body)
   return parsed.success ? { kind: 'denied', reason: parsed.data.error, message: parsed.data.message ?? null } : null

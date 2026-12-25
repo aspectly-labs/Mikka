@@ -8,7 +8,7 @@ import type { ExternalNotification } from '@/lib/suggestions/notification'
 import { judgeAttention, type AttentionJudge, type AttentionScore, type MatterContext } from './judgment'
 
 /** An unclear answer is judged again at most this many times, each with more of the source than before. */
-export const UNCLEAR_REJUDGMENTS = 2
+const UNCLEAR_REJUDGMENTS = 2
 export type Score = AttentionScore
 
 /** The Decisions API call for one notification, billed to the person's execution workspace. */

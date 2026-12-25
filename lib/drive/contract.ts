@@ -19,8 +19,8 @@ export const VOLUME_ID_PREFIX = 'vol_'
 export const VOLUME_VERSION_ID_PREFIX = 'vver_'
 
 const ULID_BODY = /^[0-9A-HJKMNP-TV-Z]{26}$/
-export const VOLUME_ID = new RegExp(`^${VOLUME_ID_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`)
-export const VOLUME_VERSION_ID = new RegExp(`^${VOLUME_VERSION_ID_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`)
+const VOLUME_ID = new RegExp(`^${VOLUME_ID_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`)
+const VOLUME_VERSION_ID = new RegExp(`^${VOLUME_VERSION_ID_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`)
 
 export function isVolumeId(value: unknown): value is string {
   return typeof value === 'string' && VOLUME_ID.test(value)
@@ -42,10 +42,10 @@ export function isUlidBody(value: unknown): value is string {
 export const DRIVE_MAX_ENTRIES = 100_000
 export const DRIVE_MAX_FILE_BYTES = 100 * 1024 * 1024
 /** The only two modes a Drive entry may carry: a regular file, or an executable one. */
-export const DRIVE_FILE_MODES = [0o644, 0o755] as const
-export type DriveFileMode = (typeof DRIVE_FILE_MODES)[number]
+const DRIVE_FILE_MODES = [0o644, 0o755] as const
+type DriveFileMode = (typeof DRIVE_FILE_MODES)[number]
 
-export function isDriveFileMode(value: unknown): value is DriveFileMode {
+function isDriveFileMode(value: unknown): value is DriveFileMode {
   return value === 0o644 || value === 0o755
 }
 
@@ -59,14 +59,14 @@ export function isDriveFileMode(value: unknown): value is DriveFileMode {
  * secrets. Drive holds files the person chose to keep, so it keeps this module's
  * simpler rule and does its own access check instead.
  */
-export const DRIVE_PATH_MAX_BYTES = 1024
+const DRIVE_PATH_MAX_BYTES = 1024
 
 /**
  * A backslash, a C0 control character or DEL. Scanned by code point rather than
  * matched with a character-class regex: a path is data, and a control character
  * in it can hide the path's real shape from anything that logs or splits it.
  */
-export function hasForbiddenPathCharacter(value: string): boolean {
+function hasForbiddenPathCharacter(value: string): boolean {
   for (let index = 0; index < value.length; index++) {
     const code = value.charCodeAt(index)
     if (code < 0x20 || code === 0x7f || code === 0x5c) return true
@@ -111,7 +111,7 @@ export interface DriveManifestEntry {
 export const MANIFEST_FIELD_SEPARATOR = String.fromCharCode(0)
 
 const SHA256 = /^[a-f0-9]{64}$/
-export function isSha256(value: unknown): value is string {
+function isSha256(value: unknown): value is string {
   return typeof value === 'string' && SHA256.test(value)
 }
 
@@ -283,7 +283,7 @@ export const DRIVE_SCOPES = ['user', 'project', 'project-user', 'team-workspace'
  * Each one names a uuid (a Bot, a thread's root run, an Environment), has no
  * person, and stores its bytes in its own `drive-scope:` namespace.
  */
-export const AGENT_DRIVE_SCOPES = ['bot', 'thread', 'environment'] as const
+const AGENT_DRIVE_SCOPES = ['bot', 'thread', 'environment'] as const
 export type AgentDriveScope = (typeof AGENT_DRIVE_SCOPES)[number]
 export function isAgentDriveScope(value: unknown): value is AgentDriveScope {
   return typeof value === 'string' && (AGENT_DRIVE_SCOPES as readonly string[]).includes(value)
@@ -315,18 +315,13 @@ export function driveScopeProblem(driveScope: unknown, scopeId: unknown, scopeUs
   return scopeUserId === null || scopeUserId === undefined ? null : 'scope_user_unexpected'
 }
 
-
 export interface DriveSkillCursor { volumeId: string; path: string }
 export interface DriveSkillMetadata extends DriveSkillCursor { versionId: string; name: string; description: string }
 export interface DriveSkillPage { skills: DriveSkillMetadata[]; nextCursor: DriveSkillCursor | null }
 
-export type DriveFileVersion = Pick<DriveManifestEntry, 'sha256' | 'sizeBytes'> & {
-  versionId: string; createdAt: string; threadTitle: string | null; authorName: string | null
-}
-
 /** A signed-in link may narrow its underlying Drive audience, never expand it. */
 export type DriveFileLinkVisibility = 'private' | 'org'
-export type DriveFileLink = { id: string; path: string; visibility: DriveFileLinkVisibility }
+type DriveFileLink = { id: string; path: string; visibility: DriveFileLinkVisibility }
 export type DriveFileLinkDetails = DriveFileLink & {
   volumeId: string
   url: string
