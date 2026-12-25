@@ -3,7 +3,7 @@ import type { Sandbox, CommandHandle, CommandInputHandle, CommandResult } from '
 import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '@mikka/protocol/node-cloud-bootstrap-broker'
 import { quoteShell } from './registration-command'
 
-export const WORKER_BROKER_ATTESTATION = 'mikka-worker-broker-attestation '
+const WORKER_BROKER_ATTESTATION = 'mikka-worker-broker-attestation '
 export const WORKER_BROKER_SHA256 = createHash('sha256').update(WORKER_BOOTSTRAP_BROKER_SOURCE).digest('hex')
 
 export type WorkerBrokerConfig = {
@@ -25,7 +25,7 @@ export type WorkerBrokerConfig = {
 /** This small loader is the only code sent for capable workers. The broker is
  * installed by the actual selected worker build; an older release has no file.
  * Never execute a resource just because its filename or capability is present. */
-export const WORKER_BROKER_LOADER = String.raw`
+const WORKER_BROKER_LOADER = String.raw`
 import{constants,openSync,closeSync,fstatSync,readFileSync,realpathSync,lstatSync}from'node:fs';
 import{join,dirname,basename}from'node:path';import{createHash}from'node:crypto';
 const c=JSON.parse(process.argv[1]);let sourceSha=null,bytes;
@@ -63,6 +63,7 @@ async function bounded<T>(value: Promise<T>, ms: number, message: string): Promi
 }
 
 type Attestation = { version: 1; runId: string; leaseId: string; sourceSha: string | null; broker: boolean }
+type AttestationOutcome = { ok: true; value: Attestation } | { ok: false; error: unknown }
 type Upload = { path: string; data: string }
 export type WorkerBootstrapBroker = {
   readonly sourceSha: string
@@ -75,17 +76,19 @@ export type WorkerBootstrapBroker = {
 
 export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands'>, config: WorkerBrokerConfig,
   options: { requestTimeoutMs?: number; signal?: AbortSignal; onStdout?: (chunk: string) => void } = {}): Promise<WorkerBootstrapBroker> {
-  let resolve!: (value: Attestation) => void, reject!: (error: unknown) => void, output = '', observed = false
-  const attestation = new Promise<Attestation>((yes, no) => { resolve = yes; reject = no })
-  // boundary-fallback: prevent unhandled rejection on deferred attestation promise if broker startup aborts before await
-  void attestation.catch(() => {})
+  let output = '', attestationOutcome: AttestationOutcome | undefined, wakeAttestation: (() => void) | undefined
+  const settleAttestation = (outcome: AttestationOutcome) => {
+    if (attestationOutcome) return
+    attestationOutcome = outcome
+    wakeAttestation?.()
+  }
   let child: CommandHandle | undefined, input: CommandInputHandle | undefined, completed = false, sent = false, closing: Promise<void> | undefined
   const inputAbort = new AbortController()
   const onStdout = (chunk: string) => {
     options.onStdout?.(chunk)
-    if (observed) return
+    if (attestationOutcome) return
     output += chunk
-    if (Buffer.byteLength(output) > 2048) { reject(Error('Worker broker attestation too large')); return }
+    if (Buffer.byteLength(output) > 2048) { settleAttestation({ ok: false, error: Error('Worker broker attestation too large') }); return }
     const newline = output.indexOf('\n')
     if (newline < 0) return
     const line = output.slice(0, newline)
@@ -96,12 +99,10 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
         value.version !== 1 || value.runId !== config.runId || value.leaseId !== config.leaseId ||
         typeof value.broker !== 'boolean' || !(value.sourceSha === null || /^[a-f0-9]{40}$/.test(value.sourceSha)) ||
         (value.broker && value.sourceSha !== config.workerSha)) throw Error('Worker broker attestation invalid')
-      observed = true; resolve(value)
-    } catch (cause) { reject(new Error('Worker broker attestation invalid', { cause })) }
+      settleAttestation({ ok: true, value })
+    } catch (cause) { settleAttestation({ ok: false, error: new Error('Worker broker attestation invalid', { cause }) }) }
   }
-  let result: Promise<CommandResult> = Promise.reject(Error('Worker broker has not started'))
-  // boundary-fallback: suppress unhandled rejection on initial placeholder promise before E2B broker command starts
-  void result.catch(() => {})
+  let drained: Promise<unknown> | undefined
   let noteExit!: () => void
   const exited = new Promise<void>(resolve => { noteExit = resolve })
   const close = () => closing ??= (async () => {
@@ -132,10 +133,7 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
         // intact rather than killing only its parent and orphaning children.
         if (!completed) await sandbox.commands.kill(child.pid, { requestTimeoutMs: 2500, signal: AbortSignal.timeout(2500) })
       }
-      if (child) {
-        // boundary-fallback: non-zero exit rejection from aborted E2B broker process is expected while waiting for drain
-        await bounded(result.catch(() => undefined), 2500, 'Worker broker did not drain')
-      }
+      if (drained) await bounded(drained, 2500, 'Worker broker did not drain')
     } catch (cause) {
       failure = cause instanceof Error ? cause : new Error('Worker broker cleanup failed', { cause })
     } finally {
@@ -156,11 +154,16 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
     child = await sandbox.commands.run(workerBrokerCommand(config), {
       user: 'root', timeoutMs: config.timeoutMs * 2, ...options, background: true, stdin: true, onStdout,
     })
-    result = child.wait().then(value => { completed = true; noteExit(); if (!observed) reject(Error('Worker broker exited without attestation')); return value },
-      cause => { if (child?.exitCode !== undefined) { completed = true; noteExit() } reject(cause); throw cause })
-    // boundary-fallback: prevent unhandled rejection on background E2B broker wait promise while awaiting attestation
-    void result.catch(() => {})
-    const proof = await attestation
+    const result = child.wait().then(
+      value => { completed = true; noteExit(); settleAttestation({ ok: false, error: Error('Worker broker exited without attestation') }); return value },
+      cause => { if (child?.exitCode !== undefined) { completed = true; noteExit() } settleAttestation({ ok: false, error: cause }); throw cause },
+    )
+    drained = Promise.allSettled([result])
+    const proof = await new Promise<Attestation>((resolve, reject) => {
+      const done = () => attestationOutcome!.ok ? resolve(attestationOutcome!.value) : reject(attestationOutcome!.error)
+      if (attestationOutcome) done()
+      else wakeAttestation = done
+    })
     if (proof.broker) {
       input = sandbox.commands.streamInput(child.pid, { timeoutMs: config.timeoutMs * 2,
         signal: inputAbort.signal })
@@ -183,8 +186,8 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
       },
     }
   } catch (cause) {
-    try { await close() } catch {
-      // boundary-fallback: preserve original broker startup failure if remote cleanup fails; remote broker has a bounded lifetime
+    try { await close() } catch (cleanupError) {
+      console.warn('[bootstrap-broker] cleanup failed during startup abort', cleanupError instanceof Error ? cleanupError.message : 'unknown')
     }
     throw new Error('Worker broker unavailable', { cause })
   }

@@ -65,18 +65,29 @@ Apply the same boundary-vs-internal split uniformly across all major subsystems:
 
 ---
 
-## 5. Four-Layer Governance & Mechanical Enforcement
+## 5. No Metric-Gaming / Net-Negative Subtraction Law
+
+Mechanical gates exist to shrink real complexity, never to reward metric theater. Every refactor, cleanup, or feature PR MUST obey three anti-gaming rules:
+
+- **No LOC-inflating file slicing:** Never split a monolith into thin trampoline re-export files or pass-through wrappers that satisfy the 450-line per-file cap while increasing `totalProductionLines`. Before slicing any module, delete dead exports, dead branches, and speculative defensive boilerplate first.
+- **No `// boundary-fallback:` comment-padding:** Never satisfy `silentCatches` by slapping `// boundary-fallback:` onto speculative or bug-masking `catch` blocks. `boundaryFallbacks` is a shrink-only ratchet map across `lib/` and `app/`; any new `// boundary-fallback:` annotation fails CI unless explicitly justified and offset. Handle/propagate errors, narrow the caught exception type, or delete the unnecessary `try/catch` instead.
+- **Net-negative subtraction on cleanup PRs:** Anti-bloat, dead-code, and defensive-cleanup PRs MUST reduce `totalProductionLines` (reported on every `pnpm check:anti-bloat` CLI and `--json` run against the baseline `summary.totalProductionLines`) and delete unreachable code rather than hiding it behind shims or extra layers.
+
+---
+
+## 6. Four-Layer Governance & Mechanical Enforcement
 
 Anti-bloat and hard-boundary hygiene follow Mikka's [escalation ladder](../engineering/HANDBOOK.md#escalation-ladder-and-living-log-freshness) (`structure > lint > rule > style`) across four reinforcing layers:
 
 1. **Layer 1 — Structure (Parse, Don't Validate):** Narrow discriminated unions at module boundaries so illegal internal states fail at compile time (`pnpm typecheck`).
 2. **Layer 2 — Mechanical CI Ratchets (shrink-only):**
-   - **`pnpm check:anti-bloat`** *(TypeScript AST ratchet scanning production files under `lib/` and `app/` via `scripts/anti-bloat-policy.mjs`; `packages/` follows the exact same discipline under `pnpm test:knip` and Layer 4 review)*: enforces three shrink-only invariants against a checked-in baseline:
-     1. **File length cap:** `<= 450` lines for all new production files (existing monolith hotspots locked shrink-only).
-     2. **Function length & nesting cap:** `<= 120` lines per function/method and max control-flow nesting depth `<= 5` (existing hotspots locked shrink-only).
-     3. **Zero new silent catches:** bans empty `catch {}` and `catch { return null | undefined | [] | false }` without an explicit `// boundary-fallback: <real reason>` comment immediately above or inside the `catch` block (existing occurrences locked shrink-only).
+   - **`pnpm check:anti-bloat`** *(TypeScript AST ratchet scanning production files under `lib/` and `app/` via `scripts/anti-bloat-policy.mjs`; `packages/` follows the exact same discipline under `pnpm test:knip` and Layer 4 review)*: enforces four shrink-only invariants against a checked-in baseline and tracks `summary.totalProductionLines` (emitting the live production LOC delta in CLI and `--json` output on every run):
+     1. **File length cap:** `<= 450` lines for all new production files (existing monolith hotspots locked shrink-only in `fileLines`).
+     2. **Function length & nesting cap:** `<= 120` lines per function/method and max control-flow nesting depth `<= 5` (existing hotspots locked shrink-only in `functionLines` / `functionNesting`).
+     3. **Zero new silent catches:** bans empty `catch {}` and `catch { return null | undefined | [] | false }` without an explicit `// boundary-fallback: <real reason>` comment immediately above or inside the `catch` block (existing occurrences locked shrink-only in `silentCatches`).
+     4. **Zero new `// boundary-fallback:` comment-padding:** per-file counts of `// boundary-fallback:` annotations across `lib/` and `app/` are locked shrink-only in `boundaryFallbacks`, blocking silent-catch gaming via speculative annotations.
    - **`pnpm test:knip`** (`scripts/check-knip.mjs`): enforces both standard `knip` and `knip --production` shrink-only baselines to reject unused files, dead exports, unused types, and unwired orphan helpers.
    - **Companion frontend gate (`Mikka-frontend/`):** `pnpm anti-bloat` (`Mikka-frontend/scripts/anti-bloat.mjs`) enforces the matching 450-line / 120-line / nesting-5 / silent-catch invariants across `Mikka-frontend/packages/` and `Mikka-frontend/apps/`.
    - **Complementary hard-boundary gates:** `pnpm check:route-guard`, `pnpm check:stripe-api-contract`, `pnpm check:sql-safety`, `pnpm check:architecture-boundaries`, `pnpm test:anti-hardcoding`, `pnpm lint:semantic`, and `scripts/error-cause-policy.mjs`.
 3. **Layer 3 — Tier 1 Living Standard:** This document (`docs/architecture/anti-bloat-and-boundaries.md`), indexed from [`docs/engineering/HANDBOOK.md`](../engineering/HANDBOOK.md), [`docs/README.md`](../README.md), and [`AGENTS.md`](../../AGENTS.md).
-4. **Layer 4 — Subtraction-First Blind Review Protocol ("删减反证"):** Independent reviewers in [`.claude/skills/deep-review/SKILL.md`](../../.claude/skills/deep-review/SKILL.md) (and [`.claude/skills/code-review/SKILL.md`](../../.claude/skills/code-review/SKILL.md)) audit every new `if`/guard/`catch`/`fallback`/`retry`/`compat` branch across any PR, flagging untestable speculative defense, silent error swallowing, dead shims, or monolith bloat as **P1** while preserving genuine hard boundaries.
+4. **Layer 4 — Subtraction-First Blind Review Protocol ("删减反证"):** Independent reviewers in [`.claude/skills/deep-review/SKILL.md`](../../.claude/skills/deep-review/SKILL.md) (and [`.claude/skills/code-review/SKILL.md`](../../.claude/skills/code-review/SKILL.md)) audit every new `if`/guard/`catch`/`fallback`/`retry`/`compat` branch across any PR, flagging untestable speculative defense, silent error swallowing, comment-padding, LOC-inflating file slicing, dead shims, or monolith bloat as **P1** while preserving genuine hard boundaries.

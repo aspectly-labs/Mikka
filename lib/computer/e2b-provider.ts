@@ -14,6 +14,7 @@ import { computerTemplate, sandboxKeyOwner, withE2BErrors } from '@/lib/secrets/
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { bootstrapOfficialInstance, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from './official-runtime'
 import type { ProcessedCaptureVideo, RecordingStep } from '@mikka/daemon/capture-video'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { SANDBOX_VNC_PROBE_URL } from '@/lib/env/hosts'
 import { readEnv } from '@/lib/env/server'
 
@@ -265,6 +266,11 @@ const assertCaptureTarget = (display: number, id: string) => {
 }
 const discardCapture = (sandbox: Sandbox, display: number, id: string, signal?: AbortSignal) =>
   sandbox.commands.run(`bash ${CAPTURE_SCRIPT} discard ${display} ${id}`, { user: 'user', timeoutMs: 10_000, signal })
+async function discardCaptureBestEffort(sandbox: Sandbox, display: number, id: string, signal?: AbortSignal) {
+  if (signal?.aborted) return
+  try { await discardCapture(sandbox, display, id, signal) }
+  catch (error) { console.warn('[capture] discard temporary file failed', { causes: causeFields(error) }) }
+}
 
 async function installCaptureScript(sandbox: Sandbox, signal?: AbortSignal) {
   // Machines provisioned by an older deployment lack it; writing it each time keeps them current.
@@ -288,10 +294,7 @@ export async function captureScreenshot(sandbox: Sandbox, display: number, id: s
     signal?.throwIfAborted()
     return await sandbox.files.read(`${CAPTURE_DIR}/${id}.png`, { user: 'user', format: 'bytes', signal })
   } finally {
-    if (!signal?.aborted) {
-      // boundary-fallback: E2B sandbox may be expired or unreachable while discarding temporary screenshot file
-      await discardCapture(sandbox, display, id, signal).catch(() => undefined)
-    }
+    await discardCaptureBestEffort(sandbox, display, id, signal)
   }
 }
 
@@ -323,10 +326,7 @@ export async function stopScreenRecording(sandbox: Sandbox, display: number, id:
     const bytes = await sandbox.files.read(`${CAPTURE_DIR}/${id}.processed.mp4`, { user: 'user', format: 'bytes', signal })
     return { bytes, durationMs: result.durationMs, steps: result.steps }
   } finally {
-    if (!signal?.aborted) {
-      // boundary-fallback: E2B sandbox may be expired or unreachable while discarding temporary recording files
-      await discardCapture(sandbox, display, id, signal).catch(() => undefined)
-    }
+    await discardCaptureBestEffort(sandbox, display, id, signal)
   }
 }
 

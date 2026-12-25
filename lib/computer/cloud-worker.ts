@@ -52,8 +52,8 @@ export async function startCloudWorker(pool: Pool, actor: Actor, sandbox: Sandbo
     await sandbox.commands.run(`{ ${CLOUD_WORKER_COMMAND}; } > /home/user/.mikka/worker-bootstrap.log 2>&1`, { user: 'user', background: true, timeoutMs: 0 })
     const deadline = Date.now() + 30_000
     // Subscribe before the first read so a heartbeat during that read is retained.
-    // boundary-fallback: PostgreSQL LISTEN channel is optional; fall back to 500ms polling loop until registration deadline
-    const registration = await subscribeShared(pool, DEVICE_REGISTRATION_CHANNEL, [credential.deviceId]).catch(() => null)
+    const registration = await subscribeShared(pool, DEVICE_REGISTRATION_CHANNEL, [credential.deviceId])
+      .catch(() => { console.warn('Cloud worker registration LISTEN unavailable; falling back to polling', { sandboxId: sandbox.sandboxId }); return null })
     try {
       let ready = false
       do {
@@ -71,8 +71,8 @@ export async function startCloudWorker(pool: Pool, actor: Actor, sandbox: Sandbo
     throw new CloudWorkerError('worker_not_registered', sandbox.sandboxId)
   } finally {
     // A generation-specific path prevents a stale handoff deleting a newer one.
-    // boundary-fallback: E2B sandbox may be expired or unreachable while unlinking temporary handoff file
-    await sandbox.commands.run(`if test -f ${temporary}; then unlink ${temporary}; fi`, { user: 'root', timeoutMs: 10_000 }).catch(() => undefined)
+    await sandbox.commands.run(`if test -f ${temporary}; then unlink ${temporary}; fi`, { user: 'root', timeoutMs: 10_000 })
+      .catch(() => console.warn('Cloud worker temporary handoff cleanup failed', { sandboxId: sandbox.sandboxId }))
     await releaseWorkerLease(pool, actor, leaseId)
   }
 }
