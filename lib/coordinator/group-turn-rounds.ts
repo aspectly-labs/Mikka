@@ -1,10 +1,28 @@
+import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { HostedRuntimeSnapshot } from '@/lib/subscription-model-snapshot'
+import { groupChatChanged } from '@/lib/live/groups'
+import { groupListChanged } from '@/lib/live/lists'
 import type { DecisionExecution } from './decide'
 import { GroupJudgmentPendingError, type CorrectionInput, type CorrectionJudgment } from './group-correction'
 import { groupCopy } from './group-copy'
 import { GROUP_MAX_RESPONDERS, type GroupDecisionRetain } from './group-decision-chain'
+import { recordGroupTraceEvent } from './group-decision-trace'
+import { appendGroupExchange } from './group-exchanges'
 import { addsNothing, followUpInstructions, UnknownMentionError, type GroupDelegation, type GroupMessage, type GroupRoute, type GroupTaskReference, type RoutingCorrection, type RoutingMember } from './group-routing'
+
+export type QueuedTurnRow = {
+  messageId: string
+  userId: string
+  body: string
+  mentions: { memberType: string; memberId: string }[]
+  position: string | number
+  workspaceId: string
+  createdBy: string
+  leadAgentId: string | null
+  leadBotId: string | null
+  modelSelections?: Record<string, HostedRuntimeSnapshot> | null
+}
 
 export type GroupReply = {
   text: string
@@ -33,10 +51,6 @@ export type GroupRuntime = {
 
 /** 停止 in a group: the turn's error once a member stopped it; it keeps the replies already posted and is never replayed. */
 export const GROUP_TURN_STOPPED = 'stopped'
-/** How often a generation checks whether the turn was stopped when no stop push is available. */
-const STOP_CHECK_MS = 1000
-/** Slow fallback for best-effort subscriptions or a failed reliable-push read. */
-const DEFAULT_STOP_FALLBACK_MS = 15_000
 
 export type GroupGenerationCounts = { started: number; settled: number; aborted: number }
 
@@ -66,74 +80,54 @@ export async function closeGroupTurnSession(
   }
 }
 
-/** Runs `work` with a signal that aborts once `stopped()` says the turn was
- * stopped. Only a latched listener on the held session, including its loss
- * notification, is reliable. It reads on pushes alone unless a read fails;
- * a successful read clears that temporary fallback. Other subscriptions keep
- * STOP_FALLBACK_MS, and no subscription keeps STOP_CHECK_MS. */
-export async function untilStopped<T>(
-  stopped: () => Promise<boolean>,
-  options: { subscribe?: (wake: () => void) => () => void; reliable?: boolean; resubscribe?: () => Promise<((wake: () => void) => () => void) | undefined>; every?: number },
-  work: (signal: AbortSignal) => Promise<T>,
-): Promise<T> {
-  const controller = new AbortController()
-  let reliable = !!options.subscribe && options.reliable === true
-  let subscribed = !!options.subscribe
-  let checking = false, again = false, closed = false
-  let timer: ReturnType<typeof setInterval> | undefined
-  let extraUnsub: (() => void) | undefined
-  const clearFallback = () => { clearInterval(timer); timer = undefined }
-  const startFallback = () => {
-    if (!closed && !controller.signal.aborted && timer === undefined)
-      timer = setInterval(check, options.every ?? (reliable || options.subscribe ? DEFAULT_STOP_FALLBACK_MS : STOP_CHECK_MS))
-  }
-  // A missing or dropped listener is retried on every read and once at setup.
-  // Once it is back, the read right below is the catch-up: the stop flag is
-  // latched state, so a single bounded read covers the outage window. The
-  // listener counts as reliable only after that read succeeds — a failed
-  // catch-up keeps the one-second cadence instead of dropping to fifteen.
-  let attaching: Promise<void> | undefined
-  let relatched = false
-  const attach = () => attaching ??= (async () => {
-    try {
-      if (subscribed || !options.resubscribe) return
-      const sub = await options.resubscribe().catch(() => {
-        // boundary-fallback: LISTEN resubscribe failure keeps 1-second stop polling cadence until next retry
-        return undefined
-      })
-      if (sub && !closed && !controller.signal.aborted) {
-        subscribed = true
-        relatched = true
-        extraUnsub = sub(check)
-      }
-    } finally { attaching = undefined }
-  })()
-  const check = () => {
-    if (closed || controller.signal.aborted) return
-    if (checking) { again = true; return }
-    checking = true
-    void (async () => {
+export function createTurnPublishers(
+  client: PoolClient,
+  conversationId: string,
+  root: QueuedTurnRow,
+  eligible: () => Promise<RoutingMember[]>,
+) {
+  const exchangeLinks = new Map<string, string>()
+  return {
+    async publishPrivate(senderId: string, recipientId: string, reply: GroupReply) {
+      await client.query('BEGIN')
       try {
-        if (!subscribed) await attach()
-        if (closed) return
-        const yes = await stopped()
-        if (closed) return
-        if (relatched) reliable = true
-        if (reliable || yes) clearFallback()
-        if (yes) controller.abort(new Error(GROUP_TURN_STOPPED))
-      } catch {
-        if (reliable) startFallback()
-      } finally {
-        checking = false
-        if (again) { again = false; check() }
-      }
-    })()
+        await client.query('SELECT id FROM conversations WHERE id=$1 FOR UPDATE', [conversationId])
+        // Use the same final Stop fence as a public reply.
+        if ((await client.query(`SELECT status FROM group_turns WHERE "messageId"=$1 FOR UPDATE`, [root.messageId])).rows[0]?.status !== 'running') { await client.query('ROLLBACK'); return false }
+        const current = await eligible()
+        const sender = current.find(a => a.id === senderId), recipient = current.find(a => a.id === recipientId)
+        if (!sender || !recipient || senderId === recipientId) { await client.query('ROLLBACK'); return false }
+        const pair = [`${sender.memberType ?? 'agent'}:${senderId}`, `${recipient.memberType ?? 'agent'}:${recipientId}`].sort().join(':')
+        const link = await appendGroupExchange(client, { sourceId: conversationId, anchorId: root.messageId, ownerId: root.createdBy, workspaceId: root.workspaceId,
+          senderId, recipientId, senderType: sender.memberType ?? 'agent', recipientType: recipient.memberType ?? 'agent', text: reply.text, messageId: reply.messageId, title: `${sender.name} ⇄ ${recipient.name}`, linkId: exchangeLinks.get(pair) })
+        await recordGroupTraceEvent(client, root.messageId, { id: randomUUID(), type: 'private_publish', memberId: senderId })
+        await groupChatChanged(client, conversationId)
+        await client.query('COMMIT')
+        exchangeLinks.set(pair, link.linkId)
+        return true
+      } catch (error) { await client.query('ROLLBACK'); throw error }
+    },
+    async publish(id: string, reply: GroupReply) {
+      await client.query('BEGIN')
+      try {
+        await client.query('SELECT id FROM conversations WHERE id=$1 FOR UPDATE', [conversationId])
+        // A reply that finished as the person pressed 停止 is not posted.
+        if ((await client.query(`SELECT status FROM group_turns WHERE "messageId"=$1 FOR UPDATE`, [root.messageId])).rows[0]?.status !== 'running') { await client.query('ROLLBACK'); return false }
+        const current = await eligible()
+        const actor = current.find(a => a.id === id)
+        if (!actor) { await client.query('ROLLBACK'); return false }
+        const unknown = reply.mentions.filter(mention => !current.some(a => a.id === mention))
+        if (unknown.length) throw new UnknownMentionError(unknown)
+        const { rows: positions } = await client.query('UPDATE conversations SET "lastPosition"="lastPosition"+1 WHERE id=$1 RETURNING "lastPosition"::text AS position', [conversationId])
+        await client.query(`INSERT INTO conversation_messages (id,"conversationId",position,"authorType","authorId",body,mentions,"replyToId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [reply.messageId ?? randomUUID(), conversationId, positions[0].position, actor.memberType ?? 'agent', id, reply.text, JSON.stringify(reply.mentions.map(memberId => ({ memberType: current.find(a => a.id === memberId)?.memberType ?? 'agent', memberId }))), root.messageId])
+        await groupListChanged(client, conversationId)
+        await groupChatChanged(client, conversationId)
+        await recordGroupTraceEvent(client, root.messageId, { id: `publish:${positions[0].position}`, type: 'publish', memberId: id, contentDigest: createHash('sha256').update(reply.text.trim()).digest('hex') })
+        await client.query('COMMIT')
+        return true
+      } catch (error) { await client.query('ROLLBACK'); throw error }
+    },
   }
-  const unsubscribe = options.subscribe?.(check) ?? (() => {})
-  if (!reliable) startFallback()
-  if (!subscribed && options.resubscribe) void attach().then(() => check())
-  try { return await work(controller.signal) }
-  finally { closed = true; again = false; clearFallback(); unsubscribe(); extraUnsub?.() }
 }
 
 type GroupRoundsIo = {

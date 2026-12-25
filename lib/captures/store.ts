@@ -6,27 +6,28 @@ import {
   CAPTURE_EXTENSIONS, CAPTURE_MAX_BYTES, RECORDING_MAX_SECONDS, captureKind, captureProblem, cleanCaptureTitle, recordingStep, sniffCaptureType,
   type CaptureContentType, type CaptureSource, type CaptureUploadRequest, type CaptureUploadResponse, type CaptureView, type RecordingStep,
 } from '@mikka/protocol/capture'
+import { runSkillPrompt } from '@mikka/protocol/run'
 import { withAccountWrite } from '@/lib/account/write-guard'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
 import { agentRuns, runCaptureSteps, runCaptures } from '@/lib/db/schema'
+import { executionIdentitySchema } from '@/lib/execution-identity'
+import { modelRoutingEvidenceSchema } from '@/lib/thread-execution-identity-view'
 import { artifactStorage, deleteArtifactObject, getArtifactObjectBytes, headArtifactObject, ObjectStorageReadError, presignArtifactPut, putArtifactObject, type ArtifactObjectHead } from '@/lib/artifacts/storage'
 import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
 import { taskActivityChanged } from '@/lib/factory/activity-live'
-import { captureView, createCaptureReads, createCaptureShare, revokeCaptureShares } from './capture-reads'
+import { jsonbPath, jsonbSafeBool } from '../primitives/jsonb-predicates'
+import { captureView, configuredSkillRefs, createCaptureReads, createCaptureShare, loadedSkillRefs, profileWithMark, revokeCaptureShares, type RunAgentProfileMarkRow } from './capture-reads'
+import { currentRecording, failRecording, markRecordingStarted, openRecording, RECORDING_STEPS_MAX, recordStep, recordingSteps, runRecordings, type CaptureOwner } from './recording-store'
 
-export { captureView, createCaptureShare, revokeCaptureShares }
-export const { readCapture, runEvidence, sharedCapture } = createCaptureReads({
+export { captureView, createCaptureShare, currentRecording, failRecording, markRecordingStarted, openRecording, RECORDING_STEPS_MAX, recordStep, recordingSteps, revokeCaptureShares, runRecordings, type CaptureOwner }
+export const { readCapture, sharedCapture } = createCaptureReads({
   getObjectBytes: getArtifactObjectBytes,
-  runSubmissions: runArtifactSubmissions,
 })
 
 // Screenshots and screen recordings in Neon (whose, which run, share links)
 // with their files in the artifacts bucket. Every read is scoped to the run's
 // owner, or to a live share token; teammates never see a thread's captures
 // (R-62), only what the thread hands over.
-
-/** The run a capture belongs to. Callers resolve it from a run token, a device or a binding, never from input. */
-export interface CaptureOwner { userId: string; runId: string; issueId: string | null; botId: string | null }
 
 export type CaptureError = { error: 'invalid' | 'too_large' | 'not_found' | 'conflict' | 'unavailable'; message: string }
 
@@ -275,58 +276,6 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
 
 // --- Cloud computer recordings --------------------------------------------------
 
-/** Reserves the run's one recording slot; null when one is already going. */
-export async function openRecording(owner: CaptureOwner, input: { title: string; display: number; stopsAt: Date }): Promise<{ id: string } | null> {
-  const id = crypto.randomUUID()
-  const inserted = await db.insert(runCaptures).values({
-    id, userId: owner.userId, runId: owner.runId, issueId: owner.issueId, botId: owner.botId,
-    kind: 'video', contentType: 'video/mp4', source: 'cloud_computer', status: 'recording',
-    title: cleanCaptureTitle(input.title) || 'Recording', display: input.display, expiresAt: input.stopsAt,
-  }).onConflictDoNothing().returning({ id: runCaptures.id })
-  return inserted[0] ?? null
-}
-
-/** ffmpeg is up: the timeline starts here, not when the slot was reserved. */
-export async function markRecordingStarted(id: string) {
-  await db.update(runCaptures).set({ startedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(runCaptures.id, id), eq(runCaptures.status, 'recording'), isNull(runCaptures.startedAt)))
-}
-
-export const RECORDING_STEPS_MAX = 200
-
-/**
- * A step on the run's recording in progress: its offset from the recording's
- * start and the agent's own description. Nothing is kept when no recording runs.
- */
-export async function recordStep(owner: { userId: string; runId: string }, input: { label: string; source: 'action' | 'mark'; durationMs?: number }, now = Date.now()) {
-  const row = await currentRecording(owner.runId)
-  if (!row || row.userId !== owner.userId || !row.startedAt) return false
-  const atMs = now - row.startedAt.getTime()
-  if (atMs < 0 || (row.expiresAt && now > row.expiresAt.getTime())) return false
-  const label = input.label.replace(/\s+/g, ' ').trim().slice(0, 200)
-  if (!label) return false
-  if (input.durationMs !== undefined && (input.source !== 'action' || !Number.isSafeInteger(input.durationMs) || input.durationMs < 0 || input.durationMs > RECORDING_MAX_SECONDS * 1000)) return false
-  const durationMs = input.durationMs === undefined ? null : Math.min(input.durationMs, atMs)
-  // One statement keeps the cap under concurrent steps.
-  const inserted = await db.execute(sql`INSERT INTO run_capture_steps (id,"captureId","userId","atMs","durationMs",label,source)
-    SELECT ${crypto.randomUUID()},${row.id},${owner.userId},${atMs},${durationMs},${label},${input.source}
-    WHERE (SELECT count(*) FROM run_capture_steps WHERE "captureId"=${row.id}) < ${RECORDING_STEPS_MAX}
-      AND EXISTS (SELECT 1 FROM run_captures WHERE id=${row.id} AND status='recording')`)
-  return (inserted.rowCount ?? 0) > 0
-}
-
-/** A recording's timeline, in order. */
-export async function recordingSteps(captureId: string) {
-  return db.select({ atMs: runCaptureSteps.atMs, label: runCaptureSteps.label, source: runCaptureSteps.source, durationMs: runCaptureSteps.durationMs })
-    .from(runCaptureSteps).where(eq(runCaptureSteps.captureId, captureId)).orderBy(asc(runCaptureSteps.atMs), asc(runCaptureSteps.createdAt))
-}
-
-/** The run's recording in progress, if any. */
-export async function currentRecording(runId: string) {
-  const [row] = await db.select().from(runCaptures).where(and(eq(runCaptures.runId, runId), eq(runCaptures.status, 'recording'))).limit(1)
-  return row ?? null
-}
-
 type FinishedRecording = { bytes: Uint8Array; durationMs: number; steps?: RecordingStep[] }
 
 /** Serialize remote stop/process/discard across application instances. */
@@ -403,13 +352,72 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
   return ready ? captureView(ready) : { error: 'conflict', message: 'The recording already ended.' }
 }
 
-export async function failRecording(id: string, error: string) {
-  await db.update(runCaptures).set({ status: 'failed', error: error.slice(0, 500), updatedAt: new Date() })
-    .where(and(eq(runCaptures.id, id), eq(runCaptures.status, 'recording')))
-}
+// --- Evidence reads -----------------------------------------------------------
 
-/** Ids of the run's recordings still going, for cleanup when the run ends. */
-export async function runRecordings(runIds: readonly string[]) {
-  if (!runIds.length) return []
-  return db.select().from(runCaptures).where(and(inArray(runCaptures.runId, [...runIds]), eq(runCaptures.status, 'recording')))
+/**
+ * What a run produced, for the acceptance view: its ready captures and the
+ * documents it handed over, oldest first. Null when the run is not the
+ * person's own.
+ */
+export async function runEvidence(userId: string, runId: string) {
+  const [run] = await db.select({ id: agentRuns.id, status: agentRuns.status, issueId: agentRuns.issueId, botId: agentRuns.botId,
+    // Evidence-only entry provenance (lib/run-origin.ts): owner-only acceptance
+    // reads may see it; lists, chat, events, logs and analytics never do.
+    origin: agentRuns.origin, originRef: agentRuns.originRef,
+    harness: sql<string | null>`${agentRuns.agentDefinition}->>'harness'`,
+    model: sql<string | null>`${agentRuns.agentDefinition}->>'model'`,
+    executionIdentity: sql<unknown>`${agentRuns.agentDefinition}->'executionIdentity'`,
+    modelRouting: sql<unknown>`${agentRuns.agentDefinition}->'modelDispatch'->'routing'`,
+    // The model followed the dispatching chat's own (decision 2026-11-15-1630); null when someone named it or on older runs.
+    modelFollowed: jsonbSafeBool(jsonbPath(agentRuns.agentDefinition, 'modelDispatch'), 'followed'),
+    // What the prompt carried of the run's skills; a body it only deferred is
+    // shown beside the run so the person knows a skill waited on a file read.
+    skillPrompt: sql<unknown>`${agentRuns.report}->'skillPrompt'`,
+    // The mark is presentation, not part of the frozen receipt: the Profile's current one, else derived from the frozen public summary.
+    agentProfile: sql<RunAgentProfileMarkRow | null>`case when ${agentRuns.agentDefinition}->'agentProfile' is null then null else jsonb_build_object(
+      'profileId',${agentRuns.agentDefinition}->'agentProfile'->'profileId','name',${agentRuns.agentDefinition}->'agentProfile'->'name',
+      'version',${agentRuns.agentDefinition}->'agentProfile'->'version','digest',${agentRuns.agentDefinition}->'agentProfile'->'digest',
+      'source',${agentRuns.agentDefinition}->'agentProfile'->'source','reason',${agentRuns.agentDefinition}->'agentProfile'->'reason',
+      'roles',${agentRuns.agentDefinition}->'agentProfile'->'definition'->'roles','description',${agentRuns.agentDefinition}->'agentProfile'->'definition'->'description',
+      'icon',(select p.icon from factory_agent_profiles p where p.id::text=${agentRuns.agentDefinition}->'agentProfile'->>'profileId' and p."ownerId"=${agentRuns.userId}),
+      'color',(select p.color from factory_agent_profiles p where p.id::text=${agentRuns.agentDefinition}->'agentProfile'->>'profileId' and p."ownerId"=${agentRuns.userId})) end`,
+    // Only frozen, non-secret references: the pinned bodies stay out of this
+    // response. `loadedSkills` comes from the daemon's own load receipts.
+    agentSkills: sql<unknown>`case when jsonb_typeof(${agentRuns.agentDefinition}->'agentProfile'->'skills')='array' then (
+      select coalesce(jsonb_agg(jsonb_build_object('id',skill->>'id','name',skill->>'name','version',skill->'version','digest',skill->>'digest')),'[]'::jsonb)
+      from jsonb_array_elements(${agentRuns.agentDefinition}->'agentProfile'->'skills') skill) else '[]'::jsonb end`,
+    profileSkillReport: sql<unknown>`${agentRuns.report}->'profileSkills'`,
+    credentialType: sql<'subscription' | 'api_key' | 'unknown'>`CASE WHEN ${agentRuns.agentDefinition}->'apiKey' IS NOT NULL AND ${agentRuns.agentDefinition}->'apiKey'<>'null'::jsonb THEN 'api_key' WHEN ${agentRuns.agentDefinition}->'subscription' IS NOT NULL AND ${agentRuns.agentDefinition}->'subscription'<>'null'::jsonb THEN 'subscription' ELSE 'unknown' END`,
+    subscriptionRoute: sql<string | null>`${agentRuns.agentDefinition}->'subscription'->>'route'` })
+    .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId))).limit(1)
+  if (!run) return null
+  // This is the frozen provenance of completed work, not a live resource
+  // authorization check. Schema projection strips private/unknown fields.
+  const identity = executionIdentitySchema.safeParse(run.executionIdentity)
+  const routing = modelRoutingEvidenceSchema.safeParse(run.modelRouting)
+  // Names for the identity's references, so the owner reads people and machines, not IDs.
+  const labels = identity.success ? await (await import('@/lib/execution-identity-labels')).executionIdentityLabels(pool, (await import('@/lib/workspace-db')).workspacePool, userId, identity.data) : null
+  const captures = await db.select({
+    id: runCaptures.id, kind: runCaptures.kind, contentType: runCaptures.contentType, title: runCaptures.title,
+    size: runCaptures.size, durationMs: runCaptures.durationMs, source: runCaptures.source, createdAt: runCaptures.createdAt,
+  }).from(runCaptures)
+    .where(and(eq(runCaptures.runId, runId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).orderBy(asc(runCaptures.createdAt))
+  const documents = await runArtifactSubmissions(pool, userId, [runId])
+  const recording = await db.select({ id: runCaptures.id }).from(runCaptures)
+    .where(and(eq(runCaptures.runId, runId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'recording'))).limit(1)
+  // `skillPrompt` is dropped here and re-added parsed below, so the response
+  // never carries the raw report value.
+  const { agentSkills, profileSkillReport, skillPrompt: rawSkillPrompt, ...runView } = run
+  const skills = runSkillPrompt.safeParse(rawSkillPrompt)
+  return {
+    run: { ...runView, agentProfile: profileWithMark(run.agentProfile),
+      configuredSkills: configuredSkillRefs(agentSkills), loadedSkills: loadedSkillRefs(profileSkillReport),
+      executionIdentity: identity.success ? identity.data : null, labels, modelRouting: routing.success ? routing.data : null,
+      // Workspace skills this prompt inlined or deferred, distinct from the
+      // Profile Skills above that the agent loads on demand.
+      skillPrompt: skills.success ? skills.data : null },
+    recording: recording.length > 0,
+    captures: captures.map(captureView),
+    artifacts: documents.map(document => ({ ...document, createdAt: document.createdAt.toISOString() })),
+  }
 }
