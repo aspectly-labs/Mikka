@@ -4037,7 +4037,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "70b0b7c778a912172140275b0879c5a34074453e73f8a937c2d8bedc2c75cf24"
+      "sourceHash": "eeddac87c9211a86fb2a05865f1f8cfcfa67a8838ebc39e4eb4304e4f68c89d9"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/governance",
