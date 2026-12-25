@@ -1,7 +1,7 @@
 import { freshSessionRoute } from '@/lib/fresh-session'
 import { governanceJson, governanceMutationSession, governanceResponse, governanceSession } from '@/lib/governance/http'
 import { serviceProjectAccess, serviceProjectChoices } from '@/lib/governance/service-project-access'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { LEGACY_PROJECT_API_DEPRECATION, defineRoute } from '@/lib/primitives/define-route'
 
 type Context = { params: Promise<{ workspaceId: string; identityId: string }> }
 
@@ -26,6 +26,7 @@ export const GET = defineRoute<'public', 'none', { workspaceId: string; identity
     origin: 'any',
     workspace: 'none',
     freshSession: true,
+    deprecated: LEGACY_PROJECT_API_DEPRECATION,
   },
   ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
 )
@@ -37,6 +38,7 @@ export const PUT = defineRoute<'public', 'none', { workspaceId: string; identity
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
+    deprecated: LEGACY_PROJECT_API_DEPRECATION,
   },
   ({ request, params }) => PUTBody(request, { params: Promise.resolve(params) }),
 )

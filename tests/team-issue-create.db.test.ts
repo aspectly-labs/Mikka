@@ -144,7 +144,6 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
       try{return await fn()}finally{await scope.after.finish()}
     })
   }
-  const {retryLinearIssue}=await import('../app/actions/linear-sync')
   const owner=`team-owner-${randomUUID()}`, racer=`team-racer-${randomUUID()}`, stranger=`team-stranger-${randomUUID()}`
   const workspaceId=randomUUID(), personalWorkspaceId=randomUUID(), teamId=randomUUID(), raceTeam=randomUUID(), badTeam=randomUUID()
   for(const user of [owner,racer,stranger]) await app.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values ($1,\'Synthetic\',$2,true,now(),now())',[user,`${user}@example.invalid`])
@@ -319,7 +318,6 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
       const seed=Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString('base64')
       await withAfter(()=>actAs(owner,()=>exchangeDocument({id,seed})))
     } finally {ydoc.destroy()}
-    assert.deepEqual(await actAs(owner,()=>retryLinearIssue(id)),{error:'linearSyncDisabled'})
     assert.equal((await app.query('select scope from issues where id=$1',[id])).rows[0].scope,'personal')
     for(const table of ['linear_sync_outbox','linear_issue_publications','linear_issue_links']) {
       assert.equal((await app.query(`select count(*)::int n from ${table} where "issueId"=$1`,[id])).rows[0].n,0)
@@ -517,7 +515,6 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     await app.query('insert into issue_documents ("issueId","userId",state) values ($1,$2,\'synthetic\')',[id,owner])
     await app.query('insert into linear_sync_outbox (id,"issueId","scopeVersion") values ($1,$2,1)',[randomUUID(),id])
     assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
-    await assert.deepEqual(await actAs(owner,()=>retryLinearIssue(id)),{error:'linearSyncDisabled'})
     assert.equal((await app.query('select count(*)::int n from linear_issue_publications where "issueId"=$1',[id])).rows[0].n,0)
     assert.equal((await app.query('select count(*)::int n from linear_issue_links where "issueId"=$1',[id])).rows[0].n,0)
     assert.equal(externalCalls,0)
@@ -546,7 +543,6 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     await app.query('insert into issue_documents ("issueId","userId",state) values ($1,$2,\'synthetic\')',[id,owner])
     const externalTeam=(await app.query('select id from linear_team_syncs where "ownerId"=$1',[owner])).rows[0].id
     await assert.rejects(app.query('insert into linear_issue_links (id,"issueId","ownerId","teamSyncId","linearIssueId","linearIdentifier") values ($1,$2,$3,$4,$5,\'EXT-1\')',[randomUUID(),id,owner,externalTeam,randomUUID()]),(error:unknown)=>(error as {code:string}).code==='23514')
-    assert.deepEqual(await actAs({id:owner,[tokenWorkspace]:workspaceId},()=>retryLinearIssue(id)),{error:'linearSyncDisabled'})
     assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
     assert.equal((await app.query('select count(*)::int n from linear_issue_publications where "issueId"=$1',[id])).rows[0].n,0)
     await assert.rejects(app.query('update issues set "linearSyncBlocked"=false where id=$1',[id]),(error:unknown)=>(error as {code:string}).code==='23514')

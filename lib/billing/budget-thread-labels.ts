@@ -6,7 +6,7 @@ import { db, pool } from '@/lib/db'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { issueVisibility } from '@/lib/issue-visibility'
 import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
-import { isRunChainRootSql } from '@/lib/run-chain'
+import { isThreadRootSql } from '@/lib/threads/history-sql'
 import { taskThreadRunPredicate } from '@/lib/task-thread-run'
 import { withBudgetLabelScope } from './budget-label-scope'
 import type { BillingScope } from './management-contract'
@@ -30,7 +30,7 @@ export async function readBudgetThreadLabels(reader: ApiSession['user'], scope: 
         sql`${thread.threadRelation} is distinct from 'subagent'`,
         // A fork or side thread has a parent but starts its own conversation.
         or(isNull(thread.parentRunId), inArray(thread.threadRelation, ['fork', 'side'])),
-        sql.raw(isRunChainRootSql('r')),
+        sql.raw(isThreadRootSql('r')),
         or(isNull(thread.issueId), and(eq(issues.workspaceId, workspaceId), visibility.predicate)),
         resourceAccessPredicate(reader.id, thread.workspaceId, 'thread', thread.id),
         sql`exists (select 1 from billing_resource_budgets b where b."workspaceId" = ${thread.workspaceId}

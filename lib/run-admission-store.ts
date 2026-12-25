@@ -26,6 +26,7 @@ import { taskIdentifiers } from './task-identifier-server'
 import { publicationBranch } from './run-publication-policy'
 import { publicationDefaults } from './code-review/settings-storage'
 import { admitRepositoryTask, matchesRepositoryAdmission } from './repository-admission'
+import { localRunSealingMatchesReplay, resolveLocalRunSealing } from './factory/execution-envelope'
 import { lockCliAgentPolicy, lockCliTaskScope } from './agent-tool-approval/policy-store'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import { dispatchFingerprint, type DispatchCredential, type DispatchInput } from './run-dispatch'
@@ -98,7 +99,11 @@ export async function acceptLocalRun(input: {
     const tx = db
     // The reason travels with the code so the caller acts on it instead of guessing (RUN_INVALID_REASONS).
     const invalid = (reason: RunInvalidReason) => new ActionFailureError('runInvalid', { reason })
-    const readOnly = input.definition.readOnly === true
+    const { readOnly, githubWriteBlocked, sealedEnvelope } = resolveLocalRunSealing({
+      definitionReadOnly: input.definition.readOnly === true,
+      definitionEnvelope: input.definition.factoryExecution,
+      factoryContext: input.factoryContext,
+    })
     if (input.definition.projectExecution) assertFrozenProjectExecution(input.definition.projectExecution, projectExecution)
     // The setters acquire these locks before reading runs or updating workers.
     // Internal hosts prelock the same policy before taking their domain locks.
@@ -165,15 +170,29 @@ export async function acceptLocalRun(input: {
     const effectiveExecution = input.definition.projectExecution ?? (retainSource ? source.definition?.projectExecution : projectExecution)
     if (effectiveExecution) assertFrozenProjectExecution(effectiveExecution, projectExecution)
     const effectiveBaseBranch = effectiveExecution ? effectiveExecution.baseBranch : retainSource ? source.baseBranch : projectExecution.baseBranch
-    const definition = { ...input.definition, ...(effectiveExecution ? { projectExecution: structuredClone(effectiveExecution) } : {}), executionIdentity, ...(profileOriginRunId && !questionSource ? { profileOriginRunId } : {}) }
+    const definition = {
+      ...input.definition,
+      ...(readOnly ? { readOnly: true as const } : {}),
+      ...(sealedEnvelope ? { factoryExecution: sealedEnvelope } : {}),
+      ...(effectiveExecution ? { projectExecution: structuredClone(effectiveExecution) } : {}),
+      executionIdentity,
+      ...(profileOriginRunId && !questionSource ? { profileOriginRunId } : {}),
+    }
     if (!questionSource) definition.definitionDigest = workerDefinitionDigest(definition)
     const context = { workspaceId: task.workspaceId!, ...(input.requestEventId ? { requestEventId: input.requestEventId } : {}) }
     const replayMatches = async (prior: typeof agentRuns.$inferSelect) => {
       await revalidateExecutionIdentity(client, prior)
       const accepted = prior.agentDefinition?.repositoryAdmission
       const sameRun = prior.userId === input.userId && prior.botId === input.botId && prior.issueId === task.id && prior.deviceId === input.deviceId && prior.agentId === input.agentId && prior.deviceRepoId === repo.id
-      // A read-only run has no task branch to compare: it matches only another read-only run.
-      if (readOnly || prior.agentDefinition?.readOnly) return readOnly && prior.agentDefinition?.readOnly === true && !accepted && sameRun
+      const sealedReplay = localRunSealingMatchesReplay({
+        readOnly,
+        githubWriteBlocked,
+        priorReadOnly: prior.agentDefinition?.readOnly === true,
+        priorGitHubWriteAllowed: prior.agentDefinition?.factoryExecution?.githubWriteAllowed,
+        priorHasRepositoryAdmission: Boolean(accepted),
+        sameRun,
+      })
+      if (sealedReplay !== null) return sealedReplay
       const [publication] = await tx.select().from(runPublications).where(eq(runPublications.runId, prior.id)).limit(1)
       return prior.userId === input.userId && prior.botId === input.botId && prior.issueId === task.id && prior.deviceId === input.deviceId && prior.agentId === input.agentId && prior.deviceRepoId === repo.id &&
         publication?.userId === input.userId && publication.issueId === task.id && prior.workspaceId === task.workspaceId && publication.remoteKey === repo.repoPath &&
@@ -245,7 +264,7 @@ export async function acceptLocalRun(input: {
       await initializeWorkVisibility(client, { userId: input.userId, workspaceId: task.workspaceId! },
         { kind: 'thread', id: input.id, visibility: settings.visibility })
     }
-    if (readOnly) {
+    if (githubWriteBlocked) {
       // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
       scheduleThreadTitle(tx, input.id, input.userId, 'created')
       await tx.insert(agentRuns).values({ id: input.id, threadId, workspaceId: task.workspaceId, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : null, name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })

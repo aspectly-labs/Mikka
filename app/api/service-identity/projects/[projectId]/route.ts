@@ -1,6 +1,6 @@
 import { governanceResponse } from '@/lib/governance/http'
 import { readServiceCredentialProjects } from '@/lib/governance/service-credentials'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { LEGACY_PROJECT_API_DEPRECATION, defineRoute } from '@/lib/primitives/define-route'
 
 type Context = { params: Promise<{ projectId: string }> }
 
@@ -15,6 +15,7 @@ export const GET = defineRoute<'public', 'none', { projectId: string }>(
     auth: 'public',
     origin: 'any',
     workspace: 'none',
+    deprecated: LEGACY_PROJECT_API_DEPRECATION,
   },
   ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
 )
