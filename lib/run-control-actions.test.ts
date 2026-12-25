@@ -21,9 +21,10 @@ let viewer: string | null = 'owner'
 let requestHeaders = new Headers({cookie: 'synthetic-session'})
 let sessionUser: string | null = null
 let freshSession = true
+const factoryTaskId = '31300000-0000-4000-8000-000000000005'
 function fixture() {
   const run = { id: runId, issueId, workspaceId, deviceRepoId:undefined as string|undefined, agentDefinition: null as import('@mikka/protocol/run').ThreadGoalDefinition | null, userId: 'owner', botId, status: 'running', kind: 'implement' as string | null, threadRelation: null as 'fork' | 'side' | 'subagent' | null, stopRequestedAt: null as Date | null, prompt: 'Private thread', promptTaskStart: 0, promptTaskLength: Array.from('Private thread').length, report: null, error: null as string | null, questionContinuation: null as (typeof agentRuns.$inferSelect)['questionContinuation'], createdAt: new Date(), finishedAt: null, agentName: 'Owned Bot', harness: 'codex', ownerName: 'Owner' }
-  return { factoryStages: new Map<string, string>(), controlReads: [] as unknown[][], questions: new Map<string, string>(), questionOwners: new Map<string, string>(), questionReads: [] as unknown[][], epochReads: [] as unknown[][], run, continuation: null as typeof run | null, members: new Set(['owner', 'member', botId]), messages: [] as Array<{ id: string; runId: string; userId: string; text: string }>, updates: 0, transactions: 0, ordinaryDispatches: 0, beforeLock: undefined as (() => void) | undefined, fault: undefined as Error | undefined, recovery: null as Record<string,unknown> | null, recoveryReads: 0, recoveryCalls: [] as Array<{actor:unknown;input:unknown}> }
+  return { factoryStages: new Map<string, string>(), factoryTask: null as { id: string; issueId: string; userId: string; workspaceId: string | null; sourceAllowed: boolean } | null, factoryTaskReads: [] as unknown[][], issueScope: { id: issueId, userId: 'owner', workspaceId, ownershipState: 'bound' as string | undefined, scope: 'workspace', scopeVersion: 1 }, controlReads: [] as unknown[][], questions: new Map<string, string>(), questionOwners: new Map<string, string>(), questionReads: [] as unknown[][], epochReads: [] as unknown[][], run, continuation: null as typeof run | null, members: new Set(['owner', 'member', botId]), messages: [] as Array<{ id: string; runId: string; userId: string; text: string }>, updates: 0, transactions: 0, ordinaryDispatches: 0, beforeLock: undefined as (() => void) | undefined, fault: undefined as Error | undefined, recovery: null as Record<string,unknown> | null, recoveryReads: 0, recoveryCalls: [] as Array<{actor:unknown;input:unknown}> }
 }
 let current = fixture()
 const revisionFailures: unknown[] = []
@@ -215,6 +216,14 @@ before(async () => {
       return { rows: [{ conversationAscii: 0, conversationOther: 0, messageAscii: 0, messageOther: 0,
         promptAscii: 14, promptOther: 0, taskAscii: 14, taskOther: 0, model: null }] }
     }
+    if (sql.includes('FROM factory_tasks t') && sql.includes('AS "sourceAllowed"')) {
+      assert.equal(viewer, current.run.userId)
+      assert.deepEqual(params, [issueId, current.run.userId, workspaceId])
+      assert.match(sql, /WHERE t\."issueId"=\$1 AND t\."userId"=\$2 AND t\."workspaceId"=\$3/)
+      assert.match(sql, /ORDER BY t\."updatedAt" DESC, t\.id DESC\s+LIMIT 1/)
+      current.factoryTaskReads.push(params)
+      return { rows: current.factoryTask ? [current.factoryTask] : [] }
+    }
     if (!/FROM factory_questions/.test(sql)) return runChainQuery(sql, params)
     // Factory questions are the other pool read on the thread path (lib/issue-thread-questions.ts).
     current.questionReads.push(params)
@@ -312,7 +321,7 @@ before(async () => {
     requireIssueAccessWithoutBody: async (id: string) => {
       if (!viewer) throw new ActionFailureError('authRequired')
       if (id !== issueId || !current.members.has(viewer)) throw new ActionFailureError('issueNotFound')
-      return { issue: { id: issueId, userId: 'owner', workspaceId }, user: { id: viewer } }
+      return { issue: { ...current.issueScope }, user: { id: viewer } }
     },
     issueForUser: () => { throw new Error('queue path outside test') },
   } })
@@ -678,4 +687,43 @@ test('thread controls follow the latest attempt binding rather than the opened r
   detail = await actions.getIssueThread(issueId, runId)
   assert.equal(detail.thread.retryAvailable, true)
   assert.equal(detail.thread.replyAvailable, true)
+})
+
+test('getIssueThread exposes canonical issueId and fail-closed owner factoryTaskId in one roundtrip', async () => {
+  // (a) Owner gets canonical issueId and factoryTaskId when sourceAllowed and bound workspace scope match.
+  current = fixture(); viewer = 'owner'
+  current.factoryTask = { id: factoryTaskId, issueId, userId: 'owner', workspaceId, sourceAllowed: true }
+  let detail = await actions.getIssueThread(issueId, runId)
+  assert.equal(detail.thread.issueId, issueId)
+  assert.equal(detail.thread.factoryTaskId, factoryTaskId)
+  assert.deepEqual(current.factoryTaskReads, [[issueId, 'owner', workspaceId]])
+
+  // (b) Rejected sourceAllowed fails closed with null without falling back.
+  current = fixture(); viewer = 'owner'
+  current.factoryTask = { id: factoryTaskId, issueId, userId: 'owner', workspaceId, sourceAllowed: false }
+  detail = await actions.getIssueThread(issueId, runId)
+  assert.equal(detail.thread.issueId, issueId)
+  assert.equal(detail.thread.factoryTaskId, null)
+
+  // (c) Unbound or foreign-workspace issue fails closed with null before querying factory_tasks.
+  current = fixture(); viewer = 'owner'
+  current.issueScope = { ...current.issueScope, ownershipState: 'pending' }
+  current.factoryTask = { id: factoryTaskId, issueId, userId: 'owner', workspaceId, sourceAllowed: true }
+  detail = await actions.getIssueThread(issueId, runId)
+  assert.equal(detail.thread.issueId, issueId)
+  assert.equal(detail.thread.factoryTaskId, null)
+  assert.deepEqual(current.factoryTaskReads, [])
+
+  // (d) Thread without a factory task returns issueId and factoryTaskId: null.
+  current = fixture(); viewer = 'owner'
+  current.factoryTask = null
+  detail = await actions.getIssueThread(issueId, runId)
+  assert.equal(detail.thread.issueId, issueId)
+  assert.equal(detail.thread.factoryTaskId, null)
+
+  // (e) Non-owner is refused before any factory_tasks lookup occurs.
+  current = fixture(); viewer = 'member'
+  current.factoryTask = { id: factoryTaskId, issueId, userId: 'owner', workspaceId, sourceAllowed: true }
+  await assert.rejects(actions.getIssueThread(issueId, runId), rejected('runNotFound'))
+  assert.deepEqual(current.factoryTaskReads, [])
 })
