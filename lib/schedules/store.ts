@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { issues } from '../db/schema'
 import { issueVisibilityPredicate } from '../issue-visibility-policy'
-import { jsonbSafeIntSql, jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
+import { jsonbPath, jsonbSafeIntSql, jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 import { commandSchema, definitionSchema, ScheduleError, SCHEDULE_PAGE_MAX, type Actor, type Command, type Definition, type DispatchTask, type EventTrigger, type ScheduledRead } from './contract'
 import { describeGitHubEvent, triggerMatches, type GitHubAutomationEvent } from './github-events'
 import { describeLinearEvent, linearTriggerMatches, type LinearAutomationEvent } from './linear-events'
@@ -304,8 +304,21 @@ export class ScheduleStore {
             WHEN pg_input_is_valid(o.result->>'id','uuid') THEN (o.result->>'id')::uuid END
             AND ${taskVisible}) THEN o.result
           END` : sql`NULL`
+        // The authenticated page keeps its existing operator view. Bot history is a
+        // receipt, not another path to the webhook input reserved for execution.
+        const webhookRequests = jsonbPath(sql`o.trigger`, 'webhook', 'requests')
+        const receiptAt = jsonbPath(sql`receipt.value`, 'at')
+        const trigger = !privileged ? sql`NULL` : actor.direct === true ? sql`o.trigger` : sql`CASE
+          WHEN jsonb_typeof(${webhookRequests}) = 'array' THEN jsonb_build_object(
+            'webhook', jsonb_build_object('requests', COALESCE((
+              SELECT jsonb_agg(jsonb_build_object('at', ${receiptAt}) ORDER BY receipt.ordinal)
+              FROM jsonb_array_elements(${webhookRequests}) WITH ORDINALITY AS receipt(value, ordinal)
+              WHERE jsonb_typeof(${receiptAt}) = 'string'
+            ), '[]'::jsonb)))
+          WHEN o.trigger ? 'webhook' THEN NULL
+          ELSE o.trigger END`
         const seen = await drizzle(tx).execute(sql`SELECT id,schedule_id,operation_id,event_id,version,due_at,status,attempts,
-          ${result} AS result,error,trigger,started_at,finished_at,reported_at,
+          ${result} AS result,error,${trigger} AS trigger,started_at,finished_at,reported_at,
           (${sql.raw(cancellableRun)} AND version=${row.version}) AS can_cancel
           FROM schedule_occurrences o WHERE schedule_id=${row.id} ORDER BY due_at DESC LIMIT 100`)
         return {occurrences:privileged?seen.rows:seen.rows.map(o=>({...o,operation_id:null,event_id:null,result:null,error:null,trigger:null,can_cancel:false}))}
