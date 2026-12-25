@@ -1,0 +1,600 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  BASELINE_PATH,
+  DEFAULT_THRESHOLDS,
+  SCAN_ROOTS,
+  auditAntiBloat,
+  buildBaselineFromScan,
+  countLines,
+  inspectAntiBloatSource,
+  isProductionSourcePath,
+  parseBaseArg,
+  productionSourceFiles,
+  resolveRatchetBase,
+  runAntiBloatPolicy,
+  scanAntiBloatRepository,
+  summarizeSubsystemHeatmap,
+  validateBaselineSchema,
+} from './anti-bloat-policy.mjs'
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
+const POLICY_SCRIPT = fileURLToPath(new URL('./anti-bloat-policy.mjs', import.meta.url))
+
+function makeLines(count, prefix = 'export const x') {
+  return `${Array.from({ length: count }, (_, idx) => `${prefix}_${idx} = ${idx}`).join('\n')}\n`
+}
+
+function makeFunctionOfLines(name, totalLines) {
+  const bodyCount = Math.max(0, totalLines - 2)
+  const body = Array.from({ length: bodyCount }, (_, idx) => `  const v${idx} = ${idx}`).join('\n')
+  return `export function ${name}() {\n${body ? `${body}\n` : ''}}\n`
+}
+
+function makeNestedFunction(name, depth) {
+  const open = Array.from({ length: depth }, (_, i) => `${'  '.repeat(i + 1)}if (cond${i}) {`).join('\n')
+  const close = Array.from({ length: depth }, (_, i) => `${'  '.repeat(depth - i)}}`).join('\n')
+  return `export function ${name}(cond0: boolean, cond1: boolean, cond2: boolean, cond3: boolean, cond4: boolean, cond5: boolean) {\n${open}\n${'  '.repeat(depth + 1)}return true\n${close}\n  return false\n}\n`
+}
+
+function createGitFixture(t) {
+  const root = mkdtempSync(join(tmpdir(), 'mikka-anti-bloat-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+  git('init', '-q')
+  git('config', 'user.email', 'test@example.com')
+  git('config', 'user.name', 'Test')
+  const write = (rel, content) => {
+    const abs = join(root, rel)
+    mkdirSync(dirname(abs), { recursive: true })
+    writeFileSync(abs, content, 'utf8')
+  }
+  const commit = msg => {
+    git('add', '-A')
+    git('commit', '-q', '-m', msg)
+  }
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => !k.startsWith('GITHUB_') && k !== 'CI'),
+  )
+  const run = (args = [], extraEnv = {}) =>
+    spawnSync(process.execPath, [POLICY_SCRIPT, ...args], { cwd: root, encoding: 'utf8', env: { ...cleanEnv, ...extraEnv } })
+  return { root, git, write, commit, run }
+}
+
+test('countLines and isProductionSourcePath follow POSIX line counts and strict lib/ + app/ scoping', () => {
+  assert.deepEqual(SCAN_ROOTS, ['lib', 'app'])
+  assert.equal(countLines(''), 0)
+  assert.equal(countLines('const a = 1'), 1)
+  assert.equal(countLines('const a = 1\n'), 1)
+  assert.equal(countLines('a\nb\n'), 2)
+  assert.equal(countLines('a\r\nb\r\n'), 2)
+  assert.equal(countLines('a\nb'), 2)
+
+  assert.equal(isProductionSourcePath('lib/cloud-computer/thread-machines.ts'), true)
+  assert.equal(isProductionSourcePath('lib/schedules/claim-child.mts'), true)
+  assert.equal(isProductionSourcePath('lib/eve/host-authorization.mjs'), true)
+  assert.equal(isProductionSourcePath('app/api/v1/threads/route.ts'), true)
+  assert.equal(isProductionSourcePath('app/page.tsx'), true)
+  assert.equal(isProductionSourcePath('lib/foo.test.ts'), false)
+  assert.equal(isProductionSourcePath('lib/foo.db.test.ts'), false)
+  assert.equal(isProductionSourcePath('lib/foo.test.mjs'), false)
+  assert.equal(isProductionSourcePath('app/foo.spec.tsx'), false)
+  assert.equal(isProductionSourcePath('lib/platform/window.d.ts'), false)
+  assert.equal(isProductionSourcePath('lib/captures/poster-binary.d.mts'), false)
+  assert.equal(isProductionSourcePath('lib/generated/client.ts'), false)
+  assert.equal(isProductionSourcePath('app/node_modules/pkg/index.ts'), false)
+  assert.equal(isProductionSourcePath('scripts/anti-bloat-policy.mjs'), false)
+  assert.equal(isProductionSourcePath('tests/helper.ts'), false)
+  assert.equal(parseBaseArg(['--base', 'origin/main']), 'origin/main')
+  assert.equal(parseBaseArg(['--base=HEAD~1']), 'HEAD~1')
+  assert.equal(parseBaseArg([]), '')
+})
+
+test('Invariant 1 (file line cap <= 450): accepts 450 lines and flags 451 lines', () => {
+  const ok = inspectAntiBloatSource('lib/exact.ts', makeLines(450))
+  assert.equal(ok.lineCount, 450)
+  assert.equal(ok.exceedsFileCap, false)
+
+  const bad = inspectAntiBloatSource('lib/monolith.ts', makeLines(451))
+  assert.equal(bad.lineCount, 451)
+  assert.equal(bad.exceedsFileCap, true)
+})
+
+test('Invariant 2 (function length <= 120 & nesting depth <= 5): positive, negative, else-if chains, try/catch, and independent nested functions', () => {
+  const okFn = inspectAntiBloatSource('lib/ok-fn.ts', makeFunctionOfLines('exactLen', 120))
+  assert.deepEqual(okFn.longFunctions, [])
+
+  const badFn = inspectAntiBloatSource('lib/bad-fn.ts', makeFunctionOfLines('tooLong', 121))
+  assert.equal(badFn.longFunctions.length, 1)
+  assert.equal(badFn.longFunctions[0].key, 'lib/bad-fn.ts::tooLong')
+  assert.equal(badFn.longFunctions[0].lineCount, 121)
+
+  const okDepth = inspectAntiBloatSource('lib/ok-depth.ts', makeNestedFunction('depthFive', 5))
+  assert.deepEqual(okDepth.deepFunctions, [])
+
+  const badDepth = inspectAntiBloatSource('lib/bad-depth.ts', makeNestedFunction('depthSix', 6))
+  assert.equal(badDepth.deepFunctions.length, 1)
+  assert.equal(badDepth.deepFunctions[0].key, 'lib/bad-depth.ts::depthSix')
+  assert.equal(badDepth.deepFunctions[0].maxDepth, 6)
+
+  // Chained `else if` branches stay at depth 1 (must NOT inflate nesting depth).
+  const elseIfChain = inspectAntiBloatSource(
+    'lib/else-if.ts',
+    `
+    export function classify(code: number) {
+      if (code === 1) return 'a'
+      else if (code === 2) return 'b'
+      else if (code === 3) return 'c'
+      else if (code === 4) return 'd'
+      else if (code === 5) return 'e'
+      else if (code === 6) return 'f'
+      else if (code === 7) return 'g'
+      else return 'z'
+    }
+    `,
+  )
+  assert.deepEqual(elseIfChain.deepFunctions, [])
+
+  // Nested function resets depth independently; a depth-4 outer with a depth-3 inner passes.
+  const nestedReset = inspectAntiBloatSource(
+    'lib/nested-reset.ts',
+    `
+    export function outer(a: boolean, b: boolean, c: boolean, d: boolean) {
+      if (a) {
+        for (const x of [1, 2]) {
+          try {
+            if (b) {
+              const inner = () => {
+                if (c) {
+                  while (d) {
+                    if (x > 0) return x
+                  }
+                }
+                return 0
+              }
+              return inner()
+            }
+          } catch (err) {
+            throw err
+          }
+        }
+      }
+      return 0
+    }
+    `,
+  )
+  assert.deepEqual(nestedReset.deepFunctions, [])
+
+  // Duplicate violating callback names inside one file are deterministically disambiguated (#2).
+  const longBody = Array.from({ length: 122 }, (_, i) => `    const a${i} = ${i}`).join('\n')
+  const duplicateCallbacks = inspectAntiBloatSource(
+    'lib/dup-callbacks.ts',
+    `
+    declare function tx(fn: () => void): void
+    export function run() {
+      tx(() => {\n${longBody}\n      })
+      tx(() => {\n${longBody}\n      })
+    }
+    `,
+  )
+  assert.deepEqual(
+    duplicateCallbacks.longFunctions.map(fn => fn.key),
+    [
+      'lib/dup-callbacks.ts::run',
+      'lib/dup-callbacks.ts::run.<callback:tx>',
+      'lib/dup-callbacks.ts::run.<callback:tx>#2',
+    ],
+  )
+})
+
+test('Invariant 3 (silent-catch): flags undocumented empty/trivial try-catch and Promise .catch; honors valid // boundary-fallback: reasons and rejects trivial/spoofed comments', () => {
+  const bad = inspectAntiBloatSource(
+    'lib/silent-bad.ts',
+    `
+    export async function badExamples(p: Promise<unknown>, log: (e: unknown) => void) {
+      try { await p } catch {}
+      try { await p } catch (err) { ; }
+      try { await p } catch { return }
+      try { await p } catch { return null }
+      try { await p } catch { return undefined }
+      try { await p } catch { return void 0 }
+      try { await p } catch { return [] as string[] }
+      try { await p } catch { return false }
+      await p.catch(() => {})
+      await p.catch(() => null)
+      await p.catch(() => undefined)
+      await p.catch(() => void 0)
+      await p.catch(() => [])
+      await p.catch(() => false)
+      await p.catch(function () { return null })
+
+      // Trivial or empty boundary-fallback reasons must still fail:
+      // boundary-fallback:
+      try { await p } catch {}
+      // boundary-fallback: todo
+      try { await p } catch { return null }
+      // boundary-fallback: best effort
+      await p.catch(() => undefined)
+
+      // String literal spoof must NOT bypass AST comment detection:
+      const fake = '// boundary-fallback: fake comment inside string literal'
+      try { log(fake) } catch {}
+
+      // Distant comment far above the catch must NOT satisfy adjacency:
+      // boundary-fallback: unrelated comment from earlier block
+      const filler1 = 1
+      const filler2 = 2
+      try { log(filler1 + filler2) } catch {}
+    }
+    `,
+  )
+  assert.equal(bad.silentCatches.length, 20, `expected 20 silent catches, got ${bad.silentCatches.length}`)
+  assert.equal(bad.silentCatches.filter(item => item.invalidReason).length, 3)
+
+  const good = inspectAntiBloatSource(
+    'lib/silent-good.ts',
+    `
+    export async function goodExamples(p: Promise<unknown>, log: (e: unknown) => void) {
+      // Observed/logged or re-thrown catches are valid without boundary-fallback:
+      try { await p } catch (err) { log(err); return null }
+      try { await p } catch (err) { throw new Error('boom', { cause: err }) }
+      try { await p } catch { return { ok: false, error: 'failed' } }
+      await p.catch(err => { log(err); return null })
+
+      // Valid // boundary-fallback: above catch clause:
+      try {
+        await p
+      }
+      // boundary-fallback: external webhook endpoint is optional telemetry
+      catch {
+        return null
+      }
+
+      // Valid // boundary-fallback: inside catch block:
+      try {
+        await p
+      } catch {
+        // boundary-fallback: stream reader may already be closed during abort
+      }
+
+      // Valid inline /* boundary-fallback: ... */ block comment:
+      try { await p } catch { /* boundary-fallback: invalid user JSON yields null parse result */ return null }
+
+      // Valid comment immediately above single-line try/catch:
+      // boundary-fallback: browser storage quota failure degrades to memory cache
+      try { await p } catch { return false }
+
+      // Valid comment immediately above Promise .catch(...) call and multiline chain:
+      // boundary-fallback: ROLLBACK error must not mask primary transaction failure
+      await p.catch(() => undefined)
+
+      // boundary-fallback: best-effort cleanup of ephemeral temp socket
+      await p
+        .then(() => undefined)
+        .catch(() => {})
+
+      await p.catch(() => {
+        // boundary-fallback: cancellation race on closed readable stream
+        return []
+      })
+    }
+    `,
+  )
+  assert.deepEqual(good.silentCatches, [])
+})
+
+test('Invariant 3 Round 2 hardening: blocks promise .catch/.then comment-scoping spoofs, 2-arg .then silent rejections, void e, nested empty blocks, and return null!', () => {
+  // 1. P1 #1 — Comment-scoping spoofs that MUST FAIL:
+  const spoofs = inspectAntiBloatSource(
+    'lib/comment-spoofs.ts',
+    `
+    export async function spoofAttempts(p: Promise<unknown>, work: () => void) {
+      // (a) Inner try/catch comment inside .then() MUST NOT excuse outer .catch(() => {}):
+      await p
+        .then(() => {
+          try { work() } catch { /* boundary-fallback: inner optional step failure */ }
+        })
+        .catch(() => {})
+
+      // (b) Comment inside .then() callback body MUST NOT excuse outer .catch(() => {}):
+      await p
+        .then(() => {
+          // boundary-fallback: comment inside earlier .then callback
+          return 1
+        })
+        .catch(() => {})
+
+      // (c) Single top-of-chain comment MUST NOT excuse a second downstream .catch(() => {}):
+      // boundary-fallback: excuses only the first catch in the chain
+      await p.catch(() => {}).then(x => x).catch(() => {})
+
+      // (d) Comment inside 1st arg of .then(onOk, onRejected) MUST NOT excuse 2nd arg:
+      await p.then(
+        () => {
+          // boundary-fallback: comment inside fulfillment callback
+          return 1
+        },
+        () => null,
+      )
+
+      // (e) Inner try/catch comment inside outer tryBlock MUST NOT excuse outer catch {}:
+      try {
+        try { work() } catch { /* boundary-fallback: inner real reason */ }
+      } catch {}
+
+      // (f) Same-line multi-statement comment MUST NOT excuse second statement:
+      // boundary-fallback: excuses only first statement
+      p.catch(() => {}); p.catch(() => {})
+
+      // (g) Trailing comment after second chained .catch MUST NOT excuse first .catch:
+      await p.catch(() => {}).catch(() => {}) // boundary-fallback: trailing comment applies only to final catch
+    }
+    `,
+  )
+  assert.equal(
+    spoofs.silentCatches.length,
+    7,
+    `expected all 7 comment-scoping spoofs to be flagged, got ${spoofs.silentCatches.length}: ${JSON.stringify(spoofs.silentCatches)}`,
+  )
+
+  // 2. P1 #2 — Silent-catch bypass forms that MUST FAIL:
+  const bypasses = inspectAntiBloatSource(
+    'lib/silent-bypasses.ts',
+    `
+    export async function bypassAttempts(p: Promise<unknown>) {
+      // 2-arg .then(onFulfilled, onRejected) silent handlers:
+      await p.then(v => v, () => {})
+      await p.then(v => v, () => null)
+      await p.then(v => v, () => undefined)
+      await p.then(v => v, () => [])
+      await p.then(v => v, () => false)
+      await p.then(undefined, () => null)
+
+      // No-op catch bodies & NonNullExpression returns:
+      try { await p } catch (e) { void e }
+      try { await p } catch { void 0 }
+      try { await p } catch { undefined }
+      try { await p } catch { {} }
+      try { await p } catch { { ; } }
+      try { await p } catch (e) { void e; return null }
+      try { await p } catch { { return null } }
+      try { await p } catch { return null! }
+      try { await p } catch { return ([] as string[])! }
+      await p.catch(e => void e)
+      await p.catch(() => null!)
+    }
+    `,
+  )
+  assert.equal(
+    bypasses.silentCatches.length,
+    17,
+    `expected all 17 silent-catch bypasses to be flagged, got ${bypasses.silentCatches.length}: ${JSON.stringify(bypasses.silentCatches)}`,
+  )
+
+  // 3. Legitimate non-silent / properly documented patterns that MUST PASS:
+  const legit = inspectAntiBloatSource(
+    'lib/silent-legit.mjs',
+    `
+    export async function legitPatterns(p, log) {
+      // Side-effecting void calls are NOT silent catches:
+      try { await p } catch (e) { void log(e) }
+      await p.catch(e => void log(e))
+      // Non-function 2nd arg to .then does not swallow rejections:
+      await p.then(v => v, undefined)
+      // Properly scoped boundary-fallback on 2-arg .then rejection handler:
+      await p.then(
+        v => v,
+        // boundary-fallback: optional DNS lookup failure degrades to empty list
+        () => [],
+      )
+      // Top-of-statement boundary-fallback on single-handler 2-arg .then:
+      // boundary-fallback: optional metadata lookup failure returns null
+      await p.then(v => v, () => null)
+      // Chained .catch where each handler carries its own scoped boundary-fallback:
+      await p
+        // boundary-fallback: primary cache miss falls back cleanly
+        .catch(() => null)
+        .then(x => x)
+        // boundary-fallback: secondary telemetry flush is best-effort
+        .catch(() => {})
+    }
+    `,
+  )
+  assert.deepEqual(legit.silentCatches, [])
+})
+
+test('validateBaselineSchema rejects loosened thresholds, unsorted keys, and invalid values', () => {
+  const valid = {
+    version: 1,
+    thresholds: { ...DEFAULT_THRESHOLDS },
+    fileLines: { 'lib/a.mjs': 500, 'lib/b.mts': 600, 'lib/c.ts': 700 },
+    functionLines: { 'lib/a.mjs::big': 150 },
+    functionNesting: { 'lib/b.mts::deep': 6 },
+    silentCatches: { 'lib/c.ts': 2 },
+  }
+  assert.deepEqual(validateBaselineSchema(valid), [])
+
+  const loosened = { ...valid, thresholds: { ...DEFAULT_THRESHOLDS, maxFileLines: 500 } }
+  assert.ok(validateBaselineSchema(loosened).some(p => p.includes('thresholds.maxFileLines')))
+
+  const unsorted = { ...valid, fileLines: { 'lib/b.ts': 600, 'lib/a.ts': 500 } }
+  assert.ok(validateBaselineSchema(unsorted).some(p => p.includes('keys must be sorted')))
+
+  const belowCap = { ...valid, fileLines: { 'lib/a.ts': 450 } }
+  assert.ok(validateBaselineSchema(belowCap).some(p => p.includes('must be an integer >= 451')))
+})
+
+test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverged branch merge-base, and shallow PR fail-closed', t => {
+  const f = createGitFixture(t)
+  f.write('lib/legacy.ts', `${makeLines(460)}export function ok() { try { return 1 } catch {} }\n`)
+  f.write('lib/clean.ts', 'export const clean = 1\n')
+  f.write('lib/ignored.test.ts', `${makeLines(500)}export function testHelper() { try { return 1 } catch {} }\n`)
+  f.write('lib/generated/gen.ts', `${makeLines(500)}\n`)
+
+  // Generate exact baseline via --write-baseline.
+  const wrote = f.run(['--write-baseline'])
+  assert.equal(wrote.status, 0, wrote.stderr)
+  assert.equal(f.run().status, 0)
+
+  const initialBaseline = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
+  assert.equal(initialBaseline.fileLines['lib/legacy.ts'], 461)
+  assert.equal(initialBaseline.silentCatches['lib/legacy.ts'], 1)
+  assert.equal(initialBaseline.fileLines['lib/ignored.test.ts'], undefined)
+  assert.equal(initialBaseline.fileLines['lib/generated/gen.ts'], undefined)
+  assert.deepEqual(productionSourceFiles(f.root), ['lib/clean.ts', 'lib/legacy.ts'])
+
+  const directScan = scanAntiBloatRepository(f.root)
+  assert.equal(directScan.filesScanned, 2)
+  assert.equal(directScan.results.find(r => r.file === 'lib/legacy.ts')?.lineCount, 461)
+
+  f.commit('base with initial anti-bloat baseline')
+  f.git('branch', '-M', 'main')
+  f.git('update-ref', 'refs/remotes/origin/main', 'main')
+  const forkSha = f.git('rev-parse', 'main').trim()
+
+  // 1. Adding a new monolith, new long fn, new deep fn, or new silent catch fails immediately.
+  f.write('lib/new-bad.ts', `${makeLines(451)}${makeNestedFunction('deepNew', 6)}`)
+  const newBad = f.run()
+  assert.equal(newBad.status, 1)
+  assert.match(newBad.stderr, /lib\/new-bad\.ts: .* exceeds maxFileLines \(450\)/)
+  assert.match(newBad.stderr, /function `deepNew` has nesting depth 6 \(cap 5\)/)
+  rmSync(join(f.root, 'lib/new-bad.ts'))
+
+  // 2. Growing a baselined file by +1 line fails immediately.
+  f.write('lib/legacy.ts', `${makeLines(461)}export function ok() { try { return 1 } catch {} }\n`)
+  const grew = f.run()
+  assert.equal(grew.status, 1)
+  assert.match(grew.stderr, /lib\/legacy\.ts: 462 lines exceeds shrink-only baseline \(461\)/)
+
+  // 3. Attempting to bump the baseline to cover growth fails git-base monotonicity!
+  f.run(['--write-baseline'])
+  const bumped = f.run(['--base', 'origin/main'])
+  assert.equal(bumped.status, 1)
+  assert.match(bumped.stderr, /fileLines entry lib\/legacy\.ts increased from 461 to 462; anti-bloat baseline is shrink-only/)
+
+  // Restore committed baseline (461) before testing downward shrink enforcement.
+  f.git('checkout', '--', BASELINE_PATH)
+
+  // 4. Shrinking legacy file below baseline fails until baseline is shrunk with --write-baseline.
+  f.write('lib/legacy.ts', `${makeLines(455)}export function ok() {\n  try { return 1 }\n  // boundary-fallback: optional legacy fallback removed later\n  catch {}\n}\n`)
+  const stale = f.run(['--base', 'origin/main'])
+  assert.equal(stale.status, 1)
+  assert.match(stale.stderr, /stale fileLines entry lib\/legacy\.ts shrunk from 461 to 460/)
+  assert.match(stale.stderr, /stale silentCatches entry lib\/legacy\.ts shrunk from 1 to 0/)
+
+  // Updating baseline downward passes cleanly!
+  f.run(['--write-baseline'])
+  const shrunkPass = f.run(['--base', 'origin/main'])
+  assert.equal(shrunkPass.status, 0, shrunkPass.stderr)
+  const shrunkBaseline = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
+  assert.equal(shrunkBaseline.fileLines['lib/legacy.ts'], 460)
+  assert.equal(shrunkBaseline.silentCatches['lib/legacy.ts'], undefined)
+
+  // 5. Commit shrink on main; a diverged feature branch forked before main's shrink still passes against origin/main via merge-base,
+  //    BOTH via `--base origin/main` AND via `pull_request` event payload (`base.sha = mainTipSha`).
+  f.commit('main shrinks legacy file')
+  const mainTipSha = f.git('rev-parse', 'main').trim()
+  f.git('update-ref', 'refs/remotes/origin/main', 'main')
+  f.git('checkout', '-q', '-b', 'feature-diverged', forkSha)
+  f.write('lib/feature.ts', 'export const ok = true\n')
+  f.commit('feature adds clean file')
+  const diverged = f.run(['--base', 'origin/main'])
+  assert.equal(diverged.status, 0, diverged.stderr)
+
+  const prEventFile = join(f.root, '.git', 'pr-diverged-event.json')
+  writeFileSync(prEventFile, JSON.stringify({ pull_request: { base: { sha: mainTipSha } } }))
+  const resolvedPrBase = resolveRatchetBase(f.root, {
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_EVENT_PATH: prEventFile,
+  })
+  assert.equal(resolvedPrBase.missingRequiredBase, false)
+  assert.equal(resolvedPrBase.base, forkSha, 'pull_request must resolve merge-base(HEAD, eventBase)')
+  const divergedPr = f.run([], {
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_EVENT_PATH: prEventFile,
+  })
+  assert.equal(divergedPr.status, 0, divergedPr.stderr)
+
+  // 6. On a pull_request event with unresolvable base SHA, policy fails closed and respects injected env (not global process.env).
+  const badEventFile = join(f.root, '.git', 'bad-pr-event.json')
+  writeFileSync(badEventFile, JSON.stringify({ pull_request: { base: { sha: 'deadbeef'.repeat(5) } } }))
+  f.git('update-ref', '-d', 'refs/remotes/origin/main')
+  const failClosed = f.run([], {
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_EVENT_PATH: badEventFile,
+  })
+  assert.equal(failClosed.status, 1)
+  assert.match(failClosed.stderr, /cannot resolve trusted base commit for pull_request event/)
+  const baseInfo = resolveRatchetBase(f.root, { GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: badEventFile })
+  assert.equal(baseInfo.missingRequiredBase, true)
+
+  // Injected env event path is honored directly without reading global process.env.
+  const injectedFallback = resolveRatchetBase(f.root, { GITHUB_EVENT_PATH: prEventFile })
+  assert.equal(injectedFallback.missingRequiredBase, false)
+  assert.equal(injectedFallback.base, forkSha)
+})
+
+test('auditAntiBloat and summarizeSubsystemHeatmap report subsystem totals accurately', () => {
+  const scan = {
+    thresholds: DEFAULT_THRESHOLDS,
+    filesScanned: 2,
+    durationMs: 1,
+    results: [
+      {
+        file: 'lib/cloud-computer/a.ts',
+        lineCount: 600,
+        exceedsFileCap: true,
+        longFunctions: [{ file: 'lib/cloud-computer/a.ts', name: 'fnA', key: 'lib/cloud-computer/a.ts::fnA', line: 10, lineCount: 150 }],
+        deepFunctions: [{ file: 'lib/cloud-computer/a.ts', name: 'fnA', key: 'lib/cloud-computer/a.ts::fnA', line: 10, maxDepth: 6 }],
+        silentCatches: [{ file: 'lib/cloud-computer/a.ts', line: 20, kind: 'try-empty-catch', invalidReason: false }],
+      },
+      {
+        file: 'app/api/v1/x/route.ts',
+        lineCount: 100,
+        exceedsFileCap: false,
+        longFunctions: [],
+        deepFunctions: [],
+        silentCatches: [
+          { file: 'app/api/v1/x/route.ts', line: 15, kind: 'promise-return-fallback', invalidReason: false },
+          { file: 'app/api/v1/x/route.ts', line: 30, kind: 'try-return-fallback', invalidReason: false },
+        ],
+      },
+    ],
+  }
+  const baseline = buildBaselineFromScan(scan)
+  assert.deepEqual(auditAntiBloat(scan, baseline, baseline), [])
+
+  const heatmap = summarizeSubsystemHeatmap(baseline)
+  assert.equal(heatmap[0].subsystem, 'lib/cloud-computer/')
+  assert.equal(heatmap[0].monolithFiles, 1)
+  assert.equal(heatmap[0].maxFileLines, 600)
+  assert.equal(heatmap[0].longFunctions, 1)
+  assert.equal(heatmap[0].deepFunctions, 1)
+  assert.equal(heatmap[0].silentCatches, 1)
+  assert.equal(heatmap[1].subsystem, 'app/api/v1/')
+  assert.equal(heatmap[1].silentCatches, 2)
+})
+
+test('live Mikka repository passes anti-bloat AST ratchet policy and is wired into package.json and source-checks CI', () => {
+  const { scan, baseline, problems } = runAntiBloatPolicy(REPO_ROOT)
+  assert.deepEqual(problems, [])
+  assert.ok(scan && scan.filesScanned > 1000, `expected > 1000 production files, got ${scan?.filesScanned}`)
+  assert.ok(baseline && Object.keys(baseline.fileLines).length > 0)
+
+  const pkg = JSON.parse(readFileSync(resolve(REPO_ROOT, 'package.json'), 'utf8'))
+  assert.equal(
+    pkg.scripts['check:anti-bloat'],
+    'node scripts/anti-bloat-policy.mjs && node --test scripts/anti-bloat-policy.test.mjs',
+  )
+  assert.ok(pkg.scripts.check.split(' && ').includes('pnpm check:anti-bloat'))
+
+  const workflow = readFileSync(resolve(REPO_ROOT, '.github/workflows/ui-policy.yml'), 'utf8')
+  const sourceChecks = workflow.slice(workflow.indexOf('\n  source-checks:'), workflow.indexOf('\n  daemon-checks:'))
+  assert.match(sourceChecks, /fetch-depth:\s*0/)
+  assert.match(sourceChecks, /run: pnpm check:anti-bloat/)
+})
