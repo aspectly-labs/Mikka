@@ -2,7 +2,7 @@ import { CLIENT_FLAG_KEYS } from '@/lib/feature-flags'
 import { setFlagSource } from '@/lib/analytics/client-source'
 import { installDesktopAnalytics } from './analytics'
 
-export type DesktopFeatures = { flags: Record<string, boolean>; cloudComputer: boolean }
+type DesktopFeatures = { flags: Record<string, boolean>; cloudComputer: boolean }
 export type DesktopPublicConfiguration = { features: DesktopFeatures; daemonPackageName: string }
 const defaults = (): DesktopPublicConfiguration => ({ features: { flags: Object.fromEntries(CLIENT_FLAG_KEYS.map(key => [key, false])), cloudComputer: false }, daemonPackageName: '@aspectlylabs/mikka' })
 let configuration = defaults()
@@ -39,7 +39,7 @@ export function subscribeClientConfiguration(listener: () => void) {
  */
 const CLIENT_FLAG_SET: ReadonlySet<string> = new Set(CLIENT_FLAG_KEYS)
 
-export function snapshotFlag(key: string): boolean | undefined {
+function snapshotFlag(key: string): boolean | undefined {
   return loaded && CLIENT_FLAG_SET.has(key) ? configuration.features.flags[key] : undefined
 }
 

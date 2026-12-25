@@ -6,7 +6,7 @@ import type { MenuItemConstructorOptions } from 'electron'
 import type { DesktopTrayState } from '@mikka/protocol/bridge'
 
 /** Capy lists five recent threads and cuts a title at 48 characters. */
-export const TRAY_THREADS = 5
+const TRAY_THREADS = 5
 const TITLE_MAX = 48
 
 export function trayCopy(locale: string) {

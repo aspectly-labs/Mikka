@@ -196,7 +196,7 @@ export function jsonbSafeNumericExprSql(textExpr: string): string {
 }
 
 /** Regex- and range-guarded double precision cast over an arbitrary JSONB text-extraction SQL expression. */
-export function jsonbSafeDoubleExprSql(textExpr: string): string {
+function jsonbSafeDoubleExprSql(textExpr: string): string {
   const valid = assertValidSqlExpr(textExpr)
   return `CASE WHEN (${valid}) ~ '${JSONB_DOUBLE_PATTERN}' AND pg_input_is_valid((${valid}), 'double precision') THEN (${valid})::double precision ELSE NULL END`
 }

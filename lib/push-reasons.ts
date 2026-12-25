@@ -6,7 +6,7 @@ import type { CoordinatorEventKind, CoordinatorEventTier } from '@/lib/db/schema
  * (docs/design/mobile.md): 需要你决策, 待审阅, 线程完成, 每日简报.
  */
 export type PushReason = 'decide' | 'review' | 'finished' | 'briefing'
-export const PUSH_REASONS: readonly PushReason[] = ['decide', 'review', 'finished', 'briefing']
+const PUSH_REASONS: readonly PushReason[] = ['decide', 'review', 'finished', 'briefing']
 
 /** An event the turn answered; its run and task, when it has them, say where a push about it opens (2026-11-07). */
 export interface InboxEvent { kind: CoordinatorEventKind; tier: CoordinatorEventTier | null; runId?: string | null; issueId?: string | null }

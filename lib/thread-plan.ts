@@ -8,7 +8,7 @@
  */
 import { threadStepKind } from './issue-run-conversation'
 
-export type ThreadPlanStatus = 'pending' | 'in_progress' | 'completed'
+type ThreadPlanStatus = 'pending' | 'in_progress' | 'completed'
 export type ThreadPlanItem = { id: string; text: string; status: ThreadPlanStatus }
 
 const MAX_ITEMS = 50

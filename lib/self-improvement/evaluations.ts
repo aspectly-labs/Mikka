@@ -19,13 +19,13 @@ const settingsSchema = z.object({ harness: z.string().trim().min(1), model: z.st
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), fixtureDigest: z.string().regex(/^[a-f0-9]{64}$/),
   verifyCommand: z.literal(REPORT_BENCHMARK.verifyCommand) }).strict()
 export type EvaluationSettings = z.infer<typeof settingsSchema>
-export type BenchmarkAssignment = EvaluationSettings & { sourceCommit:string; benchmarkDigest:string; caseId:string }
-export function assertBenchmarkExecution(execution:unknown, expected:BenchmarkAssignment):void {
+type BenchmarkAssignment = EvaluationSettings & { sourceCommit:string; benchmarkDigest:string; caseId:string }
+function assertBenchmarkExecution(execution:unknown, expected:BenchmarkAssignment):void {
   const {model,...settings}=expected
   if (digest(execution)!==digest({...settings,requestedModel:model,observedModel:model})) throw new ImprovementError('sourceMismatch')
 }
 type Authorize = (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>
-export type BenchmarkSourceRun = CurrentSkillRun & { userId: string; deviceId: string; report: { sourceCommit?: string }; harness: string }
+type BenchmarkSourceRun = CurrentSkillRun & { userId: string; deviceId: string; report: { sourceCommit?: string }; harness: string }
 export type EvaluationDependencies = {
   authorize: Authorize
   /** Production acquires tenant/resource authority before benchmark APP locks. */

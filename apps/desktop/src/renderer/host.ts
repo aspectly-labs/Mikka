@@ -5,10 +5,10 @@ export type DesktopSession = {
   /** Public database id for approval-cache isolation; never a session token. */
   session: { id: string }
 }
-export type DesktopSignIn = { provider?: 'google' | 'github'; mode?: 'sign-in' | 'sign-up'; next: string; locale: 'zh-CN' | 'en'; addAccount?: boolean }
+type DesktopSignIn = { provider?: 'google' | 'github'; mode?: 'sign-in' | 'sign-up'; next: string; locale: 'zh-CN' | 'en'; addAccount?: boolean }
 export type DesktopLiveEvent = { id: string; type: 'open' | 'message' | 'close' | 'error'; data?: string }
 export type DesktopViewerEvent = { id: string; type: 'open' | 'message' | 'close' | 'error'; data?: Uint8Array }
-export interface RendererHost {
+interface RendererHost {
   session(): Promise<DesktopSession | null>
   signIn(input: DesktopSignIn): Promise<void>
   signInEmail(input: { email: string; password: string }): Promise<{ code?: string; status?: number } | null>

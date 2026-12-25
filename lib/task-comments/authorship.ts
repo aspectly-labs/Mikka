@@ -16,10 +16,6 @@ function checkAttachments(value: unknown) {
 type CommentThread = { author: string; authorUserId?: string; messages: Map<string, CommentMessage> }
 export type CommentAuthorshipSnapshot = Map<string, CommentThread>
 
-export function persistedCommentAuthorMatches(persisted: string | null, message: string | undefined) {
-  return persisted === (message ?? null)
-}
-
 export function snapshotCommentAuthorship(doc: Y.Doc): CommentAuthorshipSnapshot {
   const snapshot: CommentAuthorshipSnapshot = new Map()
   for (const [threadId, thread] of doc.getMap<Y.Map<unknown>>('threads')) {

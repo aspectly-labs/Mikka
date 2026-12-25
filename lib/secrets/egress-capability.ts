@@ -59,7 +59,6 @@ const claimsSchema = z.object({
   expiresAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 }).strict()
 export type EgressCapabilityClaims = z.infer<typeof claimsSchema>
-export type ProtectedHttpConfig = SecretHttpPolicy
 
 function key(env: Environment): Buffer {
   try { return createHmac('sha256', secretsKey(env)).update(KEY_DOMAIN).digest() }

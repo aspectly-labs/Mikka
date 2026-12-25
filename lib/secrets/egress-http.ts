@@ -10,7 +10,7 @@ import { egressError, openEgressCapability, type EgressCapabilityBinding, type E
 
 export const EGRESS_MAX_REQUEST_BYTES = 512 * 1024
 export const EGRESS_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
-export const EGRESS_TIMEOUT_MS = 20_000
+const EGRESS_TIMEOUT_MS = 20_000
 const MAX_HEADER_BYTES = 16 * 1024
 const MAX_CONCURRENT_REQUESTS = 32
 let activeRequests = 0

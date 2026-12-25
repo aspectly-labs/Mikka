@@ -3,10 +3,7 @@
  * 个人 · an untitled connections & compute group · Agent · 工作区 (as Capy's).
  * The sidebar, URL parsing and the page bodies all read this single source of truth.
  */
-export type SettingsGroup = 'personal' | 'compute' | 'agent' | 'review' | 'workspace'
-
-/** `compute` has no title in the sidebar, only a divider (Capy, Cursor, Devin). */
-export const SETTINGS_GROUPS = ['personal', 'compute', 'agent', 'review', 'workspace'] as const satisfies readonly SettingsGroup[]
+type SettingsGroup = 'personal' | 'compute' | 'agent' | 'review' | 'workspace'
 
 export type SettingsSectionId =
   | 'preferences' | 'appearance' | 'account' | 'security' | 'notifications' | 'shortcuts' | 'privacy'
@@ -248,7 +245,7 @@ export type SettingsVisibility = {
 }
 
 /** One place decides whether a section is listed. The sidebar and search both ask this. */
-export function settingsSectionShown(section: SettingsSectionDef, { admin, personal = false, billing = true, cloudAdmin = false, organization = true, memory = false }: SettingsVisibility): boolean {
+function settingsSectionShown(section: SettingsSectionDef, { admin, personal = false, billing = true, cloudAdmin = false, organization = true, memory = false }: SettingsVisibility): boolean {
   if (SETTINGS_SECTION_STATUS[section.id] !== 'available' || section.sidebar === false) return false
   if (section.adminOnly && !admin) return false
   if (personal && TEAM_ONLY_SECTIONS.has(section.id)) return false

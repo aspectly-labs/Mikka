@@ -13,7 +13,7 @@ export type RunAppScope = { userId: string; botId: string | null; runId: string;
 /** Up to this many of a toolkit's tools are listed on its entry. */
 export const MAX_RUN_APP_TOOLS = 100
 const MAX_SCHEMA_CHARS = 60_000
-export const RUN_APP_ACCOUNT_FIELD = 'mikka_account_id'
+const RUN_APP_ACCOUNT_FIELD = 'mikka_account_id'
 const accountDescription = 'Optional Mikka connected-account id for this service. Use an authorized id from list_app_tools or the accounts list in an integrationAccountSelectionRequired response; never guess an id. Omit for the sole/default account. Ask the person when the intended account is unclear. This selector is not sent to the provider.'
 const accountSchema = { type: 'string', minLength: 1, maxLength: 255, description: accountDescription }
 type AccountMetadata = { accountId: string | null; accounts: readonly { id: string; alias: string | null }[] }

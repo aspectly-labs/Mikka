@@ -39,7 +39,7 @@ export interface DeviceSettingsDetail {
   migration: DeviceMigrationCapability
 }
 
-export interface DeviceCheckpoint {
+interface DeviceCheckpoint {
   runId: string
   kind: 'repository'
   baseCommit: string

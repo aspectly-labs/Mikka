@@ -26,7 +26,7 @@ export type RunLocation = 'cloud' | 'local'
  * gateway (decision 2026-11-15-2000). It is never a candidate in 优先使用的模型; a
  * thread gets it only when its chat chose it or someone named it. */
 /** A credential the person connected: what 优先使用的模型 and the candidates list. */
-export type CredentialSource = { kind: 'subscription'; connectionId: string } | { kind: 'api_key'; keyId: string }
+type CredentialSource = { kind: 'subscription'; connectionId: string } | { kind: 'api_key'; keyId: string }
 export type EntrySource = CredentialSource | { kind: 'credits' }
 
 /** The credential an entry names: a subscription connection, an API key, or Mikka 额度. */
@@ -264,7 +264,7 @@ export function planDispatch(input: {
  * untouched list puts Claude Code's opus first. It matches reported model ids
  * and names; a model nothing reported is never added.
  */
-export const DEFAULT_ORDER_PREFERENCE: readonly { harness: OrderHarness; words: readonly string[] }[] = [
+const DEFAULT_ORDER_PREFERENCE: readonly { harness: OrderHarness; words: readonly string[] }[] = [
   { harness: 'claude_code', words: ['opus'] },
 ]
 

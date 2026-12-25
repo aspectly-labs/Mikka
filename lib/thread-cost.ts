@@ -3,7 +3,7 @@ import { readOwnedThread } from './thread-lifecycle-owner'
 import { CLOUDFLARE_LEGACY_PRICE_VERSION, machineHourlyMicroUsd, machineSkuGeometry, machineSkuListPrice, parseMachineLedgerLabel, parseMachineSku, type MachineProvider, type MachineSku, type MachineListPrice } from './cloud-computer/machine-pricing'
 import { THREAD_COST_GROUPINGS, type ThreadCostGrouping } from './thread-cost-grouping'
 
-export { THREAD_COST_GROUPINGS, type ThreadCostGrouping }
+export type { ThreadCostGrouping }
 
 /**
  * A thread's cost (#2934 item 4): every model receipt and machine charge of the

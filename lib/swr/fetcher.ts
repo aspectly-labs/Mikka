@@ -2,7 +2,7 @@ import { isSnapshotReadFetcher, snapshotReadFetcher } from './read-observer'
 
 declare const KEYED_FETCHER_BRAND: unique symbol
 
-export type SwrTupleKey = readonly [string, ...unknown[]]
+type SwrTupleKey = readonly [string, ...unknown[]]
 export type SwrKey = string | SwrTupleKey
 
 /**

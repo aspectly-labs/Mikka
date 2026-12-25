@@ -8,7 +8,7 @@ const CACHE_TTL_MS = 60 * 60 * 1000
 const CACHE_MAX = 200
 const USER_MAX = 2000
 export type AuthorizeSearch = (ctx: SearchContext) => boolean | Promise<boolean>
-export const allowAllSearch: AuthorizeSearch = () => true
+const allowAllSearch: AuthorizeSearch = () => true
 
 type ConsumeWebRate = (userId: string, now: number, signal: AbortSignal) => Promise<boolean>
 const persistentWebRate: ConsumeWebRate = async (userId, now, signal) => {

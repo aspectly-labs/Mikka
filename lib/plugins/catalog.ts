@@ -46,7 +46,7 @@ export type ToolkitLister = (query: { sort_by: 'usage'; limit: number; cursor?: 
 /** A toolkit's own detail record (`composio.getClient().toolkits.retrieve`). */
 export type ToolkitRetriever = (slug: string) => Promise<RawToolkit>
 
-export const SECTION_SIZE = 12
+const SECTION_SIZE = 12
 const PAGE_LIMIT = 1000
 const MAX_PAGES = 10
 const CACHE_MS = 60 * 60 * 1000
@@ -104,7 +104,7 @@ export function suggestedConnectApps(catalog: Pick<StoreCatalog, 'apps' | 'popul
   return picked
 }
 
-export async function fetchStoreCatalog(list: ToolkitLister): Promise<StoreCatalog> {
+async function fetchStoreCatalog(list: ToolkitLister): Promise<StoreCatalog> {
   const apps: StoreApp[] = []
   const seen = new Set<string>()
   let cursor: string | undefined
