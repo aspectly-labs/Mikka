@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { artifactStorage, deleteArtifactObject, getArtifactObjectBytes, presignArtifactGet, presignArtifactPut, putArtifactObject } from './storage'
 
 test('cloud production requires object storage on an explicit deployment stage', t => {
-  const keys = ['MIKKA_DEPLOYMENT_STAGE', 'VERCEL_ENV', 'MIKKA_EDITION', 'S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_REGION', 'R2_ACCOUNT_ID', 'CLOUDFLARE_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY'] as const
+  const keys = ['MIKKA_DEPLOYMENT_STAGE', 'VERCEL_ENV', 'MIKKA_EDITION', 'S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_REGION', 'R2_ACCOUNT_ID', 'CLOUDFLARE_ACCOUNT_ID', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_TASK_WORKSPACES_ACCESS_KEY_ID', 'R2_TASK_WORKSPACES_SECRET_ACCESS_KEY', 'R2_TASK_WORKSPACES_BUCKET'] as const
   const saved = keys.map(key => process.env[key])
   keys.forEach(key => { delete process.env[key] })
   t.after(() => keys.forEach((key, index) => { if (saved[index] === undefined) delete process.env[key]; else process.env[key] = saved[index] }))
@@ -17,6 +17,10 @@ test('cloud production requires object storage on an explicit deployment stage',
   process.env.MIKKA_DEPLOYMENT_STAGE = 'preview'
   process.env.VERCEL_ENV = 'production'
   assert.equal(artifactStorage(), 'inline')
+  assert.equal(artifactStorage('task-workspaces'), 'inline')
+  Object.assign(process.env, { R2_ACCOUNT_ID: 'test-account', R2_TASK_WORKSPACES_ACCESS_KEY_ID: 'test-key', R2_TASK_WORKSPACES_SECRET_ACCESS_KEY: 'test-secret' })
+  assert.equal(artifactStorage('task-workspaces'), 'r2', 'dedicated workspace storage does not require an ordinary artifacts bucket')
+  assert.equal(artifactStorage(), 'inline', 'ordinary artifacts need not use the workspace bucket')
   process.env.MIKKA_DEPLOYMENT_STAGE = 'prod'
   assert.throws(() => artifactStorage(), /MIKKA_DEPLOYMENT_STAGE_INVALID/)
 })

@@ -6,7 +6,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
-import { deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
+import { artifactStorage, deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
 import { readWorkspaceArchiveHead } from './task-workspace-archive-head'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '@mikka/protocol/task-workspace-storage'
@@ -22,6 +22,9 @@ const fenceSchema = z.object({ runId: uuid, epoch: z.number().int().positive().m
 export type TaskWorkspaceArchiveScope = z.infer<typeof scopeSchema>
 export type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
 export type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
+
+/** Both compute providers consult the same archive storage capability. */
+export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
 
 function scopeParts(scope: TaskWorkspaceArchiveScope) {
   const { ownerId, workspaceId, issueId, repositoryKey } = scopeSchema.parse(scope)

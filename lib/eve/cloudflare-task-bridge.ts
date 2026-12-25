@@ -2,7 +2,7 @@ import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { portableTaskWorkspaceReceiptSchema } from '@mikka/protocol/device'
-import { checkedWorkspaceStream } from '../cloud-computer/e2b-task-workspace-archive'
+import { openVerifiedWorkspaceArchive } from '../cloud-computer/verified-workspace-archive'
 import type { loadTaskWorkspaceArchive } from '../cloud-computer/task-workspace-archive-store'
 import type { Masker } from '../secrets/mask'
 import { releaseGrant, withSponsoredTaskGrant, type TaskMachineActor } from '../cloud-computer/sponsored-task'
@@ -160,10 +160,8 @@ export async function captureOwnedCloudflareTaskWorkspace(pool: Pool, actor: Tas
       if (!body) throw Error('Cloudflare task workspace archive is unavailable')
       return body
     }
-    const reader = checkedWorkspaceStream(await read(), receipt, mask).getReader()
-    try { while (!(await reader.read()).done) { /* verify the sealed source first */ } }
-    finally { await reader.cancel().catch(() => undefined) }
-    return { manifest: { id, ...receipt }, stream: await read(), dispose }
+    const stream = await openVerifiedWorkspaceArchive(read, receipt, mask)
+    return { manifest: { id, ...receipt }, stream, dispose }
   } catch (error) {
     await dispose().catch(() => undefined)
     throw error
