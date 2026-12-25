@@ -22,7 +22,7 @@ test('device_project_checkouts migration retains cascading purge on owned device
   const deviceId = randomUUID()
   await database.query('insert into devices(id,"ownerId",name,kind) values($1,$2,$3,$4)', [deviceId, memberId, 'Fixture device', 'local'])
   await database.query(
-    'insert into device_project_checkouts("userId","deviceId","workspaceId","projectId",root) values($1,$2,$3,$4,$5)',
+    'insert into device_project_checkouts("ownerId","deviceId","workspaceId","projectId",root) values($1,$2,$3,$4,$5)',
     [memberId, deviceId, workspaceId, projectId, '/example/one'],
   )
   assert.equal((await database.query('select 1 from device_project_checkouts where "deviceId"=$1', [deviceId])).rowCount, 1)

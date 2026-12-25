@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
-import { before, beforeEach, mock, test } from 'node:test'
+import { after, before, beforeEach, mock, test } from 'node:test'
 import { HOSTED_API_FLOOR, HOSTED_API_VERSION } from '@mikka/protocol/version'
 import { withBasePath } from '@/lib/base-path'
 import { DEFAULT_CREDIT_CONVERSION, deriveMachineSkuCatalog } from '@/lib/billing/catalog-client'
 import { verifyStripeSignature } from '@/lib/billing/stripe'
+import { CloudServiceError } from '@/lib/cloud-services/errors'
 import { GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE } from '@/lib/github/personal-connection-contract'
 import {
   API_FLOOR_HEADER,
@@ -14,6 +15,12 @@ import {
 } from '@/lib/primitives/define-route'
 import { isMikkaErrorContract, type MikkaErrorContract } from '@/lib/primitives/error-contract'
 import { SLACK_SETTINGS_RETURN_COOKIE } from '@/lib/slack/browser-return'
+import {
+  SLACK_CALLBACK_PATH,
+  SLACK_INSTALL_RETURN_PATH,
+  SLACK_SCOPES,
+  SLACK_STATE_COOKIE,
+} from '@/lib/slack/install-provider'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
 
@@ -25,9 +32,7 @@ const STRIPE_SECRET = 'synthetic_stripe_webhook_secret_canary'
 const SECRET_CANARY = 'synthetic_oauth_secret_canary_999'
 const SLACK_HANDOFF = 'h'.repeat(43)
 const SLACK_OAUTH_STATE = 'o'.repeat(43)
-const SLACK_STATE_COOKIE = 'mikka-slack-install'
-const SLACK_CALLBACK_PATH = withBasePath('/api/integrations/slack/callback')
-const SLACK_RETURN_PATH = withBasePath('/?section=plugins&app=slack&installation=failed')
+const SLACK_RETURN_PATH = SLACK_INSTALL_RETURN_PATH
 
 type MockUser = {
   id: string
@@ -58,12 +63,6 @@ let billingMutateFailure: Error | null = null
 let githubCloud = false
 let githubPersistedAccountId: string | null = '4242'
 let githubDisconnectCalls: Array<{ viewerId: string; githubAccountId?: string }> = []
-let githubAuthResult: { userId: string; githubAccountId: string; installations: string[]; repositories: unknown[] } = {
-  userId: 'user-1',
-  githubAccountId: '4242',
-  installations: ['100'],
-  repositories: [{ fullName: 'aspectly-labs/Mikka', name: 'Mikka', private: false }],
-}
 let githubCloudInstallUrl: string | null = null
 let githubCloudInstallError: Error | null = null
 let githubAppConfigSlug: string | null = 'mikka-github'
@@ -75,8 +74,6 @@ let githubToolsCatalogue: Record<string, unknown> = {
   truncated: false,
   tools: [{ name: 'get_file_contents', displayName: 'Get file contents', readOnly: true }],
 }
-let slackConfigured = true
-let slackAuthorizeUrlOverride: string | null = null
 let slackMemberRole: 'admin' | 'member' | null = 'admin'
 let slackUninstallOk = true
 let slackStartInstallCalls = 0
@@ -87,17 +84,16 @@ let slackAcceptedInstalls: string[] = []
 let slackStates = new Map<string, 'handoff' | 'oauth'>()
 let cookieJar = new Map<string, string>()
 
-class MockGitHubAccessError extends Error {
-  constructor(readonly code: string, readonly status: number) {
-    super(code)
-  }
+const savedEnv = {
+  SLACK_APP_ID: process.env.SLACK_APP_ID,
+  SLACK_CLIENT_ID: process.env.SLACK_CLIENT_ID,
+  SLACK_CLIENT_SECRET: process.env.SLACK_CLIENT_SECRET,
+  BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
+  MIKKA_EDITION: process.env.MIKKA_EDITION,
+  GITHUB_APP_ID: process.env.GITHUB_APP_ID,
+  GITHUB_APP_SLUG: process.env.GITHUB_APP_SLUG,
 }
-
-class MockCloudServiceError extends Error {
-  constructor(readonly code: string) {
-    super(code)
-  }
-}
+const realFetch = globalThis.fetch
 
 function makeHumanSession(userId = 'user-1', sessionId = 'sess-human-1'): MockSession {
   return {
@@ -303,36 +299,20 @@ before(async () => {
     namedExports: { readBudgetRunLabels: async () => [] },
   })
 
-  mock.module('@/lib/cloud-services/errors', {
+  mock.module('@/lib/cloud-services/runtime', {
     namedExports: {
-      CloudServiceError: MockCloudServiceError,
-      cloudErrorStatus: (code: string) => (code === 'cloud_access_denied' ? 403 : 503),
-    },
-  })
-
-  mock.module('@/lib/github/user-access', {
-    namedExports: {
-      GitHubAccessError: MockGitHubAccessError,
-      listAuthorizedRepositories: async () => ({
-        ...githubAuthResult,
-        token: SECRET_CANARY,
-      }),
-    },
-  })
-
-  mock.module('@/lib/github/cloud', {
-    namedExports: {
-      useCloudGitHub: async () => githubCloud,
-      beginCloudGitHubInstallation: async () => {
+      cloudRequest: async () => {
         if (githubCloudInstallError) throw githubCloudInstallError
-        return githubCloudInstallUrl
+        return Response.json({ url: githubCloudInstallUrl })
       },
     },
   })
 
-  mock.module('@/lib/github/app-config', {
+  mock.module(new URL('../lib/github/app-config.ts', import.meta.url).href, {
     namedExports: {
       readGitHubAppConfig: async () => ({
+        source: 'environment',
+        id: '777',
         slug: githubAppConfigSlug,
         clientId: 'gh_client_fixture',
         clientSecret: SECRET_CANARY,
@@ -340,13 +320,17 @@ before(async () => {
     },
   })
 
-  mock.module('@/lib/github/connection', {
+  mock.module(new URL('../lib/github/connection.ts', import.meta.url).href, {
     namedExports: {
       GITHUB_CONNECT_COOKIE: 'mikka-github-connect',
       GITHUB_CALLBACK_PATH: withBasePath('/api/auth/callback/github'),
       githubConnection: async () =>
         githubPersistedAccountId
           ? { githubAccountId: githubPersistedAccountId, githubLogin: 'octocat', accessToken: SECRET_CANARY }
+          : null,
+      githubConnectionToken: async () =>
+        githubPersistedAccountId
+          ? { token: SECRET_CANARY, githubAccountId: githubPersistedAccountId, expiresAt: null }
           : null,
       githubConnectConfigured: async () => true,
       disconnectGitHub: async (viewerId: string, githubAccountId?: string) => {
@@ -393,7 +377,14 @@ before(async () => {
 
   mock.module('@/lib/db', {
     namedExports: {
-      pool: { query: async () => ({ rows: [], rowCount: 0 }) },
+      pool: {
+        query: async (sql: string) => {
+          if (sql.includes('cloud_service_bindings') && (githubCloud || githubCloudInstallUrl !== null || githubCloudInstallError !== null)) {
+            return { rows: [{ revoked: false, scopes: ['github'] }], rowCount: 1 }
+          }
+          return { rows: [], rowCount: 0 }
+        },
+      },
     },
   })
 
@@ -420,20 +411,49 @@ before(async () => {
     },
   })
 
-  mock.module('@/lib/slack/install-provider', {
-    namedExports: {
-      SLACK_STATE_COOKIE,
-      SLACK_CALLBACK_PATH,
-      SLACK_INSTALL_RETURN_PATH: SLACK_RETURN_PATH,
-      installPlatform: () => (slackConfigured ? { appId: 'A123456', clientId: 'c1', secret: SECRET_CANARY, redirect: ORIGIN + SLACK_CALLBACK_PATH } : null),
-      selectableSlackChannel: (v: unknown) => typeof v === 'string' && /^[CG][A-Z0-9]{1,40}$/.test(v),
-      slackChannels: async () => [{ id: 'C12345', name: 'general' }],
-      uninstallSlack: async () => slackUninstallOk,
-      authorizeSlack: (_platform: unknown, state: string) =>
-        slackAuthorizeUrlOverride ?? `https://slack.com/oauth/v2/authorize?state=${state}`,
-      redeemSlackCode: async () => ({ appId: 'A123456', teamId: 'T123', teamName: 'Acme', slackUserId: 'U1', botUserId: 'UBOT', credential: { token: SECRET_CANARY, refresh: null, expires: null }, scopes: [] }),
-    },
-  })
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
+    if (url.origin === 'https://api.github.com') {
+      if (url.pathname === '/user') return Response.json({ id: 4242, login: 'octocat' })
+      if (url.pathname === '/user/installations') return Response.json({ installations: [{ id: 100, app_id: 777 }] })
+      if (url.pathname === '/user/installations/100/repositories') {
+        return Response.json({
+          repositories: [
+            { id: 91, full_name: 'aspectly-labs/Mikka', html_url: 'https://github.com/aspectly-labs/Mikka', private: false },
+          ],
+        })
+      }
+      return new Response('not found', { status: 404 })
+    }
+    if (url.origin === 'https://slack.com') {
+      if (url.pathname === '/api/users.conversations') {
+        return Response.json({
+          ok: true,
+          channels: [{ id: 'C12345', name: 'general', is_archived: false, is_ext_shared: false }],
+        })
+      }
+      if (url.pathname === '/api/oauth.v2.access') {
+        return Response.json({
+          ok: true,
+          app_id: 'A123456',
+          token_type: 'bot',
+          is_enterprise_install: false,
+          team: { id: 'T123', name: 'Acme' },
+          authed_user: { id: 'U1' },
+          bot_user_id: 'UBOT',
+          access_token: SECRET_CANARY,
+          scope: SLACK_SCOPES.join(','),
+        })
+      }
+      if (url.pathname === '/api/auth.test') {
+        return Response.json({ ok: true, team_id: 'T123', user_id: 'UBOT', bot_id: 'B123' })
+      }
+      if (url.pathname === '/api/apps.uninstall') {
+        return Response.json({ ok: slackUninstallOk })
+      }
+    }
+    throw new Error(`Unexpected outbound fetch in stripe-billing-integrations.test.ts: ${url.href}`)
+  }) as typeof fetch
 
   mock.module('@/lib/slack/installation-store', {
     namedExports: {
@@ -505,7 +525,22 @@ before(async () => {
   ])
 })
 
+after(() => {
+  globalThis.fetch = realFetch
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }
+})
+
 beforeEach(() => {
+  process.env.SLACK_APP_ID = 'A123456'
+  process.env.SLACK_CLIENT_ID = 'c1'
+  process.env.SLACK_CLIENT_SECRET = SECRET_CANARY
+  process.env.BETTER_AUTH_URL = ORIGIN
+  process.env.MIKKA_EDITION = 'community'
+  process.env.GITHUB_APP_ID = '777'
+  process.env.GITHUB_APP_SLUG = 'mikka-github'
   currentSession = makeHumanSession()
   webhookSecret = STRIPE_SECRET
   catalogFailure = null
@@ -520,12 +555,6 @@ beforeEach(() => {
   githubCloud = false
   githubPersistedAccountId = '4242'
   githubDisconnectCalls = []
-  githubAuthResult = {
-    userId: 'user-1',
-    githubAccountId: '4242',
-    installations: ['100'],
-    repositories: [{ fullName: 'aspectly-labs/Mikka', name: 'Mikka', private: false }],
-  }
   githubCloudInstallUrl = null
   githubCloudInstallError = null
   githubAppConfigSlug = 'mikka-github'
@@ -537,8 +566,6 @@ beforeEach(() => {
     truncated: false,
     tools: [{ name: 'get_file_contents', displayName: 'Get file contents', readOnly: true }],
   }
-  slackConfigured = true
-  slackAuthorizeUrlOverride = null
   slackMemberRole = 'admin'
   slackUninstallOk = true
   slackStartInstallCalls = 0
@@ -891,7 +918,7 @@ test('GitHub OAuth connect, install redirect, and tools routes enforce URL safet
   await assertCanonicalError(installOpenRedirect, 503, 'UPSTREAM_UNAVAILABLE')
   githubCloudInstallUrl = null
 
-  githubCloudInstallError = new MockCloudServiceError('cloud_access_denied')
+  githubCloudInstallError = new CloudServiceError('cloud_access_denied')
   const installCloudErr = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install`))
   const cloudContract = await assertCanonicalError(installCloudErr, 403, 'WORKSPACE_ACCESS_DENIED')
   assert.equal(cloudContract.sourceCode, 'cloud_access_denied')
@@ -1071,14 +1098,14 @@ test('Slack API, connect, and callback routes enforce Zod schemas, stateless non
   assert.equal(dupSlackIntent.headers.get('referrer-policy'), 'no-referrer')
   assert.equal(new URL(dupSlackIntent.headers.get('location')!).pathname + new URL(dupSlackIntent.headers.get('location')!).search, SLACK_RETURN_PATH)
 
-  slackAuthorizeUrlOverride = 'https://evil.example/oauth/v2/authorize'
+  delete process.env.SLACK_APP_ID
   slackStates.set(SLACK_HANDOFF, 'handoff')
-  const untrustedSlackAuth = await slackConnectRoute.GET(
+  const unconfiguredSlackAuth = await slackConnectRoute.GET(
     new Request(`${ORIGIN}/api/integrations/slack/connect?intent=${SLACK_HANDOFF}&settings=integrations`),
   )
-  assert.equal(untrustedSlackAuth.status, 307)
-  assert.equal(new URL(untrustedSlackAuth.headers.get('location')!).origin, ORIGIN)
-  slackAuthorizeUrlOverride = null
+  assert.equal(unconfiguredSlackAuth.status, 307)
+  assert.equal(new URL(unconfiguredSlackAuth.headers.get('location')!).origin, ORIGIN)
+  process.env.SLACK_APP_ID = 'A123456'
 
   // Valid Slack connect -> callback end-to-end with real defineRoute headers and cookie clearing
   slackStates.set(SLACK_HANDOFF, 'handoff')
