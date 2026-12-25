@@ -259,17 +259,7 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
           ...(provision && provision.requested !== compute.size
             ? { requestedSize: provision.requested, sizeReason: compute.size !== provision.size ? 'plan_limit' : provision.adjusted ?? undefined } : {}) }
       } else {
-        if (planLimit && compute.provider === 'e2b') {
-          const { sizedTaskTemplate } = await import('../secrets/e2b-runtime')
-          const { E2BKeyError } = await import('../secrets/flag')
-          try { sizedTaskTemplate(target.harness, compute.size, runtimeEnv(), true) }
-          catch (error) {
-            if (!(error instanceof E2BKeyError)) throw error
-            throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true, { cause: error })
-          }
-          frozen.taskCompute = { ...compute, requireVerifiedHardware: true }
-        }
-        if (!await hasE2BRuntimeCredential(client, actor.userId)) throw new TaskProviderAdmissionUnavailable('e2b', frozen.allowLocalRecovery === true)
+        frozen.taskCompute = await verifyE2bTaskPlacement(client, actor.userId, target.harness, compute, planLimit, frozen.allowLocalRecovery === true)
       }
     } else if (sponsored) {
       throw new ComputerError(409, 'Cloudflare coding task requires a repository.')
@@ -316,4 +306,20 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     if (!existing) await client.query('COMMIT')
     return { runId }
   } catch (error) { if (!existing) await client.query('ROLLBACK'); if (error instanceof ExecutionIdentityError) throw Object.assign(new ComputerError(409, 'Execution identity or resource unavailable'), { cause: error }); throw error } finally { if (!existing) client.release() }
+}
+
+async function verifyE2bTaskPlacement(client: PoolClient, ownerId: string, harness: string, compute: NonNullable<ReturnType<typeof taskComputeSku>>, planLimit: Exclude<Awaited<ReturnType<typeof taskMachinePlanLimit>>, null>, allowLocalRecovery: boolean): Promise<NonNullable<ReturnType<typeof taskComputeSku>> & { requireVerifiedHardware?: true }> {
+  let verified: NonNullable<ReturnType<typeof taskComputeSku>> & { requireVerifiedHardware?: true } = compute
+  if (planLimit && compute.provider === 'e2b') {
+    const { sizedTaskTemplate } = await import('../secrets/e2b-runtime')
+    const { E2BKeyError } = await import('../secrets/flag')
+    try { sizedTaskTemplate(harness, compute.size, runtimeEnv(), true) }
+    catch (error) {
+      if (!(error instanceof E2BKeyError)) throw error
+      throw new TaskProviderAdmissionUnavailable('e2b', allowLocalRecovery, { cause: error })
+    }
+    verified = { ...compute, requireVerifiedHardware: true }
+  }
+  if (!await hasE2BRuntimeCredential(client, ownerId)) throw new TaskProviderAdmissionUnavailable('e2b', allowLocalRecovery)
+  return verified
 }

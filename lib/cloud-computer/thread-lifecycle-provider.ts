@@ -4,19 +4,16 @@ import { isCloudEdition } from '@/lib/edition'
 import { createPrepaidE2B, releaseInterruptedE2BCreation, E2B_TIMEOUT_REQUEST_BUDGET_MS, e2bCreationTimeout, verifyE2BAllocation,
   prepareE2BProviderTime, isLegacyE2BThreadAllocation, recordE2BComputeSnapshot, e2bSnapshotCompute } from './e2b-compute-billing'
 import { bindE2BResource, e2bCreateAccount, e2bResourceAccount } from '@/lib/secrets/e2b-resource'
-import { NotFoundError, Sandbox, SandboxNotFoundError } from 'e2b'
+import { Sandbox } from 'e2b'
 import { environmentSnapshotScope, withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { E2BKeyError } from '@/lib/secrets/flag'
-import { readEnv, runtimeEnv, type EnvMap } from '@/lib/env/server'
+import { runtimeEnv, type EnvMap } from '@/lib/env/server'
+import { e2bApiOptions, findUniqueE2bSandbox, isE2bSandboxGone, type E2bCreatedSandbox, type E2bProviderInfo } from './machine-types'
 
-const options = (apiKey: string) => ({
-  apiKey,
-  proxy: readEnv('HTTPS_PROXY') ?? readEnv('https_proxy'),
-  requestTimeoutMs: 15_000,
-})
+const options = (apiKey: string) => e2bApiOptions(apiKey, { requestTimeoutMs: 15_000 })
 
-export type ThreadProviderInfo = { state: 'running' | 'paused' | 'missing'; endAt: number | null }
-export type ThreadCreatedSandbox = { sandboxId: string; state: 'running' | 'paused'; startedAt: number; endAt: number | null }
+export type ThreadProviderInfo = E2bProviderInfo
+export type ThreadCreatedSandbox = E2bCreatedSandbox
 export type ThreadSnapshotInfo = { snapshotId: string; names: string[] }
 
 /** A kill switch, not a feature flag branch: snapshots become reachable only
@@ -45,18 +42,16 @@ const filesystemSnapshotUnavailable = (error: unknown) => {
 export const threadLifecycleProvider = {
   async findCreated(runId: string, workspaceId: string, operationId: string, ownerId: string): Promise<ThreadCreatedSandbox | null> {
     if (await releaseInterruptedE2BCreation(ownerId, operationId)) return null
-    const metadata = { application: 'mikka-thread', workspaceId, runId, operationId }
     const account = await e2bResourceAccount(ownerId, 'operation', operationId)
-    const pages = Sandbox.list({ ...options(account.apiKey), limit: 2, query: { metadata, state: ['running', 'paused'] } })
-    const found = await pages.nextItems()
-    // An allocation is unique to the persisted operation. Ambiguous, partial
-    // or mismatched results require reconciliation; none authorizes a kill.
-    if (found.length > 1 || pages.hasNext || found.some(item => Object.entries(metadata).some(([key, value]) => item.metadata[key] !== value)))
-      throw new Error('Thread allocation identity unavailable')
-    const item = found[0]
-    if (!item) return null
     const prepared = options(account.apiKey)
-    let state = item.state
+    const lookup = await findUniqueE2bSandbox(
+      { application: 'mikka-thread', workspaceId, runId, operationId },
+      prepared,
+      () => new Error('Thread allocation identity unavailable'),
+    )
+    if (lookup.kind === 'missing') return null
+    const item = lookup.sandbox
+    let state: 'running' | 'paused' = item.state
     if (await isLegacyE2BThreadAllocation(ownerId, workspaceId, runId, operationId, account.scope, item)) {
       if (state === 'running') {
         // An installation-owned historical sandbox must stop using compute
@@ -69,16 +64,18 @@ export const threadLifecycleProvider = {
       await verifyE2BAllocation(ownerId, operationId, item.sandboxId, prepared, item)
     }
     await bindE2BResource(ownerId, 'sandbox', item.sandboxId, account.scope)
-    return { sandboxId: item.sandboxId, state, startedAt: item.startedAt.getTime(),
-      endAt: state === 'paused' ? null : item.endAt.getTime() }
+    return state === 'paused'
+      ? { sandboxId: item.sandboxId, state: 'paused', startedAt: item.startedAt.getTime(), endAt: null }
+      : { sandboxId: item.sandboxId, state: 'running', startedAt: item.startedAt.getTime(), endAt: item.endAt.getTime() }
   },
   async info(sandboxId: string, ownerId: string): Promise<ThreadProviderInfo> {
     try {
       const info = await Sandbox.getInfo(sandboxId, options((await e2bResourceAccount(ownerId, 'sandbox', sandboxId)).apiKey))
-      return { state: info.state === 'paused' ? 'paused' : 'running', endAt: info.state === 'paused' ? null : info.endAt.getTime() }
+      return info.state === 'paused'
+        ? { state: 'paused', endAt: null }
+        : { state: 'running', endAt: info.endAt.getTime() }
     } catch (error) {
-      const status = error && typeof error === 'object' ? (error as { status?: unknown; statusCode?: unknown }).status ?? (error as { statusCode?: unknown }).statusCode : undefined
-      if (error instanceof SandboxNotFoundError || error instanceof NotFoundError || status === 404) return { state: 'missing', endAt: null }
+      if (isE2bSandboxGone(error)) return { state: 'missing', endAt: null }
       throw error
     }
   },

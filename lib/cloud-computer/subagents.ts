@@ -14,7 +14,7 @@ import { readRuntimeSetting } from '@/lib/settings/runtime'
 export type Actor = { userId: string; workspaceId: string }
 export type Subagent = BrowserBinding & { task: string; status: SubagentEvent['data']['state']; step: string; needs: SubagentEvent['data']['needs']; targetId: string | null; activeActionId?: string | null; nextAttemptAt?: Date | null; activeSteps?: number; consecutiveFailures?: number }
 /** Queued web tasks wait for a slot; wake them to try again (their workflow re-checks). */
-export async function wakeQueuedSubagents(client: Pick<Pool, 'query'>, ownerId: string, workspaceId: string) {
+async function wakeQueuedSubagents(client: Pick<Pool, 'query'>, ownerId: string, workspaceId: string) {
   const limit = await readRuntimeSetting(client, 'subagentMaxConcurrent', { userId: ownerId, workspaceId })
   const { rows } = await client.query<{ id: string }>(`SELECT id FROM bot_subagents WHERE "ownerId"=$1 AND "workspaceId"=$2 AND status='queued' ORDER BY "createdAt" LIMIT $3`, [ownerId, workspaceId, limit.value])
   for (const { id } of rows) wakeWorkflowAfterCommit(client, wakeTokens.subagent(id))

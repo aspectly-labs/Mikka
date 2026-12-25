@@ -84,8 +84,8 @@ export class ComputerStore {
       }
       const connectForPolicy = async (ownerId: string, sandboxId: string) => {
         try {
-          return this.runtime.connectComputerForPolicy
-            ? await this.runtime.connectComputerForPolicy(ownerId, sandboxId, client)
+          return this.runtime.connectRunningComputer
+            ? await this.runtime.connectRunningComputer(ownerId, sandboxId, client)
             : await this.runtime.connectComputer(workspaceId, sandboxId, undefined, undefined, true)
         }
         catch (error) {
