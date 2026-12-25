@@ -60,3 +60,22 @@ endpoint = "https://chatgpt.com/backend-api/codex/responses"`), [])
   assert.deepEqual(auditLiteLlmSource('packages/subscription-worker/quota.go',
     `endpoint := "https://api.anthropic.com/api/oauth/usage"`), [])
 })
+
+test('rejects direct Google, OpenRouter, xAI, Groq, and Mistral egress and removes stale lib/audit/events.ts exemption', () => {
+  for (const source of [
+    `import { createGoogleGenerativeAI } from '@ai-sdk/google'; createGoogleGenerativeAI({ apiKey })`,
+    `import { GoogleGenAI } from '@google/genai'; new GoogleGenAI({ apiKey })`,
+    `const genai = await import('@google/genai')`,
+    `fetch('https://generativelanguage.googleapis.com/v1beta/models')`,
+    `fetch('https://openrouter.ai/api/v1/chat/completions')`,
+    `fetch('https://api.x.ai/v1/chat/completions')`,
+    `fetch('https://api.groq.com/openai/v1/chat/completions')`,
+    `fetch('https://api.mistral.ai/v1/chat/completions')`,
+  ]) {
+    assert.ok(auditLiteLlmSource('lib/model-call.ts', source).length > 0, source)
+  }
+
+  // Stale lib/audit/events.ts exemption is removed: direct model domains there must fail.
+  assert.ok(auditLiteLlmSource('lib/audit/events.ts', `const endpoint = 'https://api.openai.com/v1/responses'`).length > 0)
+  assert.ok(auditLiteLlmSource('lib/audit/events.ts', `const endpoint = 'https://openrouter.ai/api/v1'`).length > 0)
+})

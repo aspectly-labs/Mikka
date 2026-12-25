@@ -23,6 +23,7 @@ import { taskPresentation, type TaskPresentation } from '@/lib/task-presentation
 import { readTaskStateRuns } from '@/lib/task-state-read'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
+import { userWorkStatusFromTaskState } from '@/lib/user-work-status'
 import { workspaceDb } from '@/lib/workspace-db'
 
 type Reader = Exclude<IssueReader, string>
@@ -159,18 +160,24 @@ async function readPresentationBatch(user: Reader, input: TaskPresentationsInput
         const factoryByIssue = new Map(authorized.map(task => [task.issueId, task.id]))
         const counts = parsed.folderStoredIds ? await factoryEvidenceFolderCounts(client, workspaceId, reader.id,
           authorized.map(task => task.id), parsed.folderStoredIds) : undefined
-        return Object.fromEntries(visible.map(task => [task.id, { ...taskPresentation({
-          status: z.enum(ISSUE_STATUS_CODES).parse(task.status), metadata: task.metadata,
-        }, runByIssue.get(task.id), flowByIssue.get(task.id) ?? null,
-        id => !['done', 'canceled', 'duplicate'].includes(status.get(id) ?? 'todo'),
-        { schedule: task.schedule, blockerIdentifier: id => identifiers.get(id) ?? null }),
-        ...(parsed.includeLinkedChats ? { linkedChats: chatsByIssue.get(task.id) ?? [] } : {}),
-        ...(stageComments ? { factoryStageComments: stageComments.get(task.id) ?? [] } : {}),
-        ...(parsed.includePullRequests ? { pullRequests: pullsByIssue.get(task.id) ?? [] } : {}),
-        ...(attention ? { inboxReason: attention.get(task.id) ?? null } : {}),
-        ...(parsed.includeBotDispatches ? { botDispatches: dispatchByIssue.get(task.id) ?? [] } : {}),
-        ...((parsed.includeFactoryIdentity || counts) && factoryByIssue.has(task.id) ? { factoryTaskId: factoryByIssue.get(task.id) } : {}),
-        ...(counts?.has(factoryByIssue.get(task.id) ?? '') ? { factoryExtraCount: counts.get(factoryByIssue.get(task.id)!) } : {}) }]))
+        return Object.fromEntries(visible.map(task => {
+          const presentation = taskPresentation({
+            status: z.enum(ISSUE_STATUS_CODES).parse(task.status), metadata: task.metadata,
+          }, runByIssue.get(task.id), flowByIssue.get(task.id) ?? null,
+          id => !['done', 'canceled', 'duplicate'].includes(status.get(id) ?? 'todo'),
+          { schedule: task.schedule, blockerIdentifier: id => identifiers.get(id) ?? null })
+          return [task.id, {
+            ...presentation,
+            workStatus: userWorkStatusFromTaskState(presentation),
+            ...(parsed.includeLinkedChats ? { linkedChats: chatsByIssue.get(task.id) ?? [] } : {}),
+            ...(stageComments ? { factoryStageComments: stageComments.get(task.id) ?? [] } : {}),
+            ...(parsed.includePullRequests ? { pullRequests: pullsByIssue.get(task.id) ?? [] } : {}),
+            ...(attention ? { inboxReason: attention.get(task.id) ?? null } : {}),
+            ...(parsed.includeBotDispatches ? { botDispatches: dispatchByIssue.get(task.id) ?? [] } : {}),
+            ...((parsed.includeFactoryIdentity || counts) && factoryByIssue.has(task.id) ? { factoryTaskId: factoryByIssue.get(task.id) } : {}),
+            ...(counts?.has(factoryByIssue.get(task.id) ?? '') ? { factoryExtraCount: counts.get(factoryByIssue.get(task.id)!) } : {}),
+          }]
+        }))
       })
       await client.query('COMMIT')
       return { version: 1, workspaceId, items }

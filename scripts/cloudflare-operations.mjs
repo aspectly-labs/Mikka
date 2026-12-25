@@ -16,7 +16,10 @@ const check = (condition, code) => {
 }
 
 export function operationsInput(env) {
-  const operation = env.MIKKA_OPERATION, action = env.MIKKA_OPERATION_ACTION
+  const operation = env.MIKKA_OPERATION
+  const rawAction = env.MIKKA_OPERATION_ACTION
+  const isReconciler = operation === 'cloudflare-rate-limit' || operation === 'posthog-native-alerts'
+  const action = isReconciler && !rawAction ? 'dry-run' : rawAction
   const actions = {
     'operator-identity': ['verify'],
     'capture-retention': ['inspect', 'enable', 'remove'],
@@ -34,6 +37,8 @@ export function operationsInput(env) {
     'production-daemon-qualification': ['verify', 'run'],
     'hosted-ui-ci-workers': ['verify', 'deploy', 'deploy-hosted-ui-ci'],
     'open-artifact-host': ['inspect', 'provision', 'deploy', 'verify', 'enable'],
+    'cloudflare-rate-limit': ['dry-run', 'apply'],
+    'posthog-native-alerts': ['dry-run', 'apply'],
   }
   check(Object.hasOwn(actions, operation) && actions[operation].includes(action), 'PUBLIC_OPERATIONS_INPUT_REQUIRED')
   check(sha.test(env.MIKKA_CF_OPERATIONS_SHA ?? ''), 'PUBLIC_OPERATIONS_INPUT_REQUIRED')
@@ -82,6 +87,12 @@ export function operationsInput(env) {
       check(scope === 'filesystem' ? !env.MIKKA_PROMOTION_POST
         : action === 'prepare' && !env.MIKKA_PROMOTION_POST || post.test(env.MIKKA_PROMOTION_POST ?? ''), 'PUBLIC_OPERATIONS_INPUT_REQUIRED')
     }
+  }
+  if (isReconciler) {
+    const applyFlag = env.MIKKA_RECONCILE_APPLY ?? ''
+    check(['', 'true', 'false'].includes(applyFlag), 'PUBLIC_OPERATIONS_INPUT_REQUIRED')
+    if (action === 'apply') check(applyFlag === 'true', 'PUBLIC_OPERATIONS_INPUT_REQUIRED')
+    else check(applyFlag !== 'true', 'PUBLIC_OPERATIONS_INPUT_REQUIRED')
   }
   const target = env.WORLD_ENVIRONMENT || 'staging'
   check(['staging', 'production'].includes(target), 'PUBLIC_OPERATIONS_INPUT_REQUIRED')

@@ -4,12 +4,27 @@ import { getApiSession } from '@/lib/api-auth'
 import type { ApiScope } from '@/lib/tokens/format'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { actingContext } from '@/lib/activity-actor'
+import {
+  API_FLOOR_HEADER,
+  API_VERSION_HEADER,
+  IDEMPOTENCY_KEY_HEADER,
+  REQUEST_ID_HEADER,
+} from '@/lib/primitives/define-route'
 import { InteropError } from './errors'
 import { interopFailure } from './tools'
 import type { InteropPrincipal } from './principal'
 import type { InteropDriveScope } from './drive'
 
-const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
+const headers = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Access-Control-Expose-Headers': [
+    REQUEST_ID_HEADER,
+    API_VERSION_HEADER,
+    API_FLOOR_HEADER,
+    IDEMPOTENCY_KEY_HEADER,
+  ].join(', '),
+}
 const BODY_LIMIT = 6 * 1024 * 1024
 
 export const json = (body: unknown, status = 200) => Response.json(body, { status, headers })

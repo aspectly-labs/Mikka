@@ -2,6 +2,8 @@
 // of its `approve_spec` answer. Pure, so the card's states are testable.
 
 import type { StatusTone } from '@/lib/status-appearance'
+import { USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus } from '@/lib/user-work-status'
+import type { FactoryCompletion } from './public-flow'
 
 export const FLOW_STAGES = ['triage', 'spec', 'implement', 'review', 'handoff', 'completed', 'cancelled'] as const
 export type FlowStage = typeof FLOW_STAGES[number]
@@ -17,7 +19,8 @@ export interface FactoryFlow {
   stage: FlowStage
   stages: FlowStage[]
   needsYou?: { kind: NeedsYouKind; since: string }
-  completion?: 'merged' | 'accepted'
+  completion?: FactoryCompletion
+  workStatus?: UserWorkStatus
   review: { verdict: 'passed' | 'changes_requested' | 'needs_judgment' | null; candidateId: string | null; currentCandidateReviewed: boolean; summary?: import('./public-flow').FactoryReviewSummary | null } | null
   acceptance: { artifactId: string; version: number; runId: string; candidateId: string; counts: Partial<Record<'passed' | 'failed' | 'unverified', number>>; media: unknown[] } | null
   pullRequest: { url: string; state: string } | null
@@ -26,6 +29,10 @@ export interface FactoryFlow {
 export const flowKey = (taskId: string) => `/api/factory/tasks/${taskId}/flow`
 
 const isStage = (value: unknown): value is FlowStage => FLOW_STAGES.includes(value as FlowStage)
+const parseWorkStatus = (value: unknown): UserWorkStatus | undefined => {
+  const parsed = userWorkStatusSchema.safeParse(value)
+  return parsed.success && USER_WORK_STATUSES.includes(parsed.data) ? parsed.data : undefined
+}
 
 /** A body that is not the v2 projection (an HTML fallback, an older server) reads as no flow. */
 export function readFlow(value: unknown): FactoryFlow | null {
@@ -34,7 +41,16 @@ export function readFlow(value: unknown): FactoryFlow | null {
   if (flow.version !== 2 || typeof flow.id !== 'string' || typeof flow.revision !== 'number' || !isStage(flow.stage)) return null
   const stages = Array.isArray(flow.stages) ? flow.stages.filter(isStage) : []
   const needsYou = flow.needsYou && NEEDS_YOU_KINDS.includes(flow.needsYou.kind) ? flow.needsYou : undefined
-  return { ...flow, stages: stages.includes(flow.stage) ? stages : [...stages, flow.stage], needsYou, review: flow.review ?? null, acceptance: flow.acceptance ?? null, pullRequest: flow.pullRequest ?? null } as FactoryFlow
+  const workStatus = parseWorkStatus(flow.workStatus)
+  return {
+    ...flow,
+    stages: stages.includes(flow.stage) ? stages : [...stages, flow.stage],
+    needsYou,
+    ...(workStatus ? { workStatus } : {}),
+    review: flow.review ?? null,
+    acceptance: flow.acceptance ?? null,
+    pullRequest: flow.pullRequest ?? null,
+  } as FactoryFlow
 }
 
 /** R-87: needing the person is amber, a stop is red, and a merge is the finished green. */

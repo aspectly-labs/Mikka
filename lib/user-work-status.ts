@@ -143,6 +143,7 @@ export function deriveUserWorkStatus(input: UserWorkStatusInput): UserWorkStatus
   if (normalizedTaskStatus && CLOSED_TASK_STATUSES.has(normalizedTaskStatus)) return 'done'
 
   if (input.factory) {
+    if (input.factory.stage === 'completed' || input.factory.stage === 'cancelled') return 'done'
     const factoryStatus = deriveFromFactory(input.factory)
     if (factoryStatus) return factoryStatus
   }
@@ -172,10 +173,6 @@ export function deriveUserWorkStatus(input: UserWorkStatusInput): UserWorkStatus
   if (input.schedule?.nextAt) return 'waiting'
 
   if (input.task) return 'waiting'
-
-  if (input.factory && (input.factory.stage === 'completed' || input.factory.stage === 'cancelled')) {
-    return 'done'
-  }
 
   if (input.run && !input.run.threadReplacedBy && TERMINAL_DONE_RUN_STATUSES.has(input.run.status)) {
     return 'done'
