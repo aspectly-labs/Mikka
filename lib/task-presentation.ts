@@ -3,8 +3,9 @@ import type { ReviewLineSummary } from './code-review/summary-text'
 import type { InboxSource } from './inbox/contract'
 import type { IssueStatus } from './issue-meta'
 import { taskBlock, type BlockIssue } from './task-blocked'
-import type { FactoryFlowView } from './factory/public-flow'
+import type { FactoryCompletion, FactoryFlowView } from './factory/public-flow'
 import { taskStateOf, type TaskStateContext, type TaskStateRun, type TaskStateView } from './task-state'
+import type { UserWorkStatus } from './user-work-status'
 
 export type TaskPresentation = TaskStateView & {
   linkedChats?: { id: string; title: string }[]
@@ -25,7 +26,8 @@ export type TaskPresentation = TaskStateView & {
   runStatus: string | null
   needsAction: NonNullable<FactoryFlowView['needsYou']>['kind'] | 'dependency' | 'flagged' | 'quota' | null
   blockedReason: NonNullable<ReturnType<typeof taskBlock>>['reason'] | 'factory' | null
-  completion: 'merged' | 'accepted' | null
+  completion: FactoryCompletion | null
+  workStatus?: UserWorkStatus
 }
 /** Board attention is personal (including snooze and dismissal); task lifecycle is shared. */
 export function boardActivityState(task: TaskPresentation): TaskStateView {

@@ -138,11 +138,15 @@ test('POST /api/v1/threads enforces threads:write scope, validates body/Idempote
     assert.deepEqual(await bad.json(), { error: 'interop_invalid_request' })
     assert.equal(threadCreates.length, 0)
 
-    // Valid direct message + Idempotency-Key header -> 202
+    // Valid direct message + Idempotency-Key header -> 202 with Stripe correlation, version, and echoed idempotency headers
     const key = '8f8fad5b-d9cb-469f-a165-70867728950e'
     const ok = await postThreads(JSON.stringify({ message: 'Start direct thread' }), { 'idempotency-key': key })
     assert.equal(ok.status, 202)
     assert.equal(ok.headers.get('cache-control'), 'private, no-store')
+    assert.match(ok.headers.get('x-request-id') ?? '', /^req_[0-9a-f-]{36}$/i)
+    assert.equal(ok.headers.get('x-mikka-api-version'), '1')
+    assert.equal(ok.headers.get('x-mikka-api-floor'), '0')
+    assert.equal(ok.headers.get('idempotency-key'), key)
     const payload = await ok.json() as { status: string; requestId: string; duplicate: boolean }
     assert.equal(payload.status, 'accepted')
     assert.equal(payload.requestId, key)
@@ -150,6 +154,16 @@ test('POST /api/v1/threads enforces threads:write scope, validates body/Idempote
     assert.equal(threadCreates.length, 1)
     assert.equal(threadCreates[0]?.input.message, 'Start direct thread')
     assert.equal(threadCreates[0]?.input.requestId, key)
+
+    // Malformed Idempotency-Key -> 400 VALIDATION_ERROR before handler runs
+    const badIdem = await postThreads(JSON.stringify({ message: 'hi' }), { 'idempotency-key': 'x'.repeat(256) })
+    assert.equal(badIdem.status, 400)
+    assert.equal(threadCreates.length, 0)
+
+    // Oversized body (> 256 KiB) -> 413 MESSAGE_TOO_LONG before handler runs
+    const oversized = await postThreads(JSON.stringify({ message: 'a'.repeat(300_000) }))
+    assert.equal(oversized.status, 413)
+    assert.equal(threadCreates.length, 0)
   } finally {
     authorized = { user: { id: 'pat-owner' }, tokenWorkspaceId: WORKSPACE, tokenScopes: ['bots:write'] }
   }

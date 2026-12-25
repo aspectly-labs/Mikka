@@ -142,7 +142,7 @@ test('an untouched list keeps each Agent\'s default order over connected models,
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const order = await import('../lib/model-order')
-  const { defaultOrderByAgent, dispatchOrder } = await import('../lib/model-order-plan')
+  const { defaultOrderByAgent, displayModelOrder } = await import('../lib/model-order-plan')
   const { resolveModelDispatch } = await import('../lib/model-dispatch')
   const { executionContextParts } = await import('../lib/coordinator/execution-context')
   const { pool: appPool } = await import('../lib/db')
@@ -189,7 +189,7 @@ test('an untouched list keeps each Agent\'s default order over connected models,
     assert.deepEqual(stored.entries.map(entry => `${entry.harness}:${entry.model}`), expected)
     const lines = (await promptList(p)).split('\n').slice(1)
     assert.deepEqual(lines.map(line => line.replace(/^\d+\. \S+(?: \S+)? \((\w+)\) (\S+) .*$/, '$1:$2')),
-      dispatchOrder(stored.entries, stored.preferredHarness).map(entry => `${entry.harness}:${entry.model}`))
+      displayModelOrder(stored.entries, stored.preferredHarness).map(entry => `${entry.harness}:${entry.model}`))
     // The credential’s first model runs even when the local report only lists Sonnet.
     const mac = await computer(p.ownerId, 'Mac', [{ harness: 'claude_code', installed: true, subscriptionBroker: true, models: ['fx-sonnet'] }, { harness: 'codex', installed: true, subscriptionBroker: true, models: ['fx-codex-top'] }])
     const target = await resolveModelDispatch(pool, p)

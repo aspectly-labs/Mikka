@@ -86,13 +86,14 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
     );
     if (next.task.status !== 'passed' || (task.stage === 'spec' && factoryFlowVersion(task) === 2)) return next.task;
     const stage = await factoryNextStage(tx, next.task);
+    if (!stage) return next.task;
     const advanced = await store.apply(
       userId,
       binding(next.task),
       factoryEventId("run-advance", run.id),
       {
         action: "advance",
-        stage: stage!,
+        stage,
         reason:
           task.stage === "spec"
             ? "Spec run complete; execution pending"

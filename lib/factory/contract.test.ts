@@ -1,7 +1,21 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { bindingSchema, revisionBindingSchema, routeSchema, routeStage, nextStage, factoryFlowVersion, FactoryError, changeSchema } from "./contract";
+import {
+  bindingSchema,
+  revisionBindingSchema,
+  routeSchema,
+  routeStage,
+  nextStage,
+  nextStageForOutcome,
+  factoryFlowVersion,
+  factoryOutcome,
+  factoryOutcomeAllowsGitHubWrite,
+  FACTORY_OUTCOMES,
+  FactoryError,
+  changeSchema,
+  type FactoryOutcome,
+} from "./contract";
 import { factoryScopeAllows } from "./scope";
 import { handleFactory } from "./http";
 import type { FactoryStore } from "./http";
@@ -176,4 +190,38 @@ test("the host flow version keeps old Verify history while new tasks hand off af
   assert.equal(nextStage('execute', 2, true), 'approval');
   const input = { issueId: randomUUID(), eventId: randomUUID(), sourceEventId: randomUUID(), rationale: 'Task requested' };
   for (const flowVersion of [1, 2, 3]) assert.equal(routeSchema.safeParse({ ...input, flowVersion }).success, false);
+});
+
+test("Warp Factory unified outcomes: answer short-circuits execute -> terminal completion and fails closed on GitHub writes", () => {
+  assert.deepEqual([...FACTORY_OUTCOMES], ["answer", "pull_request", "deliverable", "detect"]);
+  assert.equal(factoryOutcome({}), "detect");
+  assert.equal(factoryOutcome({ route: { outcome: "answer" } }), "answer");
+  assert.equal(factoryOutcome({ route: { outcome: "pull_request" } }), "pull_request");
+  assert.equal(factoryOutcome({ route: { outcome: "deliverable" } }), "deliverable");
+  assert.equal(factoryOutcome({ route: { outcome: "unknown_outcome" } }), "detect");
+
+  // Answer short-circuits clarify -> execute and execute -> undefined (no forced spec, review, or approval).
+  assert.equal(nextStageForOutcome("clarify", { flowVersion: 2, outcome: "answer" }), "execute");
+  assert.equal(nextStageForOutcome("spec", { flowVersion: 2, outcome: "answer" }), "execute");
+  assert.equal(nextStageForOutcome("execute", { flowVersion: 1, outcome: "answer" }), undefined);
+  assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome: "answer", reviewed: false }), undefined);
+  assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome: "answer", reviewed: true }), undefined);
+  for (const postExecute of ["review", "verify", "approval", "publish", "monitor"] as const) {
+    assert.equal(nextStageForOutcome(postExecute, { flowVersion: 2, outcome: "answer" }), undefined);
+  }
+
+  // Pull request and detect preserve review -> approval -> publish progression.
+  for (const outcome of ["pull_request", "detect", "deliverable"] as const) {
+    assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome, reviewed: false }), "review");
+    assert.equal(nextStageForOutcome("execute", { flowVersion: 2, outcome, reviewed: true }), "approval");
+    assert.equal(nextStageForOutcome("review", { flowVersion: 2, outcome }), "approval");
+    assert.equal(nextStageForOutcome("approval", { flowVersion: 2, outcome }), "publish");
+  }
+
+  // GitHub write permission fails closed on answer, deliverable, and unknown runtime values.
+  assert.equal(factoryOutcomeAllowsGitHubWrite("answer"), false);
+  assert.equal(factoryOutcomeAllowsGitHubWrite("deliverable"), false);
+  assert.equal(factoryOutcomeAllowsGitHubWrite("pull_request"), true);
+  assert.equal(factoryOutcomeAllowsGitHubWrite("detect"), true);
+  assert.equal(factoryOutcomeAllowsGitHubWrite("forged" as FactoryOutcome), false);
 });

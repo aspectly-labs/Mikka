@@ -181,6 +181,14 @@ export function isUnregisteredShimExportName(name) {
 export const RETIRED_MODULE_TARGETS = Object.freeze({
   'lib/run-chain': 'ADR 2026-12-06-1325 (R6): recursive Run Chain inference is retiring in favor of direct Thread ownership (run.thread_id). Do not add new callers.',
   'app/actions/projects': 'ADR 2026-12-06-1325 (R6): legacy Project actions are retiring in favor of Environment (workspace_environments). Do not add new callers.',
+  'lib/db/project-schema': 'ADR 2026-12-06-1325 (R6): legacy Project DB schema is retiring in favor of Environment (workspace_environments). Do not add new callers.',
+  'lib/db/projects': 'ADR 2026-12-06-1325 (R6): legacy Project DB helpers are retiring in favor of Environment (workspace_environments). Do not add new callers.',
+  'lib/db/project-map-schema': 'ADR 2026-12-06-1325 (R6): legacy Project Map DB schema is retiring in favor of Workspace/Environment scope. Do not add new callers.',
+  'lib/project-access': 'ADR 2026-12-06-1325 (R6): legacy Project access helpers are retiring in favor of Environment access. Do not add new callers.',
+  'lib/project-lifecycle': 'ADR 2026-12-06-1325 (R6): legacy Project lifecycle helpers are retiring in favor of Environment lifecycle. Do not add new callers.',
+  'lib/project-input': 'ADR 2026-12-06-1325 (R6): legacy Project input schemas are retiring in favor of Environment schemas. Do not add new callers.',
+  'lib/project-map/': 'ADR 2026-12-06-1325 (R6): legacy Project Map modules are retiring in favor of Workspace/Environment scope. Do not add new callers.',
+  'lib/resource-access/projects': 'ADR 2026-12-06-1325 (R6): legacy Project resource access is retiring in favor of Environment resource access. Do not add new callers.',
 })
 
 const OXLINT_DISABLE_RE = /\boxlint-disable(?:-next-line|-line)?\b([\s\S]*)/
@@ -219,7 +227,14 @@ export function resolveRetiredModuleTarget(specifier, importerRelPath) {
     return null
   }
   const withoutExt = normalized.replace(/\.(?:[cm]?[jt]sx?)$/, '')
+  const withoutIndex = withoutExt.replace(/\/index$/, '')
   if (Object.hasOwn(RETIRED_MODULE_TARGETS, withoutExt)) return withoutExt
+  if (Object.hasOwn(RETIRED_MODULE_TARGETS, withoutIndex)) return withoutIndex
+  for (const target of Object.keys(RETIRED_MODULE_TARGETS)) {
+    if (target.endsWith('/') && (withoutExt === target.slice(0, -1) || withoutExt.startsWith(target))) {
+      return target
+    }
+  }
   return null
 }
 

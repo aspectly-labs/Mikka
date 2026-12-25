@@ -151,12 +151,48 @@ export class FactoryError extends CodedError {
     this.name = "FactoryError";
   }
 }
+export const FACTORY_OUTCOMES = [
+  "answer",
+  "pull_request",
+  "deliverable",
+  "detect",
+] as const;
+export type FactoryOutcome = (typeof FACTORY_OUTCOMES)[number];
+
 /** Frozen by the host on creation, never accepted from route/change input.
  * Missing means the existing execute/review/verify contract, including its receipts. */
 export function factoryFlowVersion(task: { route?: unknown }): 1 | 2 {
   return task.route && typeof task.route === 'object' && 'flowVersion' in task.route && task.route.flowVersion === 2 ? 2 : 1;
 }
+
+/** Frozen by the host on creation; missing or invalid values fail closed to 'detect'. */
+export function factoryOutcome(task: { route?: unknown }): FactoryOutcome {
+  const raw = task.route && typeof task.route === 'object' && 'outcome' in task.route ? task.route.outcome : undefined;
+  return typeof raw === 'string' && (FACTORY_OUTCOMES as readonly string[]).includes(raw) ? raw as FactoryOutcome : 'detect';
+}
+
+/** Only repository-backed outcomes may write or merge to GitHub; 'answer' and 'deliverable' fail closed. */
+export function factoryOutcomeAllowsGitHubWrite(outcome: FactoryOutcome): boolean {
+  return outcome === 'pull_request' || outcome === 'detect';
+}
+
 export function nextStage(stage: FactoryStage, flowVersion: 1 | 2 = 1, reviewed = false): FactoryStage | undefined {
   if (flowVersion === 2 && (stage === 'review' || (stage === 'execute' && reviewed))) return 'approval';
   return FACTORY_STAGES[FACTORY_STAGES.indexOf(stage) + 1];
+}
+
+/**
+ * Warp Factory unified stage transition (ADR 2026-12-25-0600):
+ * - `outcome === 'answer'` skips spec/review/approval and short-circuits from `execute` directly to `undefined` (terminal completion).
+ * - Engineering outcomes (`pull_request`, `deliverable`, `detect`) preserve the existing single-review / handoff contract.
+ */
+export function nextStageForOutcome(
+  stage: FactoryStage,
+  options: { flowVersion?: 1 | 2; outcome?: FactoryOutcome; reviewed?: boolean } = {},
+): FactoryStage | undefined {
+  if (options.outcome === 'answer') {
+    if (stage === 'clarify' || stage === 'spec') return 'execute';
+    return undefined;
+  }
+  return nextStage(stage, options.flowVersion ?? 1, options.reviewed ?? false);
 }

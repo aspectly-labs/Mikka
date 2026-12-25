@@ -11,6 +11,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { bindingSchema, FactoryError, type FactoryActor, type FactoryBinding } from "./approval-contract";
 import type { FactoryApprovalStore, FactoryAuthorize, FactoryTask } from "./approval-dependencies";
+import { factoryOutcome, factoryOutcomeAllowsGitHubWrite } from "./contract";
 import { approvalEvidence, blockFactoryApprovalWithoutEvidence, digest } from "./evidence";
 import { requestBudgetSignal, type RequestBudget } from '../request-budget';
 
@@ -207,6 +208,7 @@ export function createFactoryMerges(
 
   /** The current candidate's PR, from the run that produced it. */
   async function candidatePull(tx: PoolClient, task: FactoryTask) {
+    if (!factoryOutcomeAllowsGitHubWrite(factoryOutcome(task))) fail("factoryTransition");
     const {
       rows: [row],
     } = await tx.query<{ sha: string; repository: string; url: string | null; skill: boolean }>(

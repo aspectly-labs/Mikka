@@ -337,7 +337,7 @@ export async function readOrder(query: Query, scope: OrderScope, candidates?: (O
   return { ...settings, entries: rows.map(toEntry) }
 }
 
-export { dispatchOrder } from './model-order-plan'
+export { displayModelOrder } from './model-order-plan'
 
 export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal, credentialOwnerId?: string) => Promise<void>
 const quotaRefreshes = new WeakMap<Query, Map<string, Promise<void>>>()
