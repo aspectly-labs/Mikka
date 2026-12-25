@@ -50,7 +50,9 @@ export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPha
       ...(status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
       ...(typeof exitCode === 'number' && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? { exitCode } : {}),
     }))
-  } catch { /* Diagnostics cannot replace the original error or prevent lease cleanup/rollback. */ }
+  } catch {
+    // boundary-fallback: diagnostic log emission cannot replace the original refresh error or block lease rollback
+  }
 }
 
 /** The command that appends the worker's output to its file while still streaming it. */
@@ -75,9 +77,11 @@ export async function readWorkerTail(sandbox: () => Promise<TailSandbox>, timeou
   try {
     return await Promise.race([read, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs) })])
   } catch {
+    // boundary-fallback: E2B sandbox may already be stopped, expired, or unreachable when reading worker log tail
     return null
   } finally {
     clearTimeout(timer)
+    // boundary-fallback: suppress late rejection from timed-out E2B tail read after timeout race completes
     read.catch(() => undefined)
   }
 }

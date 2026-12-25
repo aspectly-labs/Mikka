@@ -64,7 +64,10 @@ async function body(request: Request): Promise<unknown> {
     let offset = 0
     for (const part of parts) { bytes.set(part, offset); offset += part.byteLength }
     return JSON.parse(new TextDecoder().decode(bytes))
-  } catch { return null }
+  } catch {
+    // boundary-fallback: malformed JSON or aborted HTTP body maps to 400 desktop_rpc_request_invalid via requestSchema
+    return null
+  }
 }
 
 /** The transport calls only this closed registry; it never imports a caller

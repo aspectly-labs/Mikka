@@ -4,6 +4,8 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import {
   availableCommandsChunkDataSchema,
+  isBlockedClaudeCommand,
+  isNativeClaudeGoalCommand,
   isNativeThreadPlanHarness,
   isThreadPlanCommand,
   mergeAvailableCommands,
@@ -11,6 +13,7 @@ import {
   normalizeClaudeCommands,
   normalizeCodexCommands,
   normalizeEveCommands,
+  parseLeadingSlashCommand,
   type AvailableCommand,
   type AvailableCommandsChunkData,
   type SystemEventData,
@@ -82,29 +85,19 @@ export async function readThreadRuntimeCommands(
   const nativePlan = harness === 'codex' || (harness === 'claude_code' && payload?.harness === harness &&
     payload.commands.some(command => command._meta.source === 'mikka' && isThreadPlanCommand(command)))
   const canPlan = nativePlan && Boolean(meta.issueId && meta.repositoryAvailable) && !active && !meta.stopRequestedAt
-  if (payload?.harness === harness) {
-    return {
-      harness,
-      commands: payload.commands,
-      terminalSlashCommands: payload.terminalSlashCommands ?? [],
-      discovered: true,
-      active,
-      hasTask: Boolean(meta.issueId),
-      canPlan,
-      latestRunId: chain.latestRunId,
-      rootRunId: chain.rootRunId,
-    }
-  }
-  const fallback = harness === 'codex'
-    ? normalizeCodexCommands()
-    : harness === 'claude_code'
-      ? normalizeClaudeCommands({})
-      : []
+  const matched = payload?.harness === harness ? payload : null
+  const commands = matched
+    ? matched.commands
+    : harness === 'codex'
+      ? normalizeCodexCommands()
+      : harness === 'claude_code'
+        ? normalizeClaudeCommands({})
+        : []
   return {
     harness,
-    commands: fallback,
-    terminalSlashCommands: [],
-    discovered: false,
+    commands,
+    terminalSlashCommands: matched?.terminalSlashCommands ?? [],
+    discovered: Boolean(matched),
     active,
     hasTask: Boolean(meta.issueId),
     canPlan,
@@ -237,6 +230,7 @@ export async function appendThreadSystemEvent(runId: string, userId: string, dat
     await threadChanged(client, runId)
     await client.query('COMMIT')
   } catch (error) {
+    // boundary-fallback: preserve primary transaction error if PostgreSQL connection already closed before ROLLBACK
     await client.query('ROLLBACK').catch(() => undefined)
     throw error
   } finally {
@@ -382,9 +376,8 @@ export async function prepareThreadSlashMessage(
   text: string,
   options?: { sendAsText?: boolean; hasSkillMentions?: boolean },
 ): Promise<PreparedThreadSlashMessage> {
-  const slashProtocol = await import('@mikka/protocol/slash-commands')
   const sendAsText = Boolean(options?.sendAsText)
-  const leadingSlash = !sendAsText ? slashProtocol.parseLeadingSlashCommand(text) : null
+  const leadingSlash = !sendAsText ? parseLeadingSlashCommand(text) : null
   const hasSkillSignal = Boolean(
     !sendAsText &&
     (options?.hasSkillMentions || /\$[a-z][a-z0-9-]*/.test(text)),
@@ -407,26 +400,16 @@ export async function prepareThreadSlashMessage(
       return { kind: 'send', control: { kind: 'plan', task: leadingSlash.args }, runtime }
     }
     if (runtime.harness === 'claude_code') {
-      const blockedCheck = slashProtocol.isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands)
+      const blockedCheck = isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands)
       if (blockedCheck.blocked) {
-        const validCommands = runtime.commands.map(c => c.name)
-        await appendThreadSystemEvent(runtime.latestRunId, userId, {
-          kind: 'command_blocked',
+        const blocked = {
           command: blockedCheck.canonical,
           originalText: text,
-          validCommands,
+          validCommands: runtime.commands.map(c => c.name),
           reason: blockedCheck.reason,
-        })
-        return {
-          kind: 'blocked',
-          runId: runtime.latestRunId,
-          blocked: {
-            command: blockedCheck.canonical,
-            originalText: text,
-            validCommands,
-            reason: blockedCheck.reason,
-          },
         }
+        await appendThreadSystemEvent(runtime.latestRunId, userId, { kind: 'command_blocked', ...blocked })
+        return { kind: 'blocked', runId: runtime.latestRunId, blocked }
       }
     }
     if (cmdLower === 'compact') {
@@ -436,7 +419,7 @@ export async function prepareThreadSlashMessage(
       const matchedRuntime = runtime.commands.find(
         c => c.name.toLowerCase() === cmdLower || c._meta.aliases?.some(a => a.toLowerCase() === cmdLower),
       )
-      if (runtime.harness === 'claude_code' && cmdLower === 'goal' && !slashProtocol.isNativeClaudeGoalCommand(matchedRuntime))
+      if (runtime.harness === 'claude_code' && cmdLower === 'goal' && !isNativeClaudeGoalCommand(matchedRuntime))
         throw new ActionFailureError('threadDeliveryUnavailable')
       if (matchedRuntime) {
         control = {

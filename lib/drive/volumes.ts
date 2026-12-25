@@ -100,7 +100,9 @@ export async function createDriveVolume(
         [versionId, id, actor.ownerId, digest, actor.authorName])
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {})
+      await client.query('ROLLBACK').catch(() => {
+        // boundary-fallback: preserve original insert error if PostgreSQL rollback fails on a dropped connection
+      })
       // Another volume of this scope already holds the name.
       if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: string }).code === '23505')
         throw new DriveVolumeError('drive_volume_exists', 409, { cause: error })
@@ -232,7 +234,9 @@ async function withDriveArchive<T>(
     await client.query('COMMIT')
     return value
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => {
+      // boundary-fallback: preserve original archive transaction error if PostgreSQL rollback fails on a dropped connection
+    })
     throw error
   } finally { client.release() }
 }

@@ -144,6 +144,163 @@ async function prepare(job: AccountDeletionJob, options: AccountDeletionOptions,
   return null
 }
 
+async function syncSeatsAfterDeletion(
+  options: AccountDeletionOptions,
+  sharedWorkspaceIds: readonly string[],
+  removedOrganizationIds: readonly string[],
+) {
+  if (options.replayPlan || options.mainPool || options.workspacePool) return
+  const { syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace } = await import('@/lib/billing/seat-sync')
+  for (const workspaceId of sharedWorkspaceIds) await syncPerSeatSubscriptionForWorkspace(workspaceId)
+  for (const organizationId of removedOrganizationIds) await syncPerSeatSubscriptionForOrganization(organizationId)
+}
+
+async function runExternalCleanupStep(
+  lease: PoolClient,
+  main: Pool,
+  id: string,
+  job: AccountDeletionJob,
+  options: AccountDeletionOptions,
+  assertHeld: () => void,
+): Promise<boolean> {
+  await lease.query('UPDATE account_deletion_jobs SET stage=\'external_pending\',"updatedAt"=now() WHERE id=$1', [id])
+  let report: AccountCleanupReport
+  try {
+    // The plan frozen in prepare() names the workspaces that go, so their paid plans are
+    // cancelled here, before any row this job removes can make the charge unreachable.
+    const result = await withDatabaseClient(lease, () => options.externalCleanup
+      ? options.externalCleanup(job.subjectUserId, main)
+      : cleanupAccountConnections(job.subjectUserId, main, { id, client: lease }, job.plan?.solo ?? []))
+    report = Array.isArray(result) ? { blockedReasons: result, warnings: [] } : result
+  } catch (error) { report = { blockedReasons: ['external_cleanup_failed'], warnings: [], blockerErrors: { external_cleanup_failed: cleanupErrorIdentifier(error) } } }
+  assertHeld()
+  const blocked = report.blockedReasons
+  const blockerErrors = Object.fromEntries(Object.entries(report.blockerErrors ?? {}).filter(([reason]) => blocked.includes(reason)))
+  await lease.query('UPDATE account_deletion_jobs SET warnings=$2,"blockedReasons"=$3,"blockerErrors"=$4,"updatedAt"=now() WHERE id=$1',
+    [id, JSON.stringify([...new Set([...job.warnings, ...report.warnings])]), JSON.stringify([...new Set(blocked)]), JSON.stringify(blockerErrors)])
+  return blocked.length > 0
+}
+
+async function runRequestedDeletionStage(
+  lease: PoolClient,
+  main: Pool,
+  workspace: Pool,
+  id: string,
+  job: AccountDeletionJob,
+  options: AccountDeletionOptions,
+  assertHeld: () => void,
+): Promise<{ stopped: boolean; job: AccountDeletionJob }> {
+  try {
+    await transaction(workspace, async client => {
+      assertHeld()
+      await guard(client, job.subjectUserId, id, job.requestedAt)
+      await lockAccountOrganizationOwnership(drizzle(client), job.subjectUserId)
+      assertHeld()
+    })
+  } catch (error) {
+    if (!lastOrganizationOwner(error) || job.stage !== 'requested' || options.replayPlan) throw error
+    // No irreversible step has started. Keep the remaining owner usable,
+    // including when two owners requested deletion concurrently.
+    await transaction(workspace, client => clearWorkspaceGuards(client, job))
+    await cancelUnstartedMain(job, main, assertHeld, 'last_owner')
+    return { stopped: true, job: await load(lease, id) }
+  }
+  if (await runExternalCleanupStep(lease, main, id, job, options, assertHeld)) {
+    return { stopped: true, job: await load(lease, id) }
+  }
+  // Freeze every solo workspace before removing any main-store content. New membership writes
+  // are rejected by its durable guard, including after a failed workspace commit/restart.
+  assertHeld()
+  const frozen = await transaction(workspace, async client => {
+    assertHeld()
+    const plan = options.replayPlan ?? await planWorkspaces(drizzle(client), job.subjectUserId)
+    await lockAccountOrganizationOwnership(drizzle(client), job.subjectUserId)
+    if (!('soleAdminOf' in plan) && plan.solo.length) await client.query('INSERT INTO account_deletion_workspace_guards("workspaceId","jobId") SELECT unnest($1::uuid[]),$2 ON CONFLICT DO NOTHING', [plan.solo, id])
+    assertHeld()
+    return plan
+  })
+  assertHeld()
+  if ('soleAdminOf' in frozen) {
+    await lease.query('UPDATE account_deletion_jobs SET "blockedReasons"=\'["sole_workspace_admin"]\',"updatedAt"=now() WHERE id=$1', [id])
+    return { stopped: true, job: await load(lease, id) }
+  }
+  // Machines of anyone else left in a workspace that goes (a former member's Bot computer or thread
+  // machines) are fenced and killed before their rows go; the person's own went in the external step.
+  // A restore replay never reaches a provider.
+  if (!options.replayPlan) for (const workspaceId of frozen.solo) {
+    assertHeld()
+    await teardownWorkspaceMachines(main, workspaceId, { exceptOwner: job.subjectUserId })
+    assertHeld()
+  }
+  assertHeld()
+  const removedOrgIds: string[] = []
+  await transaction(workspace, async workspaceClient => {
+    assertHeld()
+    const checked = await planWorkspaces(drizzle(workspaceClient), job.subjectUserId)
+    if (!options.replayPlan && ('soleAdminOf' in checked || auditDigest(checked) !== auditDigest(frozen))) throw new Error('accountDeletionWorkspaceChanged')
+    const projectRetained = await freezeProjectRetention(drizzle(workspaceClient), job.subjectUserId, frozen)
+    // Existing order is Workspace -> Organization -> APP. Keep the Org
+    // ownership decision locked until the APP deletion has committed.
+    await lockAccountOrganizationOwnership(drizzle(workspaceClient), job.subjectUserId)
+    // Include objects written before the request's write barrier, and durable old-avatar references.
+    assertHeld()
+    const retained = await transaction(main, async client => {
+      assertHeld()
+      const retained = await freezeTaskRetention(client, job.subjectUserId, projectRetained)
+      const objects = await accountStorageKeys(client, job.subjectUserId, retained)
+      const notBefore = !options.deleteObject && artifactStorage() === 'inline' ? (options.now?.() ?? new Date()) : objects.notBefore
+      assertHeld()
+      // Capture the object handoff before DELETE triggers run. Both the receipt and
+      // the row removals still become visible together at the existing APP commit.
+      await client.query('UPDATE account_deletion_jobs SET stage=\'main_deleted\',plan=$4,"pendingObjects"=$2,"storageNotBefore"=$3,"blockedReasons"=\'[]\',"updatedAt"=now() WHERE id=$1',
+        [id, JSON.stringify(objects.keys), notBefore, JSON.stringify(retained)])
+      assertHeld()
+      await deleteMainAccountData(client, job.subjectUserId, retained)
+      return retained
+    })
+    assertHeld()
+    // Workspace row locks remain held across the main commit; this is explicitly two commits.
+    await deleteWorkspaceData(drizzle(workspaceClient), job.subjectUserId, job.subjectEmailHash, retained, removedOrgIds)
+    assertHeld()
+  })
+  await lease.query('UPDATE account_deletion_jobs SET stage=\'workspace_deleted\',"updatedAt"=now() WHERE id=$1', [id])
+  const nextJob = await load(lease, id)
+  await syncSeatsAfterDeletion(options, nextJob.plan?.shared ?? [], removedOrgIds)
+  return { stopped: false, job: nextJob }
+}
+
+async function runPendingStorageCleanup(
+  lease: PoolClient,
+  id: string,
+  job: AccountDeletionJob,
+  options: AccountDeletionOptions,
+  assertHeld: () => void,
+): Promise<AccountDeletionJob | null> {
+  const notBefore = job.storageNotBefore?.getTime() ?? 0
+  if (job.pendingObjects.length && notBefore > (options.now?.() ?? new Date()).getTime()) {
+    await lease.query('UPDATE account_deletion_jobs SET stage=\'storage_pending\',"blockedReasons"=\'["upload_grants_not_expired"]\',"updatedAt"=now() WHERE id=$1', [id])
+    return await load(lease, id)
+  }
+  const remove = options.deleteObject ?? (async (key: string) => { if (artifactStorage() === 'r2') await deleteArtifactObject(key) })
+  for (const key of job.pendingObjects) {
+    assertHeld()
+    // Older jobs could have captured another owner's Drive object. Its
+    // canonical storage key still identifies the owner after the APP sweep.
+    const digest = key.slice(-64)
+    const owned = !key.startsWith(DRIVE_STORAGE_PREFIX)
+      || (/^[a-f0-9]{64}$/.test(digest) && key === driveStorageKey(job.subjectUserId, digest))
+    try { if (owned) await remove(key) }
+    catch {
+      await lease.query('UPDATE account_deletion_jobs SET stage=\'storage_pending\',"blockedReasons"=\'["object_cleanup_failed"]\',"updatedAt"=now() WHERE id=$1', [id])
+      return await load(lease, id)
+    }
+    assertHeld()
+    await lease.query('UPDATE account_deletion_jobs SET "pendingObjects"="pendingObjects" - $2::text,"updatedAt"=now() WHERE id=$1', [id, key])
+  }
+  await lease.query('UPDATE account_deletion_jobs SET stage=\'completed\',"completedAt"=now(),"blockedReasons"=\'[]\',"updatedAt"=now() WHERE id=$1', [id])
+  return null
+}
+
 /** Idempotent stages commit separately in the two stores. A workspace failure never rewinds an already committed main-store deletion. */
 export async function resumeAccountDeletion(id: string, options: AccountDeletionOptions = {}): Promise<AccountDeletionJob> {
   const { main, workspace } = targets(options)
@@ -156,101 +313,9 @@ export async function resumeAccountDeletion(id: string, options: AccountDeletion
     if (job.stage === 'preparing') { await prepare(job, options, assertHeld); job = await load(lease, id) }
     if (job.stage === 'cancelled') return job
     if (job.stage === 'requested' || job.stage === 'external_pending') {
-      try {
-        await transaction(workspace, async client => {
-          assertHeld()
-          await guard(client, job.subjectUserId, id, job.requestedAt)
-          await lockAccountOrganizationOwnership(drizzle(client), job.subjectUserId)
-          assertHeld()
-        })
-      } catch (error) {
-        if (!lastOrganizationOwner(error) || job.stage !== 'requested' || options.replayPlan) throw error
-        // No irreversible step has started. Keep the remaining owner usable,
-        // including when two owners requested deletion concurrently.
-        await transaction(workspace, client => clearWorkspaceGuards(client, job))
-        await cancelUnstartedMain(job, main, assertHeld, 'last_owner')
-        return await load(lease, id)
-      }
-      await lease.query('UPDATE account_deletion_jobs SET stage=\'external_pending\',"updatedAt"=now() WHERE id=$1', [id])
-      let report: AccountCleanupReport
-      try {
-        // The plan frozen in prepare() names the workspaces that go, so their paid plans are
-        // cancelled here, before any row this job removes can make the charge unreachable.
-        const result = await withDatabaseClient(lease, () => options.externalCleanup
-          ? options.externalCleanup(job.subjectUserId, main)
-          : cleanupAccountConnections(job.subjectUserId, main, { id, client: lease }, job.plan?.solo ?? []))
-        report = Array.isArray(result) ? { blockedReasons: result, warnings: [] } : result
-      } catch (error) { report = { blockedReasons: ['external_cleanup_failed'], warnings: [], blockerErrors: { external_cleanup_failed: cleanupErrorIdentifier(error) } } }
-      assertHeld()
-      const blocked = report.blockedReasons
-      const blockerErrors = Object.fromEntries(Object.entries(report.blockerErrors ?? {}).filter(([reason]) => blocked.includes(reason)))
-      await lease.query('UPDATE account_deletion_jobs SET warnings=$2,"blockedReasons"=$3,"blockerErrors"=$4,"updatedAt"=now() WHERE id=$1',
-        [id, JSON.stringify([...new Set([...job.warnings, ...report.warnings])]), JSON.stringify([...new Set(blocked)]), JSON.stringify(blockerErrors)])
-      if (blocked.length) {
-        return await load(lease, id)
-      }
-      // Freeze every solo workspace before removing any main-store content. New membership writes
-      // are rejected by its durable guard, including after a failed workspace commit/restart.
-      assertHeld()
-      const frozen = await transaction(workspace, async client => {
-        assertHeld()
-        const plan = options.replayPlan ?? await planWorkspaces(drizzle(client), job.subjectUserId)
-        await lockAccountOrganizationOwnership(drizzle(client), job.subjectUserId)
-        if (!('soleAdminOf' in plan) && plan.solo.length) await client.query('INSERT INTO account_deletion_workspace_guards("workspaceId","jobId") SELECT unnest($1::uuid[]),$2 ON CONFLICT DO NOTHING', [plan.solo, id])
-        assertHeld()
-        return plan
-      })
-      assertHeld()
-      if ('soleAdminOf' in frozen) {
-        await lease.query('UPDATE account_deletion_jobs SET "blockedReasons"=\'["sole_workspace_admin"]\',"updatedAt"=now() WHERE id=$1', [id])
-        return await load(lease, id)
-      }
-      // Machines of anyone else left in a workspace that goes (a former member's Bot computer or thread
-      // machines) are fenced and killed before their rows go; the person's own went in the external step.
-      // A restore replay never reaches a provider.
-      if (!options.replayPlan) for (const workspaceId of frozen.solo) {
-        assertHeld()
-        await teardownWorkspaceMachines(main, workspaceId, { exceptOwner: job.subjectUserId })
-        assertHeld()
-      }
-      assertHeld()
-      const removedOrgIds: string[] = []
-      await transaction(workspace, async workspaceClient => {
-        assertHeld()
-        const checked = await planWorkspaces(drizzle(workspaceClient), job.subjectUserId)
-        if (!options.replayPlan && ('soleAdminOf' in checked || auditDigest(checked) !== auditDigest(frozen))) throw new Error('accountDeletionWorkspaceChanged')
-        const projectRetained = await freezeProjectRetention(drizzle(workspaceClient), job.subjectUserId, frozen)
-        // Existing order is Workspace -> Organization -> APP. Keep the Org
-        // ownership decision locked until the APP deletion has committed.
-        await lockAccountOrganizationOwnership(drizzle(workspaceClient), job.subjectUserId)
-        // Include objects written before the request's write barrier, and durable old-avatar references.
-        assertHeld()
-        const retained = await transaction(main, async client => {
-          assertHeld()
-          const retained = await freezeTaskRetention(client, job.subjectUserId, projectRetained)
-          const objects = await accountStorageKeys(client, job.subjectUserId, retained)
-          const notBefore = !options.deleteObject && artifactStorage() === 'inline' ? (options.now?.() ?? new Date()) : objects.notBefore
-          assertHeld()
-          // Capture the object handoff before DELETE triggers run. Both the receipt and
-          // the row removals still become visible together at the existing APP commit.
-          await client.query('UPDATE account_deletion_jobs SET stage=\'main_deleted\',plan=$4,"pendingObjects"=$2,"storageNotBefore"=$3,"blockedReasons"=\'[]\',"updatedAt"=now() WHERE id=$1',
-            [id, JSON.stringify(objects.keys), notBefore, JSON.stringify(retained)])
-          assertHeld()
-          await deleteMainAccountData(client, job.subjectUserId, retained)
-          return retained
-        })
-        assertHeld()
-        // Workspace row locks remain held across the main commit; this is explicitly two commits.
-        await deleteWorkspaceData(drizzle(workspaceClient), job.subjectUserId, job.subjectEmailHash, retained, removedOrgIds)
-        assertHeld()
-      })
-      await lease.query('UPDATE account_deletion_jobs SET stage=\'workspace_deleted\',"updatedAt"=now() WHERE id=$1', [id])
-      job = await load(lease, id)
-      if (!options.replayPlan && !options.mainPool && !options.workspacePool) {
-        const { syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace } = await import('@/lib/billing/seat-sync')
-        for (const workspaceId of job.plan?.shared ?? []) await syncPerSeatSubscriptionForWorkspace(workspaceId)
-        for (const organizationId of removedOrgIds) await syncPerSeatSubscriptionForOrganization(organizationId)
-      }
+      const outcome = await runRequestedDeletionStage(lease, main, workspace, id, job, options, assertHeld)
+      if (outcome.stopped) return outcome.job
+      job = outcome.job
     }
     if (job.stage === 'main_deleted') {
       assertHeld()
@@ -265,35 +330,11 @@ export async function resumeAccountDeletion(id: string, options: AccountDeletion
       })
       await lease.query('UPDATE account_deletion_jobs SET stage=\'workspace_deleted\',plan=$2,"updatedAt"=now() WHERE id=$1', [id, JSON.stringify(retained)])
       job = await load(lease, id)
-      if (!options.replayPlan && !options.mainPool && !options.workspacePool) {
-        const { syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace } = await import('@/lib/billing/seat-sync')
-        for (const workspaceId of retained.shared) await syncPerSeatSubscriptionForWorkspace(workspaceId)
-        for (const organizationId of removedOrganizationIds) await syncPerSeatSubscriptionForOrganization(organizationId)
-      }
+      await syncSeatsAfterDeletion(options, retained.shared, removedOrganizationIds)
     }
     if (job.stage === 'workspace_deleted' || job.stage === 'storage_pending') {
-      const notBefore = job.storageNotBefore?.getTime() ?? 0
-      if (job.pendingObjects.length && notBefore > (options.now?.() ?? new Date()).getTime()) {
-        await lease.query('UPDATE account_deletion_jobs SET stage=\'storage_pending\',"blockedReasons"=\'["upload_grants_not_expired"]\',"updatedAt"=now() WHERE id=$1', [id])
-        return await load(lease, id)
-      }
-      const remove = options.deleteObject ?? (async (key: string) => { if (artifactStorage() === 'r2') await deleteArtifactObject(key) })
-      for (const key of job.pendingObjects) {
-        assertHeld()
-        // Older jobs could have captured another owner's Drive object. Its
-        // canonical storage key still identifies the owner after the APP sweep.
-        const digest = key.slice(-64)
-        const owned = !key.startsWith(DRIVE_STORAGE_PREFIX)
-          || (/^[a-f0-9]{64}$/.test(digest) && key === driveStorageKey(job.subjectUserId, digest))
-        try { if (owned) await remove(key) }
-        catch {
-          await lease.query('UPDATE account_deletion_jobs SET stage=\'storage_pending\',"blockedReasons"=\'["object_cleanup_failed"]\',"updatedAt"=now() WHERE id=$1', [id])
-          return await load(lease, id)
-        }
-        assertHeld()
-        await lease.query('UPDATE account_deletion_jobs SET "pendingObjects"="pendingObjects" - $2::text,"updatedAt"=now() WHERE id=$1', [id, key])
-      }
-      await lease.query('UPDATE account_deletion_jobs SET stage=\'completed\',"completedAt"=now(),"blockedReasons"=\'[]\',"updatedAt"=now() WHERE id=$1', [id])
+      const paused = await runPendingStorageCleanup(lease, id, job, options, assertHeld)
+      if (paused) return paused
     }
     return await load(lease, id)
   } catch (error) {

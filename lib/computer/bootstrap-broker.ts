@@ -77,6 +77,7 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
   options: { requestTimeoutMs?: number; signal?: AbortSignal; onStdout?: (chunk: string) => void } = {}): Promise<WorkerBootstrapBroker> {
   let resolve!: (value: Attestation) => void, reject!: (error: unknown) => void, output = '', observed = false
   const attestation = new Promise<Attestation>((yes, no) => { resolve = yes; reject = no })
+  // boundary-fallback: prevent unhandled rejection on deferred attestation promise if broker startup aborts before await
   void attestation.catch(() => {})
   let child: CommandHandle | undefined, input: CommandInputHandle | undefined, completed = false, sent = false, closing: Promise<void> | undefined
   const inputAbort = new AbortController()
@@ -99,6 +100,7 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
     } catch (cause) { reject(new Error('Worker broker attestation invalid', { cause })) }
   }
   let result: Promise<CommandResult> = Promise.reject(Error('Worker broker has not started'))
+  // boundary-fallback: suppress unhandled rejection on initial placeholder promise before E2B broker command starts
   void result.catch(() => {})
   let noteExit!: () => void
   const exited = new Promise<void>(resolve => { noteExit = resolve })
@@ -130,7 +132,10 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
         // intact rather than killing only its parent and orphaning children.
         if (!completed) await sandbox.commands.kill(child.pid, { requestTimeoutMs: 2500, signal: AbortSignal.timeout(2500) })
       }
-      if (child) await bounded(result.catch(() => undefined), 2500, 'Worker broker did not drain')
+      if (child) {
+        // boundary-fallback: non-zero exit rejection from aborted E2B broker process is expected while waiting for drain
+        await bounded(result.catch(() => undefined), 2500, 'Worker broker did not drain')
+      }
     } catch (cause) {
       failure = cause instanceof Error ? cause : new Error('Worker broker cleanup failed', { cause })
     } finally {
@@ -153,6 +158,7 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
     })
     result = child.wait().then(value => { completed = true; noteExit(); if (!observed) reject(Error('Worker broker exited without attestation')); return value },
       cause => { if (child?.exitCode !== undefined) { completed = true; noteExit() } reject(cause); throw cause })
+    // boundary-fallback: prevent unhandled rejection on background E2B broker wait promise while awaiting attestation
     void result.catch(() => {})
     const proof = await attestation
     if (proof.broker) {
@@ -177,7 +183,9 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
       },
     }
   } catch (cause) {
-    try { await close() } catch { /* Preserve the original failure; the remote broker has its own bounded lifetime. */ }
+    try { await close() } catch {
+      // boundary-fallback: preserve original broker startup failure if remote cleanup fails; remote broker has a bounded lifetime
+    }
     throw new Error('Worker broker unavailable', { cause })
   }
 }
