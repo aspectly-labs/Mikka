@@ -1,15 +1,24 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { HOSTED_API_FLOOR, HOSTED_API_VERSION } from '@mikka/protocol/version'
+import { z } from 'zod'
 import type { ApiSession } from '@/lib/api-auth'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { sessionMustBeFresh } from '@/lib/fresh-session'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
+import { isMikkaErrorContract, type MikkaErrorContract } from './error-contract'
 import {
+  API_FLOOR_HEADER,
+  API_VERSION_HEADER,
+  DEFAULT_MAX_BODY_BYTES,
+  IDEMPOTENCY_KEY_HEADER,
+  REQUEST_ID_HEADER,
   checkMobileWriteOrigin,
   createRouteGuard,
   defineRoute,
   resolveApiAuthSession,
+  routeError,
   routeJson,
   type RouteGuardDependencies,
 } from './define-route'
@@ -773,4 +782,351 @@ test('onWorkspaceError preserves anti-enumeration 404 fail-closed and resolveApi
     () => resolveApiAuthSession({ auth: {} }, { headers: new Headers() }),
     /api-auth session getter unavailable/,
   )
+})
+
+test('Stripe headers: X-Request-Id and API version/floor headers are attached to every defineRoute response', async () => {
+  const harness = makeHarness()
+  let observedRequestId = ''
+  const handler = harness.guard(
+    { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none' },
+    async ctx => {
+      observedRequestId = ctx.requestId
+      return routeJson({ requestId: ctx.requestId })
+    },
+  )
+
+  // Generates req_<uuid> when client omits X-Request-Id.
+  const generated = await handler(req('/api/items'))
+  assert.equal(generated.status, 200)
+  assert.match(observedRequestId, /^req_[0-9a-f-]{36}$/i)
+  assert.equal(generated.headers.get(REQUEST_ID_HEADER), observedRequestId)
+  assert.equal(generated.headers.get(API_VERSION_HEADER), String(HOSTED_API_VERSION))
+  assert.equal(generated.headers.get(API_FLOOR_HEADER), String(HOSTED_API_FLOOR))
+
+  // Preserves safe client correlation IDs and discards malformed/unsafe ones.
+  const correlated = await handler(req('/api/items', { headers: { [REQUEST_ID_HEADER]: 'client_corr-123.abc:9' } }))
+  assert.equal(correlated.headers.get(REQUEST_ID_HEADER), 'client_corr-123.abc:9')
+  assert.equal(observedRequestId, 'client_corr-123.abc:9')
+
+  const sanitized = await handler(req('/api/items', { headers: { [REQUEST_ID_HEADER]: 'bad id with spaces!' } }))
+  assert.match(sanitized.headers.get(REQUEST_ID_HEADER) ?? '', /^req_[0-9a-f-]{36}$/i)
+
+  // Attached on auth failure, origin failure, and immutable redirect responses too.
+  const foreign = await handler(req('/api/items', { headers: { origin: 'https://evil.test' } }))
+  assert.equal(foreign.status, 403)
+  assert.match(foreign.headers.get(REQUEST_ID_HEADER) ?? '', /^req_[0-9a-f-]{36}$/i)
+  assert.equal(foreign.headers.get(API_VERSION_HEADER), String(HOSTED_API_VERSION))
+  assert.equal(foreign.headers.get(API_FLOOR_HEADER), String(HOSTED_API_FLOOR))
+
+  harness.setSession(null)
+  const unauth = await handler(req('/api/items'))
+  assert.equal(unauth.status, 401)
+  assert.match(unauth.headers.get(REQUEST_ID_HEADER) ?? '', /^req_[0-9a-f-]{36}$/i)
+  assert.equal(unauth.headers.get(API_VERSION_HEADER), String(HOSTED_API_VERSION))
+
+  const redirectRoute = harness.guard(
+    { auth: 'public', origin: 'any', workspace: 'none' },
+    () => Response.redirect('https://app.mikka.test/done', 302),
+  )
+  const redirected = await redirectRoute(req('/api/redirect'))
+  assert.equal(redirected.status, 302)
+  assert.match(redirected.headers.get(REQUEST_ID_HEADER) ?? '', /^req_[0-9a-f-]{36}$/i)
+  assert.equal(redirected.headers.get(API_VERSION_HEADER), String(HOSTED_API_VERSION))
+  assert.equal(redirected.headers.get(API_FLOOR_HEADER), String(HOSTED_API_FLOOR))
+})
+
+test('Stripe declarative bodySchema + maxBodyBytes validates typed payloads and refuses oversized/malformed bodies with MikkaErrorContract', async () => {
+  const harness = makeHarness()
+  assert.equal(DEFAULT_MAX_BODY_BYTES, 262_144)
+
+  let handlerCalls = 0
+  const schema = z.strictObject({
+    title: z.string().min(1).max(80),
+    nested: z.object({ count: z.number().int().positive() }).optional(),
+  })
+  const route = harness.guard(
+    {
+      auth: 'session',
+      origin: 'same-origin-or-desktop',
+      workspace: 'member',
+      write: true,
+      bodySchema: schema,
+      maxBodyBytes: 128,
+    },
+    async ({ body, requestId }) => {
+      handlerCalls++
+      return routeJson({ title: body.title, count: body.nested?.count ?? 0, requestId }, 201)
+    },
+  )
+
+  // Valid payload passes typed ctx.body.
+  const ok = await route(req('/api/tasks', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Ship Stripe contract', nested: { count: 3 } }),
+  }))
+  assert.equal(ok.status, 201)
+  const okJson = await ok.json() as { title: string; count: number; requestId: string }
+  assert.equal(okJson.title, 'Ship Stripe contract')
+  assert.equal(okJson.count, 3)
+  assert.equal(ok.headers.get(REQUEST_ID_HEADER), okJson.requestId)
+  assert.equal(handlerCalls, 1)
+
+  // Oversized body (> 128 bytes) -> 413 MESSAGE_TOO_LONG without invoking handler.
+  const tooLarge = await route(req('/api/tasks', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'x'.repeat(200) }),
+  }))
+  assert.equal(tooLarge.status, 413)
+  const tooLargeBody = await tooLarge.json() as { error: MikkaErrorContract & { requestId: string; param?: string } }
+  assert.equal(tooLargeBody.error.code, 'MESSAGE_TOO_LONG')
+  assert.equal(tooLargeBody.error.httpStatus, 413)
+  assert.equal(tooLargeBody.error.param, 'body')
+  assert.equal(tooLargeBody.error.requestId, tooLarge.headers.get(REQUEST_ID_HEADER))
+  assert.equal(tooLarge.headers.get('cache-control'), 'private, no-store')
+
+  // Streamed chunked body exceeding maxBodyBytes cancels early and returns 413.
+  let pulled = 0
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (pulled >= 1024) { controller.close(); return }
+      pulled += 64
+      controller.enqueue(new Uint8Array(64).fill(0x61))
+    },
+  })
+  const streamedTooLarge = await route(new Request(`${ORIGIN}/api/tasks`, {
+    method: 'POST',
+    body: stream,
+    duplex: 'half',
+  } as RequestInit))
+  assert.equal(streamedTooLarge.status, 413)
+  assert.ok(pulled < 1024, `expected early stream cancel, pulled ${pulled}`)
+
+  // Malformed JSON -> 400 VALIDATION_ERROR.
+  const badJson = await route(req('/api/tasks', { method: 'POST', body: '{not-json' }))
+  assert.equal(badJson.status, 400)
+  const badJsonBody = await badJson.json() as { error: MikkaErrorContract & { requestId: string; param?: string } }
+  assert.equal(badJsonBody.error.code, 'VALIDATION_ERROR')
+  assert.equal(badJsonBody.error.param, 'body')
+
+  // Schema validation error -> 400 VALIDATION_ERROR with offending field param.
+  const badField = await route(req('/api/tasks', {
+    method: 'POST',
+    body: JSON.stringify({ title: 'ok', nested: { count: -5 } }),
+  }))
+  assert.equal(badField.status, 400)
+  const badFieldBody = await badField.json() as { error: MikkaErrorContract & { requestId: string; param?: string } }
+  assert.equal(badFieldBody.error.code, 'VALIDATION_ERROR')
+  assert.equal(badFieldBody.error.param, 'nested.count')
+  assert.equal(handlerCalls, 1, 'rejected payloads never invoke handler')
+
+  // maxBodyBytes without bodySchema enforces limit while preserving readable body for handler.
+  const rawBounded = harness.guard(
+    { auth: 'session', origin: 'any', workspace: 'none', maxBodyBytes: 64 },
+    async ({ request }) => routeJson({ echoed: await request.json() }),
+  )
+  const rawOk = await rawBounded(req('/api/raw', { method: 'POST', body: JSON.stringify({ a: 1 }) }))
+  assert.equal(rawOk.status, 200)
+  assert.deepEqual(await rawOk.json(), { echoed: { a: 1 } })
+  const rawTooBig = await rawBounded(req('/api/raw', { method: 'POST', body: JSON.stringify({ a: 'z'.repeat(80) }) }))
+  assert.equal(rawTooBig.status, 413)
+})
+
+test('Stripe Idempotency-Key contract validates required/optional headers, echoes valid keys, and rejects malformed keys', async () => {
+  const harness = makeHarness()
+  const requiredRoute = harness.guard(
+    { auth: 'session', origin: 'any', workspace: 'none', idempotency: 'required' },
+    async ({ idempotencyKey }) => routeJson({ key: idempotencyKey }),
+  )
+  const optionalRoute = harness.guard(
+    { auth: 'session', origin: 'any', workspace: 'none', idempotency: 'optional' },
+    async ({ idempotencyKey }) => routeJson({ key: idempotencyKey ?? null }),
+  )
+
+  // Missing key on required -> 400 VALIDATION_ERROR.
+  const missing = await requiredRoute(req('/api/charges', { method: 'POST' }))
+  assert.equal(missing.status, 400)
+  const missingBody = await missing.json() as { error: { code: string; param: string; requestId: string } }
+  assert.equal(missingBody.error.code, 'VALIDATION_ERROR')
+  assert.equal(missingBody.error.param, IDEMPOTENCY_KEY_HEADER)
+  assert.equal(missing.headers.get(IDEMPOTENCY_KEY_HEADER), null)
+
+  // Missing key on optional -> 200 without Idempotency-Key header.
+  const absentOptional = await optionalRoute(req('/api/charges', { method: 'POST' }))
+  assert.equal(absentOptional.status, 200)
+  assert.deepEqual(await absentOptional.json(), { key: null })
+  assert.equal(absentOptional.headers.get(IDEMPOTENCY_KEY_HEADER), null)
+
+  // Malformed keys (too long, control char, empty, non-ASCII Latin-1) -> 400 on both required & optional, never echoed.
+  for (const badKey of ['', '   ', 'a'.repeat(256), 'bad\x7fkey', 'bad-\u00e9']) {
+    for (const target of [requiredRoute, optionalRoute]) {
+      const res = await target(req('/api/charges', { method: 'POST', headers: { [IDEMPOTENCY_KEY_HEADER]: badKey } }))
+      assert.equal(res.status, 400)
+      assert.equal(res.headers.get(IDEMPOTENCY_KEY_HEADER), null)
+    }
+  }
+
+  // Valid key -> passed in ctx.idempotencyKey and echoed in response header.
+  const validKey = 'idem_2026-12-25:abc123'
+  const ok = await requiredRoute(req('/api/charges', { method: 'POST', headers: { [IDEMPOTENCY_KEY_HEADER]: validKey } }))
+  assert.equal(ok.status, 200)
+  assert.deepEqual(await ok.json(), { key: validKey })
+  assert.equal(ok.headers.get(IDEMPOTENCY_KEY_HEADER), validKey)
+})
+
+test('routeError produces canonical MikkaErrorContract envelope and validateSpec rejects invalid Stripe options', async () => {
+  const contract: MikkaErrorContract = {
+    code: 'RATE_LIMITED',
+    category: 'rate_limit',
+    httpStatus: 429,
+    retryable: true,
+    primaryAction: { kind: 'retry' },
+  }
+  assert.equal(isMikkaErrorContract(contract), true)
+  const res = routeError(contract, {
+    requestId: 'req_test-429',
+    param: 'prompt',
+    headers: { 'Retry-After': '30' },
+  })
+  assert.equal(res.status, 429)
+  assert.equal(res.headers.get('cache-control'), 'private, no-store')
+  assert.equal(res.headers.get('retry-after'), '30')
+  assert.equal(res.headers.get(REQUEST_ID_HEADER), 'req_test-429')
+  assert.equal(res.headers.get(API_VERSION_HEADER), String(HOSTED_API_VERSION))
+  assert.equal(res.headers.get(API_FLOOR_HEADER), String(HOSTED_API_FLOOR))
+  const body = await res.json() as { error: unknown }
+  assert.equal(isMikkaErrorContract(body.error), true)
+  assert.deepEqual(body, {
+    error: {
+      ...contract,
+      requestId: 'req_test-429',
+      param: 'prompt',
+    },
+  })
+
+  // Malformed contract fails closed to 500 INTERNAL_ERROR; malformed requestId is replaced safely.
+  const badContractRes = routeError({ code: 'NOT_A_CODE', stack: 'secret stack' } as unknown as MikkaErrorContract, {
+    requestId: 'bad\r\nid with spaces',
+    param: '../bad param!',
+  })
+  assert.equal(badContractRes.status, 500)
+  const badContractBody = await badContractRes.json() as { error: MikkaErrorContract }
+  assert.equal(isMikkaErrorContract(badContractBody.error), true)
+  assert.equal(badContractBody.error.code, 'INTERNAL_ERROR')
+  assert.match(badContractBody.error.requestId ?? '', /^req_[0-9a-f-]{36}$/i)
+  assert.equal(badContractBody.error.requestId, badContractRes.headers.get(REQUEST_ID_HEADER))
+  assert.equal(badContractBody.error.param, undefined)
+
+  assert.throws(
+    () => defineRoute(
+      // @ts-expect-error invalid idempotency mode rejected at spec validation time
+      { auth: 'public', origin: 'any', workspace: 'none', idempotency: 'always' },
+      () => routeJson({ ok: true }),
+    ),
+    /invalid idempotency policy/,
+  )
+  assert.throws(
+    () => defineRoute(
+      { auth: 'public', origin: 'any', workspace: 'none', maxBodyBytes: 0 },
+      () => routeJson({ ok: true }),
+    ),
+    /maxBodyBytes must be a positive safe integer/,
+  )
+  assert.throws(
+    () => defineRoute(
+      // @ts-expect-error invalid bodySchema rejected at spec validation time
+      { auth: 'public', origin: 'any', workspace: 'none', bodySchema: {} },
+      () => routeJson({ ok: true }),
+    ),
+    /bodySchema must be a Zod schema/,
+  )
+})
+
+test('Stripe guards: locked/consumed bodies return 400 (never 500), AppRequest subclass properties survive maxBodyBytes, and request-log shares exact X-Request-Id', async t => {
+  const harness = makeHarness()
+
+  // 1. Already-locked / consumed body returns clean 400 VALIDATION_ERROR (never uncaught 500).
+  const schemaRoute = harness.guard(
+    {
+      auth: 'session',
+      origin: 'any',
+      workspace: 'none',
+      bodySchema: z.object({ ok: z.boolean() }),
+      maxBodyBytes: 128,
+    },
+    async ({ body }) => routeJson(body),
+  )
+  const lockedReq = req('/api/locked', { method: 'POST', body: JSON.stringify({ ok: true }) })
+  const reader = lockedReq.body!.getReader()
+  try {
+    const lockedRes = await schemaRoute(lockedReq)
+    assert.equal(lockedRes.status, 400)
+    const lockedJson = await lockedRes.json() as { error: MikkaErrorContract }
+    assert.equal(isMikkaErrorContract(lockedJson.error), true)
+    assert.equal(lockedJson.error.code, 'VALIDATION_ERROR')
+    assert.equal(lockedJson.error.param, 'body')
+  } finally {
+    reader.releaseLock()
+  }
+
+  const consumedReq = req('/api/consumed', { method: 'POST', body: JSON.stringify({ ok: true }) })
+  await consumedReq.text()
+  const consumedRes = await schemaRoute(consumedReq)
+  assert.equal(consumedRes.status, 400)
+
+  // 2. maxBodyBytes without bodySchema preserves AppRequest-like subclass properties (parsedUrl/cookies) and JSON body.
+  class FakeAppRequest extends Request {
+    readonly parsedUrl: URL
+    readonly cookies: { get: (name: string) => { value: string } | undefined }
+    constructor(url: string, init?: RequestInit) {
+      super(url, init)
+      this.parsedUrl = new URL(url)
+      this.cookies = { get: name => (name === 'sid' ? { value: 'cookie-123' } : undefined) }
+    }
+  }
+  const rawRoute = harness.guard(
+    { auth: 'session', origin: 'any', workspace: 'none', maxBodyBytes: 128 },
+    async ({ request }) => {
+      const appReq = request as FakeAppRequest
+      return routeJson({
+        pathname: appReq.parsedUrl.pathname,
+        cookie: appReq.cookies.get('sid')?.value ?? null,
+        payload: await request.json(),
+      })
+    },
+  )
+  const appRes = await rawRoute(new FakeAppRequest(`${ORIGIN}/api/app-like`, {
+    method: 'POST',
+    body: JSON.stringify({ hello: 'world' }),
+  }))
+  assert.equal(appRes.status, 200)
+  assert.deepEqual(await appRes.json(), {
+    pathname: '/api/app-like',
+    cookie: 'cookie-123',
+    payload: { hello: 'world' },
+  })
+
+  // 3. withRequestLog logs the EXACT same X-Request-Id returned in ctx.requestId and response header.
+  const logged: Array<{ msg: string; requestId: string }> = []
+  t.mock.method(console, 'log', (line: unknown) => {
+    if (typeof line === 'string' && line.startsWith('{')) {
+      const parsed = JSON.parse(line) as { msg?: string; requestId?: string }
+      if (parsed.msg && parsed.requestId) logged.push({ msg: parsed.msg, requestId: parsed.requestId })
+    }
+  })
+  const loggedRoute = harness.guard(
+    { route: '/api/stripe-correlation', auth: 'session', origin: 'any', workspace: 'none' },
+    async ({ requestId }) => routeJson({ requestId }),
+  )
+  const corrRes = await loggedRoute(req('/api/stripe-correlation'))
+  assert.equal(corrRes.status, 200)
+  const corrHeader = corrRes.headers.get(REQUEST_ID_HEADER)
+  const corrBody = await corrRes.json() as { requestId: string }
+  assert.match(corrHeader ?? '', /^req_[0-9a-f-]{36}$/i)
+  assert.equal(corrBody.requestId, corrHeader)
+  const routeLogs = logged.filter(entry => entry.msg === 'api_request_started' || entry.msg === 'api_request')
+  assert.equal(routeLogs.length, 2)
+  assert.equal(routeLogs[0].requestId, corrHeader)
+  assert.equal(routeLogs[1].requestId, corrHeader)
 })

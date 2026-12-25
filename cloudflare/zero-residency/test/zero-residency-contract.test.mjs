@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const HERE = fileURLToPath(new URL('..', import.meta.url))
 const ROOT = normalize(join(HERE, '..', '..'))
-const MODES = ['on-demand', 'managed', 'retire-under-#1954', 'always-on-tracked', 'event-infra']
+const MODES = ['on-demand', 'managed', 'retire-under-#1954', 'always-on-tracked', 'event-infra', 'retired']
 
 const manifest = JSON.parse(readFileSync(join(HERE, 'manifest.json'), 'utf8'))
 const baselinePath = join(HERE, manifest.baseline)
@@ -181,10 +181,16 @@ describe('manifest staleness', () => {
     }
   })
 
-  it('every oracle container is tracked', () => {
+  it('records Oracle VM as retired (2026-11-26) rather than an active production target while reconciling historical baseline entries', () => {
+    expect(manifest.oracle.mode).toBe('retired')
+    expect(manifest.oracle.retiredAt).toBe('2026-11-26')
+    for (const entry of manifestEntries) {
+      const joined = [...(entry.evidence ?? []), entry.notes ?? ''].join(' ')
+      expect(joined).not.toMatch(/production Eve is the Oracle VM/i)
+    }
     const tracked = new Set(manifest.oracle.containers.map((c) => c.name))
     for (const container of baseline.oracle.alwaysOnContainers) {
-      expect(tracked.has(container.name), `oracle container ${container.name} is untracked`).toBe(true)
+      expect(tracked.has(container.name), `historical oracle baseline container ${container.name} is untracked`).toBe(true)
     }
   })
 })

@@ -12,10 +12,22 @@ const stages = [
   'platform', 'github-source-download',
   'submodule', 'install-private', 'install-public', 'browser-install', 'browser-platform', 'ops-python', 'ops-contracts',
   'typecheck-core', 'typecheck-models', 'typecheck-ui', 'postgres17-core-models-and-eve',
+  'node-build', 'artifact-check', 'browser-capture',
+  'worker-dry-run', 'docker-build', 'image-postgres-runtime',
+  'current-public-postgres17',
+]
+// Transitional compatibility for already-pinned historical 22-stage qualification receipts
+// recorded prior to retiring vercel-build/vercel-startup in mikka-cloud/scripts/cloudflare-ci.mjs.
+const legacyStages = [
+  'platform', 'github-source-download',
+  'submodule', 'install-private', 'install-public', 'browser-install', 'browser-platform', 'ops-python', 'ops-contracts',
+  'typecheck-core', 'typecheck-models', 'typecheck-ui', 'postgres17-core-models-and-eve',
   'vercel-build', 'vercel-startup', 'browser-capture',
   'node-build', 'artifact-check', 'worker-dry-run', 'docker-build', 'image-postgres-runtime',
   'current-public-postgres17',
 ]
+const allowedStageLists = [stages, legacyStages]
+const allKnownStages = [...new Set([...stages, ...legacyStages])]
 const fail = code => { throw new Error(code) }
 const git = (cwd, ...args) => gitWithEnv(cwd, process.env, args)
 const gitWithEnv = (cwd, env, args) => execFileSync('git', args, {
@@ -54,10 +66,12 @@ export function verifyPublicReceipt(receipt, context) {
   if (!exactKeys(receipt, ['version', 'context', 'publicMainCompatibilitySha', 'stages', 'artifactSha256',
     'databaseIntegration', 'imageRuntimeExecutor', 'publication', 'qualifiedArtifact']) || receipt.version !== 1 || receipt.publication !== 'none' ||
       !exactKeys(receipt.context, Object.keys(innerContext)) || Object.keys(innerContext).some(key => receipt.context[key] !== innerContext[key])) fail('CLOUD_PUBLIC_CI_RECEIPT_SOURCE_MISMATCH')
+  const matchesStageList = expected =>
+    Array.isArray(receipt.stages) && receipt.stages.length === expected.length &&
+    expected.every((name, index) => exactKeys(receipt.stages[index], ['name', 'exit']) && receipt.stages[index].name === name && receipt.stages[index].exit === 0)
   if (!fullSha.test(receipt.publicMainCompatibilitySha ?? '') || !/^[a-f0-9]{64}$/.test(receipt.artifactSha256 ?? '') ||
       receipt.databaseIntegration !== 'isolated-postgresql-17-core-models-and-eve' || receipt.imageRuntimeExecutor !== 'image-files-node24' ||
-      !Array.isArray(receipt.stages) || receipt.stages.length !== stages.length ||
-      stages.some((name, index) => !exactKeys(receipt.stages[index], ['name', 'exit']) || receipt.stages[index].name !== name || receipt.stages[index].exit !== 0)) fail('CLOUD_PUBLIC_CI_RECEIPT_INVALID')
+      !allowedStageLists.some(matchesStageList)) fail('CLOUD_PUBLIC_CI_RECEIPT_INVALID')
   verifyQualifiedArtifact(receipt.qualifiedArtifact, context)
   return receipt
 }
@@ -137,7 +151,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     await runCloudCi({ verify: action !== 'build', publish: action === 'publish' })
   } catch (error) {
     const code = error?.message ?? ''
-    const knownStage = stages.some(stage => code === 'CLOUD_CI_STAGE_FAILED_' + stage.toUpperCase().replaceAll('-', '_'))
+    const knownStage = allKnownStages.some(stage => code === 'CLOUD_CI_STAGE_FAILED_' + stage.toUpperCase().replaceAll('-', '_'))
     console.error(knownStage || /^CLOUD_PUBLIC_CI_[A-Z_]+$/.test(code) ? code : 'CLOUD_PUBLIC_CI_FAILED')
     process.exitCode = 1
   }

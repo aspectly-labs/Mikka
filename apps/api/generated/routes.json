@@ -3193,7 +3193,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "dffc5ec35e56ed91690270847fc73e580fef9a9c036b4015228bdcbc4b0df65f"
+      "sourceHash": "c30e5487b485323b25335fbbff6e2dce0d0f1142ea585b47d8f10ad096e5ac29"
     },
     {
       "path": "/mikka/api/skills/share",
@@ -3820,7 +3820,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "bdd54bc0751a5cfac01571def33ebe606888b5314d56c88e3e0515a12bbe05c3"
+      "sourceHash": "9795290fd80154dfdad2eea897caf844200e4e63d208f47aeddf809f9925bcc5"
     },
     {
       "path": "/mikka/api/v1/threads/[runId]/messages",

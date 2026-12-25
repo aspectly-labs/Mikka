@@ -101,6 +101,10 @@ interface MikkaErrorContractBase {
    * provider prose.
    */
   readonly sourceCode?: string
+  /** Optional sanitized correlation ID echoed from `X-Request-Id`. */
+  readonly requestId?: string
+  /** Optional safe parameter/field path for validation refusals. */
+  readonly param?: string
   /** Forbidden by contract: Mikka errors expose strictly at most ONE CTA. */
   readonly actions?: never
   readonly secondaryActions?: never
@@ -429,7 +433,11 @@ const ALLOWED_CONTRACT_KEYS = new Set([
   'resetAt',
   'primaryAction',
   'sourceCode',
+  'requestId',
+  'param',
 ])
+const SAFE_REQUEST_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const SAFE_PARAM_RE = /^[A-Za-z0-9_.-]{1,128}$/
 
 /** Read an own data property without invoking getters or proxies. */
 function own(value: unknown, key: string): unknown {
@@ -579,6 +587,8 @@ export function isMikkaErrorContract(value: unknown): value is MikkaErrorContrac
   const resetAt = own(value, 'resetAt')
   const primaryAction = own(value, 'primaryAction')
   const sourceCode = own(value, 'sourceCode')
+  const requestId = own(value, 'requestId')
+  const param = own(value, 'param')
 
   if (typeof code !== 'string' || !CODE_SET.has(code)) return false
   const constraint = CODE_CONSTRAINTS[code as MikkaErrorCode]
@@ -596,6 +606,12 @@ export function isMikkaErrorContract(value: unknown): value is MikkaErrorContrac
   if (sourceCode !== undefined) {
     if (typeof sourceCode !== 'string' || !SAFE_SOURCE_CODE_RE.test(sourceCode)) return false
     if (!KNOWN_SAFE_SOURCE_CODES.has(sourceCode)) return false
+  }
+  if (requestId !== undefined) {
+    if (typeof requestId !== 'string' || !SAFE_REQUEST_ID_RE.test(requestId)) return false
+  }
+  if (param !== undefined) {
+    if (typeof param !== 'string' || !SAFE_PARAM_RE.test(param)) return false
   }
   if (!primaryAction || typeof primaryAction !== 'object' || Array.isArray(primaryAction)) return false
   let actionKeys: (string | symbol)[]

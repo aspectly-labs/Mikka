@@ -6,13 +6,21 @@ import ts from 'typescript'
 
 const client = 'lib/model-gateway/litellm-client.ts'
 const roots = ['app/', 'apps/', 'lib/', 'packages/', 'cloudflare/', 'services/', 'workflows/']
-const constructors = new Set(['createGateway', 'gateway', 'createOpenAI', 'createAnthropic', 'createOpenAICompatible'])
-const providerModule = /^(?:@ai-sdk\/(?:gateway|openai|anthropic|openai-compatible)|openai|@anthropic-ai\/sdk)$/
+const constructors = new Set([
+  'createGateway',
+  'gateway',
+  'createOpenAI',
+  'createAnthropic',
+  'createOpenAICompatible',
+  'createGoogleGenerativeAI',
+  'GoogleGenAI',
+])
+const providerModule = /^(?:@ai-sdk\/(?:gateway|openai|anthropic|openai-compatible|google)|openai|@anthropic-ai\/sdk|@google\/genai)$/
 const inferenceFunctions = new Set(['generateText', 'streamText', 'generateObject', 'streamObject', 'embed', 'embedMany', 'transcribe'])
-const modelDomain = /(?:api\.openai\.com|api\.anthropic\.com|ai-gateway\.vercel\.sh|api\.deepseek\.com|api\.moonshot\.(?:cn|ai)|zero\.cat|chatgpt\.com\/backend-api\/codex|api\.cloudflare\.com\/client\/v4\/accounts\/[^\s]*\/ai)/i
+const modelDomain = /(?:api\.openai\.com|api\.anthropic\.com|ai-gateway\.vercel\.sh|api\.deepseek\.com|api\.moonshot\.(?:cn|ai)|zero\.cat|chatgpt\.com\/backend-api\/codex|api\.cloudflare\.com\/client\/v4\/accounts\/[^\s]*\/ai|generativelanguage\.googleapis\.com|openrouter\.ai|api\.x\.ai|api\.groq\.com|api\.mistral\.ai)/i
 
 // The gateway passes provider catalogue and routing metadata to LiteLLM.
-const metadata = new Set(['lib/model-gateway/provider-config.ts', 'lib/audit/events.ts'])
+const metadata = new Set(['lib/model-gateway/provider-config.ts'])
 const quotaEndpoints = new Map([
   ['packages/daemon/src/quota/claude.ts', 'https://api.anthropic.com/api/oauth/usage'],
   ['packages/daemon/src/quota/codex.ts', 'https://chatgpt.com/backend-api/wham/usage'],
@@ -83,7 +91,7 @@ export function auditLiteLlmSource(file, source) {
       && (node.expression.getText(tree) === 'fetch' || node.expression.getText(tree) === 'globalThis.fetch')) {
       report(node, 'subscription inference requests belong in the LiteLLM client')
     }
-    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && constructors.has(node.expression.text)) {
+    if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && ts.isIdentifier(node.expression) && constructors.has(node.expression.text)) {
       report(node, 'model SDK construction belongs in the LiteLLM client')
     }
     if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && inferenceFunctions.has(node.expression.text)) {
