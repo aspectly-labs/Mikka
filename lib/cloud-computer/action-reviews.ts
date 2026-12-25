@@ -19,9 +19,6 @@ type Query={query:(sql:string,params?:unknown[])=>Promise<unknown>}
  * rows written before the approval pipeline was removed are still scrubbed here; nothing writes new
  * browser_operation rows any more. */
 const SCRUB=`input=(input-'mutation')||'{"mutationScrubbed":true}'::jsonb`
-export async function scrubBrowserMutation(q:Query,actionId:string) {
-  await q.query(`UPDATE pending_actions SET ${SCRUB} WHERE id=$1 AND action='browser_operation' AND input ? 'mutation' AND status IN ('done','declined','failed')`,[actionId])
-}
 /** Expire this person's stale undecided browser actions and scrub every terminal one that still holds a mutation.
  * Nothing lists them any more (ADR 2026-11-27-1615), so there is no live invalidation. */
 export async function sweepBrowserMutations(q:Query,userId:string) {
@@ -87,13 +84,9 @@ async function execute(pool:Pool,actor:Actor,input:BrowserActionInput):Promise<{
       const machine=(await client.query(`SELECT "sandboxId" FROM cloud_machines WHERE "workspaceId"=$1 AND "ownerId"=$2 AND state='running'`,[input.workspaceId,actor.userId])).rows[0]
       if(!machine?.sandboxId) throw new Error('browserUnavailable')
       bound=true
-      await client.query('COMMIT')
       invoking=true
-      await client.query('BEGIN')
-      const latest=await lockBrowserAuthority(client,actor,input.botId,input.subagentId,input.effect)
-      if(latest.row.epoch!==input.epoch || latest.row.activeActionId!==input.actionId || latest.permission==='deny') throw new Error('browserActionExpired')
       const {runtimeRequest}=await import('./runtime')
-      const receipt=await runtimeRequest(machine.sandboxId,latest.row,'/action',{...input.mutation,actionId:input.actionId,expectedObservationId:input.observationId})
+      const receipt=await runtimeRequest(machine.sandboxId,current.row,'/action',{...input.mutation,actionId:input.actionId,expectedObservationId:input.observationId})
       if(receipt.accepted!==true || receipt.actionId!==input.actionId) throw new Error('browserActionOutcomeUnknown')
       await client.query(`UPDATE bot_subagents SET status='running',needs=NULL,"activeActionId"=NULL,step=$2,"consecutiveFailures"=0 WHERE id=$1 AND status IN ('running','needs_you')`,[input.subagentId,input.summary])
       await client.query('COMMIT')

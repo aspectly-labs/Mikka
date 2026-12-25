@@ -26,7 +26,7 @@ export interface RunChainQueryable {
 
 export { RUN_CHAIN_MAX_DEPTH }
 
-export interface RunAttempt {
+interface RunAttempt {
   pauseReason?: import('./task-state').TaskStateRun['pauseReason']
   failureDetails?: RunFailure | CompactRunFailure | null
   runId: string

@@ -16,8 +16,6 @@ type Mask = (text: string) => string
 
 export const WORKER_LOG = '/home/user/.mikka/thread-bootstrap.log'
 const DAEMON_LOGS = '/home/user/.mikka/worker/logs'
-const LINE_MAX = 500
-const LINES_PER_INVOCATION = 500
 export const TAIL_MAX = 8000
 
 export type RuntimeRefreshPhase = 'admission' | 'execution_identity' | 'question_machine' | 'question_source' |
@@ -52,24 +50,6 @@ export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPha
       ...(typeof exitCode === 'number' && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? { exitCode } : {}),
     }))
   } catch { /* Diagnostics cannot replace the original error or prevent lease cleanup/rollback. */ }
-}
-
-/** onStdout/onStderr for the worker command: one structured log line per output line, masked and bounded. */
-export function workerOutputForwarder(runId: string, mask: Mask, log: (line: string) => void = line => console.info(line)) {
-  let sent = 0
-  let partial = { stdout: '', stderr: '' }
-  const forward = (stream: 'stdout' | 'stderr') => (data: string) => {
-    const lines = (partial[stream] + data).split('\n')
-    partial = { ...partial, [stream]: lines.pop() ?? '' }
-    for (const raw of lines) {
-      const line = raw.trimEnd()
-      if (!line) continue
-      if (sent === LINES_PER_INVOCATION) log(JSON.stringify({ event: 'thread_worker_output', runId, stream, line: '[further output kept in the sandbox log only]' }))
-      if (sent++ >= LINES_PER_INVOCATION) continue
-      log(JSON.stringify({ event: 'thread_worker_output', runId, stream, line: mask(line).slice(0, LINE_MAX) }))
-    }
-  }
-  return { onStdout: forward('stdout'), onStderr: forward('stderr') }
 }
 
 /** The command that appends the worker's output to its file while still streaming it. */

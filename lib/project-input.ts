@@ -29,7 +29,6 @@ const projectFields = z.object({
 export const projectVisibilityDefault = z.strictObject({
   organizationId: z.uuid().nullable(), visibility: z.enum(['private', 'shared']),
 })
-export type ProjectVisibilityDefault = z.infer<typeof projectVisibilityDefault>
 
 /**
  * Read schema for the hosted renderer’s personal project picker, owned by Release and Hosted UI (#4500).

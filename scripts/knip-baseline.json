@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 1238,
+  "count": 1237,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -179,7 +179,6 @@
     "export::lib/client-runtime/transport-state.ts::subscribeTransport",
     "export::lib/client-runtime/transport-state.ts::TRANSPORT_EVENT",
     "export::lib/cloud-computer/action-reviews.ts::browserMutationSchema",
-    "export::lib/cloud-computer/action-reviews.ts::scrubBrowserMutation",
     "export::lib/cloud-computer/action-reviews.ts::sweepBrowserMutations",
     "export::lib/cloud-computer/machine-pricing.ts::e2bHourlyUsd",
     "export::lib/cloud-computer/machine-pricing.ts::MACHINE_LIST_PRICE_VERSION",

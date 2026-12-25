@@ -1,4 +1,4 @@
-import { escapeLiteral, type PoolClient, type QueryResult } from 'pg'
+import type { PoolClient, QueryResult } from 'pg'
 
 // A new token is not handed off until its insertion commits; lastUsedAt is null.
 export const THREAD_CREDENTIAL_SQL = "INSERT INTO device_tokens (id,\"userId\",name,\"tokenHash\",\"boundDeviceId\",\"boundWorkspaceId\",\"expiresAt\") VALUES ($1,$2,$3,$4,$5,$6,now()+interval '24 hours') RETURNING clock_timestamp() AS now"
@@ -85,64 +85,18 @@ function preparationStatements(p: ThreadRegistrationPreparation): PreparationSta
   ]
 }
 
-function preparationBatch(p: ThreadRegistrationPreparation, statements: PreparationStatement[]): string | null {
-  // Keep the original bound path for unusual or expanding data. PostgreSQL text
-  // read from the admitted repository cannot contain NUL. Do not reinterpret it.
-  let valueBytes = 0
-  let boundRequestFloor = 0
-  for (const statement of statements) {
-    // Conservative Parse/Bind/Describe/Execute/Sync framing: at least 40 fixed
-    // bytes per unnamed query and four length bytes per parameter. No response
-    // savings, timing values or future requests are borrowed for this decision.
-    boundRequestFloor += Buffer.byteLength(statement.text) + 40 + 4 * statement.values.length
-    for (const value of statement.values) {
-      if (value == null) continue
-      if (typeof value !== 'string' || value.includes('\0')) return null
-      const bytes = Buffer.byteLength(value)
-      valueBytes += bytes
-      boundRequestFloor += bytes
-    }
-  }
-  // This is only an optimization limit: larger values still use pg parameters.
-  if (valueBytes > 64 * 1024) return null
-  const literal = (value: string | null | undefined, type: 'uuid' | 'text') =>
-    (value == null ? 'NULL' : escapeLiteral(value)) + '::' + type
-  const device = literal(p.deviceId,'uuid'), owner = literal(p.ownerId,'text'), repo = literal(p.repoId,'uuid')
-  const text = `INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES (${device},${owner},'Thread computer','cloud',true) ON CONFLICT(id) DO UPDATE SET "removedAt"=NULL;
-INSERT INTO device_repos (id,"deviceId","userId","repoPath","baseBranch","verifyCommand","remoteUrl") VALUES (${repo},${device},${owner},${literal(p.repoPath,'text')},${literal(p.baseBranch,'text')},${literal(p.verifyCommand,'text')},${literal(p.remoteUrl,'text')}) ON CONFLICT(id) DO NOTHING;
-UPDATE thread_machines SET "deviceId"=${device},"repoId"=${repo} WHERE "runId"=${literal(p.runId,'uuid')};
-UPDATE device_tokens SET "revokedAt"=now() WHERE "boundDeviceId"=${device};
-INSERT INTO device_tokens (id,"userId",name,"tokenHash","boundDeviceId","boundWorkspaceId","expiresAt") VALUES (${literal(p.tokenId,'uuid')},${owner},'Thread worker',${literal(p.tokenSha256,'text')},${device},${literal(p.workspaceId,'uuid')},now()+interval '24 hours') RETURNING clock_timestamp() AS now`
-  // The existing egress sampler scans SQL literals too. Only this batch's exact
-  // static match sequence (including ON CONFLICT's UPDATE SET) may be sampled.
-  // Inspect escaped SQL without truncation or deduplication; extra value matches
-  // retain all five original bound statements, regardless of sampling settings.
-  const tables = [...text.matchAll(/\b(?:from|join|into|update)\s+(?:only\s+)?"?([A-Za-z_][A-Za-z0-9_]*)"?/gi)].map(match => match[1])
-  if (tables.join(',') !== 'devices,SET,device_repos,thread_machines,device_tokens,device_tokens') return null
-  return Buffer.byteLength(text) + 6 <= boundRequestFloor ? text : null
-}
-
 /**
- * Five DML statements, one network round trip when literal encoding saves bytes.
- * The caller retains its transaction, run/machine locks and later fresh rebind.
- * No COMMIT, function, CTE snapshot, changed authority or credential publication.
+ * Five parameterized DML statements executed in order inside the caller's
+ * transaction while preserving run/machine locks and later fresh rebind.
  */
 export async function prepareThreadRegistration(client: Pick<PoolClient, 'query'>, input: ThreadRegistrationPreparation): Promise<{ now: Date }> {
-  const statements = preparationStatements(input)
-  const batch = preparationBatch(input, statements)
-  if (batch === null) {
-    let last: QueryResult<{ now: Date }> | undefined
-    for (const statement of statements) last = await client.query<{ now: Date }>(statement.text, statement.values)
-    return last!.rows[0]
+  let last: QueryResult<{ now: Date }> | undefined
+  for (const statement of preparationStatements(input)) {
+    last = await client.query<{ now: Date }>(statement.text, statement.values)
   }
-  // No values array or prepared name: pg must return the five native results.
-  const results: unknown = await client.query(batch)
-  const commands = ['INSERT','INSERT','UPDATE','UPDATE','INSERT']
-  if (!Array.isArray(results) || results.length !== commands.length ||
-    results.some((result, index) => !result || result.command !== commands[index] || !Array.isArray(result.rows) ||
-      !Number.isInteger(result.rowCount) || result.rowCount < 0 ||
-      (index < 4 ? result.rows.length !== 0 : result.rows.length !== 1))) throw new TypeError('Invalid thread credential preparation results')
-  const issued = results[4].rows[0]
-  if (!(issued?.now instanceof Date) || !Number.isFinite(issued.now.getTime())) throw new TypeError('Invalid thread credential preparation clock')
+  const issued = last?.rows[0]
+  if (!(issued?.now instanceof Date) || !Number.isFinite(issued.now.getTime())) {
+    throw new TypeError('Invalid thread credential preparation clock')
+  }
   return issued
 }

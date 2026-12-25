@@ -1,9 +1,31 @@
 import { readCompactRunFailure, type CompactRunFailure } from './run-failure-view'
 import { runIsActive, runSummaryView } from './issue-run-conversation'
-import type { RunAttempt, RunChain } from './run-chain'
+import type { TaskStateRun } from './task-state'
+import type { FactoryStage } from './factory/contract'
+import type { RunFailure } from '@mikka/protocol/run-failure'
 import { BUILTIN_AGENT_PROFILE_ID } from './factory/agent-profile-reference'
 import { resolveProfileMark, type ProfileMarkValue } from './factory/agent-profile-mark'
 import { threadTitle } from './short-title'
+
+interface ThreadRunAttempt {
+  pauseReason?: TaskStateRun['pauseReason']
+  failureDetails?: RunFailure | CompactRunFailure | null
+  runId: string
+  attempt: number
+  status: string
+  outcome?: string | null
+  stage?: FactoryStage | null
+  stopRequestedAt: Date | null
+  createdAt: Date
+  finishedAt: Date | null
+}
+
+interface ThreadRunChain {
+  threadId?: string
+  rootRunId: string
+  latestRunId: string
+  attempts: ThreadRunAttempt[]
+}
 
 /**
  * A thread is one agent run on an issue, and its content is its owner's alone (R-62):
@@ -12,7 +34,7 @@ import { threadTitle } from './short-title'
  */
 export interface IssueThread {
   threadId?: string
-  pauseReason?: RunAttempt['pauseReason']
+  pauseReason?: ThreadRunAttempt['pauseReason']
   failureDetails?: CompactRunFailure | null
   id: string
   status: string
@@ -57,13 +79,13 @@ export interface IssueThread {
    * dispatch), or a rerun. It is derived from the run chain, never folded separately, and
    * it is the run `latestRunId` names: what send and stop address.
    */
-  continuation: { id: string; status: string; pauseReason?: RunAttempt['pauseReason']; outcome?: string | null; stopping: boolean } | null
+  continuation: { id: string; status: string; pauseReason?: ThreadRunAttempt['pauseReason']; outcome?: string | null; stopping: boolean } | null
 }
 
 export interface IssueThreadAttempt {
-  pauseReason?: RunAttempt['pauseReason']
+  pauseReason?: ThreadRunAttempt['pauseReason']
   /** The Factory stage this run works on, shown where the conversation reaches it (2026-11-04-2200). */
-  stage?: RunAttempt['stage']
+  stage?: ThreadRunAttempt['stage']
   failureDetails?: CompactRunFailure | null
   runId: string
   /** 1-based; the root run is attempt 1. */
@@ -78,7 +100,7 @@ export interface IssueThreadAttempt {
 export type ThreadQuestion = 'waiting' | 'resuming' | null
 
 /** Attach the run's resolved chain; without one the thread is a one-attempt chain. */
-export function withRunChain(thread: IssueThread, chain: RunChain | null | undefined): IssueThread {
+export function withRunChain(thread: IssueThread, chain: ThreadRunChain | null | undefined): IssueThread {
   if (!chain) return thread
   const attempts = chain.attempts.map(attempt => ({ ...(attempt.pauseReason ? { pauseReason: attempt.pauseReason } : {}), ...(attempt.failureDetails ? { failureDetails: readCompactRunFailure(attempt.failureDetails) } : {}), ...(attempt.stage ? { stage: attempt.stage } : {}), runId: attempt.runId, attempt: attempt.attempt, status: attempt.status, outcome: attempt.outcome ?? null,
     stopping: runIsActive(attempt.status) && !!attempt.stopRequestedAt, createdAt: attempt.createdAt, finishedAt: attempt.finishedAt }))
@@ -108,7 +130,7 @@ export function threadQuestionRunId(thread: Pick<IssueThread, 'attempts'>) {
  * status, send and stop follow it. An answered question whose continuation has not started
  * shows as the run it is about to continue: the same running state, nothing new.
  */
-export function threadQuestionView(thread: { id: string; status: string; pauseReason?: RunAttempt['pauseReason']; outcome?: string | null; stopping?: boolean; question: ThreadQuestion; questionWake?: IssueThread['questionWake']; continuation?: IssueThread['continuation'] }) {
+export function threadQuestionView(thread: { id: string; status: string; pauseReason?: ThreadRunAttempt['pauseReason']; outcome?: string | null; stopping?: boolean; question: ThreadQuestion; questionWake?: IssueThread['questionWake']; continuation?: IssueThread['continuation'] }) {
   const next = thread.continuation ?? null
   // A failed wake offers Retry on this child. The committed answer stays in
   // resuming, so ordinary Send cannot replay it or create another run.
@@ -139,7 +161,7 @@ export function threadTime(thread: { createdAt: Date; finishedAt: Date | null },
 export const ISSUE_THREAD_LIMIT = 20
 
 export interface IssueThreadRow {
-  id: string; issueId: string | null; userId: string; status: string; pauseReason?: RunAttempt['pauseReason']; prompt: string; title?: string | null
+  id: string; issueId: string | null; userId: string; status: string; pauseReason?: ThreadRunAttempt['pauseReason']; prompt: string; title?: string | null
   report: unknown; error: string | null; failureDetails?: unknown; createdAt: Date; finishedAt: Date | null
   agentName: string; harness: string; agentId?: string; ownerName?: string | null
   stopRequestedAt?: Date | null

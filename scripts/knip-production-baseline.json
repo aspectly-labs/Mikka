@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 2738,
+  "count": 2734,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -353,7 +353,6 @@
     "export::lib/cloud-computer/action-reviews.ts::browserAction",
     "export::lib/cloud-computer/action-reviews.ts::browserMutationSchema",
     "export::lib/cloud-computer/action-reviews.ts::executeBrowserAction",
-    "export::lib/cloud-computer/action-reviews.ts::scrubBrowserMutation",
     "export::lib/cloud-computer/action-reviews.ts::sweepBrowserMutations",
     "export::lib/cloud-computer/credential-reviews.ts::executeCredentialOperation",
     "export::lib/cloud-computer/e2b-compute-billing.ts::readPaidE2BTimeout",
@@ -394,8 +393,6 @@
     "export::lib/cloud-computer/thread-lifecycle.ts::THREAD_MACHINE_RETENTION_MS",
     "export::lib/cloud-computer/thread-lifecycle.ts::THREAD_MACHINE_STOP_GRACE_MS",
     "export::lib/cloud-computer/thread-lifecycle.ts::threadMachineLifecycleDecision",
-    "export::lib/cloud-computer/thread-machines.ts::endClosedTaskMachines",
-    "export::lib/cloud-computer/thread-machines.ts::keepTailBeforeKill",
     "export::lib/cloud-computer/thread-machines.ts::recordCancelledSandbox",
     "export::lib/cloud-computer/thread-machines.ts::recordThreadSandbox",
     "export::lib/cloud-computer/thread-machines.ts::restoreThreadMachineFromSnapshot",
@@ -404,7 +401,6 @@
     "export::lib/cloud-computer/thread-registration.ts::THREAD_CREDENTIAL_SQL",
     "export::lib/cloud-computer/thread-worker-logs.ts::TAIL_MAX",
     "export::lib/cloud-computer/thread-worker-logs.ts::WORKER_LOG",
-    "export::lib/cloud-computer/thread-worker-logs.ts::workerOutputForwarder",
     "export::lib/cloud-computer/visual-contract.ts::mutationFromStep",
     "export::lib/cloud-computer/visual-model.ts::BrowserJudgmentUnavailable",
     "export::lib/cloud-computer/visual-model.ts::chooseVisualBrowserStep",

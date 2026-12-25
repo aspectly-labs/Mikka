@@ -874,25 +874,6 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
   } finally { if (!existing && !released) client.release() }
 }
 
-/** The worker's last output, saved before a kill; never throws, never waits past readWorkerTail's timeout. */
-export async function keepTailBeforeKill(pool: Pick<Pool, 'query'>, actor: Actor, runId: string, sandboxId: string, readTail: (sandboxId: string) => Promise<string | null> = async () => null) {
-  try { await saveWorkerTail(pool, runId, await readTail(sandboxId), await secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId })) } catch { /* the kill goes ahead */ }
-}
-
-/** Closed, duplicate or deleted tasks give up their paused sandboxes for good (kill, device retired). */
-export async function endClosedTaskMachines(pool: Pool, end: (actor: Actor, runId: string) => Promise<unknown> = (actor, runId) => threadMachineAction(pool, actor, runId, 'end')) {
-  const { rows } = await pool.query(`SELECT m."runId",m."ownerId",m."workspaceId" FROM thread_machines m
-    LEFT JOIN issues i ON i.id=m."issueId"
-    WHERE m.state='paused' AND m."issueId" IS NOT NULL
-      AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate') OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)
-    LIMIT 50`)
-  let ended = 0
-  for (const row of rows) {
-    try { await end({ userId: row.ownerId, workspaceId: row.workspaceId }, row.runId); ended++ } catch { /* retried on the next sweep */ }
-  }
-  return { ended, pending: rows.length - ended }
-}
-
 const threadDesktop = { startDesktop, syncDesktopLease }
 /** Display :1 and its driver lease, published under the workspace policy lock so a
  * concurrent policy change (ComputerStore.setPolicy) cannot be overwritten with an older version.
@@ -1816,7 +1797,6 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
     let creationPending: boolean
     let hosted: boolean
     let operationId: string | null
-    let wasPaused: boolean
     let epoch: number
     try {
       await client.query('BEGIN')
@@ -1853,7 +1833,6 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
       epoch = locked.epoch
       hosted = locked.snapshotId === hostedSnapshot
       operationId = locked.operationId
-      wasPaused = locked.state === 'paused'
       creationPending = !sandboxId && Boolean(locked.workerLeaseId || locked.workerLeaseUntil)
       const stopped = await client.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=COALESCE("stopRequestedAt",now()),"finishedAt"=COALESCE("finishedAt",now())
         WHERE id=$1 AND "userId"=$2 AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`, [runId, actor.userId])
@@ -1881,9 +1860,6 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
     // destroying the dedicated filesystem that still holds their bytes.
     const { screenCaptures } = await import('@/lib/captures/screen')
     if (!hosted) await screenCaptures.stopRunRecordings([runId])
-    // A running machine's last output is kept before the kill (a parked one kept it when it paused).
-    // Best effort and bounded: reading never blocks the kill.
-    if (sandboxId && !wasPaused && !hosted) await keepTailBeforeKill(pool, actor, runId, sandboxId)
     try {
       if (hosted && operationId && (sandboxId || creationPending)) await releaseOwnedCloudflareTaskMachine(pool,actor,runId,operationId)
       else if (!hosted && sandboxId) {
