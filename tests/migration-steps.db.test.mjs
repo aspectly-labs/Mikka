@@ -39,15 +39,19 @@ test('PG17: the real runner converges fresh and upgraded databases with an older
   for (const name of existing) writeFileSync(join(directory, name), readFileSync(join(actualMigrations, name)))
   const older = '20261112000000_rails_ledger_older.sql', newer = '20261112040000_rails_ledger_newer.sql'
   const olderSql = 'CREATE TABLE rails_older_feature(id integer); INSERT INTO rails_older_feature VALUES (1);'
+  const namedScope = '20261222235452_named_thread_transcript_access.sql'
   writeFileSync(join(directory, newer), 'CREATE TABLE rails_newer_feature(id integer); INSERT INTO rails_newer_feature VALUES (2);')
   const target = name => { const url = new URL(process.env.E2E_DATABASE_URL); url.pathname = '/' + name; return url.href }
-  const run = name => {
+  const run = (name, interrupted) => {
     const url = target(name)
     const result = spawnSync(process.execPath, [join(scripts, 'migrate.mjs')], {
       cwd: root, encoding: 'utf8', env: { ...process.env, MIGRATE: '1', VERCEL: '', VERCEL_ENV: '',
         E2E_DATABASE_URL: url, MIKKA_DATABASE_URL: url, DATABASE_URL: url },
     })
-    assert.equal(result.status, 0, result.stderr)
+    if (interrupted) {
+      assert.equal(result.status, 1, result.stderr)
+      assert.match(result.stderr, interrupted)
+    } else assert.equal(result.status, 0, result.stderr)
     return [...result.stdout.matchAll(/migrate: applied (\S+) to/g)].map(match => match[1])
   }
   const snapshot = async name => {
@@ -66,11 +70,48 @@ test('PG17: the real runner converges fresh and upgraded databases with an older
     await client.query('CREATE DATABASE ' + name)
     databases.push(name)
     if (mode === 'fresh') writeFileSync(join(directory, older), olderSql)
-    else unlinkSync(join(directory, older))
+    else {
+      unlinkSync(join(directory, older))
+      unlinkSync(join(directory, namedScope))
+    }
     run(name)
     if (mode === 'upgrade') {
       writeFileSync(join(directory, older), olderSql)
       assert.deepEqual(run(name), [older], 'only the lower-timestamp missing file runs after a newer file was recorded')
+      await t.test('named transcript migration retries after DDL commits but the ledger write is interrupted', async () => {
+        const fixture = new Client({ connectionString: target(name) })
+        await fixture.connect()
+        try {
+          const thread = randomUUID(), workspace = randomUUID()
+          await fixture.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+            VALUES ('thread',$1,$2,'fixture-owner','private','created')`, [thread, workspace])
+          await fixture.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities,"expiresAt")
+            VALUES ('thread',$1,'account','fixture-reader',ARRAY['canReadContent'],NULL),
+              ('thread',$1,'account','fixture-expired',ARRAY['canReadContent'],'2000-01-01')`, [thread])
+          const grants = async () => (await fixture.query(`SELECT to_jsonb(g) AS grant FROM resource_access_grants g
+            WHERE "resourceKind"='thread' AND "resourceId"=$1 ORDER BY "subjectId"`, [thread])).rows
+          const before = await grants()
+          const state = async () => (await fixture.query(`SELECT
+            (SELECT count(*)::int FROM schema_migrations WHERE name=$1) AS recorded,
+            (SELECT count(*)::int FROM pg_constraint WHERE conrelid='resource_access_grants'::regclass
+              AND conname='resource_access_grants_named_transcript_scope' AND convalidated) AS installed,
+            mikka_resource_acl_allowed('account','fixture-reader',$2,'thread',$3,'canReadContent') AS broad,
+            mikka_resource_acl_allowed('account','fixture-reader',$2,'thread',$3,'canReadThreadTranscript') AS named`, [namedScope, workspace, thread])).rows[0]
+          assert.deepEqual(await state(), { recorded: 0, installed: 0, broad: true, named: false })
+          await fixture.query(`CREATE FUNCTION rails_interrupt_acl_ledger() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'fixture_named_scope_ledger_interrupted'; END $$;
+            CREATE TRIGGER rails_interrupt_acl_ledger BEFORE INSERT ON schema_migrations
+            FOR EACH ROW WHEN (NEW.name='${namedScope}') EXECUTE FUNCTION rails_interrupt_acl_ledger()`)
+          writeFileSync(join(directory, namedScope), readFileSync(join(actualMigrations, namedScope)))
+          run(name, /fixture_named_scope_ledger_interrupted/)
+          assert.deepEqual(await state(), { recorded: 0, installed: 1, broad: true, named: false })
+          assert.deepEqual(await grants(), before)
+          await fixture.query('DROP TRIGGER rails_interrupt_acl_ledger ON schema_migrations; DROP FUNCTION rails_interrupt_acl_ledger()')
+          assert.deepEqual(run(name), [namedScope])
+          assert.deepEqual(await state(), { recorded: 1, installed: 1, broad: true, named: false })
+          assert.deepEqual(await grants(), before)
+        } finally { await fixture.end() }
+      })
     }
     const complete = await snapshot(name)
     assert.deepEqual(complete.applied, [...existing, older, newer].sort())

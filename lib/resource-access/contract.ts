@@ -5,6 +5,9 @@ export type ResourceKind = typeof RESOURCE_KINDS[number]
 export const RESOURCE_ACTIONS = ['canDiscover', 'canReadMetadata', 'canReadContent', 'canComment', 'canSteer', 'canApprove',
   'canManageAccess', 'canTransfer', 'canUseCredential', 'canUseMachine', 'canViewUsage', 'canViewBilling'] as const
 export type ResourceAction = typeof RESOURCE_ACTIONS[number]
+/** Deliberately absent from generic grant actions and metadata wire capabilities. */
+export const THREAD_TRANSCRIPT_ACTION = 'canReadThreadTranscript'
+export type InternalResourceAction = ResourceAction | typeof THREAD_TRANSCRIPT_ACTION
 export type ResourceVisibility = 'shared' | 'private' | 'quarantined'
 export type ResourceReference = { kind: ResourceKind; id: string; workspaceId: string }
 export const RESOURCE_SUBJECT_KINDS = ['account', 'service', 'bot', 'run'] as const
