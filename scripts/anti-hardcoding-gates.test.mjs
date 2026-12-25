@@ -476,7 +476,18 @@ test('no-retired-module-import (R6): blocks new alias and relative imports of re
   assert.equal(resolveRetiredModuleTarget('@/lib/project-map/decisions', 'lib/foo.ts'), 'lib/project-map/')
   assert.equal(resolveRetiredModuleTarget('./project-map/read.ts', 'lib/foo.ts'), 'lib/project-map/')
   assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/projects', 'lib/foo.ts'), 'lib/resource-access/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/personal-project-selection', 'lib/foo.ts'), 'lib/resource-access/personal-project-selection')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/project-creation-default', 'lib/foo.ts'), 'lib/resource-access/project-creation-default')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-resources/device-checkouts', 'lib/foo.ts'), 'lib/project-resources/device-checkouts')
+  assert.equal(resolveRetiredModuleTarget('@/lib/billing/budget-project-labels', 'lib/foo.ts'), 'lib/billing/budget-project-labels')
+  assert.equal(resolveRetiredModuleTarget('@/lib/governance/service-project-access', 'lib/foo.ts'), 'lib/governance/service-project-access')
+  assert.equal(resolveRetiredModuleTarget('@/lib/live/project-map', 'lib/foo.ts'), 'lib/live/project-map')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-decision-prompt', 'lib/foo.ts'), 'lib/project-decision-prompt')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-decision-warnings', 'lib/foo.ts'), 'lib/project-decision-warnings')
+  assert.equal(resolveRetiredModuleTarget('@/lib/secrets/project-map-mask', 'lib/foo.ts'), 'lib/secrets/project-map-mask')
+  assert.equal(resolveRetiredModuleTarget('@/lib/task-project-options', 'lib/foo.ts'), 'lib/task-project-options')
   assert.equal(resolveRetiredModuleTarget('@/lib/environments', 'lib/foo.ts'), null)
+  assert.equal(resolveRetiredModuleTarget('@/lib/threads/read', 'lib/foo.ts'), null)
 
   withFixtureRepo(
     {

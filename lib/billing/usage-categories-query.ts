@@ -14,18 +14,11 @@ const CATEGORY_BUCKETS_SELECT_SQL = `SELECT
   CASE
     WHEN id LIKE 'machine:e2b:%' THEN 'machine:e2b:'
     WHEN id LIKE 'machine:%' THEN 'machine:'
-    WHEN id LIKE 'review:%' THEN 'review:'
-    WHEN id LIKE 'code-review:%' THEN 'code-review:'
     ELSE ''
   END AS id,
   model,
   state,
   COALESCE("billingSource", 'credits') AS "billingSource",
-  CASE
-    WHEN "usageTurnRef" LIKE 'review:%' THEN 'review:'
-    WHEN "usageTurnRef" LIKE 'code-review:%' THEN 'code-review:'
-    ELSE NULL
-  END AS "usageTurnRef",
   count(*)::int AS receipts,
   count(*) FILTER (WHERE state <> 'settled' OR "costMicroUsd" IS NULL)::int AS "unpricedReceipts",
   coalesce(sum("costMicroUsd") FILTER (WHERE state = 'settled' AND "costMicroUsd" IS NOT NULL), 0)::float8 AS "costMicroUsd",
@@ -57,7 +50,7 @@ const CATEGORY_BUCKETS_SELECT_SQL = `SELECT
   ), 0)::float8 AS "activeSeconds"
 FROM hosted_usage`
 
-const CATEGORY_BUCKETS_GROUP_BY_SQL = ' GROUP BY 1, 2, 3, 4, 5'
+const CATEGORY_BUCKETS_GROUP_BY_SQL = ' GROUP BY 1, 2, 3, 4'
 
 const BILLING_MANAGEMENT_CATEGORIES_SQL =
   CATEGORY_BUCKETS_SELECT_SQL +
@@ -83,7 +76,7 @@ function summarizeRows(rows: readonly UsageCategoryBucketRow[]): CategorizedUsag
 }
 
 /**
- * Reads 3-category (`model` / `machine` / `review`) usage totals for the
+ * Reads 2-category (`model` / `machine`) usage totals for the
  * Billing Management view (`GET /api/workspaces/[workspaceId]/billing`,
  * `GET /api/organizations/[organizationId]/billing`, `GET /api/mobile/billing`).
  */
@@ -105,7 +98,7 @@ export async function readBillingManagementUsageCategories(
 }
 
 /**
- * Reads settled 3-category (`model` / `machine` / `review`) usage totals for the
+ * Reads settled 2-category (`model` / `machine`) usage totals for the
  * Workspace Governance usage report (`GET /api/workspaces/[workspaceId]/governance/usage`).
  */
 export async function readGovernanceUsageCategories(

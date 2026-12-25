@@ -12,6 +12,7 @@ import { enqueueGroupTurn, GROUP_TURN_STOPPED, stopGroupTurns } from './coordina
 import { groupBotFaces, groupParticipants, groupParticipantsMany, type GroupParticipant } from './group-participants'
 import { groupListChanged, groupListReadChanged } from './live/lists'
 import { groupChatChanged } from './live/groups'
+import { factoryEventId } from './factory/event-id'
 
 const member = z.object({ memberType: z.enum(['user', 'agent', 'bot']), memberId: z.string().min(1).max(256) }).strict()
 const create = z.object({ purpose: z.literal('conversation').optional(), workspaceId: z.uuid(), title: z.string().trim().min(1).max(200), members: z.array(member).max(100).default([]), leadAgentId: z.uuid().nullable().optional(), leadBotId: z.uuid().nullable().optional(), model: z.enum(WORKSPACE_BOT_MODELS).nullable().optional(), deviceId: z.uuid().nullable().optional() }).strict().refine(input => !input.leadAgentId || !input.leadBotId)
@@ -20,7 +21,7 @@ const message = z.object({ requestId: z.uuid().optional(), expectedOwnerId: z.st
 const read = z.object({ messageId: z.string().min(1).max(64).nullable(), readRevision: z.number().int().min(0).max(2147483647).optional() }).strict()
 export type Member = z.infer<typeof member>
 export type Directory = (workspaceId: string, userId: string, members: Member[]) => Promise<boolean>
-export type GroupRequest = { userId: string | null; method: 'GET' | 'POST' | 'DELETE' | 'PATCH'; resource: 'conversations' | 'messages' | 'members' | 'read' | 'links' | 'stop'; id?: string; origin: string | null; host: string; body?: string; before?: string | null; after?: string | null; limit?: string | null; workspaceId?: string | null }
+export type GroupRequest = { userId: string | null; method: 'GET' | 'POST' | 'DELETE' | 'PATCH'; resource: 'conversations' | 'messages' | 'members' | 'read' | 'links' | 'stop'; id?: string; origin: string | null; host: string; body?: string; idempotencyKey?: string; before?: string | null; after?: string | null; limit?: string | null; workspaceId?: string | null }
 class Failure extends Error { constructor(readonly status: number) { super(String(status)) } }
 const fail = (status: number): never => { throw new Failure(status) }
 function parse<T>(schema: z.ZodType<T>, body?: string): T {
@@ -247,8 +248,16 @@ export async function handleGroup(pool: Pool, directory: Directory, req: GroupRe
         const input = parse(message, req.body)
         if (input.expectedOwnerId && input.expectedOwnerId !== userId ||
           input.expectedWorkspaceId && input.expectedWorkspaceId !== group.workspaceId) return fail(403)
-        const id = input.requestId ? await groupSubmissionMessageId(userId, group.id, input.requestId) : randomUUID()
-        if (input.requestId) {
+        const headerKey = req.idempotencyKey?.trim() || undefined
+        const headerRequestId = headerKey
+          ? (z.uuid().safeParse(headerKey).success ? headerKey.toLowerCase() : factoryEventId('group-message', `${userId}:${group.id}:${headerKey}`))
+          : undefined
+        if (headerRequestId && input.requestId && input.requestId.toLowerCase() !== headerRequestId) {
+          return fail(409)
+        }
+        const effectiveRequestId = input.requestId ?? headerRequestId
+        const id = effectiveRequestId ? await groupSubmissionMessageId(userId, group.id, effectiveRequestId) : randomUUID()
+        if (effectiveRequestId) {
           // The existing conversation lock serializes simultaneous attempts. Membership is checked above on every replay.
           const { rows: [previous] } = await q(`SELECT * FROM conversation_messages WHERE id=$1 AND "conversationId"=$2 AND "authorType"='user' AND "authorId"=$3`, [id, group.id, userId])
           if (previous) {

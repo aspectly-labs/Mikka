@@ -918,3 +918,22 @@ test('wave 4 read-only RPC input schemas enforce strict arguments and bounds', (
   assert.equal(desktopActionSchemas['task-runs.readThreadMachineMetrics'].safeParse([run]).success, true)
   assert.equal(desktopActionSchemas['task-runs.readThreadMachineMetrics'].safeParse(['not-a-uuid']).success, false)
 })
+
+test('preferences timezone RPC output schemas accept real runAction failures (including own params: undefined) and valid settings', async () => {
+  const { ActionFailureError, runAction } = await import('@/lib/action-error')
+  const invalidTz = await runAction(async () => { throw new ActionFailureError('timeZoneInvalid') })
+  const authDenied = await runAction(async () => { throw new ActionFailureError('authRequired') })
+  const okSetting = await runAction(async () => ({
+    timeZone: 'Asia/Shanghai',
+    source: 'manual' as const,
+    detected: 'UTC',
+  }))
+
+  assert.equal(schema('preferences.setTimeZone').safeParse(invalidTz).success, true)
+  assert.equal(schema('preferences.setTimeZone').safeParse(authDenied).success, true)
+  assert.equal(schema('preferences.setTimeZone').safeParse(okSetting).success, true)
+  assert.equal(schema('preferences.getTimeZoneSetting').safeParse(authDenied).success, true)
+  assert.equal(schema('preferences.getTimeZoneSetting').safeParse(okSetting).success, true)
+  assert.equal(schema('preferences.setTimeZone').safeParse({ error: 'timeZoneInvalid', extra: true }).success, false)
+  assert.equal(schema('preferences.setTimeZone').safeParse({ error: 'unknownCode', params: undefined }).success, false)
+})

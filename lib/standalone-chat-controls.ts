@@ -1,7 +1,7 @@
 import { withConversationWorkspace } from './conversation-workspace'
 import { conversationTargetInput, type ConversationTarget } from './conversation-directory-input'
 import type { ConversationOrganizationChange } from './conversation-organization'
-import type { RunChainQueryable } from './run-chain'
+import type { ThreadQueryable as RunChainQueryable } from './threads/read'
 
 const ownerScope = `c.id=$1 AND c."createdBy"=$2 AND c."workspaceId"=$3
   AND c.kind='group' AND c."creationPurpose"='conversation'

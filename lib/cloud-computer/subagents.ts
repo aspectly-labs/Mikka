@@ -27,13 +27,20 @@ export class SubagentStore {
     if (!row) throw new ComputerError(404, 'Subagent unavailable')
     return row
   }
-  async create(actor: Actor, botId: string, task: string, id: string = randomUUID()) {
+  async createWithReceipt(actor: Actor, botId: string, task: string, id: string = randomUUID()): Promise<{ row: Subagent; created: boolean }> {
     const bot = (await this.pool.query('SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [botId, actor.userId, actor.workspaceId])).rows[0]
     if (!bot) throw new ComputerError(404, 'Bot unavailable')
-    await this.pool.query(`INSERT INTO bot_subagents (id,"ownerId","workspaceId","botId",task) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING`, [id, actor.userId, actor.workspaceId, botId, task])
+    const inserted = (await this.pool.query<Subagent>(
+      `INSERT INTO bot_subagents (id,"ownerId","workspaceId","botId",task) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING RETURNING *`,
+      [id, actor.userId, actor.workspaceId, botId, task],
+    )).rows[0]
+    if (inserted) return { row: inserted, created: true }
     const row = await this.get(actor, botId, id)
     if (row.task !== task) throw new ComputerError(409, 'Web task request changed')
-    return row
+    return { row, created: false }
+  }
+  async create(actor: Actor, botId: string, task: string, id: string = randomUUID()) {
+    return (await this.createWithReceipt(actor, botId, task, id)).row
   }
   private async publish(client: PoolClient, row: Subagent) {
     // 4e2 item 4: subagent_events are persisted and streamed; mask step/needs/task with the workspace's secret set.
