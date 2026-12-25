@@ -103,7 +103,11 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
       yield encoder.encode(sha256 ? '"}' : `","sha256":"${checksum}"}`)
       exported++; bytes += seen
     } finally {
-      if (!ended) await reader.cancel().catch(() => {})
+      if (!ended) {
+        await reader.cancel().catch(() => {
+          // boundary-fallback: preserve primary stream or authorization error if upstream reader cancel also rejects
+        })
+      }
       reader.releaseLock()
     }
   }

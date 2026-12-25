@@ -22,7 +22,9 @@ export async function mapSourceHttp(request: Request, scope: ProjectScope, sourc
     await client.query('COMMIT')
     return response
   } catch (cause) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => {
+      // boundary-fallback: preserve original transaction error if PostgreSQL rollback fails on a dropped connection
+    })
     throw cause
   } finally { client.release() }
 }

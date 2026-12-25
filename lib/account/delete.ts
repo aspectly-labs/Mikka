@@ -1,48 +1,39 @@
 import { readBotsKeptAfterDeletion, lockRunsKeptAfterDeletion } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import type { PoolClient } from 'pg'
-import { and, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { getTableName, type Table } from 'drizzle-orm'
 import { workspaceDb } from '@/lib/workspace-db'
 import * as workspaceSchema from '@/lib/db/workspace-schema'
 import * as teamSchema from '@/lib/db/team-schema'
 import * as projectSchema from '@/lib/db/project-schema'
-import { organizationMembers } from '@/lib/db/governance-schema'
 import { GovernanceError } from '@/lib/governance/errors'
-import { lockAccountOrganizationOwnership } from '@/lib/governance/organization-ownership'
-import { enqueueOrganizationAudit } from '@/lib/governance/audit'
-import { enqueueOrganizationSeatSync, enqueueSeatSync } from '@/lib/governance/member-outbox'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { workspaceListScopesBeforeChange, workspaceListScopeChanged, workspaceListChanged } from '@/lib/live/lists'
+import {
+  deleteSoloTeamAndWorkspaceRows,
+  deleteUserMembershipsAndOrganizations,
+  localResourceAcl,
+  planWorkspaceMemberships,
+  queryOwnedTablesAndFkChildren,
+  quoteIdent,
+  revokeRetainedFactoryState,
+  runToFixpoint,
+  type DeleteStatement,
+  type WorkspaceTx,
+} from './delete-helpers'
+
+export { runToFixpoint }
 
 const { workspaces, workspaceMembers, workspaceInvitations } = workspaceSchema
 const { teams, teamMembers, teamIssues, teamProjects, teamIssueCreateReceipts, teamIssuePromotionReceipts } = teamSchema
 const { projects, projectEvents, projectMembers, projectTasks } = projectSchema
 
 /**
- * 「删除账户」. What goes and what stays (docs/settings-backend/account.md):
- *
- * - Every row the person owns in the main database goes: found by its owner
- *   column (OWNER_COLUMNS) in every table, so a table added later is covered
- *   without touching this file. That is their chats, tasks, memory, saved
- *   logins, model subscriptions, connections, devices, artifacts and captures,
- *   their Coordinator and every bot outside a shared workspace with its
- *   threads, then the user row, whose foreign keys take sessions, sign-in
- *   accounts, OAuth grants, avatar and export links with it.
- * - A workspace only they belong to goes with them, with every main-database
- *   row keyed by it (lib/workspace-rows.ts). In a workspace shared with
- *   others they lose their membership; the team's issues, projects and group
- *   chats stay for the team (their past group messages stay in those chats).
- *   If they are its only active admin, nothing is deleted: someone else has to
- *   be made admin first.
- * - Their bots in a shared workspace are handled as when a member leaves
- *   (releaseDepartingMember, decision 2026-11-02-0231): each is paused for an
- *   admin to take over (已暂停的 Bot), and its threads stay with it (KEPT_THREAD_TABLES).
- *   Its owner becomes NULL, 「待接管」, which matches nobody until takeOverBot
- *   writes the new owner. The rows bound to the old owner (desktops, cloud
- *   runtimes, run bindings, agent kit, background tasks) go first, as on a transfer.
- * - Uploaded files in R2 are removed after the database commits, except those
- *   of the threads that stay.
+ * 「删除账户」 (docs/settings-backend/account.md):
+ * Removes owner-keyed rows (OWNER_COLUMNS) in APP and solo workspaces, while keeping
+ * shared workspaces/team issues/projects, pausing shared bots (已暂停的 Bot, ownerId=NULL)
+ * with their threads (KEPT_THREAD_TABLES), and retiring R2 objects post-commit.
  */
 
 /** Columns that name the row's owner, in any table. */
@@ -64,20 +55,14 @@ const SKIPPED = new Map<string, string>([
   ['account_deletion_jobs', 'durable deletion receipt'],
   ['account_deletion_guards', 'restore suppression tombstone'],
   // Org configuration belongs to the Org; userId records only its creator.
-  // The original Auth FK clears that attribution when the user row is deleted.
   ['enterprise_sso_provider', 'organization configuration'],
-  // The SCIM directory is Org-owned. Its original FK clears the account link;
-  // pending delivery then records pending_link without recreating membership.
+  // The SCIM directory is Org-owned; FK clears the account link.
   ['enterprise_scim_user', 'organization directory'],
   ['mikka_organization_members', 'workspace database'],
   ['resource_access_policies', 'authority follows retained source rows; source deletion triggers retire it'],
   ['resource_access_events', 'append-only access audit; contains no content or credential values'],
 ])
-/**
- * Append-only skill-evaluation ledgers: triggers reject every DELETE
- * (drizzle/20261029044007_self_improvement.sql). They hold evaluation
- * evidence, not the person's content, and cannot be removed here.
- */
+/** Append-only skill-evaluation ledgers: triggers reject every DELETE. */
 const IMMUTABLE_PREFIX = 'improvement_'
 
 /**
@@ -161,8 +146,6 @@ export interface Plan {
 /** Durable deletion receipts written before Project v2 do not carry this field. */
 type CompatiblePlan = Omit<Plan, 'keptProjectIds'> & { keptProjectIds?: string[] }
 
-type WorkspaceTx = Pick<typeof workspaceDb, 'select' | 'delete' | 'execute' | 'update' | 'insert'>
-
 async function retainedWorkspaceProjects(wtx: WorkspaceTx, userId: string, solo: string[], shared: string[]) {
   return (await wtx.select({ id: projects.id }).from(projects)
     .leftJoin(workspaces, eq(workspaces.id, projects.workspaceId))
@@ -204,54 +187,13 @@ export async function deleteAccount(userId: string, email: string, options: impo
 }
 
 export async function planWorkspaces(wtx: WorkspaceTx, userId: string): Promise<Plan | { soleAdminOf: string[] }> {
-  const memberships = await wtx.select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role, status: workspaceMembers.status })
-    .from(workspaceMembers).where(eq(workspaceMembers.userId, userId))
-  const owned = await wtx.select({ id: workspaces.id }).from(workspaces).where(eq(workspaces.userId, userId))
-  const ids = [...new Set([...memberships.map(row => row.workspaceId), ...owned.map(row => row.id)])].sort()
-  if (!ids.length) return { solo: [], shared: [], keptIssueIds: [], keptProjectIds: await retainedWorkspaceProjects(wtx, userId, [], []) }
-  // Same lock order as role changes (lib/workspace-access.ts requireWorkspace): the workspace row first.
-  const locked = await wtx.select({ id: workspaces.id, name: workspaces.name, kind: workspaces.kind, ownerId: workspaces.userId }).from(workspaces).where(inArray(workspaces.id, ids)).orderBy(workspaces.id).for('update')
-  const others = await wtx.select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role, status: workspaceMembers.status })
-    .from(workspaceMembers).where(and(inArray(workspaceMembers.workspaceId, ids), ne(workspaceMembers.userId, userId)))
-  const solo: string[] = [], shared: string[] = [], soleAdminOf: string[] = []
-  for (const workspace of locked) {
-    const rest = others.filter(row => row.workspaceId === workspace.id)
-    // Migrated Personal peers are retained as suspended history. They cannot
-    // administer the owner's tenant, or turn it into a shared workspace.
-    if (workspace.kind === 'personal' && workspace.ownerId === userId) {
-      if (rest.some(row => row.status === 'active')) soleAdminOf.push(workspace.name)
-      else solo.push(workspace.id)
-      continue
-    }
-    if (!rest.length) { solo.push(workspace.id); continue }
-    shared.push(workspace.id)
-    const mine = memberships.find(row => row.workspaceId === workspace.id)
-    const anotherAdmin = rest.some(row => row.role === 'admin' && row.status === 'active')
-    if (mine?.role === 'admin' && mine.status === 'active' && !anotherAdmin) soleAdminOf.push(workspace.name)
-  }
-  if (soleAdminOf.length) return { soleAdminOf }
-  // Task ownership is in APP, not a Team link. Freeze that retention set only
-  // after these Workspace locks and the APP task row locks have been acquired.
-  const keptIssueIds: string[] = []
-  // A creator's projects remain in every surviving shared tenant, including
-  // ungrouped projects and workspaces they already left before deleting the account.
-  const keptProjectIds = await retainedWorkspaceProjects(wtx, userId, solo, shared)
-  return { solo, shared, keptIssueIds, keptProjectIds }
+  const planned = await planWorkspaceMemberships(wtx, userId)
+  if ('soleAdminOf' in planned) return planned
+  const keptProjectIds = await retainedWorkspaceProjects(wtx, userId, planned.solo, planned.shared)
+  return { solo: planned.solo, shared: planned.shared, keptIssueIds: [], keptProjectIds }
 }
 
-/** The deletion guard already fences new subject-owned writes. Freeze every
- * affected task under APP row locks after the Workspace plan has been locked.
- * Only a bound tenant explicitly in solo is deleted: a former membership,
- * provider scope or creator cannot turn a Shared/pending task into personal data.
- * A restore journal's prior keep decision is never silently discarded. */
-async function localResourceAcl(client: Pick<PoolClient, 'query'>): Promise<boolean> {
-  // A historical restore target may predate resource ACLs and deliberately
-  // use search_path=<isolated schema>,public. Never fall through into the
-  // live schema's authority or audit rows while replaying deletion there.
-  return (await client.query<{ present: boolean }>(`select exists(select 1 from information_schema.tables
-    where table_schema=current_schema() and table_name='resource_access_policies') as present`)).rows[0]?.present === true
-}
-
+/** Freeze every affected task under APP row locks after the Workspace plan has been locked. */
 export async function freezeTaskRetention(client: Pick<PoolClient, 'query'>, userId: string, plan: Plan): Promise<Plan> {
   // Match content writers: Workspace authority is already held, then ACL,
   // then Factory/Task rows. Revoking subject grants later cannot invert this
@@ -299,15 +241,7 @@ export async function deleteWorkspaceData(
   const retained = await freezeProjectRetention(wtx, userId, plan)
   const previousLists = await Promise.all([...plan.solo, ...plan.shared].map(async id => ({ id, scopes: await workspaceListScopesBeforeChange(wtx, id) })))
   if (plan.solo.length) {
-    const soloTeams = wtx.select({ id: teams.id }).from(teams).where(inArray(teams.workspaceId, plan.solo))
-    await wtx.delete(teamMembers).where(inArray(teamMembers.teamId, soloTeams))
-    await wtx.delete(teamIssues).where(inArray(teamIssues.workspaceId, plan.solo))
-    await wtx.delete(teamProjects).where(inArray(teamProjects.workspaceId, plan.solo))
-    await wtx.delete(teamIssueCreateReceipts).where(inArray(teamIssueCreateReceipts.workspaceId, plan.solo))
-    await wtx.delete(teamIssuePromotionReceipts).where(inArray(teamIssuePromotionReceipts.workspaceId, plan.solo))
-    await wtx.delete(teams).where(inArray(teams.workspaceId, plan.solo))
-    await wtx.delete(workspaceInvitations).where(inArray(workspaceInvitations.workspaceId, plan.solo))
-    await wtx.delete(workspaceMembers).where(inArray(workspaceMembers.workspaceId, plan.solo))
+    await deleteSoloTeamAndWorkspaceRows(wtx, plan.solo)
     const soloProjects = wtx.select({ id: projects.id }).from(projects).where(inArray(projects.workspaceId, plan.solo))
     await wtx.delete(projectEvents).where(inArray(projectEvents.projectId, soloProjects))
     await wtx.delete(projects).where(inArray(projects.workspaceId, plan.solo))
@@ -315,9 +249,6 @@ export async function deleteWorkspaceData(
   }
   await wtx.delete(projectMembers).where(eq(projectMembers.userId, userId))
   await wtx.update(projects).set({ leadUserId: null }).where(eq(projects.leadUserId, userId))
-  await wtx.delete(teamMembers).where(eq(teamMembers.userId, userId))
-  await wtx.delete(workspaceMembers).where(eq(workspaceMembers.userId, userId))
-  await wtx.delete(workspaceInvitations).where(and(sql`encode(sha256(convert_to(lower(${workspaceInvitations.email}), 'UTF8')), 'hex') = ${emailHash}`, eq(workspaceInvitations.status, 'pending')))
   const kept = retained.keptProjectIds
   const deletedProjects = wtx.select({ id: projects.id }).from(projects)
     .where(kept.length ? and(eq(projects.userId, userId), sql`not (${projects.id} = any(${sql.param(kept)}::uuid[]))`) : eq(projects.userId, userId))
@@ -326,25 +257,8 @@ export async function deleteWorkspaceData(
   await wtx.delete(projectEvents).where(inArray(projectEvents.projectId, deletedProjects))
   await wtx.delete(projects).where(kept.length ? and(eq(projects.userId, userId), sql`not (${projects.id} = any(${sql.param(kept)}::uuid[]))`) : eq(projects.userId, userId))
   for (const previous of previousLists) await workspaceListScopeChanged(wtx, previous.id, previous.scopes)
-  // Canonical Workspace membership is cleaned here, including split-store
-  // retries after the APP user has gone. Historical Org audit rows stay.
-  await lockAccountOrganizationOwnership(wtx, userId)
-  for (const workspaceId of plan.shared) {
-    await enqueueSeatSync(wtx, workspaceId, 'account-deleted')
-  }
-  const removed = await wtx.delete(organizationMembers).where(eq(organizationMembers.userId, userId)).returning({ organizationId: organizationMembers.organizationId })
-  for (const { organizationId } of removed) {
-    removedOrganizationIds?.push(organizationId)
-    await enqueueOrganizationAudit(wtx, {
-      organizationId, actorId: userId, action: 'organization.member_removed', targetId: userId, metadata: { reason: 'account_deletion' },
-    })
-    await enqueueOrganizationSeatSync(wtx, organizationId, 'account-deleted')
-  }
+  await deleteUserMembershipsAndOrganizations(wtx, userId, emailHash, plan.shared, removedOrganizationIds)
 }
-
-const ident = (name: string) => `"${name.replaceAll('"', '""')}"`
-
-interface Statement { table: string; text: string; values: unknown[] }
 
 /** Object references are captured in the same transaction that removes their rows. */
 export async function accountStorageKeys(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<{ keys: string[]; notBefore: Date }> {
@@ -385,31 +299,8 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
   if (kept.runs.length) {
     await client.query(`update agent_tool_approvals set status='cancelled',"decidedAt"=coalesce("decidedAt",now())
       where "runId"=any($1::uuid[]) and "userId"=$2 and status in ('pending','approved')`, [kept.runs, userId])
-    // Preserve the ledger's last observed state, including executing/uncertain:
-    // an invoked external action may have happened. The account deletion guard
-    // intentionally rejects ledger updates; removing pending_actions, sessions
-    // and run tokens below ends authority without rewriting historical evidence.
   }
-  if (kept.factoryTasks.length) {
-    await client.query(`insert into factory_events("taskId","eventId",request,result)
-      select t.id,g."jobId",jsonb_build_object('kind','account_deletion'),
-        jsonb_build_object('previousStatus',t.status,'status','revoked')
-      from factory_tasks t join account_deletion_guards g on g."subjectId"=t."userId"
-      where t.id=any($1::uuid[]) and t."userId"=$2 and t.status in ('pending','running','waiting')
-      on conflict ("taskId","eventId") do nothing`, [kept.factoryTasks, userId])
-    await client.query(`update factory_tasks set status='revoked',revision=revision+1,reason='Account deleted',"updatedAt"=now()
-      where id=any($1::uuid[]) and "userId"=$2 and status in ('pending','running','waiting')`, [kept.factoryTasks, userId])
-    await client.query(`update factory_attempts set status='revoked',reason='Account deleted',"finishedAt"=coalesce("finishedAt",now())
-      where "taskId"=any($1::uuid[]) and status in ('pending','running','waiting')`, [kept.factoryTasks])
-    await client.query(`update factory_approvals set "revokedAt"=coalesce("revokedAt",now())
-      where "taskId"=any($1::uuid[]) and "userId"=$2`, [kept.factoryTasks, userId])
-    await client.query(`update factory_questions set status='cancelled',revision=revision+1,reason='Account deleted',"updatedAt"=now()
-      where "taskId"=any($1::uuid[]) and "userId"=$2 and status in ('open','waiting_user','answered','resuming','blocked')`, [kept.factoryTasks, userId])
-    // Reserved publication may already be in provider IO. Its durable request
-    // survives; revoking the task/approval fences all later writes.
-    await client.query(`update factory_publications set status='uncertain'
-      where "taskId"=any($1::uuid[]) and status='reserved'`, [kept.factoryTasks])
-  }
+  await revokeRetainedFactoryState(client, userId, kept.factoryTasks)
   if (kept.events.length) await client.query(`update coordinator_events set
     "botId"=case when "botId" in (select id from bots where "ownerId"=$1 and not (id=any($3::uuid[]))) then null else "botId" end,
     "deliveredAt"=coalesce("deliveredAt",now()),"wakeLeaseUntil"=null
@@ -422,15 +313,11 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
   }
   const statements = await deletionStatements(client, userId, plan, kept)
   // Complete child deletes before attempting their execution/task parents.
-  // A guarded workspace also rejects the implicit UPDATE from SET NULL FKs
-  // (Artifact/decision/mailbox -> Run, decision -> Factory/Task, machine -> device).
-  // Keep the existing row predicates; this changes dependency order only.
   const parentOrder = ['factory_tasks', 'agent_runs', 'agents', 'bots', 'device_repos', 'devices', 'issues']
   await runToFixpoint(client, statements.filter(statement => !parentOrder.includes(statement.table)))
   await runToFixpoint(client, statements.filter(statement => parentOrder.includes(statement.table))
     .sort((left, right) => parentOrder.indexOf(left.table) - parentOrder.indexOf(right.table)))
   // As when a member leaves (releaseDepartingMember): paused until an admin takes the bot over, now with no owner (「待接管」).
-  // After the sweep: the owner-bound rows that reference (id, workspaceId, ownerId) are gone. Their shares and card designation went with it.
   if (kept.bots.length) await client.query('update bots set "ownerId" = null, "archivedAt" = coalesce("archivedAt", now()), "updatedAt" = now() where id = any($1::uuid[])', [kept.bots])
   // A workspace only they belong to goes with them: every row keyed by it, whoever wrote it.
   const { deleteWorkspaceRows } = await import('@/lib/workspace-rows')
@@ -440,13 +327,11 @@ export async function deleteMainAccountData(client: PoolClient, userId: string, 
 }
 
 /** Every delete the account needs in the main database, in no particular order. */
-export async function deletionStatements(client: Pick<PoolClient, 'query'>, userId: string, plan: CompatiblePlan, threads?: KeptThreads): Promise<Statement[]> {
+export async function deletionStatements(client: Pick<PoolClient, 'query'>, userId: string, plan: CompatiblePlan, threads?: KeptThreads): Promise<DeleteStatement[]> {
   const keptRows = threads ?? await keptThreads(client, userId, plan)
   const retainedProjects = plan.keptProjectIds ?? await retainedWorkspaceProjects(workspaceDb, userId, plan.solo, plan.shared)
   /** The person's rows of `table`, minus those that stay; `$1` is the person. */
   const ownedRows = (table: string, column: string) => {
-    // Authorship is historical identity. It cannot erase a surviving tenant's
-    // decision/source or a kept task's published spelling during owner cleanup.
     const keep = table === 'project_decisions'
       ? { sql: '"projectId" = any($2::uuid[])', ids: retainedProjects }
       : table === 'project_decision_sources'
@@ -455,51 +340,34 @@ export async function deletionStatements(client: Pick<PoolClient, 'query'>, user
           ? { sql: '"issueId" = any($2::uuid[])', ids: plan.keptIssueIds }
           : keptCondition(table, keptRows)
     return keep
-      ? { where: `${ident(column)} = $1 and not (${keep.sql})`, values: [userId, keep.ids] }
-      : { where: `${ident(column)} = $1`, values: [userId] }
+      ? { where: `${quoteIdent(column)} = $1 and not (${keep.sql})`, values: [userId, keep.ids] }
+      : { where: `${quoteIdent(column)} = $1`, values: [userId] }
   }
-  const { rows: owned } = await client.query<{ table: string; column: string }>(
-    `select c.table_name as "table", c.column_name as "column" from information_schema.columns c
-     join information_schema.tables t on t.table_schema = c.table_schema and t.table_name = c.table_name
-     where c.table_schema = current_schema() and t.table_type = 'BASE TABLE' and c.column_name = any($1::text[])
-     order by 1, 2`, [OWNER_COLUMNS])
+  const { owned, references } = await queryOwnedTablesAndFkChildren(client, OWNER_COLUMNS)
   const ownedTables = owned.filter(row => !SKIPPED.has(row.table) && !row.table.startsWith(IMMUTABLE_PREFIX))
   const ownerColumn = new Map(ownedTables.map(row => [row.table, row.column]))
-  // Rows elsewhere that point at the person's rows without ON DELETE CASCADE
-  // (byos_native_runs → byos_bindings, factory_publications → factory_approvals…)
-  // would stop those deletes; they go first.
-  const { rows: references } = await client.query<{ child: string; childColumn: string; parent: string; parentColumn: string }>(
-    `select ch.relname as child, ca.attname as "childColumn", pa.relname as parent, pc.attname as "parentColumn"
-     from pg_constraint k
-     join pg_class ch on ch.oid = k.conrelid join pg_namespace n on n.oid = ch.relnamespace
-     join pg_class pa on pa.oid = k.confrelid
-     join pg_attribute ca on ca.attrelid = k.conrelid and ca.attnum = k.conkey[1]
-     join pg_attribute pc on pc.attrelid = k.confrelid and pc.attnum = k.confkey[1]
-     where k.contype = 'f' and k.confdeltype in ('a', 'r') and array_length(k.conkey, 1) = 1 and n.nspname = current_schema()`)
-  const statements: Statement[] = []
+  const statements: DeleteStatement[] = []
   for (const ref of references) {
     const parentOwner = ownerColumn.get(ref.parent)
     if (!parentOwner || ownerColumn.has(ref.child) || SKIPPED.has(ref.child) || ref.child.startsWith(IMMUTABLE_PREFIX)) continue
     const parentRows = ownedRows(ref.parent, parentOwner)
     statements.push({
       table: ref.child, values: parentRows.values,
-      text: `delete from ${ident(ref.child)} where ${ident(ref.childColumn)} in (select ${ident(ref.parentColumn)} from ${ident(ref.parent)} where ${parentRows.where})`,
+      text: `delete from ${quoteIdent(ref.child)} where ${quoteIdent(ref.childColumn)} in (select ${quoteIdent(ref.parentColumn)} from ${quoteIdent(ref.parent)} where ${parentRows.where})`,
     })
   }
   for (const { table, column } of ownedTables) {
     const rows = ownedRows(table, column)
     // Run.mailboxId is NO ACTION while mailbox.latestRunId is SET NULL.
-    // Remove only the already eligible rows together, so the statement-end FK
-    // check sees both gone without an UPDATE to either guarded parent.
     if (table === 'session_mailboxes' && ownerColumn.has('agent_runs')) continue
     if (table === 'agent_runs' && ownerColumn.has('session_mailboxes')) {
       const mailbox = ownedRows('session_mailboxes', ownerColumn.get('session_mailboxes')!)
       statements.push({ table, values: [...rows.values, keptRows.mailboxes],
         text: `with removed_mailboxes as (delete from session_mailboxes where ${mailbox.where.replaceAll('$2', '$3')} returning id)
-          delete from ${ident(table)} where ${rows.where}` })
+          delete from ${quoteIdent(table)} where ${rows.where}` })
       continue
     }
-    statements.push({ table, values: rows.values, text: `delete from ${ident(table)} where ${rows.where}` })
+    statements.push({ table, values: rows.values, text: `delete from ${quoteIdent(table)} where ${rows.where}` })
   }
   const kept = plan.keptIssueIds
   statements.push(
@@ -520,30 +388,4 @@ export async function deletionStatements(client: Pick<PoolClient, 'query'>, user
     },
   )
   return statements
-}
-
-/**
- * Runs the deletes until none is left. A delete that still has rows pointing
- * at it (a foreign key without ON DELETE CASCADE) waits for the next pass,
- * after the rows that point at it are gone. A pass that clears nothing means
- * something outside this account holds on to it: the whole deletion stops.
- */
-export async function runToFixpoint(client: Pick<PoolClient, 'query'>, statements: Statement[]): Promise<void> {
-  let pending = statements
-  while (pending.length) {
-    const blocked: Statement[] = []
-    for (const statement of pending) {
-      await client.query('savepoint account_delete_step')
-      try {
-        await client.query(statement.text, statement.values)
-        await client.query('release savepoint account_delete_step')
-      } catch (error) {
-        await client.query('rollback to savepoint account_delete_step')
-        if ((error as { code?: string }).code !== '23503') throw error
-        blocked.push(statement)
-      }
-    }
-    if (blocked.length === pending.length) throw new Error(`account deletion blocked by references into: ${[...new Set(blocked.map(item => item.table))].join(', ')}`)
-    pending = blocked
-  }
 }

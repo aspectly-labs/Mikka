@@ -11,7 +11,9 @@ export function cloudStartupRunAttributes(runId: string): Attributes {
 const runHashContext = createContextKey('mikka.cloud-startup.run-hash')
 function timingLog(record: Record<string, unknown>) {
   try { console.info(JSON.stringify({ msg: 'cloud_startup_timing', runIdHash: context.active().getValue(runHashContext) ?? null, ...record })) }
-  catch { /* Observation cannot change provisioning. */ }
+  catch {
+    // boundary-fallback: diagnostic timing log failure cannot disrupt cloud machine provisioning
+  }
 }
 
 export async function cloudStartupSpan<T>(name: string, attributes: Attributes, work: () => Promise<T>): Promise<T> {
@@ -22,14 +24,20 @@ export async function cloudStartupSpan<T>(name: string, attributes: Attributes, 
   try {
     span = trace.getTracer('mikka.cloud-startup').startSpan(name, { attributes }, scope)
     scope = trace.setSpan(scope, span)
-  } catch { /* Observation cannot change provisioning. */ }
+  } catch {
+    // boundary-fallback: OTel span creation failure cannot disrupt cloud machine provisioning
+  }
   try { return await context.with(scope, work) }
   catch (error) {
     try { span?.setAttributes(safeErrorAttributes(error)); span?.setStatus({ code: SpanStatusCode.ERROR }) }
-    catch { /* Keep the original failure. */ }
+    catch {
+      // boundary-fallback: OTel span error annotation failure must not mask the original provisioning error
+    }
     throw error
   } finally {
-    try { span?.end() } catch { /* Observation cannot change provisioning. */ }
+    try { span?.end() } catch {
+      // boundary-fallback: OTel span completion failure cannot disrupt cloud machine provisioning
+    }
     const endedAt = Date.now()
     // Keep the log's identity even when no OTel context manager is installed.
     context.with(scope, () => timingLog({ runIdHash: scope.getValue(runHashContext) ?? null, stage: name, startedAt, endedAt, ms: endedAt - startedAt }))
@@ -47,7 +55,9 @@ export function cloudStartupPhases(attributes: Attributes, scope: 'cloud.thread'
     const endedAt = Date.now()
     if (phase) phases.push({ phase, startedAt, endedAt, ms: endedAt - startedAt })
     phase = undefined
-    try { current?.end() } catch { /* Observation cannot change provisioning. */ }
+    try { current?.end() } catch {
+      // boundary-fallback: OTel phase span completion failure cannot disrupt cloud machine provisioning
+    }
     current = undefined
   }
   return {
@@ -56,7 +66,9 @@ export function cloudStartupPhases(attributes: Attributes, scope: 'cloud.thread'
       phase = next
       startedAt = Date.now()
       try { current = trace.getTracer('mikka.cloud-startup').startSpan(`${scope}.${next}`, { attributes }) }
-      catch { /* Observation cannot change provisioning. */ }
+      catch {
+        // boundary-fallback: OTel phase span creation failure cannot disrupt cloud machine provisioning
+      }
       return next
     },
     end() { endCurrent(); timingLog({ runIdHash: attributes['mikka.run.id_hash'] ?? context.active().getValue(runHashContext) ?? null, stage: `${scope}.phases`, phases }) },
@@ -84,7 +96,9 @@ export function recordCloudBootstrapPhases(stdout: string, startedAt: number, en
     try {
       const span = trace.getTracer('mikka.cloud-startup').startSpan(`cloud.bootstrap.${stage.name}`, { startTime: new Date(startedAt + offset) })
       span.end(new Date(startedAt + offset + stage.ms))
-    } catch { /* Observation cannot change provisioning. */ }
+    } catch {
+      // boundary-fallback: OTel bootstrap phase span emission failure cannot disrupt cloud machine provisioning
+    }
     offset += stage.ms
   }
   if (stages.length) timingLog({ stage: 'cloud.bootstrap.phases', startedAt, endedAt, phases: stages })

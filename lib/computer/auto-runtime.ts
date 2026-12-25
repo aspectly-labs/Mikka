@@ -60,7 +60,11 @@ export async function ensureBotCloudRuntime(pool: Pool, actor: Actor, botId: str
   if (!['auto', 'codex', 'claude_code'].includes(target.harness)) return null
   let runtime = await findRuntime(pool, actor, botId, target.harness)
   if (!runtime) {
-    try { await provisioner.provision(pool, actor, botId) } catch { return null }
+    try { await provisioner.provision(pool, actor, botId) }
+    catch {
+      // boundary-fallback: bot runtime admission or provisioner failure returns null so callers surface unavailable runtime
+      return null
+    }
     runtime = await findRuntime(pool, actor, botId, target.harness)
     if (!runtime) return null
   }

@@ -288,7 +288,10 @@ export async function captureScreenshot(sandbox: Sandbox, display: number, id: s
     signal?.throwIfAborted()
     return await sandbox.files.read(`${CAPTURE_DIR}/${id}.png`, { user: 'user', format: 'bytes', signal })
   } finally {
-    if (!signal?.aborted) await discardCapture(sandbox, display, id, signal).catch(() => undefined)
+    if (!signal?.aborted) {
+      // boundary-fallback: E2B sandbox may be expired or unreachable while discarding temporary screenshot file
+      await discardCapture(sandbox, display, id, signal).catch(() => undefined)
+    }
   }
 }
 
@@ -320,7 +323,10 @@ export async function stopScreenRecording(sandbox: Sandbox, display: number, id:
     const bytes = await sandbox.files.read(`${CAPTURE_DIR}/${id}.processed.mp4`, { user: 'user', format: 'bytes', signal })
     return { bytes, durationMs: result.durationMs, steps: result.steps }
   } finally {
-    if (!signal?.aborted) await discardCapture(sandbox, display, id, signal).catch(() => undefined)
+    if (!signal?.aborted) {
+      // boundary-fallback: E2B sandbox may be expired or unreachable while discarding temporary recording files
+      await discardCapture(sandbox, display, id, signal).catch(() => undefined)
+    }
   }
 }
 
