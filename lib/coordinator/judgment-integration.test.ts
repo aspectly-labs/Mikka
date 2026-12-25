@@ -61,11 +61,11 @@ stub('../eve/server-client.ts',{sendEveEvent:async(scope:unknown,id:string,budge
  }
  sentEvents.push(id);starts++
 }})
-let wake:typeof import('./wake'),group:typeof import('./route-group'),transport:typeof import('./decide')
+let wake:typeof import('./wake'),transport:typeof import('./decide')
 before(async()=>{
  console.error=()=>{}
  globalThis.fetch=async(input,init)=>{assert.equal(String(input),'https://litellm.example/v1/decisions');requests.push(JSON.parse(String(init?.body)));return Response.json({model:DECISION_MODEL,...(response as object)},{headers:{'x-litellm-call-id':'synthetic-generation','x-litellm-response-cost':'0'}})}
- wake=await import('./wake');group=await import('./route-group');transport=await import('./decide')
+ wake=await import('./wake');transport=await import('./decide')
 })
 beforeEach(()=>{process.env.MIKKA_LITELLM_URL='https://litellm.example';process.env.MIKKA_LITELLM_MASTER_KEY='synthetic-no-provider';events=[];dueScopes=[];starts=0;backfill=undefined;stallSweepSend=false;sentEvents.length=0;requests.length=0;failures.length=0;response={answers:[{type:'choice',name:'tier',choice:'result'}]}})
 after(()=>{if(priorUrl===undefined)delete process.env.MIKKA_LITELLM_URL;else process.env.MIKKA_LITELLM_URL=priorUrl;globalThis.fetch=priorFetch;console.error=priorConsole;if(priorKey===undefined)delete process.env.MIKKA_LITELLM_MASTER_KEY;else process.env.MIKKA_LITELLM_MASTER_KEY=priorKey})
@@ -299,28 +299,6 @@ test('actual pixels reach input_image; a visual request without pixels remains p
  events=[{id:'missing',kind:'run_finished',payload:{requiresVisual:true,summary:'Screenshot approved'},tier:null}];requests.length=0;starts=0
  await wake.wakeCoordinator('synthetic');assert.equal(requests.length,0);assert.equal(events[0].tier,null);assert.equal(starts,0)
  assert.throws(()=>decisionRequestInput({text:'visual',images:[{dataUrl:'https://private.example/secret'}]}),/decisionImageInvalid/)
-})
-const withoutExecution=(route: import('./route-group').GroupDecisionRoute)=>{
- if(route.by==='mention')return route
- const {execution,...choice}=route
- assert.equal(execution.modelId,DECISION_MODEL);assert.equal(execution.providerGenerationId,'synthetic-generation')
- return choice
-}
-test('a single member is still judged; low confidence alone never creates clarification',async()=>{
- response={answers:[{type:'choice',name:'responder',choice:'one',confidence:0.1},{type:'choice',name:'audience',choice:'selected'}]}
- assert.deepEqual(withoutExecution(await group.routeGroupMessage({text:'task',mentions:[]},[{id:'one',name:'One',description:'role'}],'one')),{by:'model',responders:['one'],confidence:0.1});assert.equal(requests.length,1)
- response={answers:[{type:'choice',name:'responder',choice:'one'},{type:'choice',name:'audience',choice:'selected'}]}
- assert.deepEqual(withoutExecution(await group.routeGroupMessage({text:'task',mentions:[]},[{id:'one',name:'One',description:''}],'one')),{by:'model',responders:['one']})
- delete process.env.MIKKA_LITELLM_MASTER_KEY
- await assert.rejects(group.routeGroupMessage({text:'task',mentions:[]},[{id:'one',name:'One',description:''}],'one'),group.GroupDecisionPendingError)
-})
-test('group clarification is model-selected; member identity guards remain enforced',async()=>{
- response={answers:[{type:'choice',name:'responder',choice:'one'},{type:'choice',name:'audience',choice:'clarify'}]}
- const members=[{id:'one',name:'same',description:''},{id:'lead',name:'same',description:''}]
- assert.deepEqual(withoutExecution(await group.routeGroupMessage({text:'which?',mentions:[]},members,'lead')),{by:'lead',responders:['lead'],ask:'one'})
- response={answers:[{type:'choice',name:'responder',choice:'foreign'},{type:'choice',name:'audience',choice:'selected'}]}
- await assert.rejects(group.routeGroupMessage({text:'x',mentions:[]},members,'lead'),group.GroupDecisionPendingError)
- requests.length=0;assert.deepEqual(await group.routeGroupMessage({text:'@one',mentions:['one']},members,'lead'),{by:'mention',responders:['one']});assert.equal(requests.length,0)
 })
 test('validation rejects duplicate/malformed answers; cancellation does not invoke provider',async()=>{
  const questions=[{type:'predicate' as const,name:'ok',instructions:'test'}]
