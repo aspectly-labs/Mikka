@@ -422,7 +422,7 @@ async function readBoundedBodyBytes(
 
 /**
  * Replays verified raw bytes for routes that set `maxBodyBytes` without `bodySchema`,
- * preserving subclass properties (e.g. `NextRequest.nextUrl`, `NextRequest.cookies`).
+ * preserving subclass properties (e.g. `AppRequest.parsedUrl`, `AppRequest.cookies`).
  */
 function wrapReplayedRequest(request: Request, bytes: Uint8Array<ArrayBuffer>): Request {
   const replay = new Request(request.url, {

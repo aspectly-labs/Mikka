@@ -1043,7 +1043,7 @@ test('routeError produces canonical MikkaErrorContract envelope and validateSpec
   )
 })
 
-test('Stripe guards: locked/consumed bodies return 400 (never 500), NextRequest subclass properties survive maxBodyBytes, and request-log shares exact X-Request-Id', async t => {
+test('Stripe guards: locked/consumed bodies return 400 (never 500), AppRequest subclass properties survive maxBodyBytes, and request-log shares exact X-Request-Id', async t => {
   const harness = makeHarness()
 
   // 1. Already-locked / consumed body returns clean 400 VALIDATION_ERROR (never uncaught 500).
@@ -1075,34 +1075,34 @@ test('Stripe guards: locked/consumed bodies return 400 (never 500), NextRequest 
   const consumedRes = await schemaRoute(consumedReq)
   assert.equal(consumedRes.status, 400)
 
-  // 2. maxBodyBytes without bodySchema preserves NextRequest-like subclass properties (nextUrl/cookies) and JSON body.
-  class FakeNextRequest extends Request {
-    readonly nextUrl: URL
+  // 2. maxBodyBytes without bodySchema preserves AppRequest-like subclass properties (parsedUrl/cookies) and JSON body.
+  class FakeAppRequest extends Request {
+    readonly parsedUrl: URL
     readonly cookies: { get: (name: string) => { value: string } | undefined }
     constructor(url: string, init?: RequestInit) {
       super(url, init)
-      this.nextUrl = new URL(url)
+      this.parsedUrl = new URL(url)
       this.cookies = { get: name => (name === 'sid' ? { value: 'cookie-123' } : undefined) }
     }
   }
   const rawRoute = harness.guard(
     { auth: 'session', origin: 'any', workspace: 'none', maxBodyBytes: 128 },
     async ({ request }) => {
-      const nextReq = request as FakeNextRequest
+      const appReq = request as FakeAppRequest
       return routeJson({
-        pathname: nextReq.nextUrl.pathname,
-        cookie: nextReq.cookies.get('sid')?.value ?? null,
+        pathname: appReq.parsedUrl.pathname,
+        cookie: appReq.cookies.get('sid')?.value ?? null,
         payload: await request.json(),
       })
     },
   )
-  const nextRes = await rawRoute(new FakeNextRequest(`${ORIGIN}/api/next-like`, {
+  const appRes = await rawRoute(new FakeAppRequest(`${ORIGIN}/api/app-like`, {
     method: 'POST',
     body: JSON.stringify({ hello: 'world' }),
   }))
-  assert.equal(nextRes.status, 200)
-  assert.deepEqual(await nextRes.json(), {
-    pathname: '/api/next-like',
+  assert.equal(appRes.status, 200)
+  assert.deepEqual(await appRes.json(), {
+    pathname: '/api/app-like',
     cookie: 'cookie-123',
     payload: { hello: 'world' },
   })
