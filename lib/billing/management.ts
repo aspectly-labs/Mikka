@@ -32,6 +32,159 @@ import { BYOK_WEB_SEARCH_USAGE_LABEL } from '@/lib/search/types'
 
 export const billingScopeSchema = z.object({ kind: z.enum(['workspace', 'organization']), id: z.uuid() })
 
+type WorkspaceTransaction = Parameters<Parameters<typeof workspaceDb.transaction>[0]>[0]
+
+async function resolveBillingManagementContext(
+  tx: WorkspaceTransaction,
+  actorId: string,
+  target: BillingScope,
+  selectedWorkspaceId: string | null | undefined,
+  principal: EnterprisePrincipal | undefined,
+) {
+  let scopeName = '', organizationId: string | null = null
+  if (target.kind === 'workspace') {
+    const { workspace } = await requireWorkspace(tx, target.id, actorId, true, principal)
+    scopeName = workspace.name
+    const [link] = await tx.select({ id: organizationWorkspaces.organizationId }).from(organizationWorkspaces)
+      .innerJoin(organizationMembers, and(eq(organizationMembers.organizationId, organizationWorkspaces.organizationId),
+        eq(organizationMembers.userId, actorId), eq(organizationMembers.status, 'active')))
+      .where(and(eq(organizationWorkspaces.workspaceId, target.id), inArray(organizationMembers.role, ['owner', 'admin']))).limit(1)
+    organizationId = principal?.kind === 'pat' ? null : link?.id ?? null
+  } else organizationId = target.id
+  let organization: BillingManagementView['organization'] = null
+  let linked: { id: string; name: string; ownerId: string; kind: string }[] = []
+  if (organizationId) {
+    const authority = await requireOrganizationAdmin(tx, organizationId, actorId)
+    if (!scopeName) scopeName = authority.organization.name
+    linked = await tx.select({ id: workspaces.id, name: workspaces.name, ownerId: workspaces.userId, kind: workspaces.kind }).from(organizationWorkspaces)
+      .innerJoin(workspaces, eq(workspaces.id, organizationWorkspaces.workspaceId))
+      .where(eq(organizationWorkspaces.organizationId, organizationId)).orderBy(asc(workspaces.name))
+    const [account] = await tx.select().from(organizationBillingAccounts).where(eq(organizationBillingAccounts.organizationId, organizationId)).limit(1)
+    organization = { id: organizationId, name: authority.organization.name, role: authority.membership.role as 'owner' | 'admin',
+      accountWorkspaceId: account?.workspaceId ?? null, canDesignate: false, accounts: [] }
+  }
+  const [ownWorkspace] = target.kind === 'workspace' ? await tx.select({ id: workspaces.id, name: workspaces.name, ownerId: workspaces.userId, kind: workspaces.kind })
+    .from(workspaces).where(eq(workspaces.id, target.id)).limit(1) : []
+  if (target.kind === 'workspace' && !ownWorkspace) throw new WorkspaceError('workspaceAccessDenied')
+  const available = target.kind === 'workspace' ? [ownWorkspace!] : linked
+  const accountId = target.kind === 'organization' ? organization?.accountWorkspaceId ?? null : target.id
+  const allIds = [...new Set([...available.map(row => row.id), ...linked.map(row => row.id)])]
+  const memberships = allIds.length ? await tx.select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role }).from(workspaceMembers)
+    .where(and(inArray(workspaceMembers.workspaceId, allIds), eq(workspaceMembers.userId, actorId), eq(workspaceMembers.status, 'active'))) : []
+  const administrable = new Set(memberships.filter(row => row.role === 'admin').map(row => row.workspaceId))
+  if (organization) {
+    organization.canDesignate = organization.role === 'owner' && (!organization.accountWorkspaceId || administrable.has(organization.accountWorkspaceId))
+    organization.accounts = linked.filter(row => row.kind === 'team').map(row => ({ id: row.id, name: row.name, selectable: administrable.has(row.id) }))
+  }
+  const budgetWorkspaceId = selectedWorkspaceId ?? accountId ?? available[0]?.id ?? null
+  if (budgetWorkspaceId && !available.some(row => row.id === budgetWorkspaceId)) throw new WorkspaceError('workspaceAccessDenied')
+  const members = budgetWorkspaceId ? await tx.select({ id: workspaceMembers.userId, name: workspaceMembers.name }).from(workspaceMembers)
+    .where(and(eq(workspaceMembers.workspaceId, budgetWorkspaceId), eq(workspaceMembers.status, 'active'))).orderBy(asc(workspaceMembers.name)) : []
+  const account = accountId ? [...available, ...linked].find(row => row.id === accountId) : null
+  if (accountId && !account) throw new WorkspaceError('workspaceAccessDenied')
+  const [grantLink] = accountId ? await tx.select({ id: organizationWorkspaces.organizationId }).from(organizationWorkspaces).where(eq(organizationWorkspaces.workspaceId, accountId)).limit(1) : []
+  const entitlementOrganizationId = grantLink?.id ?? organizationId
+  const [localGrant] = accountId ? await tx.select().from(workspaceEntitlements).where(eq(workspaceEntitlements.workspaceId, accountId)).limit(1) : []
+  const [orgGrant] = entitlementOrganizationId ? await tx.select().from(organizationEntitlements).where(eq(organizationEntitlements.organizationId, entitlementOrganizationId)).limit(1) : []
+  const effective = resolveEntitlements({
+    mode: deploymentMode(),
+    kind: account?.kind === 'personal' ? 'personal' : 'team',
+    grants: [localGrant, orgGrant],
+    capabilityOverrides: getRuntimeConfig('planEntitlementOverrides'),
+  })
+  const [designation] = accountId ? await tx.select().from(organizationBillingAccounts).where(eq(organizationBillingAccounts.workspaceId, accountId)).limit(1) : []
+  const canManageRecharge = Boolean(account && (designation ? organization?.id === designation.organizationId && organization.role === 'owner' : account.ownerId === actorId))
+  const memberCount = target.kind === 'organization'
+    ? (await tx.select({ n: sql<number>`count(*)::int` }).from(organizationMembers).where(and(eq(organizationMembers.organizationId, target.id), eq(organizationMembers.status, 'active'))))[0]?.n ?? 0 : members.length
+  const organizationChoices = principal?.kind === 'pat' ? [] : await tx.select({ id: organizations.id, name: organizations.name }).from(organizations)
+    .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
+    .where(and(eq(organizationMembers.userId, actorId), eq(organizationMembers.status, 'active'), inArray(organizationMembers.role, ['owner', 'admin']), isNull(organizations.archivedAt))).orderBy(asc(organizations.name))
+  const [payer] = target.kind === 'workspace' ? await tx.select({ id: organizationBillingAccounts.workspaceId }).from(organizationWorkspaces)
+    .innerJoin(organizationBillingAccounts, eq(organizationBillingAccounts.organizationId, organizationWorkspaces.organizationId)).where(eq(organizationWorkspaces.workspaceId, target.id)).limit(1) : []
+  const platformAccountWorkspaceId = target.kind === 'workspace' ? payer?.id ?? target.id : accountId
+  const attributionMembers = target.kind === 'organization' ? await tx.select({ id: organizationMembers.userId, name: organizationMembers.name }).from(organizationMembers)
+    .where(and(eq(organizationMembers.organizationId, target.id), eq(organizationMembers.status, 'active'))) : members
+  return {
+    scopeName, organization, available, accountId, administrable, budgetWorkspaceId, members, account,
+    effective, canManageRecharge, memberCount, organizationChoices, platformAccountWorkspaceId, attributionMembers,
+  }
+}
+
+async function readBillingManagementSummary(
+  target: BillingScope,
+  context: Awaited<ReturnType<typeof resolveBillingManagementContext>>,
+  month: string,
+  usageMemberId: string | null | undefined,
+): Promise<BillingManagementView> {
+  const {
+    scopeName, organization, available, accountId, administrable, budgetWorkspaceId, members, account,
+    effective, canManageRecharge, memberCount, organizationChoices, platformAccountWorkspaceId, attributionMembers,
+  } = context
+  const { start, end } = monthBounds(month)
+  const usageIds = available.map(row => row.id)
+  const dayExpression = `to_char("createdAt" at time zone 'UTC','YYYY-MM-DD')`
+  const usageGrouping = effective.usageExport ? `grouping sets (("actorId"), (${dayExpression}))` : '"actorId"'
+  const payerFilter = `($3::boolean and "workspaceId"=$4::uuid or not $3::boolean and coalesce("usageWorkspaceId","workspaceId")=any($5::uuid[]))`
+  const usageParams = [start, end, target.kind === 'organization', accountId, usageIds]
+  const [billing, credits, budgets, totals, external, policies, memberModels, categories] = await Promise.all([
+    accountId ? readBillingAccount(accountId, runtimeEnv(), memberCount) : null,
+    accountId ? readCreditBillingAccount(accountId) : null,
+    budgetWorkspaceId ? readResourceBudgets(pool, [budgetWorkspaceId]) : [],
+    pool.query<{ id: string | null; day: string | null; cost: number; held: number; unknown: number }>(`select "actorId" id,
+      ${effective.usageExport ? dayExpression : 'null::text'} AS "day",
+      coalesce(sum("costMicroUsd") filter(where state='settled'),0)::float8 cost,
+      coalesce(sum(coalesce("costMicroUsd","holdMicroUsd")) filter(where state in ('pending','unknown')),0)::float8 held,
+      count(*) filter(where state='unknown' or (state='settled' and "costMicroUsd" is null))::int unknown
+      from hosted_usage where "createdAt">=$1 and "createdAt"<$2 and state<>'failed'
+      and COALESCE("billingSource",'credits')='credits' and ${payerFilter}
+      group by ${usageGrouping}
+      order by cost desc, id asc nulls last`,
+      usageParams),
+    pool.query<{ count: number }>(`select count(*)::int count from agent_runs where "workspaceId"=any($1::uuid[]) and "createdAt">=$2 and "createdAt"<$3
+      and "agentDefinition"->'executionIdentity'->>'version' in ('1','2') and (
+      "agentDefinition"->'executionIdentity'->'billingAccount'->'model'->>'amount'='provider_unknown'
+      or "agentDefinition"->'executionIdentity'->'billingAccount'->'runtime'->>'amount'='provider_unknown')`, [usageIds, start, end]),
+    pool.query<{ available: boolean }>(`select to_regclass('resource_access_policies') is not null available`),
+    usageMemberId && effective.usageExport
+      ? pool.query<NonNullable<BillingManagementView['usage']['memberDetail']>['models'][number]>(`select
+        case when to_jsonb(u)->>'byokWebSearch'='true' then $7::text else model end as model,
+        coalesce(sum("costMicroUsd"),0)::float8 as "costMicroUsd",
+        coalesce(sum("inputTokens"),0)::text as "inputTokens", coalesce(sum("outputTokens"),0)::text as "outputTokens",
+        count(*) filter (where "costMicroUsd" is null)::int as "unknownCalls"
+        from hosted_usage u where "createdAt">=$1 and "createdAt"<$2 and ${payerFilter} and "actorId"=$6 and state='settled'
+        and COALESCE("billingSource",'credits')='credits'
+        group by 1 order by "costMicroUsd" desc, model`, [...usageParams, usageMemberId, BYOK_WEB_SEARCH_USAGE_LABEL])
+      : null,
+    readBillingManagementUsageCategories(pool, {
+      start,
+      end,
+      isOrganization: target.kind === 'organization',
+      accountId,
+      usageIds,
+    }),
+  ])
+  const resources = budgetWorkspaceId && policies.rows[0]?.available ? await readBillingResourceTargets(pool, budgetWorkspaceId) : []
+  // A null day is the member grouping (including historical unattributed calls).
+  const byMember = totals.rows.filter(row => row.day === null)
+  const byDay = new Map(totals.rows.filter(row => row.day !== null).map(row => [row.day, row]))
+  const names = new Map(attributionMembers.map(member => [member.id, member.name]))
+  return { scope: { ...target, name: scopeName! }, account: account ? { workspaceId: account.id, name: account.name } : null,
+    billing, credits, organizations: organizationChoices, platformAccountWorkspaceId, canPurchasePlatform: accountId === platformAccountWorkspaceId, canManagePayments: Boolean(accountId && administrable.has(accountId)), canManageRecharge,
+    canManageBudget: Boolean(budgetWorkspaceId && administrable.has(budgetWorkspaceId)), organization,
+    capacity: { plan: effective.plan, hostedMaxInFlight: effective.hostedMaxInFlight, activeHumanLimit: effective.activeHumanLimit, capabilities: effective.capabilities },
+    budgetWorkspaceId, workspaces: available.map(row => ({ id: row.id, name: row.name, canEdit: administrable.has(row.id) })), members,
+    resourceTargets: resources, resourceTargetsAvailable: Boolean(policies.rows[0]?.available), budgets,
+    usage: { month, costMicroUsd: byMember.reduce((sum, row) => sum + row.cost, 0), reservedMicroUsd: byMember.reduce((sum, row) => sum + row.held, 0),
+      unknownCalls: byMember.reduce((sum, row) => sum + row.unknown, 0), externalUnknownRuns: external.rows[0]?.count ?? 0,
+      categories,
+      daily: effective.usageExport ? monthDays(month).map(date => {
+        const row = byDay.get(date)
+        return { date, costMicroUsd: row?.cost ?? 0, reservedMicroUsd: row?.held ?? 0, unknownCalls: row?.unknown ?? 0 }
+      }) : undefined,
+      memberDetail: usageMemberId && memberModels ? { id: usageMemberId, models: memberModels.rows } : undefined,
+      members: byMember.map(row => ({ id: row.id, name: row.id ? names.get(row.id) ?? null : null, costMicroUsd: row.cost, unknownCalls: row.unknown })) } }
+}
+
 /** Finance metadata only. Never reads a title, prompt, output, file or credential reference. */
 export async function billingManagementView(actorId: string, target: BillingScope, selectedWorkspaceId?: string | null,
   principal?: EnterprisePrincipal, usageMemberId?: string | null, requestedMonth?: string | null): Promise<BillingManagementView> {
@@ -44,132 +197,8 @@ export async function billingManagementView(actorId: string, target: BillingScop
     await ensureLegacyVerification(target.id)
   }
   return workspaceDb.transaction(async tx => {
-    let scopeName = '', organizationId: string | null = null
-    if (target.kind === 'workspace') {
-      const { workspace } = await requireWorkspace(tx, target.id, actorId, true, principal)
-      scopeName = workspace.name
-      const [link] = await tx.select({ id: organizationWorkspaces.organizationId }).from(organizationWorkspaces)
-        .innerJoin(organizationMembers, and(eq(organizationMembers.organizationId, organizationWorkspaces.organizationId),
-          eq(organizationMembers.userId, actorId), eq(organizationMembers.status, 'active')))
-        .where(and(eq(organizationWorkspaces.workspaceId, target.id), inArray(organizationMembers.role, ['owner', 'admin']))).limit(1)
-      organizationId = principal?.kind === 'pat' ? null : link?.id ?? null
-    } else organizationId = target.id
-    let organization: BillingManagementView['organization'] = null
-    let linked: { id: string; name: string; ownerId: string; kind: string }[] = []
-    if (organizationId) {
-      const authority = await requireOrganizationAdmin(tx, organizationId, actorId)
-      if (!scopeName) scopeName = authority.organization.name
-      linked = await tx.select({ id: workspaces.id, name: workspaces.name, ownerId: workspaces.userId, kind: workspaces.kind }).from(organizationWorkspaces)
-        .innerJoin(workspaces, eq(workspaces.id, organizationWorkspaces.workspaceId))
-        .where(eq(organizationWorkspaces.organizationId, organizationId)).orderBy(asc(workspaces.name))
-      const [account] = await tx.select().from(organizationBillingAccounts).where(eq(organizationBillingAccounts.organizationId, organizationId)).limit(1)
-      organization = { id: organizationId, name: authority.organization.name, role: authority.membership.role as 'owner' | 'admin',
-        accountWorkspaceId: account?.workspaceId ?? null, canDesignate: false, accounts: [] }
-    }
-    const [ownWorkspace] = target.kind === 'workspace' ? await tx.select({ id: workspaces.id, name: workspaces.name, ownerId: workspaces.userId, kind: workspaces.kind })
-      .from(workspaces).where(eq(workspaces.id, target.id)).limit(1) : []
-    if (target.kind === 'workspace' && !ownWorkspace) throw new WorkspaceError('workspaceAccessDenied')
-    const available = target.kind === 'workspace' ? [ownWorkspace!] : linked
-    const accountId = target.kind === 'organization' ? organization?.accountWorkspaceId ?? null : target.id
-    const allIds = [...new Set([...available.map(row => row.id), ...linked.map(row => row.id)])]
-    const memberships = allIds.length ? await tx.select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role }).from(workspaceMembers)
-      .where(and(inArray(workspaceMembers.workspaceId, allIds), eq(workspaceMembers.userId, actorId), eq(workspaceMembers.status, 'active'))) : []
-    const administrable = new Set(memberships.filter(row => row.role === 'admin').map(row => row.workspaceId))
-    if (organization) {
-      organization.canDesignate = organization.role === 'owner' && (!organization.accountWorkspaceId || administrable.has(organization.accountWorkspaceId))
-      organization.accounts = linked.filter(row => row.kind === 'team').map(row => ({ id: row.id, name: row.name, selectable: administrable.has(row.id) }))
-    }
-    const budgetWorkspaceId = selectedWorkspaceId ?? accountId ?? available[0]?.id ?? null
-    if (budgetWorkspaceId && !available.some(row => row.id === budgetWorkspaceId)) throw new WorkspaceError('workspaceAccessDenied')
-    const members = budgetWorkspaceId ? await tx.select({ id: workspaceMembers.userId, name: workspaceMembers.name }).from(workspaceMembers)
-      .where(and(eq(workspaceMembers.workspaceId, budgetWorkspaceId), eq(workspaceMembers.status, 'active'))).orderBy(asc(workspaceMembers.name)) : []
-    const account = accountId ? [...available, ...linked].find(row => row.id === accountId) : null
-    if (accountId && !account) throw new WorkspaceError('workspaceAccessDenied')
-    const [grantLink] = accountId ? await tx.select({ id: organizationWorkspaces.organizationId }).from(organizationWorkspaces).where(eq(organizationWorkspaces.workspaceId, accountId)).limit(1) : []
-    const entitlementOrganizationId = grantLink?.id ?? organizationId
-    const [localGrant] = accountId ? await tx.select().from(workspaceEntitlements).where(eq(workspaceEntitlements.workspaceId, accountId)).limit(1) : []
-    const [orgGrant] = entitlementOrganizationId ? await tx.select().from(organizationEntitlements).where(eq(organizationEntitlements.organizationId, entitlementOrganizationId)).limit(1) : []
-    const effective = resolveEntitlements({
-      mode: deploymentMode(),
-      kind: account?.kind === 'personal' ? 'personal' : 'team',
-      grants: [localGrant, orgGrant],
-      capabilityOverrides: getRuntimeConfig('planEntitlementOverrides'),
-    })
-    const [designation] = accountId ? await tx.select().from(organizationBillingAccounts).where(eq(organizationBillingAccounts.workspaceId, accountId)).limit(1) : []
-    const canManageRecharge = Boolean(account && (designation ? organization?.id === designation.organizationId && organization.role === 'owner' : account.ownerId === actorId))
-    const memberCount = target.kind === 'organization'
-      ? (await tx.select({ n: sql<number>`count(*)::int` }).from(organizationMembers).where(and(eq(organizationMembers.organizationId, target.id), eq(organizationMembers.status, 'active'))))[0]?.n ?? 0 : members.length
-    const organizationChoices = principal?.kind === 'pat' ? [] : await tx.select({ id: organizations.id, name: organizations.name }).from(organizations)
-      .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
-      .where(and(eq(organizationMembers.userId, actorId), eq(organizationMembers.status, 'active'), inArray(organizationMembers.role, ['owner', 'admin']), isNull(organizations.archivedAt))).orderBy(asc(organizations.name))
-    const [payer] = target.kind === 'workspace' ? await tx.select({ id: organizationBillingAccounts.workspaceId }).from(organizationWorkspaces)
-      .innerJoin(organizationBillingAccounts, eq(organizationBillingAccounts.organizationId, organizationWorkspaces.organizationId)).where(eq(organizationWorkspaces.workspaceId, target.id)).limit(1) : []
-    const platformAccountWorkspaceId = target.kind === 'workspace' ? payer?.id ?? target.id : accountId
-    const attributionMembers = target.kind === 'organization' ? await tx.select({ id: organizationMembers.userId, name: organizationMembers.name }).from(organizationMembers)
-      .where(and(eq(organizationMembers.organizationId, target.id), eq(organizationMembers.status, 'active'))) : members
-    const { start, end } = monthBounds(month)
-    const usageIds = available.map(row => row.id)
-    const dayExpression = `to_char("createdAt" at time zone 'UTC','YYYY-MM-DD')`
-    const usageGrouping = effective.usageExport ? `grouping sets (("actorId"), (${dayExpression}))` : '"actorId"'
-    const payerFilter = `($3::boolean and "workspaceId"=$4::uuid or not $3::boolean and coalesce("usageWorkspaceId","workspaceId")=any($5::uuid[]))`
-    const usageParams = [start, end, target.kind === 'organization', accountId, usageIds]
-    const [billing, credits, budgets, totals, external, policies, memberModels, categories] = await Promise.all([
-      accountId ? readBillingAccount(accountId, runtimeEnv(), memberCount) : null,
-      accountId ? readCreditBillingAccount(accountId) : null,
-      budgetWorkspaceId ? readResourceBudgets(pool, [budgetWorkspaceId]) : [],
-      pool.query<{ id: string | null; day: string | null; cost: number; held: number; unknown: number }>(`select "actorId" id,
-        ${effective.usageExport ? dayExpression : 'null::text'} AS "day",
-        coalesce(sum("costMicroUsd") filter(where state='settled'),0)::float8 cost,
-        coalesce(sum(coalesce("costMicroUsd","holdMicroUsd")) filter(where state in ('pending','unknown')),0)::float8 held,
-        count(*) filter(where state='unknown' or (state='settled' and "costMicroUsd" is null))::int unknown
-        from hosted_usage where "createdAt">=$1 and "createdAt"<$2 and state<>'failed'
-        and COALESCE("billingSource",'credits')='credits' and ${payerFilter}
-        group by ${usageGrouping}
-        order by cost desc, id asc nulls last`,
-        usageParams),
-      pool.query<{ count: number }>(`select count(*)::int count from agent_runs where "workspaceId"=any($1::uuid[]) and "createdAt">=$2 and "createdAt"<$3
-        and "agentDefinition"->'executionIdentity'->>'version' in ('1','2') and (
-        "agentDefinition"->'executionIdentity'->'billingAccount'->'model'->>'amount'='provider_unknown'
-        or "agentDefinition"->'executionIdentity'->'billingAccount'->'runtime'->>'amount'='provider_unknown')`, [usageIds, start, end]),
-      pool.query<{ available: boolean }>(`select to_regclass('resource_access_policies') is not null available`),
-      usageMemberId && effective.usageExport
-        ? pool.query<NonNullable<BillingManagementView['usage']['memberDetail']>['models'][number]>(`select
-          case when to_jsonb(u)->>'byokWebSearch'='true' then $7::text else model end as model,
-          coalesce(sum("costMicroUsd"),0)::float8 as "costMicroUsd",
-          coalesce(sum("inputTokens"),0)::text as "inputTokens", coalesce(sum("outputTokens"),0)::text as "outputTokens",
-          count(*) filter (where "costMicroUsd" is null)::int as "unknownCalls"
-          from hosted_usage u where "createdAt">=$1 and "createdAt"<$2 and ${payerFilter} and "actorId"=$6 and state='settled'
-          and COALESCE("billingSource",'credits')='credits'
-          group by 1 order by "costMicroUsd" desc, model`, [...usageParams, usageMemberId, BYOK_WEB_SEARCH_USAGE_LABEL])
-        : null,
-      readBillingManagementUsageCategories(pool, {
-        start,
-        end,
-        isOrganization: target.kind === 'organization',
-        accountId,
-        usageIds,
-      }),
-    ])
-    const resources = budgetWorkspaceId && policies.rows[0]?.available ? await readBillingResourceTargets(pool, budgetWorkspaceId) : []
-    // A null day is the member grouping (including historical unattributed calls).
-    const byMember = totals.rows.filter(row => row.day === null)
-    const byDay = new Map(totals.rows.filter(row => row.day !== null).map(row => [row.day, row]))
-    const names = new Map(attributionMembers.map(member => [member.id, member.name]))
-    return { scope: { ...target, name: scopeName! }, account: account ? { workspaceId: account.id, name: account.name } : null,
-      billing, credits, organizations: organizationChoices, platformAccountWorkspaceId, canPurchasePlatform: accountId === platformAccountWorkspaceId, canManagePayments: Boolean(accountId && administrable.has(accountId)), canManageRecharge,
-      canManageBudget: Boolean(budgetWorkspaceId && administrable.has(budgetWorkspaceId)), organization,
-      capacity: { plan: effective.plan, hostedMaxInFlight: effective.hostedMaxInFlight, activeHumanLimit: effective.activeHumanLimit, capabilities: effective.capabilities },
-      budgetWorkspaceId, workspaces: available.map(row => ({ id: row.id, name: row.name, canEdit: administrable.has(row.id) })), members,
-      resourceTargets: resources, resourceTargetsAvailable: Boolean(policies.rows[0]?.available), budgets,
-      usage: { month, costMicroUsd: byMember.reduce((sum, row) => sum + row.cost, 0), reservedMicroUsd: byMember.reduce((sum, row) => sum + row.held, 0),
-        unknownCalls: byMember.reduce((sum, row) => sum + row.unknown, 0), externalUnknownRuns: external.rows[0]?.count ?? 0,
-        categories,
-        daily: effective.usageExport ? monthDays(month).map(date => {
-          const row = byDay.get(date)
-          return { date, costMicroUsd: row?.cost ?? 0, reservedMicroUsd: row?.held ?? 0, unknownCalls: row?.unknown ?? 0 }
-        }) : undefined,
-        memberDetail: usageMemberId && memberModels ? { id: usageMemberId, models: memberModels.rows } : undefined,
-        members: byMember.map(row => ({ id: row.id, name: row.id ? names.get(row.id) ?? null : null, costMicroUsd: row.cost, unknownCalls: row.unknown })) } }
+    const context = await resolveBillingManagementContext(tx, actorId, target, selectedWorkspaceId, principal)
+    return readBillingManagementSummary(target, context, month, usageMemberId)
   })
 }
 

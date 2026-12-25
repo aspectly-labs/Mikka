@@ -7,7 +7,10 @@ export function acceptanceReplayOptIn(target: object, now = Date.now()): boolean
     const deadline = Object.getOwnPropertyDescriptor(target, ACCEPTANCE_REPLAY_MARKER)?.value
     return typeof deadline === 'number' && Number.isSafeInteger(deadline)
       && deadline > now && deadline <= now + 600_000
-  } catch { return false }
+  } catch {
+    // boundary-fallback: host window/Proxy getOwnPropertyDescriptor errors fail closed as not opted in
+    return false
+  }
 }
 
 type ReplayClient = {
@@ -38,7 +41,7 @@ export function installReplayReadiness(target: object, now: () => number = Date.
     try {
       const value = client?.sessionRecordingStarted()
       if (typeof value === 'boolean') recordingStarted = value
-    } catch { /* A failed observer cannot change SDK capture or disclose its error. */ }
+    } catch { /* boundary-fallback: external PostHog SDK sessionRecordingStarted errors degrade to null without disclosing error text */ }
     const snapshotObserved = sessionId !== null && snapshotSessionId === sessionId
     return Object.freeze({ version: 1, sdkLoaded: client !== null, sessionId, recordingStarted,
       snapshotObserved, sessionObservedAt, snapshotObservedAt: snapshotObserved ? snapshotObservedAt : null,
@@ -46,7 +49,7 @@ export function installReplayReadiness(target: object, now: () => number = Date.
   }
   const observer: ReplayObserver = Object.freeze({
     bind(next: ReplayClient) {
-      try { unsubscribe?.() } catch { /* Replacing an observer must not break SDK initialization. */ }
+      try { unsubscribe?.() } catch { /* boundary-fallback: previous PostHog SDK unsubscribe failure during rebind must not block new SDK initialization */ }
       unsubscribe = undefined
       client = next
       sessionId = null; sessionObservedAt = null
@@ -56,8 +59,8 @@ export function installReplayReadiness(target: object, now: () => number = Date.
           if (!nextId) { sessionId = null; sessionObservedAt = null; clearSnapshot(); return }
           if (nextId !== sessionId) {
             sessionId = nextId
-            sessionObservedAt = nextId ? now() : null
-            if (!nextId || snapshotSessionId !== nextId) clearSnapshot()
+            sessionObservedAt = now()
+            if (snapshotSessionId !== nextId) clearSnapshot()
           }
         })
       } catch {
@@ -75,7 +78,7 @@ export function installReplayReadiness(target: object, now: () => number = Date.
   })
   // Configurable permits HMR; only the reader is public, never the SDK or observer.
   try { Object.defineProperty(target, '__mikkaReplayReadiness', { value: read, configurable: true }) }
-  catch { /* An unavailable bridge fails the acceptance gate, not normal product capture. */ }
+  catch { /* boundary-fallback: non-extensible or frozen browser window degrades gracefully so PostHog capture continues */ }
   observers.set(target, observer)
   return observer
 }

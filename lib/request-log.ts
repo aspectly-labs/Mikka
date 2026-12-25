@@ -34,10 +34,17 @@ const requestClientChannel = channel('mikka.request.client')
 const requestErrorChannel = channel('mikka.request.error')
 const requestMetadataChannel = channel('mikka.request.metadata')
 
-function publishMetadata(metadata: RequestMetadata) {
-  if (requestMetadataChannel.hasSubscribers) {
-    try { requestMetadataChannel.publish(metadata) } catch { /* attribution never breaks a request */ }
-  }
+function publishChannel(target: ReturnType<typeof channel>, payload: unknown) {
+  if (!target.hasSubscribers) return
+  try {
+    target.publish(payload)
+  } catch { /* boundary-fallback: diagnostics_channel subscriber failure must never disrupt API request handling */ }
+}
+
+function writeLogLine(sink: LogSink, payload: Record<string, unknown>, level: RequestLogEntry['level']) {
+  try {
+    sink(JSON.stringify(payload), level)
+  } catch { /* boundary-fallback: log sink or stdout failure must never break API responses */ }
 }
 
 /** Attribution only, never authentication. Ignore headers on machine-only routes. */
@@ -61,7 +68,7 @@ export function noteLogUser(userId: string | null | undefined) {
     const hash = hashUserId(userId)
     store.userId = userId
     store.metadata.userIdHash = hash
-    publishMetadata(store.metadata)
+    publishChannel(requestMetadataChannel, store.metadata)
   }
 }
 
@@ -70,7 +77,7 @@ export function noteLogRpcAction(action: string) {
   const store = requestScope.getStore()
   if (store && store.metadata.rpcAction !== action && action.length <= 120 && /^[a-z][\w-]*\.[a-z]\w*$/i.test(action)) {
     store.metadata.rpcAction = action
-    publishMetadata(store.metadata)
+    publishChannel(requestMetadataChannel, store.metadata)
   }
 }
 
@@ -136,18 +143,17 @@ export async function withRpcActionLog<T>(action: string, work: () => Promise<T>
   const span = trace.getTracer('mikka.rpc').startSpan('rpc.action', { attributes: { 'mikka.rpc.action': action } })
   const write = (completed?: number, error?: unknown) => {
     const level = completed === undefined ? 'info' : levelFor(completed)
-    try {
-      parent.sink!(JSON.stringify({ level, msg: completed === undefined ? 'rpc_action_started' : 'rpc_action',
-        timestamp: new Date().toISOString(), invocationId, httpInvocationId: parent.metadata.requestId,
-        route: parent.route, method: parent.method, rpcAction: action,
-        ...(completed === undefined ? {} : { status: completed, durationMs: Math.round(performance.now() - started),
-          userIdHash: store.metadata.userIdHash ?? null,
-          ...(error === undefined ? {} : { error: error instanceof Error ? error.name : 'unknown' }) }),
-      }), level)
-    } catch { /* logging cannot change an action result */ }
+    writeLogLine(parent.sink!, {
+      level, msg: completed === undefined ? 'rpc_action_started' : 'rpc_action',
+      timestamp: new Date().toISOString(), invocationId, httpInvocationId: parent.metadata.requestId,
+      route: parent.route, method: parent.method, rpcAction: action,
+      ...(completed === undefined ? {} : { status: completed, durationMs: Math.round(performance.now() - started),
+        userIdHash: store.metadata.userIdHash ?? null,
+        ...(error === undefined ? {} : { error: error instanceof Error ? error.name : 'unknown' }) }),
+    }, level)
   }
   return context.with(trace.setSpan(context.active(), span), () => requestScope.run(store, async () => {
-    publishMetadata(store.metadata)
+    publishChannel(requestMetadataChannel, store.metadata)
     write()
     try {
       const value = await work()
@@ -159,7 +165,7 @@ export async function withRpcActionLog<T>(action: string, work: () => Promise<T>
       write(resultStatus)
       return value
     } catch (error) {
-      try { requestErrorChannel.publish(error) } catch { /* tracing is best effort */ }
+      publishChannel(requestErrorChannel, error)
       span.setStatus({ code: SpanStatusCode.ERROR })
       write(500, error)
       throw error
@@ -185,15 +191,13 @@ export function withRequestLog<R extends Request, A extends unknown[], T extends
     // This internal UUID is available before authentication SQL. External request
     // headers remain log context and never become the telemetry attribution key.
     const store: Store = { metadata: { requestId: invocationId }, logRequestId: requestId, sink, route, method: request.method }
-    publishMetadata(store.metadata)
+    publishChannel(requestMetadataChannel, store.metadata)
     // A built-in diagnostic channel keeps plain-Node ops scripts independent of the tracing SDK.
     // Its only subscriber stamps the active Next span; requests work identically with tracing off.
-    if (requestClientChannel.hasSubscribers) {
-      try { requestClientChannel.publish(requestClientAttributes(request, route)) } catch { /* best effort */ }
-    }
+    if (requestClientChannel.hasSubscribers) publishChannel(requestClientChannel, requestClientAttributes(request, route))
     // A missing completion remains observable when a handler/process is killed.
-    try { sink(JSON.stringify({ level: 'info', msg: 'api_request_started', timestamp: new Date().toISOString(),
-      requestId, invocationId, route, method: request.method }), 'info') } catch { /* best effort */ }
+    writeLogLine(sink, { level: 'info', msg: 'api_request_started', timestamp: new Date().toISOString(),
+      requestId, invocationId, route, method: request.method }, 'info')
     const write = (status: number, error?: unknown) => {
       const entry: RequestLogEntry = {
         level: levelFor(status),
@@ -211,14 +215,14 @@ export function withRequestLog<R extends Request, A extends unknown[], T extends
       }
       // Error class name only: messages can echo user input or secrets.
       if (error !== undefined) entry.error = error instanceof Error ? error.name : 'unknown'
-      try { sink(JSON.stringify(entry), entry.level) } catch { /* logging never breaks a request */ }
+      writeLogLine(sink, entry, entry.level)
     }
     try {
       const response = await withNativeSessionCache(request.headers, () => requestScope.run(store, () => routeScope.run(route, () => handler(request, ...rest))))
       write(response.status)
       return response
     } catch (error) {
-      try { requestErrorChannel.publish(error) } catch { /* tracing is best effort */ }
+      publishChannel(requestErrorChannel, error)
       write(500, error)
       throw error
     }

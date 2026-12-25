@@ -238,7 +238,10 @@ async function deleteAccountBody(input: { email: string }): Promise<ActionResult
     if (!outcome.ok && 'pending' in outcome) throw new ActionFailureError('accountDeletionPending')
     if (!outcome.ok) throw new ActionFailureError('accountSoleAdmin', { workspaces: outcome.soleAdminOf.join(', '), count: outcome.soleAdminOf.length })
     // The sessions went with the user row; this clears the cookie too.
-    await auth.api.signOut({ headers: requestHeaders }).catch(() => undefined)
+    await auth.api.signOut({ headers: requestHeaders }).catch(() => {
+      // boundary-fallback: account and DB sessions are already deleted; cookie sign-out failure must not fail deletion response
+      return undefined
+    })
     return { deleted: true as const, ...(outcome.receipt ? { receipt: outcome.receipt } : {}) }
   })
 }

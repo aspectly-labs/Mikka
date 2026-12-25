@@ -4259,7 +4259,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "e2bfc43fd23c3569cc58c1dff9006f9bfa9873f63e42acce31b8c9e417866c1e"
+      "sourceHash": "5e69c6ddaf827345f3b7b4176c14a4eb10be78e3ae81f8e4533a57385d2a9950"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/commands",
@@ -4277,7 +4277,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "9c1cfe18f3556b6f867c406f31afcade283ed6fb514dc23fa50ad4bc6371770c"
+      "sourceHash": "3aebafe7b2f723c40d5ea9c86f02a5334797bcf9ef642df82fc4d61b912f2eb7"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/coordinator",
@@ -4331,7 +4331,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "7a6e1ea399d6b1e00fa4b6552a29e466ad95b2047acb48c26e0759532dbe3ef1"
+      "sourceHash": "ee903e8d6cc408515eb51d36e4b9b8ad0327fe75ecfc942179c4f67bc990a704"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/repos",
@@ -4340,7 +4340,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "45583bed1ceb6a8d801fd125f60bc1f457b3103351525a53203ed036e5a7dc79"
+      "sourceHash": "a50801cefc88fa2f2079db3926cf7597304c4701cfda4a26ee726315b0f026f9"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs",
@@ -4367,7 +4367,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "d5d93911929a3fd58e0564111cebb795b10262ba95e55e6fe0714bb73c8ccbf8"
+      "sourceHash": "f55c7b0b7f94aad0570da16c12bbd7d2b0d4477fda02b3670d8d6ff69c1465ec"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",
@@ -4423,7 +4423,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "373606e6d1f26cd57b73ec2ecd2120ef6f89a6a665a327069a36692b039f147a"
+      "sourceHash": "10253216a174ee70f280bee1cc45c7cdc7b37b94daa794413e46c5390030a57c"
     },
     {
       "path": "/mikka/v1/mailbox",
@@ -4432,7 +4432,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "da953957218ae40a56c845486c1f550b7eedd96a08f9cc4e1741224664edb701"
+      "sourceHash": "8102c65a889dea9aa448a3e2c1567e40a20292ee00d15fa0ca63ac913c330f73"
     },
     {
       "path": "/mikka/v1/runs/[runId]",
@@ -4441,7 +4441,7 @@
       "methods": [
         "PATCH"
       ],
-      "sourceHash": "f08064636cebfac43537e29adf68f57d0744084b89e3b00be3be6939a5b9df2e"
+      "sourceHash": "216ecc3b8f6877904fe636da4440959ee4369260737593be7465dd722cab8678"
     },
     {
       "path": "/mikka/v1/runs/[runId]/captures",
@@ -4450,7 +4450,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "ca6668fba67f6f7da63d6971411ac6a5f04941563b11bad341d24a6516ac6677"
+      "sourceHash": "7e14528ffe8b81df6b7d5010eed4cbd940ef854f1a87cc3895a13920b802223e"
     },
     {
       "path": "/mikka/v1/runs/[runId]/captures/[captureId]",
@@ -4489,7 +4489,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "5869bc887d6bdf1bb145f331a69f0d8b42afc4621a6fba6823e0ef0a4431bf4d"
+      "sourceHash": "a32cc196910a527d9b18b24925051c8094762b4012f6a50a127c0a16be0187b6"
     },
     {
       "path": "/mikka/v1/runs/[runId]/events",
@@ -4498,7 +4498,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "ddf9b479b14b1e40dd305f08c9672523df699c8fb56ee1daabff5fdddfa4abb9"
+      "sourceHash": "e0aa9263af95100e817074e68a3d085d9f339e06396050ef1391b0898ded71c9"
     },
     {
       "path": "/mikka/v1/runs/[runId]/policy-snapshot",
@@ -4508,7 +4508,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "f394ef919080a3aea9f44405d73234503e2ffaf6bbbb70e34ac93f5c90590921"
+      "sourceHash": "203a376698e695c8296fdafaad7658932c0960af748b0e67cd19e2a0605eeb36"
     },
     {
       "path": "/mikka/v1/runs/[runId]/screen",
@@ -4518,7 +4518,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "d06379028d400ecfc48900b60ea79e84927f1a66bda717dfb0aca125c4266745"
+      "sourceHash": "040777869a67137b9279b69315642123c2558b922f98b8175c43ed48604f146e"
     },
     {
       "path": "/mikka/v1/runs/[runId]/skill-receipt",
@@ -4536,7 +4536,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "25bf6e8f6f21115d9ddc614d0c2ef7217a56b76dd6d89c221ca7fb8b9c10455d"
+      "sourceHash": "db7aeb250e9f4010d2342e78f4fda794d69e14b470c88ee2a34b3f486f604020"
     },
     {
       "path": "/mikka/v1/task-secrets/[runId]",

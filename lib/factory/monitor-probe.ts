@@ -15,11 +15,10 @@ import {
   verifiedPublicationTarget,
   skillActivationProof,
 } from "./publication-receipt";
-import { configuredVercelMonitorProbes } from "./vercel-monitor";
+import { configuredVercelMonitorProbes, MIKKA_PRODUCTION_ORIGIN } from "./vercel-monitor";
 import { configuredLocalPublicationAdapters } from "./local-publication";
 import { factoryEventId } from "./event-id";
 import { validateMonitorV2Observation, type MonitorV2Observation } from "./monitor-v2-binding";
-import { MIKKA_PRODUCTION_ORIGIN } from "./vercel-monitor";
 
 export type MonitorPublication = Awaited<
   ReturnType<typeof readFactoryPublicationReceiptV2>
@@ -202,7 +201,7 @@ export function createLocalMonitorProbe(config: {
       try {
         observed = JSON.parse(stdout);
       } catch {
-        /* Missing child output remains blocked. */
+        // boundary-fallback: killed or timed-out local probe child may emit empty or partial non-JSON stdout; defaults remain blocked
       }
       return {
         command,
@@ -239,6 +238,56 @@ export function configuredMonitorProbes(
   ];
 }
 
+function buildMonitorProof(
+  candidateId: string,
+  receipt: MonitorPublication,
+  binding: FactoryBinding,
+  eventId: string,
+  runId: string,
+  sessionId: string,
+  startedAt: string,
+  finishedAt: string,
+  result: Awaited<ReturnType<MonitorProbeAdapter["execute"]>> & { skill?: MonitorAudit["skill"] },
+) {
+  const artifactId = randomUUID();
+  const artifact = `run-chunk:${artifactId}`;
+  const audit = monitorAuditSchema.parse({
+    version: receipt.verifiedTarget.provider ? 2 : 1,
+    publicationId: receipt.publicationId,
+    approvalId: receipt.approvalId,
+    candidateId,
+    ...receipt.candidate,
+    action: receipt.action,
+    target: receipt.target,
+    targetEnvironment: receipt.targetEnvironment,
+    kind: receipt.verifiedTarget.kind,
+    operationId: receipt.verifiedTarget.operationId,
+    checkedReference: receipt.reference,
+    requestId: randomUUID(),
+    runId,
+    sessionId,
+    startedAt,
+    finishedAt,
+    command: result.command,
+    exitCode: result.exitCode,
+    signal: result.signal,
+    timedOut: result.timedOut,
+    observedSha: result.observedSha,
+    observedTarget: result.observedTarget,
+    observedEnvironment: result.observedEnvironment,
+    observedOperationId: result.observedOperationId,
+    observedReference: result.observedReference,
+    errorCode: result.errorCode,
+    ...("skill" in result ? { skill: result.skill } : {}),
+    ...(result.provider ? { provider: result.provider } : {}),
+    ...(result.health ? { health: result.health } : {}),
+    logArtifacts: [artifact],
+  });
+  const chunk = { type: "factory-monitor-probe", version: 1, binding, audit, stdout: result.stdout, stderr: result.stderr };
+  const proof: MonitorProof = { binding, eventId, audit, artifact, artifactHash: digest(chunk) };
+  return { artifactId, audit, chunk, proof };
+}
+
 /** Private backend producer. Existing daemon batches start at seq 1; seq 0 is a same-run artifact slot. */
 export function createMonitorProbeRecorder(
   pool: Pool,
@@ -254,9 +303,7 @@ export function createMonitorProbeRecorder(
     const tx = existing ?? (await pool.connect());
     try {
       if (!existing) await tx.query("BEGIN");
-      const {
-        rows: [task],
-      } = await tx.query<FactoryTask>(
+      const { rows: [task] } = await tx.query<FactoryTask>(
         `SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE a."runId"=$1 AND t."userId"=$2 AND t.stage='monitor' FOR UPDATE OF t`,
         [runId, userId],
       );
@@ -264,50 +311,24 @@ export function createMonitorProbeRecorder(
         if (!existing) await tx.query("COMMIT");
         return;
       }
-      if (
-        !(await authorize(userId, task.issueId, tx)) ||
-        task.status !== "running" ||
-        !task.candidateId
-      )
+      if (!(await authorize(userId, task.issueId, tx)) || task.status !== "running" || !task.candidateId)
         throw new FactoryError("factoryMonitorProbeStopped");
-      const receipt = await readFactoryPublicationReceiptV2(
-        tx,
-        userId,
-        task.id,
-        task.candidateId,
-      );
+      const receipt = await readFactoryPublicationReceiptV2(tx, userId, task.id, task.candidateId);
       await lockSkillPublication(tx, receipt, userId);
-      const {
-        rows: [run],
-      } = await tx.query(
+      const { rows: [run] } = await tx.query(
         `SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR UPDATE`,
         [runId, userId, task.issueId],
       );
-      if (
-        !run ||
-        !["running", "finishing"].includes(run.status) ||
-        !run.sessionId ||
-        !run.startedAt ||
-        run.stopRequestedAt
-      )
+      if (!run || !["running", "finishing"].includes(run.status) || !run.sessionId || !run.startedAt || run.stopRequestedAt)
         throw new FactoryError("factoryMonitorProbeRunRequired");
       if (!monitorPublicationSupported(receipt))
         throw new FactoryError("factoryMonitorProbeUnavailable");
-      const {
-        rows: [attempt],
-      } = await tx.query<FactoryAttempt>(
-        "SELECT * FROM factory_attempts WHERE id=$1",
-        [task.attemptId],
-      );
-      const eventId = factoryEventId("monitor-probe", runId),
-        binding = bindingFor(task);
+      const { rows: [attempt] } = await tx.query<FactoryAttempt>("SELECT * FROM factory_attempts WHERE id=$1", [task.attemptId]);
+      const eventId = factoryEventId("monitor-probe", runId);
+      const binding = bindingFor(task);
       if (attempt.output.monitorProof) {
         const prior = proofSchema.parse(attempt.output.monitorProof);
-        if (
-          prior.eventId !== eventId ||
-          digest(prior.binding) !== digest(binding) ||
-          prior.audit.publicationId !== receipt.publicationId
-        )
+        if (prior.eventId !== eventId || digest(prior.binding) !== digest(binding) || prior.audit.publicationId !== receipt.publicationId)
           throw new FactoryError("factoryReplayMismatch");
         if (!existing) await tx.query("COMMIT");
         return prior.audit;
@@ -321,75 +342,21 @@ export function createMonitorProbeRecorder(
       );
       if (!adapter && receipt.action !== "activate_skill")
         throw new FactoryError("factoryMonitorProbeUnavailable");
-      const startedAt = new Date().toISOString(),
-        result =
-          receipt.action === "activate_skill"
-            ? await probeSkillActivation(
-                tx,
-                receipt,
-                runId,
-                userId,
-                completionReport,
-              )
-            : await adapter!.execute(receipt),
-        finishedAt = new Date().toISOString();
-      const artifactId = randomUUID(),
-        artifact = `run-chunk:${artifactId}`;
-      const audit = monitorAuditSchema.parse({
-        version: receipt.verifiedTarget.provider ? 2 : 1,
-        publicationId: receipt.publicationId,
-        approvalId: receipt.approvalId,
-        candidateId: task.candidateId,
-        ...receipt.candidate,
-        action: receipt.action,
-        target: receipt.target,
-        targetEnvironment: receipt.targetEnvironment,
-        kind: receipt.verifiedTarget.kind,
-        operationId: receipt.verifiedTarget.operationId,
-        checkedReference: receipt.reference,
-        requestId: randomUUID(),
-        runId,
-        sessionId: run.sessionId,
-        startedAt,
-        finishedAt,
-        command: result.command,
-        exitCode: result.exitCode,
-        signal: result.signal,
-        timedOut: result.timedOut,
-        observedSha: result.observedSha,
-        observedTarget: result.observedTarget,
-        observedEnvironment: result.observedEnvironment,
-        observedOperationId: result.observedOperationId,
-        observedReference: result.observedReference,
-        errorCode: result.errorCode,
-        ...("skill" in result ? { skill: result.skill } : {}),
-        ...(result.provider ? { provider: result.provider } : {}),
-        ...(result.health ? { health: result.health } : {}),
-        logArtifacts: [artifact],
-      });
-      const chunk = {
-        type: "factory-monitor-probe",
-        version: 1,
-        binding,
-        audit,
-        stdout: result.stdout,
-        stderr: result.stderr,
-      };
-      const proof: MonitorProof = {
-        binding,
-        eventId,
-        audit,
-        artifact,
-        artifactHash: digest(chunk),
-      };
-      await tx.query(
-        'INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt") VALUES ($1,$2,0,$3,clock_timestamp())',
-        [artifactId, runId, JSON.stringify(chunk)],
+      const startedAt = new Date().toISOString();
+      const result =
+        receipt.action === "activate_skill"
+          ? await probeSkillActivation(tx, receipt, runId, userId, completionReport)
+          : await adapter!.execute(receipt);
+      const finishedAt = new Date().toISOString();
+      const { artifactId, audit, chunk, proof } = buildMonitorProof(
+        task.candidateId, receipt, binding, eventId, runId, run.sessionId, startedAt, finishedAt, result,
       );
-      await tx.query(
-        "UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1",
-        [task.attemptId, JSON.stringify({ monitorProof: proof })],
-      );
+      await tx.query('INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt") VALUES ($1,$2,0,$3,clock_timestamp())', [
+        artifactId, runId, JSON.stringify(chunk),
+      ]);
+      await tx.query("UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1", [
+        task.attemptId, JSON.stringify({ monitorProof: proof }),
+      ]);
       if (!existing) await tx.query("COMMIT");
       return audit;
     } catch (error) {
@@ -439,35 +406,12 @@ export async function validatedMonitorProof(
     a.logArtifacts[0] !== proof.artifact
   )
     return;
-  if (
-    v.provider &&
-    (!a.provider ||
-      a.version !== 2 ||
-      digest(a.provider) !== digest(v.provider) ||
-      !a.health)
-  )
-    return;
+  if (v.provider && (!a.provider || a.version !== 2 || digest(a.provider) !== digest(v.provider) || !a.health)) return;
   if (!v.provider && (a.version !== 1 || a.provider || a.health)) return;
   if (v.skill) {
-    if (
-      !a.skill ||
-      a.skill.runId !== run.id ||
-      !a.skill.mountReceiptId ||
-      digest({ ...a.skill, runId: undefined, mountReceiptId: undefined }) !==
-        digest({ ...v.skill, runId: undefined, mountReceiptId: undefined })
-    )
-      return;
-    const observed = await probeSkillActivation(
-      tx,
-      receipt,
-      run.id,
-      task.userId,
-    );
-    if (
-      digest(observed.skill) !== digest(a.skill) ||
-      observed.errorCode !== a.errorCode
-    )
-      return;
+    if (!skillAuditMatches(a, receipt)) return;
+    const observed = await probeSkillActivation(tx, receipt, run.id, task.userId);
+    if (digest(observed.skill) !== digest(a.skill) || observed.errorCode !== a.errorCode) return;
   } else if (a.skill) return;
   const start = Date.parse(a.startedAt),
     end = Date.parse(a.finishedAt);
@@ -481,12 +425,10 @@ export async function validatedMonitorProof(
     end > new Date(run.finishedAt).getTime()
   )
     return;
-  const {
-    rows: [row],
-  } = await tx.query(
-    'SELECT * FROM run_chunks WHERE id=$1 AND "runId"=$2 AND seq=0',
-    [proof.artifact.slice("run-chunk:".length), run.id],
-  );
+  const { rows: [row] } = await tx.query('SELECT * FROM run_chunks WHERE id=$1 AND "runId"=$2 AND seq=0', [
+    proof.artifact.slice("run-chunk:".length),
+    run.id,
+  ]);
   if (
     !row ||
     new Date(row.createdAt).getTime() > new Date(run.finishedAt).getTime() ||
@@ -501,10 +443,18 @@ export async function validatedMonitorProof(
   return proof;
 }
 function skillAuditMatches(a: MonitorAudit, r: MonitorPublication) {
-  if (!a.skill || !a.skill.mountReceiptId || a.skill.runId !== a.runId)
-    return false;
+  if (!a.skill || !a.skill.mountReceiptId || a.skill.runId !== a.runId) return false;
   const { runId: _runId, mountReceiptId: _receiptId, ...proof } = a.skill;
   return digest(proof) === digest(r.verifiedTarget.skill);
+}
+function probeIdentityMatches(a: MonitorAudit, r: MonitorPublication) {
+  return (
+    a.observedSha === r.candidate.sha &&
+    a.observedTarget === r.target &&
+    a.observedEnvironment === r.targetEnvironment &&
+    a.observedOperationId === r.verifiedTarget.operationId &&
+    a.observedReference === r.reference
+  );
 }
 /** Translate only the persisted host probe fields into the shared V2 binding check. */
 export function monitorV2ObservationFromAudit(a: MonitorAudit, r: MonitorPublication): MonitorV2Observation | undefined {
@@ -523,7 +473,7 @@ function boundMonitorOutcome(a:MonitorAudit,r:MonitorPublication) {
   return observation ? validateMonitorV2Observation(r,observation,MIKKA_PRODUCTION_ORIGIN) : "blocked";
 }
 export function monitorProbePassed(a: MonitorAudit, r: MonitorPublication) {
-  if (r.verifiedTarget.provider && boundMonitorOutcome(a,r) !== "healthy") return false;
+  if (r.verifiedTarget.provider && boundMonitorOutcome(a, r) !== "healthy") return false;
   return (
     monitorPublicationSupported(r) &&
     (!r.verifiedTarget.provider ||
@@ -533,7 +483,7 @@ export function monitorProbePassed(a: MonitorAudit, r: MonitorPublication) {
         a.health?.path === "/mikka/api/health" &&
         a.health.immutableStatus === 200 &&
         (r.action === "deploy_production"
-          ? a.health.aliasOrigin === "https://app.aspectlylabs.com" &&
+          ? a.health.aliasOrigin === MIKKA_PRODUCTION_ORIGIN &&
             a.health.aliasBefore === r.verifiedTarget.operationId &&
             a.health.aliasAfter === r.verifiedTarget.operationId &&
             a.health.aliasStatus === 200
@@ -546,42 +496,31 @@ export function monitorProbePassed(a: MonitorAudit, r: MonitorPublication) {
     !a.signal &&
     !a.timedOut &&
     !a.errorCode &&
-    a.observedSha === r.candidate.sha &&
-    a.observedTarget === r.target &&
-    a.observedEnvironment === r.targetEnvironment &&
-    a.observedOperationId === r.verifiedTarget.operationId &&
-    a.observedReference === r.reference
+    probeIdentityMatches(a, r)
   );
 }
 
 /** Only established target health faults trigger repair. Unknown identity,
  * moved production aliases, missing credentials and transport uncertainty block. */
-export function monitorProbeFailed(
-  a: MonitorAudit,
-  r: MonitorPublication,
-): boolean {
+export function monitorProbeFailed(a: MonitorAudit, r: MonitorPublication): boolean {
   if (a.timedOut || a.signal || !monitorPublicationSupported(r)) return false;
   if (r.verifiedTarget.kind === "skill-activation")
     return skillAuditMatches(a, r) && a.errorCode === "skill-run-failed";
   if (r.verifiedTarget.kind === "local-artifact")
     return ["content-mismatch", "missing"].includes(a.errorCode ?? "");
   return Boolean(
-    boundMonitorOutcome(a,r) === "unhealthy" && a.provider &&
+    boundMonitorOutcome(a, r) === "unhealthy" &&
+    a.provider &&
     r.verifiedTarget.provider &&
     a.version === 2 &&
     digest(a.provider) === digest(r.verifiedTarget.provider) &&
-    a.observedSha === r.candidate.sha &&
-    a.observedTarget === r.target &&
-    a.observedEnvironment === r.targetEnvironment &&
-    a.observedOperationId === r.verifiedTarget.operationId &&
-    a.observedReference === r.reference &&
+    probeIdentityMatches(a, r) &&
     a.health?.path === "/mikka/api/health" &&
     (r.action !== "deploy_production" ||
-      (a.health.aliasOrigin === "https://app.aspectlylabs.com" &&
+      (a.health.aliasOrigin === MIKKA_PRODUCTION_ORIGIN &&
         a.health.aliasBefore === r.verifiedTarget.operationId &&
         a.health.aliasAfter === r.verifiedTarget.operationId)) &&
-    (/^health-http-5\d\d$/.test(a.errorCode ?? "") ||
-      a.errorCode === "health-invalid"),
+    (/^health-http-5\d\d$/.test(a.errorCode ?? "") || a.errorCode === "health-invalid"),
   );
 }
 

@@ -10,10 +10,12 @@ export function setLiveTelemetrySink(capture: typeof sink): void { sink = captur
 
 export function observeLiveTelemetry(observation: LiveObservation): void {
   if (!sink) return
+  const { event, properties } = liveTelemetry(observation)
   try {
-    const { event, properties } = liveTelemetry(observation)
     sink(event, properties)
-  } catch { /* observing a cache read must never cause another read or failure */ }
+  } catch {
+    // boundary-fallback: external analytics sink failure must never disrupt live cache reads
+  }
 }
 
 const keyFamilies = new Set(['coordinator-chat', 'coordinator-chat-metadata', 'bot-chats', 'threads', 'issue-thread', 'task-runs', 'issues', 'issue', 'versions', 'issue-activity-versions', 'issue-connections', 'deleted-issue', 'document-sync', 'bots', 'bot-list-groups', 'computer', 'groups', 'devices', 'approved-writes', 'approved-write', 'pending-actions', 'factory', 'factory-task', 'factory-issue', 'project-map'])

@@ -35,7 +35,7 @@ import { runtimeEnv } from '@/lib/env/server';
 import { captureIdOf, hasFactoryVisualEvidence, factoryHandoffEvidenceError, factoryEvidenceBlockReason, FACTORY_VISUAL_EVIDENCE_REQUIRED, FACTORY_PUBLIC_EVIDENCE_REQUIRED } from "./evidence";
 import { escapeLiteral, type Pool, type PoolClient, type QueryResult } from "pg";
 import { z } from "zod";
-import { daemonTestMode, normalizeRepository, repositoryBindingMatches } from '@mikka/protocol/repository'
+import { daemonTestMode, repositoryBindingMatches } from '@mikka/protocol/repository'
 import {
   revisionBindingSchema,
   factoryCandidateSchema,
@@ -48,6 +48,7 @@ import {
   type FactoryBinding,
   type FactoryBindingInput,
   type FactoryChange,
+  type FactoryEvidence,
   type FactoryStage,
   type FactoryStatus,
 } from "./contract";
@@ -85,11 +86,10 @@ async function providerRepositoryRetryMatches(tx: PoolClient, prior: ProviderRun
       Boolean(before.workspaceId && before.botId) && before.workspaceId === after.workspaceId && before.botId === after.botId &&
       before.workspaceId === prior.agentDefinition?.executionIdentity?.workspaceId && after.workspaceId === retry.agentDefinition?.executionIdentity?.workspaceId
   if (prior.agentDefinition?.readOnly !== true || retry.agentDefinition?.readOnly !== true || !before.remoteUrl || !after.remoteUrl) return false
-  try {
-    const options = { allowFile: daemonTestMode(runtimeEnv()) }
-    return repositoryBindingMatches(before.repoPath, before.remoteUrl, options) && repositoryBindingMatches(after.repoPath, after.remoteUrl, options) &&
-      normalizeRepository(before.remoteUrl, options).key === normalizeRepository(after.remoteUrl, options).key
-  } catch { return false }
+  const options = { allowFile: daemonTestMode(runtimeEnv()) }
+  return before.repoPath === after.repoPath &&
+    repositoryBindingMatches(before.repoPath, before.remoteUrl, options) &&
+    repositoryBindingMatches(after.repoPath, after.remoteUrl, options)
 }
 
 export interface FactoryTask {
@@ -121,7 +121,6 @@ export async function adoptProviderContinuation(tx: PoolClient, userId: string, 
   if (!bindings.length) return 0
   const runtime = storeFor ? null : await import('./runtime')
   const stores = storeFor ?? ((botId: string | null) => runtime!.factoryRuntimeForBot(botId).store)
-  const { factoryEventId } = await import('./event-id')
   for (const bound of bindings) {
     if (bound.status !== 'running' || bound.attemptId !== bound.sourceAttemptId || bound.requestEpoch !== bound.sourceEventId)
       throw new FactoryError('factoryStale')
@@ -235,6 +234,390 @@ function fail(code: string): never {
 const uuid = (value: string) => {
   if (!z.uuid().safeParse(value).success) fail("factoryInvalid");
 };
+function parseRetryInput(rawBinding: FactoryBindingInput, eventId: string, reason: string) {
+  const binding = revisionBindingSchema.parse(rawBinding);
+  const change = changeSchema.parse({ action: 'retry', reason }) as Extract<FactoryChange, { action: 'retry' }>;
+  uuid(eventId);
+  return { binding, change };
+}
+
+type RunForFn = (tx: PoolClient, task: FactoryTask, runId: string) => Promise<any>;
+type FreshAttemptFn = (tx: PoolClient, task: FactoryTask, stage: FactoryStage, reason: string) => Promise<void>;
+type SourceAllowedFn = (tx: PoolClient, userId: string, eventId: string, issueId: string, lock?: boolean, sourceBotId?: string | null) => Promise<boolean>;
+type BlockHandoffFn = (tx: PoolClient, task: FactoryTask, eventId: string, action: 'advance' | 'retry' | 'retry_publication' | 'snapshot_recovery', reason: string, completedProducer?: { runId: string; sessionId: string }) => Promise<boolean>;
+type RetryingEvidenceFn = (tx: PoolClient, task: FactoryTask, attempt: FactoryAttempt) => Promise<boolean>;
+
+async function verifyRunEvidenceArtifact(tx: PoolClient, task: FactoryTask, run: Record<string, any>, evidence: FactoryEvidence) {
+  if (evidence.runId !== run.id || evidence.sessionId !== run.sessionId) fail("factoryEvidenceMismatch");
+  if (evidence.kind === "report" && evidence.artifact === `run-report:${run.id}` && run.report) return;
+  const captureId = captureIdOf(evidence.artifact);
+  if (captureId && (evidence.kind === "screenshot" || evidence.kind === "video")) {
+    // The run's own ready capture of the stated kind; no other run's file.
+    const { rows } = await tx.query(
+      `SELECT id FROM run_captures WHERE id=$1 AND "runId"=$2 AND "userId"=$3 AND status='ready' AND kind=$4
+        AND ("issueId" IS NULL OR "issueId"=$5)`,
+      [captureId, run.id, task.userId, evidence.kind === "video" ? "video" : "image", task.issueId],
+    );
+    if (!rows.length) fail("factoryArtifactMissing");
+    return;
+  }
+  if (evidence.kind !== "log" || !evidence.artifact.startsWith("run-chunk:")) fail("factoryArtifactMissing");
+  const chunkId = evidence.artifact.slice("run-chunk:".length);
+  uuid(chunkId);
+  const { rows } = await tx.query('SELECT id FROM run_chunks WHERE id=$1 AND "runId"=$2', [chunkId, run.id]);
+  if (!rows.length) fail("factoryArtifactMissing");
+}
+
+async function applyCancelOrRevokeChange(
+  tx: PoolClient,
+  userId: string,
+  task: FactoryTask,
+  change: Extract<FactoryChange, { action: "cancel" | "revoke" }>,
+) {
+  task.status = change.action === "cancel" ? "cancelled" : "revoked";
+  task.reason = change.reason;
+  await tx.query(
+    `UPDATE agent_runs SET "stopRequestedAt"=coalesce("stopRequestedAt",now()),"updatedAt"=now()
+    WHERE id IN (SELECT "runId" FROM factory_attempts WHERE "taskId"=$1) AND "userId"=$2 AND "issueId"=$3
+    AND status IN ('queued','preparing','running','waiting_input','finishing')`,
+    [task.id, userId, task.issueId],
+  );
+  await tx.query(`UPDATE run_tokens SET "revokedAt"=coalesce("revokedAt",now())
+    WHERE "userId"=$2 AND "runId" IN (SELECT a."runId" FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2 AND r."issueId"=$3 WHERE a."taskId"=$1)`, [task.id, userId, task.issueId]);
+  // An open question is the task's 等待你 marker: a cancelled task cannot stay waiting.
+  await tx.query(`UPDATE factory_questions SET status='cancelled',reason=$2,revision=revision+1,"updatedAt"=now()
+    WHERE "taskId"=$1 AND status IN ('open','waiting_user')`, [task.id, change.reason]);
+  // The person canceling the Factory work cancels its task in the same transaction (#1863); a
+  // status they already closed stays. Internal cancels (e.g. a replacement thread) leave it,
+  // and the issue carries its own tenant: a member stopping shared work still closes it.
+  if (change.action === "cancel" && !change.internal) {
+    await tx.query(
+      `WITH saved AS (
+         UPDATE issues i SET status='canceled',revision=i.revision+1,"updatedAt"=now()
+         WHERE i.id=$1 AND i.status NOT IN ('done','canceled','duplicate')
+         RETURNING i.id,i."userId",i.revision,i.title,i.content,i.status,i.priority)
+       INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
+       SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'user',$2 FROM saved`,
+      [task.issueId, userId],
+    );
+    await issueListChanged(tx, task.issueId);
+  }
+}
+
+async function applyResolveChange(
+  tx: PoolClient,
+  userId: string,
+  task: FactoryTask,
+  attempt: FactoryAttempt,
+  change: Extract<FactoryChange, { action: "resolve" }>,
+  sourceAllowed: SourceAllowedFn,
+  freshAttempt: FreshAttemptFn,
+) {
+  if (task.stage !== "clarify" || task.status !== "waiting") fail("factoryTransition");
+  const { rows: [answer] } = await tx.query(
+    'SELECT id,payload FROM coordinator_events WHERE id=$1 AND "userId"=$2 AND kind=\'user_message\' AND ("issueId" IS NULL OR "issueId"=$3) AND "createdAt">=(SELECT "createdAt" FROM coordinator_events WHERE id=$4)',
+    [change.sourceEventId, userId, task.issueId, task.sourceEventId],
+  );
+  if (!answer || change.sourceEventId === task.sourceEventId || !(await sourceAllowed(tx, userId, change.sourceEventId, task.issueId)))
+    fail("factorySourceMismatch");
+  const stage = routeStage({ ...change, outcome: factoryOutcome(task) });
+  task.reason = change.rationale;
+  if (stage !== "clarify") {
+    await tx.query(
+      "UPDATE factory_attempts SET status='passed',reason=$2,output=$3,\"finishedAt\"=clock_timestamp() WHERE id=$1",
+      [attempt.id, change.rationale, JSON.stringify({ sourceEventId: change.sourceEventId, resolution: change })],
+    );
+    await freshAttempt(tx, task, stage, change.rationale);
+  } else {
+    await tx.query(
+      "UPDATE factory_attempts SET output=$2 WHERE id=$1",
+      [attempt.id, JSON.stringify({ sourceEventId: change.sourceEventId, unresolved: change })],
+    );
+  }
+}
+
+async function applyAdoptRetryChange(
+  tx: PoolClient,
+  task: FactoryTask,
+  attempt: FactoryAttempt,
+  change: Extract<FactoryChange, { action: "adopt_retry" }>,
+  runFor: RunForFn,
+  freshAttempt: FreshAttemptFn,
+) {
+  if (!["spec", "execute", "review", "verify", "monitor"].includes(task.stage) || !attempt.runId || !["running", "failed"].includes(task.status))
+    fail("factoryTransition");
+  const prior = await runFor(tx, task, attempt.runId);
+  const retry = await runFor(tx, task, change.runId);
+  const providerRetry = prior.stopReason === "provider_failure" && prior.status === "failed";
+  const quotaRetry = prior.stopReason === "quota_exhausted" && ["failed", "paused"].includes(prior.status);
+  if ((providerRetry || quotaRetry) && await candidateRecheckRound(tx, task)) fail('factoryRunMismatch');
+  const expected = quotaRetry && retry.agentDefinition?.apiKey && prior.agentDefinition
+    ? apiKeyWorkerDefinition(prior.agentDefinition, retry.prompt, retry.agentDefinition.apiKey)
+    : prior.agentDefinition;
+  if (
+    (!providerRetry && !quotaRetry && (prior.stopReason !== "device_lost" || prior.status !== "failed")) ||
+    (task.stage === "monitor" && (!providerRetry || retry.deviceId !== prior.deviceId || retry.deviceRepoId !== prior.deviceRepoId)) ||
+    retry.retryOf !== prior.id ||
+    (providerRetry ? !(await (await import('../run-provider-fallback')).providerContinuationMatches(prior, retry)) || !(await providerRepositoryRetryMatches(tx, prior, retry))
+      : retry.agentId !== prior.agentId && !(await (await import('../run-admission-store')).admittedRepositoryRetryMatches(tx, prior, retry))) ||
+    retry.kind !== prior.kind || retry.baseBranch !== prior.baseBranch ||
+    (!providerRetry && retry.agentDefinition?.definitionDigest !== expected?.definitionDigest)
+  )
+    fail("factoryRunMismatch");
+  await tx.query(
+    'UPDATE factory_attempts SET status=\'failed\',reason=$2,"sessionId"=$3,output=output || $4::jsonb,"finishedAt"=clock_timestamp() WHERE id=$1',
+    [attempt.id, String(prior.error ?? (providerRetry ? "Model provider failed" : "Device lost")).slice(0, 4000), prior.sessionId, JSON.stringify(providerRetry ? { recovery: "provider_failure" } : {})],
+  );
+  task.reason = change.reason;
+  if (task.stage === "execute") task.candidateId = null;
+  await freshAttempt(tx, task, task.stage, change.reason);
+  await tx.query('UPDATE factory_attempts SET status=\'running\',"runId"=$2,"sessionId"=$3 WHERE id=$1', [task.attemptId, retry.id, retry.sessionId]);
+  if (["review", "verify"].includes(task.stage) || (providerRetry && task.stage === "monitor")) {
+    // Checks restart independently on the same candidate; they never
+    // resume the failed/paused CLI session or acquire its observations.
+    const monitor = attempt.output.monitorDispatch;
+    if (providerRetry && task.stage === "monitor" && (!monitor || typeof monitor !== "object" || Array.isArray(monitor) ||
+      (monitor as Record<string, unknown>).deviceRepoId !== prior.deviceRepoId)) fail("factoryRunMismatch");
+    if (!task.workspaceId || retry.workspaceId !== task.workspaceId || prior.workspaceId !== task.workspaceId) fail("factoryRunMismatch");
+    const { admitWorkThread } = await import('../threads/store');
+    const { drizzle } = await import('drizzle-orm/node-postgres');
+    const database = drizzle(tx);
+    const threadId = retry.thread_id && retry.thread_id !== prior.thread_id
+      ? retry.thread_id
+      : await admitWorkThread(database, {
+        workspaceId: task.workspaceId, ownerId: task.userId, issueId: task.issueId,
+        botId: retry.botId, environmentId: retry.agentDefinition?.projectExecution?.environment?.id ?? null,
+      });
+    const definition = (await import('../agent-kit/worker')).retryWorkerDefinition(retry.agentDefinition, prior.prompt);
+    if (!definition) fail("factoryRunMismatch");
+    const updated = await database.update(agentRuns).set({
+      retryOf: null, sessionId: null, threadId, prompt: prior.prompt,
+      agentDefinition: sql`jsonb_set(${agentRuns.agentDefinition}, '{promptDigest}', to_jsonb(${definition.promptDigest}::text))`,
+      promptTaskStart: prior.promptTaskStart, promptTaskLength: prior.promptTaskLength,
+    }).where(and(
+      eq(agentRuns.id, retry.id), eq(agentRuns.retryOf, prior.id), eq(agentRuns.userId, task.userId),
+      eq(agentRuns.workspaceId, task.workspaceId), eq(agentRuns.issueId, task.issueId),
+    ));
+    if (updated.rowCount !== 1) fail("factoryRunMismatch");
+    const check = attempt.output.check;
+    if (providerRetry && task.stage !== "monitor" && (!check || typeof check !== "object" || Array.isArray(check))) fail("factoryRunMismatch");
+    const assignment = task.stage === "monitor" ? { monitorDispatch: monitor }
+      : { check: providerRetry ? { ...(check as Record<string, unknown>), deviceRepoId: retry.deviceRepoId, environment: `device:${retry.deviceId}`,
+        ...(retry.agentDefinition?.policyCeiling ? { policy: intersectRunPolicy(runPolicySchema.parse((check as Record<string, unknown>).policy), retry.agentDefinition.policyCeiling) } : {}) } : check };
+    await tx.query('UPDATE factory_attempts SET "sessionId"=NULL,output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify(assignment)]);
+    await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [task.id, factoryEventId(providerRetry ? 'provider-check-continuation' : 'quota-check-continuation', prior.id), JSON.stringify({ priorRunId: prior.id }), JSON.stringify({ runId: retry.id })]);
+  }
+  task.status = "running";
+}
+
+async function applyBindRunChange(
+  tx: PoolClient,
+  task: FactoryTask,
+  attempt: FactoryAttempt,
+  change: Extract<FactoryChange, { action: "bind_run" }>,
+  runFor: RunForFn,
+) {
+  if (task.status !== "pending" || attempt.runId) fail("factoryTransition");
+  const run = await runFor(tx, task, change.runId);
+  const expectedKind = task.stage === "spec" ? "plan" : task.stage === "execute" ? "implement" : ["review", "verify", "monitor"].includes(task.stage) ? "acceptance" : null;
+  if (!expectedKind || run.kind !== expectedKind) fail("factoryRunMismatch");
+  if (!["queued", "preparing", "running", "waiting_input", "finishing"].includes(run.status)) fail("factoryRunMismatch");
+  if (["review", "verify"].includes(task.stage)) {
+    const { rows } = await tx.query('SELECT 1 FROM factory_attempts WHERE "taskId"=$1 AND "runId"=$2', [task.id, run.id]);
+    if (rows.length) fail("factoryIndependentRunRequired");
+  }
+  await tx.query('UPDATE factory_attempts SET "runId"=$2,"sessionId"=$3 WHERE id=$1', [attempt.id, run.id, run.sessionId]);
+  if (["review", "verify", "monitor"].includes(task.stage)) {
+    // Binding changes this run's role, not the Task executor's role.
+    // Its durable fence is SQL-atomic; push close only after commits.
+    await (await import('../coding-workspace/review-sessions')).reviewRunBecameChecker(tx, run.id);
+  }
+  task.status = "running";
+}
+
+async function applyCandidateChange(
+  tx: PoolClient,
+  task: FactoryTask,
+  attempt: FactoryAttempt,
+  change: Extract<FactoryChange, { action: "candidate" }>,
+  runFor: RunForFn,
+  recovering: boolean,
+) {
+  if (
+    task.stage !== "execute" ||
+    task.candidateId !== null || attempt.candidateId !== null ||
+    (task.status !== "running" && !(recovering && task.status === 'blocked')) ||
+    attempt.runId !== change.runId
+  )
+    fail("factoryTransition");
+  const producingRun = await runFor(tx, task, change.runId);
+  const machine = (await tx.query('SELECT name FROM devices WHERE id=$1 AND "ownerId"=$2', [producingRun.deviceId, task.userId])).rows[0];
+  const branch = typeof producingRun.report?.previewDatabaseBranch === "string" ? producingRun.report.previewDatabaseBranch.trim().slice(0, 500) || null : null;
+  const candidate = factoryCandidateSchema.parse(change.candidate);
+  const candidateId = randomUUID();
+  await tx.query(
+    'INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId","previewDatabaseBranch","machineName",kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+    [candidateId, task.id, candidate.sha, candidate.repository, candidate.environment, candidate.scope, change.runId, branch, machine?.name ?? null, 'kind' in candidate ? candidate.kind : 'repository'],
+  );
+  task.candidateId = candidateId;
+  if (!recovering) await tx.query('UPDATE factory_attempts SET "candidateId"=$2 WHERE id=$1', [attempt.id, candidateId]);
+}
+
+async function verifyPassedFinish(
+  tx: PoolClient,
+  task: FactoryTask,
+  attempt: FactoryAttempt,
+  change: Extract<FactoryChange, { action: "finish" }>,
+  lifecycle: FactoryLifecycle | undefined,
+  runFor: RunForFn,
+  recovering: boolean,
+) {
+  if (["review", "verify", "approval", "publish", "monitor"].includes(task.stage)) {
+    const gate = lifecycle?.gates?.[task.stage as keyof FactoryGates];
+    if (!gate || !(await gate(tx, task, attempt, change))) fail("factoryConsumerGateRequired");
+  }
+  if ((!task.candidateId && task.stage !== "spec") || (!change.evidence.length && task.stage !== 'execute'))
+    fail("factoryEvidenceRequired");
+  const { rows: [candidate] } = await tx.query('SELECT * FROM factory_candidates WHERE id=$1 AND "taskId"=$2', [task.candidateId, task.id]);
+  for (const evidence of change.evidence) {
+    if (evidence.candidateId !== task.candidateId || evidence.sha !== (candidate?.sha ?? null) || (candidate && evidence.environment !== candidate.environment))
+      fail("factoryEvidenceMismatch");
+  }
+  // These consumers verify human identity, artifacts and exact target/action
+  // inside their gate on this locked transaction. They need not own a run.
+  if (["approval", "publish", "monitor"].includes(task.stage)) return;
+  if (!attempt.runId) fail("factoryEvidenceRequired");
+  const run = await runFor(tx, task, attempt.runId);
+  if (run.status !== "succeeded" || !run.sessionId) fail("factoryEvidenceRequired");
+  if (
+    task.stage === "execute" &&
+    (run.stopReason !== 'submitted' ||
+      (candidate?.kind === 'report'
+        ? run.report?.sourceCommit !== candidate.sha
+        : candidate?.kind === 'deliverable'
+          ? candidate.sha !== null || !/^[a-f0-9]{40}$/.test(run.report?.sourceCommit ?? '')
+          : !repositoryExecutionMatches(run.report, candidate?.sha)))
+  )
+    fail("factoryEvidenceMismatch");
+  for (const evidence of change.evidence) await verifyRunEvidenceArtifact(tx, task, run, evidence);
+  if (!recovering) await tx.query('UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1', [attempt.id, run.sessionId]);
+}
+
+async function applyFinishChange(
+  tx: PoolClient,
+  userId: string,
+  task: FactoryTask,
+  attempt: FactoryAttempt,
+  change: Extract<FactoryChange, { action: "finish" }>,
+  eventId: string,
+  lifecycle: FactoryLifecycle | undefined,
+  runFor: RunForFn,
+  completion: CompletionRecoveryAuthority | undefined,
+  recovering: boolean,
+) {
+  if (!["pending", "running", "waiting"].includes(task.status) && !(recovering && task.status === 'blocked'))
+    fail("factoryTransition");
+  if (attempt.runId) {
+    const { rows: [provenance] } = await tx.query('SELECT "sessionId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3', [attempt.runId, userId, task.issueId]);
+    if (!provenance && change.status !== "blocked") fail("factoryRunMismatch");
+    if (provenance) {
+      if (!recovering) await tx.query('UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1', [attempt.id, provenance.sessionId]);
+      attempt.sessionId = provenance.sessionId;
+    }
+  }
+  if (["review", "verify", "monitor"].includes(task.stage) && ["passed", "failed"].includes(change.status)) {
+    if (!attempt.runId || !lifecycle?.independent || !(await lifecycle.independent(tx, task, attempt.runId)))
+      fail("factoryIndependentRunRequired");
+  }
+  if (change.status === "passed") await verifyPassedFinish(tx, task, attempt, change, lifecycle, runFor, recovering);
+  task.status = change.status;
+  task.reason = change.reason;
+  const finishedOutput = { ...attempt.output, ...change.output };
+  // Even a successful test report cannot substitute for the current
+  // implementation's actual screenshot or recording.
+  if (task.stage === 'execute' && change.status === 'passed' && !(await hasFactoryVisualEvidence(tx, task, recovering ? completion : undefined))) {
+    task.status = 'blocked';
+    task.reason = factoryEvidenceBlockReason(FACTORY_VISUAL_EVIDENCE_REQUIRED);
+    finishedOutput.evidenceGate = { code: FACTORY_VISUAL_EVIDENCE_REQUIRED, candidateId: task.candidateId, sourceEventId: task.sourceEventId, eventId };
+    // Recovery retains the historical attempt's status, session and
+    // submitted evidence. Append only the host refusal so the committed
+    // snapshot returns 409 and a later ordinary retry has its exact fence.
+    if (recovering) await tx.query(`UPDATE factory_attempts SET output=COALESCE(output,'{}'::jsonb)||jsonb_build_object('evidenceGate',$2::jsonb) WHERE id=$1`,
+      [attempt.id, JSON.stringify(finishedOutput.evidenceGate)]);
+  }
+  if (task.status === 'passed' && !change.evidence.length) fail('factoryEvidenceRequired');
+  if (!recovering) await tx.query("UPDATE factory_attempts SET output=$2,evidence=$3 WHERE id=$1", [
+    attempt.id, JSON.stringify(finishedOutput), JSON.stringify(change.evidence),
+  ]);
+}
+
+async function applyRetryOrRepairChange(
+  tx: PoolClient,
+  userId: string,
+  task: FactoryTask,
+  attempt: FactoryAttempt,
+  change: Extract<FactoryChange, { action: "retry" | "repair" }>,
+  eventId: string,
+  questionRetry: QuestionRetryAuthority | undefined,
+  retryingUnfinishedCheck: boolean,
+  blockHandoff: BlockHandoffFn,
+  freshAttempt: FreshAttemptFn,
+  retryingEvidenceBlockedExecution: RetryingEvidenceFn,
+): Promise<boolean> {
+  if (task.stage === "clarify") fail("factoryTransition");
+  // A completed review can lead to repair or human judgment, never a
+  // second review of this task. Its authenticated question continuation,
+  // or a host-qualified Owner retry without any submitted result, only
+  // completes that one review and keeps its exact custody checks.
+  if (change.action === 'retry' && task.stage === 'review' && factoryFlowVersion(task) === 2 &&
+      !questionRetry && !retryingUnfinishedCheck && await factoryReviewPerformed(tx, task)) fail('factoryTransition');
+  const pendingQuestion = await tx.query(
+    "SELECT id FROM factory_questions WHERE \"taskId\"=$1 AND \"attemptId\"=$2 AND status IN ('open','waiting_user') LIMIT 1",
+    [task.id, attempt.id],
+  );
+  if (pendingQuestion.rows.length) fail("factoryQuestionPending");
+  // A failed strict question can only continue through owner recovery,
+  // which validates custody and transitions the question in this transaction.
+  const strictQuestion = await tx.query(`SELECT 1 FROM factory_questions q
+    JOIN agent_runs r ON r.id=q."continuationRunId" AND r."userId"=q."userId"
+    WHERE q."taskId"=$1 AND q.status='blocked' AND q."continuationRunId"=$2
+      AND r."questionContinuation"->>'requireSessionResume'='true' LIMIT 1`, [task.id, attempt.runId]);
+  if (strictQuestion.rowCount) fail("factoryQuestionContinuationUnavailable");
+  // A completed monitor observation can open another observation of the
+  // same candidate. freshAttempt retains the candidate, never run evidence.
+  const nextMonitorCycle =
+    change.action === "retry" && task.stage === "monitor" && task.status === "passed" &&
+    task.candidateId !== null && attempt.stage === "monitor" && attempt.status === "passed" &&
+    attempt.candidateId === task.candidateId;
+  const requestedRepair = change.action === 'repair' && task.status === 'pending' && ['review', 'verify', 'approval'].includes(task.stage);
+  if (!nextMonitorCycle && !requestedRepair && !["failed", "blocked", "waiting"].includes(task.status)) fail("factoryTransition");
+  if (change.action === "repair" && !["review", "verify", "approval", "monitor"].includes(task.stage)) fail("factoryTransition");
+  // A live old run must stop before another attempt can bind work.
+  if (attempt.runId) {
+    const { rows: [run] } = await tx.query("SELECT status FROM agent_runs WHERE id=$1 FOR UPDATE", [attempt.runId]);
+    if (run && !["succeeded", "completed", "failed", "stopped", "cancelled"].includes(run.status)) fail("factoryRunStillActive");
+  }
+  const continuingQuestion = questionRetry?.[questionRetryAuthority] === true && questionRetry.tx === tx &&
+    questionRetry.userId === userId && questionRetry.taskId === task.id && questionRetry.attemptId === attempt.id &&
+    questionRetry.sourceEventId === task.sourceEventId && questionRetry.runId === attempt.runId && change.action === 'retry';
+  if (questionRetry && !continuingQuestion) fail('factoryQuestionContinuationUnavailable');
+  // Every new repair execution, including Owner HTTP and generic retry,
+  // shares this locked cap. A validated question continuation is one
+  // execution and cannot be requested by the public change schema.
+  if ((change.action === 'repair' || task.stage === 'execute') && !continuingQuestion)
+    await checkFactoryRepairBudget(tx, task);
+  const handoffBlocked = change.action === 'retry' && task.stage === 'approval' && await blockHandoff(tx, task, eventId, 'retry', change.reason);
+  if (!handoffBlocked) {
+    // A retry must produce its own candidate. Only these host-bound
+    // evidence refusals add this path; historical candidates/attempts
+    // remain intact and other retry meanings stay unchanged.
+    const retryEvidence = change.action === 'retry' && await retryingEvidenceBlockedExecution(tx, task, attempt);
+    task.reason = change.reason;
+    if (change.action === "repair" || retryEvidence) task.candidateId = null;
+    await freshAttempt(tx, task, change.action === "repair" ? "execute" : task.stage, change.reason);
+  }
+  return handoffBlocked;
+}
 
 /** No queues, timers or Harness: just transactional state on the existing application pool. */
 export function createFactoryStore(
@@ -651,11 +1034,8 @@ export function createFactoryStore(
      * Append a new independent review without editing any earlier verdict.
      * Its host receipt also pins the subsequent verify to its own old source. */
     async recheckCandidate(userId: string, rawBinding: FactoryBindingInput, eventId: string, reason: string, dispatch?: FactoryCompletionDispatch): Promise<{ result: FactorySnapshot; start?: () => Promise<void> }> {
-      const binding = revisionBindingSchema.parse(rawBinding);
-      const retry = changeSchema.parse({ action: 'retry', reason });
-      if (retry.action !== 'retry') fail('factoryInvalid');
+      const { binding, change: retry } = parseRetryInput(rawBinding, eventId, reason);
       const change = { action: 'recheck', reason: retry.reason };
-      uuid(eventId);
       const receiptFor = async (tx: PoolClient, task: FactoryTask) => {
         const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id,eventId]);
         if (!receipt) return null;
@@ -734,9 +1114,7 @@ export function createFactoryStore(
      * its frozen source outside write locks; queue, binding and receipt commit
      * together under the original task/epoch and current admission fences. */
     async retryCheckStart(userId: string, rawBinding: FactoryBindingInput, eventId: string, reason: string, dispatch?: FactoryCompletionDispatch): Promise<{ result: FactorySnapshot; start?: () => Promise<void> } | null> {
-      const binding = revisionBindingSchema.parse(rawBinding);
-      const change = changeSchema.parse({ action: 'retry', reason });
-      uuid(eventId);
+      const { binding, change } = parseRetryInput(rawBinding, eventId, reason);
       const receiptFor = async (tx: PoolClient, task: FactoryTask) => {
         const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id,eventId]);
         if (!receipt || !['owner_check_start_recovery', 'owner_check_submission_recovery'].includes(receipt.request.kind)) return null;
@@ -811,9 +1189,7 @@ export function createFactoryStore(
     /** Human Retry only: consume the current successful run without rewriting its blocked attempt.
      * The run/attempt/epoch remain locked; provider work is returned for after COMMIT. */
     async retryCompletion(userId: string, rawBinding: FactoryBindingInput, eventId: string, reason: string, dispatch?: FactoryCompletionDispatch): Promise<{ result: FactorySnapshot; start?: () => Promise<void> } | null> {
-      const binding = revisionBindingSchema.parse(rawBinding);
-      const change = changeSchema.parse({ action: 'retry', reason });
-      uuid(eventId);
+      const { binding, change } = parseRetryInput(rawBinding, eventId, reason);
       return transaction(async tx => {
         const task = await owned(tx, userId, binding.taskId);
         if (terminal(task)) fail('factoryStopped');
@@ -851,9 +1227,7 @@ export function createFactoryStore(
      * original clean worktree. It creates no producer and rewrites no history. */
     async retryDeliverableSnapshot(userId: string, rawBinding: FactoryBindingInput, eventId: string, reason: string,
       observe: ObserveRetainedDeliverable, dispatch?: FactoryCompletionDispatch): Promise<{ result: FactorySnapshot; start?: () => Promise<void> } | null> {
-      const binding = revisionBindingSchema.parse(rawBinding);
-      const change = changeSchema.parse({ action: 'retry', reason });
-      uuid(eventId);
+      const { binding, change } = parseRetryInput(rawBinding, eventId, reason);
       const input = { binding, change };
       const receiptFor = async (tx: PoolClient, task: FactoryTask) => {
         const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId]);
@@ -969,28 +1343,18 @@ export function createFactoryStore(
       const binding = parsed.data;
       const task = await owned(tx, userId, binding.taskId);
       if (terminal(task)) fail("factoryStopped");
-      const {
-        rows: [prior],
-      } = await tx.query(
+      const { rows: [prior] } = await tx.query(
         "SELECT result, request->'change' AS change, (request->'binding'->>'taskId'=$3::jsonb->>'taskId' AND request->'binding'->>'revision'=$3::jsonb->>'revision') AS same FROM factory_events WHERE \"taskId\"=$1 AND \"eventId\"=$2",
         [task.id, eventId, JSON.stringify(binding)],
       );
       if (prior) {
-        if (!prior.same || prior.change.action !== "bind_run")
-          fail("factoryReplayMismatch");
+        if (!prior.same || prior.change.action !== "bind_run") fail("factoryReplayMismatch");
         const previous = prior.result.task as FactoryTask;
         if (task.revision !== previous.revision || task.attemptId !== previous.attemptId || task.candidateId !== previous.candidateId) fail("factoryStale");
         return previous;
       }
-      if (
-        task.revision !== binding.revision
-      )
-        fail("factoryStale");
-      if (
-        task.status !== "pending" ||
-        !["spec", "execute", "review", "verify", "monitor"].includes(task.stage)
-      )
-        fail("factoryTransition");
+      if (task.revision !== binding.revision) fail("factoryStale");
+      if (task.status !== "pending" || !["spec", "execute", "review", "verify", "monitor"].includes(task.stage)) fail("factoryTransition");
       return task;
     },
     /** Internal answer/recover entry: the existing transaction must already
@@ -1015,12 +1379,12 @@ export function createFactoryStore(
       questionRetry?: QuestionRetryAuthority,
       checkStartRetry?: CheckStartRetryAuthority,
     ) {
-      const bp = revisionBindingSchema.safeParse(rawBinding),
-        cp = changeSchema.safeParse(rawChange);
+      const bp = revisionBindingSchema.safeParse(rawBinding);
+      const cp = changeSchema.safeParse(rawChange);
       if (!bp.success || !cp.success) fail("factoryInvalid");
       uuid(eventId);
-      const binding = bp.data,
-        change = cp.data;
+      const binding = bp.data;
+      const change = cp.data;
       if (JSON.stringify(change).length > 100_000) fail("factoryInvalid");
       return transaction(async (tx) => {
         const task = await owned(tx, userId, binding.taskId);
@@ -1031,13 +1395,8 @@ export function createFactoryStore(
           if (previous.task.sourceEventId !== task.sourceEventId) fail("factoryStale");
           return previous;
         }
-        if (
-          task.revision !== binding.revision
-        )
-          fail("factoryStale");
-        const {
-          rows: [attempt],
-        } = await tx.query<FactoryAttempt>(
+        if (task.revision !== binding.revision) fail("factoryStale");
+        const { rows: [attempt] } = await tx.query<FactoryAttempt>(
           'SELECT * FROM factory_attempts WHERE id=$1 AND "taskId"=$2 FOR UPDATE',
           [task.attemptId, task.id],
         );
@@ -1057,481 +1416,59 @@ export function createFactoryStore(
           fail("factoryStale");
         if (!["resolve", "cancel", "revoke"].includes(change.action) && !lifecycle)
           fail("factoryTransitionUnavailable");
-        if (change.action === "cancel" || change.action === "revoke") {
-          task.status = change.action === "cancel" ? "cancelled" : "revoked";
-          task.reason = change.reason;
-          await tx.query(
-            `UPDATE agent_runs SET "stopRequestedAt"=coalesce("stopRequestedAt",now()),"updatedAt"=now()
-            WHERE id IN (SELECT "runId" FROM factory_attempts WHERE "taskId"=$1) AND "userId"=$2 AND "issueId"=$3
-            AND status IN ('queued','preparing','running','waiting_input','finishing')`,
-            [task.id, userId, task.issueId],
-          );
-          await tx.query(`UPDATE run_tokens SET "revokedAt"=coalesce("revokedAt",now())
-            WHERE "userId"=$2 AND "runId" IN (SELECT a."runId" FROM factory_attempts a JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2 AND r."issueId"=$3 WHERE a."taskId"=$1)`,[task.id,userId,task.issueId]);
-          // An open question is the task's 等待你 marker: a cancelled task cannot stay waiting.
-          await tx.query(`UPDATE factory_questions SET status='cancelled',reason=$2,revision=revision+1,"updatedAt"=now()
-            WHERE "taskId"=$1 AND status IN ('open','waiting_user')`,[task.id,change.reason]);
-          // The person canceling the Factory work cancels its task in the same transaction (#1863); a
-          // status they already closed stays. Internal cancels (e.g. a replacement thread) leave it,
-          // and the issue carries its own tenant: a member stopping shared work still closes it.
-          if (change.action === "cancel" && !change.internal) {
-            await tx.query(
-              `WITH saved AS (
-                 UPDATE issues i SET status='canceled',revision=i.revision+1,"updatedAt"=now()
-                 WHERE i.id=$1 AND i.status NOT IN ('done','canceled','duplicate')
-                 RETURNING i.id,i."userId",i.revision,i.title,i.content,i.status,i.priority)
-               INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
-               SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'user',$2 FROM saved`,
-              [task.issueId, userId],
-            );
-            await issueListChanged(tx, task.issueId);
-          }
-        } else if (change.action === "resolve") {
-          if (task.stage !== "clarify" || task.status !== "waiting")
-            fail("factoryTransition");
-          const {
-            rows: [answer],
-          } = await tx.query(
-            'SELECT id,payload FROM coordinator_events WHERE id=$1 AND "userId"=$2 AND kind=\'user_message\' AND ("issueId" IS NULL OR "issueId"=$3) AND "createdAt">=(SELECT "createdAt" FROM coordinator_events WHERE id=$4)',
-            [change.sourceEventId, userId, task.issueId, task.sourceEventId],
-          );
-          if (
-            !answer ||
-            change.sourceEventId === task.sourceEventId ||
-            !(await sourceAllowed(
-              tx,
-              userId,
-              change.sourceEventId,
-              task.issueId,
-            ))
-          )
-            fail("factorySourceMismatch");
-          const stage = routeStage({ ...change, outcome: factoryOutcome(task) });
-          task.reason = change.rationale;
-          if (stage !== "clarify") {
-            await tx.query(
-              "UPDATE factory_attempts SET status='passed',reason=$2,output=$3,\"finishedAt\"=clock_timestamp() WHERE id=$1",
-              [
-                attempt.id,
-                change.rationale,
-                JSON.stringify({
-                  sourceEventId: change.sourceEventId,
-                  resolution: change,
-                }),
-              ],
-            );
-            await freshAttempt(tx, task, stage, change.rationale);
-          } else {
-            await tx.query(
-              "UPDATE factory_attempts SET output=$2 WHERE id=$1",
-              [
-                attempt.id,
-                JSON.stringify({
-                  sourceEventId: change.sourceEventId,
-                  unresolved: change,
-                }),
-              ],
-            );
-          }
-        } else if (change.action === "adopt_retry") {
-          if (
-            !["spec", "execute", "review", "verify", "monitor"].includes(task.stage) ||
-            !attempt.runId ||
-            !["running", "failed"].includes(task.status)
-          )
-            fail("factoryTransition");
-          const prior = await runFor(tx, task, attempt.runId);
-          const retry = await runFor(tx, task, change.runId);
-          const providerRetry = prior.stopReason === "provider_failure" && prior.status === "failed";
-          const quotaRetry = prior.stopReason === "quota_exhausted" && ["failed","paused"].includes(prior.status);
-          if ((providerRetry || quotaRetry) && await candidateRecheckRound(tx, task)) fail('factoryRunMismatch');
-          const expected = quotaRetry && retry.agentDefinition?.apiKey && prior.agentDefinition
-            ? apiKeyWorkerDefinition(prior.agentDefinition, retry.prompt, retry.agentDefinition.apiKey)
-            : prior.agentDefinition;
-          if (
-            (!providerRetry && !quotaRetry && (prior.stopReason !== "device_lost" || prior.status !== "failed")) ||
-            (task.stage === "monitor" && (!providerRetry || retry.deviceId !== prior.deviceId || retry.deviceRepoId !== prior.deviceRepoId)) ||
-            retry.retryOf !== prior.id ||
-            (providerRetry ? !(await (await import('../run-provider-fallback')).providerContinuationMatches(prior, retry)) || !(await providerRepositoryRetryMatches(tx, prior, retry))
-              : retry.agentId !== prior.agentId && !(await (await import('../run-admission-store')).admittedRepositoryRetryMatches(tx, prior, retry))) ||
-            retry.kind !== prior.kind || retry.baseBranch !== prior.baseBranch ||
-            (!providerRetry && retry.agentDefinition?.definitionDigest !== expected?.definitionDigest)
-          )
-            fail("factoryRunMismatch");
-          await tx.query(
-            'UPDATE factory_attempts SET status=\'failed\',reason=$2,"sessionId"=$3,output=output || $4::jsonb,"finishedAt"=clock_timestamp() WHERE id=$1',
-            [
-              attempt.id,
-              String(prior.error ?? (providerRetry ? "Model provider failed" : "Device lost")).slice(0, 4000),
-              prior.sessionId,
-              JSON.stringify(providerRetry ? { recovery: "provider_failure" } : {}),
-            ],
-          );
-          task.reason = change.reason;
-          if (task.stage === "execute") task.candidateId = null;
-          await freshAttempt(tx, task, task.stage, change.reason);
-          await tx.query(
-            'UPDATE factory_attempts SET status=\'running\',"runId"=$2,"sessionId"=$3 WHERE id=$1',
-            [task.attemptId, retry.id, retry.sessionId],
-          );
-          if (["review","verify"].includes(task.stage) || (providerRetry && task.stage === "monitor")) {
-            // Checks restart independently on the same candidate; they never
-            // resume the failed/paused CLI session or acquire its observations.
-            const monitor = attempt.output.monitorDispatch;
-            if (providerRetry && task.stage === "monitor" && (!monitor || typeof monitor !== "object" || Array.isArray(monitor) ||
-              (monitor as Record<string, unknown>).deviceRepoId !== prior.deviceRepoId)) fail("factoryRunMismatch");
-            if (!task.workspaceId || retry.workspaceId !== task.workspaceId || prior.workspaceId !== task.workspaceId) fail("factoryRunMismatch");
-            const { admitWorkThread } = await import('../threads/store');
-            const { drizzle } = await import('drizzle-orm/node-postgres');
-            const database = drizzle(tx);
-            const threadId = retry.thread_id && retry.thread_id !== prior.thread_id
-              ? retry.thread_id
-              : await admitWorkThread(database, {
-                workspaceId: task.workspaceId, ownerId: task.userId, issueId: task.issueId,
-                botId: retry.botId, environmentId: retry.agentDefinition?.projectExecution?.environment?.id ?? null,
-              });
-            const definition = (await import('../agent-kit/worker')).retryWorkerDefinition(retry.agentDefinition, prior.prompt);
-            if (!definition) fail("factoryRunMismatch");
-            const updated = await database.update(agentRuns).set({
-              retryOf: null, sessionId: null, threadId, prompt: prior.prompt,
-              agentDefinition: sql`jsonb_set(${agentRuns.agentDefinition}, '{promptDigest}', to_jsonb(${definition.promptDigest}::text))`,
-              promptTaskStart: prior.promptTaskStart, promptTaskLength: prior.promptTaskLength,
-            }).where(and(
-              eq(agentRuns.id, retry.id), eq(agentRuns.retryOf, prior.id), eq(agentRuns.userId, task.userId),
-              eq(agentRuns.workspaceId, task.workspaceId), eq(agentRuns.issueId, task.issueId),
-            ));
-            if (updated.rowCount !== 1) fail("factoryRunMismatch");
-            const check = attempt.output.check;
-            if (providerRetry && task.stage !== "monitor" && (!check || typeof check !== "object" || Array.isArray(check))) fail("factoryRunMismatch");
-            const assignment = task.stage === "monitor" ? { monitorDispatch: monitor }
-              : { check: providerRetry ? { ...(check as Record<string, unknown>), deviceRepoId: retry.deviceRepoId, environment: `device:${retry.deviceId}`,
-                ...(retry.agentDefinition?.policyCeiling ? { policy: intersectRunPolicy(runPolicySchema.parse((check as Record<string, unknown>).policy), retry.agentDefinition.policyCeiling) } : {}) } : check };
-            await tx.query('UPDATE factory_attempts SET "sessionId"=NULL,output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify(assignment)]);
-            await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING', [task.id, (await import('./event-id')).factoryEventId(providerRetry ? 'provider-check-continuation' : 'quota-check-continuation',prior.id), JSON.stringify({ priorRunId: prior.id }), JSON.stringify({ runId: retry.id })]);
-          }
-          task.status = "running";
-        } else if (change.action === "bind_run") {
-          if (task.status !== "pending" || attempt.runId)
-            fail("factoryTransition");
-          const run = await runFor(tx, task, change.runId);
-          const expectedKind = task.stage === "spec" ? "plan" : task.stage === "execute" ? "implement" : ["review", "verify", "monitor"].includes(task.stage) ? "acceptance" : null;
-          if (!expectedKind || run.kind !== expectedKind) fail("factoryRunMismatch");
-          if (
-            ![
-              "queued",
-              "preparing",
-              "running",
-              "waiting_input",
-              "finishing",
-            ].includes(run.status)
-          )
-            fail("factoryRunMismatch");
-          if (["review", "verify"].includes(task.stage)) {
-            const { rows } = await tx.query(
-              'SELECT 1 FROM factory_attempts WHERE "taskId"=$1 AND "runId"=$2',
-              [task.id, run.id],
-            );
-            if (rows.length) fail("factoryIndependentRunRequired");
-          }
-          await tx.query(
-            'UPDATE factory_attempts SET "runId"=$2,"sessionId"=$3 WHERE id=$1',
-            [attempt.id, run.id, run.sessionId],
-          );
-          if (["review", "verify", "monitor"].includes(task.stage)) {
-            // Binding changes this run's role, not the Task executor's role.
-            // Its durable fence is SQL-atomic; push close only after commits.
-            await (await import('../coding-workspace/review-sessions')).reviewRunBecameChecker(tx, run.id);
-          }
-          task.status = "running";
-        } else if (change.action === "candidate") {
-          if (
-            task.stage !== "execute" ||
-            task.candidateId !== null || attempt.candidateId !== null ||
-            (task.status !== "running" && !(recovering && task.status === 'blocked')) ||
-            attempt.runId !== change.runId
-          )
-            fail("factoryTransition");
-          const producingRun = await runFor(tx, task, change.runId);
-          const machine = (await tx.query('SELECT name FROM devices WHERE id=$1 AND "ownerId"=$2', [producingRun.deviceId, task.userId])).rows[0];
-          const branch = typeof producingRun.report?.previewDatabaseBranch === "string" ? producingRun.report.previewDatabaseBranch.trim().slice(0, 500) || null : null;
-          const candidate = factoryCandidateSchema.parse(change.candidate),
-            candidateId = randomUUID();
-          await tx.query(
-            'INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId","previewDatabaseBranch","machineName",kind) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
-            [
-              candidateId,
-              task.id,
-              candidate.sha,
-              candidate.repository,
-              candidate.environment,
-              candidate.scope,
-              change.runId,
-              branch,
-              machine?.name ?? null,
-              'kind' in candidate ? candidate.kind : 'repository',
-            ],
-          );
-          task.candidateId = candidateId;
-          if (!recovering) await tx.query(
-            'UPDATE factory_attempts SET "candidateId"=$2 WHERE id=$1',
-            [attempt.id, candidateId],
-          );
-        } else if (change.action === "finish") {
-          if (!["pending", "running", "waiting"].includes(task.status) && !(recovering && task.status === 'blocked'))
-            fail("factoryTransition");
-          if (attempt.runId) {
-            const {
-              rows: [provenance],
-            } = await tx.query(
-              'SELECT "sessionId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3',
-              [attempt.runId, userId, task.issueId],
-            );
-            if (!provenance && change.status !== "blocked")
-              fail("factoryRunMismatch");
-            if (provenance) {
-              if (!recovering) await tx.query(
-                'UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1',
-                [attempt.id, provenance.sessionId],
-              );
-              attempt.sessionId = provenance.sessionId;
+        switch (change.action) {
+          case "cancel":
+          case "revoke":
+            await applyCancelOrRevokeChange(tx, userId, task, change);
+            break;
+          case "resolve":
+            await applyResolveChange(tx, userId, task, attempt, change, sourceAllowed, freshAttempt);
+            break;
+          case "adopt_retry":
+            await applyAdoptRetryChange(tx, task, attempt, change, runFor, freshAttempt);
+            break;
+          case "bind_run":
+            await applyBindRunChange(tx, task, attempt, change, runFor);
+            break;
+          case "candidate":
+            await applyCandidateChange(tx, task, attempt, change, runFor, recovering);
+            break;
+          case "finish":
+            await applyFinishChange(tx, userId, task, attempt, change, eventId, lifecycle, runFor, completion, recovering);
+            break;
+          case "advance":
+            if (task.status !== "passed" || change.stage !== await factoryNextStage(tx, task)) fail("factoryTransition");
+            if (task.stage === 'spec' && factoryFlowVersion(task) === 2) {
+              const approved = await tx.query('SELECT 1 FROM factory_spec_approvals WHERE "taskId"=$1 AND "attemptId"=$2 AND "sourceEventId"=$3 AND "userId"=$4',
+                [task.id, task.attemptId, task.sourceEventId, task.userId]);
+              if (!approved.rowCount) fail('factory_spec_approval_required');
             }
-          }
-          if (["review", "verify", "monitor"].includes(task.stage) &&
-              ["passed", "failed"].includes(change.status)) {
-            if (!attempt.runId || !lifecycle?.independent ||
-                !(await lifecycle.independent(tx, task, attempt.runId)))
-              fail("factoryIndependentRunRequired");
-          }
-          if (change.status === "passed") {
-            const consumerStage = [
-              "review",
-              "verify",
-              "approval",
-              "publish",
-              "monitor",
-            ].includes(task.stage);
-            if (consumerStage) {
-              const gate = lifecycle?.gates?.[task.stage as keyof FactoryGates];
-              if (!gate || !(await gate(tx, task, attempt, change)))
-                fail("factoryConsumerGateRequired");
+            handoffBlocked = change.stage === 'approval' && await blockHandoff(tx, task, eventId, 'advance', change.reason, recovering ? completion : undefined);
+            if (!handoffBlocked) {
+              task.reason = change.reason;
+              await freshAttempt(tx, task, change.stage, change.reason);
             }
-            if (
-              (!task.candidateId && task.stage !== "spec") ||
-              (!change.evidence.length && task.stage !== 'execute')
-            )
-              fail("factoryEvidenceRequired");
-            const {
-              rows: [candidate],
-            } = await tx.query(
-              'SELECT * FROM factory_candidates WHERE id=$1 AND "taskId"=$2',
-              [task.candidateId, task.id],
-            );
-            for (const evidence of change.evidence) {
-              if (
-                evidence.candidateId !== task.candidateId ||
-                evidence.sha !== (candidate?.sha ?? null) ||
-                (candidate && evidence.environment !== candidate.environment)
-              )
-                fail("factoryEvidenceMismatch");
+            break;
+          case "retry_publication":
+            if (task.stage !== 'publish' || task.status !== 'pending' || !task.candidateId) fail('factoryTransition');
+            if ((await tx.query(`SELECT id FROM factory_publications WHERE id=$1 AND "taskId"=$2 AND "candidateId"=$3 AND status='failed' AND request->'binding'->>'revision'=$4 FOR UPDATE`, [change.publicationId, task.id, task.candidateId, String(task.revision)])).rowCount !== 1)
+              fail('factoryPublicationReceiptRequired');
+            handoffBlocked = await blockHandoff(tx, task, eventId, 'retry_publication', change.reason);
+            if (!handoffBlocked) {
+              await tx.query(`UPDATE factory_attempts SET status='failed',reason=$2,"finishedAt"=clock_timestamp() WHERE id=$1`, [attempt.id, change.reason]);
+              task.reason = change.reason;
+              await freshAttempt(tx, task, 'approval', change.reason);
             }
-            if (["approval", "publish", "monitor"].includes(task.stage)) {
-              // These consumers verify human identity, artifacts and exact target/action
-              // inside their gate on this locked transaction. They need not own a run.
-            } else {
-              if (!attempt.runId) fail("factoryEvidenceRequired");
-              const run = await runFor(tx, task, attempt.runId);
-              if (run.status !== "succeeded" || !run.sessionId)
-                fail("factoryEvidenceRequired");
-              if (
-                task.stage === "execute" &&
-                (run.stopReason !== 'submitted' ||
-                  (candidate?.kind === 'report'
-                    ? run.report?.sourceCommit !== candidate.sha
-                    : candidate?.kind === 'deliverable'
-                      ? candidate.sha !== null || !/^[a-f0-9]{40}$/.test(run.report?.sourceCommit ?? '')
-                      : !repositoryExecutionMatches(run.report,candidate?.sha)))
-              )
-                fail("factoryEvidenceMismatch");
-              for (const evidence of change.evidence) {
-                if (
-                  evidence.runId !== run.id ||
-                  evidence.sessionId !== run.sessionId
-                )
-                  fail("factoryEvidenceMismatch");
-                if (
-                  evidence.kind === "report" &&
-                  evidence.artifact === `run-report:${run.id}` &&
-                  run.report
-                )
-                  continue;
-                const captureId = captureIdOf(evidence.artifact);
-                if (captureId && (evidence.kind === "screenshot" || evidence.kind === "video")) {
-                  // The run's own ready capture of the stated kind; no other run's file.
-                  const { rows } = await tx.query(
-                    `SELECT id FROM run_captures WHERE id=$1 AND "runId"=$2 AND "userId"=$3 AND status='ready' AND kind=$4
-                      AND ("issueId" IS NULL OR "issueId"=$5)`,
-                    [captureId, run.id, task.userId, evidence.kind === "video" ? "video" : "image", task.issueId],
-                  );
-                  if (!rows.length) fail("factoryArtifactMissing");
-                  continue;
-                }
-                if (
-                  evidence.kind !== "log" ||
-                  !evidence.artifact.startsWith("run-chunk:")
-                )
-                  fail("factoryArtifactMissing");
-                const chunkId = evidence.artifact.slice("run-chunk:".length);
-                uuid(chunkId);
-                const { rows } = await tx.query(
-                  'SELECT id FROM run_chunks WHERE id=$1 AND "runId"=$2',
-                  [chunkId, run.id],
-                );
-                if (!rows.length) fail("factoryArtifactMissing");
-              }
-              if (!recovering) await tx.query(
-                'UPDATE factory_attempts SET "sessionId"=$2 WHERE id=$1',
-                [attempt.id, run.sessionId],
-              );
-            }
-          }
-          task.status = change.status;
-          task.reason = change.reason;
-          const finishedOutput = { ...attempt.output, ...change.output };
-          // Even a successful test report cannot substitute for the current
-          // implementation's actual screenshot or recording.
-          if (task.stage === 'execute' && change.status === 'passed' && !await hasFactoryVisualEvidence(tx, task, recovering ? completion : undefined)) {
-            task.status = 'blocked';
-            task.reason = factoryEvidenceBlockReason(FACTORY_VISUAL_EVIDENCE_REQUIRED);
-            finishedOutput.evidenceGate = { code: FACTORY_VISUAL_EVIDENCE_REQUIRED, candidateId: task.candidateId, sourceEventId: task.sourceEventId, eventId };
-            // Recovery retains the historical attempt's status, session and
-            // submitted evidence. Append only the host refusal so the committed
-            // snapshot returns 409 and a later ordinary retry has its exact fence.
-            if (recovering) await tx.query(`UPDATE factory_attempts SET output=COALESCE(output,'{}'::jsonb)||jsonb_build_object('evidenceGate',$2::jsonb) WHERE id=$1`,
-              [attempt.id, JSON.stringify(finishedOutput.evidenceGate)]);
-          }
-          if (task.status === 'passed' && !change.evidence.length) fail('factoryEvidenceRequired');
-          if (!recovering) await tx.query(
-            "UPDATE factory_attempts SET output=$2,evidence=$3 WHERE id=$1",
-            [
-              attempt.id,
-              JSON.stringify(finishedOutput),
-              JSON.stringify(change.evidence),
-            ],
-          );
-        } else if (change.action === "advance") {
-          if (
-            task.status !== "passed" ||
-            change.stage !== await factoryNextStage(tx, task)
-          )
-            fail("factoryTransition");
-          if (task.stage === 'spec' && factoryFlowVersion(task) === 2) {
-            const approved = await tx.query('SELECT 1 FROM factory_spec_approvals WHERE "taskId"=$1 AND "attemptId"=$2 AND "sourceEventId"=$3 AND "userId"=$4',
-              [task.id, task.attemptId, task.sourceEventId, task.userId]);
-            if (!approved.rowCount) fail('factory_spec_approval_required');
-          }
-          handoffBlocked = change.stage === 'approval' && await blockHandoff(tx, task, eventId, 'advance', change.reason, recovering ? completion : undefined);
-          if (!handoffBlocked) {
-            task.reason = change.reason;
-            await freshAttempt(tx, task, change.stage, change.reason);
-          }
-        } else if (change.action === "retry_publication") {
-          if (task.stage !== 'publish' || task.status !== 'pending' || !task.candidateId)
-            fail('factoryTransition');
-          const { rowCount } = await tx.query(`SELECT id FROM factory_publications WHERE id=$1 AND "taskId"=$2 AND "candidateId"=$3 AND status='failed' AND request->'binding'->>'revision'=$4 FOR UPDATE`, [change.publicationId, task.id, task.candidateId, String(task.revision)]);
-          if (rowCount !== 1) fail('factoryPublicationReceiptRequired');
-          handoffBlocked = await blockHandoff(tx, task, eventId, 'retry_publication', change.reason);
-          if (!handoffBlocked) {
-            await tx.query(`UPDATE factory_attempts SET status='failed',reason=$2,"finishedAt"=clock_timestamp() WHERE id=$1`, [attempt.id, change.reason]);
-            task.reason = change.reason;
-            await freshAttempt(tx, task, 'approval', change.reason);
-          }
-        } else if (change.action === "retry" || change.action === "repair") {
-          if (task.stage === "clarify") fail("factoryTransition");
-          // A completed review can lead to repair or human judgment, never a
-          // second review of this task. Its authenticated question continuation,
-          // or a host-qualified Owner retry without any submitted result, only
-          // completes that one review and keeps its exact custody checks.
-          if (change.action === 'retry' && task.stage === 'review' && factoryFlowVersion(task) === 2 &&
-              !questionRetry && !retryingUnfinishedCheck && await factoryReviewPerformed(tx, task)) fail('factoryTransition');
-          const pendingQuestion = await tx.query(
-            "SELECT id FROM factory_questions WHERE \"taskId\"=$1 AND \"attemptId\"=$2 AND status IN ('open','waiting_user') LIMIT 1",
-            [task.id, attempt.id],
-          );
-          if (pendingQuestion.rows.length) fail("factoryQuestionPending");
-          // A failed strict question can only continue through owner recovery,
-          // which validates custody and transitions the question in this transaction.
-          const strictQuestion = await tx.query(`SELECT 1 FROM factory_questions q
-            JOIN agent_runs r ON r.id=q."continuationRunId" AND r."userId"=q."userId"
-            WHERE q."taskId"=$1 AND q.status='blocked' AND q."continuationRunId"=$2
-              AND r."questionContinuation"->>'requireSessionResume'='true' LIMIT 1`, [task.id,attempt.runId]);
-          if (strictQuestion.rowCount) fail("factoryQuestionContinuationUnavailable");
-          // A completed monitor observation can open another observation of the
-          // same candidate. freshAttempt retains the candidate, never run evidence.
-          const nextMonitorCycle =
-            change.action === "retry" &&
-            task.stage === "monitor" &&
-            task.status === "passed" &&
-            task.candidateId !== null &&
-            attempt.stage === "monitor" &&
-            attempt.status === "passed" &&
-            attempt.candidateId === task.candidateId;
-          const requestedRepair = change.action === 'repair' && task.status === 'pending' && ['review', 'verify', 'approval'].includes(task.stage);
-          if (
-            !nextMonitorCycle &&
-            !requestedRepair &&
-            !["failed", "blocked", "waiting"].includes(task.status)
-          )
-            fail("factoryTransition");
-          if (
-            change.action === "repair" &&
-            !["review", "verify", "approval", "monitor"].includes(task.stage)
-          )
-            fail("factoryTransition");
-          // A live old run must stop before another attempt can bind work.
-          if (attempt.runId) {
-            const {
-              rows: [run],
-            } = await tx.query(
-              "SELECT status FROM agent_runs WHERE id=$1 FOR UPDATE",
-              [attempt.runId],
+            break;
+          case "retry":
+          case "repair":
+            handoffBlocked = await applyRetryOrRepairChange(
+              tx, userId, task, attempt, change, eventId, questionRetry, retryingUnfinishedCheck,
+              blockHandoff, freshAttempt, retryingEvidenceBlockedExecution,
             );
-            if (
-              run &&
-              !["succeeded", "completed", "failed", "stopped", "cancelled"].includes(
-                run.status,
-              )
-            )
-              fail("factoryRunStillActive");
-          }
-          const continuingQuestion = questionRetry?.[questionRetryAuthority] === true && questionRetry.tx === tx &&
-            questionRetry.userId === userId && questionRetry.taskId === task.id && questionRetry.attemptId === attempt.id &&
-            questionRetry.sourceEventId === task.sourceEventId && questionRetry.runId === attempt.runId && change.action === 'retry';
-          if (questionRetry && !continuingQuestion) fail('factoryQuestionContinuationUnavailable');
-          // Every new repair execution, including Owner HTTP and generic retry,
-          // shares this locked cap. A validated question continuation is one
-          // execution and cannot be requested by the public change schema.
-          if ((change.action === 'repair' || task.stage === 'execute') && !continuingQuestion)
-            await checkFactoryRepairBudget(tx, task);
-          handoffBlocked = change.action === 'retry' && task.stage === 'approval' && await blockHandoff(tx, task, eventId, 'retry', change.reason);
-          if (!handoffBlocked) {
-            // A retry must produce its own candidate. Only these host-bound
-            // evidence refusals add this path; historical candidates/attempts
-            // remain intact and other retry meanings stay unchanged.
-            const retryEvidence = change.action === 'retry' && await retryingEvidenceBlockedExecution(tx,task,attempt);
-            task.reason = change.reason;
-            if (change.action === "repair" || retryEvidence) task.candidateId = null;
-            await freshAttempt(
-              tx,
-              task,
-              change.action === "repair" ? "execute" : task.stage,
-              change.reason,
-            );
-          }
+            break;
         }
-        else fail("factoryTransitionUnavailable");
-        const stoppedFinishedAttempt =
-          (change.action === "cancel" || change.action === "revoke") &&
-          ["passed", "failed", "blocked"].includes(attempt.status);
+        const stoppedFinishedAttempt = (change.action === "cancel" || change.action === "revoke") && ["passed", "failed", "blocked"].includes(attempt.status);
         if (task.attemptId === attempt.id && !stoppedFinishedAttempt && !recovering && !handoffBlocked) {
           await tx.query(
             "UPDATE factory_attempts SET status=$2,reason=$3,\"finishedAt\"=CASE WHEN $2 IN ('passed','failed','blocked','cancelled','revoked') THEN clock_timestamp() ELSE NULL END WHERE id=$1",
@@ -1541,15 +1478,7 @@ export function createFactoryStore(
         task.revision++;
         await tx.query(
           'UPDATE factory_tasks SET stage=$2,status=$3,revision=$4,"attemptId"=$5,"candidateId"=$6,reason=$7,"updatedAt"=now() WHERE id=$1',
-          [
-            task.id,
-            task.stage,
-            task.status,
-            task.revision,
-            task.attemptId,
-            task.candidateId,
-            task.reason,
-          ],
+          [task.id, task.stage, task.status, task.revision, task.attemptId, task.candidateId, task.reason],
         );
         return save(tx, task, eventId, request);
       }, existingTransaction);

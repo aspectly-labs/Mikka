@@ -210,134 +210,139 @@ async function unavailableRecord(pool: Pool, scope: Scope, run: Run, attempted: 
   return { ...receipt, state: picked ? 'picked' : 'blocked', attempted: [...attempted], card, reasons }
 }
 
+type FallbackTarget = {
+  agentId: string; deviceId: string; deviceRepoId: string; model: string; entry: OrderEntry
+  routing?: ModelRoutingSnapshot; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode
+  cyberAccessProgram?: import('./model-capabilities').CyberAccessProgram
+  subscriptionBindingId?: string; cloud: boolean; botId: string | null; workspaceId: string
+}
+
+async function createProviderContinuationRun(
+  pool: Pool, client: PoolClient, source: Run,
+  issue: { title: string; content: Parameters<typeof import('./tiptap-text').tiptapToText>[0] }, target: FallbackTarget,
+) {
+  const policyCeiling = await providerContinuationPolicy(client, source.userId, source.id)
+  const { routing: _previousRouting, serviceTier: _previousTier, effort: _previousEffort, pro: _previousPro, cyberAccessProgram: _previousCyber, ...dispatch } = source.agentDefinition!.modelDispatch!
+  const nextEffort = source.agentDefinition!.agentProfile?.effort ? undefined : target.effort
+  const modelDispatch = {
+    ...dispatch, mode: 'preference' as const, entry: target.entry,
+    ...(nextEffort ? { effort: nextEffort } : {}),
+    ...(target.serviceTier ? { serviceTier: target.serviceTier } : {}),
+    ...(target.cyberAccessProgram ? { cyberAccessProgram: target.cyberAccessProgram } : {}),
+  }
+  const selection = { model: target.model, modelDispatch, ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
+    ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
+  let runId: string
+  if (target.cloud && target.botId) {
+    const [{ queueCloudRun }, { tiptapToText }] = await Promise.all([import('./computer/queue-run'), import('./tiptap-text')])
+    const queued = await queueCloudRun(pool, { userId: source.userId, workspaceId: target.workspaceId }, {
+      ...selection, botId: target.botId, issueId: source.issueId!, agentId: target.agentId, deviceRepoId: target.deviceRepoId,
+      title: issue.title, body: tiptapToText(issue.content), readOnly: source.agentDefinition!.readOnly,
+      withoutBot: source.botId === null, idempotencyKey: `provider:${source.id}`,
+      frozenSourceRunId: source.id, allowLocalRecovery: source.agentDefinition!.allowLocalRecovery,
+      sourceEventId: source.agentDefinition!.repositoryAdmission?.requestEventId,
+      // The fallback continues the failed source's entry; a legacy run
+      // is recorded as the host's automatic recovery, never guessed as web.
+      ...resolveRunOrigin({ sourceRun: source, defaultOrigin: source.source === 'mcp' ? 'api' : 'automation' }),
+    }, client)
+    runId = queued.runId
+  } else {
+    const queued = await (await import('./agent-runs')).queueProviderFallbackRun(client, source.userId, source, { ...selection, agentId: target.agentId, deviceRepoId: target.deviceRepoId })
+    runId = queued.runId
+  }
+  const queued = await readSource(client, source.userId, runId)
+  if (!queued?.agentDefinition) throw new ActionFailureError('runInvalid')
+  const { assertRunProjectExecution } = await import('./project-resources/run-lease')
+  if (queued.agentDefinition.projectExecution) assertRunProjectExecution(source, source.agentDefinition!.projectExecution, queued.agentDefinition.projectExecution)
+  else if (source.agentDefinition!.projectExecution) throw new ActionFailureError('projectEnvironmentUnavailable')
+  // Admission checks the frozen Project target. Independent Factory
+  // checks execute a candidate SHA instead; restore that exact checkout
+  // below before this transaction publishes the continuation.
+  const resourceBaseBranch = source.agentDefinition!.projectExecution ? source.agentDefinition!.projectExecution.baseBranch : source.baseBranch
+  if (queued.baseBranch !== resourceBaseBranch) throw new ActionFailureError('projectRepositoryDenied')
+  const copied = providerContinuationPrompt(source)
+  const definition = providerContinuationDefinition(source.agentDefinition!, queued.agentDefinition, copied.prompt, policyCeiling)
+  const identity = await freezeExecutionIdentity(client, { ...queued, agentDefinition: definition }, undefined, source.agentDefinition!.executionIdentity?.workspaceId)
+  const previous = executionIdentitySchema.parse(source.agentDefinition!.executionIdentity)
+  if (!isDeepStrictEqual(standingIdentity(previous), standingIdentity(identity))) throw new ActionFailureError('executionAccountUnavailable')
+  definition.executionIdentity = identity
+  await client.query(`UPDATE agent_runs SET "retryOf"=$2,attempt=$3,kind=$4,"baseBranch"=$5,prompt=$6,"agentDefinition"=$7,"source"=$8,"promptTaskStart"=$9,"promptTaskLength"=$10,"updatedAt"=now() WHERE id=$1`,
+    [runId, source.id, source.attempt, source.kind, source.baseBranch, copied.prompt, JSON.stringify(definition), source.source, copied.promptTaskStart, copied.promptTaskLength])
+  return { runId, definitionDigest: definition.definitionDigest }
+}
+
 /** Serialize recovery after its immutable completion, with the same lock order
  * as admission/Factory. A worker replay can safely finish an interrupted handoff. */
-async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, target?: {
-  agentId: string; deviceId: string; deviceRepoId: string; model: string; entry: OrderEntry;
-  routing?: ModelRoutingSnapshot; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode;
-  cyberAccessProgram?: import('./model-capabilities').CyberAccessProgram;
-  subscriptionBindingId?: string; cloud: boolean; botId: string | null; workspaceId: string;
-}): Promise<Continuation | null> {
+async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, target?: FallbackTarget): Promise<Continuation | null> {
   if (!original.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   const { withProjectResourceLease } = await import('./project-resources/store')
   return withProjectResourceLease(original.userId, original.workspaceId, async () => {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    if (target && original.issueId) {
-      const task = await lockCliTaskScope(client, original.userId, original.issueId)
-      for (const agentId of [...new Set([original.agentId, target.agentId].filter((id): id is string => Boolean(id)))].sort())
-        await lockCliAgentPolicy(client, original.userId, agentId, original.botId, task)
-    }
-    if (target?.cloud) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${target.workspaceId}`])
-    await lockFactoryCompletionTasks(client, original.userId, original.id)
-    const { rows: [issue] } = await client.query('SELECT * FROM issues WHERE id=$1 FOR UPDATE', [original.issueId])
-    const { rows: [source] } = await client.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [original.id, original.userId])
-    if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed') { await client.query('COMMIT'); return null }
-    const prior = record(source)
-    if (prior?.state !== 'pending') {
-      // A resource refusal racing another completed handoff cannot authorize
-      // launching that child. Keep the committed receipt without rewriting it.
-      const next = receipt.state !== 'stopped' && prior?.retryRunId ? await readSource(client, source.userId, prior.retryRunId) : null
-      await client.query('COMMIT')
-      return next?.deviceId && next.status === 'queued' && !next.stopRequestedAt && await providerContinuationLaunchMatches(client, source, next)
-        ? { runId: next.id, previousRunId: source.id, deviceId: next.deviceId, cloud: next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind === 'e2b', workspaceId: next.agentDefinition?.executionIdentity?.workspaceId ?? '' } : null
-    }
-    const stopped = async () => {
-      // Retirement, cancellation and a replaced Factory request are terminal
-      // for this intent. Do not leave the thread polling a handoff that can no
-      // longer be authorized, and do not emit a model-setup request for it.
-      await client.query(`UPDATE agent_runs SET report=report||jsonb_build_object('modelFallback',$3::jsonb),"updatedAt"=now()
-        WHERE id=$1 AND "userId"=$2`, [source.id, source.userId, JSON.stringify({ ...prior, state: 'stopped' })])
-      await runListChanged(client, source.id)
-      await runChanged(client, source.id)
-      await client.query('COMMIT')
-      return null
-    }
-    if (source.stopRequestedAt || !issue || ['done', 'cancelled', 'canceled'].includes(issue.status) ||
-      !await (await import('./run-completion')).mayCompleteIssue(issue, source.userId)) return await stopped()
-    const { rows: tasks } = await client.query(`SELECT t.status,t."sourceEventId" AS "requestEpoch",a.output->>'requestEpoch' AS epoch,t."attemptId",a.id FROM factory_attempts a
-      JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2`, [source.id, source.userId])
-    if (tasks.some(task => task.status !== 'running' || (task.epoch && task.requestEpoch !== task.epoch) || task.attemptId !== task.id)) return await stopped()
-    if (target && await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(client, source.userId, source.id))
-      throw new ActionFailureError('runInvalid')
-    let continuation: Continuation | null = null
-    await withDatabaseClient(client, async () => {
-      if (target && source.agentDefinition && source.issueId) {
-        const policyCeiling = await providerContinuationPolicy(client, source.userId, source.id)
-        const { routing: _previousRouting, serviceTier: _previousTier, effort: _previousEffort, pro: _previousPro, cyberAccessProgram: _previousCyber, ...dispatch } = source.agentDefinition.modelDispatch!
-        const nextEffort = source.agentDefinition.agentProfile?.effort ? undefined : target.effort
-        const modelDispatch = {
-          ...dispatch,
-          mode: 'preference' as const,
-          entry: target.entry,
-          ...(nextEffort ? { effort: nextEffort } : {}),
-          ...(target.serviceTier ? { serviceTier: target.serviceTier } : {}),
-          ...(target.cyberAccessProgram ? { cyberAccessProgram: target.cyberAccessProgram } : {}),
-        }
-        const selection = { model: target.model, modelDispatch, ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
-          ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
-        let runId: string
-        if (target.cloud && target.botId) {
-          const { queueCloudRun } = await import('./computer/queue-run')
-          const { tiptapToText } = await import('./tiptap-text')
-          const queued = await queueCloudRun(pool, { userId: source.userId, workspaceId: target.workspaceId }, {
-            ...selection, botId: target.botId, issueId: source.issueId, agentId: target.agentId, deviceRepoId: target.deviceRepoId,
-            title: issue.title, body: tiptapToText(issue.content), readOnly: source.agentDefinition.readOnly,
-            withoutBot: source.botId === null, idempotencyKey: `provider:${source.id}`,
-            frozenSourceRunId: source.id,
-            allowLocalRecovery: source.agentDefinition.allowLocalRecovery,
-            sourceEventId: source.agentDefinition.repositoryAdmission?.requestEventId,
-            // The fallback continues the failed source's entry; a legacy run
-            // is recorded as the host's automatic recovery, never guessed as web.
-            ...resolveRunOrigin({ sourceRun: source, defaultOrigin: source.source === 'mcp' ? 'api' : 'automation' }),
-          }, client)
-          runId = queued.runId
-        } else {
-          const queued = await (await import('./agent-runs')).queueProviderFallbackRun(client, source.userId, source, { ...selection, agentId: target.agentId, deviceRepoId: target.deviceRepoId })
-          runId = queued.runId
-        }
-        const queued = await readSource(client, source.userId, runId)
-        if (!queued?.agentDefinition) throw new ActionFailureError('runInvalid')
-        const { assertRunProjectExecution } = await import('./project-resources/run-lease')
-        if (queued.agentDefinition.projectExecution) assertRunProjectExecution(source, source.agentDefinition.projectExecution, queued.agentDefinition.projectExecution)
-        else if (source.agentDefinition.projectExecution) throw new ActionFailureError('projectEnvironmentUnavailable')
-        // Admission checks the frozen Project target. Independent Factory
-        // checks execute a candidate SHA instead; restore that exact checkout
-        // below before this transaction publishes the continuation.
-        const resourceBaseBranch = source.agentDefinition.projectExecution ? source.agentDefinition.projectExecution.baseBranch : source.baseBranch
-        if (queued.baseBranch !== resourceBaseBranch) throw new ActionFailureError('projectRepositoryDenied')
-        const copied = providerContinuationPrompt(source)
-        const { prompt } = copied
-        const definition = providerContinuationDefinition(source.agentDefinition, queued.agentDefinition, prompt, policyCeiling)
-        const identity = await freezeExecutionIdentity(client, { ...queued, agentDefinition: definition }, undefined, source.agentDefinition.executionIdentity?.workspaceId)
-        const previous = executionIdentitySchema.parse(source.agentDefinition.executionIdentity)
-        if (!isDeepStrictEqual(standingIdentity(previous), standingIdentity(identity))) throw new ActionFailureError('executionAccountUnavailable')
-        definition.executionIdentity = identity
-        await client.query(`UPDATE agent_runs SET "retryOf"=$2,attempt=$3,kind=$4,"baseBranch"=$5,prompt=$6,"agentDefinition"=$7,"source"=$8,"promptTaskStart"=$9,"promptTaskLength"=$10,"updatedAt"=now() WHERE id=$1`,
-          [runId, source.id, source.attempt, source.kind, source.baseBranch, prompt, JSON.stringify(definition), source.source, copied.promptTaskStart, copied.promptTaskLength])
-        receipt = { ...receipt, state: 'switched', to: choice(target.entry), retryRunId: runId, nextDefinitionDigest: definition.definitionDigest }
-        continuation = { runId, previousRunId: source.id, deviceId: target.deviceId, cloud: target.cloud, workspaceId: target.workspaceId }
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      if (target && original.issueId) {
+        const task = await lockCliTaskScope(client, original.userId, original.issueId)
+        for (const agentId of [...new Set([original.agentId, target.agentId].filter((id): id is string => Boolean(id)))].sort())
+          await lockCliAgentPolicy(client, original.userId, agentId, original.botId, task)
       }
-      await client.query(`UPDATE agent_runs SET report=COALESCE(report,'{}'::jsonb)||jsonb_build_object('modelFallback',$3::jsonb),"updatedAt"=now() WHERE id=$1 AND "userId"=$2`, [source.id, source.userId, JSON.stringify(receipt)])
-      await runListChanged(client, source.id)
-      await runChanged(client, source.id)
-      if (receipt.state === 'switched' && receipt.retryRunId)
-        await (await import('./factory/store')).adoptProviderContinuation(client, source.userId, source.id, receipt.retryRunId)
-      const event = receipt.state === 'switched' ? {
-        userId: source.userId, botId: source.botId, issueId: source.issueId, runId: source.id, kind: 'run_report' as const,
-        dedupeKey: `model_fallback:${source.id}`, payload: { source: 'model_fallback', fallback: receipt.fallback,
-          from: receipt.from, to: receipt.to, retryRunId: receipt.retryRunId,
-          text: `${receipt.from.model}：${reasonLine(receipt.fallback === 'balance' ? 'balance' : 'providerUnavailable')} → ${receipt.to!.model}` },
-      } : { ...runFinishedEvent({ ...source, stopReason: 'provider_failure', report: runReport.parse(source.report) }), payload: {
-        status: 'failed', stopReason: 'provider_failure', runKind: source.kind, noModel: receipt.card,
-        modelFallback: { state: receipt.state, fallback: receipt.fallback, from: receipt.from, reasons: receipt.reasons },
-      } }
-      await recordCoordinatorEvent(drizzle(client), event)
-    })
-    await client.query('COMMIT')
-    return continuation
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+      if (target?.cloud) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${target.workspaceId}`])
+      await lockFactoryCompletionTasks(client, original.userId, original.id)
+      const { rows: [issue] } = await client.query('SELECT * FROM issues WHERE id=$1 FOR UPDATE', [original.issueId])
+      const { rows: [source] } = await client.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [original.id, original.userId])
+      if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed') { await client.query('COMMIT'); return null }
+      const prior = record(source)
+      if (prior?.state !== 'pending') {
+        // A resource refusal racing another completed handoff cannot authorize
+        // launching that child. Keep the committed receipt without rewriting it.
+        const next = receipt.state !== 'stopped' && prior?.retryRunId ? await readSource(client, source.userId, prior.retryRunId) : null
+        await client.query('COMMIT')
+        return next?.deviceId && next.status === 'queued' && !next.stopRequestedAt && await providerContinuationLaunchMatches(client, source, next)
+          ? { runId: next.id, previousRunId: source.id, deviceId: next.deviceId, cloud: next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind === 'e2b', workspaceId: next.agentDefinition?.executionIdentity?.workspaceId ?? '' } : null
+      }
+      const stopped = async () => {
+        // Retirement, cancellation and a replaced Factory request are terminal
+        // for this intent. Do not leave the thread polling a handoff that can no
+        // longer be authorized, and do not emit a model-setup request for it.
+        await client.query(`UPDATE agent_runs SET report=report||jsonb_build_object('modelFallback',$3::jsonb),"updatedAt"=now()
+          WHERE id=$1 AND "userId"=$2`, [source.id, source.userId, JSON.stringify({ ...prior, state: 'stopped' })])
+        await runListChanged(client, source.id)
+        await runChanged(client, source.id)
+        await client.query('COMMIT')
+        return null
+      }
+      if (source.stopRequestedAt || !issue || ['done', 'cancelled', 'canceled'].includes(issue.status) ||
+        !await (await import('./run-completion')).mayCompleteIssue(issue, source.userId)) return await stopped()
+      const { rows: tasks } = await client.query(`SELECT t.status,t."sourceEventId" AS "requestEpoch",a.output->>'requestEpoch' AS epoch,t."attemptId",a.id FROM factory_attempts a
+        JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2`, [source.id, source.userId])
+      if (tasks.some(task => task.status !== 'running' || (task.epoch && task.requestEpoch !== task.epoch) || task.attemptId !== task.id)) return await stopped()
+      if (target && await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(client, source.userId, source.id))
+        throw new ActionFailureError('runInvalid')
+      let continuation: Continuation | null = null
+      await withDatabaseClient(client, async () => {
+        if (target && source.agentDefinition && source.issueId) {
+          const created = await createProviderContinuationRun(pool, client, source, issue, target)
+          receipt = { ...receipt, state: 'switched', to: choice(target.entry), retryRunId: created.runId, nextDefinitionDigest: created.definitionDigest }
+          continuation = { runId: created.runId, previousRunId: source.id, deviceId: target.deviceId, cloud: target.cloud, workspaceId: target.workspaceId }
+        }
+        await client.query(`UPDATE agent_runs SET report=COALESCE(report,'{}'::jsonb)||jsonb_build_object('modelFallback',$3::jsonb),"updatedAt"=now() WHERE id=$1 AND "userId"=$2`, [source.id, source.userId, JSON.stringify(receipt)])
+        await runListChanged(client, source.id)
+        await runChanged(client, source.id)
+        if (receipt.state === 'switched' && receipt.retryRunId)
+          await (await import('./factory/store')).adoptProviderContinuation(client, source.userId, source.id, receipt.retryRunId)
+        const event = receipt.state === 'switched' ? {
+          userId: source.userId, botId: source.botId, issueId: source.issueId, runId: source.id, kind: 'run_report' as const,
+          dedupeKey: `model_fallback:${source.id}`, payload: { source: 'model_fallback', fallback: receipt.fallback,
+            from: receipt.from, to: receipt.to, retryRunId: receipt.retryRunId,
+            text: `${receipt.from.model}：${reasonLine(receipt.fallback === 'balance' ? 'balance' : 'providerUnavailable')} → ${receipt.to!.model}` },
+        } : { ...runFinishedEvent({ ...source, stopReason: 'provider_failure', report: runReport.parse(source.report) }), payload: {
+          status: 'failed', stopReason: 'provider_failure', runKind: source.kind, noModel: receipt.card,
+          modelFallback: { state: receipt.state, fallback: receipt.fallback, from: receipt.from, reasons: receipt.reasons },
+        } }
+        await recordCoordinatorEvent(drizzle(client), event)
+      })
+      await client.query('COMMIT')
+      return continuation
+    } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
   })
 }
 
@@ -377,6 +382,42 @@ export async function recoverProviderFailure(pool: Pool, userId: string, runId: 
   }
 }
 
+async function prepareFallbackTarget(
+  pool: Pool, scope: Scope, source: Run, origin: { remoteUrl: string | null },
+  selected: Exclude<ModelDispatch, { kind: 'none' }>, checkpointUnavailable: boolean,
+): Promise<FallbackTarget | undefined> {
+  const userId = source.userId
+  if (selected.kind === 'device' && origin.remoteUrl) {
+    const repo = await (await import('./device-repositories')).ensureDeviceRepository(userId, selected.deviceId, origin.remoteUrl)
+    return { ...selected, deviceRepoId: repo.id, cloud: false, botId: scope.botId, workspaceId: scope.workspaceId }
+  }
+  if (selected.kind !== 'cloud' || checkpointUnavailable) return undefined
+  const botId = scope.botId ?? await (await import('./computer/auto-runtime')).ensureCoordinatorBot(pool, { userId, workspaceId: scope.workspaceId })
+  const { rows: [runtime] } = await pool.query<{ agentId: string; deviceId: string; repoId: string }>(`SELECT rt."agentId",a."deviceId",rt."repoId" FROM bot_cloud_runtimes rt
+    JOIN agents a ON a.id=rt."agentId" AND a."userId"=rt."ownerId"
+    WHERE rt."botId"=$1 AND rt."ownerId"=$2 AND rt."workspaceId"=$3 AND rt.harness=$4`, [botId, userId, scope.workspaceId, selected.harness])
+  if (!runtime) return undefined
+  const binding = selected.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, runtime.agentId, selected.harness, selected.entry.source.connectionId, selected.model) : undefined
+  const ready = await (await import('./computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, { userId, workspaceId: scope.workspaceId }, {
+    botId, agentId: runtime.agentId, harness: selected.harness, model: selected.model, withoutBot: source.botId === null,
+    ...(origin.remoteUrl ? { repo: origin.remoteUrl } : {}), ...(binding ? { subscriptionBindingId: binding } : {}),
+    ...(selected.entry.source.kind === 'api_key' ? { apiKeyId: selected.entry.source.keyId } : {}) })
+  if (!ready || ready.agentId !== runtime.agentId) return undefined
+  // Waking a Bot may replace its cloud device and repository while retaining the Agent id. Use its newly authorized placement.
+  const { rows: [current] } = await pool.query<{ deviceId: string; repoId: string }>(`SELECT a."deviceId",rt."repoId" FROM bot_cloud_runtimes rt
+    JOIN agents a ON a.id=rt."agentId" AND a."userId"=rt."ownerId"
+    JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=rt."ownerId" AND d.kind='cloud' AND d.enabled=true
+    JOIN device_repos repo ON repo.id=rt."repoId" AND repo."userId"=rt."ownerId" AND repo."deviceId"=d.id
+    WHERE rt."botId"=$1 AND rt."ownerId"=$2 AND rt."workspaceId"=$3 AND rt.harness=$4 AND rt."agentId"=$5`,
+  [botId, userId, scope.workspaceId, selected.harness, ready.agentId])
+  if (!current) return undefined
+  const repoId = origin.remoteUrl ? (await (await import('./device-repositories')).ensureDeviceRepository(userId, current.deviceId, origin.remoteUrl)).id : current.repoId
+  return { agentId: ready.agentId, deviceId: current.deviceId, deviceRepoId: repoId, model: selected.model, entry: selected.entry,
+    ...(selected.effort ? { effort: selected.effort } : {}), ...(selected.serviceTier ? { serviceTier: selected.serviceTier } : {}),
+    ...(selected.cyberAccessProgram ? { cyberAccessProgram: selected.cyberAccessProgram } : {}), ...(binding ? { subscriptionBindingId: binding } : {}),
+    cloud: true, botId, workspaceId: scope.workspaceId }
+}
+
 async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial: ModelFallbackRecord): Promise<Continuation | null> {
   const userId = source.userId
   // The thread's own Agent's list, in order: what came before this run is what was tried.
@@ -394,8 +435,7 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     LEFT JOIN device_repos repo ON repo.id=$3 AND repo."userId"=$2 WHERE d.id=$1 AND d."ownerId"=$2`, [source.deviceId, source.userId, source.deviceRepoId])
   if (!origin) return settle(pool, source, await unavailableRecord(pool, scope, source, attempted))
   const location = origin.kind === 'cloud' && !source.agentDefinition.allowLocalRecovery ? 'cloud' : source.agentDefinition.modelDispatch.location
-  // A monitor's candidate environment is fixed. Its next model must run on
-  // that same machine; the Factory admission rechecks the exact repository.
+  // A monitor's candidate environment is fixed. Its next model must run on that same machine; Factory admission rechecks the exact repository.
   const monitor = (await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
     WHERE t."userId"=$1 AND a."runId"=$2 AND t.stage='monitor'`, [userId, source.id])).rowCount !== 0
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
@@ -405,70 +445,29 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
       { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
     if (selected.kind === 'none') return settle(pool, source, await unavailableRecord(pool, scope, source, attempted, [...skipped, ...selected.skipped ?? []]))
     attempted.add(attemptKey(selected.entry))
+    const skip = (reason: 'missing' | 'noDevice' = 'noDevice') => { skipped.push({ entry: selected.entry, block: { usable: false, reason } }) }
     try {
-      // A compatible source does not authorize another runtime or harness.
-      // Check each target before creating a repo, Bot or cloud preparation;
-      // the outer resource lease keeps this decision valid through admission.
+      // A compatible source does not authorize another runtime or harness; check each target before creating a repo, Bot or cloud preparation.
       await withRunProjectExecution({ userId, botId: source.botId, workspaceId: source.workspaceId!, issueId: source.issueId!,
         repositoryKey: origin.remoteUrl ? origin.repoPath : null, baseBranch: source.baseBranch,
         runtime: selected.kind === 'device' ? 'local' : 'cloud', harness: selected.entry.harness }, source.agentDefinition.projectExecution, async () => undefined)
     } catch (error) {
       if (!isProjectExecutionRefusal(error)) throw error
-      skipped.push({ entry: selected.entry, block: { usable: false, reason: 'noDevice' } })
-      continue
+      skip(); continue
     }
-    let target: Parameters<typeof settle>[3]
-    try { if (selected.kind === 'device' && origin.remoteUrl) {
-      const repo = await (await import('./device-repositories')).ensureDeviceRepository(userId, selected.deviceId, origin.remoteUrl)
-      target = { ...selected, deviceRepoId: repo.id, cloud: false, botId: scope.botId, workspaceId: scope.workspaceId }
-    } else if (selected.kind === 'cloud' && !checkpointUnavailable) {
-      const botId = scope.botId ?? await (await import('./computer/auto-runtime')).ensureCoordinatorBot(pool, { userId, workspaceId: scope.workspaceId })
-      const { rows: [runtime] } = await pool.query<{ agentId: string; deviceId: string; repoId: string }>(`SELECT rt."agentId",a."deviceId",rt."repoId" FROM bot_cloud_runtimes rt
-        JOIN agents a ON a.id=rt."agentId" AND a."userId"=rt."ownerId"
-        WHERE rt."botId"=$1 AND rt."ownerId"=$2 AND rt."workspaceId"=$3 AND rt.harness=$4`, [botId, userId, scope.workspaceId, selected.harness])
-      if (runtime) {
-        const binding = selected.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, runtime.agentId, selected.harness, selected.entry.source.connectionId, selected.model) : undefined
-        const ready = await (await import('./computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, { userId, workspaceId: scope.workspaceId }, {
-          botId, agentId: runtime.agentId, harness: selected.harness, model: selected.model, withoutBot: source.botId === null,
-          ...(origin.remoteUrl ? { repo: origin.remoteUrl } : {}), ...(binding ? { subscriptionBindingId: binding } : {}),
-          ...(selected.entry.source.kind === 'api_key' ? { apiKeyId: selected.entry.source.keyId } : {}) })
-        if (ready && ready.agentId === runtime.agentId) {
-          // Waking a Bot may replace its cloud device and repository while
-          // retaining the Agent id. Use its newly authorized placement.
-          const { rows: [current] } = await pool.query<{ deviceId: string; repoId: string }>(`SELECT a."deviceId",rt."repoId" FROM bot_cloud_runtimes rt
-            JOIN agents a ON a.id=rt."agentId" AND a."userId"=rt."ownerId"
-            JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=rt."ownerId" AND d.kind='cloud' AND d.enabled=true
-            JOIN device_repos repo ON repo.id=rt."repoId" AND repo."userId"=rt."ownerId" AND repo."deviceId"=d.id
-            WHERE rt."botId"=$1 AND rt."ownerId"=$2 AND rt."workspaceId"=$3 AND rt.harness=$4 AND rt."agentId"=$5`,
-          [botId, userId, scope.workspaceId, selected.harness, ready.agentId])
-          if (!current) { skipped.push({ entry: selected.entry, block: { usable: false, reason: 'noDevice' } }); continue }
-          const repoId = origin.remoteUrl ? (await (await import('./device-repositories')).ensureDeviceRepository(userId, current.deviceId, origin.remoteUrl)).id : current.repoId
-          target = { agentId: ready.agentId, deviceId: current.deviceId, deviceRepoId: repoId, model: selected.model, entry: selected.entry,
-            ...(selected.effort ? { effort: selected.effort } : {}),
-            ...(selected.serviceTier ? { serviceTier: selected.serviceTier } : {}),
-            ...(selected.cyberAccessProgram ? { cyberAccessProgram: selected.cyberAccessProgram } : {}),
-            ...(binding ? { subscriptionBindingId: binding } : {}), cloud: true, botId, workspaceId: scope.workspaceId }
-        }
-      }
-    }
-    if (target && (!monitor || (target.deviceId === source.deviceId && target.deviceRepoId === source.deviceRepoId)))
-      return await settle(pool, source, { ...initial, attempted: [...attempted] }, target)
+    try {
+      const target = await prepareFallbackTarget(pool, scope, source, origin, selected, checkpointUnavailable)
+      if (target && (!monitor || (target.deviceId === source.deviceId && target.deviceRepoId === source.deviceRepoId)))
+        return await settle(pool, source, { ...initial, attempted: [...attempted] }, target)
     } catch (error) {
-      // Selection and admission are separate authorized reads. A credential
-      // or device can be removed between them; that candidate is unavailable,
-      // not a reason to leave a permanent pending intent. Unexpected faults
-      // still propagate for the durable watchdog to replay.
+      // Selection and admission are separate authorized reads; a removed credential or device marks this candidate unavailable, while unexpected faults propagate.
       if (error instanceof ActionFailureError && ['executionAccountUnavailable', 'executionModelUnknown', 'agentNoDevice', 'agentHarnessMissing'].includes(error.code)) {
-        skipped.push({ entry: selected.entry, block: { usable: false, reason: error.code.startsWith('execution') ? 'missing' : 'noDevice' } })
-        continue
+        skip(error.code.startsWith('execution') ? 'missing' : 'noDevice'); continue
       }
-      if (error instanceof ComputerError && [403, 404, 409].includes(error.status)) {
-        skipped.push({ entry: selected.entry, block: { usable: false, reason: 'noDevice' } })
-        continue
-      }
+      if (error instanceof ComputerError && [403, 404, 409].includes(error.status)) { skip(); continue }
       throw error
     }
-    skipped.push({ entry: selected.entry, block: { usable: false, reason: 'noDevice' } })
+    skip()
   }
   return settle(pool, source, await unavailableRecord(pool, scope, source, attempted, skipped))
 }

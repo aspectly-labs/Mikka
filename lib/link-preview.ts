@@ -49,13 +49,22 @@ export const previewDispatcher = new Agent({ connect: { lookup: guardedLookup() 
  * or land on an address this refuses; the connection checks the dialled address
  * again (guardedLookup). */
 async function publicUrl(raw: string): Promise<URL | null> {
-  let url: URL
-  try { url = new URL(raw) } catch { return null }
+  if (!URL.canParse(raw)) return null
+  const url = new URL(raw)
   if ((url.protocol !== 'https:' && url.protocol !== 'http:') || url.port || url.username || url.password) return null
   const host = url.hostname.replace(/^\[|\]$/g, '')
-  const addresses = isIP(host) ? [host] : await lookup(host, { all: true }).then(rows => rows.map(row => row.address), () => [])
+  const addresses = isIP(host) ? [host] : await lookup(host, { all: true }).then(
+    rows => rows.map(row => row.address),
+    // boundary-fallback: DNS resolution errors fail closed as no public addresses for SSRF guard
+    () => [],
+  )
   if (!addresses.length || addresses.some(isPrivateAddress)) return null
   return url
+}
+
+function cancelStream(stream: { cancel(): Promise<void> } | null | undefined): void {
+  // boundary-fallback: cancelling an unread or truncated HTTP response stream is best-effort socket cleanup
+  void stream?.cancel().catch(() => {})
 }
 
 async function readHtml(response: Response): Promise<string> {
@@ -69,7 +78,7 @@ async function readHtml(response: Response): Promise<string> {
     chunks.push(value)
     size += value.byteLength
   }
-  void reader.cancel().catch(() => {})
+  cancelStream(reader)
   return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_BYTES))
 }
 
@@ -83,16 +92,16 @@ async function fetchPreview(raw: string): Promise<LinkPreview | null> {
       const response = await fetch(url, init)
       const location = response.headers.get('location')
       if (response.status >= 300 && response.status < 400 && location) {
-        void response.body?.cancel().catch(() => {})
+        cancelStream(response.body)
         const next = await publicUrl(new URL(location, url).href)
         if (!next) return fallback
         url = next
         continue
       }
-      if (!response.ok) { void response.body?.cancel().catch(() => {}); return fallback }
+      if (!response.ok) { cancelStream(response.body); return fallback }
       return { ...fallback, ...parsePreview(await readHtml(response), url.href) }
     }
-  } catch { /* unreachable or slow: show the link without a preview */ }
+  } catch { /* boundary-fallback: external URL fetch timeout, network error, or guardedLookup private-IP refusal degrades to bare link card */ }
   return fallback
 }
 

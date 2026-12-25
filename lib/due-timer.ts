@@ -92,7 +92,10 @@ async function timerHolder(token: string): Promise<DueTimerHolder | null> {
   if (dueTimerTransport.holder) return dueTimerTransport.holder(token)
   const { getHookByToken } = await import('workflow/api')
   let runId: string
-  try { ({ runId } = await getHookByToken(token)) } catch { return null }
+  try { ({ runId } = await getHookByToken(token)) } catch {
+    // boundary-fallback: workflow/api getHookByToken throws when no active timer holds the token
+    return null
+  }
   const { getWorld } = await import('workflow/runtime')
   const run = await (await getWorld()).runs.get(runId, { resolveData: 'none' })
   return ENDED.has(run.status) ? null : { runId, deploymentId: run.deploymentId }
@@ -199,7 +202,7 @@ export async function armDueTimer(kind: DueKind): Promise<void> {
     const resume = wakeTransport.resume ?? (await import('workflow/api')).resumeHook
     await resume(wakeTokens.dueTimer(kind), {})
     return
-  } catch { /* no timer holds the token: start one */ }
+  } catch { /* boundary-fallback: workflow/api resumeHook throws when no running timer holds the token; fall through to startDueTimer */ }
   try {
     await startDueTimer(kind)
   } catch (error) {
@@ -210,6 +213,7 @@ export async function armDueTimer(kind: DueKind): Promise<void> {
 /** armDueTimer after the current request, for a write that has already committed. */
 export function armDueTimerSoon(kind: DueKind) {
   if (!workflowWakesEnabled()) return
+  // boundary-fallback: best-effort post-commit timer wake; slow reconciliation cron recovers a lost arm
   void import('./background').then(({ afterJob }) => afterJob('after:due-timer', () => armDueTimer(kind), { orRun: true })).catch(() => {})
 }
 
@@ -221,5 +225,5 @@ export function armDueTimerAfterCommit(executor: object, kind: DueKind) {
       const { afterJob } = await import('./background')
       afterJob('after:due-timer', () => armDueTimer(kind), { orRun: true })
     })
-  } catch { /* an executor without commit tracking: the slow sweep re-arms */ }
+  } catch { /* boundary-fallback: executor without observed commit tracking cannot register hooks; slow reconciliation cron re-arms */ }
 }

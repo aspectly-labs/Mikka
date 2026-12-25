@@ -1,34 +1,33 @@
-import type { RunAgentProfile } from '@/lib/agent-runs'
-import { DEFAULT_PROFILE_MARK, resolveProfileMark } from '@/lib/factory/agent-profile-mark'
-import { agentProfileSkillSource } from '@/lib/factory/agent-profile-skills'
-import { profileSkillRunReportSchema } from '@mikka/protocol/skill'
-import { causeFields } from '@mikka/protocol/coded-error'
 import 'server-only'
-import { z } from 'zod'
-import { createHash, randomBytes } from 'node:crypto'
-import { and, asc, eq, getTableColumns, inArray, isNull, lt, sql } from 'drizzle-orm'
-import { jsonbPath, jsonbSafeBool } from '../primitives/jsonb-predicates'
+import { createHash } from 'node:crypto'
+import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { causeFields } from '@mikka/protocol/coded-error'
 import {
   CAPTURE_EXTENSIONS, CAPTURE_MAX_BYTES, RECORDING_MAX_SECONDS, captureKind, captureProblem, cleanCaptureTitle, recordingStep, sniffCaptureType,
   type CaptureContentType, type CaptureSource, type CaptureUploadRequest, type CaptureUploadResponse, type CaptureView, type RecordingStep,
 } from '@mikka/protocol/capture'
+import { runSkillPrompt } from '@mikka/protocol/run'
 import { withAccountWrite } from '@/lib/account/write-guard'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
-import { agentRuns, runCaptureShares, runCaptureSteps, runCaptures, users } from '@/lib/db/schema'
-import { artifactStorage, deleteArtifactObject, getArtifactObjectBytes, headArtifactObject, ObjectStorageReadError, presignArtifactPut, putArtifactObject, type ArtifactObjectHead } from '@/lib/artifacts/storage'
-import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
+import { agentRuns, runCaptureSteps, runCaptures } from '@/lib/db/schema'
 import { executionIdentitySchema } from '@/lib/execution-identity'
 import { modelRoutingEvidenceSchema } from '@/lib/thread-execution-identity-view'
-import { runSkillPrompt } from '@mikka/protocol/run'
+import { artifactStorage, deleteArtifactObject, getArtifactObjectBytes, headArtifactObject, ObjectStorageReadError, presignArtifactPut, putArtifactObject, type ArtifactObjectHead } from '@/lib/artifacts/storage'
+import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
 import { taskActivityChanged } from '@/lib/factory/activity-live'
+import { jsonbPath, jsonbSafeBool } from '../primitives/jsonb-predicates'
+import { captureView, configuredSkillRefs, createCaptureReads, createCaptureShare, loadedSkillRefs, profileWithMark, revokeCaptureShares, type RunAgentProfileMarkRow } from './capture-reads'
+import { currentRecording, failRecording, markRecordingStarted, openRecording, RECORDING_STEPS_MAX, recordStep, recordingSteps, runRecordings, type CaptureOwner } from './recording-store'
+
+export { captureView, createCaptureShare, currentRecording, failRecording, markRecordingStarted, openRecording, RECORDING_STEPS_MAX, recordStep, recordingSteps, revokeCaptureShares, runRecordings, type CaptureOwner }
+export const { readCapture, sharedCapture } = createCaptureReads({
+  getObjectBytes: getArtifactObjectBytes,
+})
 
 // Screenshots and screen recordings in Neon (whose, which run, share links)
 // with their files in the artifacts bucket. Every read is scoped to the run's
 // owner, or to a live share token; teammates never see a thread's captures
 // (R-62), only what the thread hands over.
-
-/** The run a capture belongs to. Callers resolve it from a run token, a device or a binding, never from input. */
-export interface CaptureOwner { userId: string; runId: string; issueId: string | null; botId: string | null }
 
 export type CaptureError = { error: 'invalid' | 'too_large' | 'not_found' | 'conflict' | 'unavailable'; message: string }
 
@@ -44,8 +43,11 @@ const storageKey = (owner: CaptureOwner, id: string, contentType: CaptureContent
 
 type Row = typeof runCaptures.$inferSelect
 
-export function captureView(row: Pick<Row, 'id' | 'kind' | 'contentType' | 'title' | 'size' | 'durationMs' | 'source' | 'createdAt'>): CaptureView {
-  return { id: row.id, kind: row.kind, contentType: row.contentType, title: row.title, size: row.size ?? 0, durationMs: row.durationMs ?? null, source: row.source, createdAt: row.createdAt.toISOString() }
+function stepRows(captureId: string, userId: string, steps: readonly RecordingStep[]) {
+  return steps.map(step => ({
+    id: crypto.randomUUID(), captureId, userId,
+    atMs: step.atMs, durationMs: step.durationMs ?? null, label: cleanCaptureTitle(step.label), source: step.source,
+  }))
 }
 
 /** Puts checked bytes where files go and returns the columns that point at them. */
@@ -87,7 +89,16 @@ async function dropStaleUploads(owner: CaptureOwner) {
   const stale = await db.update(runCaptures).set({ status: 'failed', error: 'Upload not completed in time', inlineContent: null, updatedAt: new Date() })
     .where(and(eq(runCaptures.runId, owner.runId), eq(runCaptures.userId, owner.userId), eq(runCaptures.status, 'uploading'), lt(runCaptures.expiresAt, new Date())))
     .returning({ storageKey: runCaptures.storageKey })
-  if (artifactStorage() === 'r2') for (const row of stale) if (row.storageKey) await deleteArtifactObject(row.storageKey).catch(() => undefined)
+  if (artifactStorage() === 'r2') {
+    for (const row of stale) {
+      if (row.storageKey) {
+        await deleteArtifactObject(row.storageKey).catch(() => {
+          // boundary-fallback: best-effort R2 delete of expired staging object; bucket lifecycle handles retries
+          return undefined
+        })
+      }
+    }
+  }
 }
 
 /** Reserves a capture for a file the daemon is about to send and says where to send it. */
@@ -125,10 +136,7 @@ async function writableBeginUpload(owner: CaptureOwner, input: CaptureUploadRequ
       storageKey: key, size: input.size, sha256: input.sha256, durationMs: input.durationMs ?? null, expiresAt,
     }).onConflictDoNothing().returning({ id: runCaptures.id })
     if (!inserted.length) return 'conflict' as const
-    if (input.steps?.length) await tx.insert(runCaptureSteps).values(input.steps.map(step => ({
-      id: crypto.randomUUID(), captureId: id, userId: owner.userId,
-      atMs: step.atMs, durationMs: step.durationMs ?? null, label: cleanCaptureTitle(step.label), source: step.source,
-    })))
+    if (input.steps?.length) await tx.insert(runCaptureSteps).values(stepRows(id, owner.userId, input.steps))
     return null
   })
   if (reserved) return { error: reserved, message: reserved === 'conflict' ? 'Too many uploads in progress for this run.' : 'Run is no longer accepting uploads.' }
@@ -189,11 +197,9 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const [row] = await db.select().from(runCaptures).where(and(ownedUpload, unexpired,
     inArray(runCaptures.status, ['uploading', 'ready']))).limit(1)
   if (row?.status === 'ready') return captureView(row)
-  if (!row?.storageKey || !row.expiresAt || row.expiresAt.getTime() <= Date.now()) {
+  if (!row?.storageKey || !row.expiresAt || row.expiresAt.getTime() <= Date.now() || !row.size) {
     return { error: 'not_found', message: 'No open upload with that id for this run.' }
   }
-  // A reservation without an announced size could never be checked.
-  if (!row.size) return { error: 'not_found', message: 'No open upload with that id for this run.' }
   const stagingKey = row.storageKey
 
   // Only a lost conditional update needs a fresh read of the other writer's result.
@@ -205,7 +211,12 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const failUpload = async (problem: string): Promise<CaptureView | CaptureError> => {
     const failed = await db.update(runCaptures).set({ status: 'failed', error: problem, inlineContent: null, updatedAt: new Date() })
       .where(and(eq(runCaptures.id, row.id), eq(runCaptures.status, 'uploading'))).returning({ id: runCaptures.id })
-    if (storage === 'r2' && failed.length) await deleteArtifactObject(stagingKey).catch(() => undefined)
+    if (storage === 'r2' && failed.length) {
+      await deleteArtifactObject(stagingKey).catch(() => {
+        // boundary-fallback: best-effort R2 delete of rejected staging object; bucket lifecycle handles retries
+        return undefined
+      })
+    }
     if (!failed.length) {
       const winner = await readyUpload()
       if (winner) return captureView(winner)
@@ -253,7 +264,10 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   if (storage === 'r2') {
     // The upload URL may still recreate its staging object until it expires.
     // Its eventual cleanup requires an object-storage lifecycle rule.
-    await deleteArtifactObject(ready ? stagingKey : verifiedKey).catch(() => undefined)
+    await deleteArtifactObject(ready ? stagingKey : verifiedKey).catch(() => {
+      // boundary-fallback: best-effort R2 staging or loser cleanup after commit; bucket lifecycle handles retries
+      return undefined
+    })
   }
   if (ready) { taskActivityChanged(db, owner.runId); return captureView(ready) }
   const winner = await readyUpload()
@@ -261,58 +275,6 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
 }
 
 // --- Cloud computer recordings --------------------------------------------------
-
-/** Reserves the run's one recording slot; null when one is already going. */
-export async function openRecording(owner: CaptureOwner, input: { title: string; display: number; stopsAt: Date }): Promise<{ id: string } | null> {
-  const id = crypto.randomUUID()
-  const inserted = await db.insert(runCaptures).values({
-    id, userId: owner.userId, runId: owner.runId, issueId: owner.issueId, botId: owner.botId,
-    kind: 'video', contentType: 'video/mp4', source: 'cloud_computer', status: 'recording',
-    title: cleanCaptureTitle(input.title) || 'Recording', display: input.display, expiresAt: input.stopsAt,
-  }).onConflictDoNothing().returning({ id: runCaptures.id })
-  return inserted[0] ?? null
-}
-
-/** ffmpeg is up: the timeline starts here, not when the slot was reserved. */
-export async function markRecordingStarted(id: string) {
-  await db.update(runCaptures).set({ startedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(runCaptures.id, id), eq(runCaptures.status, 'recording'), isNull(runCaptures.startedAt)))
-}
-
-export const RECORDING_STEPS_MAX = 200
-
-/**
- * A step on the run's recording in progress: its offset from the recording's
- * start and the agent's own description. Nothing is kept when no recording runs.
- */
-export async function recordStep(owner: { userId: string; runId: string }, input: { label: string; source: 'action' | 'mark'; durationMs?: number }, now = Date.now()) {
-  const row = await currentRecording(owner.runId)
-  if (!row || row.userId !== owner.userId || !row.startedAt) return false
-  const atMs = now - row.startedAt.getTime()
-  if (atMs < 0 || (row.expiresAt && now > row.expiresAt.getTime())) return false
-  const label = input.label.replace(/\s+/g, ' ').trim().slice(0, 200)
-  if (!label) return false
-  if (input.durationMs !== undefined && (input.source !== 'action' || !Number.isSafeInteger(input.durationMs) || input.durationMs < 0 || input.durationMs > RECORDING_MAX_SECONDS * 1000)) return false
-  const durationMs = input.durationMs === undefined ? null : Math.min(input.durationMs, atMs)
-  // One statement keeps the cap under concurrent steps.
-  const inserted = await db.execute(sql`INSERT INTO run_capture_steps (id,"captureId","userId","atMs","durationMs",label,source)
-    SELECT ${crypto.randomUUID()},${row.id},${owner.userId},${atMs},${durationMs},${label},${input.source}
-    WHERE (SELECT count(*) FROM run_capture_steps WHERE "captureId"=${row.id}) < ${RECORDING_STEPS_MAX}
-      AND EXISTS (SELECT 1 FROM run_captures WHERE id=${row.id} AND status='recording')`)
-  return (inserted.rowCount ?? 0) > 0
-}
-
-/** A recording's timeline, in order. */
-export async function recordingSteps(captureId: string) {
-  return db.select({ atMs: runCaptureSteps.atMs, label: runCaptureSteps.label, source: runCaptureSteps.source, durationMs: runCaptureSteps.durationMs })
-    .from(runCaptureSteps).where(eq(runCaptureSteps.captureId, captureId)).orderBy(asc(runCaptureSteps.atMs), asc(runCaptureSteps.createdAt))
-}
-
-/** The run's recording in progress, if any. */
-export async function currentRecording(runId: string) {
-  const [row] = await db.select().from(runCaptures).where(and(eq(runCaptures.runId, runId), eq(runCaptures.status, 'recording'))).limit(1)
-  return row ?? null
-}
 
 type FinishedRecording = { bytes: Uint8Array; durationMs: number; steps?: RecordingStep[] }
 
@@ -359,7 +321,12 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
   const cleanup = async () => {
     // An interrupted PUT may already have stored this unique object. Cleanup
     // gets its own short budget so failure can still commit before DB expiry.
-    if (artifactStorage() === 'r2') await deleteArtifactObject(storageKey(row, fileId, 'video/mp4'), AbortSignal.timeout(5_000)).catch(() => undefined)
+    if (artifactStorage() === 'r2') {
+      await deleteArtifactObject(storageKey(row, fileId, 'video/mp4'), AbortSignal.timeout(5_000)).catch(() => {
+        // boundary-fallback: best-effort R2 orphan cleanup on failed recording must not mask original error
+        return undefined
+      })
+    }
   }
   let ready: Row | null
   try {
@@ -371,14 +338,12 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
       if (!saved) return null
       if (input.steps !== undefined) {
         await tx.delete(runCaptureSteps).where(and(eq(runCaptureSteps.captureId, row.id), eq(runCaptureSteps.userId, row.userId)))
-        if (input.steps.length) await tx.insert(runCaptureSteps).values(input.steps.map(step => ({
-          id: crypto.randomUUID(), captureId: row.id, userId: row.userId, atMs: step.atMs,
-          durationMs: step.durationMs ?? null, label: cleanCaptureTitle(step.label), source: step.source,
-        })))
+        if (input.steps.length) await tx.insert(runCaptureSteps).values(stepRows(row.id, row.userId, input.steps))
       }
       signal?.throwIfAborted()
       return saved
-  }) } catch (error) {
+    })
+  } catch (error) {
     await cleanup()
     throw error
   }
@@ -387,12 +352,7 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
   return ready ? captureView(ready) : { error: 'conflict', message: 'The recording already ended.' }
 }
 
-export async function failRecording(id: string, error: string) {
-  await db.update(runCaptures).set({ status: 'failed', error: error.slice(0, 500), updatedAt: new Date() })
-    .where(and(eq(runCaptures.id, id), eq(runCaptures.status, 'recording')))
-}
-
-// --- Reads ----------------------------------------------------------------------
+// --- Evidence reads -----------------------------------------------------------
 
 /**
  * What a run produced, for the acceptance view: its ready captures and the
@@ -460,99 +420,4 @@ export async function runEvidence(userId: string, runId: string) {
     captures: captures.map(captureView),
     artifacts: documents.map(document => ({ ...document, createdAt: document.createdAt.toISOString() })),
   }
-}
-
-const frozenSkillRef = z.object({
-  id: z.string().min(1).max(160), name: z.string().min(1).max(80),
-  version: z.number().int().positive().nullable().optional(), digest: z.string().max(64).nullable().optional(),
-})
-/** What the Profile selected, without its pinned body or any private path. */
-function configuredSkillRefs(raw: unknown) {
-  const parsed = z.array(frozenSkillRef).max(24).safeParse(raw)
-  if (!parsed.success) return []
-  return parsed.data.slice(0, 12).map(skill => ({ id: skill.id, name: skill.name, version: skill.version ?? null,
-    digest: skill.digest ?? null, source: agentProfileSkillSource(skill.id) }))
-}
-/** The daemon-reported loads only; assigned is never reported as used. */
-function loadedSkillRefs(raw: unknown) {
-  const parsed = profileSkillRunReportSchema.safeParse(raw)
-  return parsed.success ? parsed.data.loaded : []
-}
-
-type RunAgentProfileMarkRow = RunAgentProfile & { roles?: unknown; description?: unknown; icon?: unknown; color?: unknown }
-function profileWithMark(row: RunAgentProfileMarkRow | null) {
-  if (!row) return null
-  const { roles, description, icon, color, ...profile } = row
-  const mark = profile.profileId === 'default' ? DEFAULT_PROFILE_MARK : resolveProfileMark({
-    name: typeof profile.name === 'string' ? profile.name : '',
-    roles: Array.isArray(roles) ? roles.filter((role): role is string => typeof role === 'string') : [],
-    description: typeof description === 'string' ? description : '',
-  }, { icon, color })
-  return { ...profile, ...mark }
-}
-
-async function fileOf(row: Pick<Row, 'storageKey' | 'inlineContent'>): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (row.inlineContent) return new Uint8Array(row.inlineContent)
-  return row.storageKey ? await getArtifactObjectBytes(row.storageKey) : null
-}
-
-/** The person's ready capture with its bytes. */
-export async function readCapture(userId: string, captureId: string) {
-  const [row] = await db.select().from(runCaptures)
-    .where(and(eq(runCaptures.id, captureId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).limit(1)
-  if (!row) return null
-  const bytes = await fileOf(row)
-  return bytes ? { ...captureView(row), bytes } : null
-}
-
-// --- Share links, as artifact shares ----------------------------------------------
-
-const SHARE_PREFIX = 'mkc_'
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
-
-/** A new link anyone can open; returns the token once. */
-export async function createCaptureShare(userId: string, captureId: string): Promise<{ token: string } | null> {
-  const [row] = await db.select({ id: runCaptures.id }).from(runCaptures)
-    .where(and(eq(runCaptures.id, captureId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).limit(1)
-  if (!row) return null
-  const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
-  await db.insert(runCaptureShares).values({ id: crypto.randomUUID(), captureId, tokenHash: hashToken(token), createdBy: userId })
-  return { token }
-}
-
-/** Ends every live link to the capture. */
-export async function revokeCaptureShares(userId: string, captureId: string): Promise<number> {
-  const revoked = await db.update(runCaptureShares).set({ revokedAt: new Date() })
-    .where(and(eq(runCaptureShares.captureId, captureId), isNull(runCaptureShares.revokedAt), sql`exists (select 1 from ${runCaptures} where ${runCaptures.id} = ${runCaptureShares.captureId} and ${runCaptures.userId} = ${userId})`))
-    .returning({ id: runCaptureShares.id })
-  return revoked.length
-}
-
-/** The capture a live share token opens. */
-export async function sharedCapture(token: string) {
-  if (!token.startsWith(SHARE_PREFIX)) return null
-  // A deleted account cannot leave an anonymous back door: the same rule
-  // artifacts apply (lib/artifacts/store.ts). Captures are owned by the person,
-  // not by a workspace — `run_captures` has no workspaceId and its userId has
-  // no foreign key — so the owner signal is the account row itself, not
-  // workspace membership (a Personal-workspace owner has no membership row at
-  // all). The deletion guard is checked too: it exists from the moment a
-  // deletion is requested, before the `user` row goes. Both ride in this
-  // statement so share authority and ready media stay one read.
-  const [row] = await db.select(getTableColumns(runCaptures)).from(runCaptureShares)
-    .innerJoin(runCaptures, eq(runCaptures.id, runCaptureShares.captureId))
-    .where(and(
-      eq(runCaptureShares.tokenHash, hashToken(token)), isNull(runCaptureShares.revokedAt), eq(runCaptures.status, 'ready'),
-      sql`exists (select 1 from ${users} where ${users.id} = ${runCaptures.userId})`,
-      sql`not exists (select 1 from "account_deletion_guards" where "subjectId" = ${runCaptures.userId})`,
-    )).limit(1)
-  if (!row) return null
-  const bytes = await fileOf(row)
-  return bytes ? { ...captureView(row), bytes } : null
-}
-
-/** Ids of the run's recordings still going, for cleanup when the run ends. */
-export async function runRecordings(runIds: readonly string[]) {
-  if (!runIds.length) return []
-  return db.select().from(runCaptures).where(and(inArray(runCaptures.runId, [...runIds]), eq(runCaptures.status, 'recording')))
 }
