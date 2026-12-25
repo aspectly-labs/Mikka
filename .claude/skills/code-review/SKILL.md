@@ -33,12 +33,22 @@ Look for the originating spec, in this order:
 
 ### 3. Identify the standards sources
 
-Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md` or `CONTRIBUTING.md` exists, it must be on the list.
+Search the repo for every file that documents how code should be written. When `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `AGENTS.md`, or `docs/architecture/anti-bloat-and-boundaries.md` exists, it must be on the list.
+
+#### Mandatory Subtraction-First & Speculative-Defense Gate ("删减反证") (Hard P1 Standard)
+
+In Mikka, this gate is a **hard documented standard** (not a soft judgement call) governed by `docs/architecture/anti-bloat-and-boundaries.md` and applies to **every** code diff across the entire codebase. For every new or modified `if`, runtime guard, `catch`, `fallback`, `retry`, `recovery`, or `compat` branch introduced by the diff, the Standards reviewer MUST ask:
+
+1. *"Can this branch actually trigger given upstream types and validated boundaries?"*
+2. *"What real external protocol contract, production failure mode, or hard boundary breaks if deleted — and does a test exercise that real trigger?"*
+3. *"Does it silently turn an internal bug or real error into `null`, `undefined`, `[]`, or `false`?"*
+
+Flag untestable speculative defense, silent error swallowing without a justified `// boundary-fallback: <real reason>` at a genuine external boundary, dead/unregistered `compat` shims, or monolith bloat (new file >450 lines, function >120 lines, control-flow nesting >5, or expanding a baselined monolith with stacked defensive branches) as **P1**. Never flag genuine **Hard Boundaries** (auth, tenant/owner isolation, billing/quota/budget, SQL/JSONB safety, Stripe idempotency, real external I/O failure handling) as bloat.
 
 On top of whatever the repo documents, the Standards axis always carries the **smell baseline** below: a fixed set of Fowler code smells (_Refactoring_, ch.3) that applies even when a repo documents nothing. Two rules bind it:
 
 - **The repo overrides.** A documented repo standard always wins; where it endorses something the baseline would flag, suppress the smell.
-- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any standard here, skip anything tooling already enforces.
+- **Always a judgement call.** Each smell is a labelled heuristic ("possible Feature Envy"), never a hard violation. Like any soft smell here, skip purely mechanical formatting/lint rules that tooling enforces unconditionally — **never** skip baseline-padding, ratchet-weakening, or Subtraction-First speculative-defense, silent-catch, dead-shim, or monolith-bloat regressions.
 
 Each smell reads *what it is* → *how to fix*; match it against the diff:
 
@@ -62,8 +72,8 @@ Issue both sub-agent calls together, in the foreground, and aggregate the report
 **Standards sub-agent prompt** should include:
 
 - The full diff command and commit list.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
-- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard: cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches can be hard, but baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip anything tooling enforces. Under 400 words."
+- The list of standards-source files you found in step 3, the **Mandatory Subtraction-First & Speculative-Defense Gate ("删减反证")** from step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
+- The brief: "Report, per file/hunk where relevant, (a) every place the diff violates a documented standard (including **P1** findings from the Subtraction-First & Speculative-Defense Gate for untestable `if`/guard/`catch`/`fallback`/`retry`/`compat` branches, silent error swallowing, dead compat shims, or monolith bloat — never flagging real Hard Boundaries): cite the standard (file + the rule); and (b) any baseline smell you spot: name it and quote the hunk. Distinguish hard violations from judgement calls: documented-standard breaches and Subtraction-First P1s are hard, baseline smells are always judgement calls, and a documented repo standard overrides the baseline. Skip purely mechanical formatting/lint rules that tooling enforces unconditionally, but **never** skip baseline-padding, ratchet-weakening, or Subtraction-First speculative-defense, silent-catch, dead-shim, or monolith-bloat regressions. Under 400 words."
 
 **Spec sub-agent prompt** should include:
 
