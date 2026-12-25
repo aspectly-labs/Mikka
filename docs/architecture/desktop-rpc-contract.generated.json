@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 58,
-  "schemaDigest": "607a8be4caf95ed1e2aac96e22041ff22c177f1dea5ca3da1457e88a658b0d0f",
+  "frozenActionCount": 60,
+  "schemaDigest": "fe36072e9f53e19b79bca6d67e28a559bbb0f6202619fcb5e5a8d1b449afe762",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -5457,6 +5457,164 @@
         "x-mikka-producer-refinements": [
           {
             "digest": "76728cebfc5690c6865f35e2b79a9e4610c30b79b87c282c05ddc58f2ac8426e"
+          }
+        ]
+      }
+    },
+    "preferences.getTimeZoneSetting": {
+      "schemaDigest": "9e2fb66e5d20765e993e70061892bfc083fef2ac3123c3e4a053e9051ab64ccb",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detected": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source": {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              "timeZone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "timeZone",
+              "source",
+              "detected"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "timeZoneInvalid",
+                  "generic"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "preferences.setTimeZone": {
+      "schemaDigest": "9e2fb66e5d20765e993e70061892bfc083fef2ac3123c3e4a053e9051ab64ccb",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detected": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source": {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              "timeZone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "timeZone",
+              "source",
+              "detected"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "timeZoneInvalid",
+                  "generic"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
           }
         ]
       }

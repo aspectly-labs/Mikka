@@ -195,3 +195,117 @@ export function nextStageForOutcome(
   }
   return nextStage(stage, options.flowVersion ?? 1, options.reviewed ?? false);
 }
+
+export const FACTORY_EXECUTION_ENTRYPOINTS = [
+  'thread',
+  'side_thread',
+  'fork',
+  'group_chat',
+  'automation',
+  'web_subagent',
+] as const;
+
+export type FactoryOutcomeResolutionInput =
+  | {
+      entrypoint: 'side_thread';
+      requestedOutcome?: FactoryOutcome;
+      hasQuestion?: boolean;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'fork';
+      requestedOutcome?: FactoryOutcome;
+      parentOutcome?: FactoryOutcome;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'group_chat';
+      action: 'reply' | 'clarify' | 'observe' | 'ignore' | 'delegate';
+      requestedOutcome?: FactoryOutcome;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'automation';
+      taskKind: 'reminder' | 'issue_snapshot' | 'agent_read' | 'dispatch_task';
+      requestedOutcome?: FactoryOutcome;
+      codeReview?: boolean;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'web_subagent';
+      requestedOutcome?: FactoryOutcome;
+    }
+  | {
+      entrypoint: 'thread';
+      requestedOutcome?: FactoryOutcome;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    };
+
+function normalizeOutcome(value: unknown): FactoryOutcome | undefined {
+  return typeof value === 'string' && (FACTORY_OUTCOMES as readonly string[]).includes(value)
+    ? value as FactoryOutcome
+    : undefined;
+}
+
+/**
+ * Authoritative Warp Factory outcome resolver shared across every execution entrypoint
+ * (threads, side threads, forks, group chats, automations, and web subagents).
+ *
+ * Fail-closed invariants:
+ * - Non-delegated group chat turns, side Q&A threads, read-only automations (`reminder`,
+ *   `issue_snapshot`, `agent_read`), code-review automations, and read-only executions
+ *   always resolve to `'answer'` (skipping spec/review/approval and sealing GitHub writes).
+ * - Web subagents operate in a browser sandbox and never acquire GitHub write outcomes
+ *   (`'pull_request'` / `'detect'` fail closed to `'answer'`).
+ */
+export function resolveFactoryOutcome(input: FactoryOutcomeResolutionInput): FactoryOutcome {
+  const requested = normalizeOutcome(input.requestedOutcome);
+  switch (input.entrypoint) {
+    case 'web_subagent':
+      return requested === 'deliverable' ? 'deliverable' : 'answer';
+    case 'side_thread':
+      if (input.readOnly || input.hasQuestion) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'answer';
+        return requested;
+      }
+      return 'answer';
+    case 'fork': {
+      if (input.readOnly) return 'answer';
+      const candidate = requested ?? normalizeOutcome(input.parentOutcome);
+      if (candidate) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(candidate)) return 'deliverable';
+        return candidate;
+      }
+      return input.hasRepository ? 'detect' : 'answer';
+    }
+    case 'group_chat':
+      if (input.action !== 'delegate') return 'answer';
+      if (input.readOnly) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'deliverable';
+        return requested;
+      }
+      return input.hasRepository ? 'detect' : 'deliverable';
+    case 'automation':
+      if (input.taskKind !== 'dispatch_task') return 'answer';
+      if (input.codeReview || input.readOnly) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'deliverable';
+        return requested;
+      }
+      return input.hasRepository ? 'detect' : 'deliverable';
+    case 'thread':
+      if (input.readOnly) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'deliverable';
+        return requested;
+      }
+      return input.hasRepository ? 'detect' : 'answer';
+  }
+}

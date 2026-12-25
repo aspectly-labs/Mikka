@@ -1,4 +1,4 @@
-import type { RunChainQueryable } from './run-chain'
+import type { ThreadQueryable as RunChainQueryable } from './threads/read'
 import { readOwnedThread } from './thread-lifecycle-owner'
 import { CLOUDFLARE_LEGACY_PRICE_VERSION, machineHourlyMicroUsd, machineSkuGeometry, machineSkuListPrice, parseMachineLedgerLabel, parseMachineSku, type MachineProvider, type MachineSku, type MachineListPrice } from './cloud-computer/machine-pricing'
 import { THREAD_COST_GROUPINGS, type ThreadCostGrouping } from './thread-cost-grouping'

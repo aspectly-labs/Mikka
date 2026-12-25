@@ -189,6 +189,16 @@ export const RETIRED_MODULE_TARGETS = Object.freeze({
   'lib/project-input': 'ADR 2026-12-06-1325 (R6): legacy Project input schemas are retiring in favor of Environment schemas. Do not add new callers.',
   'lib/project-map/': 'ADR 2026-12-06-1325 (R6): legacy Project Map modules are retiring in favor of Workspace/Environment scope. Do not add new callers.',
   'lib/resource-access/projects': 'ADR 2026-12-06-1325 (R6): legacy Project resource access is retiring in favor of Environment resource access. Do not add new callers.',
+  'lib/resource-access/personal-project-selection': 'ADR 2026-12-06-1325 (R6): legacy personal default Project selection is retiring in favor of Environment scope. Do not add new callers.',
+  'lib/resource-access/project-creation-default': 'ADR 2026-12-06-1325 (R6): legacy Project visibility default is retiring in favor of Environment scope. Do not add new callers.',
+  'lib/project-resources/device-checkouts': 'ADR 2026-12-06-1325 (R6): legacy Project device checkouts are retiring in favor of Environment/device bindings. Do not add new callers.',
+  'lib/billing/budget-project-labels': 'ADR 2026-12-06-1325 (R6): legacy Project budget labels are retiring in favor of Workspace/Environment/Thread budgets. Do not add new callers.',
+  'lib/governance/service-project-access': 'ADR 2026-12-06-1325 (R6): legacy service-identity Project grants are retiring in favor of Workspace/Environment scope. Do not add new callers.',
+  'lib/live/project-map': 'ADR 2026-12-06-1325 (R6): legacy Project Map live invalidations are retiring. Do not add new callers.',
+  'lib/project-decision-prompt': 'ADR 2026-12-06-1325 (R6): legacy Project decision prompt guidance is retiring. Do not add new callers.',
+  'lib/project-decision-warnings': 'ADR 2026-12-06-1325 (R6): legacy Project decision warnings are retiring. Do not add new callers.',
+  'lib/secrets/project-map-mask': 'ADR 2026-12-06-1325 (R6): legacy Project Map masking is retiring. Do not add new callers.',
+  'lib/task-project-options': 'ADR 2026-12-06-1325 (R6): legacy Task Project options are retiring in favor of Environment options. Do not add new callers.',
 })
 
 const OXLINT_DISABLE_RE = /\boxlint-disable(?:-next-line|-line)?\b([\s\S]*)/

@@ -10,7 +10,7 @@ import { issueForUser } from '@/lib/issue-access'
 import { withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { isThreadRun } from '@/lib/issue-threads'
 import type { IssueReader } from '@/lib/issue-visibility'
-import { readRunChain } from '@/lib/run-chain'
+import { readThreadRunIds } from '@/lib/threads/read'
 import { taskEvidenceHref } from '@/lib/task-factory-events'
 import { THREAD_ARTIFACT_GROUPS, threadArtifacts, type RunArtifactRef, type RunCaptureRef, type ThreadArtifactGroup } from '@/lib/thread-artifacts'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -38,8 +38,8 @@ export async function mobileThreadArtifacts(user: Reader, runId: string, explici
   const [run] = await db.select({ id: agentRuns.id, issueId: agentRuns.issueId, kind: agentRuns.kind, workspaceId: agentRuns.workspaceId })
     .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, user.id))).limit(1)
   if (!run || (explicitWorkspaceId !== undefined && run.workspaceId !== explicitWorkspaceId)) return null
-  const chain = await readRunChain(pool, user.id, run.id)
-  const runIds = chain ? [...new Set([run.id, ...chain.attempts.map(attempt => attempt.runId)])] : [run.id]
+  const thread = await readThreadRunIds(pool, user.id, run.id)
+  const runIds = thread ? [...new Set([run.id, ...thread.runIds])] : [run.id]
   const reader = { ...user, ...(run.workspaceId ? { [tokenWorkspace]: run.workspaceId } : {}), [enterprisePrincipal]: user[enterprisePrincipal] }
   const work = run.issueId ? await taskWork(reader, run.issueId, run.workspaceId) : null
   const factory = work?.factory ?? null

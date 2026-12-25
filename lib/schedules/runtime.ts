@@ -12,6 +12,7 @@ import { armDueTimerSoon } from '@/lib/due-timer'
 import { readEnv } from '@/lib/env/server'
 import { nextScheduleDue, ScheduleStore, type AutomationSeams, type DispatchRun, type Occurrence, type WorkspaceGuard } from './store'
 import type { TaskRunSettings } from '@/lib/task-run-settings'
+import { buildFactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 import { ScheduleError, type Actor, type Command, type DispatchTask, type ScheduledRead } from './contract'
 
 const guard: WorkspaceGuard = async(owner,workspace,work)=>{
@@ -80,7 +81,26 @@ export const automationSeams:AutomationSeams={
         return continueStandingTask(ownerId, workspaceId, standing.id, text, occurrenceId)
       }
     }
+    const { and, eq, isNull } = await import('drizzle-orm')
+    const { bots } = await import('@/lib/db/schema')
+    const { botRepository } = await import('@/lib/bot-environment')
+    const [botRow] = await db.select({ repository: bots.repository, environmentId: bots.environmentId })
+      .from(bots)
+      .where(and(eq(bots.id, botId), eq(bots.ownerId, ownerId), eq(bots.workspaceId, workspaceId), isNull(bots.archivedAt)))
+      .limit(1)
+    const resolvedRepo = botRow
+      ? await botRepository({ workspaceId, environmentId: botRow.environmentId, repository: botRow.repository })
+      : null
+    const factoryExecution = buildFactoryExecutionEnvelope({
+      entrypoint: 'automation',
+      taskKind: task.kind,
+      requestedOutcome: task.outcome,
+      codeReview: Boolean(codeReview),
+      readOnly: Boolean(codeReview),
+      hasRepository: Boolean(resolvedRepo),
+    })
     const {eventId}=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:occurrenceId,
+      factoryExecution,
       taskCommand:{version:1,intent:'create_and_dispatch',description:text,...(task.agent?{agent:task.agent}:{}),...(runSettings(run)?{run:runSettings(run)}:{})},schedule:{scheduleId,occurrenceId,...(codeReview?{codeReview:true as const}:{}),...(event&&source==='webhook'?{webhook:true as const}:event&&source==='linear'?{linear:true as const}:event&&source==='slack'?{slack:true as const}:event?{event:true as const}:{})},
       ...(task.title?{taskTitle:task.title}:{}),...(task.destination?{taskDestination:task.destination}:{}),...(task.profileId?{profileId:task.profileId}:{})})
     const created=await createIssueFromRequest(ownerId,{sourceEventId:eventId,title:task.title??task.prompt.split(/\r?\n/,1)[0]!.slice(0,200)})

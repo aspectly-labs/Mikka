@@ -53,7 +53,7 @@ export async function respondGroupDecisionReplay(request:Request,conversationId:
     origin:request.headers.get('origin'),host:request.headers.get('host') ?? url.host,body:await request.text().catch(()=>''),signal:request.signal},invokeDecision)
   return RouteResponse.json(result.body,{status:result.status,headers:{'Cache-Control':'private, no-store'}})
 }
-export async function respondGroup(request: Request, resource: GroupRequest['resource'], id?: string) {
+export async function respondGroup(request: Request, resource: GroupRequest['resource'], id?: string, idempotencyKey?: string) {
   const session = await auth.api.getSession({ headers: request.headers })
   const url = new URL(request.url)
   const scopedDirectory: typeof directory = async (workspaceId, userId, members) => (!session || apiWorkspaceAllowed(session, workspaceId)) && directory(workspaceId, userId, members)
@@ -63,6 +63,7 @@ export async function respondGroup(request: Request, resource: GroupRequest['res
     // Do not trust client-controlled x-forwarded-host to satisfy the Origin check.
     host: request.headers.get('host') ?? url.host,
     body: request.method !== 'GET' ? await request.text().catch(() => '') : undefined,
+    idempotencyKey,
     before: url.searchParams.get('before'), after: url.searchParams.get('after'), limit: url.searchParams.get('limit'), workspaceId: url.searchParams.get('workspaceId') ?? session?.tokenWorkspaceId,
   }, true)
   if (resource === 'messages' && id && request.method === 'POST' && result.status < 300) {

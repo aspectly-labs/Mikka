@@ -282,7 +282,17 @@ test('retired archive title hit locates owner history beyond the latest 100 with
   const missing = await request.get(`http://127.0.0.1:3210/mikka/api/agent/sessions?sessionId=${randomUUID()}`, { headers: { cookie: foreignCookie } })
   expect(foreign.status()).toBe(404)
   expect(missing.status()).toBe(404)
-  expect(await foreign.json()).toEqual(await missing.json())
+  const normalizeAntiEnum = (body: Record<string, unknown>) => {
+    const { requestId, errorContract, ...rest } = body
+    if (requestId !== undefined) expect(requestId).toEqual(expect.stringMatching(/^req_/))
+    if (errorContract && typeof errorContract === 'object') {
+      const { requestId: contractReqId, ...contractRest } = errorContract as Record<string, unknown>
+      if (contractReqId !== undefined) expect(contractReqId).toEqual(expect.stringMatching(/^req_/))
+      return { ...rest, errorContract: contractRest }
+    }
+    return rest
+  }
+  expect(normalizeAntiEnum(await foreign.json())).toEqual(normalizeAntiEnum(await missing.json()))
   // Archive GET refreshes cookies; explicitly suppress the API context's cookie jar.
   expect((await request.get(endpoint, { headers: { cookie: '' } })).status()).toBe(401)
   const generated = await request.post('http://127.0.0.1:3210/mikka/api/agent', { headers: { cookie }, data: { prompt: 'synthetic retired generation must not execute' } })

@@ -13,6 +13,7 @@ import {
   API_VERSION_HEADER,
   DEFAULT_MAX_BODY_BYTES,
   IDEMPOTENCY_KEY_HEADER,
+  LEGACY_PROJECT_API_DEPRECATION,
   REQUEST_ID_HEADER,
   checkMobileWriteOrigin,
   createRouteGuard,
@@ -1129,4 +1130,54 @@ test('Stripe guards: locked/consumed bodies return 400 (never 500), AppRequest s
   assert.equal(routeLogs.length, 2)
   assert.equal(routeLogs[0].requestId, corrHeader)
   assert.equal(routeLogs[1].requestId, corrHeader)
+})
+
+test('Stripe guards: deprecated policy attaches Deprecation, X-Mikka-Deprecated, and Sunset headers and rejects invalid specs', async () => {
+  const harness = makeHarness()
+  const deprecatedRoute = harness.guard(
+    {
+      auth: 'session',
+      origin: 'any',
+      workspace: 'none',
+      deprecated: LEGACY_PROJECT_API_DEPRECATION,
+    },
+    async () => routeJson({ ok: true }),
+  )
+
+  const okRes = await deprecatedRoute(req('/api/projects/legacy'))
+  assert.equal(okRes.status, 200)
+  assert.equal(okRes.headers.get('Deprecation'), 'true')
+  assert.equal(okRes.headers.get('X-Mikka-Deprecated'), 'legacy-project-api')
+  assert.equal(okRes.headers.get('Sunset'), 'Mon, 01 Mar 2027 00:00:00 GMT')
+
+  const unauthHarness = makeHarness({ getSession: async () => null })
+  const unauthDeprecated = unauthHarness.guard(
+    {
+      auth: 'session',
+      origin: 'any',
+      workspace: 'none',
+      deprecated: LEGACY_PROJECT_API_DEPRECATION,
+    },
+    async () => routeJson({ ok: true }),
+  )
+  const deniedRes = await unauthDeprecated(req('/api/projects/legacy'))
+  assert.equal(deniedRes.status, 401)
+  assert.equal(deniedRes.headers.get('Deprecation'), 'true')
+  assert.equal(deniedRes.headers.get('X-Mikka-Deprecated'), 'legacy-project-api')
+  assert.equal(deniedRes.headers.get('Sunset'), 'Mon, 01 Mar 2027 00:00:00 GMT')
+
+  for (const invalid of [
+    { id: 'legacy', sunset: 'not-a-date' },
+    { id: 'legacy', sunset: '2027-99-99' },
+    { id: 'legacy', sunset: '2027-02-30' },
+    { id: 'legacy\r\nX-Injected: 1', sunset: '2027-03-01' },
+  ]) {
+    assert.throws(
+      () => defineRoute(
+        { auth: 'public', origin: 'any', workspace: 'none', deprecated: invalid },
+        () => routeJson({ ok: true }),
+      ),
+      /deprecated must specify a valid non-empty id and YYYY-MM-DD calendar sunset date/,
+    )
+  }
 })

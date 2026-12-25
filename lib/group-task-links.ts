@@ -5,7 +5,7 @@ import type { DirectoryTaskLink } from './conversation-directory-input'
 import type { GroupTaskReference } from './coordinator/group-routing'
 import { issues } from './db/schema'
 import { issueVisibilityPredicate } from './issue-visibility-policy'
-import type { RunChainQueryable } from './run-chain'
+import type { ThreadQueryable as RunChainQueryable } from './threads/read'
 import { workspacePool } from './workspace-db'
 import { requireTaskWorkspaceLease } from './task-workspace'
 
