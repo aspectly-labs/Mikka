@@ -259,7 +259,7 @@ export const isScannedSource = file => SOURCE.test(file) && !file.endsWith('.d.t
 function gitFiles(cwd) {
   try {
     return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
-      .split('\0').filter(Boolean)
+      .split('\0').filter(file => Boolean(file) && existsSync(join(cwd, file)))
   } catch {
     return null
   }

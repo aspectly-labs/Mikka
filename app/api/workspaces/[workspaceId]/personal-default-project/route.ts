@@ -4,7 +4,7 @@ import { governanceJson, governanceResponse } from '@/lib/governance/http'
 import { GovernanceError } from '@/lib/governance/errors'
 import { changePersonalProject } from '@/lib/project-input'
 import { personalProjectSelectionFor } from '@/lib/resource-access/personal-project-selection'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { LEGACY_PROJECT_API_DEPRECATION, defineRoute } from '@/lib/primitives/define-route'
 
 type Context = { params: Promise<{ workspaceId: string }> }
 
@@ -28,6 +28,7 @@ export const GET = defineRoute<'public', 'none', { workspaceId: string }>(
     origin: 'any',
     workspace: 'none',
     freshSession: true,
+    deprecated: LEGACY_PROJECT_API_DEPRECATION,
   },
   ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
 )
@@ -39,6 +40,7 @@ export const PUT = defineRoute<'public', 'none', { workspaceId: string }>(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
+    deprecated: LEGACY_PROJECT_API_DEPRECATION,
   },
   ({ request, params }) => PUTBody(request, { params: Promise.resolve(params) }),
 )

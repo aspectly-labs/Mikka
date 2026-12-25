@@ -26,7 +26,7 @@ const projectFields = z.object({
   team: z.string().trim().max(100).default(WORKSPACE_NAME), startDate: date, targetDate: date,
   properties: projectProperties.default(DEFAULT_PROJECT_PROPERTIES),
 })
-export const projectVisibilityDefault = z.strictObject({
+const projectVisibilityDefault = z.strictObject({
   organizationId: z.uuid().nullable(), visibility: z.enum(['private', 'shared']),
 })
 export type ProjectVisibilityDefault = z.infer<typeof projectVisibilityDefault>

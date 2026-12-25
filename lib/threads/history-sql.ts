@@ -19,3 +19,8 @@ export const threadHistorySql = `WITH RECURSIVE history AS (
   FROM history JOIN agent_runs c ON ${PARENT('c', 'history', ORIGIN('c'))}
   WHERE history.depth < ${RUN_CHAIN_MAX_DEPTH}
 )`
+
+/** SQL predicate identifying a thread's root execution row (no parent link within the same owner/issue/workspace). */
+export function isThreadRootSql(alias: string) {
+  return `NOT EXISTS (SELECT 1 FROM agent_runs parent WHERE ${PARENT(alias, 'parent', ORIGIN(alias))})`
+}

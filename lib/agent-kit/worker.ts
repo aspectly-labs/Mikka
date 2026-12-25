@@ -66,6 +66,8 @@ export function workerModelDispatchFromTarget(
 }
 
 export interface WorkerDefinitionSnapshot {
+  /** Unified Warp Factory execution envelope enforcing outcome, stage skipping, and GitHub write sealing. */
+  factoryExecution?: import('../factory/execution-envelope').FactoryExecutionEnvelope
   /** Correlates a complete host-frozen review request. It grants no authority;
    * claim resolves the immutable accepted batch for this exact queued Run. */
   workspaceReview?: { batchId: string; fingerprint: string; sourceRunId: string }

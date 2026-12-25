@@ -6,6 +6,7 @@ import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { admitProfileSelection } from '@/lib/factory/profile-admission'
 import type { FactoryQueueContext } from '@/lib/factory/dispatch'
+import type { FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from '../execution-identity'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
@@ -79,6 +80,10 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
   subscriptionBindingId?: string
   /** An investigation that changes nothing: read-only policy and no task branch. */
   readOnly?: boolean
+  /** Explicit Warp Factory GitHub write capability seal (false suppresses cloud push admission & run_publications). */
+  allowGitHubWrite?: boolean
+  /** Unified Warp Factory execution envelope frozen into agentDefinition. */
+  factoryExecution?: FactoryExecutionEnvelope
   /** Internal host placement grant, never a model/tool argument. The current owner source can only narrow it. */
   allowLocalRecovery?: true
   sourceEventId?: string
@@ -269,13 +274,18 @@ export async function queueCloudRun(pool: Pool, actor: { userId: string; workspa
     } else if (sponsored) {
       throw new ComputerError(409, 'Cloudflare coding task requires a repository.')
     }
+    if (input.factoryExecution) {
+      frozen.factoryExecution = input.factoryExecution
+      if (input.factoryExecution.readOnly) frozen.readOnly = true
+    }
     frozen.definitionDigest = workerDefinitionDigest(frozen)
     frozen.executionIdentity = await freezeExecutionIdentity(client, { userId: actor.userId, botId: runBotId, deviceId: target.deviceId, agentDefinition: frozen }, undefined, actor.workspaceId)
     const profileOriginRunId = await admitProfileSelection(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: input.issueId, harness: target.harness, model: frozen.model, apiKeyId: frozen.apiKey?.keyId, subscriptionBindingId: frozen.subscription?.bindingId, selection: input.agentProfile, sourceRunId: input.threadRunId,
       ...(factoryContext ? { factoryContext } : {}) })
     if (profileOriginRunId) { frozen.profileOriginRunId = profileOriginRunId; frozen.definitionDigest = workerDefinitionDigest(frozen) }
     // A writable github.com run gets its task branch here, like a local run's (decision 2026-11-02-1600).
-    const github = input.readOnly ? false : (await client.query('SELECT 1 FROM device_repos WHERE id=$1 AND "userId"=$2 AND "repoPath" LIKE \'v2/github.com/%\'', [input.deviceRepoId, actor.userId])).rowCount === 1
+    const githubWriteBlocked = Boolean(input.readOnly || input.allowGitHubWrite === false || input.factoryExecution?.githubWriteAllowed === false)
+    const github = githubWriteBlocked ? false : (await client.query('SELECT 1 FROM device_repos WHERE id=$1 AND "userId"=$2 AND "repoPath" LIKE \'v2/github.com/%\'', [input.deviceRepoId, actor.userId])).rowCount === 1
     const push = !github ? null : await (await import('./cloud-push')).admitCloudPush(client, { userId: actor.userId, issueId: input.issueId, agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, baseBranch: effectiveBaseBranch, workspaceId: actor.workspaceId, now: new Date() })
     const agentDefinition = push ? { ...frozen, repositoryAdmission: push.admission } : frozen
     const threadId = await admitWorkThread(tx, {
