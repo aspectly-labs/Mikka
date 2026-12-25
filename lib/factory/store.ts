@@ -12,6 +12,7 @@ import { assertQuestionExecutionRetry } from './questions/execution-continuation
 import { repositoryExecutionMatches } from './execution-receipt'
 import { isDeepStrictEqual } from 'node:util'
 import { completeFactoryExecution } from './completed-execution'
+import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
 import { unstartedCheckForRecovery, unsubmittedCheckForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
 import { candidateRecheckForRecovery, candidateRecheckRound, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
@@ -39,6 +40,7 @@ import {
   revisionBindingSchema,
   factoryCandidateSchema,
   factoryFlowVersion,
+  factoryOutcome,
   changeSchema,
   FactoryError,
   routeSchema,
@@ -570,6 +572,7 @@ export function createFactoryStore(
         if (prior && !factoryScopeAllows(prior, issue)) fail("factoryNotFound");
         const source = await allowedSource(tx, userId, route.sourceEventId, route.issueId, true, botId, true);
         if (!source) fail("factorySourceMismatch");
+        const sealed = enforceSourceFactoryExecution(source.payload, route.outcome);
         if (prior) {
           if (prior.botId !== botId) fail("factoryNotFound");
           if (prior.sourceEventId !== route.sourceEventId) {
@@ -583,6 +586,10 @@ export function createFactoryStore(
             fail("factoryRouteExists")
           );
         }
+        const effectiveRoute = sealed
+          ? { ...route, outcome: sealed.outcome, flowVersion: 2 as const, ...(sealed.readOnly ? { readOnly: true as const } : {}), factoryExecution: sealed.envelope }
+          : { ...route, flowVersion: 2 as const };
+        const initialStage = routeStage(effectiveRoute);
         const task: FactoryTask = {
           id: randomUUID(),
           userId,
@@ -591,9 +598,9 @@ export function createFactoryStore(
           workspaceId: issue.workspaceId,
           scopeVersion: issue.scopeVersion,
           sourceEventId: route.sourceEventId,
-          route: { ...route, flowVersion: 2 },
-          stage: routeStage(route),
-          status: routeStage(route) === "clarify" ? "waiting" : "pending",
+          route: effectiveRoute,
+          stage: initialStage,
+          status: initialStage === "clarify" ? "waiting" : "pending",
           revision: 1,
           attemptId: randomUUID(),
           candidateId: null,
@@ -1099,7 +1106,7 @@ export function createFactoryStore(
             ))
           )
             fail("factorySourceMismatch");
-          const stage = routeStage(change);
+          const stage = routeStage({ ...change, outcome: factoryOutcome(task) });
           task.reason = change.rationale;
           if (stage !== "clarify") {
             await tx.query(

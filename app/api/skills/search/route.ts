@@ -1,13 +1,12 @@
-import { noteLogUser } from '@/lib/request-log'
 import { getVercelOidcToken } from '@vercel/oidc'
 import { envString } from '@/lib/env/server'
 
 import { SKILLS_MAX_PAGE, SKILLS_PAGE_SIZE, SKILLS_SEARCH_MAX, skillsPage, skillsSearchResponseSchema, skillsUpstreamUrl } from '@/lib/skills-search'
-import { auth } from '@/lib/api-auth'
-import { defineRoute, routeError } from '@/lib/primitives/define-route'
+import { defineRoute, routeError, routeJson } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
 const NO_STORE = { 'Cache-Control': 'private, no-store' }
+const skillsUnauthorized = () => routeJson({ error: 'unauthorized' }, 401, NO_STORE)
 
 async function resolveSkillsSearchToken(): Promise<string> {
   const configured = envString('SKILLS_CATALOG_API_TOKEN') ?? envString('SKILLS_SH_TOKEN')
@@ -21,15 +20,17 @@ async function resolveSkillsSearchToken(): Promise<string> {
 }
 
 async function handleGET(request: Request, requestId: string) {
-  const session = await auth.api.getSession({ headers: request.headers })
-  noteLogUser(session?.user?.id)
-  if (!session?.user) {
-    return Response.json({ error: 'unauthorized' }, { status: 401, headers: NO_STORE })
-  }
-
   const params = new URL(request.url).searchParams
-  const query = params.get('q')?.trim() ?? ''
-  const pageParam = params.get('page') ?? '0'
+  const queries = params.getAll('q')
+  const pages = params.getAll('page')
+  if (queries.length > 1) {
+    return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'q' })
+  }
+  if (pages.length > 1) {
+    return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'page' })
+  }
+  const query = queries[0]?.trim() ?? ''
+  const pageParam = pages[0] ?? '0'
   const page = /^\d{1,4}$/.test(pageParam) ? Number(pageParam) : -1
   const lastPage = query ? SKILLS_SEARCH_MAX / SKILLS_PAGE_SIZE - 1 : SKILLS_MAX_PAGE
   if (query.length === 1 || query.length > 100 || page < 0 || page > lastPage) {
@@ -76,12 +77,13 @@ async function handleGET(request: Request, requestId: string) {
   }
 }
 
-export const GET = defineRoute<'public', 'none'>(
+export const GET = defineRoute<'session', 'none'>(
   {
     route: '/api/skills/search',
-    auth: 'public',
+    auth: 'session',
     origin: 'any',
     workspace: 'none',
+    onAuthFailure: skillsUnauthorized,
   },
   async ({ request, requestId }) => handleGET(request, requestId),
 )

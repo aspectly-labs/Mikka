@@ -18,8 +18,14 @@ import { openGroupTurnSession } from './group-turn-session'
 import { groupListChanged, runListChanged } from '@/lib/live/lists'
 import { groupChatChanged } from '@/lib/live/groups'
 import { runChanged } from '@/lib/live/panels'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { GROUP_TURN_STOP_CHANNEL, listenOn, notifyChannel, type Listener } from '@/lib/db/listen'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
+import { buildFactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
+
+const dialect = new PgDialect()
 
 export const GROUP_MAX_ROUNDS = GROUP_MAX_RESPONDERS
 export type GroupAgent = RoutingMember
@@ -249,6 +255,11 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
       if (unknown.length) throw new UnknownMentionError(unknown)
       await client.query('UPDATE group_turns SET route=$2 WHERE "messageId"=$1', [messageId, JSON.stringify(route)])
       await recordGroupDecisionRoute(client, messageId!, route)
+      const turnEnvelope = buildFactoryExecutionEnvelope({
+        entrypoint: 'group_chat',
+        action: route.action ?? 'reply',
+        taskStatus: 'running',
+      })
       const exchangeLinks = new Map<string, string>()
       const selections = new Map<string, HostedRuntimeSnapshot>()
       await runGroupRounds(route, input, {
@@ -305,7 +316,8 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
               // shared status contract. Provider calls time out after 20s; the
               // 60s lease bounds stale UI status if the process dies before its
               // finally/recovery path.
-              await client.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId",kind,status,"startedAt","leaseExpiresAt",origin) VALUES ($1,$2,$3,$4,'group_chat','running',now(),now()+interval '60 seconds','web')`, [runId, root.createdBy, id, root.workspaceId])
+              const insertRun = dialect.sqlToQuery(sql`INSERT INTO ${agentRuns} (id,"userId","agentId","workspaceId",kind,status,"agentDefinition","startedAt","leaseExpiresAt",origin) VALUES (${runId},${root.createdBy},${id},${root.workspaceId},'group_chat','running',${JSON.stringify({ readOnly: turnEnvelope.readOnly, factoryExecution: turnEnvelope })}::jsonb,now(),now()+interval '60 seconds','web')`)
+              await client.query(insertRun.sql, insertRun.params)
               await client.query('UPDATE group_turns SET "agentId"=$2,"activeRunId"=$3,"botId"=NULL,"updatedAt"=now() WHERE "messageId"=$1', [messageId, id, runId])
               armDueTimerAfterCommit(client, 'run-recovery')
             } else {

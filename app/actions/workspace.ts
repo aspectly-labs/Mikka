@@ -38,8 +38,42 @@ type InvitationOutcome =
   | { email: string; created: true; path: string }
   | { email: string; created: false; reason: 'alreadyMember' | 'duplicate' }
 
+const PRESERVED_WORKSPACE_ERROR_CODES = new Set([
+  'workspaceAccessDenied',
+  'workspaceAccountSwitchDenied',
+  'workspacePersonal',
+  'workspaceLastAdmin',
+  'workspaceMemberNotFound',
+  'workspaceTransferTargetInvalid',
+  'botTransferBusy',
+  'botTransferNameConflict',
+  'workspaceCannotRemoveSelf',
+  'inviteInvalid',
+  'inviteExpired',
+  'workspaceMembershipSuspended',
+  'validationGeneric',
+] as const)
+
+type WorkspaceActionErrorCode =
+  | 'workspaceAccessDenied'
+  | 'workspaceAccountSwitchDenied'
+  | 'workspacePersonal'
+  | 'workspaceLastAdmin'
+  | 'workspaceMemberNotFound'
+  | 'workspaceTransferTargetInvalid'
+  | 'botTransferBusy'
+  | 'botTransferNameConflict'
+  | 'workspaceCannotRemoveSelf'
+  | 'inviteInvalid'
+  | 'inviteExpired'
+  | 'workspaceMembershipSuspended'
+  | 'validationGeneric'
+  | 'validationFailed'
+  | 'governanceDenied'
+  | 'workspaceOperationFailed'
+
 async function result<T>(operation: () => Promise<T>) {
-  const failure = (code: 'workspaceAccessDenied' | 'workspaceAccountSwitchDenied' | 'validationFailed' | 'governanceDenied' | 'workspaceOperationFailed', error: string) =>
+  const failure = (code: WorkspaceActionErrorCode, error: string) =>
     ({ ok: false as const, error, code })
   try {
     return { ok: true as const, data: await operation() }
@@ -51,7 +85,9 @@ async function result<T>(operation: () => Promise<T>) {
     const t = await getTranslations('Errors')
     if (error instanceof WorkspaceError) {
       const message = t.has(error.code as never) ? t(error.code as never) : error.message
-      const code = error.code === 'workspaceAccessDenied' || error.code === 'workspaceAccountSwitchDenied' ? error.code : 'workspaceOperationFailed'
+      const code: WorkspaceActionErrorCode = PRESERVED_WORKSPACE_ERROR_CODES.has(error.code as never)
+        ? (error.code as WorkspaceActionErrorCode)
+        : 'workspaceOperationFailed'
       return failure(code, message)
     }
     if (error instanceof z.ZodError) return failure('validationFailed', t('validationGeneric'))
