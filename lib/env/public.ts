@@ -14,11 +14,8 @@ import { z } from 'zod'
 import {
   DEFAULT_POSTHOG_API_HOST,
   LEGACY_PUBLIC_ENV,
-  legacyPublicName,
   normalizedPublicUrl,
   publicEnv,
-  withLegacyPublicDefines,
-  withLegacyPublicNames,
   type Environment,
   type PublicEnvName,
 } from '../public-env.mjs'
@@ -26,12 +23,8 @@ import { runtimeEnv } from './runtime.mjs'
 
 export {
   LEGACY_PUBLIC_ENV,
-  legacyPublicName,
   publicEnv,
-  withLegacyPublicDefines,
-  withLegacyPublicNames,
   type Environment,
-  type PublicEnvName,
 }
 
 const optionalTrimmed = z.preprocess(
@@ -44,7 +37,7 @@ const optionalHttpUrl = z.preprocess(
   z.url({ protocol: /^https?$/ }).optional(),
 )
 
-export const publicEnvSchema = z.object({
+const publicEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   MIKKA_BASE_PATH: z.string().default(''),
   MIKKA_PUBLIC_BUILD: z.string().default(''),
@@ -172,6 +165,3 @@ export function isDevelopmentEnv(env?: Environment): boolean {
   return getNodeEnv(env) === 'development'
 }
 
-export function isTestEnv(env?: Environment): boolean {
-  return getNodeEnv(env) === 'test'
-}

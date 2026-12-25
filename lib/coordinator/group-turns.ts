@@ -9,7 +9,6 @@ export { GroupJudgmentPendingError } from './group-correction'
 import { addsNothing, mentionRoute, UnknownMentionError, type GroupMessage, type GroupRoute, type RoutingMember } from './group-routing'
 import type { HostedRuntimeSnapshot } from '@/lib/subscription-model-snapshot'
 import { initializeGroupDecisionTrace, recordGroupDecisionRoute, recordGroupDecisionSteps, recordGroupTraceEvent, finishGroupDecisionTrace } from './group-decision-trace'
-import { GROUP_MAX_RESPONDERS } from './group-decision-chain'
 import { recordGroupFeedback } from './group-decision-feedback'
 import { groupCopy, readGroupLocale } from './group-copy'
 import { openGroupTurnSession } from './group-turn-session'
@@ -37,12 +36,11 @@ export { closeGroupTurnSession, GROUP_TURN_STOPPED, runGroupRounds, trackGroupGe
 
 const dialect = new PgDialect()
 
-export const GROUP_MAX_ROUNDS = GROUP_MAX_RESPONDERS
 export type GroupAgent = RoutingMember
 /** How often a generation checks whether the turn was stopped when no stop push is available. */
 const STOP_CHECK_MS = 1000
 /** Slow fallback for best-effort subscriptions or a failed reliable-push read. */
-export const STOP_FALLBACK_MS = 15_000
+const STOP_FALLBACK_MS = 15_000
 
 /** Finite diagnostics only: provider errors may contain private prompts, URLs and credentials. */
 export function groupGenerationFailure(error: unknown) {

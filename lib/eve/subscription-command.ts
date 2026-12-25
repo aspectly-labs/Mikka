@@ -2,7 +2,7 @@ import type { LanguageModel } from 'ai'
 import type { AuthResult } from 'eve/channels/auth'
 import { z } from 'zod'
 
-export const subscriptionRegistration = z.object({
+const subscriptionRegistration = z.object({
   source: z.string(), event: z.string(),
   input: z.record(z.string(), z.union([z.string(), z.number()])),
   ttlMs: z.null(),

@@ -8,7 +8,7 @@ import { validPublicationBranch } from '@/lib/run-publication-policy'
 import { pullRequestTitlePrefix } from '@/lib/code-review/settings-contract'
 
 import { PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/run-publication-result'
-export { PublicationError, PUBLICATION_ERRORS, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/run-publication-result'
+export { PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/run-publication-result'
 
 /** What the person's own token reads back about the repository; never a token. */
 interface GitHubRepositoryBinding {

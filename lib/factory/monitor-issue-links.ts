@@ -9,7 +9,7 @@ import type { FactoryAuthorize } from './store'
 
 type IssueReader=typeof readAuthorizedIssue
 const urlSchema=z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*\/?$/)
-export const monitorIssueLinkSchema=z.object({url:urlSchema}).strict()
+const monitorIssueLinkSchema=z.object({url:urlSchema}).strict()
 
 /** A human links an existing remote issue. No create, update, sync, repair or
  * approval is dispatched; the immutable candidate supplies the repository. */

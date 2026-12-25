@@ -13,11 +13,9 @@ export {
   PLAN_CAPABILITY_PROFILES,
   WORKSPACE_CAPABILITY_OWNERS,
   resolveWorkspaceCapabilities,
-  resolveWorkspaceEdition,
   workspaceCapabilitiesSchema,
   type PlanEntitlementOverrides,
   type WorkspaceCapabilities,
-  type WorkspaceEdition,
 }
 
 /** Pure product entitlements. Authorization must be checked independently. */

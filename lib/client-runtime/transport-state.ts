@@ -1,4 +1,4 @@
-export const TRANSPORT_EVENT = 'mikka:desktop-transport'
+const TRANSPORT_EVENT = 'mikka:desktop-transport'
 export type TransportState = 'ready' | 'offline' | 'unauthenticated' | 'update-required'
 let state: TransportState = 'ready'
 

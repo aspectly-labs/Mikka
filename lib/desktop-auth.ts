@@ -2,7 +2,7 @@ import { withBasePath } from '@/lib/base-path'
 import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4 } from '@mikka/protocol/host-constants'
 
 /** The nonce the desktop stores before sending the person to the browser. */
-export const DESKTOP_AUTH_STATE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+const DESKTOP_AUTH_STATE_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
 
 /** Native clients can omit browser headers. If supplied, both headers must
  * describe this deployment; a configured hostname never broadens this check. */
@@ -74,11 +74,11 @@ export function desktopBrowserStep(input: {
 export const SELECT_ACCOUNT_PARAMS = { prompt: 'select_account' } as const
 
 /** A PKCE-style S256 challenge: base64url(sha256(verifier)), 43 characters. */
-export const DESKTOP_AUTH_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/
+const DESKTOP_AUTH_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{43}$/
 /** The verifier the desktop keeps; RFC 7636 allows 43-128 unreserved characters. */
-export const DESKTOP_AUTH_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/
+const DESKTOP_AUTH_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/
 /** The one-time code the loopback receives instead of a sign-in token. */
-export const DESKTOP_AUTH_CODE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
+const DESKTOP_AUTH_CODE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/
 
 /** How long a signed-out desktop has to finish OAuth in the browser. */
 export const DESKTOP_AUTH_PENDING_TTL_MS = 10 * 60_000

@@ -18,7 +18,7 @@ import type { BillingReceiptsPolicyView, WorkspaceBillingSettingsView } from './
  * (`drizzle/20261110150012_billing_financial_receipts.sql`) is a webhook refund
  * reconciliation inbox, never an outbound email mailer or user toggle.
  */
-export const BILLING_RECEIPTS_POLICY: BillingReceiptsPolicyView = {
+const BILLING_RECEIPTS_POLICY: BillingReceiptsPolicyView = {
   receiptsManagedBy: 'stripe_portal',
   source: 'provider',
 }

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import type { JSONContent } from '@tiptap/core'
 import { TASK_LABEL_COLORS } from '@mikka/protocol/task-labels'
 
-export const LABEL_COLORS = TASK_LABEL_COLORS
+const LABEL_COLORS = TASK_LABEL_COLORS
 export const labelSchema = z.object({ name: z.string().trim().min(1).max(40), color: z.enum(LABEL_COLORS) })
 export const pullRequestSchema = z.object({
   url: z.url().max(500).refine(value => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/.test(value), 'issueMetadataInvalid'),
@@ -42,7 +42,6 @@ export const metadataSchema = z.object({
 export type IssueMetadata = z.infer<typeof metadataSchema>
 export type IssueLabel = z.infer<typeof labelSchema>
 export type IssuePullRequest = z.infer<typeof pullRequestSchema>
-export type IssueDelegate = z.infer<typeof delegateSchema>
 
 /** A named member owns the task when assigned; otherwise its admitted delegate provides the human-facing work owner. */
 export function taskWorkOwner(metadata: Pick<IssueMetadata, 'assignee' | 'delegate'>) {

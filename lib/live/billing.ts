@@ -15,7 +15,7 @@ type Target = { scope: LiveScope; events: LiveInvalidation[] }
  * also gets the key in every workspace they are an active member of. No amount,
  * card or customer crosses the channel; every read is still authorized.
  */
-export async function hostedBillingTargets(workspaceDatabase: Database, workspaceId: string): Promise<Target[]> {
+async function hostedBillingTargets(workspaceDatabase: Database, workspaceId: string): Promise<Target[]> {
   if (!LIVE_ID.test(workspaceId)) return []
   const { rows } = await workspaceDatabase.query<LiveScope>(
     `SELECT m."userId" AS "ownerId",m."workspaceId" FROM mikka_workspace_members m WHERE m."workspaceId"=$1 AND m.status='active'

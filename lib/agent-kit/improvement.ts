@@ -1,7 +1,7 @@
 import { canonicalJSON, parseDefinition, type AgentDefinition } from './definition'
 import type { EvalCase } from './evals'
 
-export const FAILURE_CODES = ['tool_error', 'empty_reply', 'invalid_arguments', 'turn_failed'] as const
+const FAILURE_CODES = ['tool_error', 'empty_reply', 'invalid_arguments', 'turn_failed'] as const
 export type FailureCode = typeof FAILURE_CODES[number]
 export interface FailureEvidence { executionId: string; code: FailureCode; toolName: string | null }
 

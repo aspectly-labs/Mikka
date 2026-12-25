@@ -29,7 +29,7 @@ export interface ConversationRead {
 
 export type ReadResult = { status: 200; body: ConversationRead } | { status: 401 | 403 | 404 | 422; body: { error: string } }
 
-export const COORDINATOR_CONVERSATION = 'coordinator'
+const COORDINATOR_CONVERSATION = 'coordinator'
 /** A bot's chat: `bot:<bots.id>`. Every bot chats on the Coordinator harness, in its own rows (`botId`). */
 const BOT_CONVERSATION = /^bot:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
@@ -37,14 +37,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const POSITION = /^[1-9]\d{0,9}$/
 
 /** The owner whose coordinator_messages back `conversationId`, or null when `userId` is not a member. */
-export function conversationOwner(conversationId: string, userId: string): string | null {
+function conversationOwner(conversationId: string, userId: string): string | null {
   // The person's own Coordinator chat or one of their bots' (checked in
   // handleRead). Group chats (MIK-11) will add a membership lookup here.
   return conversationId === COORDINATOR_CONVERSATION || BOT_CONVERSATION.test(conversationId) ? userId : null
 }
 
 /** The bot a conversation id names; null for the Coordinator. */
-export function conversationBot(conversationId: string): string | null {
+function conversationBot(conversationId: string): string | null {
   return BOT_CONVERSATION.exec(conversationId)?.[1].toLowerCase() ?? null
 }
 

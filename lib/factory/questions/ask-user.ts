@@ -3,8 +3,6 @@ import { FactoryError } from "../contract";
 import { maskFactoryNote } from "../note-mask";
 import { PENDING_QUESTION_STATUSES } from "./schema";
 
-export { PENDING_QUESTION_STATUSES };
-
 /** Claude Code AskUserQuestion `header` is a short chip label (max 12 chars). */
 const HEADERS: Record<string, string> = { context: "Context", decision: "Decision", external: "External" };
 

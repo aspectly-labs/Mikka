@@ -3,7 +3,7 @@ import type { Plan } from '@/lib/governance/policy'
 
 /** A price is approved for resource billing explicitly, never by its nickname. */
 export const RESOURCE_BILLING_VERSION = 'resource_v1' as const
-export const resourcePriceSchema = z.object({
+const resourcePriceSchema = z.object({
   id: z.string().regex(/^price_[A-Za-z0-9_]+$/), active: z.boolean(), currency: z.literal('usd'),
   type: z.literal('recurring'), billing_scheme: z.literal('per_unit'),
   unit_amount: z.number().int().positive(),
@@ -38,16 +38,6 @@ export function resourcePrice(raw: unknown, configuredId: string, options: { req
   }
   return { id: price.id, plan: price.metadata.mikka_plan, monthlyPoints, seatModel,
     amountCents: price.unit_amount, currency: price.currency, version: RESOURCE_BILLING_VERSION }
-}
-
-export interface BillingEntitlementProjection {
-  workspaceId: string
-  subscriptionId: string
-  plan: 'free' | 'pro' | 'enterprise'
-  expiresAt: string | null
-  revision: number
-  eventId: string
-  billingModel: 'legacy_seat' | 'resource_v1'
 }
 
 /** Paid access never becomes perpetual because Stripe omitted a period. */

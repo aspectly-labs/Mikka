@@ -14,7 +14,7 @@ const payloadSchema = z.object({
 
 const encoder = new TextEncoder()
 
-export async function verifyLinearSignature(rawBody: string, signature: string, secret: string) {
+async function verifyLinearSignature(rawBody: string, signature: string, secret: string) {
   if (!/^[a-f\d]{64}$/i.test(signature) || !secret) return false
   const key = await crypto.subtle.importKey('raw', encoder.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify'])
   const signatureBytes = Uint8Array.from({ length: 32 }, (_, index) => Number.parseInt(signature.slice(index * 2, index * 2 + 2), 16))

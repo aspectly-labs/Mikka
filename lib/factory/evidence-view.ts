@@ -2,8 +2,8 @@
 // Screenshots and recordings are run captures (`captureId`); everything else
 // is text read back through the approval route.
 
-export type EvidenceStage = 'execute' | 'review' | 'verify'
-export type EvidenceKind = 'log' | 'report' | 'screenshot' | 'video' | 'request'
+type EvidenceStage = 'execute' | 'review' | 'verify'
+type EvidenceKind = 'log' | 'report' | 'screenshot' | 'video' | 'request'
 export interface EvidenceEntry {
   artifact: string
   kind: EvidenceKind

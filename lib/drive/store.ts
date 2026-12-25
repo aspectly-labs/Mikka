@@ -2,8 +2,14 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import {
-  DRIVE_MAX_ENTRIES, applyDriveChanges, conflictedDrivePaths, driveChangePaths, driveManifestProblem,
-  driveWriteProblem, manifestCanonicalText, type DriveChange, type DriveManifestEntry, type DriveScope, type DriveWrite,
+  applyDriveChanges,
+  conflictedDrivePaths,
+  driveManifestProblem,
+  driveWriteProblem,
+  manifestCanonicalText,
+  type DriveManifestEntry,
+  type DriveScope,
+  type DriveWrite,
 } from './contract'
 import { createUlidFactory } from './ulid'
 
@@ -35,7 +41,7 @@ export class DriveError extends Error {
   }
 }
 
-export const DRIVE_ERROR_CODES = [
+const DRIVE_ERROR_CODES = [
   'drive_not_found', 'drive_scope_invalid', 'drive_limit_exceeded', 'drive_version_conflict',
   'drive_replay_mismatch', 'drive_blob_unknown', 'drive_blob_size_mismatch', 'drive_manifest_invalid',
   'drive_write_invalid',
@@ -433,4 +439,4 @@ export async function restoreDriveVersion(
   })
 }
 
-export { DRIVE_MAX_ENTRIES, driveChangePaths, type DriveChange, type DriveManifestEntry, type DriveScope, type DriveWrite }
+export { type DriveManifestEntry, type DriveScope, type DriveWrite }

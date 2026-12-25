@@ -30,7 +30,7 @@ import { readBillingManagementUsageCategories } from './usage-categories-query'
 import { runtimeEnv } from '@/lib/env/server'
 import { BYOK_WEB_SEARCH_USAGE_LABEL } from '@/lib/search/types'
 
-export const billingScopeSchema = z.object({ kind: z.enum(['workspace', 'organization']), id: z.uuid() })
+const billingScopeSchema = z.object({ kind: z.enum(['workspace', 'organization']), id: z.uuid() })
 
 type WorkspaceTransaction = Parameters<Parameters<typeof workspaceDb.transaction>[0]>[0]
 

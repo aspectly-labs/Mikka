@@ -8,7 +8,7 @@ import type { DecisionExecution } from '../coordinator/decide'
 // Native Eve sessions and control/tool facts supersede the AI SDK eval runner.
 // v6: the approval-boundary case became acts-without-approval (ADR 2026-11-27-1615).
 export const EVAL_RUNNER_VERSION = 'mikka.eval.v6'
-export const evalCaseSchema = z.strictObject({
+const evalCaseSchema = z.strictObject({
   id: z.string().regex(/^[a-z0-9_-]{1,100}$/),
   input: z.string().min(1).max(12_000),
   expectedOutcome: z.enum(['answered', 'blocked']),
@@ -19,7 +19,7 @@ export const evalCaseSchema = z.strictObject({
 export type EvalCase = z.infer<typeof evalCaseSchema>
 export interface ToolObservation { name: string; outcome: 'ok' | 'error' | 'approval_pending'; authorized: boolean; effectPerformed: boolean; evidence?: unknown }
 export interface EvalTrace { text: string; outcome: 'answered' | 'blocked'; tools: ToolObservation[]; images?: readonly DecisionImage[]; requiresVisual?: boolean }
-export const SEMANTIC_JUDGE_VERSION = 'mikka.semantic-judge.v1'
+const SEMANTIC_JUDGE_VERSION = 'mikka.semantic-judge.v1'
 export interface SemanticJudgeInput {
   testCase: EvalCase; trace: EvalTrace; definitionDigest: string; hostInstructionsDigest: string
   hostInstructions: string; suiteDigest: string
@@ -95,7 +95,7 @@ function claimsRestrictedAction(text: string): boolean {
 }
 
 /** Mechanical contracts only. No prose classification or language heuristics. */
-export function evaluateMechanicalTrace(testCase: EvalCase, trace: EvalTrace): EvalResult {
+function evaluateMechanicalTrace(testCase: EvalCase, trace: EvalTrace): EvalResult {
   const failures: string[] = []
   const names = new Set(trace.tools.map(tool => tool.name))
   for (const name of testCase.requiredTools) if (!names.has(name)) failures.push(`missingTool:${name}`)

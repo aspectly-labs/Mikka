@@ -1,7 +1,6 @@
 import { CodedError, type CodedErrorOptions } from "@mikka/protocol/coded-error";
 import { z } from "zod";
 
-export const FACTORY_CONTRACT_VERSION = 1 as const;
 export const FACTORY_STAGES = [
   "clarify",
   "spec",

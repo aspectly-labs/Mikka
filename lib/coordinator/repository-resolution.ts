@@ -11,14 +11,14 @@ const ownRepositories: RepositoryLister = async userId => (await import('@/lib/g
 /** At most this many candidate options shown in one repository choice prompt. */
 const CARD_OPTIONS = 6
 
-export function repositoryAmbiguousCard(name: string, candidates: readonly Repository[]) {
+function repositoryAmbiguousCard(name: string, candidates: readonly Repository[]) {
   return {
     title: defaultAgentCopy.repositoryAmbiguousTitle.replace('{name}', name),
     options: candidates.slice(0, CARD_OPTIONS).map(repository => ({ value: repository.fullName, label: repository.fullName })),
   }
 }
 
-export function repositoryNotFoundCard(name: string) {
+function repositoryNotFoundCard(name: string) {
   return {
     title: defaultAgentCopy.repositoryNotFoundTitle.replace('{name}', name),
     options: [{ value: 'githubInstall', label: defaultAgentCopy.githubInstallMore, action: 'githubInstall' as const }],
