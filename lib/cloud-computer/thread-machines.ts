@@ -57,6 +57,7 @@ import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
 import type { FactoryTask } from '../factory/store'
 import { agentRuns, issues } from '../db/schema'
+import { readLiveBoundComputerRun } from '../tenant-data/thread-bindings'
 import { alias } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
@@ -100,6 +101,10 @@ export class TaskComputeUnavailable extends ComputerError {
     this.cause = cause
   }
 }
+export class FactoryHandoffAdmissionClosed extends ComputerError {
+  constructor() { super(409, 'Factory handoff admission is no longer current') }
+}
+
 /** A failed wake must not destroy a task's retained filesystem and sessions. */
 export class RetainedTaskMachineUnavailable extends ComputerError {
   constructor() { super(503, 'Retained task machine unavailable') }
@@ -1020,9 +1025,7 @@ async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, actor: A
 export async function ensureThreadMachine(...args: Parameters<typeof ensureThreadMachineInternal>) {
   const [pool, actor, runId] = args
   z.uuid().parse(runId)
-  const { rows: [run] } = await pool.query<typeof agentRuns.$inferSelect>(`SELECT r.* FROM agent_runs r
-    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId"`, [runId, actor.userId, actor.workspaceId])
+  const run = await readLiveBoundComputerRun(pool, actor, runId)
   if (!run) throw new ComputerError(404, 'Thread unavailable')
   // Admission precedes even retained-machine connect/refresh. A refusal must
   // not acquire provisioning custody, rewrite its timer, or disturb an old VM.
@@ -1039,7 +1042,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
         return ensureThreadMachineInternal(...args)
       })
     } catch (error) {
-      resourceRefused = isProjectExecutionRefusal(error)
+      resourceRefused = isProjectExecutionRefusal(error) || error instanceof FactoryHandoffAdmissionClosed
       if (compute?.sku && !resourceRefused) {
         const { CloudflareTaskProviderError } = await import('../eve/cloudflare-task-bridge')
         const unavailable = compute.provider === 'cloudflare'
@@ -1098,6 +1101,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
   try {
     await client.query('BEGIN')
     if (refreshBudget) await client.query("SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$1,true)", [`${refreshBudget(5_000)}ms`])
+    const factoryAdmission = !refreshRuntime
+      ? await (await import('../factory/approved-spec-handoff')).lockUnallocatedFactorySpecHandoff(client, actor, runId) : undefined
+    if (factoryAdmission?.state === 'closed') throw new FactoryHandoffAdmissionClosed()
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     // Different runs of one task must serialize the choice to adopt/create,
     // even if both admitted requests arrive before either records a sandbox.
@@ -1114,7 +1120,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       LEFT JOIN agents agent ON agent.id=r."agentId"
       JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
       JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
-      WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r FOR SHARE OF repo`, [runId, actor.userId, actor.workspaceId])).rows[0]
+      WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" AND r."deletedAt" IS NULL
+      FOR UPDATE OF r FOR SHARE OF repo`, [runId, actor.userId, actor.workspaceId])).rows[0]
     if (!run || !(refreshRuntime ? ['succeeded','failed','stopped','cancelled'] : ['queued', 'preparing', 'running', 'waiting_input']).includes(run.status)) throw new ComputerError(404, 'Thread unavailable')
     // The public preflight can precede a placement change. Recheck the locked
     // Run/target on this APP executor, borrowing its already-held WS lease.
@@ -1274,9 +1281,13 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       refreshBudget = budgetUntil(refreshDeadline)
     }
     // Persist the official template and operation ID before provider requests.
-    await client.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
+    // Evaluate the deadline after any lock wait, on the actual lease write.
+    const lease = await client.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
       lifecycle=(lifecycle-'pausedAt')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
-      state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1`, [runId, leaseId, Boolean(retainedSandboxId)])
+      state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1
+        AND ($4::timestamptz IS NULL OR clock_timestamp()<$4)`, [runId, leaseId, Boolean(retainedSandboxId),
+      factoryAdmission?.state === 'current' ? factoryAdmission.deadline : null])
+    if (!lease.rowCount && factoryAdmission?.state === 'current') throw new FactoryHandoffAdmissionClosed()
     armDueTimerAfterCommit(client, 'run-recovery')
     await client.query('COMMIT')
     reservedStartLease = true
@@ -1778,9 +1789,9 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     // Abort this lease's unpublished broker before start-failure recovery.
     // Preserve the primary admission/upload/registration failure if transport cleanup also fails.
     await workerBroker?.close().catch(() => undefined)
-    // A placement change can invalidate the locked target after preflight.
-    // No provisioning lease was acquired, so there is nothing to clean up.
-    if (isProjectExecutionRefusal(error) && !reservedStartLease) throw error
+    // A refusal before the lease rolls back even a tentative adoption.
+    // Do not turn the closed Factory window into a retained-runtime error.
+    if (!reservedStartLease && (isProjectExecutionRefusal(error) || error instanceof FactoryHandoffAdmissionClosed)) throw error
     if (runtimeRollback) {
       try { await runtimeRollback() } catch (rollbackError) { logRuntimeRefreshFailure(runId, 'rollback', rollbackError) }
     }

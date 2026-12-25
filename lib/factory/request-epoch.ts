@@ -93,7 +93,7 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
     const { stopOwnedRun } = await import('../run-control')
     const database = factoryDispatchDatabase(tx)
     for (const { id } of queued)
-      await stopOwnedRun(database, task.userId, id, false, { taskId: task.id, workspaceId: task.workspaceId })
+      await stopOwnedRun(database, task.userId, id, false, { taskId: task.id, workspaceId: task.workspaceId, reason: 'superseded' })
   }
   const stoppedRunIds = fencedRuns.map(run => run.id)
   runControlChanged(tx, { runIds: stoppedRunIds })

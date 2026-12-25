@@ -10,11 +10,11 @@ import type { db } from './db'
 import { notifyDeviceWork } from './device-gateway-notify'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
-import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
+import { nativePlaceholderRecoveryIdleSql, pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
 
 export type RunControlDatabase = Pick<typeof db, 'transaction'>
 export type RunMessageWriter = Pick<typeof db, 'select' | 'insert'>
-type SupersededFactoryQueue = Readonly<{ taskId: string; workspaceId: string }>
+type FactoryQueueStop = Readonly<{ taskId: string; workspaceId: string; reason: 'superseded' | 'watchdog' }>
 
 /** Lock the owned run before checking its state so completion and messages serialize. */
 export async function sendOwnedRunMessage(database: RunControlDatabase, userId: string, input: { runId: string; text: string; messageId?: string }, origin: 'user' | 'peer' = 'user') {
@@ -65,7 +65,7 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
  * custody can stop in this transaction; an allocated machine owns its ACK.
  * True means this call ended the Run; invoke afterRunEnded after commit. */
 export async function stopOwnedRun(database: RunControlDatabase, userId: string, runId: string, explicitStopRequested = false,
-  supersededFactoryQueue?: SupersededFactoryQueue): Promise<boolean> {
+  factoryQueue?: FactoryQueueStop): Promise<boolean> {
   let ended = false
   let wake: string | null = null
   await database.transaction(async tx => {
@@ -81,26 +81,28 @@ export async function stopOwnedRun(database: RunControlDatabase, userId: string,
       && (await tx.execute(sql`SELECT 1 FROM thread_machines WHERE "runId"=${runId} LIMIT 1`)).rows.length > 0
     // Request replacement composes under its Task and pre-fenced Run; leave
     // non-machine and actually allocated Runs to their existing stop owner.
-    if (supersededFactoryQueue && !machineBound) return false
-    const queueWorkspace = supersededFactoryQueue?.workspaceId ?? (explicitStopRequested ? run.workspaceId : null)
+    const superseded = factoryQueue?.reason === 'superseded'
+    if (factoryQueue && (factoryQueue.workspaceId !== run.workspaceId || (superseded && !machineBound))) return false
+    const queueWorkspace = factoryQueue?.workspaceId ?? (explicitStopRequested ? run.workspaceId : null)
     let nativePlaceholderEnded = false
     if (machineBound && queueWorkspace) {
-      // Owner replacement and explicit Stop can fence a passive observer.
-      // Neither can end a Run whose exact reservation has native custody.
+      // The watchdog waits for a live observer; Owner actions may cancel
+      // its read-only bookkeeping, but never a reservation with custody.
       const endedPlaceholder = await tx.execute(sql`UPDATE thread_machines m
         SET state='ended',"endedAt"=now(),"lifecycleAt"=NULL,lifecycle=${sql.raw(retireNativePlaceholderLifecycleSql)}
         FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId"
         WHERE r.id=${runId} AND r."userId"=${userId} AND r."workspaceId"=${queueWorkspace} AND r.status='queued'
           AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."worktreePath" IS NULL
           AND r."finishedAt" IS NULL AND r."leaseExpiresAt" IS NULL AND r."questionContinuation" IS NULL AND r."deletedAt" IS NULL
-          AND (${explicitStopRequested} OR r."stopRequestedAt" IS NOT NULL)
+          AND (${explicitStopRequested} OR (r."stopRequestedAt" IS NOT NULL)=${superseded})
           AND EXISTS (SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
-            WHERE a."runId"=r.id AND t.id=COALESCE(${supersededFactoryQueue?.taskId ?? null}::uuid,t.id)
+            WHERE a."runId"=r.id AND t.id=COALESCE(${factoryQueue?.taskId ?? null}::uuid,t.id)
               AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId" AND t."issueId"=r."issueId")
           AND m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."botId"=b."botId"
           AND (${sql.raw(pristineNativeThreadPlaceholderSql)})
+          AND (${explicitStopRequested || superseded} OR (${sql.raw(nativePlaceholderRecoveryIdleSql)}))
         RETURNING m."runId"`)
-      if (!endedPlaceholder.rowCount && supersededFactoryQueue) return false
+      if (!endedPlaceholder.rowCount && factoryQueue) return false
       nativePlaceholderEnded = Boolean(endedPlaceholder.rowCount)
       if (nativePlaceholderEnded) machineBound = false
     }

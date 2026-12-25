@@ -29,6 +29,29 @@ export function allocatedTaskProvider(machine: { snapshotId?: string | null }): 
   return machine.snapshotId === cloudflareTaskMachineSource ? 'cloudflare' : 'e2b'
 }
 
+type FactoryCheckoutRun = Pick<typeof agentRuns.$inferSelect,
+  'id' | 'userId' | 'workspaceId' | 'issueId' | 'kind' | 'threadRelation' |
+  'continuesRunId' | 'retryOf' | 'questionContinuation'> & { thread_id: typeof agentRuns.$inferSelect['threadId'] }
+
+/** The approved execute attempt starts its own checkout. A Task ID or a new
+ * Thread alone does not make older, unscoped recovery stop inheriting files. */
+export async function hasApprovedFirstTaskCheckout(query: Pick<PoolClient, 'query'>, run: FactoryCheckoutRun) {
+  if (run.kind !== 'implement' || !run.thread_id || !run.workspaceId || !run.issueId ||
+      run.continuesRunId || run.retryOf || run.questionContinuation ||
+      run.threadRelation === 'fork' || run.threadRelation === 'side') return false
+  const { rows: [row] } = await query.query<{ approved: boolean }>(`SELECT EXISTS (
+    SELECT 1 FROM factory_attempts execution
+    JOIN factory_tasks task ON task.id=execution."taskId"
+    JOIN factory_spec_approvals approval ON approval."taskId"=task.id AND approval."userId"=task."userId"
+    WHERE execution."runId"=$1 AND execution.stage='execute' AND task."userId"=$2
+      AND task."workspaceId"=$3 AND task."issueId"=$4
+      AND approval."sourceEventId"::text=execution.output->>'requestEpoch'
+      AND approval.result#>>'{binding,taskId}'=task.id::text
+      AND approval.result#>>'{binding,attemptId}'=execution.id::text
+  ) AS approved`, [run.id, run.userId, run.workspaceId, run.issueId])
+  return row?.approved === true
+}
+
 type PreviousTaskSource = {
   runId: string
   state: string
