@@ -57,7 +57,10 @@ export class ScreenCaptures {
   }
 
   private async connect(workspaceId: string, sandboxId: string, signal?: AbortSignal): Promise<Sandbox | null> {
-    return this.runtime.connectComputer(workspaceId, sandboxId, signal).catch(() => null)
+    return this.runtime.connectComputer(workspaceId, sandboxId, signal).catch(() => {
+      // boundary-fallback: E2B sandbox connect failure maps to unavailable without leaking provider details
+      return null
+    })
   }
 
   /** Fence start/shot against workspace revocation, takeover and run end. */
@@ -108,7 +111,10 @@ export class ScreenCaptures {
       signal.throwIfAborted()
       if (!sandbox) return unavailable
       // Provider errors may carry request URLs or headers; never pass them on.
-      const bytes = await this.runtime.captureScreenshot(sandbox, target.display, crypto.randomUUID(), signal).catch(() => null)
+      const bytes = await this.runtime.captureScreenshot(sandbox, target.display, crypto.randomUUID(), signal).catch(() => {
+        // boundary-fallback: E2B screenshot errors may carry provider URLs or headers and map to uncertain outcome
+        return null
+      })
       signal.throwIfAborted()
       if (!bytes) return uncertain
       return { target, bytes }
@@ -191,7 +197,12 @@ export class ScreenCaptures {
     const sandbox = machine && bound && row.display ? await this.connect(bound.workspaceId, machine, signal) : null
     signal?.throwIfAborted()
     const steps = await recordingSteps(row.id)
-    const file = sandbox ? await this.runtime.stopScreenRecording(sandbox, row.display!, row.id, signal, steps).catch(() => null) : null
+    const file = sandbox
+      ? await this.runtime.stopScreenRecording(sandbox, row.display!, row.id, signal, steps).catch(() => {
+          // boundary-fallback: E2B stopScreenRecording failure marks recording failed and maps to unavailable
+          return null
+        })
+      : null
     signal?.throwIfAborted()
     if (!file) {
       await failRecording(row.id, sandbox ? 'Recording file missing' : 'Cloud computer gone')
@@ -205,7 +216,12 @@ export class ScreenCaptures {
    * keeps it, so no recording runs on with nobody to stop it.
    */
   async stopRunRecordings(runIds: readonly string[]) {
-    for (const row of await runRecordings(runIds)) await this.finalize(row).catch(() => undefined)
+    for (const row of await runRecordings(runIds)) {
+      await this.finalize(row).catch(() => {
+        // boundary-fallback: finalizing one ended run's recording must not abort cleanup of remaining runs
+        return undefined
+      })
+    }
   }
 }
 

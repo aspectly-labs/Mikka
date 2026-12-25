@@ -5,6 +5,7 @@ import { readBoundary } from '../swr/read-observer'
 
 export const LIVE_FALLBACK_MS = 60_000
 const HEARTBEAT_MS = 30_000
+const PRESENCE_TOKEN_RE = /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/
 type Timer = unknown
 export type LiveTicket = { url: string; protocol: string; expiresAt: number }
 export type LiveSocket = Pick<WebSocket, 'onopen' | 'onmessage' | 'onclose' | 'onerror' | 'readyState' | 'send' | 'close'>
@@ -46,6 +47,7 @@ type PresenceWatch = { id: string; proof: PresenceProof; coveredUntil: number | 
 type PendingRead = { at: number; after: number; unconditional: boolean; waits: { subscription: Subscription; key: string; rev: number }[] }
 const heldRevisions = (value: LiveSubscriptionOptions['revisions']) => new Map(Object.entries(value ?? {})
   .filter((entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isSafeInteger(entry[1]) && entry[1] > 0))
+const finiteObservation = (deadline: LiveSubscriptionOptions['deadline']) => Number.isFinite(deadline?.observation) ? deadline!.observation! : null
 
 /** One connection per mounted owner/workspace; repeated badges share each SWR read. */
 export class LiveChannel {
@@ -80,14 +82,11 @@ export class LiveChannel {
 
   constructor(private runtime: LiveRuntime) {}
 
-  private observe(observation: LiveObservation) {
-    try { this.runtime.observe?.(observation) } catch { /* analytics never changes a read */ }
-  }
+  private observe(observation: LiveObservation) { try { this.runtime.observe?.(observation) } catch { /* boundary-fallback: optional analytics observer must never disrupt WebSocket transport or reads */ } }
 
   keyConnected(key: string): boolean | undefined {
     const subscriptions = [...this.subscriptions].filter(subscription => subscription.keys.includes(key))
-    if (!subscriptions.length) return undefined
-    return this.connected && subscriptions.every(subscription => this.supported(subscription))
+    return subscriptions.length ? this.connected && subscriptions.every(subscription => this.supported(subscription)) : undefined
   }
 
   /** A routing hint may prepare this exact connection before any key exists.
@@ -107,25 +106,25 @@ export class LiveChannel {
     if (this.runtime.visible()) { this.fallback(); void this.connect() }
   }
 
+  private deadlineAt(deadline: LiveSubscriptionOptions['deadline']) { return deadline && Number.isFinite(deadline.afterMs) ? this.localNow() + Math.max(0, deadline.afterMs) : null }
+  private syncFallback() { if (this.allSupported()) this.clear('fallback'); else this.fallback() }
+
   subscribe(kind: LiveKind, id: string, keys: readonly string[], refresh: Subscription['refresh'], options: LiveSubscriptionOptions = {}): LiveSubscription {
     if (!LIVE_ID.test(id)) return Object.assign(() => {}, { update() {} })
-    const subscription: Subscription = { kind, id, keys, refresh, minIntervalMs: Math.max(0, options.minIntervalMs ?? 0),
-      deadlineAt: options.deadline && Number.isFinite(options.deadline.afterMs) ? this.localNow() + Math.max(0, options.deadline.afterMs) : null,
-      deadlineKey: options.deadline?.at ?? null,
-      deadlineObservation: Number.isFinite(options.deadline?.observation) ? options.deadline!.observation! : null,
-      timer: `deadline:${++this.nextDeadline}`, revisions: heldRevisions(options.revisions), presence: options.presence }
+    const subscription: Subscription = {
+      kind, id, keys, refresh, minIntervalMs: Math.max(0, options.minIntervalMs ?? 0),
+      deadlineAt: this.deadlineAt(options.deadline), deadlineKey: options.deadline?.at ?? null,
+      deadlineObservation: finiteObservation(options.deadline), timer: `deadline:${++this.nextDeadline}`,
+      revisions: heldRevisions(options.revisions), presence: options.presence,
+    }
     this.subscriptions.add(subscription)
     if (this.subscriptions.size === 1) this.start()
     if (this.connected && this.runtime.visible()) this.invalidate(kind, id, true, false, undefined,
       this.supported(subscription) && this.coverageAfter !== null
         ? Math.max(this.coverageAfter, this.invalidationAfter.get(kind) ?? 0) : undefined)
-    this.syncPresence()
-    this.fallback()
-    this.scheduleDeadline(subscription)
+    this.syncPresence(); this.fallback(); this.scheduleDeadline(subscription)
     const stop = () => {
-      this.subscriptions.delete(subscription)
-      this.clear(subscription.timer)
-      this.syncPresence()
+      this.subscriptions.delete(subscription); this.clear(subscription.timer); this.syncPresence()
       if (this.allSupported()) this.clear('fallback')
       if (!this.subscriptions.size) { this.clear('retry'); this.clear('fallback') }
       if (!this.subscriptions.size && !this.retainers.size) this.dispose()
@@ -138,12 +137,11 @@ export class LiveChannel {
       if (!this.subscriptions.has(subscription)) return
       subscription.minIntervalMs = Math.max(0, next.minIntervalMs ?? 0)
       subscription.presence = next.presence
-      this.syncPresence()
-      if (this.allSupported()) this.clear('fallback'); else this.fallback()
+      this.syncPresence(); this.syncFallback()
       // A revision only moves forward: an older response cannot reopen a covered push.
       for (const [key, rev] of heldRevisions(next.revisions)) if (rev > (subscription.revisions.get(key) ?? 0)) subscription.revisions.set(key, rev)
       const key = next.deadline?.at ?? null
-      const observation = Number.isFinite(next.deadline?.observation) ? next.deadline!.observation! : null
+      const observation = finiteObservation(next.deadline)
       if (key === subscription.deadlineKey) {
         const fresh = observation !== null && (subscription.deadlineObservation === null || observation > subscription.deadlineObservation)
         if (fresh) subscription.deadlineObservation = observation
@@ -152,30 +150,20 @@ export class LiveChannel {
         if (subscription.deadlineAt !== null || !fresh) return
       } else subscription.deadlineObservation = observation
       subscription.deadlineKey = key
-      subscription.deadlineAt = next.deadline && Number.isFinite(next.deadline.afterMs)
-        ? this.localNow() + Math.max(0, next.deadline.afterMs) : null
-      this.clear(subscription.timer)
-      this.scheduleDeadline(subscription)
+      subscription.deadlineAt = this.deadlineAt(next.deadline)
+      this.clear(subscription.timer); this.scheduleDeadline(subscription)
     } })
   }
 
+  private clearTimersAndPending() { for (const timer of this.timers.values()) this.runtime.cancel(timer); this.timers.clear(); this.pending.clear(); this.inFlight.clear(); this.flushAt = null }
+
   dispose() {
-    this.generation++
-    this.closeSocket()
-    for (const timer of this.timers.values()) this.runtime.cancel(timer)
-    this.timers.clear()
-    this.pending.clear()
-    this.lastRead.clear(); this.inFlight.clear(); this.flushAt = null
-    this.unwatch?.()
-    this.unwatch = null
-    this.subscriptions.clear()
-    this.retainers.clear()
+    this.generation++; this.closeSocket(); this.clearTimersAndPending()
+    this.lastRead.clear(); this.unwatch?.(); this.unwatch = null
+    this.subscriptions.clear(); this.retainers.clear()
   }
 
-  private clear(name: string) {
-    if (this.timers.has(name)) this.runtime.cancel(this.timers.get(name))
-    this.timers.delete(name)
-  }
+  private clear(name: string) { if (this.timers.has(name)) this.runtime.cancel(this.timers.get(name)); this.timers.delete(name) }
 
   private later(name: string, milliseconds: number, callback: () => void) {
     this.clear(name)
@@ -183,31 +171,23 @@ export class LiveChannel {
   }
 
   private closeSocket() {
-    this.connected = false
-    this.coverageAfter = null
-    this.invalidationAfter.clear()
-    this.capabilities.clear(); this.revisionKinds.clear()
-    this.presenceSupported = false
+    this.connected = false; this.coverageAfter = null; this.invalidationAfter.clear()
+    this.capabilities.clear(); this.revisionKinds.clear(); this.presenceSupported = false
     for (const watch of this.presenceWatches.values()) this.clear(`presence:${watch.id}`)
-    this.presenceWatches.clear()
-    this.controller?.abort()
-    this.controller = null
+    this.presenceWatches.clear(); this.controller?.abort(); this.controller = null
     this.clear('heartbeat'); this.clear('renew')
     const socket = this.socket
     this.socket = null
     if (socket) {
       this.observe({ event: 'socket', state: 'closed' })
       socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null
-      try { socket.close() } catch { /* the connection may already be closed */ }
+      try { socket.close() } catch { /* boundary-fallback: WebSocket.close() may throw if the socket is already closing or torn down */ }
     }
   }
 
   private visibilityChanged() {
     if (!this.runtime.visible()) {
-      this.generation++
-      this.closeSocket()
-      for (const timer of this.timers.values()) this.runtime.cancel(timer)
-      this.timers.clear(); this.pending.clear(); this.inFlight.clear(); this.flushAt = null
+      this.generation++; this.closeSocket(); this.clearTimersAndPending()
     } else if (this.subscriptions.size) {
       // A real hidden/offline interval has closed the socket and always reads.
       // Duplicate visible/online events on a healthy channel leave supported
@@ -228,8 +208,7 @@ export class LiveChannel {
     this.later(subscription.timer, Math.min(2_147_483_647, Math.max(0, subscription.deadlineAt - this.localNow())), () => {
       if (!this.subscriptions.has(subscription) || subscription.deadlineAt === null) return
       if (subscription.deadlineAt > this.localNow()) { this.scheduleDeadline(subscription); return }
-      subscription.deadlineAt = null
-      this.invalidate(subscription.kind, subscription.id, true)
+      subscription.deadlineAt = null; this.invalidate(subscription.kind, subscription.id, true)
     })
   }
 
@@ -269,45 +248,39 @@ export class LiveChannel {
   private flush() {
     if (!this.runtime.visible()) return
     for (const [key, read] of this.pending) {
-      const { at } = read
       // A key can outlive one of its consumers (e.g. the native badge and its
       // Board). Never let a departed consumer's refresh discard the obligation.
       const entity = [...this.subscriptions].find(subscription => subscription.keys.includes(key))
       if (!entity) { this.pending.delete(key); this.observe({ event: 'skipped', reason: 'unsubscribed', key }); continue }
       if (this.covered(read)) { this.pending.delete(key); this.skippedReads++; this.observe({ event: 'skipped', reason: 'covered', key }); continue }
-      if (this.inFlight.has(key) || at > this.localNow()) continue
-      this.pending.delete(key)
-      this.lastRead.set(key, this.localNow())
+      if (this.inFlight.has(key) || read.at > this.localNow()) continue
+      this.pending.delete(key); this.lastRead.set(key, this.localNow())
       const request = Symbol()
       this.inFlight.set(key, request)
       this.observe({ event: 'read', key, kind: entity.kind, id: entity.id })
       const settled = () => {
         if (this.inFlight.get(key) !== request) return
-        this.inFlight.delete(key)
         // A notification during a read is still dirty: deliver one trailing read.
-        this.scheduleFlush()
+        this.inFlight.delete(key); this.scheduleFlush()
       }
       // A completed SWR read can precede this flush. Preserve every active
       // consumer's higher revision even if that read replaced the cache first.
-      const held = [...this.subscriptions].flatMap(subscription => {
+      const requirements = [...read.waits, ...[...this.subscriptions].flatMap(subscription => {
         const rev = subscription.revisions.get(key)
         return subscription.keys.includes(key) && rev !== undefined ? [{ subscription, rev }] : []
-      })
-      const requirements = [...read.waits, ...held]
+      })]
       const required = requirements.length ? requirements.reduce<LiveRevisions>((revisions, { subscription, rev }) => {
         const ref = liveRevisionKey(subscription.kind, subscription.id.toLowerCase())
         revisions[ref] = Math.max(revisions[ref] ?? 0, rev)
         return revisions
       }, {}) : undefined
-      try { Promise.resolve(entity.refresh(key, required, !read.unconditional, read.after)).catch(() => {}).finally(settled) }
+      try { Promise.resolve(entity.refresh(key, required, !read.unconditional, read.after)).catch(/* boundary-fallback: SWR owns refresh read errors; suppress unhandled rejection */ () => {}).finally(settled) }
       catch { settled() } // SWR owns read errors.
     }
     this.scheduleFlush()
   }
 
-  private allSupported() {
-    return this.connected && [...this.subscriptions].every(subscription => this.supported(subscription))
-  }
+  private allSupported() { return this.connected && [...this.subscriptions].every(subscription => this.supported(subscription)) }
 
   private supported(subscription: Subscription) {
     if (!this.capabilities.has(subscription.kind)) return false
@@ -329,12 +302,11 @@ export class LiveChannel {
     const wanted = new Map<string, PresenceProof>()
     for (const { presence } of this.subscriptions) {
       if (!presence || typeof presence.token !== 'string' || presence.token.length > PRESENCE_MAX_TOKEN_BYTES
-        || !/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(presence.token) || !Number.isSafeInteger(presence.expiresAt) || presence.expiresAt <= this.runtime.now()) continue
+        || !PRESENCE_TOKEN_RE.test(presence.token) || !Number.isSafeInteger(presence.expiresAt) || presence.expiresAt <= this.runtime.now()) continue
       wanted.set(presence.token, presence)
     }
     for (const [token, watch] of this.presenceWatches) if (!wanted.has(token)) {
-      this.presenceWatches.delete(token)
-      this.clear(`presence:${watch.id}`)
+      this.presenceWatches.delete(token); this.clear(`presence:${watch.id}`)
       if (!this.sendPresence({ type: 'presence_unwatch', id: watch.id })) return
     }
     for (const [token, proof] of wanted) {
@@ -352,30 +324,25 @@ export class LiveChannel {
     this.later(`presence:${watch.id}`, Math.max(0, expiresAt - this.runtime.now()), () => {
       if (this.presenceWatches.get(watch.proof.token) !== watch) return
       watch.coveredUntil = null; watch.unavailable = true
-      this.sendPresence({ type: 'presence_unwatch', id: watch.id })
-      this.fallback()
+      this.sendPresence({ type: 'presence_unwatch', id: watch.id }); this.fallback()
     })
   }
 
   private receivePresence(value: unknown) {
     const reply = presenceReply(value)
     if (!reply) return false
-    if (reply.type === 'presence_ready') {
-      this.presenceSupported = true
-      this.syncPresence()
-    } else {
+    if (reply.type === 'presence_ready') { this.presenceSupported = true; this.syncPresence() }
+    else {
       const watch = [...this.presenceWatches.values()].find(item => item.id === reply.id)
       if (!this.presenceSupported || !watch) return true
       if (reply.type === 'presence_unavailable') {
-        watch.coveredUntil = null; watch.unavailable = true
-        this.clear(`presence:${watch.id}`)
+        watch.coveredUntil = null; watch.unavailable = true; this.clear(`presence:${watch.id}`)
       } else if (!watch.unavailable && reply.expiresAt > this.runtime.now() && reply.expiresAt <= watch.proof.expiresAt) {
         watch.coveredUntil = this.localNow() + reply.expiresAt - this.runtime.now()
-        this.coverageAfter = readBoundary()
-        this.expirePresence(watch, reply.expiresAt)
+        this.coverageAfter = readBoundary(); this.expirePresence(watch, reply.expiresAt)
       }
     }
-    if (this.allSupported()) this.clear('fallback'); else this.fallback()
+    this.syncFallback()
     return true
   }
 
@@ -386,8 +353,7 @@ export class LiveChannel {
 
   private disconnected(generation: number, delay = this.retryMs) {
     if (generation !== this.generation) return
-    this.generation++
-    this.closeSocket()
+    this.generation++; this.closeSocket()
     if (!this.runtime.visible() || !this.subscriptions.size) return
     this.fallback()
     this.later('retry', delay, () => { void this.connect() })
@@ -408,6 +374,38 @@ export class LiveChannel {
     })
   }
 
+  private handleMessage(generation: number, data: unknown) {
+    if (generation !== this.generation || !this.runtime.visible()) return
+    if (data === 'pong') {
+      this.pong = true
+      // Report the round trip this pong closes. Read-only: `pong`, the
+      // heartbeat cadence and every reconnect decision stay as they were.
+      const sentAt = this.pingSentAt; this.pingSentAt = null
+      const now = this.runtime.monotonicNow?.()
+      // A runtime without a monotonic clock reports no figure instead of
+      // measuring across a clock that can jump.
+      if (sentAt !== null && now !== undefined) this.observe({ event: 'received', rttMs: Math.max(0, Math.round(now - sentAt)) })
+      return
+    }
+    if (typeof data !== 'string' || data.length > 2_048) return
+    let parsed: unknown
+    try { parsed = JSON.parse(data) } catch { /* boundary-fallback: malformed WebSocket JSON frame is ignored so fallback polling stays intact */ return }
+    if (this.receivePresence(parsed)) return
+    const readiness = liveReadiness(parsed)
+    if (readiness) {
+      this.observe({ event: 'socket', state: 'ready' }); this.coverageAfter = readBoundary()
+      this.capabilities = new Set(readiness.kinds); this.revisionKinds = new Set(readiness.revisions)
+      this.syncFallback(); return
+    }
+    if (data.length > 256) return
+    const value = liveInvalidation(parsed, this.revisionKinds.size > 0)
+    if (value) {
+      this.observe({ event: 'received', kind: value.kind, id: value.id, rev: value.rev })
+      const after = readBoundary(); this.invalidationAfter.set(value.kind, after)
+      this.invalidate(value.kind, value.id, false, false, value.rev !== undefined && this.revisionKinds.has(value.kind) ? value.rev : undefined, after)
+    } else this.observe({ event: 'skipped', reason: 'invalid' })
+  }
+
   private async connect() {
     if (!this.runtime.visible() || !this.subscriptions.size && !this.retainers.size || this.connected || this.controller) return
     this.clear('retry')
@@ -420,61 +418,21 @@ export class LiveChannel {
       if (!ticket || ticket.expiresAt <= this.runtime.now()) { this.disconnected(generation, LIVE_FALLBACK_MS); return }
       // Ask for revisions. An older Worker ignores the parameter and answers version 1.
       const url = new URL(ticket.url)
-      url.searchParams.set(LIVE_REVISION_PARAM, '1')
-      url.searchParams.set(LIVE_PRESENCE_PARAM, '1')
+      url.searchParams.set(LIVE_REVISION_PARAM, '1'); url.searchParams.set(LIVE_PRESENCE_PARAM, '1')
       const socket = this.socket = this.runtime.socket({ ...ticket, url: url.href })
       socket.onopen = () => {
         if (generation !== this.generation) return
         this.connected = true; this.retryMs = 1_000; this.pong = true
         this.observe({ event: 'socket', state: 'open' })
         // An open socket/pong is not evidence that this Worker supports a new kind.
-        this.fallback()
-        this.invalidate() // Covers changes committed while the connection was opening.
+        this.fallback(); this.invalidate() // Covers changes committed while the connection was opening.
         this.heartbeat(generation)
         this.later('renew', Math.max(1, ticket.expiresAt - this.runtime.now()), () => this.disconnected(generation, 0))
       }
-      socket.onmessage = message => {
-        if (generation !== this.generation || !this.runtime.visible()) return
-        if (message.data === 'pong') {
-          this.pong = true
-          // Report the round trip this pong closes. Read-only: `pong`, the
-          // heartbeat cadence and every reconnect decision stay as they were.
-          const sentAt = this.pingSentAt
-          this.pingSentAt = null
-          const now = this.runtime.monotonicNow?.()
-          // A runtime without a monotonic clock reports no figure instead of
-          // measuring across a clock that can jump.
-          if (sentAt !== null && now !== undefined) this.observe({ event: 'received', rttMs: Math.max(0, Math.round(now - sentAt)) })
-          return
-        }
-        if (typeof message.data !== 'string' || message.data.length > 2_048) return
-        try {
-          const parsed: unknown = JSON.parse(message.data)
-          if (this.receivePresence(parsed)) return
-          const readiness = liveReadiness(parsed)
-          if (readiness) {
-            this.observe({ event: 'socket', state: 'ready' })
-            this.coverageAfter = readBoundary()
-            this.capabilities = new Set(readiness.kinds)
-            this.revisionKinds = new Set(readiness.revisions)
-            if (this.allSupported()) this.clear('fallback'); else this.fallback()
-            return
-          }
-          if (message.data.length > 256) return
-          const value = liveInvalidation(parsed, this.revisionKinds.size > 0)
-          if (value) {
-            this.observe({ event: 'received', kind: value.kind, id: value.id, rev: value.rev })
-            const after = readBoundary()
-            this.invalidationAfter.set(value.kind, after)
-            this.invalidate(value.kind, value.id, false, false, value.rev !== undefined && this.revisionKinds.has(value.kind) ? value.rev : undefined, after)
-          } else this.observe({ event: 'skipped', reason: 'invalid' })
-        } catch { /* malformed keys/capabilities cannot trigger reads or disable fallback */ }
-      }
+      socket.onmessage = message => this.handleMessage(generation, message.data)
       socket.onclose = socket.onerror = () => this.disconnected(generation)
       // Bound a connection that never reaches open/close, including a dead proxy.
       this.later('renew', 15_000, () => { if (!this.connected) this.disconnected(generation) })
-    } catch {
-      this.disconnected(generation)
-    }
+    } catch { this.disconnected(generation) }
   }
 }

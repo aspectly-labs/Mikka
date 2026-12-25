@@ -1,26 +1,24 @@
-import type { RunAgentProfile } from '@/lib/agent-runs'
-import { DEFAULT_PROFILE_MARK, resolveProfileMark } from '@/lib/factory/agent-profile-mark'
-import { agentProfileSkillSource } from '@/lib/factory/agent-profile-skills'
-import { profileSkillRunReportSchema } from '@mikka/protocol/skill'
-import { causeFields } from '@mikka/protocol/coded-error'
 import 'server-only'
-import { z } from 'zod'
-import { createHash, randomBytes } from 'node:crypto'
-import { and, asc, eq, getTableColumns, inArray, isNull, lt, sql } from 'drizzle-orm'
-import { jsonbPath, jsonbSafeBool } from '../primitives/jsonb-predicates'
+import { createHash } from 'node:crypto'
+import { and, asc, eq, inArray, isNull, lt, sql } from 'drizzle-orm'
+import { causeFields } from '@mikka/protocol/coded-error'
 import {
   CAPTURE_EXTENSIONS, CAPTURE_MAX_BYTES, RECORDING_MAX_SECONDS, captureKind, captureProblem, cleanCaptureTitle, recordingStep, sniffCaptureType,
   type CaptureContentType, type CaptureSource, type CaptureUploadRequest, type CaptureUploadResponse, type CaptureView, type RecordingStep,
 } from '@mikka/protocol/capture'
 import { withAccountWrite } from '@/lib/account/write-guard'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
-import { agentRuns, runCaptureShares, runCaptureSteps, runCaptures, users } from '@/lib/db/schema'
+import { agentRuns, runCaptureSteps, runCaptures } from '@/lib/db/schema'
 import { artifactStorage, deleteArtifactObject, getArtifactObjectBytes, headArtifactObject, ObjectStorageReadError, presignArtifactPut, putArtifactObject, type ArtifactObjectHead } from '@/lib/artifacts/storage'
 import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
-import { executionIdentitySchema } from '@/lib/execution-identity'
-import { modelRoutingEvidenceSchema } from '@/lib/thread-execution-identity-view'
-import { runSkillPrompt } from '@mikka/protocol/run'
 import { taskActivityChanged } from '@/lib/factory/activity-live'
+import { captureView, createCaptureReads, createCaptureShare, revokeCaptureShares } from './capture-reads'
+
+export { captureView, createCaptureShare, revokeCaptureShares }
+export const { readCapture, runEvidence, sharedCapture } = createCaptureReads({
+  getObjectBytes: getArtifactObjectBytes,
+  runSubmissions: runArtifactSubmissions,
+})
 
 // Screenshots and screen recordings in Neon (whose, which run, share links)
 // with their files in the artifacts bucket. Every read is scoped to the run's
@@ -44,8 +42,11 @@ const storageKey = (owner: CaptureOwner, id: string, contentType: CaptureContent
 
 type Row = typeof runCaptures.$inferSelect
 
-export function captureView(row: Pick<Row, 'id' | 'kind' | 'contentType' | 'title' | 'size' | 'durationMs' | 'source' | 'createdAt'>): CaptureView {
-  return { id: row.id, kind: row.kind, contentType: row.contentType, title: row.title, size: row.size ?? 0, durationMs: row.durationMs ?? null, source: row.source, createdAt: row.createdAt.toISOString() }
+function stepRows(captureId: string, userId: string, steps: readonly RecordingStep[]) {
+  return steps.map(step => ({
+    id: crypto.randomUUID(), captureId, userId,
+    atMs: step.atMs, durationMs: step.durationMs ?? null, label: cleanCaptureTitle(step.label), source: step.source,
+  }))
 }
 
 /** Puts checked bytes where files go and returns the columns that point at them. */
@@ -87,7 +88,16 @@ async function dropStaleUploads(owner: CaptureOwner) {
   const stale = await db.update(runCaptures).set({ status: 'failed', error: 'Upload not completed in time', inlineContent: null, updatedAt: new Date() })
     .where(and(eq(runCaptures.runId, owner.runId), eq(runCaptures.userId, owner.userId), eq(runCaptures.status, 'uploading'), lt(runCaptures.expiresAt, new Date())))
     .returning({ storageKey: runCaptures.storageKey })
-  if (artifactStorage() === 'r2') for (const row of stale) if (row.storageKey) await deleteArtifactObject(row.storageKey).catch(() => undefined)
+  if (artifactStorage() === 'r2') {
+    for (const row of stale) {
+      if (row.storageKey) {
+        await deleteArtifactObject(row.storageKey).catch(() => {
+          // boundary-fallback: best-effort R2 delete of expired staging object; bucket lifecycle handles retries
+          return undefined
+        })
+      }
+    }
+  }
 }
 
 /** Reserves a capture for a file the daemon is about to send and says where to send it. */
@@ -125,10 +135,7 @@ async function writableBeginUpload(owner: CaptureOwner, input: CaptureUploadRequ
       storageKey: key, size: input.size, sha256: input.sha256, durationMs: input.durationMs ?? null, expiresAt,
     }).onConflictDoNothing().returning({ id: runCaptures.id })
     if (!inserted.length) return 'conflict' as const
-    if (input.steps?.length) await tx.insert(runCaptureSteps).values(input.steps.map(step => ({
-      id: crypto.randomUUID(), captureId: id, userId: owner.userId,
-      atMs: step.atMs, durationMs: step.durationMs ?? null, label: cleanCaptureTitle(step.label), source: step.source,
-    })))
+    if (input.steps?.length) await tx.insert(runCaptureSteps).values(stepRows(id, owner.userId, input.steps))
     return null
   })
   if (reserved) return { error: reserved, message: reserved === 'conflict' ? 'Too many uploads in progress for this run.' : 'Run is no longer accepting uploads.' }
@@ -189,11 +196,9 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const [row] = await db.select().from(runCaptures).where(and(ownedUpload, unexpired,
     inArray(runCaptures.status, ['uploading', 'ready']))).limit(1)
   if (row?.status === 'ready') return captureView(row)
-  if (!row?.storageKey || !row.expiresAt || row.expiresAt.getTime() <= Date.now()) {
+  if (!row?.storageKey || !row.expiresAt || row.expiresAt.getTime() <= Date.now() || !row.size) {
     return { error: 'not_found', message: 'No open upload with that id for this run.' }
   }
-  // A reservation without an announced size could never be checked.
-  if (!row.size) return { error: 'not_found', message: 'No open upload with that id for this run.' }
   const stagingKey = row.storageKey
 
   // Only a lost conditional update needs a fresh read of the other writer's result.
@@ -205,7 +210,12 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const failUpload = async (problem: string): Promise<CaptureView | CaptureError> => {
     const failed = await db.update(runCaptures).set({ status: 'failed', error: problem, inlineContent: null, updatedAt: new Date() })
       .where(and(eq(runCaptures.id, row.id), eq(runCaptures.status, 'uploading'))).returning({ id: runCaptures.id })
-    if (storage === 'r2' && failed.length) await deleteArtifactObject(stagingKey).catch(() => undefined)
+    if (storage === 'r2' && failed.length) {
+      await deleteArtifactObject(stagingKey).catch(() => {
+        // boundary-fallback: best-effort R2 delete of rejected staging object; bucket lifecycle handles retries
+        return undefined
+      })
+    }
     if (!failed.length) {
       const winner = await readyUpload()
       if (winner) return captureView(winner)
@@ -253,7 +263,10 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   if (storage === 'r2') {
     // The upload URL may still recreate its staging object until it expires.
     // Its eventual cleanup requires an object-storage lifecycle rule.
-    await deleteArtifactObject(ready ? stagingKey : verifiedKey).catch(() => undefined)
+    await deleteArtifactObject(ready ? stagingKey : verifiedKey).catch(() => {
+      // boundary-fallback: best-effort R2 staging or loser cleanup after commit; bucket lifecycle handles retries
+      return undefined
+    })
   }
   if (ready) { taskActivityChanged(db, owner.runId); return captureView(ready) }
   const winner = await readyUpload()
@@ -359,7 +372,12 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
   const cleanup = async () => {
     // An interrupted PUT may already have stored this unique object. Cleanup
     // gets its own short budget so failure can still commit before DB expiry.
-    if (artifactStorage() === 'r2') await deleteArtifactObject(storageKey(row, fileId, 'video/mp4'), AbortSignal.timeout(5_000)).catch(() => undefined)
+    if (artifactStorage() === 'r2') {
+      await deleteArtifactObject(storageKey(row, fileId, 'video/mp4'), AbortSignal.timeout(5_000)).catch(() => {
+        // boundary-fallback: best-effort R2 orphan cleanup on failed recording must not mask original error
+        return undefined
+      })
+    }
   }
   let ready: Row | null
   try {
@@ -371,14 +389,12 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
       if (!saved) return null
       if (input.steps !== undefined) {
         await tx.delete(runCaptureSteps).where(and(eq(runCaptureSteps.captureId, row.id), eq(runCaptureSteps.userId, row.userId)))
-        if (input.steps.length) await tx.insert(runCaptureSteps).values(input.steps.map(step => ({
-          id: crypto.randomUUID(), captureId: row.id, userId: row.userId, atMs: step.atMs,
-          durationMs: step.durationMs ?? null, label: cleanCaptureTitle(step.label), source: step.source,
-        })))
+        if (input.steps.length) await tx.insert(runCaptureSteps).values(stepRows(row.id, row.userId, input.steps))
       }
       signal?.throwIfAborted()
       return saved
-  }) } catch (error) {
+    })
+  } catch (error) {
     await cleanup()
     throw error
   }
@@ -390,165 +406,6 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
 export async function failRecording(id: string, error: string) {
   await db.update(runCaptures).set({ status: 'failed', error: error.slice(0, 500), updatedAt: new Date() })
     .where(and(eq(runCaptures.id, id), eq(runCaptures.status, 'recording')))
-}
-
-// --- Reads ----------------------------------------------------------------------
-
-/**
- * What a run produced, for the acceptance view: its ready captures and the
- * documents it handed over, oldest first. Null when the run is not the
- * person's own.
- */
-export async function runEvidence(userId: string, runId: string) {
-  const [run] = await db.select({ id: agentRuns.id, status: agentRuns.status, issueId: agentRuns.issueId, botId: agentRuns.botId,
-    // Evidence-only entry provenance (lib/run-origin.ts): owner-only acceptance
-    // reads may see it; lists, chat, events, logs and analytics never do.
-    origin: agentRuns.origin, originRef: agentRuns.originRef,
-    harness: sql<string | null>`${agentRuns.agentDefinition}->>'harness'`,
-    model: sql<string | null>`${agentRuns.agentDefinition}->>'model'`,
-    executionIdentity: sql<unknown>`${agentRuns.agentDefinition}->'executionIdentity'`,
-    modelRouting: sql<unknown>`${agentRuns.agentDefinition}->'modelDispatch'->'routing'`,
-    // The model followed the dispatching chat's own (decision 2026-11-15-1630); null when someone named it or on older runs.
-    modelFollowed: jsonbSafeBool(jsonbPath(agentRuns.agentDefinition, 'modelDispatch'), 'followed'),
-    // What the prompt carried of the run's skills; a body it only deferred is
-    // shown beside the run so the person knows a skill waited on a file read.
-    skillPrompt: sql<unknown>`${agentRuns.report}->'skillPrompt'`,
-    // The mark is presentation, not part of the frozen receipt: the Profile's current one, else derived from the frozen public summary.
-    agentProfile: sql<RunAgentProfileMarkRow | null>`case when ${agentRuns.agentDefinition}->'agentProfile' is null then null else jsonb_build_object(
-      'profileId',${agentRuns.agentDefinition}->'agentProfile'->'profileId','name',${agentRuns.agentDefinition}->'agentProfile'->'name',
-      'version',${agentRuns.agentDefinition}->'agentProfile'->'version','digest',${agentRuns.agentDefinition}->'agentProfile'->'digest',
-      'source',${agentRuns.agentDefinition}->'agentProfile'->'source','reason',${agentRuns.agentDefinition}->'agentProfile'->'reason',
-      'roles',${agentRuns.agentDefinition}->'agentProfile'->'definition'->'roles','description',${agentRuns.agentDefinition}->'agentProfile'->'definition'->'description',
-      'icon',(select p.icon from factory_agent_profiles p where p.id::text=${agentRuns.agentDefinition}->'agentProfile'->>'profileId' and p."ownerId"=${agentRuns.userId}),
-      'color',(select p.color from factory_agent_profiles p where p.id::text=${agentRuns.agentDefinition}->'agentProfile'->>'profileId' and p."ownerId"=${agentRuns.userId})) end`,
-    // Only frozen, non-secret references: the pinned bodies stay out of this
-    // response. `loadedSkills` comes from the daemon's own load receipts.
-    agentSkills: sql<unknown>`case when jsonb_typeof(${agentRuns.agentDefinition}->'agentProfile'->'skills')='array' then (
-      select coalesce(jsonb_agg(jsonb_build_object('id',skill->>'id','name',skill->>'name','version',skill->'version','digest',skill->>'digest')),'[]'::jsonb)
-      from jsonb_array_elements(${agentRuns.agentDefinition}->'agentProfile'->'skills') skill) else '[]'::jsonb end`,
-    profileSkillReport: sql<unknown>`${agentRuns.report}->'profileSkills'`,
-    credentialType: sql<'subscription' | 'api_key' | 'unknown'>`CASE WHEN ${agentRuns.agentDefinition}->'apiKey' IS NOT NULL AND ${agentRuns.agentDefinition}->'apiKey'<>'null'::jsonb THEN 'api_key' WHEN ${agentRuns.agentDefinition}->'subscription' IS NOT NULL AND ${agentRuns.agentDefinition}->'subscription'<>'null'::jsonb THEN 'subscription' ELSE 'unknown' END`,
-    subscriptionRoute: sql<string | null>`${agentRuns.agentDefinition}->'subscription'->>'route'` })
-    .from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId))).limit(1)
-  if (!run) return null
-  // This is the frozen provenance of completed work, not a live resource
-  // authorization check. Schema projection strips private/unknown fields.
-  const identity = executionIdentitySchema.safeParse(run.executionIdentity)
-  const routing = modelRoutingEvidenceSchema.safeParse(run.modelRouting)
-  // Names for the identity's references, so the owner reads people and machines, not IDs.
-  const labels = identity.success ? await (await import('@/lib/execution-identity-labels')).executionIdentityLabels(pool, (await import('@/lib/workspace-db')).workspacePool, userId, identity.data) : null
-  const captures = await db.select({
-    id: runCaptures.id, kind: runCaptures.kind, contentType: runCaptures.contentType, title: runCaptures.title,
-    size: runCaptures.size, durationMs: runCaptures.durationMs, source: runCaptures.source, createdAt: runCaptures.createdAt,
-  }).from(runCaptures)
-    .where(and(eq(runCaptures.runId, runId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).orderBy(asc(runCaptures.createdAt))
-  const documents = await runArtifactSubmissions(pool, userId, [runId])
-  const recording = await db.select({ id: runCaptures.id }).from(runCaptures)
-    .where(and(eq(runCaptures.runId, runId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'recording'))).limit(1)
-  // `skillPrompt` is dropped here and re-added parsed below, so the response
-  // never carries the raw report value.
-  const { agentSkills, profileSkillReport, skillPrompt: rawSkillPrompt, ...runView } = run
-  const skills = runSkillPrompt.safeParse(rawSkillPrompt)
-  return {
-    run: { ...runView, agentProfile: profileWithMark(run.agentProfile),
-      configuredSkills: configuredSkillRefs(agentSkills), loadedSkills: loadedSkillRefs(profileSkillReport),
-      executionIdentity: identity.success ? identity.data : null, labels, modelRouting: routing.success ? routing.data : null,
-      // Workspace skills this prompt inlined or deferred, distinct from the
-      // Profile Skills above that the agent loads on demand.
-      skillPrompt: skills.success ? skills.data : null },
-    recording: recording.length > 0,
-    captures: captures.map(captureView),
-    artifacts: documents.map(document => ({ ...document, createdAt: document.createdAt.toISOString() })),
-  }
-}
-
-const frozenSkillRef = z.object({
-  id: z.string().min(1).max(160), name: z.string().min(1).max(80),
-  version: z.number().int().positive().nullable().optional(), digest: z.string().max(64).nullable().optional(),
-})
-/** What the Profile selected, without its pinned body or any private path. */
-function configuredSkillRefs(raw: unknown) {
-  const parsed = z.array(frozenSkillRef).max(24).safeParse(raw)
-  if (!parsed.success) return []
-  return parsed.data.slice(0, 12).map(skill => ({ id: skill.id, name: skill.name, version: skill.version ?? null,
-    digest: skill.digest ?? null, source: agentProfileSkillSource(skill.id) }))
-}
-/** The daemon-reported loads only; assigned is never reported as used. */
-function loadedSkillRefs(raw: unknown) {
-  const parsed = profileSkillRunReportSchema.safeParse(raw)
-  return parsed.success ? parsed.data.loaded : []
-}
-
-type RunAgentProfileMarkRow = RunAgentProfile & { roles?: unknown; description?: unknown; icon?: unknown; color?: unknown }
-function profileWithMark(row: RunAgentProfileMarkRow | null) {
-  if (!row) return null
-  const { roles, description, icon, color, ...profile } = row
-  const mark = profile.profileId === 'default' ? DEFAULT_PROFILE_MARK : resolveProfileMark({
-    name: typeof profile.name === 'string' ? profile.name : '',
-    roles: Array.isArray(roles) ? roles.filter((role): role is string => typeof role === 'string') : [],
-    description: typeof description === 'string' ? description : '',
-  }, { icon, color })
-  return { ...profile, ...mark }
-}
-
-async function fileOf(row: Pick<Row, 'storageKey' | 'inlineContent'>): Promise<Uint8Array<ArrayBuffer> | null> {
-  if (row.inlineContent) return new Uint8Array(row.inlineContent)
-  return row.storageKey ? await getArtifactObjectBytes(row.storageKey) : null
-}
-
-/** The person's ready capture with its bytes. */
-export async function readCapture(userId: string, captureId: string) {
-  const [row] = await db.select().from(runCaptures)
-    .where(and(eq(runCaptures.id, captureId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).limit(1)
-  if (!row) return null
-  const bytes = await fileOf(row)
-  return bytes ? { ...captureView(row), bytes } : null
-}
-
-// --- Share links, as artifact shares ----------------------------------------------
-
-const SHARE_PREFIX = 'mkc_'
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
-
-/** A new link anyone can open; returns the token once. */
-export async function createCaptureShare(userId: string, captureId: string): Promise<{ token: string } | null> {
-  const [row] = await db.select({ id: runCaptures.id }).from(runCaptures)
-    .where(and(eq(runCaptures.id, captureId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).limit(1)
-  if (!row) return null
-  const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
-  await db.insert(runCaptureShares).values({ id: crypto.randomUUID(), captureId, tokenHash: hashToken(token), createdBy: userId })
-  return { token }
-}
-
-/** Ends every live link to the capture. */
-export async function revokeCaptureShares(userId: string, captureId: string): Promise<number> {
-  const revoked = await db.update(runCaptureShares).set({ revokedAt: new Date() })
-    .where(and(eq(runCaptureShares.captureId, captureId), isNull(runCaptureShares.revokedAt), sql`exists (select 1 from ${runCaptures} where ${runCaptures.id} = ${runCaptureShares.captureId} and ${runCaptures.userId} = ${userId})`))
-    .returning({ id: runCaptureShares.id })
-  return revoked.length
-}
-
-/** The capture a live share token opens. */
-export async function sharedCapture(token: string) {
-  if (!token.startsWith(SHARE_PREFIX)) return null
-  // A deleted account cannot leave an anonymous back door: the same rule
-  // artifacts apply (lib/artifacts/store.ts). Captures are owned by the person,
-  // not by a workspace — `run_captures` has no workspaceId and its userId has
-  // no foreign key — so the owner signal is the account row itself, not
-  // workspace membership (a Personal-workspace owner has no membership row at
-  // all). The deletion guard is checked too: it exists from the moment a
-  // deletion is requested, before the `user` row goes. Both ride in this
-  // statement so share authority and ready media stay one read.
-  const [row] = await db.select(getTableColumns(runCaptures)).from(runCaptureShares)
-    .innerJoin(runCaptures, eq(runCaptures.id, runCaptureShares.captureId))
-    .where(and(
-      eq(runCaptureShares.tokenHash, hashToken(token)), isNull(runCaptureShares.revokedAt), eq(runCaptures.status, 'ready'),
-      sql`exists (select 1 from ${users} where ${users.id} = ${runCaptures.userId})`,
-      sql`not exists (select 1 from "account_deletion_guards" where "subjectId" = ${runCaptures.userId})`,
-    )).limit(1)
-  if (!row) return null
-  const bytes = await fileOf(row)
-  return bytes ? { ...captureView(row), bytes } : null
 }
 
 /** Ids of the run's recordings still going, for cleanup when the run ends. */

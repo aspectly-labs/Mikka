@@ -23,8 +23,8 @@ export type PublicationEvidence = z.infer<typeof publicationEvidenceSchema>
 
 /** Public capture links use only the existing revocable share route. */
 export function publicCaptureToken(value: string, env: Readonly<Record<string, string | undefined>> = runtimeEnv()) {
-  let url: URL
-  try { url = new URL(value) } catch { return null }
+  const url = URL.parse(value)
+  if (!url) return null
   const loopback = isLoopbackHost(url.hostname, { allowSubdomain: true }) || url.hostname.endsWith(`.${LOCALHOST_HOSTNAME}`) || url.hostname.startsWith('[')
     || /^\d+(?:\.\d+){3}$/.test(url.hostname)
   const localFixture = loopback && url.protocol === 'http:' && localTestAccountsMode(env)
