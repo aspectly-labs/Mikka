@@ -1,8 +1,8 @@
 import { z } from 'zod'
 import type { IssueReader } from '@/lib/issue-visibility'
 
-export const optionRefSchema = z.object({ decisionId: z.uuid(), optionId: z.string().min(1).max(80) }).strict()
-export const decisionOptionSchema = z.object({
+const optionRefSchema = z.object({ decisionId: z.uuid(), optionId: z.string().min(1).max(80) }).strict()
+const decisionOptionSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/),
   title: z.string().trim().min(1).max(200),
   disposition: z.enum(['selected', 'rejected', 'abandoned', 'retained']),
