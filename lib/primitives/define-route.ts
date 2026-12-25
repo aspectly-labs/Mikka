@@ -47,6 +47,13 @@ export const REQUEST_ID_HEADER = 'X-Request-Id' as const
 export const API_VERSION_HEADER = 'X-Mikka-Api-Version' as const
 export const API_FLOOR_HEADER = 'X-Mikka-Api-Floor' as const
 export const IDEMPOTENCY_KEY_HEADER = 'Idempotency-Key' as const
+const DEPRECATION_HEADER = 'Deprecation' as const
+const MIKKA_DEPRECATED_HEADER = 'X-Mikka-Deprecated' as const
+const SUNSET_HEADER = 'Sunset' as const
+export const LEGACY_PROJECT_API_DEPRECATION = Object.freeze({
+  id: 'legacy-project-api',
+  sunset: '2027-03-01',
+})
 export const DEFAULT_MAX_BODY_BYTES = 262_144
 
 export type SessionAuthMode = 'session' | 'mobile-or-session' | 'human-session-only'
@@ -55,6 +62,7 @@ export type RouteAuthMode = (typeof ROUTE_AUTH_MODES)[number]
 export type RouteOriginPolicy = (typeof ROUTE_ORIGIN_POLICIES)[number]
 export type RouteWorkspacePolicy = (typeof ROUTE_WORKSPACE_POLICIES)[number]
 type RouteIdempotencyPolicy = (typeof ROUTE_IDEMPOTENCY_POLICIES)[number]
+type RouteDeprecationPolicy = Readonly<{ id: string; sunset: string }>
 
 type RouteErrorOptions = {
   requestId?: string
@@ -124,6 +132,8 @@ type RouteSpecBase<
   maxBodyBytes?: number
   /** First-class Stripe-style `Idempotency-Key` header validation and response echo policy. */
   idempotency?: Idempotency
+  /** Optional Stripe-style deprecation policy; attaches `Deprecation`, `X-Mikka-Deprecated`, and `Sunset` headers. */
+  deprecated?: RouteDeprecationPolicy
   /** Optional extractor for routes whose target workspace ID comes from URL params or query string. */
   workspaceId?: (input: { request: Request; params: P }) => string | null | undefined
   /**
@@ -340,9 +350,35 @@ function parseIdempotencyKeyHeader(
   return { ok: true, value: raw }
 }
 
+function hasHeaderControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+function parseIsoCalendarSunsetDate(sunset: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(sunset)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null
+  const date = new Date(Date.UTC(year, month - 1, day, 0, 0, 0))
+  if (
+    date.getUTCFullYear() !== year
+    || date.getUTCMonth() !== month - 1
+    || date.getUTCDate() !== day
+  ) {
+    return null
+  }
+  return date
+}
+
 function attachStripeResponseHeaders(
   response: Response,
-  meta: { requestId: string; idempotencyKey?: string },
+  meta: { requestId: string; idempotencyKey?: string; deprecated?: RouteDeprecationPolicy },
 ): Response {
   const apply = (headers: Headers) => {
     if (!headers.has(REQUEST_ID_HEADER)) {
@@ -356,6 +392,14 @@ function attachStripeResponseHeaders(
     }
     if (meta.idempotencyKey && !headers.has(IDEMPOTENCY_KEY_HEADER)) {
       headers.set(IDEMPOTENCY_KEY_HEADER, meta.idempotencyKey)
+    }
+    if (meta.deprecated) {
+      const sunsetDate = parseIsoCalendarSunsetDate(meta.deprecated.sunset)
+      if (!headers.has(DEPRECATION_HEADER)) headers.set(DEPRECATION_HEADER, 'true')
+      if (!headers.has(MIKKA_DEPRECATED_HEADER)) headers.set(MIKKA_DEPRECATED_HEADER, meta.deprecated.id)
+      if (!headers.has(SUNSET_HEADER)) {
+        headers.set(SUNSET_HEADER, sunsetDate ? sunsetDate.toUTCString() : meta.deprecated.sunset)
+      }
     }
   }
   try {
@@ -422,7 +466,7 @@ async function readBoundedBodyBytes(
 
 /**
  * Replays verified raw bytes for routes that set `maxBodyBytes` without `bodySchema`,
- * preserving subclass properties (e.g. `NextRequest.nextUrl`, `NextRequest.cookies`).
+ * preserving subclass properties (e.g. `AppRequest.parsedUrl`, `AppRequest.cookies`).
  */
 function wrapReplayedRequest(request: Request, bytes: Uint8Array<ArrayBuffer>): Request {
   const replay = new Request(request.url, {
@@ -682,6 +726,7 @@ function validateSpec(spec: {
   idempotency?: unknown
   maxBodyBytes?: unknown
   bodySchema?: unknown
+  deprecated?: unknown
 }): void {
   if (!AUTH_MODE_SET.has(spec.auth)) {
     throw new TypeError(`defineRoute: invalid auth mode "${String(spec.auth)}"`)
@@ -711,6 +756,20 @@ function validateSpec(spec: {
     && (typeof spec.bodySchema !== 'object' || spec.bodySchema === null || typeof (spec.bodySchema as { safeParse?: unknown }).safeParse !== 'function')
   ) {
     throw new TypeError('defineRoute: bodySchema must be a Zod schema exposing safeParse()')
+  }
+  if (spec.deprecated !== undefined) {
+    const dep = spec.deprecated as { id?: unknown; sunset?: unknown } | null
+    if (
+      typeof dep !== 'object'
+      || dep === null
+      || typeof dep.id !== 'string'
+      || dep.id.trim().length === 0
+      || hasHeaderControlChars(dep.id)
+      || typeof dep.sunset !== 'string'
+      || parseIsoCalendarSunsetDate(dep.sunset) === null
+    ) {
+      throw new TypeError('defineRoute: deprecated must specify a valid non-empty id and YYYY-MM-DD calendar sunset date')
+    }
   }
 }
 
@@ -1009,7 +1068,7 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
       }
 
       const response = await run()
-      return attachStripeResponseHeaders(response, { requestId, idempotencyKey })
+      return attachStripeResponseHeaders(response, { requestId, idempotencyKey, deprecated: spec.deprecated })
     }
 
     const withFreshness: PublicRouteHandler<P> = spec.freshSession

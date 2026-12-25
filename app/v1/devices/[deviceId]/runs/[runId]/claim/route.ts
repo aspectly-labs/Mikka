@@ -472,13 +472,14 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     }
     servers = compatible
   }
+  const githubWriteAllowed = run.agentDefinition?.factoryExecution?.githubWriteAllowed !== false
   if (device.kind === 'cloud') {
     // A task machine (E2B's claude or codex template, decision 2026-11-01-2335) has no desktop: its
     // worker reports no computer broker. It takes repository tasks only; a computer task stays queued.
     const desktop = cloudDesktop
     // A cloud run with a task branch gets its publication like a local run,
     // before the lease, so a refusal leaves it queued.
-    if (run.agentDefinition?.repositoryAdmission && !run.agentDefinition.readOnly) {
+    if (run.agentDefinition?.repositoryAdmission && !run.agentDefinition.readOnly && githubWriteAllowed) {
       const { prepareRunPublication } = await import('@/lib/run-publications')
       try { publication = await prepareRunPublication(run, repo.remoteUrl!) }
       catch (error) {
@@ -498,8 +499,8 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
     // Without a desktop the run gets none (the daemon refuses a `computer` it cannot serve).
     computer = useComputer ? claimed : null
   } else {
-    // A read-only run (an investigation) publishes nothing: no task branch.
-    if (!run.agentDefinition?.readOnly) {
+    // A read-only run (an investigation) or GitHub-write-sealed outcome publishes nothing: no task branch.
+    if (!run.agentDefinition?.readOnly && githubWriteAllowed) {
       const { prepareRunPublication } = await import('@/lib/run-publications')
       try { publication = await prepareRunPublication(run, repo.remoteUrl!) }
       catch (error) {
@@ -631,7 +632,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
   // Whether the daemon itself pushes the verified task branch: a run with a
   // task branch does. The agent's own push is never withheld; it works with the
   // owner's own GitHub credential (decision 2026-11-02-1600). `ask` is never forwarded.
-  const push = publication && !cliPolicy.policy.readOnly && publication.policy.permissions.git_push === 'allow' ? 'allow' as const : 'deny' as const
+  const push = publication && githubWriteAllowed && !cliPolicy.policy.readOnly && publication.policy.permissions.git_push === 'allow' ? 'allow' as const : 'deny' as const
   const resolvedPolicy = { ...cliPolicy.policy, permissions: { ...cliPolicy.policy.permissions, git_push: push } }
   // A read-only run cannot change its worktree.
   const executionPolicy = run.agentDefinition?.readOnly ? readOnlyRunPolicy(resolvedPolicy) : resolvedPolicy
@@ -736,7 +737,7 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
         // Released daemons only accept mikka/* in this optional field. They
         // still push a configured branch through the unchanged pushBranch
         // assignment and native publishRun, followed by server PR publication.
-        ...(publication?.pushBranch && (!publication.defaultDraft || subscribesToPr) && ['implement', 'fix'].includes(current.kind) && !assignmentPolicy.readOnly &&
+        ...(publication?.pushBranch && githubWriteAllowed && (!publication.defaultDraft || subscribesToPr) && ['implement', 'fix'].includes(current.kind) && !assignmentPolicy.readOnly &&
           (request.headers.get(CUSTOM_TASK_BRANCH_HEADER) === '1' || /^mikka\/[a-z0-9-]+-[1-9][0-9]*$/.test(publication.pushBranch))
           ? { branch: publication.pushBranch, ...(subscribesToPr ? { subscribePr: true, draft: publication.defaultDraft } : {}) } : {}) } } : {}),
     ...(run.agentDefinition?.model ? {model:run.agentDefinition.model} : {}),
