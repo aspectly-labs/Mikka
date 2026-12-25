@@ -10,7 +10,7 @@ import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
 import { issueListChanged, runListChanged } from './live/lists'
-import { and, asc, eq, isNull, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, eq, exists, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm'
 import { runStateForStop } from '@mikka/protocol/daemon'
 import { reachesReview, runReport, type RunReport, type RunCompleteRequest } from '@mikka/protocol/run'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
@@ -329,8 +329,15 @@ async function completionTransaction(userId: string, runId: string, completion: 
 
 async function claimPublication(runId: string) {
   const now = new Date()
+  // Only a persisted Task/Run binding may take this legacy lease. Keep this
+  // check inside the claim; membership and generation are rechecked later.
+  const taskRun = db.select({ id: agentRuns.id }).from(agentRuns).where(and(
+    eq(agentRuns.id, runPublications.runId),
+    eq(agentRuns.userId, runPublications.userId),
+    eq(agentRuns.issueId, runPublications.issueId),
+  ))
   const [claimed] = await db.update(runPublications).set({ status: 'processing', leaseToken: crypto.randomUUID(), leaseExpiresAt: new Date(now.getTime() + PUBLICATION_LEASE_MS), attempts: sql`${runPublications.attempts} + 1`, updatedAt: now })
-    .where(and(eq(runPublications.runId, runId), or(
+    .where(and(eq(runPublications.runId, runId), isNotNull(runPublications.issueId), exists(taskRun), or(
       and(eq(runPublications.status, 'pending'), isNull(runPublications.leaseExpiresAt)),
       and(or(eq(runPublications.status, 'pending'), eq(runPublications.status, 'processing')), lte(runPublications.leaseExpiresAt, now)),
     )))
