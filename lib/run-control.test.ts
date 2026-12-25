@@ -15,7 +15,7 @@ before(async () => {
 
 const runId = '11111111-1111-4111-8111-111111111111'
 const dialect = new PgDialect()
-function fixture(status = 'running', stopped: Date | null = null, machineBound = false) {
+function fixture(status = 'running', stopped: Date | null = null, machineBound = false, approvedEmpty = false) {
   const events: string[] = [], messages: unknown[] = [], updates: Record<string, unknown>[] = []
   let scheduledBefore = scheduledAfter.length
   const client = { async query(command: string) {
@@ -26,7 +26,7 @@ function fixture(status = 'running', stopped: Date | null = null, machineBound =
     return { command, rows: [] }
   } } as unknown as PoolClient
   observeCommitEffects(client)
-  const row = { id: runId, userId: 'owner', status, stopRequestedAt: stopped }
+  const row = { id: runId, userId: 'owner', status, stopRequestedAt: stopped, deletedAt: null as Date | null }
   let where: SQL | undefined, lockHook: (() => Promise<void>) | undefined
   const predicate = (value: SQL) => {
     const query = dialect.sqlToQuery(value)
@@ -49,6 +49,11 @@ function fixture(status = 'running', stopped: Date | null = null, machineBound =
     select() { return selection },
     async execute(query: SQL) {
       const q = dialect.sqlToQuery(query)
+      if (q.sql.includes('factory_spec_approvals')) {
+        assert.deepEqual(q.params, [row.id, row.userId])
+        events.push('custody')
+        return { rowCount: Number(approvedEmpty), rows: [] }
+      }
       assert.match(q.sql, /FROM thread_machines WHERE "runId"=\$1/)
       assert.deepEqual(q.params, [row.id])
       events.push('machine'); return { rows: machineBound ? [{ '?column?': 1 }] : [] }
@@ -125,6 +130,14 @@ test('stopping a queued run ends it as stopped in the locked transaction', async
     assert.ok(f.updates[0].finishedAt instanceof Date)
     assert.equal(f.updates[0].stopRequestedAt, prior ?? f.updates[0].finishedAt, 'an earlier stop request keeps its timestamp')
   }
+})
+
+test('stale explicit Stop does not mark a deleted, approved, unallocated queue', async () => {
+  const hidden = fixture('queued', null, true, true)
+  hidden.row.deletedAt = new Date()
+  await assert.rejects(stopOwnedRun(hidden.database, 'owner', runId, true), { code: 'runNotFound' })
+  assert.deepEqual(hidden.events, ['begin', 'lock', 'custody', 'rollback'])
+  assert.deepEqual(hidden.updates, [])
 })
 
 test('a database lock error propagates without becoming an authorization success', async () => {

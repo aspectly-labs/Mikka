@@ -53,6 +53,8 @@ async function releaseOwnedCloudflareTaskMachine(...args:Parameters<typeof impor
   return (await import('../eve/cloudflare-task-bridge')).releaseOwnedCloudflareTaskMachine(...args)
 }
 import { factoryEventId } from '../factory/event-id'
+import { lockApprovedQueueAuthority, lockThreadRunForEnd, readApprovedEmptyThreadQueue } from '../tenant-data/thread-bindings'
+import { ApprovedQueueStartRefused, assertApprovedQueueMayStart } from '../factory/approved-cloud-queue-start'
 import { questionFingerprint } from '../factory/questions/contract'
 import { unclaimedPlanQuestionContinuation } from '../factory/questions/execution-continuation'
 import type { FactoryTask } from '../factory/store'
@@ -1027,20 +1029,21 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
   // Admission precedes even retained-machine connect/refresh. A refusal must
   // not acquire provisioning custody, rewrite its timer, or disturb an old VM.
   return withRunProjectResources(pool, run, async () => {
-    let resourceRefused = false
+    let startRefused = false
     const compute = admittedTaskCompute(run.agentDefinition)
     try {
       return await cloudStartupSpan('cloud.thread.ensure', cloudStartupRunAttributes(args[2]), async () => {
         if (!compute) throw new ComputerError(409, 'Task machine placement is unavailable')
         if (compute.provider === 'cloudflare') {
+          if (args[6] !== undefined) throw new ApprovedQueueStartRefused('owner_ended')
           if (args[5]) throw new ComputerError(409,'Cloudflare task images are release-bound')
           return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool,actor,runId)
         }
         return ensureThreadMachineInternal(...args)
       })
     } catch (error) {
-      resourceRefused = isProjectExecutionRefusal(error)
-      if (compute?.sku && !resourceRefused) {
+      startRefused = isProjectExecutionRefusal(error) || error instanceof ApprovedQueueStartRefused
+      if (compute?.sku && !startRefused) {
         const { CloudflareTaskProviderError } = await import('../eve/cloudflare-task-bridge')
         const unavailable = compute.provider === 'cloudflare'
           ? error instanceof CloudflareTaskProviderError && (error.status === 429 || error.status >= 500)
@@ -1057,7 +1060,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
       // Every admitted wake, including resume/replay/retained-stage adoption,
       // leaves the existing durable timer responsible if its request disappears.
       // The provisioning transaction already stored a deadline before E2B I/O.
-      if (!resourceRefused) {
+      if (!startRefused) {
         await pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()
           WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
             AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)`, [runId, actor.userId, actor.workspaceId])
@@ -1068,7 +1071,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
   })
 }
 
-async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false) {
+async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, approvedQueueResumeBy?: number) {
   z.uuid().parse(runId)
   let refreshDeadline = refreshRuntime ? Date.now() + 240_000 : undefined
   const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
@@ -1109,6 +1112,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
       unclaimedQuestionRecovery = await lockUnclaimedQuestionRuntimeRecovery(client, actor, runId)
     }
+    if (approvedQueueResumeBy !== undefined && !await lockApprovedQueueAuthority(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId))
+      throw new ApprovedQueueStartRefused('owner_ended')
     const run = (await client.query(`SELECT r.*${refreshRuntime ? ',r."stopRequestedAt"::text AS "registrationStopRequestedAt"' : ''},r."baseBranch" AS "runBaseBranch",COALESCE(r."agentDefinition"->>'harness',agent.harness) AS "runHarness",b."workspaceId",b."botId" AS "runtimeBotId",repo."repoPath",repo."remoteUrl",repo."baseBranch",repo."verifyCommand"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       LEFT JOIN agents agent ON agent.id=r."agentId"
@@ -1116,6 +1121,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
       WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r FOR SHARE OF repo`, [runId, actor.userId, actor.workspaceId])).rows[0]
     if (!run || !(refreshRuntime ? ['succeeded','failed','stopped','cancelled'] : ['queued', 'preparing', 'running', 'waiting_input']).includes(run.status)) throw new ComputerError(404, 'Thread unavailable')
+    await assertApprovedQueueMayStart(client, run, approvedQueueResumeBy)
     // The public preflight can precede a placement change. Recheck the locked
     // Run/target on this APP executor, borrowing its already-held WS lease.
     await assertRunProjectResources(client, { ...run, baseBranch: run.runBaseBranch })
@@ -1273,6 +1279,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       refreshDeadline = Date.now() + 240_000
       refreshBudget = budgetUntil(refreshDeadline)
     }
+    if (approvedQueueResumeBy !== undefined && Date.now() >= approvedQueueResumeBy) throw new ApprovedQueueStartRefused('owner_ended')
     // Persist the official template and operation ID before provider requests.
     await client.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
       lifecycle=(lifecycle-'pausedAt')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
@@ -1780,7 +1787,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     await workerBroker?.close().catch(() => undefined)
     // A placement change can invalidate the locked target after preflight.
     // No provisioning lease was acquired, so there is nothing to clean up.
-    if (isProjectExecutionRefusal(error) && !reservedStartLease) throw error
+    if ((isProjectExecutionRefusal(error) || error instanceof ApprovedQueueStartRefused) && !reservedStartLease) throw error
     if (runtimeRollback) {
       try { await runtimeRollback() } catch (rollbackError) { logRuntimeRefreshFailure(runId, 'rollback', rollbackError) }
     }
@@ -1803,7 +1810,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
   }
 }
 
-export async function threadMachineAction(pool: Pool, actor: Actor, runId: string, action: 'pause' | 'resume' | 'end' | 'refresh_runtime', expectedFence?: ThreadMachineFence) {
+export async function threadMachineAction(pool: Pool, actor: Actor, runId: string, action: 'pause' | 'resume' | 'end' | 'refresh_runtime', expectedFence?: ThreadMachineFence, interactiveEnd = false) {
   const machine = (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3', [runId, actor.userId, actor.workspaceId])).rows[0]
   if (!machine || (machine.state === 'ended' && action !== 'end')) throw new ComputerError(404, 'Thread unavailable')
   if (action === 'refresh_runtime') return ensureThreadMachine(pool,actor,runId,threadMachineProvider,threadDesktop,true)
@@ -1825,9 +1832,11 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
       const issue = expectedFence?.requireClosedTask && machine.issueId
         ? (await client.query('SELECT status,content FROM issues WHERE id=$1 FOR SHARE', [machine.issueId])).rows[0]
         : undefined
-      const lockedRun = (await client.query('SELECT status,report FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, actor.userId])).rows[0]
+      const lockedRun = await lockThreadRunForEnd(client, actor.userId, runId)
       const locked = (await client.query('SELECT "sandboxId","deviceId","operationId","snapshotId","workerLeaseId","workerLeaseUntil",epoch,state,"filesystemSnapshotId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
-      if (!locked) throw new ComputerError(404, 'Thread unavailable')
+      if (!locked || (interactiveEnd && lockedRun?.deletedAt && lockedRun.status === 'queued' &&
+        await readApprovedEmptyThreadQueue(client, { ownerId: actor.userId, workspaceId: actor.workspaceId }, runId, 'original')))
+        throw new ComputerError(404, 'Thread unavailable')
       if (expectedFence && (locked.epoch !== expectedFence.epoch || locked.sandboxId !== expectedFence.sandboxId)) {
         await client.query('COMMIT')
         return { runId, state: locked.state }
@@ -1837,11 +1846,12 @@ export async function threadMachineAction(pool: Pool, actor: Actor, runId: strin
         return { runId, state: locked.state }
       }
       if (expectedFence?.requireArchived) {
-        const proof = lockedRun?.report?.safePoint
+        const storedProof = lockedRun?.report?.safePoint
+        const proof = storedProof && typeof storedProof === 'object' ? storedProof as Record<string, unknown> : undefined
         const checkpoint = (await client.query('SELECT "takenAt","unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2', [runId, actor.userId])).rows[0]
         const checkpointAt = typeof proof?.checkpointTakenAt === 'string' ? new Date(proof.checkpointTakenAt).getTime() : NaN
         const observedAt = typeof proof?.observedAt === 'string' ? new Date(proof.observedAt).getTime() : NaN
-        if (!['succeeded', 'failed', 'stopped', 'cancelled'].includes(lockedRun?.status) || proof?.session !== 'exited' || proof.checkpoint !== 'ready' ||
+        if (!lockedRun || !['succeeded', 'failed', 'stopped', 'cancelled'].includes(lockedRun.status) || proof?.session !== 'exited' || proof.checkpoint !== 'ready' ||
           !checkpoint || checkpoint.unavailableReason || !Number.isFinite(checkpointAt) || !Number.isFinite(observedAt) ||
           checkpointAt !== new Date(checkpoint.takenAt).getTime() || observedAt < checkpointAt || observedAt > Date.now()) {
           await client.query('COMMIT')

@@ -21,12 +21,16 @@ const never = new Promise<never>(() => {})
  */
 export function workflowWakes(token: string) {
   let hook: Hook<unknown> | null = null
-  return async function until(at: number) {
+  const arm = async () => {
     if (!hook) {
       const candidate = createHook<unknown>({ token })
       const conflict = await candidate.getConflict().then(run => run !== null, () => true)
       if (conflict) { candidate.dispose(); await nudgeWorkflow(token) } else hook = candidate
     }
-    await Promise.race([hook ?? never, sleep(new Date(Math.max(at, Date.now() + 1_000)))])
+    return hook !== null
   }
+  return Object.assign(async function until(at: number) {
+    await arm()
+    await Promise.race([hook ?? never, sleep(new Date(Math.max(at, Date.now() + 1_000)))])
+  }, { arm })
 }

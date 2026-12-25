@@ -60,7 +60,7 @@ export const POST = defineRoute<'session', 'none', { runId: string }>(
           clearTimeout(timeout)
         }
       }
-      return respond(await threadMachineAction(pool, { userId: session.user.id, workspaceId: context.workspace.id }, runId, action), 200)
+      return respond(await threadMachineAction(pool, { userId: session.user.id, workspaceId: context.workspace.id }, runId, action, undefined, action === 'end'), 200)
     } catch (error) {
       if (error instanceof ComputerError) return respond({ error: error.message }, error.status)
       if (error instanceof WorkspaceError) return respond({ error: error.code }, workspaceErrorStatus(error))
