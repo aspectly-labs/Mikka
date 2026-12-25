@@ -3,9 +3,7 @@ import { WorkflowRunFailureError } from './workflow-run-failure'
 import { APP_BUILD } from './app-build'
 import { createSubscriptionChatModel, createSubscriptionSearchModel } from './model-gateway/litellm-client'
 import { nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
-import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol-fields'
 import { workerSubscriptionMatches } from './agent-kit/worker'
-import { SUBSCRIPTION_CHAT_MAX_BYTES } from './subscription-chat-ticket'
 import { quotaSnapshotSchema, type QuotaSnapshot } from '@mikka/protocol'
 import { authorizeSubscriptionUse, subscriptionQuotaState, SubscriptionRefusal, type SubscriptionAccess, type SubscriptionRoute, type SubscriptionUse } from '@mikka/protocol/subscription'
 import { WorkerRefusal, type SubscriptionWorkerClient, type WorkerMetadata } from './subscription-worker-client'
@@ -15,29 +13,25 @@ import { runMayUseCredentialSql } from './personal-policy'
 import { resolveSubscriptionModel } from './subscription-model'
 import { nativeBrokerContextSchema, type NativeBrokerRequest } from '@mikka/protocol/subscription'
 import { accountLabel, failedUsage, parseSubscriptionUsage, type SubscriptionUsage, type WorkerUsage } from './subscription-usage'
-import { BACKEND_FAILURES, GENERATION_FAILURES, PRIVATE_FAILURES, generationFailureDetails } from './subscription-generation-diagnostics'
-import { stepIdentity } from './model-call-timing'
+import { BACKEND_FAILURES, GENERATION_FAILURES } from './subscription-generation-diagnostics'
 import { CLEANUP_DUE_SQL, expireSubscriptionAcquisitions } from './subscription-acquire-expiry'
 import { ownerSettingsChanged } from './live/lists'
 import { measureSubscriptionNative } from './subscription-native-timing'
 import { claudeFastSupport, codexDaybreakSupport, codexPrioritySupport, codexUltrafastSupport, subscriptionModelRequestPolicySchema, subscriptionWebSearchSupported, type CodexPrioritySupport, type SubscriptionCatalogueModel, type SubscriptionModelRequestPolicy } from './subscription-service-tier'
 import { daybreakTierFromProgram } from './model-capabilities'
-
-// Matches modelRequestMaxBytes in the Go worker. The conversation's 100k
-// compaction estimate excludes the system prompt and tool schemas.
-const MODEL_REQUEST_MAX_BYTES = SUBSCRIPTION_CHAT_MAX_BYTES
-// Used only to preserve the public refusal of inputs still over budget.
-const LEGACY_HOST_CODE_UNIT_LIMIT = 262144
-// Allowlisted upstream OpenAI ChatGPT/Codex quota tier strings (`plan_type`),
-// distinct from Mikka workspace entitlement plans.
-const UPSTREAM_CODEX_QUOTA_TIERS: ReadonlySet<string> = new Set(['plus', 'pro', 'free', 'team', 'business', 'enterprise', 'go'])
-
-function isUpstreamCodexQuotaTier(tier: unknown): tier is string {
-  return typeof tier === 'string' && UPSTREAM_CODEX_QUOTA_TIERS.has(tier)
-}
-
-/** A provider's reasoning level name, as the worker passes it on (short lowercase word). */
-const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,15}$/
+import {
+  applyChatPayloadPolicy,
+  buildNativeSearchBrokerRequest,
+  isUpstreamCodexQuotaTier,
+  LEGACY_HOST_CODE_UNIT_LIMIT,
+  logGenerationFailure,
+  logRequestFailure,
+  MODEL_REQUEST_MAX_BYTES,
+  parseSubscriptionCatalogueModels,
+  requestedCancellation,
+  resolveGenerationFailureCode,
+  subscriptionWireError,
+} from './subscription-service-helpers'
 
 export interface SubscriptionCapabilities {
   /** Whether the route runs for this subscription owner (lib/subscription-routes.ts). */
@@ -47,14 +41,6 @@ export interface SubscriptionCapabilities {
 }
 
 export type SubscriptionChatTransport = (use: SubscriptionUse, modelId: string, payload: string, signal?: AbortSignal) => Promise<Response>
-
-function subscriptionWireError(error: unknown) {
-  if (!error || typeof error !== 'object' || !('type' in error) || error.type !== 'mikka_subscription_failure'
-    || !('code' in error) || typeof error.code !== 'string') return error
-  if (GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code))
-    return new WorkerRefusal(error.code)
-  return error
-}
 
 export class SubscriptionService {
   private readonly modelRequestPolicy?: SubscriptionModelRequestPolicy
@@ -127,39 +113,19 @@ export class SubscriptionService {
           const bytes = Buffer.byteLength(init.body, 'utf8')
           if (bytes > MODEL_REQUEST_MAX_BYTES) {
             await logRequestFailure('payload_too_large', bytes)
-            // Keep the old public mapping; the UTF-16 threshold is not the
-            // new transport budget and does not decide whether to admit it.
             throw init.body.length > LEGACY_HOST_CODE_UNIT_LIMIT
               ? new SubscriptionRefusal('backend_unavailable', { detail: 'payload_over_transport_limit' })
               : new Error('subscription_generation_failed (payload_over_legacy_limit)')
           }
           const payload = JSON.parse(init.body)
           if (payload.model !== binding.modelId || payload.stream !== true) throw new SubscriptionRefusal('binding_mismatch', { detail: 'stream_request_mismatch' })
-          const codexTierIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexServiceTier : undefined
-          const codexCyberIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexCyberAccessProgram : undefined
-          const claudeFastIntent = binding.route === 'claude_cpa' && this.modelRequestPolicy?.claudeSpeed === 'fast'
-          const checkSpeedSupport = Boolean(codexTierIntent || claudeFastIntent || codexCyberIntent)
+          const checkSpeedSupport = Boolean(
+            (binding.route === 'codex_cpa' && (this.modelRequestPolicy?.codexServiceTier || this.modelRequestPolicy?.codexCyberAccessProgram))
+            || (binding.route === 'claude_cpa' && this.modelRequestPolicy?.claudeSpeed === 'fast'),
+          )
           const authorized = await this.check(use, signal, undefined, checkSpeedSupport)
           await admit(init.signal ?? signal ?? undefined)
-          // Provider options are not an opt-in to a paid service tier or access program. Only
-          // the internal server policy and this fresh epoch's catalogue can request them.
-          delete payload.access_programs
-          if (binding.route === 'codex_cpa') {
-            delete payload.service_tier
-            if (codexTierIntent === 'ultrafast' && authorized.codexUltrafastSupport === 'supported') payload.service_tier = 'ultrafast'
-            else if (codexTierIntent === 'priority' && authorized.codexPrioritySupport === 'supported') payload.service_tier = 'priority'
-            if (codexTierIntent) {
-              const capability = codexTierIntent === 'ultrafast' ? (authorized.codexUltrafastSupport ?? 'unknown') : (authorized.codexPrioritySupport ?? 'unknown')
-              await writeSubscriptionLog('info', identity => ({ msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...identity }))
-            }
-            const cyberTier = daybreakTierFromProgram(codexCyberIntent)
-            if (codexCyberIntent && cyberTier && authorized.codexDaybreakTiers?.includes(cyberTier)) {
-              payload.access_programs = { cyber: codexCyberIntent }
-            }
-          } else if (binding.route === 'claude_cpa') {
-            delete payload.speed
-            if (claudeFastIntent && authorized.claudeFastSupport === 'supported') payload.speed = 'fast'
-          }
+          await applyChatPayloadPolicy(payload, binding.route, this.modelRequestPolicy, authorized)
           const prepared = JSON.stringify(payload)
           if (Buffer.byteLength(prepared, 'utf8') > MODEL_REQUEST_MAX_BYTES)
             throw new SubscriptionRefusal('backend_unavailable', { detail: 'payload_over_transport_limit' })
@@ -247,34 +213,11 @@ export class SubscriptionService {
       if (payload.model !== modelId || payload.stream !== true || await this.modelSearchBackend(use) !== protocol)
         throw new SubscriptionRefusal('binding_mismatch', { detail: 'native_search_unavailable' })
       const authorized = await this.check(use, callSignal, undefined, true)
-      const route = authorized.binding.route
-      await this.admitModel({ workspaceId: use.workspaceId, ownerId: use.ownerId }, modelId, route, callSignal)
+      await this.admitModel({ workspaceId: use.workspaceId, ownerId: use.ownerId }, modelId, authorized.binding.route, callSignal)
       const row = await this.repository.connection(use.ownerId, authorized.binding.connectionId)
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('./db'), import('./search/rate-limit')])
       if (!await admitWebRequest(pool, use.ownerId, callSignal)) throw new WorkerRefusal('subscription_rate_limited')
-      const headers = new Headers(init.headers)
-      const body: Record<string, unknown> = { ...modelGatewayProtocolBody(protocol, payload), model: modelId }
-      delete body.metadata
-      delete body.service_tier
-      const codexTier = this.modelRequestPolicy?.codexServiceTier
-      const daybreak = this.modelRequestPolicy?.codexCyberAccessProgram
-      const tier = daybreakTierFromProgram(daybreak)
-      const approvedFields = protocol === 'openai' ? {
-        store: false,
-        ...(codexTier === 'ultrafast' && authorized.codexUltrafastSupport === 'supported' ? { service_tier: codexTier }
-          : codexTier === 'priority' && authorized.codexPrioritySupport === 'supported' ? { service_tier: codexTier } : {}),
-        ...(tier && authorized.codexDaybreakTiers?.includes(tier) ? { access_programs: { cyber: daybreak } } : {}),
-      } : this.modelRequestPolicy?.claudeSpeed === 'fast' && authorized.claudeFastSupport === 'supported' ? { speed: 'fast' } : {}
-      const request = {
-        path: protocol === 'anthropic' ? '/v1/messages' : '/responses',
-        body: { ...body, ...approvedFields },
-        headers: Object.fromEntries(['accept', 'anthropic-version', 'anthropic-beta'].flatMap(name => {
-          const value = headers.get(name)
-          return value ? [[name, value]] : []
-        })),
-      }
-      if (protocol === 'anthropic' && 'speed' in approvedFields)
-        request.headers['anthropic-beta'] = [request.headers['anthropic-beta'], 'fast-mode-2026-02-01'].filter(Boolean).join(',')
+      const request = buildNativeSearchBrokerRequest(protocol, modelId, payload, init.headers, this.modelRequestPolicy, authorized)
       const { streamSubscriptionModelSearch } = await import('./subscription-chat-bridge')
       return streamSubscriptionModelSearch(use, modelId, protocol, callSignal,
         () => this.worker(this.repository.scope(row)).forUse(use).modelSearchRequest(authorized.binding.connectionRevision, request, callSignal))
@@ -320,14 +263,10 @@ export class SubscriptionService {
       const binding=await timing.measure('binding', () => this.repository.binding(use.ownerId,use.bindingId))
       const selected = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
       const scope = { ownerId: selected.executionOwnerId, workspaceId: binding.workspaceId, runId: use.runId }
-      // Context probes enforce policy without recording a model generation.
       await timing.measure('admit_before', () => this.admitModel(scope, selected.modelId ?? binding.modelId, binding.route, signal, false))
       const authorized=await timing.measure('access', () => this.check(use,signal,selected.modelId ?? null))
       await timing.measure('admit_after', () => this.admitModel(scope, selected.modelId ?? binding.modelId, binding.route, signal, false))
       const row=await timing.measure('connection', () => this.repository.connection(use.ownerId,binding.connectionId))
-      // Requested only by a daemon that could not resolve a full ID through its
-      // shortcut menu. The evidence belongs to this exact authorized binding and
-      // credential epoch; a different account's catalogue grants nothing.
       if (requireModelCatalogue && (binding.route !== 'claude_code_cli' || row.state !== 'connected'
         || row.paused || Number(row.epoch) !== authorized.binding.connectionRevision
         || !row.modelCatalog || Number(row.modelCatalog.revision) !== Number(row.epoch)
@@ -369,8 +308,6 @@ export class SubscriptionService {
       return timing.measure('provider_headers', () => this.worker(this.repository.scope(row)).forUse(use).nativeRequest(authorized.binding.connectionRevision,forwardedRequest,signal))
     })
   }
-  /** Run policy belongs to the executor; credential custody stays with its
-   * lender. Both identities come from the authorized binding/run, never input. */
   private async nativeRunSelection(use: SubscriptionUse, boundModel: string) {
     let selectedModel: string | undefined = boundModel
     let executionOwnerId = use.ownerId
@@ -388,8 +325,7 @@ export class SubscriptionService {
     const now = await this.repository.connection(ownerId, id).catch(() => /* boundary-fallback: connection may be removed concurrently while refreshing list state */ null)
     if (now && now.state !== previousState) await ownerSettingsChanged(this.repository.pool, ownerId)
   }
-  /** Fresh allowance for model admission, under the same owner custody as Usage.
-   * Settings-only account/profile reads and account writes stay in usage(). */
+  /** Fresh allowance for model admission, under the same owner custody as Usage. */
   async allowance(ownerId: string, id: string, signal?: AbortSignal): Promise<void> {
     const row = await this.repository.connection(ownerId, id)
     if (row.state !== 'connected') return
@@ -397,64 +333,35 @@ export class SubscriptionService {
       const result = await this.worker(this.repository.scope(row)).call<Pick<WorkerUsage, 'status' | 'body'>>('allowance', { revision: Number(row.epoch) }, signal)
       const quota = quotaSnapshotSchema.parse(await this.quota(row.provider, result))
       const upstreamTier = result.body && typeof result.body === 'object' && 'plan_type' in result.body ? result.body.plan_type : undefined
-      // Only the already-returned, allowlisted Codex quota tier is new metadata.
-      // Claude and missing/unknown tiers keep the current DB value in the same
-      // epoch-fenced UPDATE, including a Settings change during this await.
       const hasUpstreamTier = row.provider === 'codex' && result.status === 200
         && isUpstreamCodexQuotaTier(upstreamTier) && typeof quota.plan === 'string' && quota.plan.length > 0
       await this.repository.saveQuota(row, quota, hasUpstreamTier ? undefined : { preservePlan: true })
     } catch { await this.notifyIfConnectionStateChanged(ownerId, id, row.state) }
   }
-  /** The owner's own Settings read: no binding, a connected revision only.
-   * Never throws for a provider or worker failure: the row degrades instead,
-   * keeping the last known email. */
+  /** The owner's own Settings read: no binding, a connected revision only. */
   async usage(ownerId: string, id: string, signal?: AbortSignal): Promise<SubscriptionUsage> {
     const row = await this.repository.connection(ownerId, id)
     if (row.state !== 'connected') return failedUsage(row.id, 'unavailable', row.accountLabel)
     try {
       const result = await this.worker(this.repository.scope(row)).call<WorkerUsage>('usage', { revision: Number(row.epoch) }, signal)
-      // The same safe provider projection drives Settings and the next Bot/Agent
-      // use. saveQuota fences the read to this owner and connected revision.
       await this.repository.saveQuota(row, quotaSnapshotSchema.parse(await this.quota(row.provider, result)))
       const usage = parseSubscriptionUsage(row.id, row.provider, result)
       if (usage.account && usage.account !== row.accountLabel)
         await this.repository.saveAccountLabel(row, usage.account).catch(() => /* boundary-fallback: caching refreshed account email is optional during usage read */ undefined)
       return { ...usage, account: usage.account ?? accountLabel(row.accountLabel) }
     } catch {
-      // The list shows a connection the runtime itself moved to reconnect_required; open 模型与订阅 pages re-read it.
       await this.notifyIfConnectionStateChanged(ownerId, id, row.state)
       return failedUsage(row.id, 'unavailable', row.accountLabel)
     }
   }
   /** Account catalogue refresh; no inference, no static model names or binding required. */
   async models(ownerId: string, id: string, signal?: AbortSignal): Promise<(SubscriptionCatalogueModel & { name: string })[]> {
-    // The owner's own account-level read: no workspace membership needed (decision 2026-10-31-2130).
     const row = await this.repository.connection(ownerId, id)
     if (row.state !== 'connected') throw new SubscriptionRefusal('account_unavailable', { detail: 'connection_not_connected' })
     const result = await this.worker(this.repository.scope(row)).call<unknown>('models', { revision: Number(row.epoch) }, signal)
     const current = await this.repository.connection(ownerId, id)
     if (current.state !== 'connected' || current.epoch !== row.epoch) throw new SubscriptionRefusal('stale_binding', { detail: 'connection_epoch_changed' })
-    if (!Array.isArray(result) || result.length > 500) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_response_invalid' })
-    const options = new Map<string, SubscriptionCatalogueModel & { name: string }>()
-    for (const item of result) {
-      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(item.id) || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 200 || Array.from(item.name as string).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_entry_invalid' })
-      if ([item.prioritySupported, item.ultrafastSupported, item.fastSupported].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
-      if (item.webSearchSupported !== undefined && typeof item.webSearchSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_web_search_flag_invalid' })
-      if (item.efforts !== undefined && (!Array.isArray(item.efforts) || item.efforts.length > 12 || item.efforts.some((level: unknown) => typeof level !== 'string' || !EFFORT_NAME.test(level)))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
-      if (item.defaultEffort !== undefined && (typeof item.defaultEffort !== 'string' || !item.efforts?.includes(item.defaultEffort))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
-      if (item.daybreak !== undefined && (!Array.isArray(item.daybreak) || item.daybreak.length > 2 || item.daybreak.some((tier: unknown) => tier !== 'blue' && tier !== 'red'))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_daybreak_invalid' })
-      if (!options.has(item.id)) options.set(item.id, {
-        id: item.id, name: item.name,
-        ...(row.provider === 'codex' && typeof item.prioritySupported === 'boolean' ? { prioritySupported: item.prioritySupported } : {}),
-        ...(row.provider === 'codex' && typeof item.ultrafastSupported === 'boolean' ? { ultrafastSupported: item.ultrafastSupported } : {}),
-        ...(row.provider === 'claude' && typeof item.fastSupported === 'boolean' ? { fastSupported: item.fastSupported } : {}),
-        ...(typeof item.webSearchSupported === 'boolean' ? { webSearchSupported: item.webSearchSupported } : {}),
-        ...(Array.isArray(item.efforts) ? { efforts: [...new Set(item.efforts as string[])] } : {}),
-        ...(typeof item.defaultEffort === 'string' ? { defaultEffort: item.defaultEffort } : {}),
-        ...(row.provider === 'codex' && Array.isArray(item.daybreak) && item.daybreak.length ? { daybreak: [...new Set(item.daybreak as ('blue' | 'red')[])] } : {}),
-      })
-    }
-    return [...options.values()]
+    return parseSubscriptionCatalogueModels(row.provider, result)
   }
   async status(ownerId: string, id: string, signal?: AbortSignal) {
     const row = await this.repository.connection(ownerId, id)
@@ -462,8 +369,6 @@ export class SubscriptionService {
     return { id: row.id, provider: row.provider, state: status.state, revision: status.revision, cleanup: status.cleanup }
   }
   async cleanupBatch() {
-    // Operator-authenticated caller only. Each worker remains fixed to one
-    // owner/connection; this never lists or exports credential values.
     const expired = await expireSubscriptionAcquisitions(this.repository.pool)
     await Promise.all(expired.ownerIds.map(ownerId => ownerSettingsChanged(this.repository.pool, ownerId)))
     const { rows } = await this.repository.pool.query(`with due as(${CLEANUP_DUE_SQL}) select c.id,c."ownerId",c."workspaceId",c.provider from due d join byos_connections c on c.id=d."connectionId" group by c.id,c."ownerId",c."workspaceId",c.provider order by coalesce(max(d.attempted),'epoch'::timestamptz),c.id limit 2`)
@@ -473,21 +378,6 @@ export class SubscriptionService {
       catch { results.push({ pending: null, failed: true }) }
     }
     return { expired: expired.expired, processed: results.length, results }
-  }
-}
-
-/** The SDK recognizes a requested cancellation by AbortError, not an error
- * part. Preserve that control flow through its HTTP wrapper; an ordinary
- * provider error, unrequested cancellation, or deadline is still a failure. */
-function requestedCancellation(error: unknown, ...signals: (AbortSignal | undefined)[]): Error | undefined {
-  if (!signals.some(signal => signal?.aborted && !(signal.reason instanceof Error && signal.reason.name === 'TimeoutError'))) return
-  let cause = error
-  for (let depth = 0; depth < 4; depth++) {
-    if ((cause instanceof WorkerRefusal && cause.code === 'subscription_cancelled') || (cause instanceof Error && cause.name === 'AbortError')) {
-      return Object.assign(new Error('subscription_cancelled', { cause: error }), { name: 'AbortError' })
-    }
-    if (!(cause instanceof Error)) break
-    cause = cause.cause
   }
 }
 
@@ -508,26 +398,7 @@ export function subscriptionGenerationError(error: unknown, context: RunFailureC
   return new WorkflowRunFailureError(captureRunFailure(original, { credential: 'subscription', ...context }), { cause: original }, code)
 }
 
-/**
- * Why a subscription turn produced no answer, for the logs: the stage and the
- * fixed refusal code (SubscriptionRefusal, WorkerRefusal) or the error's class
- * name. Never a message, which can carry provider text.
- */
+/** Why a subscription turn produced no answer, for the logs. */
 export function generationFailureCode(error: unknown): string {
-  if ((error instanceof SubscriptionRefusal || error instanceof WorkerRefusal) && (GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code))) return error.code
-  return generationFailureDetails(error).errorClass
+  return resolveGenerationFailureCode(error)
 }
-
-async function writeSubscriptionLog(level: 'info' | 'warn', build: (identity: Awaited<ReturnType<typeof stepIdentity>>) => Record<string, unknown>) {
-  try {
-    const line = JSON.stringify({ level, ...build(await stepIdentity()) })
-    if (level === 'info') console.info(line); else console.warn(line)
-  } catch { /* boundary-fallback: stdout/console diagnostic logging failure must never alter authorization or model refusal */ }
-}
-
-const nullableIdentity = (identity: Awaited<ReturnType<typeof stepIdentity>>) =>
-  ({ workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null })
-const logGenerationFailure = (stage: 'start' | 'stream' | 'stream_part', error: unknown) =>
-  writeSubscriptionLog('warn', identity => ({ msg: 'subscription_generation_failed', stage, code: generationFailureCode(error), ...generationFailureDetails(error), ...nullableIdentity(identity) }))
-const logRequestFailure = (reason: 'body_invalid' | 'payload_too_large', bytes: number | null) =>
-  writeSubscriptionLog('warn', identity => ({ msg: 'subscription_request_failure', phase: 'host_input', reason, bytes, limit: MODEL_REQUEST_MAX_BYTES, ...nullableIdentity(identity) }))
