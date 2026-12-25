@@ -67,10 +67,15 @@ async function attachments(request: Request, context: Context, session: ApiSessi
         controller.enqueue(chunk)
       },
     }))
-    const data = await new Response(body, { headers: { 'content-type': request.headers.get('content-type')! } }).formData().catch(() => null)
+    let data: FormData
+    try {
+      data = await new Response(body, { headers: { 'content-type': request.headers.get('content-type')! } }).formData()
+    } catch {
+      return received > limit ? failure('tooLarge', 413) : failure('invalid', 400)
+    }
     if (received > limit) return failure('tooLarge', 413)
-    const file = data?.get('file')
-    if (!(file instanceof File) || [...data!.keys()].length !== 1 || !file.size) return failure('invalid', 400)
+    const file = data.get('file')
+    if (!(file instanceof File) || [...data.keys()].length !== 1 || !file.size) return failure('invalid', 400)
     if (file.size > TASK_FILE_MAX_BYTES) return failure('tooLarge', 413)
     const name = file.name.trim(), size = file.size
     if (!name || name.length > 255 || /[\\/]/.test(name) || [...name].some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127))

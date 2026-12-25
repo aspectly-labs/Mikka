@@ -28,7 +28,9 @@ export const PATCH = defineRoute(
     write: true,
   },
   async ({ request, user }) => {
-    const patch = preferencesPatch.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return json({ error: 'invalidPreferences' }, 400) }
+    const patch = preferencesPatch.safeParse(rawBody)
     if (!patch.success) return json({ error: 'invalidPreferences' }, 400)
     try {
       return json(await savePreferences(user.id, patch.data))

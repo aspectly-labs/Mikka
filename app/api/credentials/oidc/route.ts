@@ -18,8 +18,20 @@ const POSTBody = defineRoute(
       if (readEnv('VERCEL_ENV') !== 'preview') throw new CredentialError('credential_denied', 404)
       checkCredentialRequest(request)
       const env = runtimeEnv()
-      const ownRole = await assumeVercelRole('app', env).then(() => true, () => false)
-      const crossRole = await assumeVercelRole('broker', env).then(() => true, () => false)
+      const ownRole = await assumeVercelRole('app', env).then(
+        () => true,
+        () => {
+          // boundary-fallback: preview OIDC probe reports STS AssumeRole failure for app role as boolean false
+          return false
+        },
+      )
+      const crossRole = await assumeVercelRole('broker', env).then(
+        () => true,
+        () => {
+          // boundary-fallback: preview OIDC isolation probe expects cross-role STS AssumeRole denial as boolean false
+          return false
+        },
+      )
       const context = { userId: 'preview-kms-probe', credentialId: randomUUID(), origin: 'https://example.com' }
       const envelope = await seal(awsKms('app', env), context, Buffer.from('mikka-preview-kms-probe'))
       const brokerUrl = new URL(readEnv('CREDENTIAL_BROKER_URL') ?? '')

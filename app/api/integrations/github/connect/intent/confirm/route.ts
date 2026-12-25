@@ -23,7 +23,9 @@ const POSTBody = defineRoute(
   async ({ request, session }) => {
     if (hasPatAuthorizationHeader(request) || isPatSession(session)) return Response.json({ error: 'sessionRequired' }, { status: 403, headers })
     if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return Response.json({ error: 'originNotAllowed' }, { status: 403, headers })
-    const body = await request.json().catch(() => null) as { token?: unknown; verifier?: unknown } | null
+    let body: { token?: unknown; verifier?: unknown } | null
+    try { body = await request.json() as { token?: unknown; verifier?: unknown } | null }
+    catch { return Response.json({ error: 'linkUnavailable' }, { status: 409, headers }) }
     const linked = typeof body?.token === 'string' ? await confirmLoopbackIntent(pool, body.token, body.verifier, session.user.id, { save: saveSealedGitHubConnection }) : null
     if (!linked) return Response.json({ error: 'linkUnavailable' }, { status: 409, headers })
     return Response.json(linked, { headers })

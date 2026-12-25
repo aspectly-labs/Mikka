@@ -63,8 +63,10 @@ async function handlePOST(request: Request) {
   if (request.headers.get('content-type')?.split(';')[0] === 'application/json') return claimTask(request, url.origin)
   const cookie = request.headers.get('cookie')?.split(';').map(value => value.trim()).find(value => value.startsWith(`${pendingCookie}=`))?.slice(pendingCookie.length + 1)
   const state = cookie ? openHandoff(cookie, (await auth.$context).secret) : null
-  const form = await request.formData().catch(() => null)
-  const csrf = form?.get('csrf')
+  let form: FormData
+  try { form = await request.formData() }
+  catch { return new RouteResponse(null, { status: 403, headers: safeHeaders }) }
+  const csrf = form.get('csrf')
   if (!state || state.origin !== url.origin || typeof csrf !== 'string' || !same(state.csrf, csrf)) return new RouteResponse(null, { status: 403, headers: safeHeaders })
   // Read against the store without emitting Better Auth's refreshed session-data cookie
   // into the outer browser response before scope and membership are confirmed.
@@ -116,7 +118,9 @@ async function handlePOST(request: Request) {
 const taskKey = (origin: string, user: string, ref: string) => 'mikka:mobile-task:' + JSON.stringify([origin, user, ref])
 
 async function claimTask(request: Request, origin: string) {
-  const value = await request.json().catch(() => null)
+  let value: { ref?: unknown } | null
+  try { value = await request.json() as { ref?: unknown } | null }
+  catch { return new RouteResponse(null, { status: 400, headers: safeHeaders }) }
   if (!isTaskReference(value?.ref)) return new RouteResponse(null, { status: 400, headers: safeHeaders })
   const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
   if (!session) return new RouteResponse(null, { status: 401, headers: safeHeaders })

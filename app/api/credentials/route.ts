@@ -12,6 +12,7 @@ const deleteCredentialSchema = z.object({
       canonicalOrigin(value)
       return true
     } catch {
+      // boundary-fallback: canonicalOrigin throws on malformed or non-HTTPS origin; Zod refine maps rejection to 400 validation error
       return false
     }
   }, { message: 'Invalid HTTPS origin' }),

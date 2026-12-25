@@ -23,7 +23,10 @@ async function handle(request: Request,{params}:{params:Promise<{questionId:stri
     const result=await handleFactoryQuestion(factoryRuntimeForBot(identity.botId).questions,{
       actor:{userId:session.user.id,sessionId:humanSessionId},authorization:null,method:request.method,
       questionId,origin:request.headers.get('origin'),url:request.url,
-      body:request.method==='POST'?await request.json().catch(()=>null):undefined,
+      body:request.method==='POST'?await request.json().catch(()=>{
+        // boundary-fallback: malformed JSON body passes null into factory question handler for structured 4xx validation
+        return null
+      }):undefined,
     });
     return RouteResponse.json(result.body,{status:result.status,headers:{'Cache-Control':'private, no-store'}});
   });

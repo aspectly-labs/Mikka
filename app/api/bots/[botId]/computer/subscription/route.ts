@@ -22,7 +22,9 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
     const requestId = request.headers.get('idempotency-key')
     const raw = await request.text()
     if (raw.length > 2000 || !z.uuid().safeParse(botId).success || (requestId && !z.uuid().safeParse(requestId).success)) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
-    const parsed = inputSchema.safeParse((() => { try { return JSON.parse(raw) } catch { return null } })())
+    let body: unknown
+    try { body = JSON.parse(raw) } catch { return Response.json({ error: 'Invalid request' }, { status: 400, headers }) }
+    const parsed = inputSchema.safeParse(body)
     if (!parsed.success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
     try {
       const context = await loadWorkspaceContext(undefined, session.user)

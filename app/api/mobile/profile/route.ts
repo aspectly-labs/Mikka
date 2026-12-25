@@ -34,7 +34,9 @@ async function handlePATCH(request: Request) {
     throw error
   }
   noteLogUser(session.user.id)
-  const parsed = mobileProfilePatchSchema.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'validationNameRequired' }, 400) }
+  const parsed = mobileProfilePatchSchema.safeParse(rawBody)
   if (!parsed.success) return json({ error: 'validationNameRequired' }, 400)
   const { user: profile, setCookies } = await updateMobileProfileName(request, session.user.id, parsed.data.name)
   if (!profile) return unauthorized()

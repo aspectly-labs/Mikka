@@ -21,7 +21,10 @@ import { defineRoute } from '@/lib/primitives/define-route'
 async function connectedApps(userId: string): Promise<{ app: string; connected: boolean; account: string | null }[]> {
   const composio = getComposio()
   const composioAccounts = composio
-    ? await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], cursor })).catch(() => [])
+    ? await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], cursor })).catch(() => {
+        // boundary-fallback: external Composio API outage degrades connected apps list to empty so mobile settings still renders
+        return []
+      })
     : []
   const active = [...new Set(composioAccounts.filter(account => isComposioToolkitSlug(account.toolkit.slug) && account.status === 'ACTIVE').map(account => account.toolkit.slug))].sort()
   const [linear] = await db.select({ organizationName: linearConnections.organizationName }).from(linearConnections)

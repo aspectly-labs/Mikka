@@ -36,8 +36,10 @@ async function handlePOST(request: Request) {
   noteLogUser(session?.userId)
   if (!session) return unauthorized()
   if (!writeAllowed(request)) return forbiddenOrigin()
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidPushToken' }, 400) }
   const body = z.object({ token: EXPO_TOKEN, platform: z.enum(['ios', 'android']), deviceName: z.string().trim().max(120).nullable().optional() }).strict()
-    .safeParse(await request.json().catch(() => null))
+    .safeParse(rawBody)
   if (!body.success) return json({ error: 'invalidPushToken' }, 400)
   return withPushSession(session, async () => {
     const values = { userId: session.userId, sessionId: session.sessionId, platform: body.data.platform,
@@ -54,7 +56,9 @@ async function handleDELETE(request: Request) {
   noteLogUser(session?.userId)
   if (!session) return unauthorized()
   if (!writeAllowed(request)) return forbiddenOrigin()
-  const body = z.object({ token: EXPO_TOKEN }).strict().safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidPushToken' }, 400) }
+  const body = z.object({ token: EXPO_TOKEN }).strict().safeParse(rawBody)
   if (!body.success) return json({ error: 'invalidPushToken' }, 400)
   return removePushBinding(session, body.data)
 }

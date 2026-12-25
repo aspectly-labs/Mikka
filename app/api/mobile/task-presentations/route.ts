@@ -25,7 +25,7 @@ async function handlePOST(request: Request, user: ApiSession['user']) {
     }
   } finally {
     try { await reader.cancel() }
-    catch { /* Stream cleanup must preserve the response or original read error. */ }
+    catch { /* boundary-fallback: stream cancel cleanup must preserve the 413 response or original read error */ }
     finally { reader.releaseLock() }
   }
   let input: unknown

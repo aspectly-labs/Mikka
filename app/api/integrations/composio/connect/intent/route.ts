@@ -34,7 +34,9 @@ async function handlePOST(request: Request) {
   noteLogUser(session?.user?.id)
   if (!session?.user) return RouteResponse.json({ error: 'authRequired' }, { status: 401 })
   if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
-  const parsed = intentSchema.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 }) }
+  const parsed = intentSchema.safeParse(rawBody)
   if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
   const loopback = composioLoopback(parsed.data.loopback)
   if (!loopback) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })

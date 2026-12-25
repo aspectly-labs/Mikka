@@ -16,12 +16,17 @@ async function liveWorkspace(issueId: string, viewerId: string) {
   try {
     const [{ documentLiveWorkspace }, { pool }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/db'), import('@/lib/workspace-db')])
     return await documentLiveWorkspace(pool, workspacePool, issueId, viewerId)
-  } catch { return null }
+  } catch {
+    // boundary-fallback: optional live push channel lookup degrades to null so authorized PR status still returns
+    return null
+  }
 }
 
 async function handlePOST(request: Request, session: ApiSession) {
   if (request.headers.get('origin') !== new URL(request.url).origin) return fail('originNotAllowed', 403)
-  const input = inputSchema.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return fail('githubPullRequestInvalid', 400) }
+  const input = inputSchema.safeParse(rawBody)
   if (!input.success) return fail('githubPullRequestInvalid', 400)
   const issue = await issueForUser(session.user, input.data.issueId)
   if (!issue) return fail('issueNotFound', 404)

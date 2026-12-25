@@ -18,7 +18,9 @@ const handleGET = defineRoute(
 const handlePOST = defineRoute(
   { auth: 'cron-secret', origin: 'any', workspace: 'none' },
   async ({ request }) => {
-    const input = z.strictObject({ eventId: z.uuid() }).safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return Response.json({ error: 'invalidWakeReplay' }, { status: 400, headers }) }
+    const input = z.strictObject({ eventId: z.uuid() }).safeParse(rawBody)
     if (!input.success) return Response.json({ error: 'invalidWakeReplay' }, { status: 400, headers })
     try { return Response.json({ replayed: await replayCoordinatorWake(input.data.eventId, AbortSignal.any([request.signal, AbortSignal.timeout(45_000)])) }, { headers }) }
     catch { return Response.json({ error: 'coordinatorWakeReplayFailed' }, { status: 502, headers }) }

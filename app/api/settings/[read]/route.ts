@@ -86,7 +86,10 @@ async function shareKey(read: string, query: URLSearchParams, session: ApiSessio
     const { loadWorkspaceContext } = await import('@/lib/workspace-access')
     const context = await loadWorkspaceContext(workspace(query), user)
     return ['/api/settings', read, user.id, context.workspace.id, context.role, normalizedQuery]
-  } catch { return null }
+  } catch {
+    // boundary-fallback: singleFlight dedup key failure falls back to unshared execution so READS surfaces its own error
+    return null
+  }
 }
 
 /** Reads of the signed-in account alone, with no workspace input. */

@@ -20,7 +20,9 @@ async function handle(request: Request) {
   let repository: string
   let verifyCommand: string | null = null
   if (request.method === 'PATCH') {
-    const parsed = updateSchema.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return Response.json({ viewerId, error: 'invalidInput' }, { status: 400, headers }) }
+    const parsed = updateSchema.safeParse(rawBody)
     if (!parsed.success) return Response.json({ viewerId, error: 'invalidInput' }, { status: 400, headers })
     repository = parsed.data.repository
     verifyCommand = parsed.data.verifyCommand || null

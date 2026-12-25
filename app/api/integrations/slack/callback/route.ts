@@ -91,10 +91,11 @@ async function handle(request: Request) {
       back.searchParams.set('installation', 'connected')
       if (!returnsToSettings) back.searchParams.set('workspaceId', workspace)
     }
+    return redirect()
   } catch {
-    /* The state is single-use. An installation conflict cannot overwrite a previous grant. */
+    // The state is single-use. An installation conflict cannot overwrite a previous grant.
+    return redirect()
   }
-  return redirect()
 }
 
 export const GET = defineRoute(

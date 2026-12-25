@@ -26,7 +26,9 @@ async function PUTHandler(request: Request, context: Context) {
   if (request.headers.get('origin') !== new URL(request.url).origin) return new Response(null, { status: 403, headers })
   const identity = await access(request, context)
   if (identity.response) return identity.response
-  const input = auditRetentionInput.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return Response.json({ error: 'invalidAuditRetention' }, { status: 400, headers }) }
+  const input = auditRetentionInput.safeParse(rawBody)
   if (!input.success) return Response.json({ error: 'invalidAuditRetention' }, { status: 400, headers })
   try { return Response.json(await configureAuditRetention(identity.actorId!, identity.workspaceId!, input.data), { headers }) }
   catch (error) {

@@ -18,7 +18,9 @@ export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(
   { auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'pat-scoped', write: true },
   async ({ request, user }) => {
     if (!writeAllowed(request)) return forbiddenOrigin()
-    const parsed = change.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return json({ error: 'invalidInput' }, 422) }
+    const parsed = change.safeParse(rawBody)
     if (!parsed.success) return json({ error: 'invalidInput' }, 422)
     const workspaceId = await effectiveRequestWorkspace(user)
     if (!workspaceId) return json({ error: 'conversationNotFound' }, 404)

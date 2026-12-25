@@ -16,7 +16,10 @@ async function respond(request:Request,{params}:{params:Promise<{incidentId:stri
     try{
       const {incidentId}=await params
       const result=request.method==='POST'
-        ?await factoryMonitorIssueLinks.linkGitHub(session.user.id,incidentId,request.headers,await request.json().catch(()=>null))
+        ?await factoryMonitorIssueLinks.linkGitHub(session.user.id,incidentId,request.headers,await request.json().catch(()=>{
+          // boundary-fallback: malformed JSON body passes null into factoryMonitorIssueLinks.linkGitHub for structured 4xx validation
+          return null
+        }))
         :await factoryMonitorIssueLinks.read(session.user.id,incidentId)
       return RouteResponse.json(result,{headers})
     }catch(error){

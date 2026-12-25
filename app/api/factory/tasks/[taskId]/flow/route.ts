@@ -18,7 +18,10 @@ const respond = withRequestLog('/api/factory/tasks/[taskId]/flow', async (reques
       // adapter. Invalid or delegated credentials retain the core's refusal.
       actor, authorization: actor ? null : request.headers.get('authorization'), method: request.method, taskId,
       origin: request.headers.get('origin'), url: request.url,
-      ...(request.method === 'POST' ? { body: await request.json().catch(() => null) } : {}),
+      ...(request.method === 'POST' ? { body: await request.json().catch(() => {
+        // boundary-fallback: malformed JSON body passes null into factory task flow handler for structured 4xx validation
+        return null
+      }) } : {}),
     });
     return RouteResponse.json(result.body,{ status: result.status, headers: { 'Cache-Control': 'private, no-store' } });
   });

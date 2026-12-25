@@ -52,7 +52,9 @@ async function handleGET(request: Request, user: ApiSession['user']) {
  * usable here any more.
  */
 async function handlePUT(request: Request, user: ApiSession['user']) {
-  const body = putChoice.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidModel' }, 400) }
+  const body = putChoice.safeParse(rawBody)
   if (!body.success) return json({ error: 'invalidModel' }, 400)
   try {
     const botId = await openChatBotId(user, body.data.bot)
@@ -80,7 +82,9 @@ async function handlePUT(request: Request, user: ApiSession['user']) {
 
 /** `POST /api/mobile/model` with `{ bot }`: 刷新, re-reads the menu after asking each subscription for its models. */
 async function handlePOST(request: Request, user: ApiSession['user']) {
-  const body = z.strictObject({ bot: botParam }).safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidBot' }, 400) }
+  const body = z.strictObject({ bot: botParam }).safeParse(rawBody)
   if (!body.success) return json({ error: 'invalidBot' }, 400)
   try {
     const botId = await openChatBotId(user, body.data.bot)

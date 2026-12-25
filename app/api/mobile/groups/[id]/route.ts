@@ -15,7 +15,9 @@ const change = z.object({ pinned: z.boolean().optional(), hidden: z.boolean().op
  */
 async function handlePATCH(request: Request, user: ApiSession['user'], context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params
-  const body = change.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidChange' }, 400) }
+  const body = change.safeParse(rawBody)
   if (!body.success) return json({ error: 'invalidChange' }, 400)
   if (!z.uuid().safeParse(id).success || await groupOutsideToken(user, id)) return json({ error: 'Not found' }, 404)
   const result = await setGroupPreference(user.id, id, body.data)

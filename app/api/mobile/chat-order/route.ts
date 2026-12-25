@@ -21,7 +21,9 @@ export const PUT = defineRoute(
     write: true,
   },
   async ({ request, user }) => {
-    const body = order.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return json({ error: 'invalidOrder' }, 400) }
+    const body = order.safeParse(rawBody)
     if (!body.success) return json({ error: 'invalidOrder' }, 400)
     for (const chat of [...body.data.pinned, ...body.data.list]) {
       if (await (chat.kind === 'bot' ? botOutsideToken(user, chat.id) : groupOutsideToken(user, chat.id))) {

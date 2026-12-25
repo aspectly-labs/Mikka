@@ -13,17 +13,14 @@ const path = '/api/integrations/slack/connect'
 const slackIntentSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
 function isTrustedSlackAuthorizeUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === 'https:'
-      && parsed.origin === 'https://slack.com'
-      && parsed.pathname === '/oauth/v2/authorize'
-      && !parsed.username
-      && !parsed.password
-      && !parsed.hash
-  } catch {
-    return false
-  }
+  const parsed = URL.parse(raw)
+  if (!parsed) return false
+  return parsed.protocol === 'https:'
+    && parsed.origin === 'https://slack.com'
+    && parsed.pathname === '/oauth/v2/authorize'
+    && !parsed.username
+    && !parsed.password
+    && !parsed.hash
 }
 
 function redirectNoStore(target: string | URL): RouteResponse {

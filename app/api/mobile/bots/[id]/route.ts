@@ -46,7 +46,9 @@ const change = z.object({ pinned: z.boolean().optional(), muted: z.boolean().opt
  */
 async function handlePATCH(request: Request, user: ApiSession['user'], context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params
-  const body = change.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidChange' }, 400) }
+  const body = change.safeParse(rawBody)
   if (!body.success) return json({ error: 'invalidChange' }, 400)
   if (id !== 'coordinator' && (!z.uuid().safeParse(id).success || await botOutsideToken(user, id))) return json({ error: 'Not found' }, 404)
   const result = await setChatPreference(user.id, await openChatBotId(user, id === 'coordinator' ? null : id), body.data)

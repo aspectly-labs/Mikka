@@ -27,7 +27,9 @@ async function handlePOST(request: Request, user: ApiSession['user'], { params }
   // transaction. The body and a later cookie change cannot select its tenant.
   const reader = { ...user, [tokenWorkspace]: workspaceId, [enterprisePrincipal]: user[enterprisePrincipal] }
   if (await runOutsideToken(reader, id.data)) return json({ error: 'runNotFound' }, 404)
-  const body = z.object({ via: z.enum(['key', 'retry']) }).safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidRequest' }, 400) }
+  const body = z.object({ via: z.enum(['key', 'retry']) }).safeParse(rawBody)
   if (!body.success) return json({ error: 'invalidRequest' }, 400)
   const quota = await import('@/lib/run-quota')
   try {

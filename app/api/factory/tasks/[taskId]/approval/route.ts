@@ -32,7 +32,10 @@ async function respond(
       url: request.url,
       body:
         request.method === "POST"
-          ? await request.json().catch(() => null)
+          ? await request.json().catch(() => {
+              // boundary-fallback: malformed JSON body passes null into factory approval handler for structured 4xx validation
+              return null;
+            })
           : undefined,
       // Acceptance merges as this person, with their own GitHub user token; never an app token.
       githubToken: async () => {

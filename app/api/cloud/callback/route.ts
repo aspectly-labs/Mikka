@@ -45,12 +45,13 @@ function cloudErrorResponse(
 
 function isSafeRedirectLocation(location: string): boolean {
   if (/[\r\n\0]/.test(location)) return false
-  let parsed: URL
+  const parsed = URL.parse(location)
+  if (!parsed) return false
   let expected: ReturnType<typeof selfHostedAddress>
   try {
-    parsed = new URL(location)
     expected = selfHostedAddress()
   } catch {
+    // boundary-fallback: misconfigured BETTER_AUTH_URL or MIKKA_BASE_PATH fails closed as unsafe redirect
     return false
   }
   if (parsed.username || parsed.password || parsed.hash) return false

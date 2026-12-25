@@ -16,7 +16,9 @@ import type { ApiSession } from '@/lib/api-auth'
 async function handlePOST(request: Request, user: ApiSession['user'], { params }: { params: Promise<{ id: string }> }) {
   const id = z.uuid().safeParse((await params).id)
   if (!id.success) return json({ error: 'issueNotFound' }, 404)
-  const input = mobileTaskCommentInput.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'validationGeneric' }, 400) }
+  const input = mobileTaskCommentInput.safeParse(rawBody)
   if (!input.success) return json({ error: 'validationGeneric' }, 400)
   try {
     const selectedWorkspaceId = workspaceSelection(request.headers).present

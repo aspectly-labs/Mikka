@@ -25,7 +25,9 @@ export const POST = defineRoute<'human-session-only', 'none'>(
     if (request.headers.get('origin') !== new URL(request.url).origin) {
       return unauthorized()
     }
-    const result = schema.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return Response.json({ error:'invalidRequest' }, { status:400 }) }
+    const result = schema.safeParse(rawBody)
     if (!result.success) return Response.json({ error:'invalidRequest' }, { status:400 })
     const body = result.data
     try {

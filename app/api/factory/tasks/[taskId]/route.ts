@@ -27,7 +27,10 @@ async function respond(
       url: request.url,
       body:
         request.method === "POST"
-          ? await request.json().catch(() => null)
+          ? await request.json().catch(() => {
+              // boundary-fallback: malformed JSON body passes null into factory task handler for structured 4xx validation
+              return null;
+            })
           : undefined,
     });
     let liveWorkspaceId: string | null = null;

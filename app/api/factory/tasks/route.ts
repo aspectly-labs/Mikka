@@ -59,7 +59,10 @@ async function unguardedPOST(request: Request, session: ApiSession) {
         userId: session?.user?.id ?? null,
         origin: request.headers.get("origin"),
         url: request.url,
-        body: await request.json().catch(() => null),
+        body: await request.json().catch(() => {
+          // boundary-fallback: malformed JSON body passes null into factory tasks handler for structured 4xx validation
+          return null;
+        }),
         enabled: factoryDispatchEnabled(issueMutationsEnabled()),
       },
     );

@@ -16,7 +16,9 @@ export const POST = defineRoute<'session', 'none', { deviceId: string }>(
     if (!sameOriginMutationAllowed(request)) return new Response(null, { status: 403 })
     if (isPatSession(session)) return new Response(null, { status: 403 })
     const { deviceId } = params
-    const parsed = z.object({ kind: z.enum(['redetect', 'restart', 'update']) }).safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return new Response(null, { status: 400 }) }
+    const parsed = z.object({ kind: z.enum(['redetect', 'restart', 'update']) }).safeParse(rawBody)
     if (!parsed.success || !z.uuid().safeParse(deviceId).success) return new Response(null, { status: 400 })
     const id = await enqueueDeviceCommand(session.user.id, deviceId, parsed.data.kind)
     return id ? RouteResponse.json({ id }, { status: 202 }) : new Response(null, { status: 404 })

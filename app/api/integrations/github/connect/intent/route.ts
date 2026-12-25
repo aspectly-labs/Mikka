@@ -19,7 +19,10 @@ const POSTBody = defineRoute(
     if (hasPatAuthorizationHeader(request) || isPatSession(session)) return Response.json({ error: 'sessionRequired' }, { status: 403, headers })
     if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return Response.json({ error: 'originNotAllowed' }, { status: 403, headers })
     // A desktop app with a loopback return sends where to return and S256 of its own verifier; an older one sends nothing.
-    const body = await request.json().catch(() => null) as { loopback?: unknown } | null
+    const body = await request.json().catch(() => {
+      // boundary-fallback: older desktop clients POST with an empty body; non-JSON maps to null so connect intent proceeds without loopback
+      return null
+    }) as { loopback?: unknown } | null
     return Response.json(await createConnectIntent(pool, session.user.id, new Date(), loopbackStart(body?.loopback)), { headers })
   },
 )

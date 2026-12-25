@@ -65,14 +65,16 @@ const cloudConnectionViewSchema = z.object({
 
 function isSafeAuthorizeUrl(raw: string): boolean {
   if (/[\r\n\0]/.test(raw)) return false
-  let parsed: URL
-  let expected: URL
+  const parsed = URL.parse(raw)
+  if (!parsed) return false
+  let expected: URL | null
   try {
-    parsed = new URL(raw)
-    expected = new URL(cloudServiceUrl())
+    expected = URL.parse(cloudServiceUrl())
   } catch {
+    // boundary-fallback: misconfigured MIKKA_CLOUD_URL fails closed as unsafe authorize redirect URL
     return false
   }
+  if (!expected) return false
   if (parsed.username || parsed.password || parsed.hash) return false
   const allowedProtocol =
     parsed.protocol === 'https:'

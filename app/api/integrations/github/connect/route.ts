@@ -12,17 +12,14 @@ const intentParamSchema = z.string().min(1).max(256)
 const returnToParamSchema = z.string().min(1).max(512)
 
 function isTrustedGitHubAuthorizeUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === 'https:'
-      && parsed.origin === 'https://github.com'
-      && parsed.pathname === '/login/oauth/authorize'
-      && !parsed.username
-      && !parsed.password
-      && !parsed.hash
-  } catch {
-    return false
-  }
+  const parsed = URL.parse(raw)
+  if (!parsed) return false
+  return parsed.protocol === 'https:'
+    && parsed.origin === 'https://github.com'
+    && parsed.pathname === '/login/oauth/authorize'
+    && !parsed.username
+    && !parsed.password
+    && !parsed.hash
 }
 
 function redirectNoStore(target: string | URL): RouteResponse {

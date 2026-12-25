@@ -102,7 +102,7 @@ function recordOutcome(
     }
     span.setAttributes(attributes)
     if (status === 502) span.setStatus({ code: SpanStatusCode.ERROR })
-  } catch { /* Observing a result never changes the completed work or its response. */ }
+  } catch { /* boundary-fallback: OpenTelemetry span observation never changes completed cron work or HTTP response */ }
 }
 
 export const GET = withRequestLog('/api/cron/suggestions-reconcile', cronJob('suggestions-reconcile', handleGET))

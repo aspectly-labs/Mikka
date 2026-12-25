@@ -116,10 +116,12 @@ export const POST = defineRoute<'mobile-or-session', 'pat-scoped', { id: string 
     write: true,
   },
   async ({ request, params, user }) => {
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return json({ error: 'messageRequired' }, 400) }
     const body = z.object({
       text: z.string().trim().min(1).max(10_000),
       sendAsText: z.boolean().optional(),
-    }).safeParse(await request.json().catch(() => null))
+    }).safeParse(rawBody)
     if (!body.success) return json({ error: 'messageRequired' }, 400)
     const id = params.id
     if (z.uuid().safeParse(id).success && await runOutsideToken(user, id)) return json({ error: 'runNotFound' }, 404)

@@ -55,7 +55,9 @@ async function readBoundedWebhookText(
       if (chunk.done) break
       total += chunk.value.byteLength
       if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
+        await reader.cancel().catch(() => {
+          // boundary-fallback: best-effort stream cancel after Stripe webhook payload exceeds maxBytes before returning 413
+        })
         return { ok: false, reason: 'too_large' }
       }
       chunks.push(chunk.value)
@@ -73,7 +75,7 @@ async function readBoundedWebhookText(
     try {
       reader?.releaseLock()
     } catch {
-      // Ignore already-released reader locks.
+      // boundary-fallback: stream reader lock cleanup in finally must not mask webhook read result
     }
   }
 }

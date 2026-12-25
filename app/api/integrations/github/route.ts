@@ -74,7 +74,12 @@ export const GET = defineRoute(
       }
       if (error instanceof GitHubAccessError) {
         if (viewerId && (error.code === 'githubNotConnected' || error.code === 'githubNotConfigured')) {
-          const connection = personalConnectionView ? await githubConnection(viewerId).catch(() => undefined) : undefined
+          const connection = personalConnectionView
+            ? await githubConnection(viewerId).catch(() => {
+                // boundary-fallback: secondary connection lookup failure leaves personalConnectionAccountId undefined rather than claiming null
+                return undefined
+              })
+            : undefined
           return Response.json(
             {
               viewerId,

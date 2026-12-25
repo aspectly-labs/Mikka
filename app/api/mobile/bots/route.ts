@@ -14,7 +14,10 @@ export const POST = defineRoute(
     write: true,
   },
   async ({ request, user, workspace }) => {
-    const body = await request.json().catch(() => null) as { name?: unknown; color?: unknown; shape?: unknown; visibility?: unknown } | null
+    const body = await request.json().catch(() => {
+      // boundary-fallback: malformed JSON body passes null into createOwnedBot for structured 400 validation
+      return null
+    }) as { name?: unknown; color?: unknown; shape?: unknown; visibility?: unknown } | null
     const visibility = workVisibilitySchema.optional().safeParse(body?.visibility)
     if (!visibility.success) return json({ error: 'validationGeneric' }, 400)
     try {

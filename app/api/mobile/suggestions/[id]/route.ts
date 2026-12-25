@@ -31,7 +31,9 @@ async function handlePOST(request: Request, user: ApiSession['user'], { params }
   const id = z.uuid().safeParse((await params).id)
   if (!id.success) return json({ error: 'invalidSuggestion' }, 400)
 
-  const parsed = postBody.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidInput' }, 400) }
+  const parsed = postBody.safeParse(rawBody)
   if (!parsed.success) return json({ error: 'invalidInput' }, 400)
 
   if ((await suggestionsOutsideToken(user, [id.data])).size) {

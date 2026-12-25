@@ -40,7 +40,9 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
     const botId = params.botId
   const raw = await request.text()
   if (raw.length > 12_000 || !z.uuid().safeParse(botId).success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
-  const parsed = inputSchema.safeParse((() => { try { return JSON.parse(raw) } catch { return null } })())
+  let body: unknown
+  try { body = JSON.parse(raw) } catch { return Response.json({ error: 'Invalid request' }, { status: 400, headers }) }
+  const parsed = inputSchema.safeParse(body)
   if (!parsed.success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
   try {
     const [issue, context] = await Promise.all([issueForUser(session.user, parsed.data.issueId), loadWorkspaceContext(undefined, session.user)])

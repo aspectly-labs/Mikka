@@ -13,7 +13,9 @@ const input = z.object({ messageId: z.uuid(), emoji: z.enum(REACTIONS).nullable(
  * or none (`emoji: null`). Returns `{ ok: true, messageId, reactions }` with the updated counts.
  */
 async function handlePOST(request: Request, user: ApiSession['user']) {
-  const parsed = input.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidReaction' }, 400) }
+  const parsed = input.safeParse(rawBody)
   if (!parsed.success) return json({ error: 'invalidReaction' }, 400)
   if ((await messagesOutsideToken(user, [parsed.data.messageId])).size || !await setReaction(user.id, parsed.data.messageId, parsed.data.emoji)) return json({ error: 'notFound' }, 404)
   const updated = await reactionsFor(user.id, [parsed.data.messageId])

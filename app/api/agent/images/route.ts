@@ -17,16 +17,13 @@ const RESPONSE_HEADERS = {
 const ALLOWED_IMAGE_HOSTS = new Set(['upload.wikimedia.org', 'thumb.wikimedia.org'])
 
 function isAllowedHttpsUrl(raw: string, hosts: ReadonlySet<string>): boolean {
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === 'https:'
-      && hosts.has(parsed.hostname)
-      && !parsed.port
-      && !parsed.username
-      && !parsed.password
-  } catch {
-    return false
-  }
+  const parsed = URL.parse(raw)
+  if (!parsed) return false
+  return parsed.protocol === 'https:'
+    && hosts.has(parsed.hostname)
+    && !parsed.port
+    && !parsed.username
+    && !parsed.password
 }
 
 const agentImageResultSchema = z.object({

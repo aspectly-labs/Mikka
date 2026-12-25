@@ -12,7 +12,9 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ id:
   if (!session) return unauthorized()
   if (!writeAllowed(request)) return forbiddenOrigin()
   const { id } = await params
-  const body = changes.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'invalidRequest' }, 400) }
+  const body = changes.safeParse(rawBody)
   if (!z.uuid().safeParse(id).success || !body.success) return json({ error: 'invalidRequest' }, 400)
   return withPushSession(session, async () => {
     const { rows } = await pool.query<{ id: string; label: string }>(

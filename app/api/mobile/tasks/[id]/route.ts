@@ -49,7 +49,9 @@ async function handleGET(request: Request, user: ApiSession['user'], { params }:
 async function handlePATCH(request: Request, user: ApiSession['user'], { params }: { params: Promise<{ id: string }> }) {
   const id = z.uuid().safeParse((await params).id)
   if (!id.success) return json({ error: 'issueNotFound' }, 404)
-  const input = mobileTaskEditInput.safeParse(await request.json().catch(() => null))
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return json({ error: 'validationGeneric' }, 400) }
+  const input = mobileTaskEditInput.safeParse(rawBody)
   if (!input.success) return json({ error: 'validationGeneric' }, 400)
   try {
     const result = await editMobileTask(user, id.data, input.data, await selectedWorkspace(request, user))

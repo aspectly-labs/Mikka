@@ -85,7 +85,9 @@ export const POST = defineRoute(
   async ({ request, session }) => {
     if (isPatSession(session)) return RouteResponse.json({ error: 'sessionRequired' }, { status: 403 })
     if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
-    const parsed = connectSchema.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 }) }
+    const parsed = connectSchema.safeParse(rawBody)
     if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
     const composio = getComposio()
     if (!composio) return RouteResponse.json({ error: 'composioNotConfigured' }, { status: 503 })
@@ -124,7 +126,9 @@ export const DELETE = defineRoute(
   async ({ request, session }) => {
     if (isPatSession(session)) return RouteResponse.json({ error: 'sessionRequired' }, { status: 403 })
     if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
-    const parsed = disconnectSchema.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 }) }
+    const parsed = disconnectSchema.safeParse(rawBody)
     if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
     const composio = getComposio()
     if (!composio) return RouteResponse.json({ error: 'composioNotConfigured' }, { status: 503 })
@@ -150,7 +154,9 @@ export const PATCH = defineRoute(
   async ({ request, session }) => {
     if (isPatSession(session)) return RouteResponse.json({ error: 'sessionRequired' }, { status: 403 })
     if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
-    const parsed = accountUpdateSchema.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 }) }
+    const parsed = accountUpdateSchema.safeParse(rawBody)
     if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
     const composio = getComposio()
     if (!composio) return RouteResponse.json({ error: 'composioNotConfigured' }, { status: 503 })

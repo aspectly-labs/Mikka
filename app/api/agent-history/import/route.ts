@@ -18,7 +18,9 @@ async function readLimitedBody(request: Request): Promise<{ status: 'ok'; text: 
     if (done) break
     bytes += value.byteLength
     if (bytes > MAX_BODY) {
-      await reader.cancel().catch(() => undefined)
+      await reader.cancel().catch(() => {
+        // boundary-fallback: best-effort stream cancel after transcript exceeds MAX_BODY before returning 413
+      })
       return { status: 'too_large' }
     }
     parts.push(decoder.decode(value, { stream: true }))

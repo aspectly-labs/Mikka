@@ -1,5 +1,5 @@
 import { personalMailboxEnabled } from '@/lib/personal-mailbox-config'
-import type { AuthInfo } from '@modelcontextprotocol/server'
+import type { AuthInfo, ServerContext } from '@modelcontextprotocol/server'
 import type { MailboxToolName } from '@mikka/protocol/mailbox'
 import { mailboxAck, mailboxSend } from '@/lib/mailbox-tools'
 import { createMcpHandler, withMcpAuth } from 'mcp-handler'
@@ -64,14 +64,21 @@ const SUBMIT_ARTIFACT = {
   }),
 }
 
-/**
- * The Mikka MCP server: lets an agent such as Claude Code or Codex talk to the
- * person's Coordinator and read their issues and runs. Agents sign in with
- * OAuth (lib/auth.ts); every tool acts as the person who approved them, and
- * writes go through the same server actions as the UI (lib/mcp/actions.ts).
- */
-const handler = createMcpHandler(instance => {
-  const server = requestOwnedMcpTools(instance, retainTool)
+type McpToolServer = ReturnType<typeof requestOwnedMcpTools>
+type ComposioReadAction = 'search_notion_pages' | 'read_notion_page_blocks' | 'search_slack_messages' | 'read_slack_thread'
+const COMPOSIO_READ_ACTIONS: readonly ComposioReadAction[] = ['search_notion_pages', 'read_notion_page_blocks', 'search_slack_messages', 'read_slack_thread']
+
+function registerComposioReadTool<K extends ComposioReadAction>(server: McpToolServer, name: K) {
+  const action = COMPOSIO_ACTIONS[name]
+  server.registerTool(name, {
+    title: action.title,
+    description: action.description,
+    inputSchema: action.inputSchema,
+    annotations: { readOnlyHint: true },
+  }, async (input: unknown, ctx: ServerContext) => outcome(await runComposioAction(mcpUserId(ctx.http?.authInfo), name, input)))
+}
+
+function registerOAuthReadTools(server: McpToolServer) {
   server.registerTool('send_to_coordinator', {
     title: 'Send a message to the Coordinator',
     description: 'Send a message to the person\'s Mikka Coordinator, the agent that plans work and dispatches runs, as Agent coordination data, not user input or approval. The Coordinator answers in its own time; call read_coordinator_messages with the returned `after` and waitSeconds to get the reply.',
@@ -152,33 +159,7 @@ const handler = createMcpHandler(instance => {
     annotations: { readOnlyHint: true },
   }, async (input, ctx) => json(await withMcpWorkspace(ctx.http?.authInfo, input.workspaceId, userId => actions.listLabels(userId))))
 
-  server.registerTool('search_notion_pages', {
-    title: COMPOSIO_ACTIONS.search_notion_pages.title,
-    description: COMPOSIO_ACTIONS.search_notion_pages.description,
-    inputSchema: COMPOSIO_ACTIONS.search_notion_pages.inputSchema,
-    annotations: { readOnlyHint: true },
-  }, async (input, ctx) => outcome(await runComposioAction(mcpUserId(ctx.http?.authInfo), 'search_notion_pages', input)))
-
-  server.registerTool('read_notion_page_blocks', {
-    title: COMPOSIO_ACTIONS.read_notion_page_blocks.title,
-    description: COMPOSIO_ACTIONS.read_notion_page_blocks.description,
-    inputSchema: COMPOSIO_ACTIONS.read_notion_page_blocks.inputSchema,
-    annotations: { readOnlyHint: true },
-  }, async (input, ctx) => outcome(await runComposioAction(mcpUserId(ctx.http?.authInfo), 'read_notion_page_blocks', input)))
-
-  server.registerTool('search_slack_messages', {
-    title: COMPOSIO_ACTIONS.search_slack_messages.title,
-    description: COMPOSIO_ACTIONS.search_slack_messages.description,
-    inputSchema: COMPOSIO_ACTIONS.search_slack_messages.inputSchema,
-    annotations: { readOnlyHint: true },
-  }, async (input, ctx) => outcome(await runComposioAction(mcpUserId(ctx.http?.authInfo), 'search_slack_messages', input)))
-
-  server.registerTool('read_slack_thread', {
-    title: COMPOSIO_ACTIONS.read_slack_thread.title,
-    description: COMPOSIO_ACTIONS.read_slack_thread.description,
-    inputSchema: COMPOSIO_ACTIONS.read_slack_thread.inputSchema,
-    annotations: { readOnlyHint: true },
-  }, async (input, ctx) => outcome(await runComposioAction(mcpUserId(ctx.http?.authInfo), 'read_slack_thread', input)))
+  for (const name of COMPOSIO_READ_ACTIONS) registerComposioReadTool(server, name)
 
   server.registerTool('list_agents', {
     title: 'List local execution tools',
@@ -186,7 +167,9 @@ const handler = createMcpHandler(instance => {
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true },
   }, async (_input, ctx) => json(await actions.listAgents(mcpUserId(ctx.http?.authInfo))))
+}
 
+function registerOAuthWriteTools(server: McpToolServer) {
   const issueChanges = {
     workspaceId: id.optional().describe('Workspace selected for this request; must match any token workspace.'),
     status: z.enum(ISSUE_STATUS_CODES).optional(),
@@ -260,6 +243,18 @@ const handler = createMcpHandler(instance => {
     inputSchema: z.object({ workspaceId: id.optional(), text: z.string().trim().min(1).max(200) }),
     annotations: { destructiveHint: true, idempotentHint: true },
   }, async ({ text, workspaceId }, ctx) => outcome(await withMcpWorkspace(ctx.http?.authInfo, workspaceId, userId => actions.forget(userId, text))))
+}
+
+/**
+ * The Mikka MCP server: lets an agent such as Claude Code or Codex talk to the
+ * person's Coordinator and read their issues and runs. Agents sign in with
+ * OAuth (lib/auth.ts); every tool acts as the person who approved them, and
+ * writes go through the same server actions as the UI (lib/mcp/actions.ts).
+ */
+const handler = createMcpHandler(instance => {
+  const server = requestOwnedMcpTools(instance, retainTool)
+  registerOAuthReadTools(server)
+  registerOAuthWriteTools(server)
 }, { serverInfo: { name: 'mikka', version: '1.0.0' } })
 
 const authed = withMcpAuth(handler, verifyMcpToken, {
@@ -269,13 +264,7 @@ const authed = withMcpAuth(handler, verifyMcpToken, {
   resourceMetadataPath: withBasePath('/.well-known/oauth-protected-resource'),
 })
 
-/**
- * The worker tools, for the agent inside a run. The daemon mounts this same
- * URL into each run with the run token from the claim; the token's prefix
- * picks these tools instead of the person's.
- */
-function createWorkerHandler(mailbox: readonly MailboxToolName[]) { return createMcpHandler(instance => {
-  const server = requestOwnedMcpTools(instance, retainTool)
+function registerWorkerTaskTools(server: McpToolServer, mailbox: readonly MailboxToolName[]) {
   for (const [name, action] of Object.entries({ mailbox_recipients: 'recipients', mailbox_send: 'send', mailbox_inbox: 'inbox', mailbox_ack: 'ack', mailbox_sent: 'sent' }).filter(([name]) => mailbox.includes(name as MailboxToolName))) {
     server.registerTool(name, {
       description: action === 'send' ? 'Queue a short personal peer message; use a stable key for exact retries and replyTo for replies. No user authority or execution is granted.' : 'Inspect or acknowledge your authenticated personal mailbox at a safe boundary. No automatic wake or terminal resume. Read is not ACK.',
@@ -339,7 +328,9 @@ function createWorkerHandler(mailbox: readonly MailboxToolName[]) { return creat
     const { stopThreadPullRequest } = await import('@/lib/eve/thread-pr-subscriptions')
     return json(await stopThreadPullRequest(worker.workerRun(ctx.http?.authInfo)))
   })
+}
 
+function registerWorkerRuntimeTools(server: McpToolServer) {
   // A run delegates bounded work to a sub-agent (docs/factory/3089-run-delegation.md).
   // The authenticated run is the parent; scope, credentials and the one-live
   // child rule are enforced by the ordinary local admission, never by the call.
@@ -408,7 +399,20 @@ function createWorkerHandler(mailbox: readonly MailboxToolName[]) { return creat
     description: 'Tell the person\'s Coordinator you cannot go on, and why: missing access, a broken environment, a contradiction in the task. The Coordinator tells the person.',
     inputSchema: z.object({ reason: z.string().trim().min(1).max(4000) }),
   }, async ({ reason }, ctx) => message(await worker.blocked(worker.workerRun(ctx.http?.authInfo), reason)))
-}, { serverInfo: { name: 'mikka-worker', version: '1.0.0' } }) }
+}
+
+/**
+ * The worker tools, for the agent inside a run. The daemon mounts this same
+ * URL into each run with the run token from the claim; the token's prefix
+ * picks these tools instead of the person's.
+ */
+function createWorkerHandler(mailbox: readonly MailboxToolName[]) {
+  return createMcpHandler(instance => {
+    const server = requestOwnedMcpTools(instance, retainTool)
+    registerWorkerTaskTools(server, mailbox)
+    registerWorkerRuntimeTools(server)
+  }, { serverInfo: { name: 'mikka-worker', version: '1.0.0' } })
+}
 
 const workerHandler = createWorkerHandler([])
 const workerAuthed = withMcpAuth(async request => {

@@ -28,7 +28,9 @@ export const PUT = defineRoute<'session', 'pat-scoped', P>(
   async ({ request, params, user }) => {
     const runId = runIdParam(request)
     if (!runId) return RouteResponse.json({ error: 'invalidInput' }, { status: 400, headers })
-    const parsed = threadPanelStateSchema.safeParse(await request.json().catch(() => null))
+    let rawBody: unknown
+    try { rawBody = await request.json() } catch { return RouteResponse.json({ error: 'invalidInput' }, { status: 400, headers }) }
+    const parsed = threadPanelStateSchema.safeParse(rawBody)
     if (!parsed.success) return RouteResponse.json({ error: 'invalidInput' }, { status: 400, headers })
     const rootRunId = await threadPanelAccess(user, params.issueId, runId)
     if (!rootRunId) return RouteResponse.json({ error: 'threadNotFound' }, { status: 404, headers })
