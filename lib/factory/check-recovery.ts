@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { invokeDecision, type DecisionExecution } from "../coordinator/decide";
+import { decisionTimeoutMs } from "../coordinator/decision-timeout";
 import {
   DECISION_MODEL,
   decisionRequestInput,
@@ -56,6 +57,12 @@ export interface FactoryCheckRecoveryDependencies {
     images: readonly FactoryRecoveryImage[];
   }>;
 }
+// The provider owns its request timeout. Keep a bounded host allowance for
+// admission, settlement and the fenced apply transaction; this is not extra time
+// for the provider request. Ownership is half-open for both reclaim and apply.
+const RECOVERY_HOST_ALLOWANCE_MS = 10_000;
+const reservationIsLive = (expiresAt: string) => Date.parse(expiresAt) > Date.now();
+
 const questions: DecisionQuestion[] = [
   {
     type: "choice",
@@ -185,7 +192,7 @@ export function createFactoryCheckRecovery(
       );
       if (
         old?.result.status === "invoking" &&
-        Date.parse(old.result.expiresAt) > Date.now()
+        reservationIsLive(old.result.expiresAt)
       )
         return {
           kind: "done",
@@ -278,7 +285,7 @@ export function createFactoryCheckRecovery(
         status: "invoking",
         token,
         tries,
-        expiresAt: new Date(startedAfter + 10000).toISOString(),
+        expiresAt: new Date(startedAfter + decisionTimeoutMs() + RECOVERY_HOST_ALLOWANCE_MS).toISOString(),
         requestDigest,
         imageDigests,
         imageSources,
@@ -371,7 +378,7 @@ export function createFactoryCheckRecovery(
       if (
         lease?.result.token !== prepared.token ||
         lease.result.status !== "invoking" ||
-        Date.parse(lease.result.expiresAt) < Date.now()
+        !reservationIsLive(lease.result.expiresAt)
       )
         return pending(binding, "decision_stale");
       if (!valid || !choice || choice === "defer") {
