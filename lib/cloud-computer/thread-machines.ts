@@ -10,7 +10,7 @@ import { captureTraceContext, withRunSpan } from '@/lib/tracing/context'
 import { daemonTraceSettings } from '@/lib/tracing/config'
 import 'server-only'
 import { E2BKeyError } from '@/lib/secrets/flag'
-import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource, taskMachineContinuationSource, taskWorkspaceArchiveSource } from './task-compute-provider'
+import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource, taskMachineContinuationSource, taskStageArchiveSource, taskWorkspaceArchiveSource } from './task-compute-provider'
 import { createPrepaidE2B, e2bCanReplaceOperation, e2bCreationTimeout, settleE2BAwakeInterval, verifyE2BAllocation, e2bSnapshotFallbackSafe } from './e2b-compute-billing'
 import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/secrets/e2b-resource'
 import { runListChanged } from '../live/lists'
@@ -24,6 +24,9 @@ import { z } from 'zod'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import { matchesRepositoryAdmission } from '@/lib/repository-admission'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
+import { PausedPlannerReuseUnavailable, PausedPredecessorMaintenance, type PausedPlannerReuse, type PausedPlannerStartup } from './paused-predecessor-maintenance'
+import { pristineNativeThreadReservationSql } from '../computer/queued-thread-placeholder'
+import { approvedNativeHandoffSql, isUnstartedApprovedExecution, matchesNativePlannerApproval, type NativeHandoffRun, type NativePlannerApproval } from '../factory/approved-native-handoff'
 import { computerPermission } from '@/lib/computer/permission'
 import { connectComputer, connectRunningComputer, installComputerRuntime, startDesktop, syncDesktopLease } from '@/lib/computer/e2b-provider'
 import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
@@ -41,7 +44,7 @@ import { threadLifecycleProvider, threadSnapshotName, threadSnapshotsEnabled } f
 import { readWorkerTail, saveWorkerTail, workerCommand, logRuntimeRefreshFailure, type RuntimeRefreshPhase } from './thread-worker-logs'
 import { registrationCommand, quoteShell, REGISTRATION_WAITING, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker, type WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
-import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
+import { finishThreadRegistration, hasRetainedThreadRegistration, prepareThreadRegistration } from './thread-registration'
 import { hostedSnapshot } from './sponsored-task'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
 import { captureE2BTaskWorkspace, portableTaskArchiveEnabled, stageE2BTaskWorkspace } from './e2b-task-workspace-archive'
@@ -519,6 +522,129 @@ export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, i
   if (busy.length) throw new TaskMachineOccupied()
 }
 
+// The ordinary park refreshes the source ranking before the next run allocates.
+const parkedActivityTimeSql = 'now()'
+
+type NativeAdoptionTarget = { issueId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }
+type NativeAdoptionCandidate = {
+  runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
+  sandboxId: string; deviceId: string; repoId: string; operationId: string; matchesHeldLease?: boolean
+  lifecycle: { phase?: string; handoffRunId?: string; transferredAt?: string; portableWorkspaceRestorePending?: boolean }
+  filesystemSnapshotId: string | null; snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
+}
+type RunningHandoffMark = Pick<NativeAdoptionCandidate, 'runId' | 'epoch' | 'sandboxId' | 'deviceId' | 'repoId' | 'operationId'>
+
+async function hasNativeAdoptionReview(client: PoolClient, actor: Actor, runId: string, issueId: string) {
+  return (await client.query(`SELECT 1 FROM coding_review_sessions s
+    WHERE s."taskId"=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."runId"<>$4 LIMIT 1`,
+  [issueId, actor.userId, actor.workspaceId, runId])).rowCount
+}
+
+async function runningNativeAdoptionSources(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget, preview = false) {
+  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
+  const end = preview ? sql`FETCH FIRST 1 ROW WITH TIES` : sql`LIMIT 1`
+  const { rows } = await drizzle(client).execute<{ runId: string }>(sql`SELECT m."runId" FROM thread_machines m
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
+      AND m.state='running' AND m."sandboxId" IS NOT NULL
+    ORDER BY m."lastActiveAt" DESC ${end}`)
+  return rows
+}
+
+/** The read-only preview ranks the exact locked planner after its known
+ * park touch and any stock running mark without mutating either row. */
+async function rankedNativeAdoptionSources(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget,
+  templateKind: CloudTemplateKind, preview?: { maintenance: PausedPredecessorMaintenance; marks: RunningHandoffMark[] }) {
+  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
+  const maintenance = preview?.maintenance, deadline = maintenance && new Date(maintenance.retryAt)
+  if (deadline && !Number.isFinite(deadline.getTime())) return []
+  const held = maintenance && deadline ? sql`(m."runId"=${maintenance.predecessorRunId} AND m.state='paused'
+    AND m."sandboxId"=${maintenance.fence.sandboxId} AND m."operationId"=${maintenance.fence.operationId}
+    AND m.epoch=${maintenance.fence.epoch} AND m."workerLeaseId"=${maintenance.fence.workerLeaseId}
+    AND date_trunc('milliseconds',m."workerLeaseUntil")=${deadline.toISOString()}::timestamptz)` : null
+  const marks = preview?.marks.map(m => sql`(m."runId"=${m.runId} AND m."sandboxId"=${m.sandboxId} AND m."operationId"=${m.operationId}
+    AND m.epoch=${m.epoch} AND m."repoId"=${m.repoId} AND m."deviceId"=${m.deviceId})`)
+  const marked = marks?.length ? sql` OR (m.state='running' AND (${sql.join(marks, sql` OR `)}))` : sql``
+  const activity = held ? sql`CASE WHEN ${held} THEN ${sql.raw(parkedActivityTimeSql)} ELSE m."lastActiveAt" END` : sql`m."lastActiveAt"`
+  const proof = held ? sql`, ${held} IS TRUE AS "matchesHeldLease"` : sql``
+  const end = held ? sql`FETCH FIRST 1 ROW WITH TIES` : sql`LIMIT 1 FOR UPDATE OF m`
+  const { rows } = await drizzle(client).execute<NativeAdoptionCandidate>(sql`SELECT m.*${proof} FROM thread_machines m
+      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+      JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
+    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
+      AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=${runId}::text
+        AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
+        AND COALESCE(${sql.raw(jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil'))},0)<=extract(epoch FROM clock_timestamp())*1000)${marked})
+      AND NOT (m.lifecycle ? 'portableWorkspaceRestorePending')
+      AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()${held ? sql` OR ${held}` : sql``}) AND m."sandboxId" IS NOT NULL AND m."deviceId" IS NOT NULL
+      AND r.status IN ('succeeded','failed','stopped','cancelled')
+      AND NOT ${sql.raw(unconfirmedNativeExitSql)}
+      AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
+      AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
+    ORDER BY ${activity} DESC ${end}`)
+  return rows
+}
+
+async function retainedNativeDeviceIdle(client: PoolClient, actor: Actor, runId: string, deviceId: string) {
+  return (await client.query(`SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='cloud' AND d.enabled=true
+    AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=d.id AND active.id<>$3
+      AND active.status NOT IN ('succeeded','failed','stopped','cancelled'))`, [deviceId, actor.userId, runId])).rowCount
+}
+
+type NativeTaskPlacementRun = Pick<typeof agentRuns.$inferSelect, 'agentDefinition' | 'issueId' | 'retryOf' | 'questionContinuation'> &
+  Pick<NativeAdoptionTarget, 'repoPath' | 'remoteUrl'>
+
+async function nativeTaskSourcePlan(client: PoolClient, actor: Actor, runId: string, run: NativeTaskPlacementRun,
+  compute: NonNullable<ReturnType<typeof admittedTaskCompute>>, allowPriorSource: boolean) {
+  const machineSize = compute.sku?.provider === 'e2b' ? compute.sku.size : run.agentDefinition?.projectExecution?.environment?.e2bMachineSize ?? undefined
+  const requireVerifiedHardware = run.agentDefinition?.taskCompute?.requireVerifiedHardware === true
+  const priorSource = compute.sku && allowPriorSource && !run.retryOf && !run.questionContinuation && run.remoteUrl && run.issueId
+    ? await previousTaskComputeSource(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, runId, repositoryKey: run.repoPath })
+    : null
+  const requiredPortableSource = priorSource && (allocatedTaskProvider(priorSource) !== 'e2b' ||
+    (priorSource.size !== null && priorSource.size !== machineSize) || (requireVerifiedHardware && !priorSource.hardwareVerified))
+    ? priorSource : null
+  return { machineSize, requireVerifiedHardware, requiredPortableSource }
+}
+
+const nativeHandoffTemplateKind = (remoteUrl: string | null, harness: string | null): CloudTemplateKind | null =>
+  !remoteUrl ? 'desktop' : harness === 'claude_code' ? 'claude' : harness === 'codex' ? 'codex' : null
+
+/** Called under the Factory target and observed planner locks. The receipt
+ * restricts a later retry, never grants startup permission. */
+export async function pausedPlannerReuseForHandoff(client: PoolClient, actor: Actor, target: NativeHandoffRun,
+  maintenance: PausedPredecessorMaintenance, approval: NativePlannerApproval): Promise<PausedPlannerReuse | null> {
+  if (target.userId !== actor.userId || target.workspaceId !== actor.workspaceId || !target.issueId) return null
+  const { rows: [repository] } = await client.query<{ repoPath: string; remoteUrl: string | null; runHarness: string | null }>(`
+    SELECT repo."repoPath",repo."remoteUrl",COALESCE($5::text,agent.harness) AS "runHarness"
+    FROM device_repos repo JOIN agents agent ON agent.id=$4 AND agent."userId"=repo."userId"
+    WHERE repo.id=$1 AND repo."userId"=$2 AND repo."deviceId"=$3`,
+  [target.deviceRepoId, actor.userId, target.deviceId, target.agentId, target.agentDefinition?.harness ?? null])
+  if (!repository || (repository.remoteUrl !== null && !repositoryBindingMatches(repository.repoPath, repository.remoteUrl))) return null
+  const kind = nativeHandoffTemplateKind(repository.remoteUrl, repository.runHarness)
+  const compute = admittedTaskCompute(target.agentDefinition)
+  if (!kind || compute?.provider !== 'e2b') return null
+
+  const { rows: [reservation] } = await drizzle(client).execute<{ operationId: string }>(pristineNativeThreadReservationSql(actor, target.id, true))
+  if (!reservation) return null
+  const run = { ...target, ...repository, issueId: target.issueId }
+  if ((await nativeTaskSourcePlan(client, actor, target.id, run, compute, true)).requiredPortableSource) return null
+  if (await hasNativeAdoptionReview(client, actor, target.id, run.issueId)) return null
+  const marks: RunningHandoffMark[] = []
+  for (const running of await runningNativeAdoptionSources(client, actor, target.id, run, true)) {
+    const mark = await runningHandoffCandidate(client, actor, running.runId, target.id, false)
+    if (mark === 'fence-review') return null
+    if (mark) marks.push(mark) // Marking does not touch the actual rank timestamp.
+  }
+  const [selected, competing] = await rankedNativeAdoptionSources(client, actor, target.id, run, kind, { maintenance, marks })
+  // PG evaluates the exact lease proof; raw Drizzle timestamps are strings.
+  if (competing || selected?.matchesHeldLease !== true || !await retainedNativeDeviceIdle(client, actor, target.id, selected.deviceId)) return null
+  return { ...maintenance.fence, predecessorRunId: maintenance.predecessorRunId, targetRunId: target.id, issueId: target.issueId,
+    targetOperationId: reservation.operationId, deviceId: selected.deviceId, repoId: selected.repoId, approval }
+}
+
 /**
  * One task, one sandbox (Alex, 2026-11-01: 「任务跟沙箱机器应该是强绑定。不能一个任务用完之后，
  * 另外一个任务接着去用，这是不允许的。」). A new run of a task takes over the task's
@@ -529,49 +655,17 @@ export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, i
  * the worker survive. No other task's machine can match. Caller holds BEGIN
  * and the new run's lock.
  */
-async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }, templateKind: CloudTemplateKind) {
-  // The Task still owns occupancy, but a durable continuation owns only its
-  // own Thread's worktree. Legacy Task-scoped admissions keep their old lookup.
-  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
-  const db = drizzle(client)
+async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: NativeAdoptionTarget & { runtimeBotId: string },
+  templateKind: CloudTemplateKind, reuse?: PausedPlannerReuse) {
   // New-run admission revokes the previous run's review capability. Its VM
   // cannot change hands until the root gateways close PTY/HTTP/WS and ACK.
-  const pendingReview = await client.query(`SELECT 1 FROM coding_review_sessions s
-    WHERE s."taskId"=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."runId"<>$4 LIMIT 1`,
-  [run.issueId, actor.userId, actor.workspaceId, runId])
-  if (pendingReview.rowCount) throw new RetainedTaskMachineUnavailable()
-  // The run's bot runtime is recorded on the new row; the old row's bot does not have to match.
-  // A repository task's machine holds only its harness's CLI. Keep the same
-  // harness's VM across additive releases; its private worker upgrades below.
+  if (await hasNativeAdoptionReview(client, actor, runId, run.issueId)) throw new RetainedTaskMachineUnavailable()
   // A person can continue immediately after the terminal receipt, before the
-  // lifecycle parks the VM. Use the same locked handoff as adjacent stages;
-  // a terminal status without native exit never authorizes this transfer.
-  const { rows: [running] } = await db.execute<{ runId: string }>(sql`SELECT m."runId" FROM thread_machines m
-    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
-    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
-      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
-      AND m.state='running' AND m."sandboxId" IS NOT NULL
-    ORDER BY m."lastActiveAt" DESC LIMIT 1`)
+  // lifecycle parks the VM. Keep the existing locked transfer for that path.
+  const [running] = await runningNativeAdoptionSources(client, actor, runId, run)
   if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
-  const { rows: [previous] } = await db.execute<{
-    runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
-    sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
-    snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
-  }>(sql`SELECT m.* FROM thread_machines m
-      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
-      JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
-    WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
-      AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
-      AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=${runId}::text
-        AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())
-        AND COALESCE(${sql.raw(jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil'))},0)<=extract(epoch FROM clock_timestamp())*1000))
-      AND NOT (m.lifecycle ? 'portableWorkspaceRestorePending')
-      AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()) AND m."sandboxId" IS NOT NULL AND m."deviceId" IS NOT NULL
-      AND r.status IN ('succeeded','failed','stopped','cancelled')
-      AND NOT ${sql.raw(unconfirmedNativeExitSql)}
-      AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
-      AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
-    ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`)
+  const [previous] = await rankedNativeAdoptionSources(client, actor, runId, run, templateKind)
+  if (reuse && (!previous || previous.sandboxId !== reuse.sandboxId || !matchesPlannerCustody(previous, reuse))) throw new PausedPlannerReuseUnavailable()
   if (!previous) {
     const busy = await client.query(`SELECT 1 FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
@@ -600,10 +694,64 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
     RETURNING *`, [runId, actor.workspaceId, actor.userId, run.runtimeBotId, run.issueId, previous.snapshotId, randomUUID(), previous.sandboxId, previous.deviceId, previous.repoId, threadMachineTemplateKind(previous), previous.state, previous.epoch + 1, transfer.transferredAt, previous.filesystemSnapshotId, snapshot.operationId, snapshot.takenAt, snapshot.state])).rows[0]
 }
 
-/** An already admitted next run gets a short transfer window.
- * The daemon must have closed the native session first; a status string alone
- * never authorizes moving a still executing VM. */
-async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Actor, runId: string, nextRunId: string): Promise<boolean> {
+type PlannerCustodyRow = Omit<NativeAdoptionCandidate, 'sandboxId' | 'state'> & { sandboxId: string | null; state: string;
+  ownerId: string; workspaceId: string; issueId: string | null; botId: string; workerLeaseId: string | null }
+
+type PlannerTransferRow = Pick<PlannerCustodyRow, 'runId' | 'operationId' | 'deviceId' | 'repoId' | 'lifecycle' | 'epoch' | 'state' | 'sandboxId'>
+
+// Stock adoption stamps the transfer once. End and reconciliation may
+// reannotate its phase without undoing the previous committed transfer.
+function plannerTransferAt(machine: PlannerTransferRow) {
+  const at = machine.lifecycle?.transferredAt
+  return machine.state === 'ended' && machine.sandboxId === null && typeof at === 'string' && Number.isFinite(Date.parse(at)) ? at : null
+}
+
+function matchesPlannerCustody(machine: PlannerTransferRow, reuse: PausedPlannerReuse) {
+  const marked = machine.lifecycle?.phase === 'handoff', transferred = plannerTransferAt(machine)
+  const sameMark = machine.lifecycle?.handoffRunId === reuse.targetRunId
+  return machine.runId === reuse.predecessorRunId && machine.operationId === reuse.operationId &&
+    machine.deviceId === reuse.deviceId && machine.repoId === reuse.repoId &&
+    (!marked || sameMark) && (machine.epoch === reuse.epoch ||
+      (machine.epoch === reuse.epoch + 1 && sameMark && (transferred || marked)))
+}
+
+/** A step retry may find the stock transfer already committed. Otherwise the
+ * native owner parks the still-identical source under the allocation locks. */
+async function prepareBoundPlanner(pool: Pool, client: PoolClient, actor: Actor, run: NativeHandoffRun & { runtimeBotId: string },
+  target: PlannerCustodyRow | undefined, startup: PausedPlannerStartup) {
+  const { reuse, park } = startup
+  if (!isUnstartedApprovedExecution(run) || run.issueId !== reuse.issueId || !target || target.operationId !== reuse.targetOperationId ||
+    target.ownerId !== actor.userId || target.workspaceId !== actor.workspaceId || target.botId !== run.runtimeBotId ||
+    target.lifecycle?.portableWorkspaceRestorePending) throw new PausedPlannerReuseUnavailable()
+  const owned = await drizzle(client).execute(sql`SELECT r.id FROM ${agentRuns} r
+    WHERE r.id=${reuse.predecessorRunId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId} AND r."issueId"=${reuse.issueId}
+      AND r.kind='plan' AND r.status='succeeded' AND r."stopReason"='submitted' AND r."sessionId" IS NOT NULL
+      AND r."deletedAt" IS NULL AND r."stopRequestedAt" IS NULL FOR UPDATE OF r`)
+  if (!owned.rowCount) throw new PausedPlannerReuseUnavailable()
+  const { rows: [source] } = await client.query<PlannerCustodyRow>(`SELECT * FROM thread_machines
+    WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "issueId"=$4 FOR UPDATE`,
+  [reuse.predecessorRunId, actor.userId, actor.workspaceId, reuse.issueId])
+  if (!source || !matchesPlannerCustody(source, reuse)) throw new PausedPlannerReuseUnavailable()
+  const transferredAt = plannerTransferAt(source)
+  if (transferredAt) {
+    if (target.sandboxId === reuse.sandboxId && target.deviceId === reuse.deviceId && target.repoId === reuse.repoId &&
+      target.issueId === reuse.issueId && ['paused', 'running', 'error'].includes(target.state) && target.epoch >= source.epoch + 2) return transferredAt
+    throw new PausedPlannerReuseUnavailable()
+  }
+  if (source.sandboxId !== reuse.sandboxId || source.snapshotId === hostedSnapshot || source.lifecycle?.portableWorkspaceRestorePending ||
+    !['paused', 'running', 'error'].includes(source.state) || (source.workerLeaseId && source.workerLeaseId !== reuse.workerLeaseId)) throw new PausedPlannerReuseUnavailable()
+  const destination = admittedTaskCompute(run.agentDefinition)?.sku
+  if (destination && await taskStageArchiveSource(client, { ...actor, issueId: reuse.issueId, deviceRepoId: run.deviceRepoId, sourceRunId: source.runId },
+    destination, run.agentDefinition?.taskCompute?.requireVerifiedHardware === true)) throw new PausedPlannerReuseUnavailable()
+  const reservation = await drizzle(client).execute(pristineNativeThreadReservationSql(actor, run.id))
+  if (!reservation.rowCount) throw new PausedPlannerReuseUnavailable()
+  await withDatabaseClient(client, () => park(pool, actor, source.runId, run.id, client))
+  return null
+}
+
+/** Shared preflight for actual running retention and the read-only preview. */
+async function runningHandoffCandidate(client: PoolClient, actor: Actor, runId: string, nextRunId: string,
+  lockRows: boolean): Promise<RunningHandoffMark | 'fence-review' | null> {
     const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
     SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
@@ -615,20 +763,17 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
             AND ${taskMachineContinuationSource(sql`n."continuesRunId"`, sql`n.thread_id`)}
             AND n."stopRequestedAt" IS NULL AND (n."leaseExpiresAt" IS NULL OR n."leaseExpiresAt"<=now())
             AND b."ownerId"=r."userId" AND b."workspaceId"=${actor.workspaceId})
-      FOR UPDATE OF r`)
-    if (!run) return false
-    const { rows: [machine] } = await client.query(`SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
+      ${lockRows ? sql`FOR UPDATE OF r` : sql``}`)
+    if (!run) return null
+    const { rows: [machine] } = await client.query<NativeAdoptionCandidate>(`SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
       AND "snapshotId"<>'cloudflare-task-v1' AND state='running' AND "sandboxId" IS NOT NULL AND ("workerLeaseUntil" IS NULL OR "workerLeaseUntil"<=now())
       AND COALESCE(lifecycle->>'phase','') IN ('','created','resumed','active','handoff')
       AND COALESCE(${jsonbSafeDoubleSql('lifecycle', 'reconcileUntil')},0)<=extract(epoch FROM clock_timestamp())*1000
       AND (lifecycle->>'phase' IS DISTINCT FROM 'handoff' OR lifecycle->>'handoffRunId'=$4::text)
-      FOR UPDATE`, [runId, actor.userId, actor.workspaceId, nextRunId])
-    if (!machine) return false
+      ${lockRows ? 'FOR UPDATE' : ''}`, [runId, actor.userId, actor.workspaceId, nextRunId])
+    if (!machine) return null
     const reviews = await client.query('SELECT 1 FROM coding_review_sessions WHERE "runId"=$1 LIMIT 1', [runId])
-    if (reviews.rowCount) {
-      await (await import('../coding-workspace/review-sessions')).fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
-      return false
-    }
+    if (reviews.rowCount) return 'fence-review'
     const { rows: [placement] } = await client.query(`SELECT source."repoPath" AS "sourcePath",source."remoteUrl" AS "sourceRemote",
       target."repoPath" AS "targetPath",target."remoteUrl" AS "targetRemote",COALESCE(n."agentDefinition"->>'harness',a.harness) AS harness,
       n."agentDefinition" AS "agentDefinition",n."threadRelation"
@@ -636,13 +781,23 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
       JOIN device_repos target ON target.id=n."deviceRepoId" AND target."userId"=n."userId"
       JOIN device_repos source ON source.id=$3 AND source."userId"=n."userId"
       WHERE n.id=$1 AND n."userId"=$2`, [nextRunId, actor.userId, machine.repoId])
-    const nextKind = placement?.targetRemote ? placement.harness === 'claude_code' ? 'claude' : placement.harness === 'codex' ? 'codex' : null : 'desktop'
+    const nextKind = nativeHandoffTemplateKind(placement?.targetRemote ?? null, placement?.harness ?? null)
     const targetCompute = admittedTaskCompute(placement?.agentDefinition)
     const sourceCompute = admittedTaskCompute(run.agentDefinition)
     if (!placement || placement.threadRelation === 'fork' || placement.threadRelation === 'side' ||
       targetCompute?.provider !== 'e2b' || placement.sourcePath !== placement.targetPath || placement.sourceRemote !== placement.targetRemote || threadMachineTemplateKind(machine) !== nextKind ||
       (targetCompute.sku && sourceCompute?.sku && targetCompute.sku.size !== sourceCompute.sku.size) ||
-      (placement.agentDefinition?.taskCompute?.requireVerifiedHardware === true && run.agentDefinition?.taskCompute?.requireVerifiedHardware !== true)) {
+      (placement.agentDefinition?.taskCompute?.requireVerifiedHardware === true && run.agentDefinition?.taskCompute?.requireVerifiedHardware !== true)) return null
+    return machine
+}
+
+/** An already admitted next run gets a short transfer window. A daemon exit
+ * receipt is required before moving a running VM. */
+async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Actor, runId: string, nextRunId: string): Promise<boolean> {
+    const machine = await runningHandoffCandidate(client, actor, runId, nextRunId, true)
+    if (!machine) return false
+    if (machine === 'fence-review') {
+      await (await import('../coding-workspace/review-sessions')).fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
       return false
     }
     await client.query(`UPDATE thread_machines SET epoch=epoch+CASE WHEN lifecycle->>'handoffRunId'=$2 THEN 0 ELSE 1 END,
@@ -684,7 +839,7 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
   let intent: { sandboxId: string; epoch: number; failures: number } | undefined
   const locked = async () => {
     const run = (await client.query('SELECT status,"leaseExpiresAt","stopRequestedAt","stopReason","startedAt","sessionId","deviceTokenId","pauseReason",report,"agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [runId, actor.userId])).rows[0]
-    const machine = (await client.query(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId" FROM thread_machines
+    const machine = (await client.query(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseId","workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId" FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
     if (!machine?.sandboxId || machine.state === 'ended' ||
       (expectedFence && (machine.epoch !== expectedFence.epoch || machine.sandboxId !== expectedFence.sandboxId))) {
@@ -712,6 +867,18 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
     const quotaWait = run?.status === 'paused' && run.pauseReason === 'quota_exhausted' && run.report?.safePoint?.session === 'exited' &&
       (!run.leaseExpiresAt || new Date(run.leaseExpiresAt).getTime() <= Date.now())
     const stopExpired = expectedFence?.suspendAfterStop === true && run?.stopRequestedAt && new Date(run.stopRequestedAt).getTime() + 30_000 <= Date.now()
+    const maintenanceUntil = new Date(machine.workerLeaseUntil ?? 0).getTime()
+    // Stock refresh owns the actual worker lease before it connects. Recovery
+    // can update the descriptive phase without releasing that worker's custody.
+    // An independent fenced park (including archive capture) retains its
+    // normal busy refusal; only a caller-owned compatible park may yield.
+    if (existing && !expectedFence && machine.snapshotId !== hostedSnapshot && machine.state === 'paused' &&
+      machine.deviceId && machine.workerLeaseId && Number.isFinite(maintenanceUntil) && maintenanceUntil > Date.now() &&
+      run?.status === 'succeeded' && run.stopReason === 'submitted' && run.sessionId && !run.stopRequestedAt &&
+      !machine.lifecycle?.requiresNativeExit && !machine.lifecycle?.portableWorkspaceRestorePending)
+      throw new PausedPredecessorMaintenance(runId, maintenanceUntil, {
+        sandboxId: machine.sandboxId, operationId: machine.operationId, epoch: machine.epoch, workerLeaseId: machine.workerLeaseId,
+      })
     if ((!terminal && !quotaWait && !stopExpired && (run?.status !== 'queued' || (run.leaseExpiresAt && new Date(run.leaseExpiresAt).getTime() > Date.now()))) ||
       (!stopExpired && machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now()))
       throw new ComputerError(409, 'Only an idle unclaimed thread can pause; an active run keeps its lease')
@@ -835,7 +1002,7 @@ export async function parkThreadMachine(pool: Pool, actor: Actor, runId: string,
     }
     // An already paused provider/row still needs token revocation after a lost
     // response. Both the run and machine stay locked through this commit.
-    const parked = await client.query(`UPDATE thread_machines SET state='paused',"lastActiveAt"=now(),
+    const parked = await client.query(`UPDATE thread_machines SET state='paused',"lastActiveAt"=${parkedActivityTimeSql},
       "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
       "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
       lifecycle=lifecycle||jsonb_build_object('phase','paused','owner','run-recovery','failures',0,'pausedAt',COALESCE(lifecycle->'pausedAt',to_jsonb(floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))
@@ -1019,6 +1186,7 @@ async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, actor: A
  * it. Bot workers are denied these runs by claimCloudRun. */
 export async function ensureThreadMachine(...args: Parameters<typeof ensureThreadMachineInternal>) {
   const [pool, actor, runId] = args
+  const reuse = args[6]?.reuse
   z.uuid().parse(runId)
   const { rows: [run] } = await pool.query<typeof agentRuns.$inferSelect>(`SELECT r.* FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
@@ -1033,6 +1201,7 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
       return await cloudStartupSpan('cloud.thread.ensure', cloudStartupRunAttributes(args[2]), async () => {
         if (!compute) throw new ComputerError(409, 'Task machine placement is unavailable')
         if (compute.provider === 'cloudflare') {
+          if (args[6]) throw new PausedPlannerReuseUnavailable()
           if (args[5]) throw new ComputerError(409,'Cloudflare task images are release-bound')
           return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool,actor,runId)
         }
@@ -1058,18 +1227,20 @@ export async function ensureThreadMachine(...args: Parameters<typeof ensureThrea
       // leaves the existing durable timer responsible if its request disappears.
       // The provisioning transaction already stored a deadline before E2B I/O.
       if (!resourceRefused) {
-        await pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()
+        const outcome = await pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()
           WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
-            AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)`, [runId, actor.userId, actor.workspaceId])
-          .catch(() => { /* The previous durable deadline and recovery sweep remain. */ })
-        armDueTimerSoon('run-recovery')
+            AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)${reuse ? ' AND "operationId"=$4 AND "sandboxId"=$5' : ''}`,
+        reuse ? [runId, actor.userId, actor.workspaceId, reuse.targetOperationId, reuse.sandboxId] : [runId, actor.userId, actor.workspaceId])
+          .catch(() => null) // The previous durable deadline and recovery sweep remain.
+        if (!reuse || outcome?.rowCount) armDueTimerSoon('run-recovery')
       }
     }
   })
 }
 
-async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false) {
+async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: string, provider: typeof threadMachineProvider & { selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot; state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string> } = threadMachineProvider, desktop = threadDesktop, refreshRuntime = false, startup?: PausedPlannerStartup) {
   z.uuid().parse(runId)
+  const reuse = startup?.reuse
   let refreshDeadline = refreshRuntime ? Date.now() + 240_000 : undefined
   const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
     const remaining = Math.min(maximumMs, deadline - Date.now())
@@ -1098,6 +1269,11 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
   try {
     await client.query('BEGIN')
     if (refreshBudget) await client.query("SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$1,true)", [`${refreshBudget(5_000)}ms`])
+    if (reuse) {
+      if (refreshRuntime || reuse.targetRunId !== runId) throw new PausedPlannerReuseUnavailable()
+      const { rows } = await drizzle(client).execute<NativePlannerApproval>(approvedNativeHandoffSql(actor, reuse.issueId, reuse.predecessorRunId, runId, true))
+      if (!matchesNativePlannerApproval(rows, reuse.approval)) throw new PausedPlannerReuseUnavailable()
+    }
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     // Different runs of one task must serialize the choice to adopt/create,
     // even if both admitted requests arrive before either records a sandbox.
@@ -1130,18 +1306,20 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     const repositoryTask = Boolean(run.remoteUrl)
     const compute = admittedTaskCompute(run.agentDefinition)
     if (!compute || compute.provider !== 'e2b') throw new ComputerError(409, 'Task machine provider changed')
-    const machineSize = compute.sku?.provider === 'e2b' ? compute.sku.size : run.agentDefinition?.projectExecution?.environment?.e2bMachineSize ?? undefined
-    const requireVerifiedHardware = run.agentDefinition?.taskCompute?.requireVerifiedHardware === true
-    const priorSource = compute.sku && !exactQuestionMachine && !refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
-      ? await previousTaskComputeSource(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, runId, repositoryKey: run.repoPath })
-      : null
-    const requiresPortableSource = priorSource && (allocatedTaskProvider(priorSource) !== 'e2b' ||
-      (priorSource.size !== null && priorSource.size !== machineSize) || (requireVerifiedHardware && !priorSource.hardwareVerified))
-    if (requiresPortableSource && (priorSource.capture !== 'ready' || !portableTaskArchiveEnabled()))
+    const { machineSize, requireVerifiedHardware, requiredPortableSource } =
+      await nativeTaskSourcePlan(client, actor, runId, run, compute, !exactQuestionMachine && !refreshRuntime)
+    if (reuse && requiredPortableSource) throw new PausedPlannerReuseUnavailable()
+    if (requiredPortableSource && (requiredPortableSource.capture !== 'ready' || !portableTaskArchiveEnabled()))
       throw new TaskWorkspaceArchiveUnavailable()
     const freshTemplate = () => repositoryTask ? sizedTaskTemplate(run.runHarness, machineSize, runtimeEnv(), requireVerifiedHardware) : computerTemplate()
     let machine = (await client.query('SELECT * FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [runId])).rows[0]
     if (machine?.snapshotId === hostedSnapshot || run.agentDefinition?.taskMachine) throw new ComputerError(409,'Task machine provider changed')
+    const replayedTransfer = startup && await prepareBoundPlanner(pool, client, actor, run, machine, startup)
+    if (reuse && replayedTransfer && machine.state === 'running' && !machine.workerLeaseId && !machine.workerLeaseUntil &&
+      machine.deviceId === run.deviceId && machine.repoId === run.deviceRepoId &&
+      await hasRetainedThreadRegistration(client, actor, reuse, replayedTransfer)) {
+      await client.query('COMMIT'); return { runId, state: 'running' }
+    }
     // Stop check 1 shares the explicit Stop path's native-history and lease
     // fence. A never-started bootstrap can end; an adopted task's filesystem
     // remains available even when this particular queued run never claimed.
@@ -1165,6 +1343,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (!refreshRuntime && !exactQuestionMachine && run.issueId && machine?.sandboxId && machine.deviceId &&
       machine.ownerId === actor.userId && machine.workspaceId === actor.workspaceId && machine.issueId === run.issueId &&
       (['paused','error'].includes(machine.state) || (machine.state === 'running' && run.status === 'queued'))) retainedSandboxId = machine.sandboxId
+    if (replayedTransfer && retainedSandboxId !== reuse?.sandboxId) throw new PausedPlannerReuseUnavailable()
     if (exactQuestionMachine && run.stopRequestedAt) throw new ComputerError(409, 'Thread stopped')
     if (retainedSandboxId && !refreshRuntime && (run.status !== 'queued' || run.stopRequestedAt)) throw new ComputerError(409, 'Retained task runtime is not queued')
     if (repositoryTask && !repositoryBindingMatches(run.repoPath, run.remoteUrl)) throw new ComputerError(409, 'Repository identity unavailable')
@@ -1245,11 +1424,12 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       // with Mikka's worker, decision 2026-11-01-2335): the daemon clones its admitted
       // remote and creates the task worktree from the configured base branch.
       // Non-repository work starts from the official desktop template too.
-      const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
+      const kind = nativeHandoffTemplateKind(run.remoteUrl, run.runHarness)
       const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
-      const adopted = !newThread && !requiresPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind) : null
+      const adopted = !newThread && !requiredPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind, reuse) : null
       if (adopted) { machine = adopted; retainedSandboxId = adopted.sandboxId }
       else {
+        if (reuse) throw new PausedPlannerReuseUnavailable()
         if (run.issueId) await assertTaskMachineAvailable(client, actor, run.issueId, runId)
         const template = freshTemplate()
         selectEnvironmentSnapshot = repositoryTask
@@ -1260,16 +1440,14 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
           [runId, actor.workspaceId, actor.userId, run.runtimeBotId, run.issueId ?? null, template, randomUUID(), cloudTemplateOrigin(template)?.kind ?? null])).rows[0]
       }
     }
+    if (reuse && retainedSandboxId !== reuse.sandboxId) throw new PausedPlannerReuseUnavailable()
     if (retainedSandboxId && !refreshRuntime) {
       // Adoption is host-owned and remains fenced before any provider I/O.
       // A replay may reuse its own queued run, never another active executor.
       if (run.status !== 'queued' || run.stopRequestedAt || (run.leaseExpiresAt && new Date(run.leaseExpiresAt).getTime() > Date.now()) ||
         (machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now()))
         throw new ComputerError(409, 'Retained task runtime is busy')
-      const idle = await client.query(`SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND d.kind='cloud' AND d.enabled=true
-        AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=d.id AND active.id<>$3
-          AND active.status NOT IN ('succeeded','failed','stopped','cancelled'))`, [machine.deviceId, actor.userId, runId])
-      if (!idle.rowCount) throw new ComputerError(409, 'Retained task runtime is busy')
+      if (!await retainedNativeDeviceIdle(client, actor, runId, machine.deviceId)) throw new ComputerError(409, 'Retained task runtime is busy')
       refreshDeadline = Date.now() + 240_000
       refreshBudget = budgetUntil(refreshDeadline)
     }
@@ -1297,6 +1475,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       if (sandboxGone(error)) return null
       throw error
     }) : null
+    // A bound handoff is never permission to restore or create a replacement.
+    if (reuse && connected?.sandboxId !== reuse.sandboxId) throw new RetainedTaskMachineUnavailable()
     if (exactQuestionMachine && (!connected || connected.sandboxId !== machine.sandboxId)) throw new ComputerError(409, 'Original question machine unavailable')
     if (refreshRuntime && !connected) throw new ComputerError(409, 'Original task machine unavailable')
     // A resumed or adopted VM now holds newer state than its parked image. Mark
@@ -1311,7 +1491,7 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     // workspace, repository and template kind before any provider I/O.
     const pendingPortableRestore = machine.lifecycle?.portableWorkspaceRestorePending === true
     if ((!connected || pendingPortableRestore) && !refreshRuntime && !exactQuestionMachine && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
-      && (!run.agentDefinition?.readOnly || requiresPortableSource || pendingPortableRestore) && portableTaskArchiveEnabled()) {
+      && (!run.agentDefinition?.readOnly || requiredPortableSource || pendingPortableRestore) && portableTaskArchiveEnabled()) {
       const { rows: [last] } = await drizzle(client).execute<{ state: string; runId: string; epoch: string | null; operationId: string | null }>(sql`
         SELECT m.lifecycle->>'portableWorkspaceCapture' AS state, m."runId",
           m.lifecycle->>'portableWorkspaceSourceEpoch' AS epoch, m.lifecycle->>'portableWorkspaceSourceOperationId' AS "operationId"
@@ -1331,8 +1511,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
         throw new ComputerError(409, 'Latest task workspace archive is unavailable')
     }
     const portableWorkspace = portableTransfer.archive
-    if (requiresPortableSource && !connected && (portableWorkspace
-      ? portableWorkspace.source.runId !== priorSource.runId : run.threadRelation !== 'fork'))
+    if (requiredPortableSource && !connected && (portableWorkspace
+      ? portableWorkspace.source.runId !== requiredPortableSource.runId : run.threadRelation !== 'fork'))
       throw new TaskWorkspaceArchiveUnavailable()
     if (pendingPortableRestore && !portableWorkspace)
       throw new ComputerError(409, 'Pending task workspace restore is unavailable')

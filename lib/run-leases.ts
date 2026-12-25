@@ -37,6 +37,7 @@ import { resolveRunOrigin } from '@/lib/run-origin'
 import { withRunWorkspace } from './run-completion'
 import { withProjectResourceLease } from './project-resources/store'
 import { assertRunProjectResources, isProjectExecutionRefusal } from './project-resources/run-lease'
+import type { PausedPlannerStartup } from './cloud-computer/paused-predecessor-maintenance'
 
 
 // Run leases on the server (ADR 0012, decision 2026-11-17-2215). A claim's
@@ -391,9 +392,11 @@ async function moveToCloud(run: Run, cloud: CloudTarget, attempt: number, now: D
 }
 
 /** Provisions a queued cloud run; exact native continuation failures retain its original VM. */
-export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true) {
+export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true, startup?: PausedPlannerStartup) {
   try {
-    await (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, runId)
+    const { ensureThreadMachine } = await import('@/lib/cloud-computer/thread-machines')
+    if (startup) await ensureThreadMachine(pool, actor, runId, undefined, undefined, false, startup)
+    else await ensureThreadMachine(pool, actor, runId)
     if (startLifecycle) {
       const { start } = await import('workflow/api')
       const { threadMachineLifecycle } = await import('@/workflows/thread-machine/workflow')
@@ -411,6 +414,9 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
     const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')
     if (error instanceof ComputerError && error.status === 409 && error.message === 'Thread provisioning in progress')
       return { state: 'unavailable' as const, reason: 'provisioning' as const }
+    // The bound Workflow owns the outcome, and an unrelated startup failure
+    // must not authorize cleanup or a fallback for its exact-only retry.
+    if (startup) throw error
     // A question continuation cannot replace its original native session VM.
     // Keep the committed answer/run and placement for the same answer's retry.
     const [continuation] = await db.select({ question: agentRuns.questionContinuation }).from(agentRuns)

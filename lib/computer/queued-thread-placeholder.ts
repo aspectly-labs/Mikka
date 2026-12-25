@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
 import { jsonbSafeBigIntSql, jsonbSafeDoubleSql, jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 
 const recoveryClaimKeys = `ARRAY['reconcileId','reconcileUntil']`
@@ -28,6 +29,13 @@ export const pristineNativeThreadPlaceholderSql = `m.state='starting' AND m."sna
   AND NOT EXISTS (SELECT 1 FROM e2b_resource_accounts a WHERE a.kind='operation' AND a.id=m."operationId"::text)
   AND NOT EXISTS (SELECT 1 FROM thread_machine_sessions s WHERE s."runId"=m."runId")
   AND NOT EXISTS (SELECT 1 FROM byos_native_runs n WHERE n."runId"=m."runId")`
+
+export function pristineNativeThreadReservationSql(actor: { userId: string; workspaceId: string }, runId: string, lock = false) {
+  return sql`SELECT m."operationId" FROM thread_machines m JOIN computer_run_bindings b
+      ON b."runId"=m."runId" AND b."ownerId"=m."ownerId" AND b."workspaceId"=m."workspaceId" AND b."botId"=m."botId"
+    WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND (${sql.raw(pristineNativeThreadPlaceholderSql)}) ${lock ? sql`FOR UPDATE OF m` : sql``}`
+}
 
 export async function writeQueuedThreadPlaceholder(client: Pick<PoolClient, 'query'>,
   actor: { userId: string; workspaceId: string }, runId: string, runtimeBotId: string, sponsoredIssueId: string | null) {
