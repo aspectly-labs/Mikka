@@ -78,23 +78,19 @@ function assertEveryHttpMethodDeclaresLegacyProjectDeprecation(file, source) {
 
 /**
  * Exact shrink-only set of remaining legacy `/api/**` project compatibility bridge routes
- * (reduced from 18 -> 11 in Wave 2 Phase-1 retirement; ADR 2026-12-06-1325, sunset 2027-03-01).
+ * (reduced from 18 -> 11 in Wave 2 Phase-1 retirement, and 11 -> 6 in Wave 8 after retiring
+ * dead `/api/projects/[projectId]/map/**` read routes; ADR 2026-12-06-1325, sunset 2027-03-01).
  */
 const ALLOWED_LEGACY_PROJECT_ROUTES = [
   'app/api/projects/[projectId]/decisions/from-message/route.ts',
   'app/api/projects/[projectId]/decisions/route.ts',
-  'app/api/projects/[projectId]/map/nodes/[nodeId]/route.ts',
-  'app/api/projects/[projectId]/map/overview/route.ts',
-  'app/api/projects/[projectId]/map/path/route.ts',
-  'app/api/projects/[projectId]/map/route.ts',
-  'app/api/projects/[projectId]/map/sources/[sourceRef]/route.ts',
   'app/api/service-identity/projects/[projectId]/route.ts',
   'app/api/service-identity/projects/route.ts',
   'app/api/workspaces/[workspaceId]/personal-default-project/route.ts',
   'app/api/workspaces/[workspaceId]/service-identities/[identityId]/projects/route.ts',
 ]
 
-test('Legacy /api/**/project* routes stay strictly bounded to the 11 remaining compatibility bridges and EVERY exported HTTP method emits Stripe deprecation headers', () => {
+test('Legacy /api/**/project* routes stay strictly bounded to the 6 remaining compatibility bridges and EVERY exported HTTP method emits Stripe deprecation headers', () => {
   const actual = walkRoutes(join(ROOT, 'app/api')).filter(file => /project/i.test(file))
   const unexpected = actual.filter(file => !ALLOWED_LEGACY_PROJECT_ROUTES.includes(file))
   assert.deepEqual(
@@ -110,9 +106,22 @@ test('Legacy /api/**/project* routes stay strictly bounded to the 11 remaining c
   }
 })
 
-test('Wave 2 anti-regression: removed fake stubs and dead shells cannot return', () => {
+test('Wave 2 & Wave 8 anti-regression: removed fake stubs, dead shells, and retired project-map read routes cannot return', () => {
   assert.equal(existsSync(join(ROOT, 'lib/plugins/skills-and-mcp-contract.ts')), false)
   assert.equal(existsSync(join(ROOT, 'lib/project-resources/device-checkouts.ts')), false)
+  for (const retiredPath of [
+    'app/api/projects/[projectId]/map',
+    'app/api/projects/[projectId]/map/route.ts',
+    'app/api/projects/[projectId]/map/path/route.ts',
+    'app/api/projects/[projectId]/map/nodes/[nodeId]/route.ts',
+    'app/api/projects/[projectId]/map/overview/route.ts',
+    'app/api/projects/[projectId]/map/sources/[sourceRef]/route.ts',
+    'lib/project-map/read-http.ts',
+    'lib/project-map/graph.ts',
+    'lib/secrets/project-map-mask.ts',
+  ]) {
+    assert.equal(existsSync(join(ROOT, retiredPath)), false, `Retired project-map path must stay deleted: ${retiredPath}`)
+  }
 
   const linearSync = readFileSync(join(ROOT, 'app/actions/linear-sync.ts'), 'utf8')
   const exportedActions = [...linearSync.matchAll(/^export\s+async\s+function\s+(\w+)/gm)].map(m => m[1]).sort()

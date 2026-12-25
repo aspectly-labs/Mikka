@@ -17,7 +17,7 @@ import { projectForIssue, readerId, resolveProjectScope, withProjectWriteScope, 
 import { resolveDecisionSources, readDecisionSource } from './sources'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
-export function canonical(value: unknown): string {
+function canonical(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null'
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']'
   return '{' + Object.keys(value as object).sort().map(key => JSON.stringify(key) + ':' + canonical((value as Record<string, unknown>)[key])).join(',') + '}'
