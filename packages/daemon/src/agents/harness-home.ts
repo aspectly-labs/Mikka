@@ -27,7 +27,7 @@ export interface CodexHome {
 }
 
 /** Settings every Mikka Codex run starts from; nothing from the user's config. */
-export const CODEX_CONFIG = [
+const CODEX_CONFIG = [
   "# Written by Mikka for agent runs. Edits are overwritten.",
   // #3076: runs must never pause for tool approval, matching the
   // thread/start `approvalPolicy: "never"` the adapter always sends.
