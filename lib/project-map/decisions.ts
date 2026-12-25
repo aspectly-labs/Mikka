@@ -90,14 +90,13 @@ async function actorContext(actor: DecisionActor, input: ReturnType<typeof recor
   return { userId, reader, workspaceId, scope, run, issueId, factoryTaskId }
 }
 
-/** One authorization and persistence path for bot, run-token and human callers. */
-export async function recordProjectDecision(actor: DecisionActor, raw: RecordDecisionInput) {
-  const parsed = recordDecisionSchema.safeParse(raw)
-  if (!parsed.success) throw new ProjectMapError('INVALID_DECISION')
-  const context = await actorContext(actor, parsed.data)
+type DecisionActorContext = Awaited<ReturnType<typeof actorContext>>
+type ParsedDecisionInput = ReturnType<typeof recordDecisionSchema.parse>
+
+async function prepareDecisionRecord(actor: DecisionActor, context: DecisionActorContext, parsedData: ParsedDecisionInput) {
   const { userId, reader, workspaceId, run, issueId, factoryTaskId } = context
-  const runId = run?.id ?? parsed.data.runId ?? null
-  const input = runId ? await maskForRun(runId, parsed.data) : await maskFor({ workspaceId, ownerId: userId }, parsed.data)
+  const runId = run?.id ?? parsedData.runId ?? null
+  const input = runId ? await maskForRun(runId, parsedData) : await maskFor({ workspaceId, ownerId: userId }, parsedData)
   const namespace = actor.kind === 'run' ? 'run:' + actor.runId
     : actor.kind === 'bot' ? 'bot:' + (actor.botId ?? userId) + ':' + (actor.sessionId ?? 'chat')
       : 'human:' + userId
@@ -117,100 +116,123 @@ export async function recordProjectDecision(actor: DecisionActor, raw: RecordDec
   const requestedDecider = input.decidedBy ?? (input.provenance === 'inferred' ? { kind: 'unknown' as const, id: 'unknown' } : { kind: recordedBy.kind, id: recordedBy.id })
   const captureMode = input.provenance === 'inferred' ? 'reconstructed' as const : actor.kind === 'human' ? 'human_marked' as const : 'live' as const
   const sourceScope = { ...context.scope, ...(actor.kind === 'run' ? { runId: actor.runId } : {}), ...(actor.kind === 'bot' ? { botId: actor.botId } : {}) }
-    const resolved = await resolveDecisionSources(sourceScope, sources)
-    const humanAuthors = [...new Set(resolved.filter(source => source.authorKind === 'human' && source.authorId).map(source => source.authorId!))]
-    const deciderId = requestedDecider.id ?? (requestedDecider.kind === 'human'
-      ? actor.kind === 'human' ? userId : humanAuthors.length === 1 ? humanAuthors[0] : undefined
-      : requestedDecider.kind === 'unknown' ? 'unknown' : requestedDecider.kind === recordedBy.kind ? recordedBy.id : undefined)
-    if (!deciderId) throw new ProjectMapError('DECIDER_REQUIRES_EVIDENCE')
-    const decidedBy = { kind: requestedDecider.kind, id: deciderId }
-    const payloadHash = hash(canonical({ input, sources, decidedBy, captureMode, issueId, factoryTaskId, runId }))
-    if (decidedBy.kind === 'human') {
-      if (!(actor.kind === 'human' && decidedBy.id === userId) && !resolved.some(source => source.authorId === decidedBy.id && source.authorKind === 'human'))
-        throw new ProjectMapError('HUMAN_DECISION_REQUIRES_EVIDENCE')
-    } else if (!(decidedBy.kind === 'unknown' && input.provenance === 'inferred') && (decidedBy.kind !== recordedBy.kind || decidedBy.id !== recordedBy.id)) throw new ProjectMapError('DECIDER_MISMATCH')
-    const optionIds = new Set(input.options.map(option => option.id))
-    if (input.contextOptionRef) optionIds.add(input.contextOptionRef.optionId)
-    for (const source of sources) {
-      if (source.optionId && !optionIds.has(source.optionId)) throw new ProjectMapError('UNKNOWN_OPTION')
-      if (source.role !== 'evidence' && !source.optionId && !input.contextOptionRef) throw new ProjectMapError('SOURCE_ROUTE_REQUIRED')
+  const resolved = await resolveDecisionSources(sourceScope, sources)
+  const humanAuthors = [...new Set(resolved.filter(source => source.authorKind === 'human' && source.authorId).map(source => source.authorId!))]
+  const deciderId = requestedDecider.id ?? (requestedDecider.kind === 'human'
+    ? actor.kind === 'human' ? userId : humanAuthors.length === 1 ? humanAuthors[0] : undefined
+    : requestedDecider.kind === 'unknown' ? 'unknown' : requestedDecider.kind === recordedBy.kind ? recordedBy.id : undefined)
+  if (!deciderId) throw new ProjectMapError('DECIDER_REQUIRES_EVIDENCE')
+  const decidedBy = { kind: requestedDecider.kind, id: deciderId }
+  const payloadHash = hash(canonical({ input, sources, decidedBy, captureMode, issueId, factoryTaskId, runId }))
+  if (decidedBy.kind === 'human') {
+    if (!(actor.kind === 'human' && decidedBy.id === userId) && !resolved.some(source => source.authorId === decidedBy.id && source.authorKind === 'human'))
+      throw new ProjectMapError('HUMAN_DECISION_REQUIRES_EVIDENCE')
+  } else if (!(decidedBy.kind === 'unknown' && input.provenance === 'inferred') && (decidedBy.kind !== recordedBy.kind || decidedBy.id !== recordedBy.id)) {
+    throw new ProjectMapError('DECIDER_MISMATCH')
+  }
+  const optionIds = new Set(input.options.map(option => option.id))
+  if (input.contextOptionRef) optionIds.add(input.contextOptionRef.optionId)
+  for (const source of sources) {
+    if (source.optionId && !optionIds.has(source.optionId)) throw new ProjectMapError('UNKNOWN_OPTION')
+    if (source.role !== 'evidence' && !source.optionId && !input.contextOptionRef) throw new ProjectMapError('SOURCE_ROUTE_REQUIRED')
+  }
+  for (const option of input.options) {
+    if (!option.stoppedAtSourceRef) continue
+    const [source] = await db.select({ source: projectDecisionSources }).from(projectDecisionSources)
+      .innerJoin(projectDecisions, eq(projectDecisions.id, projectDecisionSources.decisionId))
+      .where(and(eq(projectDecisionSources.id, option.stoppedAtSourceRef), eq(projectDecisions.ownerId, userId),
+        eq(projectDecisions.workspaceId, workspaceId), eq(projectDecisions.projectId, context.scope.projectId))).limit(1)
+    if (!source) unavailable()
+    await resolveDecisionSources(sourceScope, [{ role: source.source.role, source: source.source.locator }])
+  }
+  const observedIssue = issueId ? await issueForUser(reader, issueId) : null
+  if (issueId && !observedIssue) unavailable()
+  return { input, runId, idempotencyKey, recordedBy, captureMode, resolved, decidedBy, payloadHash, observedIssue }
+}
+
+type PreparedDecisionRecord = Awaited<ReturnType<typeof prepareDecisionRecord>>
+
+async function persistDecisionInTransaction(
+  actor: DecisionActor,
+  context: DecisionActorContext,
+  scope: ProjectScope,
+  prepared: PreparedDecisionRecord,
+) {
+  const { userId, workspaceId, run, issueId, factoryTaskId } = context
+  const { input, runId, idempotencyKey, recordedBy, captureMode, resolved, decidedBy, payloadHash, observedIssue } = prepared
+  return db.transaction(async tx => {
+    // Serialize same-project append/correction checks; no mutable graph order is stored.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspaceId + ':' + scope.projectId}))`)
+    if (observedIssue) {
+      const [locked] = await tx.select().from(issues).where(eq(issues.id, observedIssue.id)).for('update')
+      try { requireLockedIssueScope(locked, userId, observedIssue.scopeVersion, observedIssue.workspaceId) } catch { unavailable() }
+      if (readIssueMetadata(locked.content).deletedAt) unavailable()
     }
-    for (const option of input.options) {
-      if (!option.stoppedAtSourceRef) continue
-      const [source] = await db.select({ source: projectDecisionSources }).from(projectDecisionSources)
-        .innerJoin(projectDecisions, eq(projectDecisions.id, projectDecisionSources.decisionId))
-        .where(and(eq(projectDecisionSources.id, option.stoppedAtSourceRef), eq(projectDecisions.ownerId, userId),
-          eq(projectDecisions.workspaceId, workspaceId), eq(projectDecisions.projectId, context.scope.projectId))).limit(1)
-      if (!source) unavailable()
-      await resolveDecisionSources(sourceScope, [{ role: source.source.role, source: source.source.locator }])
+    if (actor.kind === 'bot' && actor.botId) {
+      const [currentBot] = await tx.select().from(bots).where(eq(bots.id, actor.botId)).for('share')
+      if (!currentBot || currentBot.ownerId !== userId || currentBot.workspaceId !== workspaceId || currentBot.archivedAt) throw new ProjectMapError('BOT_NOT_AUTHORIZED', 403)
     }
-    const observedIssue = issueId ? await issueForUser(reader, issueId) : null
-    if (issueId && !observedIssue) unavailable()
-  return withProjectWriteScope(reader, context.scope.projectId, workspaceId, async scope => {
-    if (issueId && !scope.issueIds.includes(issueId)) unavailable()
-    const result = await db.transaction(async tx => {
-      // Serialize same-project append/correction checks; no mutable graph order is stored.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${workspaceId + ':' + scope.projectId}))`)
-      if (observedIssue) {
-        const [locked] = await tx.select().from(issues).where(eq(issues.id, observedIssue.id)).for('update')
-        try { requireLockedIssueScope(locked, userId, observedIssue.scopeVersion, observedIssue.workspaceId) } catch { unavailable() }
-        if (readIssueMetadata(locked.content).deletedAt) unavailable()
-      }
-      if (actor.kind === 'bot' && actor.botId) {
-        const [currentBot] = await tx.select().from(bots).where(eq(bots.id, actor.botId)).for('share')
-        if (!currentBot || currentBot.ownerId !== userId || currentBot.workspaceId !== workspaceId || currentBot.archivedAt) throw new ProjectMapError('BOT_NOT_AUTHORIZED', 403)
-      }
-      if (actor.kind === 'run') {
-        const [current] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, actor.runId), eq(agentRuns.userId, userId))).for('update')
-        const [token] = await tx.select().from(runTokens).where(and(eq(runTokens.runId, actor.runId), eq(runTokens.tokenHash, hash(actor.token!)))).for('update')
-        if (!current || !token || token.userId !== userId || token.revokedAt || token.expiresAt <= new Date() ||
-          !['queued', 'preparing', 'running', 'waiting_input', 'finishing'].includes(current.status) || current.stopRequestedAt ||
-          (current.deviceId && ['preparing', 'running', 'waiting_input', 'finishing'].includes(current.status) && (!current.leaseExpiresAt || current.leaseExpiresAt <= new Date())) ||
-          current.issueId !== issueId) throw new ProjectMapError('RUN_NOT_AUTHORIZED', 403)
-        if (canonical(current.agentDefinition) !== canonical(run?.agentDefinition ?? null)) throw new ProjectMapError('RUN_NOT_AUTHORIZED', 403)
-      }
-      const [existing] = await tx.select().from(projectDecisions).where(and(eq(projectDecisions.workspaceId, workspaceId), eq(projectDecisions.projectId, scope.projectId), eq(projectDecisions.ownerId, userId), eq(projectDecisions.idempotencyKey, idempotencyKey))).limit(1)
-      if (existing) {
-        if (existing.payloadHash !== payloadHash) throw new ProjectMapError('IDEMPOTENCY_CONFLICT', 409)
-        return { decisionId: existing.id, duplicate: true, recordedAt: existing.recordedAt.toISOString(), projectId: scope.projectId, workspaceId }
-      }
-      const references = [...input.predecessorDecisionIds, ...input.options.flatMap(option => option.derivedFrom ? [option.derivedFrom.decisionId] : []),
-        ...(input.contextOptionRef ? [input.contextOptionRef.decisionId] : []), ...(input.supersedesId ? [input.supersedesId] : [])]
-      const referenced = references.length ? await tx.select().from(projectDecisions).where(and(inArray(projectDecisions.id, references),
-        eq(projectDecisions.workspaceId, workspaceId), eq(projectDecisions.projectId, scope.projectId), eq(projectDecisions.ownerId, userId))) : []
-      if (new Set(references).size !== referenced.length) unavailable()
-      // All references point to already committed records, making cycles impossible on append.
-      for (const ref of [input.contextOptionRef, ...input.options.map(option => option.derivedFrom)].filter(Boolean)) {
-        if (!referenced.find(row => row.id === ref!.decisionId)?.options.some(option => option.id === ref!.optionId)) throw new ProjectMapError('UNKNOWN_OPTION')
-      }
-      if (input.supersedesId) {
-        const [successor] = await tx.select({ id: projectDecisions.id }).from(projectDecisions).where(eq(projectDecisions.supersedesId, input.supersedesId)).limit(1)
-        if (successor) throw new ProjectMapError('DECISION_VERSION_CONFLICT', 409)
-      }
-      if (input.kind === 'merge' && input.predecessorDecisionIds.length < 2) throw new ProjectMapError('MERGE_REQUIRES_PREDECESSORS')
-      const id = randomUUID(), now = new Date()
-      const eventTimes = resolved.filter(source => ['bot_message', 'group_message', 'run_message', 'question', 'answer', 'acceptance'].includes(source.locator.type))
-        .map(source => source.occurredAt.getTime()).filter(Number.isFinite)
-      const occurredAt = actor.kind === 'human' && actor.originalMessageAt ? actor.originalMessageAt
-        : captureMode === 'reconstructed' && eventTimes.length ? new Date(Math.max(...eventTimes)) : now
-      await tx.insert(projectDecisions).values({
-        id, ownerId: userId, workspaceId, projectId: scope.projectId, issueId, factoryTaskId, runId,
-        kind: input.kind, title: input.title, summary: input.summary, reason: input.reason,
-        options: input.options, selectedOptionId: input.selectedOptionId, contextOptionRef: input.contextOptionRef,
-        predecessorDecisionIds: input.predecessorDecisionIds, provenance: input.provenance, captureMode, decidedBy, recordedBy,
-        occurredAt, recordedAt: now, supersedesId: input.supersedesId ?? null, recordStatus: input.recordStatus, idempotencyKey, payloadHash,
-      })
-      const unique = new Map(resolved.map(source => [source.normalizedKey, source]))
-      if (unique.size) await tx.insert(projectDecisionSources).values([...unique.values()].map(source => ({
-        id: randomUUID(), decisionId: id, ownerId: userId, workspaceId,
-        role: source.role, optionId: source.optionId ?? null, sourceType: source.locator.type, sourceId: source.locator.id,
-        locator: source.locator, relation: input.provenance === 'inferred' ? 'inferred' as const : source.relation,
-        normalizedKey: source.normalizedKey, verifiedAt: now, createdAt: now,
-      })))
-      await (await import('@/lib/live/project-map')).projectMapChanged(tx, scope.projectId)
-      return { decisionId: id, duplicate: false, recordedAt: now.toISOString(), projectId: scope.projectId, workspaceId }
+    if (actor.kind === 'run') {
+      const [current] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, actor.runId), eq(agentRuns.userId, userId))).for('update')
+      const [token] = await tx.select().from(runTokens).where(and(eq(runTokens.runId, actor.runId), eq(runTokens.tokenHash, hash(actor.token!)))).for('update')
+      if (!current || !token || token.userId !== userId || token.revokedAt || token.expiresAt <= new Date() ||
+        !['queued', 'preparing', 'running', 'waiting_input', 'finishing'].includes(current.status) || current.stopRequestedAt ||
+        (current.deviceId && ['preparing', 'running', 'waiting_input', 'finishing'].includes(current.status) && (!current.leaseExpiresAt || current.leaseExpiresAt <= new Date())) ||
+        current.issueId !== issueId) throw new ProjectMapError('RUN_NOT_AUTHORIZED', 403)
+      if (canonical(current.agentDefinition) !== canonical(run?.agentDefinition ?? null)) throw new ProjectMapError('RUN_NOT_AUTHORIZED', 403)
+    }
+    const [existing] = await tx.select().from(projectDecisions).where(and(eq(projectDecisions.workspaceId, workspaceId), eq(projectDecisions.projectId, scope.projectId), eq(projectDecisions.ownerId, userId), eq(projectDecisions.idempotencyKey, idempotencyKey))).limit(1)
+    if (existing) {
+      if (existing.payloadHash !== payloadHash) throw new ProjectMapError('IDEMPOTENCY_CONFLICT', 409)
+      return { decisionId: existing.id, duplicate: true, recordedAt: existing.recordedAt.toISOString(), projectId: scope.projectId, workspaceId }
+    }
+    const references = [...input.predecessorDecisionIds, ...input.options.flatMap(option => option.derivedFrom ? [option.derivedFrom.decisionId] : []),
+      ...(input.contextOptionRef ? [input.contextOptionRef.decisionId] : []), ...(input.supersedesId ? [input.supersedesId] : [])]
+    const referenced = references.length ? await tx.select().from(projectDecisions).where(and(inArray(projectDecisions.id, references),
+      eq(projectDecisions.workspaceId, workspaceId), eq(projectDecisions.projectId, scope.projectId), eq(projectDecisions.ownerId, userId))) : []
+    if (new Set(references).size !== referenced.length) unavailable()
+    // All references point to already committed records, making cycles impossible on append.
+    for (const ref of [input.contextOptionRef, ...input.options.map(option => option.derivedFrom)].filter(Boolean)) {
+      if (!referenced.find(row => row.id === ref!.decisionId)?.options.some(option => option.id === ref!.optionId)) throw new ProjectMapError('UNKNOWN_OPTION')
+    }
+    if (input.supersedesId) {
+      const [successor] = await tx.select({ id: projectDecisions.id }).from(projectDecisions).where(eq(projectDecisions.supersedesId, input.supersedesId)).limit(1)
+      if (successor) throw new ProjectMapError('DECISION_VERSION_CONFLICT', 409)
+    }
+    if (input.kind === 'merge' && input.predecessorDecisionIds.length < 2) throw new ProjectMapError('MERGE_REQUIRES_PREDECESSORS')
+    const id = randomUUID(), now = new Date()
+    const eventTimes = resolved.filter(source => ['bot_message', 'group_message', 'run_message', 'question', 'answer', 'acceptance'].includes(source.locator.type))
+      .map(source => source.occurredAt.getTime()).filter(Number.isFinite)
+    const occurredAt = actor.kind === 'human' && actor.originalMessageAt ? actor.originalMessageAt
+      : captureMode === 'reconstructed' && eventTimes.length ? new Date(Math.max(...eventTimes)) : now
+    await tx.insert(projectDecisions).values({
+      id, ownerId: userId, workspaceId, projectId: scope.projectId, issueId, factoryTaskId, runId,
+      kind: input.kind, title: input.title, summary: input.summary, reason: input.reason,
+      options: input.options, selectedOptionId: input.selectedOptionId, contextOptionRef: input.contextOptionRef,
+      predecessorDecisionIds: input.predecessorDecisionIds, provenance: input.provenance, captureMode, decidedBy, recordedBy,
+      occurredAt, recordedAt: now, supersedesId: input.supersedesId ?? null, recordStatus: input.recordStatus, idempotencyKey, payloadHash,
     })
-    return result
+    const unique = new Map(resolved.map(source => [source.normalizedKey, source]))
+    if (unique.size) await tx.insert(projectDecisionSources).values([...unique.values()].map(source => ({
+      id: randomUUID(), decisionId: id, ownerId: userId, workspaceId,
+      role: source.role, optionId: source.optionId ?? null, sourceType: source.locator.type, sourceId: source.locator.id,
+      locator: source.locator, relation: input.provenance === 'inferred' ? 'inferred' as const : source.relation,
+      normalizedKey: source.normalizedKey, verifiedAt: now, createdAt: now,
+    })))
+    await (await import('@/lib/live/project-map')).projectMapChanged(tx, scope.projectId)
+    return { decisionId: id, duplicate: false, recordedAt: now.toISOString(), projectId: scope.projectId, workspaceId }
+  })
+}
+
+/** One authorization and persistence path for bot, run-token and human callers. */
+export async function recordProjectDecision(actor: DecisionActor, raw: RecordDecisionInput) {
+  const parsed = recordDecisionSchema.safeParse(raw)
+  if (!parsed.success) throw new ProjectMapError('INVALID_DECISION')
+  const context = await actorContext(actor, parsed.data)
+  const prepared = await prepareDecisionRecord(actor, context, parsed.data)
+  return withProjectWriteScope(context.reader, context.scope.projectId, context.workspaceId, async scope => {
+    if (context.issueId && !scope.issueIds.includes(context.issueId)) unavailable()
+    return persistDecisionInTransaction(actor, context, scope, prepared)
   })
 }
 

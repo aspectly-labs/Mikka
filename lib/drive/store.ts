@@ -111,9 +111,30 @@ async function withTransaction<T>(database: Database, run: (client: PoolClient) 
     await client.query('COMMIT')
     return result
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => {
+      // boundary-fallback: preserve original transaction error if PostgreSQL rollback fails on a dropped connection
+    })
     throw error
   } finally { client.release() }
+}
+
+async function findReplayedMutation(
+  client: Pick<PoolClient, 'query'>,
+  volumeId: string,
+  mutationId: string,
+  requestDigest: string,
+): Promise<DriveWriteResult | null> {
+  // A replay answers with what the first attempt produced. Same id and same
+  // body is the same write; same id and a different body is a bug in the
+  // caller, and applying it would make "idempotent" mean nothing.
+  const { rows: [receipt] } = await client.query<{ requestDigest: string; versionId: string; resultDigest: string }>(
+    'SELECT "requestDigest","versionId","resultDigest" FROM drive_mutations WHERE "volumeId"=$1 AND "mutationId"=$2', [volumeId, mutationId])
+  if (!receipt) return null
+  if (receipt.requestDigest !== requestDigest) throw new DriveError('drive_replay_mismatch', 409)
+  const { rows: [version] } = await client.query<{ seq: number; fileCount: number; totalBytes: string }>(
+    'SELECT seq,"fileCount","totalBytes" FROM drive_volume_versions WHERE id=$1', [receipt.versionId])
+  return { headVersionId: receipt.versionId, headDigest: receipt.resultDigest, seq: version?.seq ?? 0,
+    entryCount: version?.fileCount ?? 0, totalBytes: Number(version?.totalBytes ?? 0), replayed: true }
 }
 
 /** The head tree, read the same way a conflict report and a write both need it. */
@@ -123,11 +144,7 @@ async function readEntries(client: Pick<PoolClient, 'query'>, volumeId: string):
   return rows.map(row => ({ path: row.path, mode: row.mode as DriveManifestEntry['mode'], sizeBytes: row.sizeBytes, sha256: row.sha256 }))
 }
 
-/**
- * The sizes the store recorded for these digests FOR THIS OWNER. A client's
- * stated size is never trusted, and another owner's digest is never visible:
- * a put naming a blob this owner never stored is `drive_blob_unknown`.
- */
+/** The sizes the store recorded for these digests FOR THIS OWNER; another owner's digest is never visible. */
 async function blobSizes(client: Pick<PoolClient, 'query'>, ownerId: string, digests: readonly string[]): Promise<Map<string, number>> {
   if (!digests.length) return new Map()
   const { rows } = await client.query<{ sha256: string; sizeBytes: number }>(
@@ -137,19 +154,8 @@ async function blobSizes(client: Pick<PoolClient, 'query'>, ownerId: string, dig
 
 /**
  * Applies a write to a volume with a compare-and-swap on the tree digest.
- *
- * The order of the checks is deliberate and matches the rest of the codebase:
- *   1. the write itself is well formed (pure, before any lock);
- *   2. the volume exists for this owner and scope (a wrong owner looks absent,
- *      never forbidden, so a probe learns nothing);
- *   3. a receipt for this `mutationId` replays, or a different body wearing the
- *      same id is refused;
- *   4. the expected digest still is the head digest — otherwise a 409 naming
- *      the paths to re-read;
- *   5. the new tree is computed and validated, then written in one statement.
- *
- * Anything from step 4 on runs under the volume row's lock, so two concurrent
- * writes serialize on it instead of both passing the comparison.
+ * Checks run in order: pure shape validation -> owner/scope lookup -> mutationId
+ * replay check -> locked CAS digest comparison -> manifest validation & atomic commit.
  */
 export async function applyDriveWrite(
   database: Database,
@@ -162,38 +168,23 @@ export async function applyDriveWrite(
   const requestDigest = driveRequestDigest(write)
 
   return withTransaction(database, async client => {
-    // The row lock is the whole concurrency story: the digest it protects cannot
-    // move between the comparison and the write that depends on it.
+    // The row lock serializes digest comparison and commit across concurrent writers.
     const { rows: [volume] } = await client.query<{
       id: string; ownerId: string; workspaceId: string | null; driveScope: DriveScope; headVersionId: string; headDigest: string; entryCount: number; totalBytes: string
     }>('SELECT id,"ownerId","workspaceId","driveScope","headVersionId","headDigest","entryCount","totalBytes" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
     if (!volume || volume.ownerId !== scope.ownerId) throw new DriveError('drive_not_found', 404)
     if (scope.driveScope && volume.driveScope !== scope.driveScope) throw new DriveError('drive_not_found', 404)
 
-    // A replay answers with what the first attempt produced. Same id and same
-    // body is the same write; same id and a different body is a bug in the
-    // caller, and applying it would make "idempotent" mean nothing.
-    const { rows: [receipt] } = await client.query<{ requestDigest: string; versionId: string; resultDigest: string }>(
-      'SELECT "requestDigest","versionId","resultDigest" FROM drive_mutations WHERE "volumeId"=$1 AND "mutationId"=$2', [volume.id, write.mutationId])
-    if (receipt) {
-      if (receipt.requestDigest !== requestDigest) throw new DriveError('drive_replay_mismatch', 409)
-      const { rows: [version] } = await client.query<{ seq: number; fileCount: number; totalBytes: string }>(
-        'SELECT seq,"fileCount","totalBytes" FROM drive_volume_versions WHERE id=$1', [receipt.versionId])
-      return { headVersionId: receipt.versionId, headDigest: receipt.resultDigest, seq: version?.seq ?? 0,
-        entryCount: version?.fileCount ?? 0, totalBytes: Number(version?.totalBytes ?? 0), replayed: true }
-    }
+    const replayed = await findReplayedMutation(client, volume.id, write.mutationId, requestDigest)
+    if (replayed) return replayed
 
     const current = await readEntries(client, volume.id)
-    // The stored head digest is what the CAS compares, and the entries are read
-    // under the same lock, so the conflict report and the comparison agree.
     if (write.expectedDigest !== volume.headDigest) {
       throw new DriveError('drive_version_conflict', 409, {
         headDigest: volume.headDigest, headVersionId: volume.headVersionId,
         paths: conflictedDrivePaths(current, write.changes),
       })
     }
-    // A put names bytes the server already hashed; the size comes from the blob
-    // row, never from the request.
     const sizes = await blobSizes(client, volume.ownerId, write.changes.filter(change => change.op === 'put').map(change => change.sha256))
     const applied = applyDriveChanges(current, write.changes, digest => sizes.get(digest))
     if ('problem' in applied) throw new DriveError(applied.problem === 'blob_unknown' ? 'drive_blob_unknown' : 'drive_blob_size_mismatch', 422)
@@ -404,15 +395,8 @@ export async function restoreDriveVersion(
     if (!volume || volume.ownerId !== scope.ownerId) throw new DriveError('drive_not_found', 404)
 
     if (input.mutationId) {
-      const { rows: [receipt] } = await client.query<{ requestDigest: string; versionId: string; resultDigest: string }>(
-        'SELECT "requestDigest","versionId","resultDigest" FROM drive_mutations WHERE "volumeId"=$1 AND "mutationId"=$2', [volume.id, input.mutationId])
-      if (receipt) {
-        if (receipt.requestDigest !== requestDigest) throw new DriveError('drive_replay_mismatch', 409)
-        const { rows: [version] } = await client.query<{ seq: number; fileCount: number; totalBytes: string }>(
-          'SELECT seq,"fileCount","totalBytes" FROM drive_volume_versions WHERE id=$1', [receipt.versionId])
-        return { headVersionId: receipt.versionId, headDigest: receipt.resultDigest, seq: version?.seq ?? 0,
-          entryCount: version?.fileCount ?? 0, totalBytes: Number(version?.totalBytes ?? 0), replayed: true }
-      }
+      const replayed = await findReplayedMutation(client, volume.id, input.mutationId, requestDigest)
+      if (replayed) return replayed
     } else {
       // The Organization contract supplies a source version and an observed digest.
       // Only the current head can acknowledge this exact restore after a lost response.
