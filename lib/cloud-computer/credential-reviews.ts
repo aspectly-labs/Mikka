@@ -138,7 +138,10 @@ async function executeCredential(pool: Pool, userId: string, raw: unknown): Prom
   } catch {
     // Never release the gateway guard on an unknown result or manufacture an
     // authentication result. The consumed ledger prevents an automatic retry.
-    if (plan && bound) await new SubagentStore(pool).update({ userId, workspaceId: plan.workspaceId }, plan.botId, plan.subagentId, 'needs_you', 'Credential action outcome unknown', { kind: 'login', site: plan.origin }).catch(() => undefined)
+    if (plan && bound) {
+      // boundary-fallback: subagent may already be deleted or stopped while reporting unknown credential action outcome
+      await new SubagentStore(pool).update({ userId, workspaceId: plan.workspaceId }, plan.botId, plan.subagentId, 'needs_you', 'Credential action outcome unknown', { kind: 'login', site: plan.origin }).catch(() => undefined)
+    }
     return { error: 'browserActionOutcomeUnknown' }
   }
 }

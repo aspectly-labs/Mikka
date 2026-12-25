@@ -98,7 +98,10 @@ async function execute(pool:Pool,actor:Actor,input:BrowserActionInput):Promise<{
       else if(invoking) {
         // boundary-fallback: best-effort transition to needs_you while returning browserActionOutcomeUnknown
         const current=await store.get(actor,input.botId,input.subagentId).catch(()=>null)
-        if(current?.activeActionId===input.actionId) await store.update(actor,input.botId,input.subagentId,'needs_you','Action outcome unknown; do not repeat blindly').catch(()=>undefined)
+        if(current?.activeActionId===input.actionId) {
+          // boundary-fallback: subagent may already be deleted or transitioned while reporting unknown browser action outcome
+          await store.update(actor,input.botId,input.subagentId,'needs_you','Action outcome unknown; do not repeat blindly').catch(()=>undefined)
+        }
       }
     }
     return {error:stale?'browserActionExpired':'browserActionOutcomeUnknown'}

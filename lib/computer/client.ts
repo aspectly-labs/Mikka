@@ -63,10 +63,14 @@ export async function setUpHost(input: { host: string; user: string; locale: str
     buffer = lines.pop() ?? ''
     for (const line of lines) {
       if (!line.trim()) continue
+      let event: { step: SetupStep; state: SetupStepState; detail?: string }
       try {
-        const event = JSON.parse(line) as { step: SetupStep; state: SetupStepState; detail?: string }
-        onStep(event.step, event.state, event.detail)
-      } catch { /* a partial line; the next chunk completes it */ }
+        event = JSON.parse(line) as { step: SetupStep; state: SetupStepState; detail?: string }
+      } catch {
+        // boundary-fallback: skip malformed or non-JSON lines from streamed SSH setup output
+        continue
+      }
+      onStep(event.step, event.state, event.detail)
     }
   }
 }

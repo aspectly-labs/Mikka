@@ -79,7 +79,9 @@ async function recoverInitialCloudMachines(pool: Pick<Pool, 'query'>, limit: num
         recovered += committed.rowCount
         await machineCommitted(pool, row.ownerId, row.workspaceId)
       }
-    } catch { /* A bounded next timer retries an uncertain provider observation. */ }
+    } catch {
+      // boundary-fallback: transient E2B provider error on one allocation defers to next timer without aborting batch recovery
+    }
   }
   return recovered
 }

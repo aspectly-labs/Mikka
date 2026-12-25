@@ -110,6 +110,7 @@ export async function installDesktopGitHub(sandbox: Sandbox, config: ReturnType<
     ].join(' && '), { user: 'root', timeoutMs: 10_000 })
     await sandbox.commands.run(`git config --global --replace-all credential.https://github.com.helper '!${NODE} ${DESKTOP_GITHUB_HELPER} git'`, { user: 'user', timeoutMs: 10_000 })
   } finally {
+    // boundary-fallback: E2B sandbox may be expired or unreachable while removing GitHub helper staging files
     await sandbox.commands.run(`rm -f ${stage}.mjs ${stage}.json ${stage}.gh`, { user: 'root', timeoutMs: 10_000 }).catch(() => undefined)
   }
 }

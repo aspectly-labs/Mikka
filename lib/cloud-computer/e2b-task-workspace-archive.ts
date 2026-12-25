@@ -20,6 +20,7 @@ export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, recei
   const validation = new PassThrough()
   const checked = verifyTaskArchive(validation, mask)
   const rejected = checked.then(() => new Promise<never>(() => {}))
+  // boundary-fallback: prevent unhandled rejection on auxiliary race promise when stream aborts before verifyTaskArchive settles
   void rejected.catch(() => undefined)
   const digest = createHash('sha256')
   let size = 0
@@ -41,12 +42,14 @@ export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, recei
         controller.enqueue(value)
       } catch (error) {
         validation.destroy()
+        // boundary-fallback: E2B file stream reader may already be closed or errored during abort cleanup
         await reader.cancel().catch(() => undefined)
         controller.error(error)
       }
     },
     async cancel() {
       validation.destroy()
+      // boundary-fallback: E2B file stream reader may already be closed when consumer cancels
       await reader.cancel().catch(() => undefined)
     },
   })
@@ -62,7 +65,9 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
   const archiveRoot = `${directory}/worktrees/${run}`
   const captureDriver = `process.stdout.write(JSON.stringify(await writeTaskArchive(${JSON.stringify(archiveRoot)}, ${JSON.stringify(path)})))\n`
   const dispose = () => sandbox.commands.run(`rm -f -- ${path} ${sealed}`,
-    { user: 'root', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
+    { user: 'root', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) })
+    // boundary-fallback: E2B sandbox may already be expired or unreachable when removing temp archive files
+    .catch(() => undefined)
   try {
     const response = await sandbox.commands.run(
       `env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C /opt/mikka/runtime/node/bin/node --input-type=module - <<'MIKKA_TASK_WORKSPACE_ARCHIVE'\n${source}${captureDriver}MIKKA_TASK_WORKSPACE_ARCHIVE`,
@@ -80,7 +85,10 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
     const readSealed = () => sandbox.files.read(sealed, { user: 'root', format: 'stream', requestTimeoutMs: 20_000, signal })
     const verified = checkedWorkspaceStream(await readSealed(), receipt, mask).getReader()
     try { while (!(await verified.read()).done) { /* verify all bytes before storage */ } }
-    finally { await verified.cancel().catch(() => undefined) }
+    finally {
+      // boundary-fallback: verification reader may already be closed or errored when releasing stream
+      await verified.cancel().catch(() => undefined)
+    }
     return { manifest: { id, ...receipt }, stream: await readSealed(), dispose }
   } catch (error) {
     await dispose()
@@ -129,7 +137,9 @@ export async function stageE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 
     if (assembled.exitCode !== 0) throw new Error('Portable task workspace staging unavailable')
     return receipt
   } finally {
+    // boundary-fallback: upstream archive stream reader may already be closed or errored during cleanup
     void reader.cancel().catch(() => undefined)
+    // boundary-fallback: E2B sandbox may be expired or unreachable when cleaning scratch directory
     await sandbox.commands.run(`rm -rf -- ${quoteShell(scratch)}`,
       { user: 'user', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
   }

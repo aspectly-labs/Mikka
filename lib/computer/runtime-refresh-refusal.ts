@@ -67,5 +67,8 @@ export function runtimeRefreshRefusal(error: unknown, action: 'switch' | 'rollba
     if (Object.keys(record).sort().join(',') !== 'action,code,phase,protocol' || record.protocol !== 'mikka-runtime-refresh-refusal/v1' || record.action !== action ||
       !isRuntimeRefreshCode(record.code) || !isRuntimeGuardPhase(record.phase)) return null
     return new RuntimeRefreshError(record.code, record.phase)
-  } catch { return null }
+  } catch {
+    // boundary-fallback: untrusted E2B command stderr may be non-JSON or expose throwing error getters
+    return null
+  }
 }

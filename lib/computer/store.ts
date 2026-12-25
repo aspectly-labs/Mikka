@@ -121,7 +121,9 @@ export class ComputerStore {
         try {
           const tasks = await this.pool.query<{ id: string }>(`SELECT id FROM bot_subagents WHERE "workspaceId"=$1 AND status IN ('queued','running','needs_you')`, [workspaceId])
           for (const { id } of tasks.rows) wakeWorkflowSoon(wakeTokens.subagent(id))
-        } catch { /* their 2-minute re-check still sees the denial */ }
+        } catch {
+          // boundary-fallback: post-commit subagent wake dispatch is advisory; their 2-minute re-check still enforces the committed denial
+        }
       }
       return { permission }
     } catch (error) {

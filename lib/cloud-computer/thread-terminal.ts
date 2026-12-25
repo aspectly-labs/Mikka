@@ -81,6 +81,7 @@ async function resolve<T>(pool: Pool, request: Request, runId: string, expected:
     await client.query('COMMIT')
     return value
   } catch (error) {
+    // boundary-fallback: preserve primary transaction error if ROLLBACK fails on a broken connection
     await client.query('ROLLBACK').catch(() => undefined)
     throw error
   } finally { client.release() }
@@ -125,7 +126,10 @@ export function threadTerminalHandlers(deps: Dependencies): {
       return new Response(events, { headers: { ...HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8',
         'X-Accel-Buffering': 'no', 'X-Terminal-Session-Id': admitted.lease.id } })
     } catch (error) {
-      if (opened) await deps.revoke(opened.scope, { kind: 'terminal', id: opened.lease.id }).catch(() => undefined)
+      if (opened) {
+        // boundary-fallback: preserve primary terminal stream error if lease revocation fails during cleanup
+        await deps.revoke(opened.scope, { kind: 'terminal', id: opened.lease.id }).catch(() => undefined)
+      }
       return failure(error)
     }
   }
