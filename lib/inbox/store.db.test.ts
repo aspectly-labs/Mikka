@@ -72,6 +72,23 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
   }
   const store = new InboxStore(pool, createInboxGuard(admit), async (user, ws) => { pushes.push([user, ws]) }, async () => { arms.push(1) }, () => now)
   const list = (user = owner, ws = workspace, tab: 'pending' | 'done' | 'snoozed' = 'pending', limit = 50, cursor?: string) => store.list(user, ws, tab, limit, cursor)
+  await t.test('a modern null tombstone does not hide the legacy tombstone', async () => {
+    const tombstone = randomUUID(), tombstoneRun = randomUUID(), deletedAt = new Date().toISOString()
+    await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState")
+      VALUES($1,$2,'Legacy tombstone',$3,'todo','normal','personal',92,$4,'bound')`,
+      [tombstone, owner, { attrs: { mikka: { deletedAt: null }, orvilo: { deletedAt } } }, workspace])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('task',$1,$2,$3,'private','created')`, [tombstone, workspace, owner])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","workspaceId",status,outcome)
+      VALUES($1,$2,$3,$4,$5,'waiting_input','needs_input')`, [tombstoneRun, owner, tombstone, randomUUID(), workspace])
+    const visible = async () => (await list()).items.some(item => item.id === tombstone)
+    assert.equal(await visible(), false)
+    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [tombstone, { attrs: { mikka: {}, orvilo: {} } }])
+    assert.equal(await visible(), true, 'the positive control proves workspace access and the pending run')
+    await pool.query('DELETE FROM agent_runs WHERE id=$1', [tombstoneRun])
+    await pool.query('DELETE FROM resource_access_policies WHERE id=$1', [tombstone])
+    await pool.query('DELETE FROM issues WHERE id=$1', [tombstone])
+  })
   const reject = (id = teamSuggestion, ws = workspace, user = owner) => store.command(user, { workspaceId: ws, type: 'suggestion', id, action: 'reject' })
 
   await t.test('production admission uses canonical locked membership and rejects a removed or foreign personal member', async () => {

@@ -3,7 +3,7 @@ import 'server-only'
 
 import { createHash } from 'node:crypto'
 import { getTranslations } from '@/lib/intl/i18n-server'
-import { and, desc, eq, gt, sql } from 'drizzle-orm'
+import { and, desc, eq, gt } from 'drizzle-orm'
 import type { Message, SlashCommandEvent, Thread } from 'chat'
 import type { TelegramMessage } from '@chat-adapter/telegram'
 import { z } from 'zod'
@@ -134,9 +134,6 @@ function statusLabel(status: string, t: Translator) {
 const issueColumns = { id: issues.id, userId: issues.userId, scope: issues.scope, title: issues.title, status: issues.status,
   content: issueAttrsContent, updatedAt: issues.updatedAt, issuedIdentifier: issues.issuedIdentifier,
 }
-// Match readIssueMetadata's legacy fallback even when the newer JSON key is
-// explicitly null. This predicate also guards the atomic /link write below.
-const liveMetadata = sql`coalesce(nullif(${issues.content}->'attrs'->'mikka', 'null'::jsonb), ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`
 
 async function permittedTeamIssueIds(userId: string, issueIds: string[]) {
   const scope = await numberedIssueTeamScope(userId, issueIds, { withWorkspaceMembership: true })
@@ -151,7 +148,6 @@ async function findAccessibleIssues(tx: Transaction, userId: string, workspaceId
     .where(and(
       (await issueVisibility(userId, false, workspaceId, tx, { withTeamLinks: false })).predicate,
       match ? eq(issues.id, match.id) : undefined,
-      liveMetadata,
     ))
     .orderBy(desc(issues.updatedAt))
     .limit(match ? 3 : 10)
@@ -173,7 +169,6 @@ async function linkAccessibleIssue(tx: Transaction, userId: string, workspaceId:
       eq(telegramConversations.threadId, threadId), eq(telegramConversations.userId, userId),
       eq(issues.id, issueId),
       (await issueVisibility(userId, false, workspaceId, tx, { withTeamLinks: false })).predicate,
-      liveMetadata,
     )).returning(issueColumns)
   return issue ?? null
 }

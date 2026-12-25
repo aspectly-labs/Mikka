@@ -2,7 +2,7 @@
 
 import { effectiveRequestWorkspace } from '@/lib/request-workspace'
 import { nextTaskListCursor, taskListPageInput, TASK_LIST_PAGE_SIZE, type TaskListPageInput } from '@/lib/task-list-page'
-import { taskListFilterPredicate } from '@/lib/task-list-filters'
+import { taskListFilterPredicate, taskParentId } from '@/lib/task-list-filters'
 import { dispatchedByBot } from '@/lib/task-dispatches'
 import { singleFlight } from '@/lib/single-flight'
 
@@ -202,7 +202,7 @@ async function readIssueSnapshot(workspaceId?: string, known?: string, previous?
     .where(and(visibility.predicate, eq(issues.id, parentId))).limit(1) : undefined
   if (readParent && !(await readParent).length) throw new ActionFailureError('issueNotFound')
   const inParent = parentId && readParent ? and(
-    sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'parentId' = ${parentId}`,
+    sql`${taskParentId()} = ${parentId}`,
     sql`${issues.userId} = (${readParent})`,
   ) : undefined
   // The list filters and views (Capy's task list) narrow before LIMIT, like the Team scope above.
@@ -213,8 +213,7 @@ async function readIssueSnapshot(workspaceId?: string, known?: string, previous?
     // microsecond and UUID. Re-read the visible anchor before continuing.
     const [anchor] = await db.select({ time: sql<string>`${issues.updatedAt}::text` }).from(issues)
       .leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
-      .where(and(visibility.predicate, dispatched, inProject, inTeam, inParent, filtered, eq(issues.id, after.id), eq(issues.workspaceId, context.workspace.id),
-        sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`)).limit(1)
+      .where(and(visibility.predicate, dispatched, inProject, inTeam, inParent, filtered, eq(issues.id, after.id), eq(issues.workspaceId, context.workspace.id))).limit(1)
     if (!anchor || new Date(anchor.time).getTime() !== Date.parse(after.updatedAt)) throw new ActionFailureError('issueStale')
     continuation = sql`(${issues.updatedAt}, ${issues.id}) < (${anchor.time}::timestamptz, ${after.id}::uuid)`
   }
@@ -227,9 +226,8 @@ async function readIssueSnapshot(workspaceId?: string, known?: string, previous?
     canDelete: sql<boolean>`(${issues.userId} = ${userId} and ${resourceAccessPredicate(userId, issues.workspaceId, 'task', issues.id, 'canManageAccess')})`.as('canDelete'),
     priority: issues.priority, scope: issues.scope, revision: issues.revision, createdAt: issues.createdAt, updatedAt: issues.updatedAt,
   }
-  const notDeleted = sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`
   const candidateQuery = db.select(candidateSelect).from(issues).leftJoin(users, eq(users.id, issues.userId)).leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
-    .where(and(visibility.predicate, dispatched, inProject, inTeam, inParent, filtered, continuation, notDeleted))
+    .where(and(visibility.predicate, dispatched, inProject, inTeam, inParent, filtered, continuation))
     .orderBy(desc(issues.updatedAt), desc(issues.id)).limit(TASK_LIST_PAGE_SIZE)
   const candidates = candidateQuery.as('task_list')
   // Issued identifiers are part of the Task row and do not follow Team,
@@ -283,7 +281,7 @@ async function readIssueSnapshot(workspaceId?: string, known?: string, previous?
     const payloadTaskList = changedIds.length
       ? db.select(candidateSelect).from(issues).leftJoin(users, eq(users.id, issues.userId))
           .leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
-          .where(and(inArray(issues.id, changedIds), visibility.predicate, notDeleted))
+          .where(and(inArray(issues.id, changedIds), visibility.predicate))
           .as('task_list')
       : null
     const rows = payloadTaskList

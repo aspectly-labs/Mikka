@@ -61,14 +61,18 @@ interface TimeZoneSetting {
 - **Errors:** `authRequired`.
 - **Side effects:** none.
 
+### `reportTimeZone(timeZone: string): Promise<ActionResult<TimeZoneSetting>>`
+
+The browser and Desktop RPCs expose `preferences.getTimeZoneSetting` with no arguments, `preferences.reportTimeZone` with the detected zone, and `preferences.setTimeZone` with a manual choice or `auto`. Report the browser zone on the first authenticated session after upgrade, sign-in and zone changes. This initializes missing accounts and returns the effective setting. An invalid detection returns `timeZoneInvalid`.
+
 ### `setTimeZone(timeZone: unknown): Promise<ActionResult<TimeZoneSetting>>`
 
 - **Input:** a canonical IANA name (`Intl.supportedValuesOf('timeZone')` or `UTC`), or `'auto'`.
 - **Returns:** the setting after the change.
 - **Errors:** `authRequired`, `timeZoneInvalid`.
 - **Side effects:**
-  - A name stores `source = 'manual'`. After that, `recordTimeZone` never replaces it. The browser report (`GET /api/suggestions?tz=`) and the IP guess from the connect callbacks only update `detectedTimeZone`, and the IP guess only fills it when it is empty.
-  - `GET /api/suggestions` and the first briefing written on connect use the manual zone instead of the browser or IP zone.
+  - A name stores `source = 'manual'`. Browser reports and the IP guess from connect callbacks only update `detectedTimeZone`, and the IP guess only fills it when empty.
+  - Explicit `POST /api/suggestions` refreshes and the first briefing written on connect honor the manual zone.
   - `'auto'` switches back to `detectedTimeZone`. If nothing was ever detected, it removes the row, the same state as a person who never reported a zone: no scheduled briefing, and the lazy path still serves them.
 
 ### `getAttentionToday(): Promise<ActionResult<{ notified: number; limit: number }>>`

@@ -7,6 +7,8 @@ import { notifiedToday } from '@/lib/attention/store'
 import { requireUser } from '@/lib/acting-user'
 import { parsePreferencesPatch, readPreferences, savePreferences, type Preferences } from '@/lib/preferences'
 import { connectedComposioApps } from '@/lib/suggestions/sources'
+import { safeTimeZone } from '@/lib/suggestions/briefing'
+import { recordTimeZone } from '@/lib/suggestions/store'
 import { disabledSuggestionSources, isSuggestionSourceApp, SUGGESTION_SOURCE_APPS, writeSuggestionSource, type SuggestionSourceApp } from '@/lib/suggestions/source-settings'
 import { isIanaTimeZone, readTimeZoneSetting, writeTimeZoneSetting, type TimeZoneSetting } from '@/lib/suggestions/time-zone'
 
@@ -35,6 +37,16 @@ export async function updatePreferences(patch: unknown): Promise<ActionResult<Pr
 /** 时区: the zone in force, whether the person picked it, and what the browser or IP last reported. */
 export async function getTimeZoneSetting(): Promise<ActionResult<TimeZoneSetting>> {
   return runAction(async () => readTimeZoneSetting(await currentUserId()))
+}
+
+/** Sync the browser's zone on sign-in or a zone change, preserving any manual choice. */
+export async function reportTimeZone(timeZone: string): Promise<ActionResult<TimeZoneSetting>> {
+  return runAction(async () => {
+    const userId = await currentUserId()
+    if (safeTimeZone(timeZone) !== timeZone) throw new ActionFailureError('timeZoneInvalid')
+    await recordTimeZone(userId, timeZone)
+    return readTimeZoneSetting(userId)
+  })
 }
 
 /** Picks an IANA zone, or 'auto' to follow the browser again. timeZoneInvalid for anything else. */

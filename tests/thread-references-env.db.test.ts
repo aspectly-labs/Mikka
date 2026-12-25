@@ -44,6 +44,11 @@ test('thread references + thread env vars', { skip: !dbUrl }, async t => {
   assert.equal(resolved[3].state, 'ok')
   assert.equal(resolved[4].state, 'ok')
   assert.equal(resolved[5].state, 'broken')
+  const deleted = await seedIssue(pool, owner, workspace.id)
+  await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [deleted,
+    { type: 'doc', attrs: { mikka: { deletedAt: null }, orvilo: { deletedAt: new Date().toISOString() } } }])
+  const [removed] = await resolveThreadReferences(pool, owner, workspace.id, [{ type: 'task', id: deleted }])
+  assert.equal(removed.state, 'broken')
   const expanded = expandReferences(resolved)
   assert.match(expanded, /<references>/)
   assert.match(expanded, /\[bot\]/)

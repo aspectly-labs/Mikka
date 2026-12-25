@@ -5,6 +5,7 @@ import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
 import { threadNameHead } from '../run-bot-name'
 import { runFailureBrief } from '../run-failure-projection'
 import { OPEN_TASK_PR_STATES, TASK_REVIEW_STATUS } from '../task-state'
+import { deletedAtSql } from '../task-deletion'
 import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { InboxError, isInboxId, type InboxCommand, type InboxSource, type InboxPage, type InboxEntry } from './contract'
@@ -104,7 +105,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         WHEN i.status=$6 OR EXISTS(SELECT 1 FROM jsonb_array_elements(pull_requests.items) pr WHERE pr->>'state'=ANY($7::text[])) THEN 'review'
         WHEN r.id IS NULL AND shared.id IS NOT NULL THEN 'needsReply'
         ELSE NULL END AS reason) attention
-      WHERE ${taskIds ? 'i.id=ANY($9::uuid[]) AND' : ''} issue.metadata->>'deletedAt' IS NULL AND i."workspaceId"=$2 AND i."ownershipState"='bound'
+      WHERE ${taskIds ? 'i.id=ANY($9::uuid[]) AND' : ''} ${deletedAtSql.i} IS NULL AND i."workspaceId"=$2 AND i."ownershipState"='bound'
         AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'task', i.id, 'canReadContent')
       UNION ALL
       SELECT r.id,'conversation','agent',r.title,NULL::uuid,r."userId",r."updatedAt",

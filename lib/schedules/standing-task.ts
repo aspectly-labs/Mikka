@@ -2,6 +2,7 @@ import 'server-only'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
 import { db } from '@/lib/db'
+import { taskNotDeleted } from '@/lib/issue-visibility-policy'
 import { factoryEventId } from '@/lib/factory/event-id'
 import { projects, projectTasks } from '@/lib/db/projects'
 import { lockResourceAccess } from '@/lib/resource-access/store'
@@ -44,7 +45,7 @@ export async function continueStandingTask(ownerId: string, workspaceId: string,
           FROM issues i LEFT JOIN task_creation_receipts r ON r."taskId"=i.id AND r."userId"=${ownerId}
           LEFT JOIN coordinator_events receipt ON receipt.id=${receiptId} AND receipt."userId"=${ownerId} AND receipt."issueId"=i.id
           WHERE i.id=${taskId} AND i."workspaceId"=${workspaceId} AND i."ownershipState"='bound'
-            AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL`)
+            AND ${taskNotDeleted(sql`i.content`)}`)
         if (!issue || issue.submitted && !issue.runId) throw new ScheduleError('scheduleStandingTaskUnavailable', 403)
         if (!issue.runId) throw new ScheduleError('scheduleStandingTaskNotStarted', 503)
         const sent = await sendThreadMessage(ownerId, issue.runId, text, 'user', occurrenceId)

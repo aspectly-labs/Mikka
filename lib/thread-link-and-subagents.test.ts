@@ -236,7 +236,10 @@ before(async () => {
       withConversationWorkspace: async (_reader: unknown, _ws: string, fn: () => Promise<unknown>) => fn(),
     },
   })
-  mock.module('@/lib/group-task-links', { namedExports: { linkedTasksForChats: async () => new Map() } })
+  mock.module('@/lib/group-task-links', { namedExports: {
+    linkedTasksForChats: async () => new Map(),
+    chatsForLinkedTasks: async () => [],
+  } })
   mock.module('@/lib/db', {
     namedExports: {
       pool: { query: async (sql: string, params?: unknown[]) => fakeQuery(sql, params) },

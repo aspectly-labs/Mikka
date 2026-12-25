@@ -1,3 +1,4 @@
+import { deletedAtSql } from '@/lib/task-deletion'
 import 'server-only'
 import { LEASED_RUN_STATUSES } from './run-retry'
 import { db, pool } from './db'
@@ -33,7 +34,7 @@ async function stillAuthorized(run: LeasedRun): Promise<boolean> {
       const { rows: [row] } = await pool.query<{ ok: boolean }>(`SELECT
           (r."issueId" IS NULL OR EXISTS (SELECT 1 FROM issues task WHERE task.id=r."issueId"
             AND task."workspaceId"=r."workspaceId" AND task."ownershipState"='bound'
-            AND coalesce(task.content->'attrs'->'mikka',task.content->'attrs'->'orvilo')->>'deletedAt' IS NULL))
+            AND ${deletedAtSql.task} IS NULL))
           AND (r."botId" IS NULL OR EXISTS (SELECT 1 FROM bots bot WHERE bot.id=r."botId"
             AND bot."workspaceId"=r."workspaceId" AND bot."archivedAt" IS NULL)) AS ok
         FROM agent_runs r WHERE r.id=$1`, [run.id])
