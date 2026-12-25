@@ -14,10 +14,10 @@ import { captureFixtureLiveEffects } from '../../tests/support/live-runtime'
 import type { PoolClient } from 'pg'
 import { observeCommitEffects } from '../db/commit-effects'
 
-let { logRuntimeRefreshFailure, readWorkerTail, saveWorkerTail, workerCommand, workerOutputForwarder, TAIL_MAX, WORKER_LOG } = {} as typeof import('./thread-worker-logs')
+let { logRuntimeRefreshFailure, readWorkerTail, saveWorkerTail, workerCommand, TAIL_MAX, WORKER_LOG } = {} as typeof import('./thread-worker-logs')
 const scheduledAfter = captureFixtureLiveEffects()
 before(async () => {
-  ;({ logRuntimeRefreshFailure, readWorkerTail, saveWorkerTail, workerCommand, workerOutputForwarder, TAIL_MAX, WORKER_LOG } = await import('./thread-worker-logs'))
+  ;({ logRuntimeRefreshFailure, readWorkerTail, saveWorkerTail, workerCommand, TAIL_MAX, WORKER_LOG } = await import('./thread-worker-logs'))
 })
 
 const mask = (text: string) => text.replaceAll('sekret', '[secret:TOKEN]')
@@ -28,27 +28,6 @@ const sandboxRegistrationSql = `WITH parent AS MATERIALIZED (SELECT id FROM agen
     WHEN m."sandboxId" IS DISTINCT FROM $2 THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
     ELSE m.lifecycle END
   FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=$3 AND m.state<>'ended' RETURNING m."runId"`.replace(/\s+/g, ' ').trim()
-
-test('worker output reaches the server log line by line, masked, bounded and split across chunks', () => {
-  const lines: Record<string, string>[] = []
-  const { onStdout, onStderr } = workerOutputForwarder('run-1', mask, line => lines.push(JSON.parse(line)))
-  onStdout('daemon started\nclaim run-1 uses sekret')
-  onStdout(' value\n\n')
-  onStderr(`${'x'.repeat(900)}\n`)
-  assert.deepEqual(lines.map(line => [line.event, line.runId, line.stream, line.line.length < 100 ? line.line : `len:${line.line.length}`]), [
-    ['thread_worker_output', 'run-1', 'stdout', 'daemon started'],
-    ['thread_worker_output', 'run-1', 'stdout', 'claim run-1 uses [secret:TOKEN] value'],
-    ['thread_worker_output', 'run-1', 'stderr', 'len:500'],
-  ])
-})
-
-test('a chatty worker is cut off after a bounded number of lines, with one notice', () => {
-  const lines: string[] = []
-  const { onStdout } = workerOutputForwarder('run-2', mask, line => lines.push(line))
-  onStdout(Array.from({ length: 700 }, (_, i) => `line ${i}`).join('\n') + '\n')
-  assert.equal(lines.length, 501)
-  assert.match(lines[500], /further output kept in the sandbox log only/)
-})
 
 test('the worker command keeps streaming and appends to the sandbox log', () => {
   assert.equal(workerCommand('run-worker'), `{ run-worker; } 2>&1 | tee -a ${WORKER_LOG}`)

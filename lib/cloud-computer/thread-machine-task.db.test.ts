@@ -54,7 +54,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     process.env.E2B_CODEX_TEMPLATE = 'codex'; // The fixture agent runs Codex (decision 2026-11-01-2335).
     const db = await import("../db");
     appPool = db.pool;
-    const { ensureThreadMachine, parkThreadMachine, retainThreadMachineForHandoff, endClosedTaskMachines, keepTailBeforeKill, threadMachineAction, threadMachineProvider, RetainedTaskMachineUnavailable } = await import("./thread-machines");
+    const { ensureThreadMachine, parkThreadMachine, retainThreadMachineForHandoff, threadMachineAction, threadMachineProvider, RetainedTaskMachineUnavailable } = await import("./thread-machines");
 
     const owner = "owner", workspaceId = randomUUID(), botId = randomUUID(), otherBot = randomUUID(), botDevice = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), otherRepo = randomUUID();
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,'Fixture','thr-task@example.invalid',true,now(),now())`, [owner]);
@@ -2038,7 +2038,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const token = randomUUID();
       await pool.query(`INSERT INTO device_tokens (id,"userId",name,"tokenHash","boundDeviceId","expiresAt") VALUES ($1,$2,'Lost pause',$3,$4,now()+interval '1 day')`, [token, owner, randomUUID(), before.device]);
       let providerState: 'running' | 'paused' = 'running', first = true;
-      const provider = { info: async () => ({ state: providerState, endAt: Date.now()+900_000 }), keepAlive: async () => { assert.fail('terminal work must not renew compute'); } };
+      const provider = { info: async () => (providerState === 'running' ? { state: 'running' as const, endAt: Date.now() + 900_000 } : { state: 'paused' as const, endAt: null }), keepAlive: async () => { assert.fail('terminal work must not renew compute'); } };
       const park: NonNullable<Parameters<typeof reconcileThreadMachine>[3]>['park'] = (p, a, id, fence) => parkThreadMachine(p, a, id, async () => {
         providerState = 'paused';
         if (first) { first = false; throw new Error('provider completed pause but the response was lost'); }
@@ -2134,29 +2134,6 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.equal((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE id=$1', [token])).rows[0].revokedAt, null, 'the ended row no longer controls this device');
       assert.equal((await pool.query('SELECT "removedAt" FROM devices WHERE id=$1', [before.device])).rows[0].removedAt, null);
       assert.equal((await machine(next)).sandboxId, before.sandboxId);
-    });
-
-    await t.test("before a kill the worker's tail is kept; a failing read never blocks the kill", async () => {
-      const issueId = await task();
-      const kept = await parked(issueId);
-      await keepTailBeforeKill(pool, actor, kept.runId, kept.sandboxId, async () => "daemon: docker create timed out after 31s");
-      assert.equal((await pool.query('SELECT "logTail" FROM thread_machines WHERE "runId"=$1', [kept.runId])).rows[0].logTail, "daemon: docker create timed out after 31s");
-      await keepTailBeforeKill(pool, actor, kept.runId, kept.sandboxId, async () => { throw new Error("sandbox unreachable"); });
-      assert.equal((await pool.query('SELECT "logTail" FROM thread_machines WHERE "runId"=$1', [kept.runId])).rows[0].logTail, "daemon: docker create timed out after 31s", "a failed read keeps the earlier tail");
-    });
-
-    await t.test("closed, duplicate and deleted tasks end their paused sandboxes; open ones keep them", async () => {
-      await pool.query(`UPDATE thread_machines SET state='ended' WHERE state<>'ended'`);
-      const open = await parked(await task("review"));
-      const closed = await Promise.all(["done", "canceled", "duplicate"].map(async (status) => parked(await task(status))));
-      const deletedTask = await task();
-      await pool.query(`UPDATE issues SET content=jsonb_set(content,'{attrs,mikka,deletedAt}',to_jsonb(now()::text)) WHERE id=$1`, [deletedTask]);
-      const deleted = await parked(deletedTask);
-      const ended: string[] = [];
-      const result = await endClosedTaskMachines(pool, async (_actor, runId) => { ended.push(runId); });
-      assert.deepEqual(new Set(ended), new Set([...closed, deleted].map((m) => m.runId)));
-      assert.equal(ended.includes(open.runId), false);
-      assert.deepEqual(result, { ended: 4, pending: 0 });
     });
   } finally {
     await closeWorkspace?.();

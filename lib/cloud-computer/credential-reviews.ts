@@ -18,17 +18,18 @@ export async function proposeCredentialOperation(pool: Pool, caller: BrowserCall
   if (!caller.subagentId || caller.runId || !target.observedInputs?.length) throw new Error('Credential target unavailable')
   const observed = target.observedInputs[0]
   if (target.observedInputs.some(item => item.loaderId !== observed.loaderId || item.epoch !== observed.epoch || item.permissionVersion !== observed.permissionVersion)) throw new Error('Credential target unavailable')
-  let plan = credentialPlanSchema.parse({ actionId: randomUUID(), workspaceId: caller.workspaceId, botId: caller.botId, subagentId: caller.subagentId, epoch: observed.epoch, permissionVersion: observed.permissionVersion, targetId: target.targetId, origin: target.origin, loaderId: observed.loaderId, inputs: target.observedInputs.map(({ backendNodeId, credentialRole }) => ({ backendNodeId, credentialRole })), operation: 'login', summary: credentialReviewSummary(target.origin), expiresAt: Date.now() + 5 * 60_000, ...options })
+  const basePlan = { actionId: randomUUID(), workspaceId: caller.workspaceId, botId: caller.botId, subagentId: caller.subagentId, epoch: observed.epoch, permissionVersion: observed.permissionVersion, targetId: target.targetId, origin: target.origin, loaderId: observed.loaderId, inputs: target.observedInputs.map(({ backendNodeId, credentialRole }) => ({ backendNodeId, credentialRole })), operation: 'login' as const, summary: credentialReviewSummary(target.origin), expiresAt: Date.now() + 5 * 60_000, ...options }
+  let plan: CredentialPlan
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${caller.workspaceId}`])
     const policy=(await client.query('SELECT permission,version FROM workspace_computer_policies WHERE "workspaceId"=$1 FOR SHARE',[caller.workspaceId])).rows[0]
-    if(policy?.permission==='deny' || Number(policy?.version ?? 0)!==plan.permissionVersion) throw new Error('Credential policy changed')
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`credentials:${caller.userId}:${plan.origin}`])
-    const credentials=await client.query(`SELECT c.id,s.nonce FROM credentials c JOIN credential_secrets s ON s.credential_id=c.id WHERE c.user_id=$1 AND c.origin=$2 AND c.revoked_at IS NULL AND ($3::text IS NULL OR c.username=$3) ORDER BY c.id LIMIT 2 FOR SHARE OF c,s`,[caller.userId,plan.origin,options.submittedUsername ?? null])
-    if(credentials.rows.length!==1) {await client.query('COMMIT');return {status:'needs_login' as const,origin:plan.origin}}
-    plan=credentialPlanSchema.parse({...plan,credentialId:credentials.rows[0].id,credentialRevision:credentials.rows[0].nonce})
+    if(policy?.permission==='deny' || Number(policy?.version ?? 0)!==basePlan.permissionVersion) throw new Error('Credential policy changed')
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`credentials:${caller.userId}:${basePlan.origin}`])
+    const credentials=await client.query(`SELECT c.id,s.nonce FROM credentials c JOIN credential_secrets s ON s.credential_id=c.id WHERE c.user_id=$1 AND c.origin=$2 AND c.revoked_at IS NULL AND ($3::text IS NULL OR c.username=$3) ORDER BY c.id LIMIT 2 FOR SHARE OF c,s`,[caller.userId,basePlan.origin,options.submittedUsername ?? null])
+    if(credentials.rows.length!==1) {await client.query('COMMIT');return {status:'needs_login' as const,origin:basePlan.origin}}
+    plan=credentialPlanSchema.parse({...basePlan,credentialId:credentials.rows[0].id,credentialRevision:credentials.rows[0].nonce})
     const row = (await client.query(`SELECT status,epoch,needs,"targetId","activeActionId" FROM bot_subagents WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "botId"=$4 FOR UPDATE`, [plan.subagentId, caller.userId, plan.workspaceId, plan.botId])).rows[0]
     if (!row || !['running','needs_you'].includes(row.status) || Number(row.epoch) !== plan.epoch || row.targetId !== plan.targetId) throw new Error('Credential target unavailable')
     if(row.activeActionId) {

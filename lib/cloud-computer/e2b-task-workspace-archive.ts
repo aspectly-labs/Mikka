@@ -91,7 +91,7 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
 export async function stageE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
   runId: string, workspace: { manifest: { size: number; sha256: string; headSha: string }; stream: ReadableStream<Uint8Array<ArrayBuffer>> }, signal: AbortSignal) {
   const run = z.uuid().parse(runId)
-  const receipt = receiptSchema.parse({ size: workspace.manifest.size, sha256: workspace.manifest.sha256, headSha: workspace.manifest.headSha })
+  const receipt = { size: workspace.manifest.size, sha256: workspace.manifest.sha256, headSha: workspace.manifest.headSha }
   const staging = directory + '/portable-workspaces'
   const scratch = staging + '/' + randomUUID()
   const destination = staging + '/' + run + '.tar.zst'

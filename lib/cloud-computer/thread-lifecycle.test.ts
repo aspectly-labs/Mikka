@@ -254,7 +254,7 @@ function fixture(initial: ThreadLifecycleRow) {
   let providerState: 'running' | 'paused' | 'missing' = 'running'
   const deps = {
     provider: {
-      info: async () => { infoCalls++; return { state: providerState, endAt: providerState === 'running' ? clock + 900_000 : null } },
+      info: async () => { infoCalls++; return providerState === 'running' ? { state: 'running' as const, endAt: clock + 900_000 } : { state: providerState, endAt: null } },
       keepAlive: async () => { keepAliveCalls++ },
     },
     park: async (_pool: Pool, _actor: typeof actor, _runId: string, fence: { epoch: number; sandboxId: string | null }) => {
