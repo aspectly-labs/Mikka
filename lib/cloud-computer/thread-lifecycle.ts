@@ -3,11 +3,17 @@ import { allocatedTaskProvider } from './task-compute-provider'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { ThreadMachineFence } from './thread-machines'
-import { threadLifecycleProvider, type ThreadProviderInfo } from './thread-lifecycle-provider'
+import { threadLifecycleProvider } from './thread-lifecycle-provider'
 import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS, e2bCreationRecoveryAt, settleE2BAwakeInterval, voidUnallocatedE2BCompute } from './e2b-compute-billing'
 import { logThreadLifecycle, threadLifecycleErrorKind } from './thread-lifecycle-log'
 import { taskActivityChanged } from '../factory/activity-live'
 import { jsonbSafeBigIntSql, jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
+import {
+  isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
+  type E2bProviderInfo, type InstantValue, type ParkThreadMachineResult,
+  type ThreadLifecycleDecision, type ThreadLifecycleStopCause, type ThreadMachineActionResult,
+  type ThreadMachineLifecycleMetadata,
+} from './machine-types'
 
 export const THREAD_MACHINE_IDLE_MS = 2 * 60_000
 export const THREAD_MACHINE_PROVIDER_MS = 15 * 60_000
@@ -19,37 +25,22 @@ export const THREAD_MACHINE_STOP_GRACE_MS = 30_000
  * persisted operationId lets the same callback recover a lost create ACK. */
 export const THREAD_MACHINE_RESTORE_MS = 2 * 60_000
 const CLAIM_MS = 60_000
-const TERMINAL = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
 
 type Actor = { userId: string; workspaceId: string }
-export type ThreadLifecycleMetadata = {
-  owner?: 'run-recovery'; phase?: string; reason?: string; failures?: number
-  sponsoredUntil?: string
-  pausedAt?: number; executionDeadline?: number; providerDeadline?: number | null
-  observedStatus?: string; observedStop?: boolean; observedClosed?: boolean
-  reconcileId?: string; reconcileUntil?: number; reconcileVersion?: number
-  handoffRunId?: string; handoffUntil?: number
-  transferredAt?: string
-  providerMissingAt?: number
-  providerMissingReceipt?: string
-  creationMissingAt?: number
-  requiresNativeExit?: boolean
-  computeSource?: 'database_estimate' | 'provider_started_at_estimate' | 'unconfirmed_creation_interval'
-}
-type Instant = Date | string | number | null
+export type ThreadLifecycleMetadata = ThreadMachineLifecycleMetadata
 export type ThreadLifecycleRow = {
   runId: string; ownerId: string; workspaceId: string; epoch: number
   snapshotId?: string; sandboxId: string | null; state: string; deviceId: string | null; operationId?: string
-  workerLeaseId?: string | null; workerLeaseUntil: Instant; leaseExpiresAt: Instant; lastActiveAt: Instant
-  runningSince: Instant; computeSeconds: string | number; lifecycleAt: Instant
+  workerLeaseId?: string | null; workerLeaseUntil: InstantValue; leaseExpiresAt: InstantValue; lastActiveAt: InstantValue
+  runningSince: InstantValue; computeSeconds: string | number; lifecycleAt: InstantValue
   /** PostgreSQL text preserves the microseconds lost by pg's Date decoder. */
   lifecycleAtVersion: string | null
-  lifecycle: ThreadLifecycleMetadata; status: string; stopRequestedAt: Instant
+  lifecycle: ThreadLifecycleMetadata; status: string; stopRequestedAt: InstantValue
   pauseReason?: string | null; safeExit?: boolean; stopReason?: string | null
   /** Human review is a separate absolute lease; it never renews execution. */
-  reviewExpiresAt?: Instant
+  reviewExpiresAt?: InstantValue
   issueId: string | null; taskClosed: boolean; checkpointReady: boolean
-  filesystemSnapshotId?: string | null; snapshotState?: string | null; restoreStartedAt?: Instant
+  filesystemSnapshotId?: string | null; snapshotState?: string | null; restoreStartedAt?: InstantValue
   /** #2926 composer's Keep awake: the person's switch, honoured on the idle
    * sleep decision only — lease loss and run ends still pause the machine. */
   keepAwake?: boolean
@@ -58,73 +49,73 @@ type Dependencies = {
   provider: Pick<typeof threadLifecycleProvider, 'info'> & {
     keepAlive?(sandboxId: string, ownerId: string, timeoutMs: number, renew?: boolean): Promise<number | void>
   } & Partial<Pick<typeof threadLifecycleProvider, 'findCreated' | 'prepareKeepAlive'>>
-  park: (pool: Pool, actor: Actor, runId: string, fence: ThreadMachineFence) => Promise<unknown>
-  end: (pool: Pool, actor: Actor, runId: string, fence: ThreadMachineFence) => Promise<unknown>
+  park: (pool: Pool, actor: Actor, runId: string, fence: ThreadMachineFence) => Promise<ParkThreadMachineResult | void>
+  end: (pool: Pool, actor: Actor, runId: string, fence: ThreadMachineFence) => Promise<Pick<ThreadMachineActionResult, 'state'> | void>
   acknowledgeStop: (pool: Pool, actor: Actor, runId: string) => Promise<boolean>
-  stop: (pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: StopCause, claimId: string, now: number) => Promise<boolean>
+  stop: (pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number) => Promise<boolean>
   recover: (pool: Pool, actor: Actor, row: ThreadLifecycleRow, now: number) => Promise<void>
   settleAwake?: typeof settleE2BAwakeInterval
   now: () => number
 }
 
-const at = (value: Instant) => value === null ? 0 : new Date(value).getTime()
-const live = (value: Instant, now: number) => at(value) > now
-const nextRetry = (now: number, failures: number) => now + Math.min(300_000, 5_000 * 2 ** Math.min(failures - 1, 6))
 const fenceOf = (row: ThreadLifecycleRow): ThreadMachineFence => ({ epoch: row.epoch, sandboxId: row.sandboxId })
 const pendingCreation = (row: ThreadLifecycleRow) => Boolean(row.workerLeaseId || row.workerLeaseUntil
   || row.lifecycle.phase === 'create_requested' || row.lifecycle.phase === 'restore_requested' || row.lifecycle.creationMissingAt != null)
-
-// The provider timeout pauses a running machine when its authorized interval expires.
-type StopCause = 'task_closed' | 'execution_lease_lost' | 'provider_paused'
-type Decision = { action: 'stop' | 'recover'; at: number; reason: StopCause }
-  | { action: 'keep' | 'pause' | 'retire' | 'wait' | 'missing'; at: number | null; reason: string }
+const canParkObservedPaused = (row: ThreadLifecycleRow, now: number) =>
+  isTerminalRunStatus(row.status)
+  || (row.status === 'queued' && !isTimestampLive(row.leaseExpiresAt, now))
+  || (row.status === 'paused' && row.pauseReason === 'quota_exhausted' && Boolean(row.safeExit))
 
 /** Status/heartbeat alone never proves that a native process has exited. A
  * terminal receipt can park; only its matching uploaded checkpoint can retire. */
-export function threadMachineLifecycleDecision(row: ThreadLifecycleRow, provider: ThreadProviderInfo | null, now: number): Decision {
-  const bootstrap = live(row.workerLeaseUntil, now)
-  if (row.state === 'ended') return { action: row.sandboxId ? 'retire' : 'wait', at: bootstrap ? at(row.workerLeaseUntil) + 1 : null,
-    reason: !row.sandboxId && pendingCreation(row) ? 'creation_cleanup_unconfirmed' : 'retirement' }
+export function threadMachineLifecycleDecision(row: ThreadLifecycleRow, provider: E2bProviderInfo | null, now: number): ThreadLifecycleDecision {
+  const bootstrap = isTimestampLive(row.workerLeaseUntil, now)
+  if (row.state === 'ended') {
+    if (row.sandboxId) return { action: 'retire', at: null, reason: 'retirement' }
+    return { action: 'wait', at: bootstrap ? timestampMs(row.workerLeaseUntil) + 1 : null,
+      reason: pendingCreation(row) ? 'creation_cleanup_unconfirmed' : 'retirement' }
+  }
   // A restore owns no sandbox while it rebuilds one from the task's own
   // snapshot. A live provisioning lease is normal; without one the persisted
   // operation is left to the lost-create reconciler. A closed task stops the
   // restore instead of retaining the image.
   if (row.state === 'restore') {
     if (row.taskClosed && !row.stopRequestedAt) return { action: 'stop', at: now + THREAD_MACHINE_STOP_GRACE_MS, reason: 'task_closed' }
-    if (bootstrap) return { action: 'wait', at: Math.min(at(row.workerLeaseUntil) + 1, now + THREAD_MACHINE_REFRESH_MS), reason: 'provisioning' }
-    const restoreAt = at(row.restoreStartedAt ?? null)
+    if (bootstrap) return { action: 'wait', at: Math.min(timestampMs(row.workerLeaseUntil) + 1, now + THREAD_MACHINE_REFRESH_MS), reason: 'provisioning' }
+    const restoreAt = timestampMs(row.restoreStartedAt)
     return { action: 'wait', at: restoreAt ? restoreAt + THREAD_MACHINE_RESTORE_MS : now + THREAD_MACHINE_REFRESH_MS, reason: 'provisioning' }
   }
-  if (!row.sandboxId) return { action: 'wait', at: bootstrap ? at(row.workerLeaseUntil) + 1 : null,
+  if (!row.sandboxId) return { action: 'wait', at: bootstrap ? timestampMs(row.workerLeaseUntil) + 1 : null,
     reason: bootstrap ? 'provisioning' : pendingCreation(row) ? 'creation_cleanup_unconfirmed' : 'provider_missing' }
-  const terminal = TERMINAL.has(row.status)
+  const terminal = isTerminalRunStatus(row.status)
   if (provider?.state === 'missing' && !bootstrap) return { action: 'missing',
     at: row.lifecycle.providerMissingAt == null || now < row.lifecycle.providerMissingAt + THREAD_MACHINE_STOP_GRACE_MS
       ? (row.lifecycle.providerMissingAt ?? now) + THREAD_MACHINE_STOP_GRACE_MS : null, reason: 'provider_missing' }
   if (!terminal && row.stopRequestedAt) {
-    const stopAt = at(row.stopRequestedAt) + THREAD_MACHINE_STOP_GRACE_MS
+    const stopAt = timestampMs(row.stopRequestedAt) + THREAD_MACHINE_STOP_GRACE_MS
     return { action: now >= stopAt ? 'pause' : provider?.state === 'running' ? 'keep' : 'wait', at: stopAt,
       reason: now >= stopAt ? 'stop_unacknowledged' : 'stop_pending' }
   }
-  if (bootstrap) return { action: provider?.state === 'running' ? 'keep' : 'wait', at: Math.min(at(row.workerLeaseUntil) + 1, now + THREAD_MACHINE_REFRESH_MS), reason: 'provisioning' }
-  if (row.lifecycle.phase === 'handoff' && row.lifecycle.handoffRunId && (row.lifecycle.handoffUntil ?? 0) > now && !row.stopRequestedAt && !row.taskClosed)
-    return { action: 'wait', at: row.lifecycle.handoffUntil!, reason: 'stage_handoff' }
+  if (bootstrap) return { action: provider?.state === 'running' ? 'keep' : 'wait', at: Math.min(timestampMs(row.workerLeaseUntil) + 1, now + THREAD_MACHINE_REFRESH_MS), reason: 'provisioning' }
+  const handoffUntil = row.lifecycle.handoffUntil
+  if (row.lifecycle.phase === 'handoff' && row.lifecycle.handoffRunId && handoffUntil && handoffUntil > now && !row.stopRequestedAt && !row.taskClosed)
+    return { action: 'wait', at: handoffUntil, reason: 'stage_handoff' }
   // A quota completion deliberately leaves status=paused with no run lease.
   // It is waiting for account recovery, not a crashed/abandoned execution.
   const quotaWait = row.status === 'paused' && row.pauseReason === 'quota_exhausted'
-  const reviewing = live(row.reviewExpiresAt ?? null, now) && !row.stopRequestedAt && !row.taskClosed
+  const reviewExpiry = timestampMs(row.reviewExpiresAt)
+  const reviewing = reviewExpiry > now && !row.stopRequestedAt && !row.taskClosed
     && row.stopReason !== 'device_lost' && row.safeExit
-    && (['succeeded', 'failed'].includes(row.status) || quotaWait)
+    && (row.status === 'succeeded' || row.status === 'failed' || quotaWait)
   if (reviewing && row.lifecycle.phase === 'review_resume_requested')
-    return { action: 'wait', at: at(row.reviewExpiresAt!), reason: 'human_review_resume' }
-  if (reviewing && provider?.state === 'running') return { action: 'keep',
-    at: at(row.reviewExpiresAt!), reason: 'human_review' }
+    return { action: 'wait', at: reviewExpiry, reason: 'human_review_resume' }
+  if (reviewing && provider?.state === 'running') return { action: 'keep', at: reviewExpiry, reason: 'human_review' }
   if (quotaWait && !row.taskClosed && provider?.state === 'running') return row.safeExit
     ? { action: 'pause', at: now, reason: 'quota_wait' }
     : { action: 'wait', at: provider.endAt && provider.endAt > now ? provider.endAt : null, reason: 'quota_safe_point_unverified' }
   if (!terminal && row.taskClosed)
     return { action: 'stop', at: now + THREAD_MACHINE_STOP_GRACE_MS, reason: 'task_closed' }
-  if (!terminal && !quotaWait && row.status !== 'queued' && !live(row.leaseExpiresAt, now))
+  if (!terminal && !quotaWait && row.status !== 'queued' && !isTimestampLive(row.leaseExpiresAt, now))
     return { action: 'recover', at: now + THREAD_MACHINE_STOP_GRACE_MS, reason: 'execution_lease_lost' }
   if (!terminal && !quotaWait && row.status !== 'queued' && provider?.state === 'paused')
     return { action: 'stop', at: now + THREAD_MACHINE_STOP_GRACE_MS, reason: 'provider_paused' }
@@ -140,15 +131,15 @@ export function threadMachineLifecycleDecision(row: ThreadLifecycleRow, provider
     return { action: 'wait', at: retireAt, reason: 'paused_retention' }
   }
   if (terminal) return { action: 'pause', at: now, reason: 'run_ended' }
-  if (row.status === 'queued' && !live(row.leaseExpiresAt, now)) {
-    const idleAt = at(row.lastActiveAt) + THREAD_MACHINE_IDLE_MS
+  if (row.status === 'queued' && !isTimestampLive(row.leaseExpiresAt, now)) {
+    const idleAt = timestampMs(row.lastActiveAt) + THREAD_MACHINE_IDLE_MS
     if (row.keepAwake) return { action: 'keep', at: now + THREAD_MACHINE_REFRESH_MS, reason: 'unclaimed_idle' }
     return { action: now >= idleAt ? 'pause' : 'keep', at: Math.min(idleAt, now + THREAD_MACHINE_REFRESH_MS), reason: 'unclaimed_idle' }
   }
-  return { action: 'keep', at: now + THREAD_MACHINE_REFRESH_MS, reason: row.stopRequestedAt ? 'stop_pending' : 'active_run' }
+  return { action: 'keep', at: now + THREAD_MACHINE_REFRESH_MS, reason: 'active_run' }
 }
 
-async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: StopCause, claimId: string, now: number): Promise<boolean> {
+async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number): Promise<boolean> {
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -226,9 +217,10 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
   // VM, and provider failures respect their persisted backoff.
   const unchanged = row.lifecycle.observedStatus === row.status && row.lifecycle.observedStop === Boolean(row.stopRequestedAt)
     && row.lifecycle.observedClosed === row.taskClosed
-  if (unchanged && !live(row.lifecycle.reconcileUntil ?? null, now)) {
+  if (unchanged && !isTimestampLive(row.lifecycle.reconcileUntil, now)) {
     if (row.lifecycleAt === null) return false
-    if (at(row.lifecycleAt) > now) return at(row.lifecycleAt)
+    const due = timestampMs(row.lifecycleAt)
+    if (due > now) return due
   }
   const token = randomUUID(), claimUntil = now + CLAIM_MS
   const claimed = await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object('owner','run-recovery','reconcileId',$6::text,'reconcileUntil',$7::double precision,
@@ -253,7 +245,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     [runId, actor.userId, actor.workspaceId, row.epoch, row.sandboxId, token, JSON.stringify({ ...observed, ...metadata }), due, row.state === 'ended'])
     if (result.rowCount && metadata.phase !== undefined && (metadata.phase !== row.lifecycle.phase || metadata.reason !== row.lifecycle.reason)) {
       const emit = () => logThreadLifecycle(row, { phase: metadata.phase, reason: metadata.reason, deadline: due, provider: providerOutcome,
-        computeSeconds: Number(row.computeSeconds) + (row.runningSince ? Math.max(0, deps.now() - at(row.runningSince)) / 1_000 : 0),
+        computeSeconds: Number(row.computeSeconds) + (row.runningSince ? Math.max(0, deps.now() - timestampMs(row.runningSince)) / 1_000 : 0),
         computeSource: row.lifecycle.computeSource })
       if (client === pool) emit()
       else committedTransition = emit
@@ -342,15 +334,16 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     // A concurrent SDK resume owns this short intent. Do not observe/pause the
     // VM or replace its phase before its lease-fenced completion CAS returns.
     // Stop/closure/revocation clears the lease and takes the normal path.
-    if (threadMachineLifecycleDecision(row, null, now).reason === 'human_review_resume')
-      return await finish({ phase: 'review_resume_requested', reason: 'human_review_resume', failures: 0 }, at(row.reviewExpiresAt!))
+    const preDecision = threadMachineLifecycleDecision(row, null, now)
+    if (preDecision.reason === 'human_review_resume')
+      return await finish({ phase: 'review_resume_requested', reason: 'human_review_resume', failures: 0 }, preDecision.at)
     if (row.status === 'queued' && row.stopRequestedAt && await deps.acknowledgeStop(pool, actor, runId)) {
       // True is returned only after provider kill acknowledgement and the
       // atomic retired write. Pending creation/failed kills retain their due row.
       return false
     }
-    let provider: ThreadProviderInfo | null = null
-    if (!row.sandboxId && !live(row.workerLeaseUntil, now) && pendingCreation(row) && row.operationId && deps.provider.findCreated) {
+    let provider: E2bProviderInfo | null = null
+    if (!row.sandboxId && !isTimestampLive(row.workerLeaseUntil, now) && pendingCreation(row) && row.operationId && deps.provider.findCreated) {
       const recoveryAt = await e2bCreationRecoveryAt(actor.userId, row.operationId)
       if (recoveryAt !== undefined && recoveryAt >= now)
         return await finish({ phase: row.lifecycle.phase ?? 'create_requested', reason: 'creation_provider_deadline' }, recoveryAt + 1)
@@ -396,18 +389,16 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       row.sandboxId = created.sandboxId
       Object.assign(row, restored.rows[0], { workerLeaseId: null, workerLeaseUntil: null })
       taskActivityChanged(pool, runId)
-      provider = { state: created.state, endAt: created.endAt }
+      provider = created.state === 'paused' ? { state: 'paused', endAt: null } : { state: 'running', endAt: created.endAt }
       logThreadLifecycle(row, { phase: row.lifecycle.phase, reason: 'creation_recovered', provider: created.state, deadline: claimUntil,
         computeSeconds: row.computeSeconds, computeSource: row.lifecycle.computeSource })
       await (await import('@/lib/live/panels')).runChanged(pool, runId)
-      if (created.state === 'paused' && row.state !== 'ended' && (TERMINAL.has(row.status)
-        || (row.status === 'queued' && !live(row.leaseExpiresAt, now))
-        || (row.status === 'paused' && row.pauseReason === 'quota_exhausted' && row.safeExit)))
+      if (created.state === 'paused' && row.state !== 'ended' && canParkObservedPaused(row, now))
         await deps.park(pool, actor, runId, fenceOf(row))
     }
     provider ??= row.sandboxId ? await deps.provider.info(row.sandboxId, actor.userId) : null
     providerOutcome = provider?.state ?? 'not_observed'
-    if (provider && provider.state !== 'missing' && !live(row.workerLeaseUntil, now) && row.state !== 'ended' && row.state !== provider.state) {
+    if (provider && provider.state !== 'missing' && !isTimestampLive(row.workerLeaseUntil, now) && row.state !== 'ended' && row.state !== provider.state) {
       // Resume/pause may have succeeded before the response or DB commit was
       // lost. Observe control-plane state without connect or identity changes.
       const updated = await pool.query(`WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$6 FOR KEY SHARE)
@@ -424,12 +415,11 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       taskActivityChanged(pool, runId)
       if (provider.state === 'running') delete row.lifecycle.pausedAt
       await (await import('@/lib/live/panels')).runChanged(pool, runId)
-      if (provider.state === 'paused' && (TERMINAL.has(row.status) || (row.status === 'queued' && !live(row.leaseExpiresAt, now))
-        || (row.status === 'paused' && row.pauseReason === 'quota_exhausted' && row.safeExit)))
+      if (provider.state === 'paused' && canParkObservedPaused(row, now))
         await deps.park(pool, actor, runId, fenceOf(row))
     }
-    if (provider?.state === 'paused' && !live(row.workerLeaseUntil, now) && row.state !== 'ended' && row.sandboxId) {
-      await (deps.settleAwake ?? settleE2BAwakeInterval)(actor.userId, row.sandboxId, new Date(now), undefined, {
+    if (provider?.state === 'paused' && !isTimestampLive(row.workerLeaseUntil, now) && row.state !== 'ended') {
+      await (deps.settleAwake ?? settleE2BAwakeInterval)(actor.userId, row.sandboxId!, new Date(now), undefined, {
         runId: row.runId,
         expectedEpoch: row.epoch,
       })
@@ -438,9 +428,9 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     if (decision.action === 'retire') {
       phase = 'retire_failed'
       const result = await deps.end(pool, actor, runId, { ...fenceOf(row), ...(row.state === 'ended' ? {} : { requireClosedTask: true, requireArchived: true }) })
-      if (result && typeof result === 'object' && 'state' in result && result.state !== 'ended')
+      if (result && result.state !== 'ended')
         return finish({ phase: 'needs_reconciliation', reason: 'retirement_guard_refused' }, now + THREAD_MACHINE_REFRESH_MS)
-      if (result && typeof result === 'object' && 'state' in result && result.state === 'ended') return false
+      if (result?.state === 'ended') return false
       providerOutcome = 'kill_ack'
       // end clears sandboxId only after provider acknowledgement; its own
       // fenced write is authoritative, so do not overwrite it with this row.
@@ -449,13 +439,14 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     if (decision.action === 'pause') {
       phase = 'pause_failed'
       const parked = await deps.park(pool, actor, runId, { ...fenceOf(row), ...(decision.reason === 'stop_unacknowledged' ? { suspendAfterStop: true } : {}) })
-      if (parked && typeof parked === 'object' && 'reviewHeldUntil' in parked)
-        return await finish({ phase: 'review_resumed', reason: 'human_review', failures: 0 }, Number(parked.reviewHeldUntil))
+      if (parked?.reviewHeldUntil !== undefined)
+        return await finish({ phase: 'review_resumed', reason: 'human_review', failures: 0 }, parked.reviewHeldUntil)
       providerOutcome = 'pause_ack'
-      if (TERMINAL.has(row.status)) await pool.query(`UPDATE suggestion_executions SET status=$2,"endedAt"=COALESCE("endedAt",now()) WHERE "runId"=$1`,
+      if (isTerminalRunStatus(row.status)) await pool.query(`UPDATE suggestion_executions SET status=$2,"endedAt"=COALESCE("endedAt",now()) WHERE "runId"=$1`,
         [runId, row.status === 'succeeded' ? 'done' : row.status === 'cancelled' ? 'stopped' : row.status])
-      return await finish({ phase: decision.reason === 'stop_unacknowledged' ? 'needs_reconciliation' : 'paused', reason: decision.reason, failures: 0, pausedAt: row.lifecycle.pausedAt ?? now },
-        (row.lifecycle.pausedAt ?? now) + (row.taskClosed ? CLOSED_TASK_RETENTION_MS : THREAD_MACHINE_RETENTION_MS))
+      const pausedAt = row.lifecycle.pausedAt ?? now
+      return await finish({ phase: decision.reason === 'stop_unacknowledged' ? 'needs_reconciliation' : 'paused', reason: decision.reason, failures: 0, pausedAt },
+        pausedAt + (row.taskClosed ? CLOSED_TASK_RETENTION_MS : THREAD_MACHINE_RETENTION_MS))
     }
     if (decision.action === 'stop' || decision.action === 'recover') {
       if (decision.action === 'recover') await deps.recover(pool, actor, row, now)
@@ -466,7 +457,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       if (provider?.state === 'running' && row.state === 'running') return await keepAlive(stopAt, decision.reason, provider.endAt)
       return await finish({ phase: 'needs_reconciliation', reason: decision.reason, observedStop: true }, stopAt)
     }
-    if (decision.action === 'keep') return await keepAlive(decision.at!, decision.reason, provider?.endAt ?? null)
+    if (decision.action === 'keep') return await keepAlive(decision.at, decision.reason, provider?.endAt ?? null)
     if (decision.action === 'missing') {
       const missing = await pool.query(`UPDATE thread_machines SET state='error',"runningSince"=NULL,
           lifecycle=lifecycle||jsonb_build_object('providerMissingReceipt',$4::text),
@@ -474,16 +465,13 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
         WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3 AND lifecycle->>'reconcileId'=$4 AND state<>'ended'
           AND "ownerId"=$5 AND "workspaceId"=$6`, [runId, row.epoch, row.sandboxId, token, actor.userId, actor.workspaceId])
       if (missing.rowCount) {
-        if (!live(row.workerLeaseUntil, now) && row.sandboxId) {
-          const missingObservedAt = typeof row.lifecycle.providerMissingAt === 'number' && Number.isFinite(row.lifecycle.providerMissingAt)
-            ? row.lifecycle.providerMissingAt
-            : now
-          await (deps.settleAwake ?? settleE2BAwakeInterval)(actor.userId, row.sandboxId, new Date(missingObservedAt), undefined, {
-            runId: row.runId,
-            expectedEpoch: row.epoch,
-            expectedStates: ['error'],
-          })
-        }
+        const missingObservedAt = typeof row.lifecycle.providerMissingAt === 'number' && Number.isFinite(row.lifecycle.providerMissingAt)
+          ? row.lifecycle.providerMissingAt : now
+        await (deps.settleAwake ?? settleE2BAwakeInterval)(actor.userId, row.sandboxId!, new Date(missingObservedAt), undefined, {
+          runId: row.runId,
+          expectedEpoch: row.epoch,
+          expectedStates: ['error'],
+        })
         taskActivityChanged(pool, runId)
         await (await import('@/lib/live/panels')).runChanged(pool, runId)
       }
@@ -493,7 +481,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       ...(decision.action === 'missing' ? { providerMissingAt: row.lifecycle.providerMissingAt ?? now } : {}),
       ...(provider?.state === 'paused' ? { pausedAt: row.lifecycle.pausedAt ?? now } : {}) }, decision.at)
   } catch (error) {
-    const failures = Math.min((row.lifecycle.failures ?? 0) + 1, 16), retryAt = nextRetry(deps.now(), failures)
+    const failures = Math.min((row.lifecycle.failures ?? 0) + 1, 16), retryAt = deps.now() + lifecycleRetryDelayMs(failures)
     // Persist only closed diagnostics, never provider messages, URLs or bodies.
     console.error('Thread machine reconciliation failed', { runId, epoch: row.epoch, phase, name: threadLifecycleErrorKind(error) })
     providerOutcome = 'unavailable'

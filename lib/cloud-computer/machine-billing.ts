@@ -15,7 +15,7 @@ interface MachineChunkIdentity {
 }
 
 export type CloudflareMachineChunk = MachineChunkIdentity & { provider: 'cloudflare'; size: MachineSize; runId: string }
-export type E2BMachineChunk = MachineChunkIdentity & { provider: 'e2b'; size: E2BMachineSize; runId: string | null;
+type E2BMachineChunk = MachineChunkIdentity & { provider: 'e2b'; size: E2BMachineSize; runId: string | null;
   /** From the verified allocation's frozen list price. */
   hourlyMicroUsd: number
 }

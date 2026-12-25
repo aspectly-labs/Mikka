@@ -1,4 +1,5 @@
 import 'server-only'
+import { e2bApiOptions, findUniqueE2bSandbox } from '@/lib/cloud-computer/machine-types'
 import { createPrepaidE2B, releaseInterruptedE2BCreation, E2B_TIMEOUT_REQUEST_BUDGET_MS, e2bCreationTimeout, e2bInitialAllocationNeedsRecovery, settleE2BAwakeInterval, withE2BProviderTime, observeMissingE2BAllocation, verifyE2BAllocation } from '@/lib/cloud-computer/e2b-compute-billing'
 import { isCloudEdition } from '@/lib/edition'
 import { releasedDesktopWorker } from '@/lib/cloud-template-models'
@@ -22,7 +23,8 @@ export type DesktopLease = { botId: string; ownerId: string; display: number; ep
   policyVersion: number }
 // A sandbox belongs to the E2B account that allocated it.
 // Every call resolves the owner from the machine's record, never from whoever is asking.
-const options = (apiKey: string) => ({ apiKey, timeoutMs: lifetime, proxy: readEnv('HTTPS_PROXY') ?? readEnv('https_proxy') })
+const options = (apiKey: string) => e2bApiOptions(apiKey, { timeoutMs: lifetime })
+const combineSignals = (a?: AbortSignal, b?: AbortSignal) => (a && b ? AbortSignal.any([a, b]) : a ?? b)
 const ownerOf = async (workspaceId: string, id: string) => {
   const owner = await sandboxKeyOwner(workspaceId, id)
   if (!owner) throw new E2BKeyError('e2b_unavailable', 'sandbox has no owner record')
@@ -31,11 +33,11 @@ const ownerOf = async (workspaceId: string, id: string) => {
 
 export async function connectComputer(workspaceId: string, id: string, signal?: AbortSignal, budget?: RuntimeBudget, policyOnly = false) {
   const owner = await ownerOf(workspaceId, id)
-  if (policyOnly) return connectComputerForPolicy(owner, id)
+  if (policyOnly) return connectRunningComputer(owner, id)
   const account = await e2bResourceAccount(owner, 'sandbox', id)
   const base = options(account.apiKey)
   const request = runtimeRequestOptions(budget)
-  const boundedSignal = signal && request.signal ? AbortSignal.any([signal, request.signal]) : signal ?? request.signal
+  const boundedSignal = combineSignals(signal, request.signal)
   const inspect = () => withE2BErrors(owner, false, () => Sandbox.getInfo(id, { ...base, ...request, signal: boundedSignal }))
   return withE2BProviderTime(owner, id, base.timeoutMs, { providerScope: account.scope, inspect },
     timeoutMs => withE2BErrors(owner, false, () => Sandbox.connect(id, { ...base, ...request, timeoutMs,
@@ -48,16 +50,13 @@ export async function connectComputer(workspaceId: string, id: string, signal?: 
 /** Open only the existing envd data plane. The authenticated GET exposes the
  * envd token that Sandbox.getInfo projects away. The Sandbox constructor does
  * no provider I/O, so a concurrent pause cannot be undone by this path. */
-export const connectComputerForPolicy = connectRunningComputer
-
 export async function connectRunningComputer(owner: string, id: string, client?: PoolClient, signal?: AbortSignal): Promise<Sandbox> {
   const read = () => e2bResourceAccount(owner, 'sandbox', id)
   const account = client ? await (await import('@/lib/db')).withDatabaseClient(client, read) : await read()
   const prepared = { ...options(account.apiKey), requestTimeoutMs: E2B_TIMEOUT_REQUEST_BUDGET_MS, retries: 0 }
   const config = new ConnectionConfig(prepared)
-  const requestSignal = config.getSignal(E2B_TIMEOUT_REQUEST_BUDGET_MS)
   const { data, response } = await new ApiClient(config).api.GET('/sandboxes/{sandboxID}', {
-    params: { path: { sandboxID: id } }, signal: signal && requestSignal ? AbortSignal.any([signal, requestSignal]) : signal ?? requestSignal,
+    params: { path: { sandboxID: id } }, signal: combineSignals(signal, config.getSignal(E2B_TIMEOUT_REQUEST_BUDGET_MS)),
   })
   if (response.status === 404 || data?.state === 'paused' || data?.lifecycle?.autoResume === true)
     throw new PolicySandboxUnavailable()
@@ -176,20 +175,19 @@ export async function reconcileInitialComputerAllocation(workspaceId: string, ow
   if (await releaseInterruptedE2BCreation(ownerId, operationId)) return null
   const account = await e2bResourceAccount(ownerId, 'operation', operationId)
   const prepared = { ...options(account.apiKey), requestTimeoutMs: 8_000, retries: 0 }
-  const metadata = { application: 'mikka', workspaceId, operationId }
-  const candidates = Sandbox.list({ ...prepared, limit: 2, query: { metadata, state: ['running', 'paused'] } })
-  const matches = await withE2BErrors(ownerId, false, () => candidates.nextItems(prepared))
-  if (matches.length > 1 || candidates.hasNext
-    || matches.some(item => Object.entries(metadata).some(([key, value]) => item.metadata[key] !== value)))
-    throw new E2BKeyError('e2b_unavailable', 'Bot computer allocation identity unavailable')
-  const recovered = matches[0]
-  if (!recovered) {
+  const lookup = await findUniqueE2bSandbox(
+    { application: 'mikka', workspaceId, operationId },
+    prepared,
+    () => new E2BKeyError('e2b_unavailable', 'Bot computer allocation identity unavailable'),
+    op => withE2BErrors(ownerId, false, op),
+  )
+  if (lookup.kind === 'missing') {
     await observeMissingE2BAllocation(ownerId, operationId)
     return null
   }
-  await verifyE2BAllocation(ownerId, operationId, recovered.sandboxId, prepared, recovered)
-  await bindE2BResource(ownerId, 'sandbox', recovered.sandboxId, account.scope)
-  return recovered
+  await verifyE2BAllocation(ownerId, operationId, lookup.sandbox.sandboxId, prepared, lookup.sandbox)
+  await bindE2BResource(ownerId, 'sandbox', lookup.sandbox.sandboxId, account.scope)
+  return lookup.sandbox
 }
 
 /** Refresh authorization guards without replacing the desktop script baked
@@ -220,16 +218,19 @@ exit 1`
   if (installed.stdout.trim() === 'mikka-runtime-install-required') throw new Error('Computer runtime installation failed')
 }
 
+const assertValidDisplay = (display: number) => {
+  if (!Number.isInteger(display) || display < 1 || display > 999) throw new Error('Invalid display')
+}
 
 export async function startDesktop(sandbox: Sandbox, display: number, managedChrome = false, budget?: RuntimeBudget) {
-  if (!Number.isInteger(display) || display < 1 || display > 999) throw new Error('Invalid display')
+  assertValidDisplay(display)
   await sandbox.commands.run(`bash /opt/mikka/computer/start-desktop.sh ${display}`, { user: 'user', background: true, timeoutMs: 0, ...runtimeRequestOptions(budget), ...(managedChrome ? { envs: { MIKKA_MANAGED_CHROME: '1' } } : {}) })
   await sandbox.commands.run(`for i in $(seq 1 60); do DISPLAY=:${display} xdpyinfo >/dev/null 2>&1 && test -S /home/user/.mikka/vnc/${display}-view.sock && test -S /home/user/.mikka/vnc/${display}-control.sock && exit 0; sleep .25; done; exit 1`, { user: 'user', ...runtimeCommandOptions(20_000, budget) })
 }
 
 export async function syncDesktopLease(sandbox: Sandbox, lease: DesktopLease, budget?: RuntimeBudget) {
   // Atomic rename: readers never observe a truncated revocation/control state.
-  if (!Number.isInteger(lease.display) || lease.display < 1 || lease.display > 999) throw new Error('Invalid display')
+  assertValidDisplay(lease.display)
   // Existing sandboxes may have been provisioned by an older deployment.
   // Install the current guard before publishing a policy-bearing lease.
   const guard = await readFile(join(process.cwd(), 'scripts/e2b/lease-driver.py'), 'utf8')
@@ -258,8 +259,12 @@ export async function viewerGrant(sandbox: Sandbox, lease: DesktopLease, userId:
 const CAPTURE_DIR = '/home/user/.mikka/captures'
 const CAPTURE_SCRIPT = '/opt/mikka/computer/screen-capture.sh'
 const CAPTURE_VIDEO_SCRIPT = '/opt/mikka/computer/capture-video.mjs'
-const captureId = (id: string) => { if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid capture id'); return id }
-const captureDisplay = (display: number) => { if (!Number.isInteger(display) || display < 1 || display > 999) throw new Error('Invalid display'); return display }
+const assertCaptureTarget = (display: number, id: string) => {
+  assertValidDisplay(display)
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)) throw new Error('Invalid capture id')
+}
+const discardCapture = (sandbox: Sandbox, display: number, id: string, signal?: AbortSignal) =>
+  sandbox.commands.run(`bash ${CAPTURE_SCRIPT} discard ${display} ${id}`, { user: 'user', timeoutMs: 10_000, signal })
 
 async function installCaptureScript(sandbox: Sandbox, signal?: AbortSignal) {
   // Machines provisioned by an older deployment lack it; writing it each time keeps them current.
@@ -274,26 +279,21 @@ async function installCaptureScript(sandbox: Sandbox, signal?: AbortSignal) {
   await sandbox.commands.run(`chmod 0755 ${CAPTURE_SCRIPT}`, { user: 'root', timeoutMs: 10_000, signal })
 }
 
-async function takeFile(sandbox: Sandbox, display: number, id: string, name: string, signal?: AbortSignal) {
-  try {
-    signal?.throwIfAborted()
-    return await sandbox.files.read(`${CAPTURE_DIR}/${name}`, { user: 'user', format: 'bytes', signal })
-  } finally {
-    if (!signal?.aborted) await sandbox.commands.run(`bash ${CAPTURE_SCRIPT} discard ${display} ${id}`, { user: 'user', timeoutMs: 10_000, signal }).catch(() => undefined)
-  }
-}
-
 export async function captureScreenshot(sandbox: Sandbox, display: number, id: string, signal?: AbortSignal): Promise<Uint8Array> {
-  captureDisplay(display); captureId(id)
+  assertCaptureTarget(display, id)
   await installCaptureScript(sandbox, signal)
   signal?.throwIfAborted()
   await sandbox.commands.run(`bash ${CAPTURE_SCRIPT} shot ${display} ${id}`, { user: 'user', timeoutMs: 20_000, signal })
-  signal?.throwIfAborted()
-  return takeFile(sandbox, display, id, `${id}.png`, signal)
+  try {
+    signal?.throwIfAborted()
+    return await sandbox.files.read(`${CAPTURE_DIR}/${id}.png`, { user: 'user', format: 'bytes', signal })
+  } finally {
+    if (!signal?.aborted) await discardCapture(sandbox, display, id, signal).catch(() => undefined)
+  }
 }
 
 export async function startScreenRecording(sandbox: Sandbox, display: number, id: string, seconds: number, signal?: AbortSignal) {
-  captureDisplay(display); captureId(id)
+  assertCaptureTarget(display, id)
   if (!Number.isInteger(seconds) || seconds < 5 || seconds > 300) throw new Error('Invalid recording length')
   await installCaptureScript(sandbox, signal)
   signal?.throwIfAborted()
@@ -306,7 +306,7 @@ export async function startScreenRecording(sandbox: Sandbox, display: number, id
 export async function stopScreenRecording(sandbox: Sandbox, display: number, id: string, signal?: AbortSignal, steps: RecordingStep[] = []): Promise<{ bytes: Uint8Array; durationMs: number; steps?: RecordingStep[] }> {
   // The script the recording started with is on the machine; a run ending
   // elsewhere (heartbeat, completion) need not bundle it.
-  captureDisplay(display); captureId(id)
+  assertCaptureTarget(display, id)
   signal?.throwIfAborted()
   try {
     await sandbox.commands.run(`bash ${CAPTURE_SCRIPT} stop ${display} ${id}`, { user: 'user', timeoutMs: 30_000, signal })
@@ -320,12 +320,12 @@ export async function stopScreenRecording(sandbox: Sandbox, display: number, id:
     const bytes = await sandbox.files.read(`${CAPTURE_DIR}/${id}.processed.mp4`, { user: 'user', format: 'bytes', signal })
     return { bytes, durationMs: result.durationMs, steps: result.steps }
   } finally {
-    if (!signal?.aborted) await sandbox.commands.run(`bash ${CAPTURE_SCRIPT} discard ${display} ${id}`, { user: 'user', timeoutMs: 10_000, signal }).catch(() => undefined)
+    if (!signal?.aborted) await discardCapture(sandbox, display, id, signal).catch(() => undefined)
   }
 }
 
 /** Stops and deletes a recording without keeping it. */
 export async function discardScreenRecording(sandbox: Sandbox, display: number, id: string) {
-  captureDisplay(display); captureId(id)
-  await sandbox.commands.run(`bash ${CAPTURE_SCRIPT} discard ${display} ${id}`, { user: 'user', timeoutMs: 10_000 })
+  assertCaptureTarget(display, id)
+  await discardCapture(sandbox, display, id)
 }

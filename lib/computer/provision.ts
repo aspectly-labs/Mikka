@@ -8,6 +8,7 @@ import { armDueTimerSoon } from '@/lib/due-timer'
 import { isCloudEdition } from '@/lib/edition'
 import { ownE2BKeySql } from '@/lib/secrets/e2b-owner-sql'
 import { canReplaceLegacyBotOperation, e2bCanReplaceOperation } from '@/lib/cloud-computer/e2b-compute-billing'
+import { isTimestampLive } from '@/lib/cloud-computer/machine-types'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { readEnv } from '@/lib/env/server'
 
@@ -32,7 +33,7 @@ export async function ensureCloudMachine(pool:Pool,actor:Actor,runtime:Runtime=p
     await client.query('BEGIN')
     await client.query('INSERT INTO cloud_machines("workspaceId","ownerId","operationId") VALUES($1,$2,$3) ON CONFLICT DO NOTHING',[actor.workspaceId,actor.userId,randomUUID()])
     const row=(await client.query(`SELECT * FROM cloud_machines WHERE "workspaceId"=$1 AND "ownerId"=$2 FOR UPDATE`,[actor.workspaceId,actor.userId])).rows[0]
-    if(row.provisionLeaseUntil && new Date(row.provisionLeaseUntil).getTime()>Date.now()) {await client.query('COMMIT');return null}
+    if(isTimestampLive(row.provisionLeaseUntil)) {await client.query('COMMIT');return null}
     if (!row.sandboxId && (await e2bCanReplaceOperation(client, actor.userId, row.operationId) ||
       await canReplaceLegacyBotOperation(client, actor.userId, row.operationId))) {
       row.operationId = randomUUID()
