@@ -1350,8 +1350,10 @@ export async function createThreadReplyVersion(input: { issueId: string | null; 
 
 export async function getThreadReplyVersions(issueId:string|null,runId:string) {
   const { row,user } = await readableThread(issueId,runId,threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
-  return (await import('@/lib/thread-reply-versions')).readReplyVersions(pool,user.id,row.id)
+  if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
+  return (await import('@/lib/thread-reply-versions')).readReplyVersions(pool, user.id, row.id, {
+    workspaceId: row.workspaceId, issueId: row.issueId,
+  })
 }
 
 export async function changeQueuedThreadReply(input: { issueId: string | null; runId: string; messageId: string; action: 'cancel' | 'sendNow' | 'edit'; text?: string }) {
