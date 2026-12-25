@@ -219,221 +219,225 @@ async function finalizeMergedTask(tx: PoolClient, store: FactoryApprovalStore, t
   return result.task;
 }
 
-export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, store: FactoryApprovalStore, github: GitHubMergePort) {
-  async function transaction<T>(fn: (tx: PoolClient) => Promise<T>) {
-    const tx = await connectForCommitEffects(pool);
-    try {
-      await tx.query("BEGIN");
-      const result = await fn(tx);
-      await tx.query("COMMIT");
-      return result;
-    } catch (error) {
-      await tx.query("ROLLBACK");
-      throw error;
-    } finally { tx.release(); }
-  }
+type MergeContext = { pool: Pool; authorize: FactoryAuthorize; store: FactoryApprovalStore; github: GitHubMergePort };
 
-  /** Records GitHub's answer for a merge this request started, completing the task on success. */
-  async function settle(
-    actor: FactoryActor, mergeId: string,
-    outcome: { merged: true; headSha: string | null; mergeCommitSha: string | null } | { merged: false; code: MergeRefusal },
-    pullRequestUrl: string,
-  ): Promise<AcceptResult> {
-    if (!outcome.merged) {
-      const updated = await pool.query(
-        `UPDATE factory_merges SET status='failed',code=$2,"finishedAt"=clock_timestamp() WHERE id=$1 AND status='merging' RETURNING "taskId"`,
-        [mergeId, outcome.code],
-      );
-      if (updated.rows?.[0]?.taskId) await factoryCommitted(updated.rows[0].taskId);
-      throw new FactoryMergeRefused(outcome.code, pullRequestUrl);
+async function runMergeTx<T>(pool: Pool, fn: (tx: PoolClient) => Promise<T>) {
+  const tx = await connectForCommitEffects(pool);
+  try {
+    await tx.query("BEGIN");
+    const result = await fn(tx);
+    await tx.query("COMMIT");
+    return result;
+  } catch (error) { await tx.query("ROLLBACK"); throw error; } finally { tx.release(); }
+}
+
+/** Records GitHub's answer for a merge this request started, completing the task on success. */
+async function settleMerge(
+  ctx: MergeContext, actor: FactoryActor, mergeId: string,
+  outcome: { merged: true; headSha: string | null; mergeCommitSha: string | null } | { merged: false; code: MergeRefusal },
+  pullRequestUrl: string,
+): Promise<AcceptResult> {
+  if (!outcome.merged) {
+    const updated = await ctx.pool.query(
+      `UPDATE factory_merges SET status='failed',code=$2,"finishedAt"=clock_timestamp() WHERE id=$1 AND status='merging' RETURNING "taskId"`,
+      [mergeId, outcome.code],
+    );
+    if (updated.rows?.[0]?.taskId) await factoryCommitted(updated.rows[0].taskId);
+    throw new FactoryMergeRefused(outcome.code, pullRequestUrl);
+  }
+  return runMergeTx(ctx.pool, async (tx) => {
+    const { rows: [row] } = await tx.query(`SELECT "taskId" FROM factory_merges WHERE id=$1`, [mergeId]);
+    const task = await ctx.store.lockTask(tx, actor.userId, row.taskId);
+    await tx.query(
+      `UPDATE factory_merges SET status='merged',"headSha"=$2,"mergeCommitSha"=$3,"finishedAt"=clock_timestamp() WHERE id=$1 AND status='merging'`,
+      [mergeId, outcome.headSha, outcome.mergeCommitSha],
+    );
+    // The candidate card's PR reads merged at once, not only after the webhook. The task's
+    // metadata copy is the single source the badge/status/task page read (#1863).
+    await tx.query(`UPDATE run_publications SET "pullRequest"=jsonb_set("pullRequest",'{state}','"merged"') WHERE lower("pullRequest"->>'url')=lower($1)`, [pullRequestUrl]);
+    await tx.query(
+      `WITH saved AS (
+         UPDATE issues i SET content=jsonb_set(i.content,'{attrs,mikka,pullRequests}',(
+             SELECT jsonb_agg(CASE WHEN lower(rtrim(e->>'url','/'))=lower(rtrim($1,'/')) THEN e || '{"state":"merged"}'::jsonb ELSE e END ORDER BY n)
+             FROM jsonb_array_elements(i.content #> '{attrs,mikka,pullRequests}') WITH ORDINALITY AS list(e,n))),
+           revision=i.revision+1,"updatedAt"=now()
+         WHERE i.id=$2 AND jsonb_typeof(i.content #> '{attrs,mikka,pullRequests}')='array'
+           AND EXISTS (SELECT 1 FROM jsonb_array_elements(i.content #> '{attrs,mikka,pullRequests}') e WHERE lower(rtrim(e->>'url','/'))=lower(rtrim($1,'/')))
+         RETURNING i.id,i."userId",i.revision,i.title,i.content,i.status,i.priority)
+       INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
+       SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'system','factory-merge' FROM saved`,
+      [pullRequestUrl, task.issueId],
+    );
+    await factoryChanged(tx, task);
+    const done = await finalizeMergedTask(tx, ctx.store, task, mergeId);
+    return { status: "merged", mergeId, pullRequestUrl, binding: bindingOf(done) };
+  });
+}
+
+/** Re-read an uncertain merge from GitHub; keep `merging` if the readback itself fails or is non-terminal under preserveUnknown. */
+async function readBackUncertainMerge(
+  ctx: MergeContext, actor: FactoryActor, mergeId: string, pullRequestUrl: string, token: string, repo: string, number: number, preserveUnknown: boolean,
+): Promise<AcceptResult> {
+  let view: GitHubPullRequestView;
+  try { view = await ctx.github.pullRequest(token, repo, number); }
+  catch {
+    // boundary-fallback: GitHub pull-request readback may fail on network/5xx/rate-limit while merge outcome is uncertain; keep merging state
+    return { status: "merging", mergeId, pullRequestUrl };
+  }
+  if (view.merged) return settleMerge(ctx, actor, mergeId, { merged: true, headSha: view.headSha, mergeCommitSha: view.mergeCommitSha }, pullRequestUrl);
+  if (preserveUnknown) return { status: "merging", mergeId, pullRequestUrl };
+  return settleMerge(ctx, actor, mergeId, { merged: false, code: "githubUnavailable" }, pullRequestUrl);
+}
+
+/** 验收并合并. `token` is the person's own GitHub user token, or null when none is linked. */
+async function acceptCandidateMerge(
+  ctx: MergeContext, actor: FactoryActor, input: unknown, token: string | null | (() => Promise<string | null>), boundary?: FactoryMergeBoundary,
+): Promise<AcceptResult> {
+  const parsed = acceptRequest.safeParse(input);
+  if (!parsed.success) fail("factoryInvalid");
+  const req = parsed.data;
+  if (!actor?.userId || !actor.sessionId) fail("factoryHumanRequired");
+  let credential = typeof token === 'string' ? token : null;
+  const claim = await (boundary?.claim ?? ((fn: (tx: PoolClient) => Promise<any>) => runMergeTx(ctx.pool, fn)))(async (tx) => {
+    const approvalRefusal = async (task: FactoryTask) => {
+      if (digest(bindingOf(task)) !== digest(req.binding)) fail("factoryStale");
+      if (task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) fail("factoryTransition");
+      return blockFactoryApprovalWithoutEvidence(tx, task, ctx.store, req.eventId);
+    };
+    // Match route()'s owner/issue lock so acceptance and a new task cannot
+    // race between the successor check and the issue status write.
+    await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([actor.userId, req.binding.issueId])]);
+    const task = await ctx.store.lockTask(tx, actor.userId, req.binding.taskId);
+    if (!task || !(await ctx.authorize(actor.userId, task.issueId, tx))) fail("factoryNotFound");
+    const { rows: live } = await tx.query(`SELECT id FROM "session" WHERE id=$1 AND "userId"=$2 AND "expiresAt">clock_timestamp() FOR SHARE`, [actor.sessionId, actor.userId]);
+    if (!live.length) fail("factoryHumanRequired");
+    const { rows: [deliverable] } = await tx.query(`SELECT kind FROM factory_candidates WHERE id=$1 AND "taskId"=$2 AND kind IN ('report','deliverable')`, [task.candidateId, task.id]);
+    if (deliverable) {
+      const { rows: [prior] } = await tx.query('SELECT id FROM factory_deliverable_acceptances WHERE "taskId"=$1 AND "candidateId"=$2 AND "userId"=$3 AND "eventId"=$4', [task.id, task.candidateId, actor.userId, req.eventId]);
+      if (prior) return { accepted: prior.id as string, task };
+      const refusal = await approvalRefusal(task);
+      if (refusal) return refusal;
+      const evidence = await approvalEvidence(tx, task);
+      const id = randomUUID();
+      await tx.query('INSERT INTO factory_deliverable_acceptances (id,"taskId","candidateId","userId","sessionId","eventId") VALUES ($1,$2,$3,$4,$5,$6)', [id, task.id, task.candidateId, actor.userId, actor.sessionId, req.eventId]);
+      const accepted = await ctx.store.apply(actor.userId, bindingOf(task), req.eventId, { action: 'finish', status: 'passed', reason: 'The person accepted the report and its independently checked evidence.', evidence: evidence.evidence, output: { deliverableAcceptanceId: id } }, tx);
+      await completeDeliverableIssue(tx, accepted.task, actor);
+      return { accepted: id, task: accepted.task };
     }
-    return transaction(async (tx) => {
-      const { rows: [row] } = await tx.query(`SELECT "taskId" FROM factory_merges WHERE id=$1`, [mergeId]);
-      const task = await store.lockTask(tx, actor.userId, row.taskId);
-      await tx.query(
-        `UPDATE factory_merges SET status='merged',"headSha"=$2,"mergeCommitSha"=$3,"finishedAt"=clock_timestamp() WHERE id=$1 AND status='merging'`,
-        [mergeId, outcome.headSha, outcome.mergeCommitSha],
-      );
-      // The candidate card's PR reads merged at once, not only after the webhook. The task's
-      // metadata copy is the single source the badge/status/task page read (#1863).
-      await tx.query(`UPDATE run_publications SET "pullRequest"=jsonb_set("pullRequest",'{state}','"merged"') WHERE lower("pullRequest"->>'url')=lower($1)`, [pullRequestUrl]);
-      await tx.query(
-        `WITH saved AS (
-           UPDATE issues i SET content=jsonb_set(i.content,'{attrs,mikka,pullRequests}',(
-               SELECT jsonb_agg(CASE WHEN lower(rtrim(e->>'url','/'))=lower(rtrim($1,'/')) THEN e || '{"state":"merged"}'::jsonb ELSE e END ORDER BY n)
-               FROM jsonb_array_elements(i.content #> '{attrs,mikka,pullRequests}') WITH ORDINALITY AS list(e,n))),
-             revision=i.revision+1,"updatedAt"=now()
-           WHERE i.id=$2 AND jsonb_typeof(i.content #> '{attrs,mikka,pullRequests}')='array'
-             AND EXISTS (SELECT 1 FROM jsonb_array_elements(i.content #> '{attrs,mikka,pullRequests}') e WHERE lower(rtrim(e->>'url','/'))=lower(rtrim($1,'/')))
-           RETURNING i.id,i."userId",i.revision,i.title,i.content,i.status,i.priority)
-         INSERT INTO issue_versions (id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
-         SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'system','factory-merge' FROM saved`,
-        [pullRequestUrl, task.issueId],
-      );
-      await factoryChanged(tx, task);
-      const done = await finalizeMergedTask(tx, store, task, mergeId);
-      return { status: "merged", mergeId, pullRequestUrl, binding: bindingOf(done) };
+    const { rows: [replay] } = await tx.query(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "eventId"=$2`, [task.id, req.eventId]);
+    if (replay) {
+      if (replay.userId !== actor.userId) fail("factoryReplayMismatch");
+      await boundary?.existing(tx, replay);
+      if (replay.status === "failed") throw new FactoryMergeRefused(replay.code, replay.pullRequestUrl);
+      return { existing: replay, task };
+    }
+    if (["cancelled", "revoked"].includes(task.status)) fail("factoryStopped");
+    // A double click, or a merge already in flight or done: never a second merge call.
+    const { rows: [active] } = await tx.query(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "candidateId"=$2 AND status IN ('merging','merged') FOR UPDATE`, [task.id, task.candidateId]);
+    if (active) { await boundary?.existing(tx, active); return { existing: active, task }; }
+    const refusal = await approvalRefusal(task);
+    if (refusal) return refusal;
+    const resolved = await resolveCandidatePull(tx, task);
+    if (!resolved.ok) fail(resolved.code);
+    const pull = resolved.pull;
+    if (!credential && typeof token === 'function') credential = await token();
+    if (!credential) throw new FactoryMergeRefused("githubMergeAuthorizationRequired", pull.url);
+    await boundary?.beforeInsert(tx, task, pull);
+    const id = randomUUID();
+    await tx.query(`INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source) VALUES ($1,$2,$3,$4,$5,$6,$7,'merging','mikka')`, [id, task.id, task.candidateId, actor.userId, req.eventId, pull.url, pull.sha]);
+    await factoryChanged(tx, task);
+    return { id, pull };
+  });
+  if (claim instanceof FactoryError) throw claim;
+  if (typeof claim.accepted === 'string' && claim.task) return { status: 'accepted', acceptanceId: claim.accepted, binding: bindingOf(claim.task) };
+  if ("existing" in claim) {
+    const row = claim.existing;
+    if (row.status === "merged") return { status: "merged", mergeId: row.id, pullRequestUrl: row.pullRequestUrl, binding: bindingOf(claim.task!) };
+    // Another request is merging. Only a stale claim is re-read from GitHub, and never merged again.
+    const replayToken = typeof token === "function" ? await token() : token;
+    if (!replayToken || Date.now() - new Date(row.createdAt).getTime() < STALE_MERGING_MS)
+      return { status: "merging", mergeId: row.id, pullRequestUrl: row.pullRequestUrl };
+    const match = PULL.exec(row.pullRequestUrl)!;
+    return readBackUncertainMerge(ctx, actor, row.id, row.pullRequestUrl, replayToken, match[1], Number(match[2]), Boolean(boundary?.preserveUnknown));
+  }
+  const { id, pull } = claim;
+  let view: GitHubPullRequestView;
+  try { view = await ctx.github.pullRequest(credential!, pull.repo, pull.number); }
+  catch (error) { return settleMerge(ctx, actor, id, { merged: false, code: error instanceof FactoryMergeRefused ? error.code : "githubUnavailable" }, pull.url); }
+  if (view.merged) return settleMerge(ctx, actor, id, { merged: true, headSha: view.headSha, mergeCommitSha: view.mergeCommitSha }, pull.url);
+  if (view.state === "closed") return settleMerge(ctx, actor, id, { merged: false, code: "githubMergeClosed" }, pull.url);
+  if (view.headSha !== pull.sha) return settleMerge(ctx, actor, id, { merged: false, code: "githubMergeHeadMoved" }, pull.url);
+  if (view.mergeableState === "dirty") return settleMerge(ctx, actor, id, { merged: false, code: "githubMergeConflict" }, pull.url);
+  let result: Awaited<ReturnType<GitHubMergePort["merge"]>>, invoked = false;
+  try {
+    const methods = await ctx.github.mergeMethods(credential!, pull.repo);
+    if (!methods.length) return settleMerge(ctx, actor, id, { merged: false, code: "githubMergeBlocked" }, pull.url);
+    const invoke = () => { invoked = true; return ctx.github.merge(credential!, pull.repo, pull.number, { sha: pull.sha, method: methods[0] }); };
+    result = boundary ? await boundary.effect(id, pull, invoke) : await invoke();
+  } catch (error) {
+    if (boundary && !invoked) return settleMerge(ctx, actor, id, { merged: false, code: error instanceof FactoryMergeRefused ? error.code : 'githubUnavailable' }, pull.url);
+    if (!boundary && error instanceof FactoryMergeRefused && error.code !== "githubUnavailable")
+      return settleMerge(ctx, actor, id, { merged: false, code: error.code }, pull.url);
+    // The outcome is unknown: read it back rather than guess.
+    return readBackUncertainMerge(ctx, actor, id, pull.url, credential!, pull.repo, pull.number, Boolean(boundary?.preserveUnknown));
+  }
+  if (result.merged) return settleMerge(ctx, actor, id, { merged: true, headSha: pull.sha, mergeCommitSha: result.mergeCommitSha }, pull.url);
+  if (boundary?.preserveUnknown && (result.status < 400 || result.status >= 500 || result.status === 408))
+    return readBackUncertainMerge(ctx, actor, id, pull.url, credential!, pull.repo, pull.number, true);
+  return settleMerge(ctx, actor, id, { merged: false, code: refusalFor(result.status, view.mergeableState) }, pull.url);
+}
+
+/** Record a verified merge and reconcile any explicit accept-and-merge request. */
+async function reconcilePullRequestMerged(ctx: MergeContext, input: { url: string; headSha: string | null; mergeCommitSha: string | null }) {
+  if (!PULL.test(input.url)) return { completed: 0 };
+  // One statement: marks the deliveries merged (only those not yet marked) and reads the tasks waiting on the PR.
+  const { rows: waiting } = await ctx.pool.query<{ id: string; userId: string }>(
+    `WITH delivered AS (
+       SELECT "runId","userId" FROM run_publications WHERE lower("pullRequest"->>'url')=lower($1)
+     ), marked AS (
+       UPDATE run_publications SET "pullRequest"=jsonb_set("pullRequest",'{state}','"merged"')
+        WHERE lower("pullRequest"->>'url')=lower($1) AND "pullRequest"->>'state' IS DISTINCT FROM 'merged'
+     )
+     SELECT t.id,t."userId" FROM factory_tasks t
+       JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
+       JOIN delivered p ON p."runId"=c."runId" AND p."userId"=t."userId"
+      WHERE t.stage='approval' AND t.status IN ('pending','waiting')`,
+    [input.url],
+  );
+  let completed = 0;
+  for (const { id, userId } of waiting) {
+    await runMergeTx(ctx.pool, async (tx) => {
+      const task = await ctx.store.lockTask(tx, userId, id);
+      if (!task || task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) return;
+      const resolved = await resolveCandidatePull(tx, task);
+      if (!resolved.ok || resolved.pull.url.toLowerCase() !== input.url.toLowerCase()) return;
+      const pull = resolved.pull;
+      const { rows: [active] } = await tx.query(`SELECT id,status FROM factory_merges WHERE "taskId"=$1 AND "candidateId"=$2 AND status IN ('merging','merged') FOR UPDATE`, [task.id, task.candidateId]);
+      let mergeId = active?.id as string | undefined;
+      if (active?.status === "merging")
+        await tx.query(`UPDATE factory_merges SET status='merged',"headSha"=$2,"mergeCommitSha"=$3,"finishedAt"=clock_timestamp() WHERE id=$1`, [mergeId, input.headSha, input.mergeCommitSha]);
+      if (!mergeId) {
+        mergeId = randomUUID();
+        // Merged on GitHub. headSha records what was merged, which may differ from the reviewed candidate.
+        await tx.query(
+          `INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source,"headSha","mergeCommitSha","finishedAt")
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'merged','github',$8,$9,clock_timestamp())`,
+          [mergeId, task.id, task.candidateId, task.userId, randomUUID(), pull.url, pull.sha, input.headSha, input.mergeCommitSha],
+        );
+      }
+      if (!active || active.status === 'merging') { await factoryChanged(tx, task); completed++; }
+      if (active?.status === 'merging') await finalizeMergedTask(tx, ctx.store, task, mergeId);
     });
   }
+  return { completed };
+}
 
-  /** Re-read an uncertain merge from GitHub; keep `merging` if the readback itself fails or is non-terminal under preserveUnknown. */
-  async function readBackUncertainMerge(
-    actor: FactoryActor, mergeId: string, pullRequestUrl: string, token: string, repo: string, number: number, preserveUnknown: boolean,
-  ): Promise<AcceptResult> {
-    let view: GitHubPullRequestView;
-    try { view = await github.pullRequest(token, repo, number); }
-    catch {
-      // boundary-fallback: GitHub pull-request readback may fail on network/5xx/rate-limit while merge outcome is uncertain; keep merging state
-      return { status: "merging", mergeId, pullRequestUrl };
-    }
-    if (view.merged) return settle(actor, mergeId, { merged: true, headSha: view.headSha, mergeCommitSha: view.mergeCommitSha }, pullRequestUrl);
-    if (preserveUnknown) return { status: "merging", mergeId, pullRequestUrl };
-    return settle(actor, mergeId, { merged: false, code: "githubUnavailable" }, pullRequestUrl);
-  }
-
+export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, store: FactoryApprovalStore, github: GitHubMergePort) {
+  const ctx: MergeContext = { pool, authorize, store, github };
   return {
-    /** 验收并合并. `token` is the person's own GitHub user token, or null when none is linked. */
-    async accept(actor: FactoryActor, input: unknown, token: string | null | (() => Promise<string | null>), boundary?: FactoryMergeBoundary): Promise<AcceptResult> {
-      const parsed = acceptRequest.safeParse(input);
-      if (!parsed.success) fail("factoryInvalid");
-      const req = parsed.data;
-      if (!actor?.userId || !actor.sessionId) fail("factoryHumanRequired");
-      let credential = typeof token === 'string' ? token : null;
-      const claim = await (boundary?.claim ?? transaction)(async (tx) => {
-        const approvalRefusal = async (task: FactoryTask) => {
-          if (digest(bindingOf(task)) !== digest(req.binding)) fail("factoryStale");
-          if (task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) fail("factoryTransition");
-          return blockFactoryApprovalWithoutEvidence(tx, task, store, req.eventId);
-        };
-        // Match route()'s owner/issue lock so acceptance and a new task cannot
-        // race between the successor check and the issue status write.
-        await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([actor.userId, req.binding.issueId])]);
-        const task = await store.lockTask(tx, actor.userId, req.binding.taskId);
-        if (!task || !(await authorize(actor.userId, task.issueId, tx))) fail("factoryNotFound");
-        const { rows: live } = await tx.query(`SELECT id FROM "session" WHERE id=$1 AND "userId"=$2 AND "expiresAt">clock_timestamp() FOR SHARE`, [actor.sessionId, actor.userId]);
-        if (!live.length) fail("factoryHumanRequired");
-        const { rows: [deliverable] } = await tx.query(`SELECT kind FROM factory_candidates WHERE id=$1 AND "taskId"=$2 AND kind IN ('report','deliverable')`, [task.candidateId, task.id]);
-        if (deliverable) {
-          const { rows: [prior] } = await tx.query('SELECT id FROM factory_deliverable_acceptances WHERE "taskId"=$1 AND "candidateId"=$2 AND "userId"=$3 AND "eventId"=$4', [task.id, task.candidateId, actor.userId, req.eventId]);
-          if (prior) return { accepted: prior.id as string, task };
-          const refusal = await approvalRefusal(task);
-          if (refusal) return refusal;
-          const evidence = await approvalEvidence(tx, task);
-          const id = randomUUID();
-          await tx.query('INSERT INTO factory_deliverable_acceptances (id,"taskId","candidateId","userId","sessionId","eventId") VALUES ($1,$2,$3,$4,$5,$6)', [id, task.id, task.candidateId, actor.userId, actor.sessionId, req.eventId]);
-          const accepted = await store.apply(actor.userId, bindingOf(task), req.eventId, { action: 'finish', status: 'passed', reason: 'The person accepted the report and its independently checked evidence.', evidence: evidence.evidence, output: { deliverableAcceptanceId: id } }, tx);
-          await completeDeliverableIssue(tx, accepted.task, actor);
-          return { accepted: id, task: accepted.task };
-        }
-        const { rows: [replay] } = await tx.query(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "eventId"=$2`, [task.id, req.eventId]);
-        if (replay) {
-          if (replay.userId !== actor.userId) fail("factoryReplayMismatch");
-          await boundary?.existing(tx, replay);
-          if (replay.status === "failed") throw new FactoryMergeRefused(replay.code, replay.pullRequestUrl);
-          return { existing: replay, task };
-        }
-        if (["cancelled", "revoked"].includes(task.status)) fail("factoryStopped");
-        // A double click, or a merge already in flight or done: never a second merge call.
-        const { rows: [active] } = await tx.query(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "candidateId"=$2 AND status IN ('merging','merged') FOR UPDATE`, [task.id, task.candidateId]);
-        if (active) { await boundary?.existing(tx, active); return { existing: active, task }; }
-        const refusal = await approvalRefusal(task);
-        if (refusal) return refusal;
-        const resolved = await resolveCandidatePull(tx, task);
-        if (!resolved.ok) fail(resolved.code);
-        const pull = resolved.pull;
-        if (!credential && typeof token === 'function') credential = await token();
-        if (!credential) throw new FactoryMergeRefused("githubMergeAuthorizationRequired", pull.url);
-        await boundary?.beforeInsert(tx, task, pull);
-        const id = randomUUID();
-        await tx.query(`INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source) VALUES ($1,$2,$3,$4,$5,$6,$7,'merging','mikka')`, [id, task.id, task.candidateId, actor.userId, req.eventId, pull.url, pull.sha]);
-        await factoryChanged(tx, task);
-        return { id, pull };
-      });
-
-      if (claim instanceof FactoryError) throw claim;
-      if (typeof claim.accepted === 'string' && claim.task) return { status: 'accepted', acceptanceId: claim.accepted, binding: bindingOf(claim.task) };
-      if ("existing" in claim) {
-        const row = claim.existing;
-        if (row.status === "merged") return { status: "merged", mergeId: row.id, pullRequestUrl: row.pullRequestUrl, binding: bindingOf(claim.task!) };
-        // Another request is merging. Only a stale claim is re-read from GitHub, and never merged again.
-        const replayToken = typeof token === "function" ? await token() : token;
-        if (!replayToken || Date.now() - new Date(row.createdAt).getTime() < STALE_MERGING_MS)
-          return { status: "merging", mergeId: row.id, pullRequestUrl: row.pullRequestUrl };
-        const match = PULL.exec(row.pullRequestUrl)!;
-        return readBackUncertainMerge(actor, row.id, row.pullRequestUrl, replayToken, match[1], Number(match[2]), Boolean(boundary?.preserveUnknown));
-      }
-
-      const { id, pull } = claim;
-      let view: GitHubPullRequestView;
-      try { view = await github.pullRequest(credential!, pull.repo, pull.number); }
-      catch (error) { return settle(actor, id, { merged: false, code: error instanceof FactoryMergeRefused ? error.code : "githubUnavailable" }, pull.url); }
-      if (view.merged) return settle(actor, id, { merged: true, headSha: view.headSha, mergeCommitSha: view.mergeCommitSha }, pull.url);
-      if (view.state === "closed") return settle(actor, id, { merged: false, code: "githubMergeClosed" }, pull.url);
-      if (view.headSha !== pull.sha) return settle(actor, id, { merged: false, code: "githubMergeHeadMoved" }, pull.url);
-      if (view.mergeableState === "dirty") return settle(actor, id, { merged: false, code: "githubMergeConflict" }, pull.url);
-      let result: Awaited<ReturnType<GitHubMergePort["merge"]>>;
-      let invoked = false;
-      try {
-        const methods = await github.mergeMethods(credential!, pull.repo);
-        if (!methods.length) return settle(actor, id, { merged: false, code: "githubMergeBlocked" }, pull.url);
-        const invoke = () => { invoked = true; return github.merge(credential!, pull.repo, pull.number, { sha: pull.sha, method: methods[0] }); };
-        result = boundary ? await boundary.effect(id, pull, invoke) : await invoke();
-      } catch (error) {
-        if (boundary && !invoked) return settle(actor, id, { merged: false, code: error instanceof FactoryMergeRefused ? error.code : 'githubUnavailable' }, pull.url);
-        if (!boundary && error instanceof FactoryMergeRefused && error.code !== "githubUnavailable")
-          return settle(actor, id, { merged: false, code: error.code }, pull.url);
-        // The outcome is unknown: read it back rather than guess.
-        return readBackUncertainMerge(actor, id, pull.url, credential!, pull.repo, pull.number, Boolean(boundary?.preserveUnknown));
-      }
-      if (result.merged) return settle(actor, id, { merged: true, headSha: pull.sha, mergeCommitSha: result.mergeCommitSha }, pull.url);
-      if (boundary?.preserveUnknown && (result.status < 400 || result.status >= 500 || result.status === 408))
-        return readBackUncertainMerge(actor, id, pull.url, credential!, pull.repo, pull.number, true);
-      return settle(actor, id, { merged: false, code: refusalFor(result.status, view.mergeableState) }, pull.url);
-    },
-
-    /** Record a verified merge and reconcile any explicit accept-and-merge request. */
-    async pullRequestMerged(input: { url: string; headSha: string | null; mergeCommitSha: string | null }) {
-      if (!PULL.test(input.url)) return { completed: 0 };
-      // One statement: marks the deliveries merged (only those not yet marked) and reads the tasks waiting on the PR.
-      const { rows: waiting } = await pool.query<{ id: string; userId: string }>(
-        `WITH delivered AS (
-           SELECT "runId","userId" FROM run_publications WHERE lower("pullRequest"->>'url')=lower($1)
-         ), marked AS (
-           UPDATE run_publications SET "pullRequest"=jsonb_set("pullRequest",'{state}','"merged"')
-            WHERE lower("pullRequest"->>'url')=lower($1) AND "pullRequest"->>'state' IS DISTINCT FROM 'merged'
-         )
-         SELECT t.id,t."userId" FROM factory_tasks t
-           JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-           JOIN delivered p ON p."runId"=c."runId" AND p."userId"=t."userId"
-          WHERE t.stage='approval' AND t.status IN ('pending','waiting')`,
-        [input.url],
-      );
-      let completed = 0;
-      for (const { id, userId } of waiting) {
-        await transaction(async (tx) => {
-          const task = await store.lockTask(tx, userId, id);
-          if (!task || task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) return;
-          const resolved = await resolveCandidatePull(tx, task);
-          if (!resolved.ok || resolved.pull.url.toLowerCase() !== input.url.toLowerCase()) return;
-          const pull = resolved.pull;
-          const { rows: [active] } = await tx.query(`SELECT id,status FROM factory_merges WHERE "taskId"=$1 AND "candidateId"=$2 AND status IN ('merging','merged') FOR UPDATE`, [task.id, task.candidateId]);
-          let mergeId = active?.id as string | undefined;
-          if (active?.status === "merging")
-            await tx.query(`UPDATE factory_merges SET status='merged',"headSha"=$2,"mergeCommitSha"=$3,"finishedAt"=clock_timestamp() WHERE id=$1`, [mergeId, input.headSha, input.mergeCommitSha]);
-          if (!mergeId) {
-            mergeId = randomUUID();
-            // Merged on GitHub. headSha records what was merged, which may differ from the reviewed candidate.
-            await tx.query(
-              `INSERT INTO factory_merges (id,"taskId","candidateId","userId","eventId","pullRequestUrl",sha,status,source,"headSha","mergeCommitSha","finishedAt")
-               VALUES ($1,$2,$3,$4,$5,$6,$7,'merged','github',$8,$9,clock_timestamp())`,
-              [mergeId, task.id, task.candidateId, task.userId, randomUUID(), pull.url, pull.sha, input.headSha, input.mergeCommitSha],
-            );
-          }
-          if (!active || active.status === 'merging') { await factoryChanged(tx, task); completed++; }
-          if (active?.status === 'merging') await finalizeMergedTask(tx, store, task, mergeId);
-        });
-      }
-      return { completed };
-    },
+    accept: (actor: FactoryActor, input: unknown, token: string | null | (() => Promise<string | null>), boundary?: FactoryMergeBoundary) =>
+      acceptCandidateMerge(ctx, actor, input, token, boundary),
+    pullRequestMerged: (input: { url: string; headSha: string | null; mergeCommitSha: string | null }) =>
+      reconcilePullRequestMerged(ctx, input),
   };
 }

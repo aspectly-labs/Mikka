@@ -111,9 +111,7 @@ export async function readFactoryActivity(pool: Pool, store: Pick<ReturnType<typ
   finally { tx.release() }
 }
 
-/** Caller has already applied the canonical owner/Bot/source/issue boundary. */
-export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
-  const flow = await readFactoryFlow(tx, task)
+async function readActivityTimes(tx: PoolClient, task: FactoryTask, flow: Awaited<ReturnType<typeof readFactoryFlow>>) {
   const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; answeredAt: Instant; cancelledAt: Instant }>(
     `SELECT t."createdAt",transaction_timestamp() AS "observedAt",
       (SELECT min(m."finishedAt") FROM factory_merges m JOIN factory_candidates c ON c.id=m."candidateId" AND c."taskId"=m."taskId"
@@ -129,7 +127,10 @@ export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) 
     : flow.completion === 'answered' ? 'answered' : flow.completion === 'merged' ? 'merged' : null
   const endedAt = iso(endedAtSource === 'cancelled' ? times.cancelledAt : endedAtSource === 'accepted' ? times.acceptedAt
     : endedAtSource === 'answered' ? times.answeredAt : endedAtSource === 'merged' ? times.mergedAt : null)
-  const observedAt = iso(times.observedAt)!
+  return { createdAt: iso(times.createdAt), observedAt: iso(times.observedAt)!, endedAt, endedAtSource }
+}
+
+async function resolveVisibleAttempts(tx: PoolClient, task: FactoryTask) {
   const { rows: allAttempts } = await tx.query<AttemptRow>(`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",a.reason,
       a."runId" AS "boundRunId",r.id AS "runId",left(r.report->>'summary',4000) AS summary,left(a.output->'completion'->>'summary',4000) AS "completionSummary",
       COALESCE(a.output->>'requestEpoch',$4::text) AS "requestEpoch",a.output->>'reasonCode' AS "reasonCode",
@@ -150,7 +151,50 @@ export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) 
   // binding must stay hidden even though the authorized LEFT JOIN returned NULL.
   for (const attempt of allAttempts) if (attempt.boundRunId && !attempt.runId) hiddenRuns.add(attempt.boundRunId)
   const hiddenAttempts = new Set(allAttempts.filter(attempt => attempt.boundRunId && hiddenRuns.has(attempt.boundRunId)).map(attempt => attempt.id))
-  const attempts = allAttempts.filter(attempt => !hiddenAttempts.has(attempt.id))
+  return { allAttempts, attempts: allAttempts.filter(attempt => !hiddenAttempts.has(attempt.id)), hiddenRuns, hiddenAttempts, scopedWorkspace }
+}
+
+async function readActivityArtifacts(
+  tx: PoolClient,
+  task: FactoryTask,
+  attempts: AttemptRow[],
+  hiddenRuns: Set<string>,
+  media: Awaited<ReturnType<typeof readFactoryTaskMedia>>,
+  documents: Awaited<ReturnType<typeof readFactoryActivityDocuments>>,
+) {
+  const { rows: publications } = await tx.query<{ runId: string; attemptId: string; candidateId: string | null; url: string; title: string | null; state: string | null; createdAt: Instant }>(
+    `SELECT r.id AS "runId",attempt.id AS "attemptId",attempt."candidateId",p."pullRequest"->>'url' AS url,
+      left(p."pullRequest"->>'title',200) AS title,p."pullRequest"->>'state' AS state,p."updatedAt" AS "createdAt"
+    FROM factory_attempts attempt JOIN agent_runs r ON r.id=attempt."runId" AND r."userId"=$2 AND r."issueId"=$3
+    JOIN run_publications p ON p."runId"=r.id AND p."userId"=$2 AND p."issueId"=$3
+    WHERE attempt."taskId"=$1 AND p.status='published' AND p."pullRequest" IS NOT NULL ORDER BY p."updatedAt",r.id`,
+    [task.id, task.userId, task.issueId])
+  const attemptsByRun = new Map(attempts.filter(attempt => attempt.runId).map(attempt => [attempt.runId!, attempt.id]))
+  const artifacts = [
+    ...documents,
+    ...media.map(capture => ({ ...capture, id: capture.captureId, attemptId: attemptsByRun.get(capture.runId) ?? null })),
+    ...publications.filter(publication => !hiddenRuns.has(publication.runId)).flatMap(publication => {
+      const url = githubPullRequest(publication.url)
+      return url ? [{ id: `pr:${publication.runId}`, kind: 'pull_request' as const, title: text(publication.title), url,
+        state: publication.state, runId: publication.runId, attemptId: publication.attemptId, candidateId: publication.candidateId,
+        createdAt: iso(publication.createdAt) }] : []
+    }),
+  ].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id))
+  const artifactsByRun = new Map<string, string[]>()
+  for (const artifact of artifacts) {
+    const ids = artifactsByRun.get(artifact.runId) ?? []
+    ids.push(artifact.id); artifactsByRun.set(artifact.runId, ids)
+  }
+  const plans = new Map(documents.filter(document => document.kind === 'plan').map(document => [document.attemptId,
+    { artifactId: document.artifactId, version: document.version, url: document.url }]))
+  return { artifacts, artifactsByRun, plans }
+}
+
+/** Caller has already applied the canonical owner/Bot/source/issue boundary. */
+export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
+  const flow = await readFactoryFlow(tx, task)
+  const { createdAt, observedAt, endedAt, endedAtSource } = await readActivityTimes(tx, task, flow)
+  const { allAttempts, attempts, hiddenRuns, hiddenAttempts, scopedWorkspace } = await resolveVisibleAttempts(tx, task)
   const { rows: events } = await tx.query<TransitionRow>(`SELECT e."eventId" AS id,e."createdAt",e.request->'change'->>'action' AS action,
       e.request->>'kind' AS kind,e.result->'task'->>'attemptId' AS "attemptId",e.request->'binding'->>'attemptId' AS "previousAttemptId",
       e.result->'task'->>'stage' AS stage,e.result->'task'->>'status' AS status,
@@ -173,31 +217,7 @@ export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) 
   const computers = (await readFactoryComputerSessions(tx, task)).filter(session => !hiddenRuns.has(session.runId))
   const media = await readFactoryTaskMedia(tx, task)
   const documents = (await readFactoryActivityDocuments(tx, task)).filter(document => !hiddenRuns.has(document.runId))
-  const { rows: publications } = await tx.query<{ runId: string; attemptId: string; candidateId: string | null; url: string; title: string | null; state: string | null; createdAt: Instant }>(
-    `SELECT r.id AS "runId",attempt.id AS "attemptId",attempt."candidateId",p."pullRequest"->>'url' AS url,
-      left(p."pullRequest"->>'title',200) AS title,p."pullRequest"->>'state' AS state,p."updatedAt" AS "createdAt"
-    FROM factory_attempts attempt JOIN agent_runs r ON r.id=attempt."runId" AND r."userId"=$2 AND r."issueId"=$3
-    JOIN run_publications p ON p."runId"=r.id AND p."userId"=$2 AND p."issueId"=$3
-    WHERE attempt."taskId"=$1 AND p.status='published' AND p."pullRequest" IS NOT NULL ORDER BY p."updatedAt",r.id`,
-    [task.id, task.userId, task.issueId])
-  const attemptsByRun = new Map(attempts.filter(attempt => attempt.runId).map(attempt => [attempt.runId!,attempt.id]))
-  const artifacts = [
-    ...documents,
-    ...media.map(capture => ({ ...capture, id: capture.captureId, attemptId: attemptsByRun.get(capture.runId) ?? null })),
-    ...publications.filter(publication => !hiddenRuns.has(publication.runId)).flatMap(publication => {
-      const url = githubPullRequest(publication.url)
-      return url ? [{ id: `pr:${publication.runId}`, kind: 'pull_request' as const, title: text(publication.title), url,
-        state: publication.state, runId: publication.runId, attemptId: publication.attemptId, candidateId: publication.candidateId,
-        createdAt: iso(publication.createdAt) }] : []
-    }),
-  ].sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? '') || a.id.localeCompare(b.id))
-  const artifactsByRun = new Map<string, string[]>()
-  for (const artifact of artifacts) {
-    const ids = artifactsByRun.get(artifact.runId) ?? []
-    ids.push(artifact.id); artifactsByRun.set(artifact.runId, ids)
-  }
-  const plans = new Map(documents.filter(document => document.kind === 'plan').map(document => [document.attemptId,
-    { artifactId: document.artifactId, version: document.version, url: document.url }]))
+  const { artifacts, artifactsByRun, plans } = await readActivityArtifacts(tx, task, attempts, hiddenRuns, media, documents)
   for (const attempt of timelineAttempts) {
     attempt.artifactIds = attempt.runId ? artifactsByRun.get(attempt.runId) ?? [] : []
     attempt.plan = plans.get(attempt.id) ?? null
@@ -235,7 +255,7 @@ export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) 
   }
   return {
     version: 1 as const, observedAt,
-    task: { ...taskFlow, status: task.status, createdAt: iso(times.createdAt), startedAt: starts[0] ?? null,
+    task: { ...taskFlow, status: task.status, createdAt, startedAt: starts[0] ?? null,
       endedAt, endedAtSource: endedAt ? endedAtSource : null },
     timeline: { attempts: timelineAttempts, computers, waits }, agents, artifacts,
     events: taskFactoryEvents(task.id, events, attempts, artifacts),

@@ -44,6 +44,90 @@ export async function inheritedCommandObservations(tx: Query, task: Task, candid
     : resumedCommandObservations(tx, task, candidate)
 }
 
+type LegacySnapshotReceipt = NonNullable<Awaited<ReturnType<typeof readDeliverableSnapshotReceipt>>>
+
+function matchesLegacyRecoveryRow(
+  task: Task,
+  candidate: Candidate,
+  receipt: LegacySnapshotReceipt,
+  row: Record<string, any>,
+): boolean {
+  const producer = candidate.producerExecution
+  const recovered = row.result, savedTask = recovered?.task
+  const recovery = questionRecoverySchema.safeParse(row.request?.input)
+  const parsedAnswer = humanQuestionAnswerSchema.safeParse(row.answer?.input)
+  const linkMatches = (value: Record<string, unknown> | null | undefined) => !!value && value.questionId === row.questionId &&
+    value.originRunId === row.originRunId && value.originSessionId === row.originSessionId && value.requireSessionResume === true
+  if (!recovery.success || !parsedAnswer.success || row.request?.userId !== task.userId ||
+    row.recoveryEventId !== factoryEventId('question-recover', recovery.data.requestId) ||
+    !linkMatches(row.producerContinuation) || !linkMatches(row.sourceContinuation) ||
+    recovered?.questionId !== row.questionId || recovered.continuationRunId !== producer.runId ||
+    recovered.historyRunId !== row.sourceRunId || recovered.originRunId !== row.originRunId || recovered.originSessionId !== producer.sessionId ||
+    savedTask?.id !== task.id || savedTask.userId !== task.userId || savedTask.issueId !== task.issueId ||
+    savedTask.sourceEventId !== row.sourceEventId || savedTask.sourceEventId !== receipt.scope.sourceEventId ||
+    savedTask.attemptId !== row.producerAttemptId || savedTask.stage !== 'execute' || savedTask.status !== 'running' || savedTask.candidateId !== null ||
+    !Number.isInteger(savedTask.revision) || savedTask.revision <= recovery.data.reference.binding.revision ||
+    recovery.data.expectedFailedRunId !== row.sourceRunId || recovery.data.reference.questionId !== row.questionId ||
+    recovery.data.reference.originRunId !== row.originRunId || recovery.data.reference.originSessionId !== producer.sessionId ||
+    recovery.data.reference.questionRevision > row.questionRevision ||
+    // FactoryBinding intentionally carries no stage; its exact attempt is
+    // joined above with stage='execute', as are the question and producer.
+    recovery.data.reference.binding.taskId !== task.id || recovery.data.reference.binding.issueId !== task.issueId ||
+    recovery.data.reference.binding.attemptId !== row.sourceAttemptId || recovery.data.reference.binding.candidateId !== null ||
+    typeof row.producerDefinitionDigest !== 'string' || !row.producerDefinitionDigest || row.producerDefinitionDigest !== row.sourceDefinitionDigest ||
+    questionFingerprint(row.producerSubscription) !== questionFingerprint(row.sourceSubscription)) return false
+
+  const pinned = row.producerSubscription
+  if (!pinned || pinned.bindingId !== row.bindingId || pinned.modelId !== row.modelId || pinned.route !== row.route ||
+    row.model !== row.modelId || row.route !== (row.harness === 'codex' ? 'codex_cli' : 'claude_code_cli')) return false
+  if (!['human', 'human_event'].includes(row.answerSource) || row.answer?.source !== row.answerSource || row.answer?.userId !== task.userId ||
+    row.answerFingerprint !== questionFingerprint(row.answer)) return false
+  const answer = parsedAnswer.data, reference = answer.reference
+  if (answer.answerId !== row.answerId || reference.questionId !== row.questionId || reference.originRunId !== row.originRunId ||
+    reference.originSessionId !== producer.sessionId || reference.binding.taskId !== task.id || reference.binding.issueId !== task.issueId ||
+    reference.binding.attemptId !== row.originAttemptId || reference.binding.candidateId !== row.questionCandidateId ||
+    questionFingerprint(reference.binding) !== questionFingerprint(row.waitingBinding) ||
+    (row.answerSource === 'human_event' && (!row.ownerEventMatches || answer.sourceEventId !== row.answerSourceEventId))) return false
+  const answeredAt = time(row.answeredAt), sourceStartedAt = time(row.sourceStartedAt), sourceFinishedAt = time(row.sourceFinishedAt)
+  const recoveredAt = time(row.recoveryCreatedAt), producerStartedAt = time(row.producerStartedAt)
+  return [answeredAt, sourceStartedAt, sourceFinishedAt, recoveredAt, producerStartedAt].every(Number.isFinite) &&
+    answeredAt <= sourceStartedAt && sourceStartedAt <= sourceFinishedAt && sourceFinishedAt <= recoveredAt && recoveredAt <= producerStartedAt
+}
+
+async function readLegacyCommandChunks(
+  tx: Query,
+  row: Record<string, any>,
+  receipt: LegacySnapshotReceipt,
+  candidate: Candidate,
+): Promise<{ records: InheritedCommandObservation[]; omitted: boolean }> {
+  // These times identify the earlier execution segment, not this independent check.
+  const { rows: chunks } = await tx.query(`SELECT i.id AS "inputChunkId",o.id AS "outputChunkId",i.seq,i.chunk->>'toolName' AS "toolName",
+      i."createdAt" AS "inputObservedAt",o."createdAt" AS "observedAt",
+      left((i.chunk->'input')::text,4000) AS "inputJson",length((i.chunk->'input')::text)>4000 AS "inputTruncated",
+      o.chunk->>'type' AS "outputType",left(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text),6000) AS "outputJson",
+      length(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text))>6000 AS "outputTruncated"
+    FROM run_chunks i LEFT JOIN run_chunks o ON o."runId"=i."runId" AND o.seq>i.seq AND o.chunk->>'toolCallId'=i.chunk->>'toolCallId'
+      AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
+      AND o."createdAt">=i."createdAt" AND o."createdAt"<=$4
+    WHERE i."runId"=$1 AND i.chunk->>'type'='tool-input-available'
+      AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
+      AND i."createdAt">=$2 AND i."createdAt">=$3 AND i."createdAt"<=$4
+    ORDER BY i.seq DESC,o.seq DESC LIMIT 33`, [row.sourceRunId, row.answeredAt, row.sourceStartedAt, row.sourceFinishedAt])
+  // No partial or oversized historical set can look like complete evidence.
+  if (chunks.length > 32 || chunks.some(chunk => !chunk.outputChunkId || chunk.inputTruncated || chunk.outputTruncated) ||
+    new Set(chunks.map(chunk => chunk.inputChunkId)).size !== chunks.length) return { records: [], omitted: true }
+  const records: InheritedCommandObservation[] = chunks.reverse().map(chunk => ({
+    inherited: true,
+    sourceRunId: row.sourceRunId, sourceSessionId: row.sourceSessionId, sourceStatus: 'failed', sourceStopReason: row.sourceStopReason,
+    recoveryEventId: row.recoveryEventId, snapshotRecoveryEventId: receipt.eventId,
+    questionId: row.questionId, answerId: row.answerId, requestEpoch: row.sourceEventId, candidateSha: candidate.executionSha,
+    inputChunkId: chunk.inputChunkId, outputChunkId: chunk.outputChunkId, seq: chunk.seq, toolName: chunk.toolName,
+    inputObservedAt: new Date(chunk.inputObservedAt).toISOString(), observedAt: new Date(chunk.observedAt).toISOString(), outputType: chunk.outputType,
+    input: redactArtifact(JSON.parse(chunk.inputJson ?? 'null')), output: redactArtifact(JSON.parse(chunk.outputJson ?? 'null')),
+  }))
+  return JSON.stringify(records).length <= 12_000 ? { records, omitted: false } : { records: [], omitted: true }
+}
+
 /** Retained legacy delivery snapshots keep their additional recovery fences. */
 async function legacyInheritedCommandObservations(tx: Query, task: Task, candidate: Candidate): Promise<{ records: InheritedCommandObservation[]; omitted: boolean }> {
   const receipt = await readDeliverableSnapshotReceipt(tx, task, candidate.id)
@@ -105,72 +189,6 @@ async function legacyInheritedCommandObservations(tx: Query, task: Task, candida
       AND COALESCE(s."agentDefinition"->'policy'->>'readOnly','false')<>'true' AND COALESCE(s."agentDefinition"->>'readOnly','false')<>'true'
       AND connection.provider=CASE WHEN p."agentDefinition"->>'harness'='codex' THEN 'codex' ELSE 'claude' END`,
     [task.id, task.userId, task.issueId, candidate.id, producer.runId, producer.sessionId, legacy.questionId, legacy.continuesRunId, receipt.scope.workspaceId, receipt.scope.worktreePath])
-  if (rows.length !== 1) return empty()
-  const row = rows[0]
-  const recovered = row.result, savedTask = recovered?.task
-  const recovery = questionRecoverySchema.safeParse(row.request?.input)
-  const parsedAnswer = humanQuestionAnswerSchema.safeParse(row.answer?.input)
-  const linkMatches = (value: Record<string, unknown> | null | undefined) => !!value && value.questionId === row.questionId &&
-    value.originRunId === row.originRunId && value.originSessionId === row.originSessionId && value.requireSessionResume === true
-  if (!recovery.success || !parsedAnswer.success || row.request?.userId !== task.userId ||
-    row.recoveryEventId !== factoryEventId('question-recover', recovery.data.requestId) ||
-    !linkMatches(row.producerContinuation) || !linkMatches(row.sourceContinuation) ||
-    recovered?.questionId !== row.questionId || recovered.continuationRunId !== producer.runId ||
-    recovered.historyRunId !== row.sourceRunId || recovered.originRunId !== row.originRunId || recovered.originSessionId !== producer.sessionId ||
-    savedTask?.id !== task.id || savedTask.userId !== task.userId || savedTask.issueId !== task.issueId ||
-    savedTask.sourceEventId !== row.sourceEventId || savedTask.sourceEventId !== receipt.scope.sourceEventId ||
-    savedTask.attemptId !== row.producerAttemptId || savedTask.stage !== 'execute' || savedTask.status !== 'running' || savedTask.candidateId !== null ||
-    !Number.isInteger(savedTask.revision) || savedTask.revision <= recovery.data.reference.binding.revision ||
-    recovery.data.expectedFailedRunId !== row.sourceRunId || recovery.data.reference.questionId !== row.questionId ||
-    recovery.data.reference.originRunId !== row.originRunId || recovery.data.reference.originSessionId !== producer.sessionId ||
-    recovery.data.reference.questionRevision > row.questionRevision ||
-    // FactoryBinding intentionally carries no stage; its exact attempt is
-    // joined above with stage='execute', as are the question and producer.
-    recovery.data.reference.binding.taskId !== task.id || recovery.data.reference.binding.issueId !== task.issueId ||
-    recovery.data.reference.binding.attemptId !== row.sourceAttemptId || recovery.data.reference.binding.candidateId !== null ||
-    typeof row.producerDefinitionDigest !== 'string' || !row.producerDefinitionDigest || row.producerDefinitionDigest !== row.sourceDefinitionDigest ||
-    questionFingerprint(row.producerSubscription) !== questionFingerprint(row.sourceSubscription)) return empty()
-
-  const pinned = row.producerSubscription
-  if (!pinned || pinned.bindingId !== row.bindingId || pinned.modelId !== row.modelId || pinned.route !== row.route ||
-    row.model !== row.modelId || row.route !== (row.harness === 'codex' ? 'codex_cli' : 'claude_code_cli')) return empty()
-  if (!['human', 'human_event'].includes(row.answerSource) || row.answer?.source !== row.answerSource || row.answer?.userId !== task.userId ||
-    row.answerFingerprint !== questionFingerprint(row.answer)) return empty()
-  const answer = parsedAnswer.data, reference = answer.reference
-  if (answer.answerId !== row.answerId || reference.questionId !== row.questionId || reference.originRunId !== row.originRunId ||
-    reference.originSessionId !== producer.sessionId || reference.binding.taskId !== task.id || reference.binding.issueId !== task.issueId ||
-    reference.binding.attemptId !== row.originAttemptId || reference.binding.candidateId !== row.questionCandidateId ||
-    questionFingerprint(reference.binding) !== questionFingerprint(row.waitingBinding) ||
-    (row.answerSource === 'human_event' && (!row.ownerEventMatches || answer.sourceEventId !== row.answerSourceEventId))) return empty()
-  const answeredAt = time(row.answeredAt), sourceStartedAt = time(row.sourceStartedAt), sourceFinishedAt = time(row.sourceFinishedAt)
-  const recoveredAt = time(row.recoveryCreatedAt), producerStartedAt = time(row.producerStartedAt)
-  if (![answeredAt, sourceStartedAt, sourceFinishedAt, recoveredAt, producerStartedAt].every(Number.isFinite) ||
-    answeredAt > sourceStartedAt || sourceStartedAt > sourceFinishedAt || sourceFinishedAt > recoveredAt || recoveredAt > producerStartedAt) return empty()
-
-  // These times identify the earlier execution segment, not this independent check.
-  const { rows: chunks } = await tx.query(`SELECT i.id AS "inputChunkId",o.id AS "outputChunkId",i.seq,i.chunk->>'toolName' AS "toolName",
-      i."createdAt" AS "inputObservedAt",o."createdAt" AS "observedAt",
-      left((i.chunk->'input')::text,4000) AS "inputJson",length((i.chunk->'input')::text)>4000 AS "inputTruncated",
-      o.chunk->>'type' AS "outputType",left(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text),6000) AS "outputJson",
-      length(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text))>6000 AS "outputTruncated"
-    FROM run_chunks i LEFT JOIN run_chunks o ON o."runId"=i."runId" AND o.seq>i.seq AND o.chunk->>'toolCallId'=i.chunk->>'toolCallId'
-      AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
-      AND o."createdAt">=i."createdAt" AND o."createdAt"<=$4
-    WHERE i."runId"=$1 AND i.chunk->>'type'='tool-input-available'
-      AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
-      AND i."createdAt">=$2 AND i."createdAt">=$3 AND i."createdAt"<=$4
-    ORDER BY i.seq DESC,o.seq DESC LIMIT 33`, [row.sourceRunId, row.answeredAt, row.sourceStartedAt, row.sourceFinishedAt])
-  // No partial or oversized historical set can look like complete evidence.
-  if (chunks.length > 32 || chunks.some(chunk => !chunk.outputChunkId || chunk.inputTruncated || chunk.outputTruncated) ||
-    new Set(chunks.map(chunk => chunk.inputChunkId)).size !== chunks.length) return { records: [], omitted: true }
-  const records: InheritedCommandObservation[] = chunks.reverse().map(chunk => ({
-    inherited: true,
-    sourceRunId: row.sourceRunId, sourceSessionId: row.sourceSessionId, sourceStatus: 'failed', sourceStopReason: row.sourceStopReason,
-    recoveryEventId: row.recoveryEventId, snapshotRecoveryEventId: receipt.eventId,
-    questionId: row.questionId, answerId: row.answerId, requestEpoch: row.sourceEventId, candidateSha: candidate.executionSha,
-    inputChunkId: chunk.inputChunkId, outputChunkId: chunk.outputChunkId, seq: chunk.seq, toolName: chunk.toolName,
-    inputObservedAt: new Date(chunk.inputObservedAt).toISOString(), observedAt: new Date(chunk.observedAt).toISOString(), outputType: chunk.outputType,
-    input: redactArtifact(JSON.parse(chunk.inputJson ?? 'null')), output: redactArtifact(JSON.parse(chunk.outputJson ?? 'null')),
-  }))
-  return JSON.stringify(records).length <= 12_000 ? { records, omitted: false } : { records: [], omitted: true }
+  if (rows.length !== 1 || !matchesLegacyRecoveryRow(task, candidate, receipt, rows[0])) return empty()
+  return readLegacyCommandChunks(tx, rows[0], receipt, candidate)
 }

@@ -298,12 +298,58 @@ async function recoveredExecutionEvidence(tx: PoolClient, task: Pick<FactoryTask
     deliverableSnapshotSha: retained.snapshot.head, deliverableSnapshotTree: retained.snapshot.tree };
 }
 
+async function collectApprovalAttemptEvidence(
+  tx: PoolClient,
+  task: FactoryTask,
+  candidate: FactoryCandidate & { runId: string },
+  latest: any[],
+  recovered: any,
+) {
+  const artifacts = [];
+  // Screenshots and recordings, shown to the reviewer. Approval binds the
+  // candidate commit (a new commit voids it); like Factory.ai, Warp, Devin
+  // and Codex, it does not bind capture files, so these stay out of the
+  // manifest the evidence digest covers.
+  const captures = [];
+  const shown = [];
+  for (const attempt of latest) {
+    if (!attempt.evidence.length) throw new FactoryError("factoryEvidenceRequired");
+    for (const value of attempt.evidence) {
+      const parsed = evidenceSchema.safeParse(value);
+      if (!parsed.success) throw new FactoryError("factoryEvidenceMismatch");
+      const ref = parsed.data;
+      if (ref.candidateId !== candidate.id || ref.sha !== candidate.sha || ref.environment !== candidate.environment ||
+        ref.runId !== attempt.runId || ref.sessionId !== attempt.sessionId)
+        throw new FactoryError("factoryEvidenceMismatch");
+      const source = await readFactoryArtifact(tx, task, ref);
+      if (attempt.stage === "execute") {
+        const { rows: [run] } = await tx.query('SELECT report,"stopReason" FROM agent_runs WHERE id=$1', [ref.runId]);
+        if (run.stopReason !== "submitted" || (candidate.kind === 'report' ? run.report?.sourceCommit !== candidate.sha
+          : candidate.kind === 'deliverable' ? candidate.sha !== null : !repositoryExecutionMatches(run.report, candidate.sha)))
+          throw new FactoryError("factoryEvidenceMismatch");
+      }
+      const { raw, capture, ...timestamps } = source;
+      // `sha256` is the digest of the record read back, as for every entry;
+      // for a capture that is its metadata, never the file.
+      const entry = {
+        stage: attempt.stage, attemptId: attempt.id,
+        ...(attempt === recovered ? { completionRecoveryEventId: recovered.completionRecoveryEventId, completionEventId: recovered.completionEventId,
+          ...(recovered.deliverableSnapshotRecoveryEventId ? { deliverableSnapshotRecoveryEventId: recovered.deliverableSnapshotRecoveryEventId,
+            deliverableSnapshotReceiptDigest: recovered.deliverableSnapshotReceiptDigest, originalEvidenceCandidateId: recovered.originalEvidenceCandidateId,
+            deliverableSnapshotSha: recovered.deliverableSnapshotSha, deliverableSnapshotTree: recovered.deliverableSnapshotTree } : {}) } : {}),
+        ...ref, ...timestamps, sha256: digest(raw),
+      };
+      if (capture) { const shownCapture = { ...entry, ...capture }; captures.push(shownCapture); shown.push(shownCapture); continue; }
+      artifacts.push(entry);
+      shown.push(entry);
+    }
+  }
+  return { artifacts, captures, shown };
+}
+
 export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
-  const {
-    rows: [candidate],
-  } = await tx.query<FactoryCandidate & { runId: string }>(
-    'SELECT * FROM factory_candidates WHERE id=$1 AND "taskId"=$2',
-    [task.candidateId, task.id],
+  const { rows: [candidate] } = await tx.query<FactoryCandidate & { runId: string }>(
+    'SELECT * FROM factory_candidates WHERE id=$1 AND "taskId"=$2', [task.candidateId, task.id],
   );
   if (!candidate) throw new FactoryError("factoryEvidenceRequired");
   const { rows } = await tx.query(
@@ -333,110 +379,19 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
   }));
   const recovered = latest[0] ? null : await recoveredExecutionEvidence(tx, task, candidate);
   if (recovered) latest[0] = recovered;
-  if (
-    latest.some(
-      (a) => !a || (a.status !== "passed" && a !== recovered) || !a.runId || !a.sessionId,
-    ) ||
-    new Set(latest.map((a) => a?.runId)).size !== latest.length ||
-    new Set(latest.map((a) => a?.sessionId)).size !== latest.length
-  )
+  if (latest.some(a => !a || (a.status !== "passed" && a !== recovered) || !a.runId || !a.sessionId) ||
+    new Set(latest.map(a => a?.runId)).size !== latest.length || new Set(latest.map(a => a?.sessionId)).size !== latest.length)
     throw new FactoryError("factoryIndependentEvidenceRequired");
-  const artifacts = [];
-  // Screenshots and recordings, shown to the reviewer. Approval binds the
-  // candidate commit (a new commit voids it); like Factory.ai, Warp, Devin
-  // and Codex, it does not bind capture files, so these stay out of the
-  // manifest the evidence digest covers.
-  const captures = [];
-  const shown = [];
-  for (const attempt of latest) {
-    if (!attempt.evidence.length)
-      throw new FactoryError("factoryEvidenceRequired");
-    for (const value of attempt.evidence) {
-      const parsed = evidenceSchema.safeParse(value);
-      if (!parsed.success) throw new FactoryError("factoryEvidenceMismatch");
-      const ref = parsed.data;
-      if (
-        ref.candidateId !== candidate.id ||
-        ref.sha !== candidate.sha ||
-        ref.environment !== candidate.environment ||
-        ref.runId !== attempt.runId ||
-        ref.sessionId !== attempt.sessionId
-      )
-        throw new FactoryError("factoryEvidenceMismatch");
-      const source = await readFactoryArtifact(tx, task, ref);
-      if (attempt.stage === "execute") {
-        const {
-          rows: [run],
-        } = await tx.query(
-          'SELECT report,"stopReason" FROM agent_runs WHERE id=$1',
-          [ref.runId],
-        );
-        if (
-          run.stopReason !== "submitted" ||
-          (candidate.kind === 'report'
-            ? run.report?.sourceCommit !== candidate.sha
-            : candidate.kind === 'deliverable'
-              ? candidate.sha !== null
-              : !repositoryExecutionMatches(run.report,candidate.sha))
-        )
-          throw new FactoryError("factoryEvidenceMismatch");
-      }
-      const { raw, capture, ...timestamps } = source;
-      // `sha256` is the digest of the record read back, as for every entry;
-      // for a capture that is its metadata, never the file.
-      const entry = {
-        stage: attempt.stage,
-        attemptId: attempt.id,
-        ...(attempt === recovered ? { completionRecoveryEventId: recovered.completionRecoveryEventId, completionEventId: recovered.completionEventId,
-          ...(recovered.deliverableSnapshotRecoveryEventId ? { deliverableSnapshotRecoveryEventId: recovered.deliverableSnapshotRecoveryEventId,
-            deliverableSnapshotReceiptDigest: recovered.deliverableSnapshotReceiptDigest, originalEvidenceCandidateId: recovered.originalEvidenceCandidateId,
-            deliverableSnapshotSha: recovered.deliverableSnapshotSha, deliverableSnapshotTree: recovered.deliverableSnapshotTree } : {}) } : {}),
-        ...ref,
-        ...timestamps,
-        sha256: digest(raw),
-      };
-      if (capture) {
-        const shownCapture = { ...entry, ...capture };
-        captures.push(shownCapture);
-        shown.push(shownCapture);
-        continue;
-      }
-      artifacts.push(entry);
-      shown.push(entry);
-    }
-  }
-  const manifest = {
-    candidateId: candidate.id,
-    candidate: candidateIdentity(candidate),
-    artifacts,
-    ...(singleReview ? { reviewHistory } : {}),
-  };
+  const { artifacts, captures, shown } = await collectApprovalAttemptEvidence(tx, task, candidate, latest, recovered);
+  const manifest = { candidateId: candidate.id, candidate: candidateIdentity(candidate), artifacts, ...(singleReview ? { reviewHistory } : {}) };
   return {
     manifest,
     evidenceDigest: digest(manifest),
     /** What the reviewer sees: the manifest's entries plus the run-capture ones, in order. */
     view: { ...manifest, artifacts: shown },
     captures,
-    evidence: artifacts.map(
-      ({
-        artifact,
-        kind,
-        runId,
-        sessionId,
-        candidateId,
-        sha,
-        environment,
-        recordedAt,
-      }) => ({
-        artifact,
-        kind,
-        runId,
-        sessionId,
-        candidateId,
-        sha,
-        environment,
-        recordedAt,
-      }),
-    ),
+    evidence: artifacts.map(({ artifact, kind, runId, sessionId, candidateId, sha, environment, recordedAt }) => (
+      { artifact, kind, runId, sessionId, candidateId, sha, environment, recordedAt }
+    )),
   };
 }

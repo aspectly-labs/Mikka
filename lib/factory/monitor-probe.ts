@@ -1,10 +1,8 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   lockSkillPublication,
   probeSkillActivation,
 } from "../self-improvement/activation";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { bindingSchema, FactoryError, type FactoryBinding } from "./contract";
@@ -15,10 +13,18 @@ import {
   verifiedPublicationTarget,
   skillActivationProof,
 } from "./publication-receipt";
-import { configuredVercelMonitorProbes, MIKKA_PRODUCTION_ORIGIN } from "./vercel-monitor";
+import { configuredVercelMonitorProbes } from "./vercel-monitor";
 import { configuredLocalPublicationAdapters } from "./local-publication";
 import { factoryEventId } from "./event-id";
-import { validateMonitorV2Observation, type MonitorV2Observation } from "./monitor-v2-binding";
+import type { MonitorV2Observation } from "./monitor-v2-binding";
+import { executeLocalMonitorProbe } from "./monitor-probe-local";
+import {
+  buildMonitorV2Observation,
+  evaluateMonitorProbeFailed,
+  evaluateMonitorProbePassed,
+  evaluateMonitorPublicationSupported,
+  skillAuditMatches,
+} from "./monitor-probe-eval";
 
 export type MonitorPublication = Awaited<
   ReturnType<typeof readFactoryPublicationReceiptV2>
@@ -122,28 +128,6 @@ const bindingFor = (t: FactoryTask): FactoryBinding => ({
   candidateId: t.candidateId,
 });
 
-// Static, trusted child program. Inputs choose neither code nor a path outside the registered root.
-const localProgram = String.raw`
-import {open,lstat,realpath} from 'node:fs/promises';
-import {constants} from 'node:fs';
-import {join,isAbsolute} from 'node:path';
-import {createHash} from 'node:crypto';
-const x=JSON.parse(process.argv[1]);
-let out={observedSha:'unknown',observedTarget:'unknown',observedEnvironment:'unknown',observedOperationId:'unknown',observedReference:'unknown',errorCode:null};
-const safe=(v,e)=>v===e?v:'mismatch:sha256:'+createHash('sha256').update(String(v)).digest('hex');
-try {
- if(!isAbsolute(x.root)||(await lstat(x.root)).isSymbolicLink()||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x.operationId))throw Error('unsafe-target');
- const root=await realpath(x.root),path=join(root,x.operationId+'.json'),stat=await lstat(path);
- if(!stat.isFile()||stat.isSymbolicLink()||stat.size>131072)throw Error('unsafe-target');
- const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);let raw;try{const buffer=Buffer.alloc(131073),read=await handle.read(buffer,0,buffer.length,0);if(read.bytesRead>131072)throw Error('unsafe-target');raw=buffer.subarray(0,read.bytesRead).toString('utf8');}finally{await handle.close();}
- const body=JSON.parse(raw),hash=createHash('sha256').update(raw).digest('hex');
- out={...out,observedSha:/^[a-f0-9]{40}$/.test(body.candidate?.sha)?body.candidate.sha:'unknown',
-  observedTarget:safe(body.target,x.target),observedEnvironment:safe(body.targetEnvironment,x.targetEnvironment),
-  observedOperationId:safe(body.idempotencyKey,x.operationId),observedReference:'local-artifact:'+x.operationId+':sha256:'+hash};
- const ok=out.observedSha===x.candidate.sha&&out.observedTarget===x.target&&out.observedEnvironment===x.targetEnvironment&&out.observedOperationId===x.operationId&&out.observedReference===x.reference&&['repository','environment','scope'].every(k=>body.candidate?.[k]===x.candidate[k]);
- out.errorCode=ok?null:'content-mismatch';console.log(JSON.stringify(out));process.exitCode=ok?0:1;
-}catch(e){out.errorCode=e.code==='ENOENT'?'missing':e.message==='unsafe-target'?'unsafe-target':'read-error';console.log(JSON.stringify(out));process.exitCode=1;}
-`;
 export function createLocalMonitorProbe(config: {
   root: string;
   target: string;
@@ -155,70 +139,7 @@ export function createLocalMonitorProbe(config: {
   return {
     kind: "local-artifact",
     ...config,
-    async execute(receipt) {
-      const runFile = promisify(execFile);
-      const command = `node factory-local-artifact-readback:${createHash("sha256").update(localProgram).digest("hex")}`;
-      let stdout = "",
-        stderr = "",
-        exitCode: number | null = 0,
-        signal: string | null = null,
-        timedOut = false;
-      try {
-        const result = await runFile(
-          process.execPath,
-          [
-            "--input-type=module",
-            "-e",
-            localProgram,
-            JSON.stringify({
-              root: config.root,
-              operationId: receipt.verifiedTarget.operationId,
-              target: receipt.target,
-              targetEnvironment: receipt.targetEnvironment,
-              candidate: receipt.candidate,
-              reference: receipt.reference,
-            }),
-          ],
-          { timeout: 5000, maxBuffer: 32768, env: { NODE_ENV: "test" } },
-        );
-        stdout = result.stdout;
-        stderr = result.stderr;
-      } catch (value) {
-        const error = value as {
-          stdout?: string;
-          stderr?: string;
-          code?: number;
-          signal?: string;
-          killed?: boolean;
-        };
-        stdout = error.stdout ?? "";
-        stderr = error.stderr ? "Local probe child failed" : "";
-        exitCode = typeof error.code === "number" ? error.code : null;
-        signal = error.signal ?? null;
-        timedOut = Boolean(error.killed);
-      }
-      let observed: Record<string, string | null> = {};
-      try {
-        observed = JSON.parse(stdout);
-      } catch {
-        // boundary-fallback: killed or timed-out local probe child may emit empty or partial non-JSON stdout; defaults remain blocked
-      }
-      return {
-        command,
-        exitCode,
-        signal,
-        timedOut,
-        stdout,
-        stderr,
-        observedSha: observed.observedSha ?? "unknown",
-        observedTarget: observed.observedTarget ?? "unknown",
-        observedEnvironment: observed.observedEnvironment ?? "unknown",
-        observedOperationId: observed.observedOperationId ?? "unknown",
-        observedReference: observed.observedReference ?? "unknown",
-        errorCode:
-          observed.errorCode ?? (exitCode === 0 ? null : "probe-error"),
-      };
-    },
+    execute: (receipt) => executeLocalMonitorProbe(config.root, receipt),
   };
 }
 export function configuredMonitorProbes(
@@ -442,111 +363,22 @@ export async function validatedMonitorProof(
     return;
   return proof;
 }
-function skillAuditMatches(a: MonitorAudit, r: MonitorPublication) {
-  if (!a.skill || !a.skill.mountReceiptId || a.skill.runId !== a.runId) return false;
-  const { runId: _runId, mountReceiptId: _receiptId, ...proof } = a.skill;
-  return digest(proof) === digest(r.verifiedTarget.skill);
-}
-function probeIdentityMatches(a: MonitorAudit, r: MonitorPublication) {
-  return (
-    a.observedSha === r.candidate.sha &&
-    a.observedTarget === r.target &&
-    a.observedEnvironment === r.targetEnvironment &&
-    a.observedOperationId === r.verifiedTarget.operationId &&
-    a.observedReference === r.reference
-  );
-}
 /** Translate only the persisted host probe fields into the shared V2 binding check. */
 export function monitorV2ObservationFromAudit(a: MonitorAudit, r: MonitorPublication): MonitorV2Observation | undefined {
-  if (!a.health || !a.provider ||
-      (a.health.immutableStatus === 200 && typeof a.health.immutableBodyValid !== "boolean") ||
-      (r.action === "deploy_production" && a.health.aliasStatus === 200 && typeof a.health.aliasBodyValid !== "boolean")) return;
-  return {
-    startedAt:a.startedAt,finishedAt:a.finishedAt,
-    target:{...r.verifiedTarget,kind:a.kind,operationId:a.observedOperationId,target:a.observedTarget,environment:a.observedEnvironment,sha:a.observedSha,reference:a.observedReference,observedAt:a.finishedAt,provider:a.provider},
-    health:{immutableStatus:a.health.immutableStatus,immutableBodyValid:a.health.immutableBodyValid ?? false,aliasStatus:a.health.aliasStatus,aliasBodyValid:a.health.aliasBodyValid ?? null},
-    alias:r.action === "deploy_production" && a.health.aliasOrigin && a.health.aliasBefore && a.health.aliasAfter ? {origin:a.health.aliasOrigin,before:a.health.aliasBefore,after:a.health.aliasAfter} : null,
-  };
+  return buildMonitorV2Observation(a, r);
 }
-function boundMonitorOutcome(a:MonitorAudit,r:MonitorPublication) {
-  const observation=monitorV2ObservationFromAudit(a,r);
-  return observation ? validateMonitorV2Observation(r,observation,MIKKA_PRODUCTION_ORIGIN) : "blocked";
-}
+
 export function monitorProbePassed(a: MonitorAudit, r: MonitorPublication) {
-  if (r.verifiedTarget.provider && boundMonitorOutcome(a, r) !== "healthy") return false;
-  return (
-    monitorPublicationSupported(r) &&
-    (!r.verifiedTarget.provider ||
-      (a.provider !== undefined &&
-        a.version === 2 &&
-        digest(a.provider) === digest(r.verifiedTarget.provider) &&
-        a.health?.path === "/mikka/api/health" &&
-        a.health.immutableStatus === 200 &&
-        (r.action === "deploy_production"
-          ? a.health.aliasOrigin === MIKKA_PRODUCTION_ORIGIN &&
-            a.health.aliasBefore === r.verifiedTarget.operationId &&
-            a.health.aliasAfter === r.verifiedTarget.operationId &&
-            a.health.aliasStatus === 200
-          : a.health.aliasOrigin === null &&
-            a.health.aliasBefore === null &&
-            a.health.aliasAfter === null &&
-            a.health.aliasStatus === null))) &&
-    (!r.verifiedTarget.skill || skillAuditMatches(a, r)) &&
-    a.exitCode === 0 &&
-    !a.signal &&
-    !a.timedOut &&
-    !a.errorCode &&
-    probeIdentityMatches(a, r)
-  );
+  return evaluateMonitorProbePassed(a, r);
 }
 
 /** Only established target health faults trigger repair. Unknown identity,
  * moved production aliases, missing credentials and transport uncertainty block. */
 export function monitorProbeFailed(a: MonitorAudit, r: MonitorPublication): boolean {
-  if (a.timedOut || a.signal || !monitorPublicationSupported(r)) return false;
-  if (r.verifiedTarget.kind === "skill-activation")
-    return skillAuditMatches(a, r) && a.errorCode === "skill-run-failed";
-  if (r.verifiedTarget.kind === "local-artifact")
-    return ["content-mismatch", "missing"].includes(a.errorCode ?? "");
-  return Boolean(
-    boundMonitorOutcome(a, r) === "unhealthy" &&
-    a.provider &&
-    r.verifiedTarget.provider &&
-    a.version === 2 &&
-    digest(a.provider) === digest(r.verifiedTarget.provider) &&
-    probeIdentityMatches(a, r) &&
-    a.health?.path === "/mikka/api/health" &&
-    (r.action !== "deploy_production" ||
-      (a.health.aliasOrigin === MIKKA_PRODUCTION_ORIGIN &&
-        a.health.aliasBefore === r.verifiedTarget.operationId &&
-        a.health.aliasAfter === r.verifiedTarget.operationId)) &&
-    (/^health-http-5\d\d$/.test(a.errorCode ?? "") || a.errorCode === "health-invalid"),
-  );
+  return evaluateMonitorProbeFailed(a, r);
 }
 
 /** Explicit V2 adoption; old preview/local receipts can never represent production. */
 export function monitorPublicationSupported(r: MonitorPublication): boolean {
-  const v = r.verifiedTarget;
-  if (v.kind === "skill-activation")
-    return (
-      r.version === 2 &&
-      r.action === "activate_skill" &&
-      !!v.skill &&
-      !v.provider &&
-      r.target === "mikka-builtin:run-report" &&
-      ["preview", "production"].includes(r.targetEnvironment)
-    );
-  if (v.kind === "local-artifact")
-    return r.action === "deploy_preview" && !v.provider;
-  if (!v.provider || r.version !== 2) return false;
-  return (
-    (r.action === "deploy_production" &&
-      v.kind === "production-deployment" &&
-      r.targetEnvironment === "production" &&
-      v.provider.environment === "production") ||
-    (r.action === "deploy_preview" &&
-      v.kind === "preview-deployment" &&
-      r.targetEnvironment === "preview" &&
-      v.provider.environment === "preview")
-  );
+  return evaluateMonitorPublicationSupported(r);
 }

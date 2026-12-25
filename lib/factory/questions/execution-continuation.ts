@@ -106,6 +106,41 @@ type QuestionNativeContinuation = QuestionExecutionContinuation & {
   sourceUnclaimed: boolean
 }
 
+function matchesContinuationReceipt(
+  scope: Scope,
+  stage: 'execute' | 'spec',
+  row: Record<string, any>,
+  q: Question,
+  answer: NonNullable<ReturnType<typeof verifiedAnswer>>,
+): QuestionExecutionContinuation['kind'] | null {
+  const saved = row.result?.task
+  const linkMatches = (value: Record<string, unknown> | null) => value?.questionId === q.id && value.originRunId === q.originRunId &&
+    value.originSessionId === q.originSessionId && value.requireSessionResume === true
+  if (!linkMatches(row.childContinuation) || row.request?.userId !== scope.userId ||
+    row.result?.questionId !== q.id || row.result.continuationRunId !== row.childRunId ||
+    row.result.originRunId !== q.originRunId || row.result.originSessionId !== q.originSessionId ||
+    saved?.id !== scope.id || saved.userId !== scope.userId || saved.issueId !== scope.issueId || saved.botId !== scope.botId ||
+    saved.sourceEventId !== scope.sourceEventId || saved.attemptId !== row.childAttemptId || saved.stage !== stage ||
+    saved.status !== 'running' || saved.candidateId !== null || !Number.isInteger(saved.revision)) return null
+  const kind = row.request.kind as QuestionExecutionContinuation['kind']
+  if (kind === 'question_resume') {
+    if (row.eventId !== factoryEventId('question-resume', answer.answerId) || row.request.source !== q.answerSource ||
+      questionFingerprint(row.request.input) !== questionFingerprint(answer) ||
+      row.result.answerId !== answer.answerId || row.result.answerFingerprint !== q.answerFingerprint ||
+      row.result.originAttemptId !== q.attemptId || saved.revision <= answer.reference.binding.revision) return null
+  } else {
+    const parsed = questionRecoverySchema.safeParse(row.request.input)
+    if (!parsed.success || !linkMatches(row.sourceContinuation)) return null
+    const recovery = parsed.data, reference = recovery.reference
+    if (row.eventId !== factoryEventId('question-recover', recovery.requestId) ||
+      recovery.expectedFailedRunId !== row.sourceRunId || row.result.historyRunId !== row.sourceRunId ||
+      reference.questionId !== q.id || reference.originRunId !== q.originRunId || reference.originSessionId !== q.originSessionId ||
+      reference.questionRevision > q.revision || reference.binding.taskId !== scope.id || reference.binding.issueId !== scope.issueId ||
+      reference.binding.attemptId !== row.sourceAttemptId || reference.binding.candidateId !== null || saved.revision <= reference.binding.revision) return null
+  }
+  return kind
+}
+
 async function readQuestionContinuation(tx: Query, scope: Scope, continuationAttemptId: string,
   stage: 'execute' | 'spec', seen = new Set<string>()): Promise<QuestionNativeContinuation | null> {
   if (seen.has(continuationAttemptId) || seen.size >= 32) return null
@@ -188,31 +223,8 @@ async function readQuestionContinuation(tx: Query, scope: Scope, continuationAtt
   for (const run of [{ id: row.childRunId, botId: row.childBotId }, { id: row.sourceRunId, botId: row.sourceBotId }, { id: q.originRunId, botId: row.originBotId }])
     if (!(await factoryRunBotMatches(tx, scope, run))) return null
   const answer = verifiedAnswer(q, scope, row.ownerEventMatches)
-  const saved = row.result?.task
-  const linkMatches = (value: Record<string, unknown> | null) => value?.questionId === q.id && value.originRunId === q.originRunId &&
-    value.originSessionId === q.originSessionId && value.requireSessionResume === true
-  if (!answer || !linkMatches(row.childContinuation) || row.request?.userId !== scope.userId ||
-    row.result?.questionId !== q.id || row.result.continuationRunId !== row.childRunId ||
-    row.result.originRunId !== q.originRunId || row.result.originSessionId !== q.originSessionId ||
-    saved?.id !== scope.id || saved.userId !== scope.userId || saved.issueId !== scope.issueId || saved.botId !== scope.botId ||
-    saved.sourceEventId !== scope.sourceEventId || saved.attemptId !== row.childAttemptId || saved.stage !== stage ||
-    saved.status !== 'running' || saved.candidateId !== null || !Number.isInteger(saved.revision)) return null
-  const kind = row.request.kind as QuestionExecutionContinuation['kind']
-  if (kind === 'question_resume') {
-    if (row.eventId !== factoryEventId('question-resume', answer.answerId) || row.request.source !== q.answerSource ||
-      questionFingerprint(row.request.input) !== questionFingerprint(answer) ||
-      row.result.answerId !== answer.answerId || row.result.answerFingerprint !== q.answerFingerprint ||
-      row.result.originAttemptId !== q.attemptId || saved.revision <= answer.reference.binding.revision) return null
-  } else {
-    const parsed = questionRecoverySchema.safeParse(row.request.input)
-    if (!parsed.success || !linkMatches(row.sourceContinuation)) return null
-    const recovery = parsed.data, reference = recovery.reference
-    if (row.eventId !== factoryEventId('question-recover', recovery.requestId) ||
-      recovery.expectedFailedRunId !== row.sourceRunId || row.result.historyRunId !== row.sourceRunId ||
-      reference.questionId !== q.id || reference.originRunId !== q.originRunId || reference.originSessionId !== q.originSessionId ||
-      reference.questionRevision > q.revision || reference.binding.taskId !== scope.id || reference.binding.issueId !== scope.issueId ||
-      reference.binding.attemptId !== row.sourceAttemptId || reference.binding.candidateId !== null || saved.revision <= reference.binding.revision) return null
-  }
+  const kind = answer ? matchesContinuationReceipt(scope, stage, row, q, answer) : null
+  if (!answer || !kind) return null
   let historyRunId = row.sourceRunId as string
   if (row.sourceUnclaimed) {
     // A never-claimed plan has no native history of its own. Its earlier host
