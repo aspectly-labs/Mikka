@@ -1,7 +1,10 @@
 import { withConversationWorkspace } from './conversation-workspace'
 import { conversationTargetInput, type ConversationTarget } from './conversation-directory-input'
 import type { ConversationOrganizationChange } from './conversation-organization'
-import type { ThreadQueryable as RunChainQueryable } from './threads/read'
+
+interface StandaloneQueryable {
+  query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>
+}
 
 const ownerScope = `c.id=$1 AND c."createdBy"=$2 AND c."workspaceId"=$3
   AND c.kind='group' AND c."creationPurpose"='conversation'
@@ -9,7 +12,7 @@ const ownerScope = `c.id=$1 AND c."createdBy"=$2 AND c."workspaceId"=$3
     AND m."memberType"='user' AND m."memberId"=$2 AND m."leftAt" IS NULL)`
 
 /** Resolve released, untyped addresses in one statement against both owner-scoped identities. */
-export async function resolveConversationTarget(database: RunChainQueryable, target: ConversationTarget, owner: string, workspace: string) {
+export async function resolveConversationTarget(database: StandaloneQueryable, target: ConversationTarget, owner: string, workspace: string) {
   const parsed = conversationTargetInput.safeParse(target)
   if (!parsed.success) return null
   if (typeof parsed.data !== 'string') return parsed.data
@@ -22,7 +25,7 @@ export async function resolveConversationTarget(database: RunChainQueryable, tar
   })
 }
 
-export async function standaloneOrganization(database: RunChainQueryable, id: string, owner: string, workspace: string, change?: ConversationOrganizationChange) {
+export async function standaloneOrganization(database: StandaloneQueryable, id: string, owner: string, workspace: string, change?: ConversationOrganizationChange) {
   return withConversationWorkspace(owner, workspace, async () => {
     const keys = [id, owner, workspace]
     if (change) {
@@ -37,14 +40,14 @@ export async function standaloneOrganization(database: RunChainQueryable, id: st
   })
 }
 
-export async function renameStandalone(database: RunChainQueryable, id: string, owner: string, workspace: string, title: string) {
+export async function renameStandalone(database: StandaloneQueryable, id: string, owner: string, workspace: string, title: string) {
   return await withConversationWorkspace(owner, workspace, async () => {
     const { rows } = await database.query('UPDATE conversations c SET title=$4 WHERE ' + ownerScope + ' RETURNING c.title', [id, owner, workspace, title])
     return rows[0]?.title as string | undefined
   }) ?? undefined
 }
 
-export async function regenerateStandalone(database: RunChainQueryable, id: string, owner: string, workspace: string,
+export async function regenerateStandalone(database: StandaloneQueryable, id: string, owner: string, workspace: string,
   generate: (owner: string, content: {title: string; body: string}, workspace: string) => Promise<string | null>) {
   const keys = [id, owner, workspace]
   const snapshot = await withConversationWorkspace(owner, workspace, () => database.query(`SELECT c.title,c.xmin::text AS version,

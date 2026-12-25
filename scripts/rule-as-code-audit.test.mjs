@@ -217,13 +217,15 @@ test('rejects invalid cross-repo refs and missing primitive layers', t => {
   const { root, write } = createFixture(t)
   const stripped = readFileSync(join(root, PRIMITIVES_DOC), 'utf8')
     .replace('### Layer 5: SQL\n', '')
-    .concat('\nBad cross-repo: `mikka-cloud/` and `mikka-hosted-ui/../secret.ts`.\n')
+    .concat('\nActive frontend: `Mikka-frontend/scripts/rules.mjs`. Bad cross-repo: `mikka-cloud/`, `Mikka-frontend/`, and `mikka-hosted-ui/../secret.ts`.\n')
   write(PRIMITIVES_DOC, stripped)
 
   const result = auditPrimitivesMap(root, { 'check:rule-as-code': 'ok' })
   const rules = result.findings.map(f => `${f.rule}:${f.target}`)
+  assert.ok(result.crossRepoRefs.includes('Mikka-frontend/scripts/rules.mjs'), JSON.stringify(result.crossRepoRefs))
   assert.ok(rules.includes('rule-as-code/missing-primitive-layer:Layer 5'), JSON.stringify(rules))
   assert.ok(rules.includes('rule-as-code/invalid-cross-repo-ref:mikka-cloud/'), JSON.stringify(rules))
+  assert.ok(rules.includes('rule-as-code/invalid-cross-repo-ref:Mikka-frontend/'), JSON.stringify(rules))
   assert.ok(rules.includes('rule-as-code/invalid-cross-repo-ref:mikka-hosted-ui/../secret.ts'), JSON.stringify(rules))
 })
 
