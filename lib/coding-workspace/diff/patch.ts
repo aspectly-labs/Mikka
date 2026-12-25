@@ -31,7 +31,10 @@ export function sourceText(bytes: Buffer | null, objectId: string | null, mask: 
     throw new WorkspaceReviewError('workspace_snapshot_unavailable')
   let text: string
   try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
-  catch { return null }
+  catch {
+    // boundary-fallback: non-UTF-8 git blob bytes fail fatal TextDecoder and classify as binary (null)
+    return null
+  }
   if (text.includes('\0')) return null
   // Check the complete before/after source, before +/- hunk prefixes split a
   // multiline value or a range omits it. Neither proof is retained or returned.

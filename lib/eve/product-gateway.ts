@@ -48,7 +48,11 @@ async function boundedBody(request: Request) {
     }
     try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
     catch (error) { throw new Error('validationGeneric', { cause: error }) }
-  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
+  } finally {
+    // boundary-fallback: best-effort request stream cancel in finally before releasing reader lock
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
 }
 
 /** Product tools must run in the Mikka host's Workflow world, not eve's independent world. */

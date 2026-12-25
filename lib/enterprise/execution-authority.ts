@@ -26,7 +26,7 @@ async function workflowRuntime(): Promise<Runtime | undefined> {
     return run.workflowRunId && run.workflowName && step.stepId
       ? { workflowRunId: run.workflowRunId, workflowName: run.workflowName, stepId: step.stepId } : undefined
   } catch {
-    // A step called as an ordinary function has no SDK execution authority.
+    // boundary-fallback: Workflow SDK metadata getters throw outside an active workflow step; fail closed to undefined
     return undefined
   }
 }

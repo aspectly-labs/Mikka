@@ -21,14 +21,16 @@ export function internalEveScope(header: string | null, now = Date.now()): EveSc
   const [payload, signature, extra] = header.slice(11).split('.')
   if (!payload || !signature || extra) return null
   const expected = createHmac('sha256', hostKey()).update('mikka:eve:v1:' + payload).digest()
-  let actual: Buffer
-  try { actual = Buffer.from(signature, 'base64url') } catch { return null }
+  const actual = Buffer.from(signature, 'base64url')
   if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return null
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString())
     if (!Number.isFinite(parsed.expires) || parsed.expires <= now || parsed.expires > now + maxRemainingMs) return null
     return eveScopeSchema.parse(parsed)
-  } catch { return null }
+  } catch {
+    // boundary-fallback: malformed JSON or invalid EveScope payload in bearer token fails closed to null
+    return null
+  }
 }
 
 /** Cloudflare carries the existing Eve principal through private service bindings.
@@ -45,7 +47,10 @@ export function internalEveRequestScope(request: Request): EveScope | null {
     try {
       const parsed = eveScopeSchema.safeParse(JSON.parse(request.headers.get('x-mikka-eve-binding-scope') ?? 'null'))
       return parsed.success ? parsed.data : null
-    } catch { return null }
+    } catch {
+      // boundary-fallback: malformed JSON in x-mikka-eve-binding-scope header fails closed to null
+      return null
+    }
   }
   return internalEveScope(request.headers.get('authorization'))
 }
@@ -80,12 +85,9 @@ export async function authenticateEveRequest(request: Request, readExpectation?:
   }
   if (request.method !== 'GET' && request.method !== 'HEAD' && !request.headers.has('authorization')) {
     if (request.headers.get('sec-fetch-site') === 'cross-site') return null
-    let origin:string, expected:string
-    try {
-      origin = new URL(request.headers.get('origin') ?? '').origin
-      expected = new URL(readEnv('BETTER_AUTH_URL') ?? readEnv('MIKKA_APP_ORIGIN') ?? DEFAULT_LOCAL_APP_ORIGIN).origin
-    } catch { return null }
-    if (origin !== expected) return null
+    const origin = URL.parse(request.headers.get('origin') ?? '')?.origin
+    const expected = URL.parse(readEnv('BETTER_AUTH_URL') ?? readEnv('MIKKA_APP_ORIGIN') ?? DEFAULT_LOCAL_APP_ORIGIN)?.origin
+    if (!origin || !expected || origin !== expected) return null
   }
   const { auth } = await import('../api-auth')
   const credentials = new Headers(request.headers)

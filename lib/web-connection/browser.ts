@@ -23,7 +23,9 @@ export function installWebServerTransport(target: Window) {
   if (!canonicalWebServer(appUrl)) return
   const original = target.fetch.bind(target)
   let storage: Storage | undefined, sessionStorage: Storage | undefined
-  try { storage = target.localStorage; sessionStorage = target.sessionStorage } catch { /* Browser storage can be denied. */ }
+  try { storage = target.localStorage; sessionStorage = target.sessionStorage } catch {
+    // boundary-fallback: browser storage getters throw SecurityError when cookies/storage are blocked; fall back to memory-only
+  }
   directory = new WebServerDirectory({ appUrl, fetch: original, storage, sessionStorage, onChange: async () => {
     clearWebServerAssets()
     clearChatDrafts()
@@ -84,7 +86,9 @@ export async function signInToServer(server: string, probe = false): Promise<voi
       try {
         channel = new BroadcastChannel(`mikka.web.handoff:${begin.state}`)
         channel.onmessage = event => { if (event.origin === window.location.origin) consume(event.data) }
-      } catch { /* postMessage remains available where BroadcastChannel is denied. */ }
+      } catch {
+        // boundary-fallback: BroadcastChannel may be unavailable or blocked; window.postMessage handoff remains active
+      }
       popup.location.replace(begin.signInUrl)
     })
   } finally { popup.close() }

@@ -156,7 +156,9 @@ async function finishEnterpriseAuthentication(ctx: EnterpriseAuthenticationConte
     } catch (error) {
       ctx.context.responseHeaders?.delete('set-cookie')
       ctx.context.newSession = null
-      try { await ctx.context.internalAdapter.deleteSession(session.session.token) } catch { /* Withhold the bearer even if a database outage prevents cleanup. */ }
+      try { await ctx.context.internalAdapter.deleteSession(session.session.token) } catch {
+        // boundary-fallback: preserve primary auth-sync error and withhold bearer cookie even if DB outage blocks session cleanup
+      }
       throw error // The outer handler records safe cause fields and withholds the HTTP result.
     }
     return

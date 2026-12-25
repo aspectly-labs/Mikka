@@ -57,7 +57,9 @@ function recordReceiptFailure(error:unknown,phase:'claim'|'finish') {
       ...(failure.constraint&&receiptConstraints.has(failure.constraint)?{'mikka.error.detail':failure.constraint}:{}),
     })
     span?.setStatus({code:SpanStatusCode.ERROR})
-  }catch{/* Diagnostics never replace the original receipt failure. */}
+  } catch {
+    // boundary-fallback: OTel span error diagnostics must never mask the original receipt failure
+  }
 }
 
 /** Product notifications consume a committed native root projection, never run

@@ -81,11 +81,18 @@ export function relayTerminal(response: Response, onEnded: () => Promise<void>, 
         controller.enqueue(value.value)
       } catch {
         if (!cancelled) controller.close()
+        // boundary-fallback: best-effort upstream terminal reader cancel after stream read error
         await reader.cancel().catch(() => undefined)
         reader.releaseLock()
       }
     },
-    async cancel() { cancelled = true; abort.abort(); await reader.cancel().catch(() => undefined); reader.releaseLock() },
+    async cancel() {
+      cancelled = true
+      abort.abort()
+      // boundary-fallback: best-effort upstream terminal reader cancel when downstream client disconnects
+      await reader.cancel().catch(() => undefined)
+      reader.releaseLock()
+    },
   })
 }
 
@@ -119,6 +126,7 @@ export function reviewTerminalHandlers(deps: Dependencies = runtime) {
       // A concurrent reconnect can reuse this lease. Persist its fence before
       // cleanup even when this request did not issue a ticket; only a remote
       // close ACK can delete it. Unknown results remain pending and bounded.
+      // boundary-fallback: best-effort terminal lease revocation on stream setup failure; bounded lease still expires
       if (opened) await deps.revoke(opened.scope, { kind: 'terminal', id: opened.lease.id }).catch(() => undefined)
       return failure(error)
     }

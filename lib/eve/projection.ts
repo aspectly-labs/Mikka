@@ -47,7 +47,7 @@ export async function stoppedTurnDisplay(reader:ReturnType<typeof sessions.attac
         if (event.data.interrupted) interrupted = true
       }
     } catch {
-      // Open a fresh bounded reader once. A partially read attempt never contributes duplicate text.
+      // boundary-fallback: transient stream read or timeout retries once on a fresh reader; failure warns below without blocking Stop
     }
   }
   // A failed display read must not prevent the product from recording Stop and releasing its lease.

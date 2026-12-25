@@ -32,7 +32,10 @@ export function validateWorkspaceReceipt(request: WorkspaceReadRequest, identity
     const bytes = Buffer.from(file.base64, 'base64')
     if (bytes.toString('base64') !== file.base64) return null
     let text: string
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return null }
+    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch {
+      // boundary-fallback: untrusted device receipt bytes failed fatal UTF-8 decoding; reject receipt as null
+      return null
+    }
     if (text.includes('\0')) return null
     if (mask(text) !== text) blocked = true
     sources.set(file.path, { bytes, text, hash: createHash('sha256').update(bytes).digest('hex') })

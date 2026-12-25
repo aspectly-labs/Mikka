@@ -103,6 +103,7 @@ async function acquireFence(fence: UnitFence, caller: DeviceAuthority, base: Poo
       await client.query(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='${fenceIdleInTransaction.seconds}s'`)
       const result = await client.query('SELECT id FROM device_tokens WHERE id=$1 AND "userId"=$2 AND "revokedAt" IS NULL AND ("expiresAt" IS NULL OR "expiresAt">clock_timestamp()) FOR SHARE', [caller.tokenId, caller.userId])
       if (!result.rowCount) {
+        // boundary-fallback: preserve DeviceAuthorityRevoked if PostgreSQL connection closed before ROLLBACK
         await client.query('ROLLBACK').catch(() => undefined)
         drop(false)
         throw new DeviceAuthorityRevoked()
@@ -119,6 +120,7 @@ async function acquireFence(fence: UnitFence, caller: DeviceAuthority, base: Poo
 
 async function releaseFence(fence: UnitFence) {
   if (fence.idle) { clearTimeout(fence.idle); fence.idle = null }
+  // boundary-fallback: wait for in-flight acquisition to settle during teardown without duplicating its rejection
   if (fence.acquiring) await fence.acquiring.catch(() => undefined)
   const client = fence.client
   fence.client = null

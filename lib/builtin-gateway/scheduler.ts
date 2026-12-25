@@ -6,11 +6,9 @@ type Environment = Readonly<Record<string, string | undefined>>
 
 export function schedulerConfig(env: Environment = runtimeEnv()) {
   if (env.MIKKA_EXTERNAL_CRON === '1' || isCloudEdition(env) || env.VERCEL || !env.BETTER_AUTH_URL || !env.CRON_SECRET) return null
-  try {
-    const url = new URL(env.BETTER_AUTH_URL)
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return null
-    return { MIKKA_URL: `${url.origin}/mikka`, CRON_SECRET: env.CRON_SECRET }
-  } catch { return null }
+  const url = URL.parse(env.BETTER_AUTH_URL)
+  if (!url || !['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.pathname !== '/' || url.search || url.hash) return null
+  return { MIKKA_URL: `${url.origin}/mikka`, CRON_SECRET: env.CRON_SECRET }
 }
 
 /** Provides a quarter-hour tick on self-hosted installations. Existing due-timer work remains

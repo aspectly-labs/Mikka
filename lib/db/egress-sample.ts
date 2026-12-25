@@ -14,7 +14,7 @@ export const SAMPLE_RATE = 0.01
 /** Rare large reads must not disappear between random samples during an incident. */
 export const LARGE_RESULT_BYTES = 64 * 1024
 
-const sampling = () => { try { return deploymentSwitch('dbEgressSample') } catch { return false } }
+const sampling = () => deploymentSwitch('dbEgressSample')
 
 export type DbSample = { level: 'info'; msg: 'db_sample'; timestamp: string; sampleRate: number; route: string | null; command: string; tables: string[]; statement: string; rows: number; bytes: number }
 
@@ -70,7 +70,9 @@ export function sampleClient(client: PoolClient, on: () => boolean = sampling, r
           // its bytes by 100 as it does with randomly selected small results.
           sink(JSON.stringify({ ...sample, sampleRate: 1 }))
         } else if (selected) sink(JSON.stringify(sample))
-      } catch { /* sampling never breaks a query */ }
+      } catch {
+        // boundary-fallback: diagnostic egress sampling and JSON serialization must never break a database query
+      }
     }
     const callback = args.at(-1)
     if (typeof callback === 'function') {

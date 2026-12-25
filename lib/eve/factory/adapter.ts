@@ -332,6 +332,7 @@ export async function driveEveFactoryStage(runId: string) {
     body: JSON.stringify({ runId }), signal: AbortSignal.timeout(30_000),
   })
   if (!response.ok) {
+    // boundary-fallback: non-JSON error body from Eve factory-attempts endpoint degrades to default FactoryError code
     const body = await response.json().catch(() => null) as { code?: string } | null
     throw new FactoryError(typeof body?.code === 'string' ? body.code : 'eveFactorySessionUnavailable')
   }

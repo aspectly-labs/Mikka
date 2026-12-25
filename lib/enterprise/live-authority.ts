@@ -185,7 +185,9 @@ export async function drainLiveRevocations(filter: RevokeFilter = {}, force = tr
   // capability is already revoked; duplicate controls are idempotent.
   for (let start = 0; start < rows.length; start += 4) await Promise.all(rows.slice(start, start + 4).map(async row => {
     let acknowledged = false
-    try { acknowledged = await deliver(row.channel) } catch { /* keep the durable retry */ }
+    try { acknowledged = await deliver(row.channel) } catch {
+      // boundary-fallback: network or gateway revocation failure leaves row unacknowledged for durable retry
+    }
     if (!acknowledged) { failed++; return }
     await pool.query('update enterprise_live_capabilities set "deliveredAt"=now() where channel=$1 and "revokedAt" is not null and "deliveredAt" is null', [row.channel])
     delivered++

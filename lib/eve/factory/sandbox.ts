@@ -66,6 +66,7 @@ export function createEveFactorySandboxProvider() {
       const settled = state ?? held?.state ?? null
       live.delete(ctx.session.id)
       if (!settled) {
+        // boundary-fallback: best-effort sandbox connection close during session teardown
         if (held?.connection.close) await held.connection.close().catch(() => {})
         return
       }
@@ -88,15 +89,19 @@ export function createEveFactorySandboxProvider() {
           if (evidenceInput) {
             const host = await captureEveFactoryHostEvidence(held.connection as never, {
               branch: evidenceInput.branch, verifyCommand: evidenceInput.verifyCommand,
-            }).catch(() => null)
-            if (host) await pool.query(
+            })
+            await pool.query(
               `UPDATE factory_attempts SET output = output || $3::jsonb WHERE id=$1 AND "runId"=$2`,
               [evidenceInput.attemptId, settled.runId, JSON.stringify({ eveFactoryHost: host })],
             )
           }
         }
-      } catch { /* capture is best-effort; settlement degrades honestly */ }
+      } catch {
+        // boundary-fallback: session-end host evidence capture is best-effort so machine close and release always run
+      }
+      // boundary-fallback: best-effort sandbox connection close so releaseEveFactoryMachine always runs
       if (held?.connection.close) await held.connection.close().catch(() => {})
+      // boundary-fallback: best-effort machine park on session end; recovery timer reconciles unparked machines
       await releaseEveFactoryMachine(pool, { userId: settled.ownerId, workspaceId: settled.workspaceId }, settled.runId, settled.operationId).catch(() => {})
     },
   }

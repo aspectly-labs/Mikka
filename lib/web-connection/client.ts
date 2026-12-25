@@ -20,7 +20,10 @@ const workspaceActions = new Set(['workspace.switchWorkspace', 'workspace.create
 async function selectsWorkspace(request: Request, path: string) {
   if (path !== '/api/desktop/rpc' || request.method !== 'POST') return false
   try { return workspaceActions.has((await request.clone().json())?.action) }
-  catch { return false } // The RPC handler owns malformed-body rejection.
+  catch {
+    // boundary-fallback: malformed JSON request body degrades to false; RPC handler owns rejection
+    return false
+  }
 }
 
 export class WebConnectionError extends Error {
@@ -72,14 +75,22 @@ export class WebServerDirectory {
       }
       if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
       else if (sessions?.version === 1 && this.servers.has(sessions.expiredServer)) this.expiredServer = sessions.expiredServer
-    } catch { /* A malformed directory cannot select an origin or invent authority. */ }
+    } catch {
+      // boundary-fallback: malformed or denied browser storage cannot select an origin or invent authority
+    }
   }
   private persist() {
-    try { this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()], cloudUsers: [...this.cloudUsers] })) } catch { /* Memory remains usable when storage is unavailable. */ }
+    try {
+      this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()], cloudUsers: [...this.cloudUsers] }))
+    } catch {
+      // boundary-fallback: localStorage write may fail under quota or privacy restrictions; in-memory directory stays usable
+    }
     try {
       if (this.credentials.size || this.expiredServer) this.options.sessionStorage?.setItem(sessionKey, JSON.stringify({ version: 1, credentials: [...this.credentials.values()], active: this.activeId, expiredServer: this.expiredServer }))
       else this.options.sessionStorage?.removeItem(sessionKey)
-    } catch { /* Credentials never fall back to persistent directory storage. */ }
+    } catch {
+      // boundary-fallback: sessionStorage write may fail under quota or privacy restrictions; never fall back to localStorage
+    }
   }
   private validCredential(value: unknown, pendingServer?: string): value is Credential {
     if (!value || typeof value !== 'object') return false
@@ -188,10 +199,12 @@ export class WebServerDirectory {
     const account = { token: value.token, user: value.user, session: value.session, server: pending.server.url }
     if (!this.validCredential(account, pending.server.url)) throw new WebConnectionError('web_connection_session_invalid')
     if (pending.version !== this.generation || !this.servers.has(account.server)) {
+      // boundary-fallback: best-effort remote token revoke before throwing web_connection_session_changed
       await this.revoke(account).catch(() => {})
       throw new WebConnectionError('web_connection_session_changed')
     }
     if (this.conflicts(account.server, account.user.id)) {
+      // boundary-fallback: best-effort remote token revoke before throwing web_connection_account_conflict
       await this.revoke(account).catch(() => {})
       throw new WebConnectionError('web_connection_account_conflict')
     }

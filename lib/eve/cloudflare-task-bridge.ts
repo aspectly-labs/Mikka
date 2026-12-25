@@ -76,6 +76,7 @@ const binding:TaskWorkspaceBinding={
         })
       }
       const done=Promise.resolve(proc.handle.wait()).finally(()=>{settled=true;release()})
+      // boundary-fallback: prevent unhandled rejection if spawned process exits before caller awaits handle.wait()
       void done.catch(()=>{})
       return {pid:proc.pid,stdout:follow(proc.stdout),stderr:follow(proc.stderr),...(proc.stdin?{stdin:proc.stdin}:{}),
         handle:{wait:()=>done,kill:async()=>{await proc.handle.kill()}}}
@@ -162,9 +163,13 @@ export async function captureOwnedCloudflareTaskWorkspace(pool: Pool, actor: Tas
     }
     const reader = checkedWorkspaceStream(await read(), receipt, mask).getReader()
     try { while (!(await reader.read()).done) { /* verify the sealed source first */ } }
-    finally { await reader.cancel().catch(() => undefined) }
+    finally {
+      // boundary-fallback: best-effort archive verification stream cancel in finally
+      await reader.cancel().catch(() => undefined)
+    }
     return { manifest: { id, ...receipt }, stream: await read(), dispose }
   } catch (error) {
+    // boundary-fallback: preserve primary capture error if best-effort archive delete fails
     await dispose().catch(() => undefined)
     throw error
   }

@@ -32,45 +32,37 @@ type Source = { scope: ReviewScope; row: SourceRow; active: boolean; number: num
 type SnapshotRow = TaskSummaryFacts & { taskId: string; snapshot: unknown | null; files: number; additions: number; deletions: number;
   complete: boolean; observation: unknown | null; maskPolicy: string | null; viewerMaskPolicy: string | null }
 
-/** Task cards read live PR metadata in bounded batches, while working and
- * checkpoint evidence stays local. No diff, daemon or logs are fetched.
- * Full review reads and every action still obtain their own current lease. */
-export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly string[], workspaceId?: string): Promise<Map<string, TaskReviewSummary>> {
-  const result = new Map<string, TaskReviewSummary>()
-  const wanted = [...new Set(taskIds)].filter(id => z.uuid().safeParse(id).success)
-  if (!wanted.length) return result
-  const userId = typeof reader === 'string' ? reader : reader.id, acting = actingContext.getStore()
-  const token = typeof reader === 'string' ? (acting?.userId === userId ? acting.tokenWorkspaceId : undefined) : reader[tokenWorkspace]
-  const selectedWorkspace = token ?? workspaceId
-  const scopedReader: IssueReader = selectedWorkspace ? { id: userId, [tokenWorkspace]: selectedWorkspace, [enterprisePrincipal]: typeof reader === 'string' ? undefined : reader[enterprisePrincipal] } : reader
-  const tasks = await issuesForUser(scopedReader, wanted, false, undefined, { withoutBody: true })
-  if (!tasks.size) return result
-  const sourceQuery = `SELECT i.id AS "taskId",i."userId" AS "ownerId",r.id AS "runId",r.status,
-    r."stopRequestedAt" IS NOT NULL AS stopped,r."deviceRepoId",coalesce(b."repoId",p.id) AS "repoId",
-    coalesce(b."repositoryKey",p."repoPath") AS "repositoryKey",p."remoteUrl",coalesce(b.count,0)::int AS bindings,
-    coalesce(b."workspaceId"::text,r."agentDefinition"#>>'{executionIdentity,workspaceId}',
-      r."agentDefinition"#>>'{repositoryAdmission,workspaceId}',m."workspaceId"::text) AS "workspaceId",
-    r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
-    r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",m."workspaceId"::text AS "machineWorkspace",
-    r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",pub."remoteKey" AS "publicationKey",
-    CASE WHEN pub.status='published' THEN pub."pullRequest" END AS publication,pub.branch,
-    coalesce(m.state='ended' AND m."sandboxId" IS NULL,false) AS reclaimed,coalesce(c.candidates,'[]'::jsonb) AS candidates
-    FROM issues i JOIN LATERAL (
-      SELECT r.* FROM agent_runs r JOIN agents a ON a.id=r."agentId" WHERE r."issueId"=i.id AND r."userId"=i."userId"
-        AND ${currentTaskThreadRunSql}
-      ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1
-    ) r ON true LEFT JOIN LATERAL (
-      SELECT (array_agg("repoId"))[1] AS "repoId",(array_agg("workspaceId"))[1] AS "workspaceId",
-        (array_agg("repositoryKey"))[1] AS "repositoryKey",count(*) AS count
-      FROM coding_workspace_bindings WHERE "runId"=r.id AND "ownerId"=i."userId"
-    ) b ON true LEFT JOIN device_repos p ON p.id=r."deviceRepoId" AND p."userId"=r."userId" AND p."deviceId"=r."deviceId"
-    LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId"
-    LEFT JOIN run_publications pub ON pub."runId"=r.id AND pub."userId"=r."userId" AND pub."issueId"=i.id
-    LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('taskId',c."taskId",'candidateId',c.id,'producerRunId',c."runId",
-      'sha',c.sha,'kind',c.kind,'repository',c.repository,'skill',EXISTS(SELECT 1 FROM improvement_skill_candidates sc WHERE sc."candidateId"=c.id))) AS candidates
-      FROM factory_candidates c JOIN factory_tasks t ON t.id=c."taskId" AND t."issueId"=i.id AND t."userId"=i."userId" WHERE c."runId"=r.id
-    ) c ON true WHERE i.id=ANY($1::uuid[])`
-  const { rows } = await pool.query<SourceRow>(sourceQuery, [[...tasks.keys()]])
+const SOURCE_QUERY = `SELECT i.id AS "taskId",i."userId" AS "ownerId",r.id AS "runId",r.status,
+  r."stopRequestedAt" IS NOT NULL AS stopped,r."deviceRepoId",coalesce(b."repoId",p.id) AS "repoId",
+  coalesce(b."repositoryKey",p."repoPath") AS "repositoryKey",p."remoteUrl",coalesce(b.count,0)::int AS bindings,
+  coalesce(b."workspaceId"::text,r."agentDefinition"#>>'{executionIdentity,workspaceId}',
+    r."agentDefinition"#>>'{repositoryAdmission,workspaceId}',m."workspaceId"::text) AS "workspaceId",
+  r."agentDefinition"#>>'{executionIdentity,workspaceId}' AS "frozenWorkspace",
+  r."agentDefinition"#>>'{repositoryAdmission,workspaceId}' AS "admissionWorkspace",m."workspaceId"::text AS "machineWorkspace",
+  r."agentDefinition"#>>'{repositoryAdmission,remoteKey}' AS "frozenKey",pub."remoteKey" AS "publicationKey",
+  CASE WHEN pub.status='published' THEN pub."pullRequest" END AS publication,pub.branch,
+  coalesce(m.state='ended' AND m."sandboxId" IS NULL,false) AS reclaimed,coalesce(c.candidates,'[]'::jsonb) AS candidates
+  FROM issues i JOIN LATERAL (
+    SELECT r.* FROM agent_runs r JOIN agents a ON a.id=r."agentId" WHERE r."issueId"=i.id AND r."userId"=i."userId"
+      AND ${currentTaskThreadRunSql}
+    ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1
+  ) r ON true LEFT JOIN LATERAL (
+    SELECT (array_agg("repoId"))[1] AS "repoId",(array_agg("workspaceId"))[1] AS "workspaceId",
+      (array_agg("repositoryKey"))[1] AS "repositoryKey",count(*) AS count
+    FROM coding_workspace_bindings WHERE "runId"=r.id AND "ownerId"=i."userId"
+  ) b ON true LEFT JOIN device_repos p ON p.id=r."deviceRepoId" AND p."userId"=r."userId" AND p."deviceId"=r."deviceId"
+  LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId"
+  LEFT JOIN run_publications pub ON pub."runId"=r.id AND pub."userId"=r."userId" AND pub."issueId"=i.id
+  LEFT JOIN LATERAL (SELECT jsonb_agg(jsonb_build_object('taskId',c."taskId",'candidateId',c.id,'producerRunId',c."runId",
+    'sha',c.sha,'kind',c.kind,'repository',c.repository,'skill',EXISTS(SELECT 1 FROM improvement_skill_candidates sc WHERE sc."candidateId"=c.id))) AS candidates
+    FROM factory_candidates c JOIN factory_tasks t ON t.id=c."taskId" AND t."issueId"=i.id AND t."userId"=i."userId" WHERE c."runId"=r.id
+  ) c ON true WHERE i.id=ANY($1::uuid[])`
+
+function buildReviewSources(
+  rows: SourceRow[],
+  tasks: Map<string, { userId: string }>,
+  selectedWorkspace: string | undefined,
+): Map<string, Source> {
   const sources = new Map<string, Source>()
   for (const row of rows) {
     if (tasks.get(row.taskId)?.userId !== row.ownerId || !row.repoId || !row.repositoryKey || !z.uuid().safeParse(row.workspaceId).success
@@ -95,7 +87,98 @@ export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly
     }
     sources.set(row.taskId, { scope, row, number, factory, active: !row.stopped && UNFINISHED_RUN_STATUSES.some(status => status === row.status) })
   }
-  if (!sources.size) return result
+  return sources
+}
+
+async function projectTaskSummaries(
+  snapshots: SnapshotRow[],
+  sources: Map<string, Source>,
+  pulls: Map<string, GitHubPullSummary>,
+  userId: string,
+  hasToken: boolean,
+): Promise<Map<string, TaskReviewSummary>> {
+  const result = new Map<string, TaskReviewSummary>()
+  const masks = new Map<string, Promise<Masker>>()
+  const maskFor = (workspaceId: string, ownerId: string) => {
+    const key = JSON.stringify([workspaceId, ownerId])
+    if (!masks.has(key)) masks.set(key, secretMaskerFor({ workspaceId, ownerId }))
+    return masks.get(key)!
+  }
+  for (const row of snapshots) {
+    const source = sources.get(row.taskId)!, { scope } = source
+    const currentPull = pulls.get(row.taskId)
+    // A failed live read must not turn retained PR evidence back into status.
+    // Other repositories and non-PR working/checkpoint rows remain usable.
+    if (source.number !== null && !currentPull) continue
+    const pair = await Promise.all([maskFor(scope.identity.workspaceId, scope.identity.ownerId), maskFor(scope.identity.workspaceId, userId)])
+    const parsed = row.snapshot ? diffSnapshot.safeParse(row.snapshot) : null
+    if (parsed && (!parsed.success || !isDeepStrictEqual(parsed.data.identity, scope.identity) || parsed.data.taskId !== scope.taskId)) continue
+    const snapshot = parsed?.success ? { ...parsed.data, counts: { files: row.files, additions: row.additions,
+      deletions: row.deletions, complete: row.complete && parsed.data.availability !== 'unavailable' } } : null
+    if (snapshot?.pullRequest && (!currentPull || snapshot.sourceAccess?.repositoryId !== currentPull.repositoryId)) continue
+    let checks: TaskSummaryChecks = null
+    if (snapshot && row.observation && row.maskPolicy === pair[0]!.sourcePolicy && row.viewerMaskPolicy === pair[1]!.sourcePolicy) {
+      const observed = observedReviewChecks.safeParse(row.observation)
+      if (observed.success && observed.data.headSha === snapshot.revision.headSha && observed.data.repositoryId === snapshot.sourceAccess?.repositoryId)
+        checks = { ...observed.data.counts, sha: observed.data.headSha, observedAt: observed.data.observedAt, fingerprint: observed.data.fingerprint }
+    }
+    const actor: ReviewActor = { userId, workspaceId: scope.identity.workspaceId, credential: { kind: hasToken ? 'pat' : 'session', id: 'summary' } }
+    const summary = projectTaskReviewSummary(actor, scope, snapshot, { ...row, branch: source.row.branch, reclaimed: source.row.reclaimed }, checks, currentPull)
+    if (pair.some(mask => !isDeepStrictEqual(maskDeep(summary, mask), summary))) continue
+    result.set(row.taskId, summary)
+  }
+  return result
+}
+
+async function pruneUnauthorizedSummaries(
+  result: Map<string, TaskReviewSummary>,
+  sources: Map<string, Source>,
+  selections: readonly unknown[],
+  scopedReader: IssueReader,
+  userId: string,
+) {
+  if (result.size && [...sources.values()].some(source => source.number !== null)) {
+    // Revalidate every returned source after GitHub I/O, including local rows
+    // in a mixed list and requests where all live PR batches failed.
+    const fresh = await pool.query<SourceRow>(SOURCE_QUERY, [[...result.keys()]])
+    const byTask = new Map(fresh.rows.map(row => [row.taskId, row]))
+    for (const id of result.keys()) if (!isDeepStrictEqual(sources.get(id)?.row, byTask.get(id))) result.delete(id)
+  }
+  // The two databases remain separate. Recheck membership and Task visibility
+  // after awaiting masking; frozen Run tenancy cannot follow a moved Task.
+  const [visible, membership] = await Promise.all([
+    issuesForUser(scopedReader, [...result.keys()], false, undefined, { withoutBody: true }),
+    workspacePool.query<{ taskId: string; kind: string; linked: boolean; elsewhere: boolean }>(`SELECT x."taskId",w.kind,
+      EXISTS(SELECT 1 FROM mikka_team_issues l JOIN mikka_teams t ON t.id=l."teamId" AND t."workspaceId"=l."workspaceId"
+        WHERE l."issueId"=x."taskId" AND l."workspaceId"=x."workspaceId") AS linked,
+      EXISTS(SELECT 1 FROM mikka_team_issues l WHERE l."issueId"=x."taskId" AND l."workspaceId"<>x."workspaceId") AS elsewhere
+      FROM jsonb_to_recordset($1::jsonb) AS x("taskId" uuid,"workspaceId" uuid)
+      JOIN mikka_workspaces w ON w.id=x."workspaceId" JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m."userId"=$2 AND m.status='active'`,
+    [JSON.stringify(selections), userId]),
+  ])
+  const authorized = new Map(membership.rows.map(row => [row.taskId, row]))
+  for (const id of result.keys()) {
+    const task = visible.get(id), access = authorized.get(id), source = sources.get(id)!
+    if (!task || task.userId !== source.row.ownerId || !access
+      || (access.kind === 'personal' ? task.userId !== userId || task.scope === 'workspace' && access.elsewhere : !access.linked)) result.delete(id)
+  }
+}
+
+/** Task cards read live PR metadata in bounded batches, while working and
+ * checkpoint evidence stays local. No diff, daemon or logs are fetched.
+ * Full review reads and every action still obtain their own current lease. */
+export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly string[], workspaceId?: string): Promise<Map<string, TaskReviewSummary>> {
+  const wanted = [...new Set(taskIds)].filter(id => z.uuid().safeParse(id).success)
+  if (!wanted.length) return new Map()
+  const userId = typeof reader === 'string' ? reader : reader.id, acting = actingContext.getStore()
+  const token = typeof reader === 'string' ? (acting?.userId === userId ? acting.tokenWorkspaceId : undefined) : reader[tokenWorkspace]
+  const selectedWorkspace = token ?? workspaceId
+  const scopedReader: IssueReader = selectedWorkspace ? { id: userId, [tokenWorkspace]: selectedWorkspace, [enterprisePrincipal]: typeof reader === 'string' ? undefined : reader[enterprisePrincipal] } : reader
+  const tasks = await issuesForUser(scopedReader, wanted, false, undefined, { withoutBody: true })
+  if (!tasks.size) return new Map()
+  const { rows } = await pool.query<SourceRow>(SOURCE_QUERY, [[...tasks.keys()]])
+  const sources = buildReviewSources(rows, tasks, selectedWorkspace)
+  if (!sources.size) return new Map()
   const pulls = await currentPullSummaries(userId, sources)
   const selections = [...sources.values()].map(({ scope, number, factory, active }) => ({ ...scope.identity, taskId: scope.taskId, boardId: scope.boardId, number, factory, active }))
   const { rows: snapshots } = await pool.query<SnapshotRow>(`WITH wanted AS (SELECT * FROM jsonb_to_recordset($1::jsonb) AS x(
@@ -122,60 +205,8 @@ export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly
     ) o ON true LEFT JOIN factory_tasks t ON t.id::text=s.snapshot#>>'{factory,taskId}' AND t."issueId"=x."taskId" AND t."userId"=x."ownerId"
     LEFT JOIN coding_workspace_pull_states ps ON ps."snapshotId"=s.id AND ps."userId"=$2 AND ps."workspaceId"=x."workspaceId"
     LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id AND c.id::text=s.snapshot#>>'{factory,candidateId}'`, [JSON.stringify(selections), userId])
-  const masks = new Map<string, Promise<Masker>>()
-  const maskFor = (workspaceId: string, ownerId: string) => {
-    const key = JSON.stringify([workspaceId, ownerId])
-    if (!masks.has(key)) masks.set(key, secretMaskerFor({ workspaceId, ownerId }))
-    return masks.get(key)!
-  }
-  for (const row of snapshots) {
-    const source = sources.get(row.taskId)!, { scope } = source
-    const currentPull = pulls.get(row.taskId)
-    // A failed live read must not turn retained PR evidence back into status.
-    // Other repositories and non-PR working/checkpoint rows remain usable.
-    if (source.number !== null && !currentPull) continue
-    const pair = await Promise.all([maskFor(scope.identity.workspaceId, scope.identity.ownerId), maskFor(scope.identity.workspaceId, userId)])
-    const parsed = row.snapshot ? diffSnapshot.safeParse(row.snapshot) : null
-    if (parsed && (!parsed.success || !isDeepStrictEqual(parsed.data.identity, scope.identity) || parsed.data.taskId !== scope.taskId)) continue
-    const snapshot = parsed?.success ? { ...parsed.data, counts: { files: row.files, additions: row.additions,
-      deletions: row.deletions, complete: row.complete && parsed.data.availability !== 'unavailable' } } : null
-    if (snapshot?.pullRequest && (!currentPull || snapshot.sourceAccess?.repositoryId !== currentPull.repositoryId)) continue
-    let checks: TaskSummaryChecks = null
-    if (snapshot && row.observation && row.maskPolicy === pair[0]!.sourcePolicy && row.viewerMaskPolicy === pair[1]!.sourcePolicy) {
-      const observed = observedReviewChecks.safeParse(row.observation)
-      if (observed.success && observed.data.headSha === snapshot.revision.headSha && observed.data.repositoryId === snapshot.sourceAccess?.repositoryId)
-        checks = { ...observed.data.counts, sha: observed.data.headSha, observedAt: observed.data.observedAt, fingerprint: observed.data.fingerprint }
-    }
-    const actor: ReviewActor = { userId, workspaceId: scope.identity.workspaceId, credential: { kind: token ? 'pat' : 'session', id: 'summary' } }
-    const summary = projectTaskReviewSummary(actor, scope, snapshot, { ...row, branch: source.row.branch, reclaimed: source.row.reclaimed }, checks, currentPull)
-    if (pair.some(mask => !isDeepStrictEqual(maskDeep(summary, mask), summary))) continue
-    result.set(row.taskId, summary)
-  }
-  if (result.size && [...sources.values()].some(source => source.number !== null)) {
-    // Revalidate every returned source after GitHub I/O, including local rows
-    // in a mixed list and requests where all live PR batches failed.
-    const fresh = await pool.query<SourceRow>(sourceQuery, [[...result.keys()]])
-    const byTask = new Map(fresh.rows.map(row => [row.taskId, row]))
-    for (const id of result.keys()) if (!isDeepStrictEqual(sources.get(id)?.row, byTask.get(id))) result.delete(id)
-  }
-  // The two databases remain separate. Recheck membership and Task visibility
-  // after awaiting masking; frozen Run tenancy cannot follow a moved Task.
-  const [visible, membership] = await Promise.all([
-    issuesForUser(scopedReader, [...result.keys()], false, undefined, { withoutBody: true }),
-    workspacePool.query<{ taskId: string; kind: string; linked: boolean; elsewhere: boolean }>(`SELECT x."taskId",w.kind,
-      EXISTS(SELECT 1 FROM mikka_team_issues l JOIN mikka_teams t ON t.id=l."teamId" AND t."workspaceId"=l."workspaceId"
-        WHERE l."issueId"=x."taskId" AND l."workspaceId"=x."workspaceId") AS linked,
-      EXISTS(SELECT 1 FROM mikka_team_issues l WHERE l."issueId"=x."taskId" AND l."workspaceId"<>x."workspaceId") AS elsewhere
-      FROM jsonb_to_recordset($1::jsonb) AS x("taskId" uuid,"workspaceId" uuid)
-      JOIN mikka_workspaces w ON w.id=x."workspaceId" JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m."userId"=$2 AND m.status='active'`,
-    [JSON.stringify(selections), userId]),
-  ])
-  const authorized = new Map(membership.rows.map(row => [row.taskId, row]))
-  for (const id of result.keys()) {
-    const task = visible.get(id), access = authorized.get(id), source = sources.get(id)!
-    if (!task || task.userId !== source.row.ownerId || !access
-      || (access.kind === 'personal' ? task.userId !== userId || task.scope === 'workspace' && access.elsewhere : !access.linked)) result.delete(id)
-  }
+  const result = await projectTaskSummaries(snapshots, sources, pulls, userId, Boolean(token))
+  await pruneUnauthorizedSummaries(result, sources, selections, scopedReader, userId)
   return result
 }
 
@@ -202,7 +233,9 @@ async function currentPullSummaries(userId: string, sources: Map<string, Source>
           for (const [number, value] of values) for (const taskId of group.pulls.get(number)!) result.set(taskId, value)
         // error-cause: GitHub failures can contain credentials or private response bodies.
         // This optional display batch stays unknown; never fall back to archive metadata.
-        } catch { /* Other complete batches may still succeed within the shared deadline. */ }
+        } catch {
+          // boundary-fallback: failed optional GitHub pull-summary batch stays unknown so other batches can still complete
+        }
       }
     }
   }))

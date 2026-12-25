@@ -20,7 +20,10 @@ export function subscriptionCommand(auth: AuthResult | null | undefined) {
   const command = auth.attributes.subscriptionCommand
   if (typeof command !== 'string') return null
   try { return subscriptionCommandSchema.parse(JSON.parse(command)) }
-  catch { return null }
+  catch {
+    // boundary-fallback: malformed JSON or invalid SubscriptionCommand attribute degrades to null
+    return null
+  }
 }
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>

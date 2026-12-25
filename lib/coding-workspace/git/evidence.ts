@@ -16,7 +16,10 @@ function text(bytes: Buffer | null): string | null {
   try {
     const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
     return value.includes('\0') ? null : value
-  } catch { return null }
+  } catch {
+    // boundary-fallback: non-UTF-8 git blob bytes fail fatal TextDecoder and classify as binary (null)
+    return null
+  }
 }
 
 /** Verify the complete base/current proof pair against the immutable snapshot

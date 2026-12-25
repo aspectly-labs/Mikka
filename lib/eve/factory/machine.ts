@@ -83,6 +83,7 @@ export async function openEveFactoryMachine(
       await tx.query('COMMIT')
     }
   } catch (error) {
+    // boundary-fallback: preserve primary transaction error if PostgreSQL connection closed before ROLLBACK
     await tx.query('ROLLBACK').catch(() => {})
     throw error
   } finally {
@@ -102,6 +103,7 @@ export async function openEveFactoryMachine(
       ? await holdCloudflareCompute(pool, chunk)
       : await fundMachineChunk(chunk)
     if (!funded) {
+      // boundary-fallback: preserve points_exhausted error if marking thread_machines state='error' fails
       await pool.query(
         `UPDATE thread_machines SET state='error',"workerLeaseUntil"=NULL,"lifecycleAt"=now() WHERE "runId"=$1 AND "operationId"=$2`,
         [runId, handoff.operationId],
@@ -116,12 +118,15 @@ export async function openEveFactoryMachine(
       )
       return { connection: opened.connection, operationId: handoff.operationId }
     } catch (error) {
+      // boundary-fallback: preserve primary open error if best-effort Cloudflare machine release fails
       await releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId).catch(() => {})
+      // boundary-fallback: preserve primary open error if marking thread_machines state='error' fails
       await pool.query(
         `UPDATE thread_machines SET state='error',"workerLeaseUntil"=NULL,"lifecycleAt"=now() WHERE "runId"=$1 AND "operationId"=$2`,
         [runId, handoff.operationId],
       ).catch(() => {})
       if (handoff.metered) {
+        // boundary-fallback: preserve primary open error if best-effort metered compute settlement fails; due-timer reconciles
         await settleCloudflareCompute(pool, chunk, false).catch(() => undefined)
       }
       throw error
@@ -185,7 +190,10 @@ export async function captureEveFactoryHostEvidence(
   const evidence: EveFactoryHostEvidence = { headSha: null, branchRefSha: null, filesChanged: [], verify: { status: 'not_run' } }
   const safe = async (command: string, timeoutMs: number) => {
     try { return await spawnCapture(connection, command, dir, timeoutMs) }
-    catch { return null }
+    catch {
+      // boundary-fallback: guest sandbox git observation command failed or timed out; record honest null evidence
+      return null
+    }
   }
   evidence.headSha = sha((await safe('git rev-parse HEAD', 15_000))?.output.trim().split('\n').at(-1))
   const status = await safe('git status --porcelain', 15_000)
@@ -240,6 +248,7 @@ export async function releaseEveFactoryMachine(
   if (meta?.metered && isMachineSize(meta.sponsoredSize)) {
     const index = (meta.sponsoredChunks ?? 1) - 1
     if (index >= 0 && Number.isSafeInteger(index)) {
+      // boundary-fallback: best-effort metered compute settlement after parking; recovery timer reconciles any missed settlement
       await settleCloudflareCompute(pool, {
         provider: 'cloudflare',
         ownerId: actor.userId,

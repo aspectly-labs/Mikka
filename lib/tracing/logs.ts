@@ -28,8 +28,14 @@ export class SafeLogExporter implements LogRecordExporter {
       done({ code: ExportResultCode.SUCCESS })
     }
   }
-  shutdown(): Promise<void> { return this.inner.shutdown().catch(() => {}) }
-  forceFlush(): Promise<void> { return this.inner.forceFlush().catch(() => {}) }
+  shutdown(): Promise<void> {
+    // boundary-fallback: OTLP log exporter shutdown errors are suppressed so process teardown never fails
+    return this.inner.shutdown().catch(() => {})
+  }
+  forceFlush(): Promise<void> {
+    // boundary-fallback: OTLP log exporter flush errors are suppressed so unreachable collectors never fail requests
+    return this.inner.forceFlush().catch(() => {})
+  }
 }
 
 export function createLogProvider(options: { endpoint: string; token: string; environment: TraceEnvironment; version?: string; exporter?: LogRecordExporter }): LoggerProvider {
@@ -59,7 +65,9 @@ export class StageLogProcessor implements SpanProcessor {
         body: failed ? 'mikka.stage.failed' : 'mikka.stage.completed',
         attributes: { ...sanitizeAttributes(span.attributes), 'mikka.stage': sanitizeSpanName(span.name), 'mikka.duration_ms': seconds * 1_000 + nanos / 1e6, 'mikka.status': failed ? 'error' : 'ok' },
       })
-    } catch { /* telemetry never changes the completed operation */ }
+    } catch {
+      // boundary-fallback: OTel stage log emission in SpanProcessor.onEnd must never affect completed operations
+    }
   }
   forceFlush(): Promise<void> { return this.next?.forceFlush() ?? Promise.resolve() }
   shutdown(): Promise<void> { return this.next?.shutdown() ?? Promise.resolve() }

@@ -107,6 +107,133 @@ async function taskForActor(database: Pool | PoolClient, session: ApiSession, ta
   return issue
 }
 
+async function lockWorkspaceMembership(workspace: PoolClient, workspaceId: string, userId: string, taskId: string) {
+  await workspace.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='20s'")
+  // All admissions and grouping writers lock Workspace/member first. Taking
+  // the relation lock earlier would deadlock a tenant admin waiting on us.
+  const home = await workspace.query<{ kind: string; userId: string }>('SELECT kind,"userId" FROM mikka_workspaces WHERE id=$1 FOR SHARE', [workspaceId])
+  const member = await workspace.query(`SELECT "userId" FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active' FOR SHARE`, [workspaceId, userId])
+  if (!home.rowCount || !member.rowCount || home.rows[0]!.kind === 'personal' && home.rows[0]!.userId !== userId) throw denied()
+  // The shared lock still fences insertion when this task has no Team link.
+  await workspace.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))")
+  const links = await workspace.query<{ workspaceId: string; teamId: string }>('SELECT "workspaceId","teamId" FROM mikka_team_issues WHERE "issueId"=$1 FOR SHARE', [taskId])
+  if (links.rows.some(link => link.workspaceId !== workspaceId)) throw denied()
+  for (const link of links.rows) if (!(await workspace.query('SELECT id FROM mikka_teams WHERE id=$1 AND "workspaceId"=$2 FOR SHARE', [link.teamId, workspaceId])).rowCount) throw denied()
+}
+
+async function resolveLockedReviewAuthority(
+  client: PoolClient,
+  session: ApiSession,
+  taskId: string,
+  workspaceId: string,
+  initialRunId: string,
+  expected: ReviewAuthorityExpectation,
+  credential: ReviewCredential,
+  credentialExpiresAt: string | null,
+  forUpdate: boolean,
+): Promise<TaskReviewAuthority> {
+  // A grant serializes with a new Run's FK KEY SHARE on this Task. A plain
+  // SHARE lock would let its revocation trigger run before our lease INSERT.
+  const { rows: [lockedTask] } = await client.query<{ workspaceId: string | null; ownershipState: string }>(
+    `SELECT "workspaceId","ownershipState" FROM issues WHERE id=$1 FOR ${forUpdate ? 'UPDATE' : 'SHARE'}`, [taskId])
+  if (!lockedTask) throw new ReviewAuthorityError('review_not_found')
+  if (lockedTask.ownershipState !== 'bound' || lockedTask.workspaceId !== workspaceId) throw denied()
+  await taskForActor(client, session, taskId)
+  if ((await client.query('SELECT 1 FROM workspace_deletions WHERE id=$1', [workspaceId])).rowCount) throw denied()
+  const { rows: [run] } = await client.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
+    WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR SHARE OF r`, [taskId])
+  if (!run || run.id !== initialRunId) throw new ReviewAuthorityError('review_binding_changed')
+  // A Factory bind can hold Run UPDATE while the SELECT above waits with an
+  // earlier snapshot. Re-read classification after obtaining Run SHARE;
+  // that lock now prevents another bind before our capability commits.
+  const { rows: [currentThread] } = await client.query<{ id: string }>(`SELECT r.id FROM agent_runs r
+    WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
+  if (currentThread?.id !== run.id) throw new ReviewAuthorityError('review_binding_changed')
+  if (run.userId !== session.user.id) throw new ReviewAuthorityError('not_owner_terminal')
+  if (!run.deviceId || !run.deviceRepoId || !run.deviceTokenId) throw new ReviewAuthorityError('review_machine_gone')
+  const { rows: [device] } = await client.query<Device>('SELECT id,"ownerId",kind,enabled,"removedAt" FROM devices WHERE id=$1 FOR SHARE', [run.deviceId])
+  const { rows: [repo] } = await client.query<Repository>('SELECT id,"userId","deviceId","repoPath","remoteUrl" FROM device_repos WHERE id=$1 FOR SHARE', [run.deviceRepoId])
+  const { rows: [token] } = await client.query<DeviceToken>(`SELECT t.id,t."userId",t."boundWorkspaceId",t."boundDeviceId",t."revokedAt",t."revokedBy",t."expiresAt",
+    EXISTS(SELECT 1 FROM device_credential_revocations d WHERE d."tokenId"=t.id) AS "explicitRevocation"
+    FROM device_tokens t WHERE t.id=$1 FOR SHARE OF t`, [run.deviceTokenId])
+  const { rows: [machine] } = await client.query<Machine>(`SELECT ${MACHINE_COLUMNS} FROM thread_machines WHERE "runId"=$1 FOR ${forUpdate ? 'UPDATE' : 'SHARE'}`, [run.id])
+  const { rows: publications } = await client.query<{ remoteKey: string }>('SELECT "remoteKey" FROM run_publications WHERE "runId"=$1 AND "userId"=$2 FOR SHARE', [run.id, session.user.id])
+  return verifyReviewAuthoritySnapshot(client, { session, taskId, workspaceId, expected, credential, credentialExpiresAt, run, device, repo, token, machine, publications })
+}
+
+async function verifyReviewAuthoritySnapshot(
+  client: PoolClient,
+  params: {
+    session: ApiSession
+    taskId: string
+    workspaceId: string
+    expected: ReviewAuthorityExpectation
+    credential: ReviewCredential
+    credentialExpiresAt: string | null
+    run: Run
+    device: Device | undefined
+    repo: Repository | undefined
+    token: DeviceToken | undefined
+    machine: Machine | undefined
+    publications: { remoteKey: string }[]
+  },
+): Promise<TaskReviewAuthority> {
+  const { session, taskId, workspaceId, expected, credential, credentialExpiresAt, run, device, repo, token, machine, publications } = params
+  const now = Date.now()
+  // The trusted daemon overwrites a model-supplied safePoint. This receipt
+  // is still only a hint: the machine's exclusive lock proves actual exit.
+  const observed = run.exitObservedAt ? Date.parse(run.exitObservedAt) : NaN
+  const nativeExitedProof = run.safeExit && Number.isFinite(observed) && observed <= now
+    && !!run.startedAt && observed >= run.startedAt.getTime() && (ENDED.has(run.status) || run.pauseReason === 'quota_exhausted')
+  const executionCredentialRevoked = !!token?.revokedBy || !!token?.explicitRevocation
+  const deviceTokenActive = !!token && !token.revokedAt && !executionCredentialRevoked && (!token.expiresAt || token.expiresAt.getTime() > now)
+  // Normal parking revokes the execution credential. A completed task may
+  // acquire a NEW owner review lease without reviving that credential or
+  // starting an Agent. Removed devices, explicit Stop and active-run token
+  // revocation are never covered by this retained-filesystem case.
+  const parkedProvenance = !executionCredentialRevoked && ENDED.has(run.status) && nativeExitedProof && !!machine
+    && ['paused', 'review_starting', 'review_active', 'review_resume_requested', 'review_resumed'].includes(machine.lifecycle?.phase ?? '')
+  if (!device || !device.enabled || device.removedAt || !token || !deviceTokenActive && !parkedProvenance) throw new ReviewAuthorityError('review_machine_gone')
+  if (device.ownerId !== session.user.id || token.userId !== session.user.id || token.boundDeviceId && token.boundDeviceId !== device.id) throw denied()
+  if (device.kind !== 'cloud' && device.kind !== 'local') throw new ReviewAuthorityError('review_checkout_unavailable')
+  if (!repo || repo.userId !== session.user.id || repo.deviceId !== device.id || !repositoryBindingMatches(repo.repoPath, repo.remoteUrl, { allowFile: device.kind === 'local' })) throw denied()
+  if ([run.frozenKey, ...publications.map(p => p.remoteKey)].some(key => key && key !== repo.repoPath)
+    || run.admissionDevice && run.admissionDevice !== device.id || run.admissionOwner && run.admissionOwner !== session.user.id
+    || run.admissionTask && run.admissionTask !== taskId) throw denied()
+  const scopes = [run.frozenWorkspace, run.admissionWorkspace, run.botWorkspace, run.bindingWorkspace, token.boundWorkspaceId, machine?.workspaceId]
+  if (run.storedWorkspace !== workspaceId || scopes.some(scope => scope && scope !== workspaceId)
+    || run.bindingOwner && run.bindingOwner !== session.user.id) throw denied()
+  if (machine && (machine.ownerId !== session.user.id || machine.deviceId !== device.id || machine.issueId !== taskId || machine.repoId !== repo.id)) throw denied()
+  if (device.kind === 'cloud' && (!run.machineAuthority || !machine || !machine.sandboxId || !['running', 'paused'].includes(machine.state))) throw new ReviewAuthorityError('review_machine_gone')
+  if (run.stopRequestedAt || run.status === 'stopped' || run.status === 'cancelled'
+    || ACTIVE.has(run.status) && (!run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= now)) throw new ReviewAuthorityError('review_machine_gone')
+  if (!ACTIVE.has(run.status) && !ENDED.has(run.status)) throw new ReviewAuthorityError('review_checkout_unavailable')
+  if (!run.worktreePath || !isAbsolute(run.worktreePath) || normalize(run.worktreePath) !== run.worktreePath || /[\0\r\n]/.test(run.worktreePath)) throw new ReviewAuthorityError('review_checkout_unavailable')
+  let sponsoredPlacement: TaskReviewAuthority['sponsoredPlacement']
+  if (run.taskProvider === 'cloudflare' || machine?.snapshotId === hostedSnapshot) {
+    if (run.taskProvider !== 'cloudflare' || machine?.snapshotId !== hostedSnapshot ||
+        !machine.sandboxId || !/^[a-f0-9]{64}$/.test(machine.sandboxId)) throw denied()
+    try {
+      sponsoredPlacement = await sponsoredReviewPlacement(client, { userId: session.user.id, workspaceId }, run.id)
+    } catch (cause) {
+      throw new ReviewAuthorityError('review_scope_denied', { detail: 'sponsored_placement', cause })
+    }
+    if (sponsoredPlacement.operationId !== machine.operationId || sponsoredPlacement.repositoryKey !== repo.repoPath) throw denied()
+    const checkpoint = readReviewCheckpoint(machine.lifecycle?.sponsoredPreparedCheckpoint, machine.sandboxId)
+    if (checkpoint) sponsoredPlacement = { ...sponsoredPlacement, checkpoint }
+  }
+  const bindingId = createHash('sha256').update(JSON.stringify([run.id, workspaceId, run.userId, taskId, run.deviceId,
+    repo.id, token.id, repo.repoPath, run.worktreePath, run.attempt, run.sessionId, machine?.sandboxId ?? null,
+    machine?.epoch ?? null, machine?.operationId ?? null, ...(sponsoredPlacement ? ['cloudflare', sponsoredPlacement.repositoryKey] : [])])).digest('hex')
+  if (expected.bindingId && expected.bindingId !== bindingId) throw new ReviewAuthorityError('review_binding_changed')
+  return { taskId, runId: run.id, userId: session.user.id, ownerId: run.userId, workspaceId,
+    deviceId: device.id, repoId: repo.id, deviceTokenId: token.id, remoteKey: repo.repoPath, repoPath: repo.repoPath,
+    worktreePath: run.worktreePath, machineKind: device.kind, sandboxId: machine?.sandboxId ?? null,
+    machineEpoch: machine?.epoch ?? null, machineOperationId: machine?.operationId ?? null,
+    machineStatus: machine?.state ?? 'running', runStatus: run.status, runStartedAt: run.startedAt?.toISOString() ?? null, pauseReason: run.pauseReason,
+    leaseExpiresAt: run.leaseExpiresAt?.toISOString() ?? null, nativeExitedProof, deviceTokenActive, bindingId, credential, credentialExpiresAt, ...(sponsoredPlacement ? { sponsoredPlacement } : {}) }
+}
+
 /** One bounded authorization read when opening or changing a capability.
  * Never call this per output chunk, websocket frame or static resource.
  * Workspace/member locks precede APP task/run locks, matching deletion.
@@ -141,100 +268,12 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
   let client: PoolClient | undefined, workspaceOpen = false, appOpen = false
   try {
     await workspace.query('BEGIN'); workspaceOpen = true
-    await workspace.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='20s'")
-    // All admissions and grouping writers lock Workspace/member first. Taking
-    // the relation lock earlier would deadlock a tenant admin waiting on us.
-    const home = await workspace.query<{ kind: string; userId: string }>('SELECT kind,"userId" FROM mikka_workspaces WHERE id=$1 FOR SHARE', [workspaceId])
-    const member = await workspace.query(`SELECT "userId" FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active' FOR SHARE`, [workspaceId, session.user.id])
-    if (!home.rowCount || !member.rowCount || home.rows[0]!.kind === 'personal' && home.rows[0]!.userId !== session.user.id) throw denied()
-    // The shared lock still fences insertion when this task has no Team link.
-    await workspace.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))")
-    const links = await workspace.query<{ workspaceId: string; teamId: string }>('SELECT "workspaceId","teamId" FROM mikka_team_issues WHERE "issueId"=$1 FOR SHARE', [taskId])
-    if (links.rows.some(link => link.workspaceId !== workspaceId)) throw denied()
-    for (const link of links.rows) if (!(await workspace.query('SELECT id FROM mikka_teams WHERE id=$1 AND "workspaceId"=$2 FOR SHARE', [link.teamId, workspaceId])).rowCount) throw denied()
+    await lockWorkspaceMembership(workspace, workspaceId, session.user.id, taskId)
 
     client = await database.connect(); await client.query('BEGIN'); appOpen = true
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='20s'")
     const credentialExpiresAt = await lockCredential(client, session, credential)
-    // A grant serializes with a new Run's FK KEY SHARE on this Task. A plain
-    // SHARE lock would let its revocation trigger run before our lease INSERT.
-    const { rows: [lockedTask] } = await client.query<{ workspaceId: string | null; ownershipState: string }>(
-      `SELECT "workspaceId","ownershipState" FROM issues WHERE id=$1 FOR ${work ? 'UPDATE' : 'SHARE'}`, [taskId])
-    if (!lockedTask) throw new ReviewAuthorityError('review_not_found')
-    if (lockedTask.ownershipState !== 'bound' || lockedTask.workspaceId !== workspaceId) throw denied()
-    await taskForActor(client, session, taskId)
-    if ((await client.query('SELECT 1 FROM workspace_deletions WHERE id=$1', [workspaceId])).rowCount) throw denied()
-    const { rows: [run] } = await client.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
-      WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR SHARE OF r`, [taskId])
-    if (!run || run.id !== initial.id) throw new ReviewAuthorityError('review_binding_changed')
-    // A Factory bind can hold Run UPDATE while the SELECT above waits with an
-    // earlier snapshot. Re-read classification after obtaining Run SHARE;
-    // that lock now prevents another bind before our capability commits.
-    const { rows: [currentThread] } = await client.query<{ id: string }>(`SELECT r.id FROM agent_runs r
-      WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
-    if (currentThread?.id !== run.id) throw new ReviewAuthorityError('review_binding_changed')
-    if (run.userId !== session.user.id) throw new ReviewAuthorityError('not_owner_terminal')
-    if (!run.deviceId || !run.deviceRepoId || !run.deviceTokenId) throw new ReviewAuthorityError('review_machine_gone')
-    const { rows: [device] } = await client.query<Device>('SELECT id,"ownerId",kind,enabled,"removedAt" FROM devices WHERE id=$1 FOR SHARE', [run.deviceId])
-    const { rows: [repo] } = await client.query<Repository>('SELECT id,"userId","deviceId","repoPath","remoteUrl" FROM device_repos WHERE id=$1 FOR SHARE', [run.deviceRepoId])
-    const { rows: [token] } = await client.query<DeviceToken>(`SELECT t.id,t."userId",t."boundWorkspaceId",t."boundDeviceId",t."revokedAt",t."revokedBy",t."expiresAt",
-      EXISTS(SELECT 1 FROM device_credential_revocations d WHERE d."tokenId"=t.id) AS "explicitRevocation"
-      FROM device_tokens t WHERE t.id=$1 FOR SHARE OF t`, [run.deviceTokenId])
-    const { rows: [machine] } = await client.query<Machine>(`SELECT ${MACHINE_COLUMNS} FROM thread_machines WHERE "runId"=$1 FOR ${work ? 'UPDATE' : 'SHARE'}`, [run.id])
-    const { rows: publications } = await client.query<{ remoteKey: string }>('SELECT "remoteKey" FROM run_publications WHERE "runId"=$1 AND "userId"=$2 FOR SHARE', [run.id, session.user.id])
-    const now = Date.now()
-    // The trusted daemon overwrites a model-supplied safePoint. This receipt
-    // is still only a hint: the machine's exclusive lock proves actual exit.
-    const observed = run.exitObservedAt ? Date.parse(run.exitObservedAt) : NaN
-    const nativeExitedProof = run.safeExit && Number.isFinite(observed) && observed <= now
-      && !!run.startedAt && observed >= run.startedAt.getTime() && (ENDED.has(run.status) || run.pauseReason === 'quota_exhausted')
-    const executionCredentialRevoked = !!token?.revokedBy || !!token?.explicitRevocation
-    const deviceTokenActive = !!token && !token.revokedAt && !executionCredentialRevoked && (!token.expiresAt || token.expiresAt.getTime() > now)
-    // Normal parking revokes the execution credential. A completed task may
-    // acquire a NEW owner review lease without reviving that credential or
-    // starting an Agent. Removed devices, explicit Stop and active-run token
-    // revocation are never covered by this retained-filesystem case.
-    const parkedProvenance = !executionCredentialRevoked && ENDED.has(run.status) && nativeExitedProof && !!machine
-      && ['paused', 'review_starting', 'review_active', 'review_resume_requested', 'review_resumed'].includes(machine.lifecycle?.phase ?? '')
-    if (!device || !device.enabled || device.removedAt || !token || !deviceTokenActive && !parkedProvenance) throw new ReviewAuthorityError('review_machine_gone')
-    if (device.ownerId !== session.user.id || token.userId !== session.user.id || token.boundDeviceId && token.boundDeviceId !== device.id) throw denied()
-    if (device.kind !== 'cloud' && device.kind !== 'local') throw new ReviewAuthorityError('review_checkout_unavailable')
-    if (!repo || repo.userId !== session.user.id || repo.deviceId !== device.id || !repositoryBindingMatches(repo.repoPath, repo.remoteUrl, { allowFile: device.kind === 'local' })) throw denied()
-    if ([run.frozenKey, ...publications.map(p => p.remoteKey)].some(key => key && key !== repo.repoPath)
-      || run.admissionDevice && run.admissionDevice !== device.id || run.admissionOwner && run.admissionOwner !== session.user.id
-      || run.admissionTask && run.admissionTask !== taskId) throw denied()
-    const scopes = [run.frozenWorkspace, run.admissionWorkspace, run.botWorkspace, run.bindingWorkspace, token.boundWorkspaceId, machine?.workspaceId]
-    if (run.storedWorkspace !== workspaceId || scopes.some(scope => scope && scope !== workspaceId)
-      || run.bindingOwner && run.bindingOwner !== session.user.id) throw denied()
-    if (machine && (machine.ownerId !== session.user.id || machine.deviceId !== device.id || machine.issueId !== taskId || machine.repoId !== repo.id)) throw denied()
-    if (device.kind === 'cloud' && (!run.machineAuthority || !machine || !machine.sandboxId || !['running', 'paused'].includes(machine.state))) throw new ReviewAuthorityError('review_machine_gone')
-    if (run.stopRequestedAt || run.status === 'stopped' || run.status === 'cancelled'
-      || ACTIVE.has(run.status) && (!run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= now)) throw new ReviewAuthorityError('review_machine_gone')
-    if (!ACTIVE.has(run.status) && !ENDED.has(run.status)) throw new ReviewAuthorityError('review_checkout_unavailable')
-    if (!run.worktreePath || !isAbsolute(run.worktreePath) || normalize(run.worktreePath) !== run.worktreePath || /[\0\r\n]/.test(run.worktreePath)) throw new ReviewAuthorityError('review_checkout_unavailable')
-    let sponsoredPlacement: TaskReviewAuthority['sponsoredPlacement']
-    if (run.taskProvider === 'cloudflare' || machine?.snapshotId === hostedSnapshot) {
-      if (run.taskProvider !== 'cloudflare' || machine?.snapshotId !== hostedSnapshot ||
-          !machine.sandboxId || !/^[a-f0-9]{64}$/.test(machine.sandboxId)) throw denied()
-      try {
-        sponsoredPlacement = await sponsoredReviewPlacement(client, {userId:session.user.id, workspaceId}, run.id)
-      } catch (cause) {
-        throw new ReviewAuthorityError('review_scope_denied', {detail:'sponsored_placement', cause})
-      }
-      if (sponsoredPlacement.operationId !== machine.operationId || sponsoredPlacement.repositoryKey !== repo.repoPath) throw denied()
-      const checkpoint = readReviewCheckpoint(machine.lifecycle?.sponsoredPreparedCheckpoint, machine.sandboxId)
-      if (checkpoint) sponsoredPlacement = {...sponsoredPlacement, checkpoint}
-    }
-    const bindingId = createHash('sha256').update(JSON.stringify([run.id, workspaceId, run.userId, taskId, run.deviceId,
-      repo.id, token.id, repo.repoPath, run.worktreePath, run.attempt, run.sessionId, machine?.sandboxId ?? null,
-      machine?.epoch ?? null, machine?.operationId ?? null, ...(sponsoredPlacement ? ['cloudflare', sponsoredPlacement.repositoryKey] : [])])).digest('hex')
-    if (expected.bindingId && expected.bindingId !== bindingId) throw new ReviewAuthorityError('review_binding_changed')
-    const result: TaskReviewAuthority = { taskId, runId: run.id, userId: session.user.id, ownerId: run.userId, workspaceId,
-      deviceId: device.id, repoId: repo.id, deviceTokenId: token.id, remoteKey: repo.repoPath, repoPath: repo.repoPath,
-      worktreePath: run.worktreePath, machineKind: device.kind, sandboxId: machine?.sandboxId ?? null,
-      machineEpoch: machine?.epoch ?? null, machineOperationId: machine?.operationId ?? null,
-      machineStatus: machine?.state ?? 'running', runStatus: run.status, runStartedAt: run.startedAt?.toISOString() ?? null, pauseReason: run.pauseReason,
-      leaseExpiresAt: run.leaseExpiresAt?.toISOString() ?? null, nativeExitedProof, deviceTokenActive, bindingId, credential, credentialExpiresAt, ...(sponsoredPlacement ? {sponsoredPlacement} : {}) }
+    const result = await resolveLockedReviewAuthority(client, session, taskId, workspaceId, initial.id, expected, credential, credentialExpiresAt, Boolean(work))
     // Only bounded database work belongs here (e.g. recording a lease).
     // Provider installation and other network IO happen before authorization.
     const value = work ? await work(result, client) : result
@@ -243,8 +282,10 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
     await workspace.query('ROLLBACK'); workspaceOpen = false
     return value
   } finally {
+    // boundary-fallback: preserve primary error if app DB connection already closed before ROLLBACK
     if (appOpen) await client?.query('ROLLBACK').catch(() => {})
     client?.release()
+    // boundary-fallback: preserve primary error if workspace DB connection already closed before ROLLBACK
     if (workspaceOpen) await workspace.query('ROLLBACK').catch(() => {})
     workspace.release()
   }

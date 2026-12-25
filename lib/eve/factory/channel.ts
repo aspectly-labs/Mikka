@@ -99,6 +99,7 @@ export function eveFactoryAttemptsRoute() {
         deliveryId: delivery ? delivery.deliveryId : plan.deliveryId,
       })
     } catch (error) {
+      // boundary-fallback: preserve primary transaction error if PostgreSQL connection closed before ROLLBACK
       await tx.query('ROLLBACK').catch(() => {})
       if (error && typeof error === 'object' && 'code' in error) {
         const code = (error as { code: unknown }).code

@@ -62,6 +62,7 @@ export class GitHubDiffClient {
     // its error body must not turn a refused write into an uncertain delivery.
     if (method === 'POST' && !graphql && response.status === 422 && !response.headers.has('retry-after')
       && response.headers.get('x-ratelimit-remaining') !== '0') {
+      // boundary-fallback: best-effort HTTP response body cancel before throwing GitHubWriteRejection
       await response.body?.cancel().catch(() => {})
       throw new GitHubWriteRejection('workspace_review_github_unavailable')
     }
@@ -81,6 +82,7 @@ export class GitHubDiffClient {
       try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
       catch (error) { if (response.ok) throw error; value = null }
     } catch (error) {
+      // boundary-fallback: preserve primary stream or JSON error even if reader.cancel fails
       await reader.cancel().catch(() => {})
       if (error instanceof CodingWorkspaceError) throw error
       // error-cause: JSON and stream errors can quote private source or review bodies.

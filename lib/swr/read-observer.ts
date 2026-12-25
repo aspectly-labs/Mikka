@@ -106,7 +106,10 @@ export function observeSWRRead<T>(cache: Cache, key: string, fetcher: (withDispa
         // actual committed object (or identical primitive) certifies this read.
         return (!read.committedValue || value !== undefined) && read.accepted && !read.superseded
           && state?.error === undefined && Object.is(state?.data, value)
-      } catch { return false }
+      } catch {
+        // boundary-fallback: treat throwing custom SWR cache reads as uncertified so settled resolves to discarded
+        return false
+      }
     },
   }
   reads.set(key, read)

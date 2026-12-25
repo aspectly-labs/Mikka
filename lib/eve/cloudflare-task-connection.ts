@@ -41,12 +41,16 @@ export function cloudflareTaskConnection(binding:TaskWorkspaceBinding, grant:Tas
       available(signal)
       const {handle,...streams} = await binding.spawn(grant,options)
       const kill = async () => { await handle.kill() }
-      const onAbort = () => { void kill().catch(()=>{}) }
+      const onAbort = () => {
+        // boundary-fallback: best-effort kill on AbortSignal when remote process may already have exited
+        void kill().catch(()=>{})
+      }
       active.add(handle)
       const done = Promise.resolve(handle.wait()).finally(()=>{
         active.delete(handle)
         signal?.removeEventListener('abort',onAbort)
       })
+      // boundary-fallback: prevent unhandled rejection if remote process exits before caller awaits wait()
       void done.catch(()=>{})
       signal?.addEventListener('abort',onAbort,{once:true})
       if (closed || signal?.aborted) { await kill(); available(signal) }

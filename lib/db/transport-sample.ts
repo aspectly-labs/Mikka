@@ -6,9 +6,15 @@ type Scope = 'default' | 'request' | 'device_fence' | 'workspace'
 type Stream = { bytesRead?: number; once: (event: string, callback: () => void) => unknown; removeListener: (event: string, callback: () => void) => unknown }
 type Entry = { stream: Stream | undefined; last: number | null; scope: Scope; close: () => void }
 type Options = { on: () => boolean; now: () => number; sink: (line: string) => void; schedule: (callback: () => void) => () => void }
-const enabled = () => { try { return deploymentSwitch('dbEgressSample') } catch { return false } }
+const enabled = () => deploymentSwitch('dbEgressSample')
 const count = (stream: Stream | undefined): number | null => {
-  try { const value = stream?.bytesRead; return Number.isSafeInteger(value) && value! >= 0 ? value! : null } catch { return null }
+  try {
+    const value = stream?.bytesRead
+    return Number.isSafeInteger(value) && value! >= 0 ? value! : null
+  } catch {
+    // boundary-fallback: socket bytesRead getter may throw on destroyed or custom pg streams; treat as unknown reading
+    return null
+  }
 }
 
 /** Connection-level counters, never per-query deltas: queued/busy queries cannot double count.
@@ -88,7 +94,9 @@ export class PgReceiveCollector {
         measurement: 'postgres_protocol_plaintext_received', pgProtocolReceiveBytes: this.unknown ? null : this.bytes, knownPgProtocolReceiveBytes: this.bytes, connections: this.touched.size, scopes,
         unknownReadings: this.unknown, coverage: this.unknown ? 'incomplete' : 'observed_connections', startupExcluded: true,
         excludes: ['TLS', 'TCP', 'startup_before_registration', 'other_runtimes', 'Go_workers', 'supplier_metering'] }))
-    } catch { /* diagnostics must never affect the database */ }
+    } catch {
+      // boundary-fallback: diagnostic transport-sample sink errors must never affect database queries
+    }
     this.reset(); this.start = end
   }
 }

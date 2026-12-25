@@ -58,7 +58,9 @@ export async function terminalResponseError(response: Response): Promise<Termina
         if (text.length <= 1024) value = JSON.parse(text)
       } finally { await reader.cancel(); reader.releaseLock() }
     }
-  } catch { /* A malformed error body never becomes user-visible text. */ }
+  } catch {
+    // boundary-fallback: malformed or unreadable remote terminal error body degrades to closed protocol error code
+  }
   const code = value && typeof value === 'object' && 'error' in value ? value.error : undefined
   if (typeof code === 'string' && Object.hasOwn(TERMINAL_STATUS, code)) return new TerminalError(code as keyof typeof TERMINAL_STATUS)
   return new TerminalError('terminal_unavailable', { detail: 'protocol' })

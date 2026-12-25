@@ -44,8 +44,16 @@ export function taskMergeReceipt(row: MergeReceipt, expected: { taskId: string; 
   mergeCommitSha: row.mergeCommitSha, ...(row.code ? { error: row.code } : {}) }
 }
 
-export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskReviewHttpResult> {
-  const { workspaceId: _workspaceId, ...raw } = input.input, value = taskReviewMergeRequest.parse(raw)
+type TaskReviewMergeValue = z.infer<typeof taskReviewMergeRequest>
+type MergeSource = {
+  factory: { taskId: string; candidateId: string; producerRunId: string; sha: string }
+  repositoryId: string
+  number: number
+  baseSha: string
+}
+type MergeGate = { status: number; body: Record<string, unknown> }
+
+async function resolveMergeSelection(input: TaskReviewHttpInput, value: TaskReviewMergeValue) {
   const { deps, actor, taskId, request } = input
   const selected = 'reviewRef' in value
     ? { kind: 'snapshot' as const, context: await selectedTaskReview(deps, actor, taskId, value.reviewRef, request.signal) }
@@ -61,7 +69,7 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
       || snapshot.factory.taskId !== value.binding.taskId || snapshot.factory.candidateId !== value.binding.candidateId
       || snapshot.revision.headSha !== value.expectedHeadSha || snapshot.factory.sha !== value.expectedHeadSha) throw outdated()
   }
-  const source = selected.kind === 'native' ? {
+  const source: MergeSource = selected.kind === 'native' ? {
     factory: { taskId: value.binding.taskId, candidateId, producerRunId: selected.pullRef.producerRunId, sha: value.expectedHeadSha },
     repositoryId: selected.pullRef.repositoryId, number: selected.pullRef.number, baseSha: selected.pullRef.baseSha,
   } : {
@@ -69,62 +77,23 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
     number: selected.context.snapshot.pullRequest!.number, baseSha: selected.context.snapshot.pullRequest!.baseSha,
   }
   const reference = 'pullRef' in value ? { pullRef: value.pullRef } : { reviewRef: value.reviewRef }
-  const { runId, repoId } = context.scope.identity
   const eventId = factoryEventId('workspace-task-merge', JSON.stringify([taskId, actor.userId, value.idempotencyKey]))
   const fingerprint = diffDigest(JSON.stringify(value))
   const expected = { taskId: value.binding.taskId, candidateId, headSha: value.expectedHeadSha }
-  async function requestReceipt(tx: PoolClient, scope: ReviewScope) {
-    const { rows: [prior] } = await tx.query<{ fingerprint: string; action: string }>(`SELECT fingerprint,action FROM coding_workspace_review_receipts
-      WHERE "boardId"=$1 AND "userId"=$2 AND "requestId"=$3`, [scope.boardId, actor.userId, eventId])
-    if (prior && (prior.action !== 'task_merge' || prior.fingerprint !== fingerprint)) throw new WorkspaceReviewError('workspace_review_conflict')
-    return prior
-  }
-  async function existing(tx: Pick<PoolClient, 'query'>): Promise<MergeReceipt | undefined> {
-    return (await tx.query<MergeReceipt>(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "userId"=$2
-      AND ("eventId"=$3 OR ("candidateId"=$4 AND status IN ('merging','merged')))
-      ORDER BY ("eventId"=$3) DESC,"createdAt" DESC LIMIT 1`, [value.binding.taskId, actor.userId, eventId, candidateId])).rows[0]
-  }
-  const prior = await withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, scope) => {
-    const receipt = await requestReceipt(tx, scope)
-    return receipt ? existing(tx) : undefined
-  }, { signal: request.signal })
-  const renderReceipt = (receipt: MergeReceipt): TaskReviewHttpResult => ({ context, render: async (tx, scope) => {
-    await requestReceipt(tx, scope)
-    const row = (await tx.query<MergeReceipt>('SELECT * FROM factory_merges WHERE id=$1 AND "userId"=$2', [receipt.id, actor.userId])).rows[0]
-    if (!row) throw outdated()
-    const body = taskMergeReceipt(row, expected)
-    const permission = ['githubMergeAuthorizationRequired', 'githubMergeForbidden'].includes(row.code ?? '')
-    return { status: body.state === 'merged' ? 200 : body.state === 'pending' ? 202 : permission ? 403 : 409,
-      body: { ...body, ...reference, ...(permission ? { error: 'github_permission', reason: 'github_permission' } : {}) } }
-  } })
-  if (prior && prior.status !== 'merging') return renderReceipt(prior)
+  return { selected, context, candidateId, source, reference, eventId, fingerprint, expected }
+}
 
-  const assertAssociation = async (tx: Pick<PoolClient, 'query'>, scope: ReviewScope) => {
-    const association = await associatedGitHubPull(tx, scope)
-    if (association.number !== source.number || !isDeepStrictEqual(association.factory, source.factory)) throw outdated()
-  }
-  // Native fields are caller-controlled locators. Verify the actual host
-  // publication before any upstream read; historical receipt replay above
-  // remains valid after candidate replacement or GitHub credential revocation.
-  if (selected.kind === 'native' && !prior) {
-    await assertCurrentTaskReview(deps.database, actor, context)
-    await assertAssociation(deps.database, context.scope)
-  }
-
-  const budget: RequestBudget = { deadline: Date.now() + 55_000, signal: request.signal }
-  let credential: Awaited<ReturnType<typeof githubTokenForUser>>
-  try { credential = await githubTokenForUser(actor.userId, { minValidityMs: 60_000, budget }) }
-  catch (error) {
-    if (prior) return renderReceipt(prior)
-    if (error instanceof GitHubAccessError) {
-      if (!['githubUnavailable', 'githubNotConfigured'].includes(error.code)) throw new TaskReviewDenied('github_permission', { cause: error })
-      throw new WorkspaceReviewError('workspace_review_github_unavailable', { cause: error })
-    }
-    throw error
-  }
-  const grant = await nativeReviewUserGrant(actor.userId, context.scope.identity.repositoryKey, source.repositoryId, budget, credential)
-  const pullUrl = selected.kind === 'snapshot' ? selected.context.snapshot.pullRequest!.url : `https://github.com/${grant.fullName}/pull/${source.number}`
-  let gate: { status: number; body: Record<string, unknown> } | undefined
+function createMergeCheckEvaluator(params: {
+  value: TaskReviewMergeValue
+  source: MergeSource
+  reference: { pullRef: z.infer<typeof taskReviewPullRef> } | { reviewRef: z.infer<typeof taskReviewRef> }
+  grant: Awaited<ReturnType<typeof nativeReviewUserGrant>>
+  pullUrl: string
+  actor: TaskReviewHttpInput['actor']
+  scope: ReviewScope
+}) {
+  const { value, source, reference, grant, pullUrl, actor, scope } = params
+  let gate: MergeGate | undefined
   const confirm = (observation: ObservedReviewChecks) => {
     if (observation.headSha !== value.expectedHeadSha) throw outdated()
     const changed = value.confirmFailedChecks && value.confirmedChecksFingerprint !== observation.fingerprint
@@ -140,23 +109,35 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
   const observe = async () => {
     const current = await readGitHubPull(grant, source.number)
     if (current.head.sha !== value.expectedHeadSha || current.base.sha !== source.baseSha) throw outdated()
-    const observation = await readNativeReviewChecks(grant, value.expectedHeadSha, await reviewMasks(actor, context.scope))
+    const observation = await readNativeReviewChecks(grant, value.expectedHeadSha, await reviewMasks(actor, scope))
     const after = await readGitHubPull(grant, source.number)
     if (after.head.sha !== current.head.sha || after.base.sha !== current.base.sha || after.state !== current.state || after.merged !== current.merged) throw outdated()
     return observation
   }
-  let observed: ObservedReviewChecks | undefined
-  if (!prior) {
-    try { observed = await observe(); confirm(observed) }
-    catch (error) {
-      if (!gate) throw error
-      return { context, render: async (tx, scope) => {
-        await assertCurrentTaskReview(tx, actor, context)
-        if (selected.kind === 'native') await assertAssociation(tx, scope)
-        return gate!
-      } }
-    }
-  }
+  return { confirm, observe, getGate: () => gate }
+}
+
+function buildMergeBoundary(params: {
+  input: TaskReviewHttpInput
+  value: TaskReviewMergeValue
+  context: Awaited<ReturnType<typeof resolveMergeSelection>>['context']
+  candidateId: string
+  source: MergeSource
+  eventId: string
+  fingerprint: string
+  expected: { taskId: string; candidateId: string; headSha: string }
+  grant: Awaited<ReturnType<typeof nativeReviewUserGrant>>
+  pullUrl: string
+  budget: RequestBudget
+  observed: ObservedReviewChecks | undefined
+  requestReceipt: (tx: PoolClient, scope: ReviewScope) => Promise<{ fingerprint: string; action: string } | undefined>
+  assertAssociation: (tx: Pick<PoolClient, 'query'>, scope: ReviewScope) => Promise<void>
+  observe: () => Promise<ObservedReviewChecks>
+  confirm: (observation: ObservedReviewChecks) => void
+}): FactoryMergeBoundary {
+  const { input, value, context, candidateId, source, eventId, fingerprint, expected, grant, pullUrl, budget, observed, requestReceipt, assertAssociation, observe, confirm } = params
+  const { deps, actor, taskId, request } = input
+  const { runId, repoId } = context.scope.identity
   const lock = async (tx: PoolClient) => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['task-thread', actor.userId, taskId])])
     await lockFactoryHostDispatch(tx, actor.userId, taskId)
@@ -176,7 +157,7 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
     if (!grant.verifyCredential) throw new TaskReviewDenied('github_permission')
     await grant.verifyCredential(tx)
   }
-  const boundary: FactoryMergeBoundary = {
+  return {
     preserveUnknown: true,
     claim: work => withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, scope) => {
       await lockReviewBoard(tx, scope)
@@ -218,11 +199,84 @@ export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskR
       } finally { budget.deadline = previous.deadline; budget.signal = previous.signal }
     },
   }
+}
+
+export async function mergeTaskReview(input: TaskReviewHttpInput): Promise<TaskReviewHttpResult> {
+  const { workspaceId: _workspaceId, ...raw } = input.input, value = taskReviewMergeRequest.parse(raw)
+  const { deps, actor, request } = input
+  const { selected, context, candidateId, source, reference, eventId, fingerprint, expected } = await resolveMergeSelection(input, value)
+  const { runId, repoId } = context.scope.identity
+  const requestReceipt = async (tx: PoolClient, scope: ReviewScope) => {
+    const { rows: [prior] } = await tx.query<{ fingerprint: string; action: string }>(`SELECT fingerprint,action FROM coding_workspace_review_receipts
+      WHERE "boardId"=$1 AND "userId"=$2 AND "requestId"=$3`, [scope.boardId, actor.userId, eventId])
+    if (prior && (prior.action !== 'task_merge' || prior.fingerprint !== fingerprint)) throw new WorkspaceReviewError('workspace_review_conflict')
+    return prior
+  }
+  const existing = async (tx: Pick<PoolClient, 'query'>): Promise<MergeReceipt | undefined> =>
+    (await tx.query<MergeReceipt>(`SELECT * FROM factory_merges WHERE "taskId"=$1 AND "userId"=$2
+      AND ("eventId"=$3 OR ("candidateId"=$4 AND status IN ('merging','merged')))
+      ORDER BY ("eventId"=$3) DESC,"createdAt" DESC LIMIT 1`, [value.binding.taskId, actor.userId, eventId, candidateId])).rows[0]
+  const prior = await withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (tx, scope) => {
+    const receipt = await requestReceipt(tx, scope)
+    return receipt ? existing(tx) : undefined
+  }, { signal: request.signal })
+  const renderReceipt = (receipt: MergeReceipt): TaskReviewHttpResult => ({ context, render: async (tx, scope) => {
+    await requestReceipt(tx, scope)
+    const row = (await tx.query<MergeReceipt>('SELECT * FROM factory_merges WHERE id=$1 AND "userId"=$2', [receipt.id, actor.userId])).rows[0]
+    if (!row) throw outdated()
+    const body = taskMergeReceipt(row, expected)
+    const permission = ['githubMergeAuthorizationRequired', 'githubMergeForbidden'].includes(row.code ?? '')
+    return { status: body.state === 'merged' ? 200 : body.state === 'pending' ? 202 : permission ? 403 : 409,
+      body: { ...body, ...reference, ...(permission ? { error: 'github_permission', reason: 'github_permission' } : {}) } }
+  } })
+  if (prior && prior.status !== 'merging') return renderReceipt(prior)
+
+  const assertAssociation = async (tx: Pick<PoolClient, 'query'>, scope: ReviewScope) => {
+    const association = await associatedGitHubPull(tx, scope)
+    if (association.number !== source.number || !isDeepStrictEqual(association.factory, source.factory)) throw outdated()
+  }
+  // Native fields are caller-controlled locators. Verify the actual host
+  // publication before any upstream read; historical receipt replay above
+  // remains valid after candidate replacement or GitHub credential revocation.
+  if (selected.kind === 'native' && !prior) {
+    await assertCurrentTaskReview(deps.database, actor, context)
+    await assertAssociation(deps.database, context.scope)
+  }
+
+  const budget: RequestBudget = { deadline: Date.now() + 55_000, signal: request.signal }
+  let credential: Awaited<ReturnType<typeof githubTokenForUser>>
+  try { credential = await githubTokenForUser(actor.userId, { minValidityMs: 60_000, budget }) }
+  catch (error) {
+    if (prior) return renderReceipt(prior)
+    if (error instanceof GitHubAccessError) {
+      if (!['githubUnavailable', 'githubNotConfigured'].includes(error.code)) throw new TaskReviewDenied('github_permission', { cause: error })
+      throw new WorkspaceReviewError('workspace_review_github_unavailable', { cause: error })
+    }
+    throw error
+  }
+  const grant = await nativeReviewUserGrant(actor.userId, context.scope.identity.repositoryKey, source.repositoryId, budget, credential)
+  const pullUrl = selected.kind === 'snapshot' ? selected.context.snapshot.pullRequest!.url : `https://github.com/${grant.fullName}/pull/${source.number}`
+  const { confirm, observe, getGate } = createMergeCheckEvaluator({ value, source, reference, grant, pullUrl, actor, scope: context.scope })
+  let observed: ObservedReviewChecks | undefined
+  if (!prior) {
+    try { observed = await observe(); confirm(observed) }
+    catch (error) {
+      const gate = getGate()
+      if (!gate) throw error
+      return { context, render: async (tx, scope) => {
+        await assertCurrentTaskReview(tx, actor, context)
+        if (selected.kind === 'native') await assertAssociation(tx, scope)
+        return gate
+      } }
+    }
+  }
+  const boundary = buildMergeBoundary({ input, value, context, candidateId, source, eventId, fingerprint, expected, grant, pullUrl, budget, observed, requestReceipt, assertAssociation, observe, confirm })
   const merges = createFactoryMerges(deps.database, factoryAuthorize, factoryHumanStore, githubMergeApi(fetch, budget))
   let result: AcceptResult | undefined, refused: FactoryMergeRefused | undefined
   try { result = await merges.accept({ userId: actor.userId, sessionId: actor.credential.id }, { binding: value.binding, eventId }, credential.token, boundary) }
   catch (error) {
-    if (gate) return { context, render: async () => ({ ...gate!, body: { ...gate!.body, newIntentRequired: true } }) }
+    const gate = getGate()
+    if (gate) return { context, render: async () => ({ ...gate, body: { ...gate.body, newIntentRequired: true } }) }
     if (error instanceof FactoryMergeRefused) refused = error
     else if (error instanceof FactoryError) throw new WorkspaceReviewError('workspace_review_conflict', { cause: error })
     else throw error

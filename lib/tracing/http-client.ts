@@ -52,7 +52,9 @@ export class HttpClientTracing implements SpanProcessor {
 
   private subscribe(name: string, work: (message: Message) => void): void {
     const receive = (message: unknown) => {
-      try { work(message as Message) } catch { /* diagnostic subscribers run inside the transport and must never throw */ }
+      try { work(message as Message) } catch {
+        // boundary-fallback: diagnostics_channel subscriber runs synchronously inside Undici and must never break fetch
+      }
     }
     channel(name).subscribe(receive)
     this.subscriptions.push({ name, receive })

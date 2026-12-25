@@ -77,12 +77,16 @@ export class RouteAttributesProcessor implements SpanProcessor {
       this.requestAttribution.set(metadata as object, scope)
       this.requestAttribution.set(root, scope)
       root.setAttributes(attributes)
-    } catch { /* attribution never changes the request */ }
+    } catch {
+      // boundary-fallback: diagnostics_channel request metadata attribution must never disrupt live requests
+    }
   }
 
   private readonly requestClientChannel = channel('mikka.request.client')
   private readonly stampRequestClient = (attributes: unknown) => {
-    try { trace.getActiveSpan()?.setAttributes(attributes as Attributes) } catch { /* tracing never breaks a request */ }
+    try { trace.getActiveSpan()?.setAttributes(attributes as Attributes) } catch {
+      // boundary-fallback: diagnostics_channel client span attribution must never disrupt live requests
+    }
   }
 
   private readonly requestErrorChannel = channel('mikka.request.error')
@@ -91,7 +95,9 @@ export class RouteAttributesProcessor implements SpanProcessor {
       const span = trace.getActiveSpan()
       span?.setAttributes(safeErrorAttributes(error))
       span?.setStatus({ code: SpanStatusCode.ERROR })
-    } catch { /* tracing never changes a thrown error */ }
+    } catch {
+      // boundary-fallback: diagnostics_channel error span attribution must never mask the thrown request error
+    }
   }
 
   constructor() {
@@ -127,7 +133,9 @@ export class RouteAttributesProcessor implements SpanProcessor {
         const version = text(own['mikka.app.version']) ?? text(parent?.['mikka.app.version'])
         if (version) span.setAttribute('mikka.app.version', version)
       }
-    } catch { /* attributes never break a request */ }
+    } catch {
+      // boundary-fallback: OTel SpanProcessor.onStart attribute enrichment must never break instrumented operations
+    }
   }
   onEnd(_span: ReadableSpan): void {}
   forceFlush(): Promise<void> { return Promise.resolve() }
@@ -172,5 +180,7 @@ export function pgResponseHook(span: ApiSpan, { data }: PgResponseHookInformatio
     const command = results.at(-1)?.command
     if (command) span.setAttribute('db.operation', command)
     span.setAttribute('mikka.db.response_bytes_approx', bytes)
-  } catch { /* sizing never breaks a query */ }
+  } catch {
+    // boundary-fallback: pg response hook JSON byte sizing must never break a database query
+  }
 }

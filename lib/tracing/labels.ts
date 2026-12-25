@@ -35,7 +35,10 @@ export function workflowStepRoute(): string | undefined {
     const store = ((globalThis as Record<symbol, unknown>)[STEP_CONTEXT] as AsyncLocalStorage<StepContext> | undefined)?.getStore()
     const step = shortName(store?.stepMetadata?.stepName)
     return step ? `workflow:${shortName(store?.workflowMetadata?.workflowName) ?? 'unknown'}/${step}` : undefined
-  } catch { return undefined }
+  } catch {
+    // boundary-fallback: Workflow SDK internal ALS symbol is best-effort telemetry labeling; degrade to undefined
+    return undefined
+  }
 }
 
 /** The label for a query issued now: the innermost request, action or job label, else the Workflow step. */

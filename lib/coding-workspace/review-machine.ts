@@ -99,6 +99,7 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
     // An SDK error is not proof the VM remained paused. Make the existing
     // lifecycle reconcile provider truth promptly after the caller closes its
     // review lease; never delete files, mint credentials or retry execution.
+    // boundary-fallback: best-effort lifecycle failure marker before rethrowing primary resume error
     await database.query(`UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),
       lifecycle=lifecycle||jsonb_build_object('phase','review_resume_failed')
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "deviceId"=$4 AND "sandboxId"=$5

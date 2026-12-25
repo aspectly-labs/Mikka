@@ -8,11 +8,9 @@ export function webAuthFlow(query: Record<string, string | string[] | undefined>
   const state = desktopAuthState(query.web_state)
   const callback = query.web_callback
   if (query.web !== '1' || !state || typeof callback !== 'string' || callback.length > 2048) return null
-  try {
-    const url = new URL(callback)
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/api/web/complete')) return null
-    return { state, callback }
-  } catch { return null }
+  const url = URL.parse(callback)
+  if (!url || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !url.pathname.endsWith('/api/web/complete')) return null
+  return { state, callback }
 }
 
 export function webAuthQuery(flow: WebAuthFlow): Record<string, string> {

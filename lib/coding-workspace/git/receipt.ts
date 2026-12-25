@@ -25,6 +25,94 @@ function undoShape(receipt: WorkspaceReadReceipt, path: string) {
   return bytes.toString('base64') === file.base64 && gitDigest(bytes) === file.sha256 ? { file, bytes } : null
 }
 
+function validateGitRevertPreview(
+  request: Extract<WorkspaceReadRequest, { kind: 'git_revert_preview' }>,
+  receipt: WorkspaceReadReceipt,
+  mask: Masker,
+): WorkspaceReadResult | null {
+  const parsed = workspaceGitRevertPreviewResult.safeParse(receipt.result)
+  if (!parsed.success) return null
+  const value = parsed.data
+  if (value.operationId !== request.operationId || !sameRevision(value.revision, request.revision)
+    || value.file.fileVersion !== request.file.fileVersion || !revertFileConsistent(value.file, request.file)
+    || value.target.kind !== request.target.kind) return null
+  if (request.target.kind === 'hunks' && (value.target.kind !== 'hunks'
+    || !isDeepStrictEqual([...value.target.fingerprints].sort(), [...request.target.fingerprints].sort()))) return null
+  if (request.target.kind === 'hunks' && (request.file.status !== 'modified' || request.file.binary)) return denied('workspace_unsupported')
+  const verified = verifyRevertProofs(request.file, request.revision, receipt.blobs ?? [])
+  if (!verified) return null
+  if (value.before.exists !== (verified.before !== null)
+    || value.before.contentSha256 !== (verified.before ? gitDigest(verified.before) : null)
+    || value.before.mode !== (verified.before ? value.file.newMode : null)
+    || value.before.size !== (verified.before ? verified.before.length : null)) return null
+  let after: GitRevertAfter, patch: string | null, additions: number, deletions: number, revertedBytes: Buffer | null
+  try {
+    const reverted = revertedAfter(request.file, request.revision, request.target, verified.before, verified.base)
+    after = reverted.after; revertedBytes = reverted.bytes
+    const inverse = inversePatch({ file: request.file, before: verified.before, after: reverted.bytes, mask })
+    patch = inverse.patch; additions = inverse.additions; deletions = inverse.deletions
+  } catch (error) {
+    if (error instanceof CodingWorkspaceError) return denied(error.code === 'workspace_unsupported' ? 'workspace_unsupported'
+      : error.code === 'workspace_version_conflict' ? 'workspace_version_conflict' : 'workspace_path_unavailable')
+    throw error
+  }
+  const previewVersion = gitRevertPreviewVersion({ operationId: request.operationId, revision: request.revision,
+    file: request.file, target: request.target, before: value.before, after })
+  const preview = gitRevertPreviewInternal.parse({ ok: true, kind: 'git_revert_preview', operationId: request.operationId,
+    previewVersion, expiresAt: new Date(Date.now() + WORKSPACE_GIT_OPERATION_TTL_MS).toISOString(), observedAt: value.observedAt,
+    revision: value.revision, file: value.file, target: value.target, before: value.before, after, patch, additions, deletions,
+    undoAvailable: true, ...(revertedBytes ? { afterContentBase64: revertedBytes.toString('base64') } : {}) })
+  return masked(preview, mask) ? preview : denied('workspace_path_unavailable')
+}
+
+function validateGitRevertApply(
+  request: Extract<WorkspaceReadRequest, { kind: 'git_revert_apply' }>,
+  receipt: WorkspaceReadReceipt,
+  mask: Masker,
+): WorkspaceReadResult | null {
+  const parsed = workspaceGitRevertApplyResult.safeParse(receipt.result)
+  if (!parsed.success) return null
+  const value = parsed.data
+  if (value.operationId !== request.operationId || value.previewVersion !== request.previewVersion
+    || value.headSha !== request.expected.headSha || value.after.path !== request.file.path
+    || value.after.exists !== request.after.exists || value.after.contentSha256 !== request.after.contentSha256
+    || value.after.mode !== request.after.mode) return null
+  const undo = undoShape(receipt, request.file.path)
+  if (receipt.gitUndo && (!undo || undo.file.existed !== request.expected.exists
+    || (undo.file.existed ? undo.file.sha256 !== request.expected.contentSha256 : request.expected.contentSha256 !== null)
+    || !isDeepStrictEqual(undo.file.after, { exists: value.after.exists, contentSha256: value.after.contentSha256 }))) return null
+  const applied = gitRevertApplied.parse({ ok: true, kind: 'git_revert_applied', operationId: request.operationId,
+    previewVersion: request.previewVersion, appliedAt: value.appliedAt, headSha: value.headSha,
+    file: { path: request.file.path, action: value.after.exists ? 'restored' : 'deleted',
+      contentSha256: value.after.contentSha256, workingVersion: value.after.workingVersion },
+    index: 'untouched', idempotent: value.idempotent, undoAvailable: Boolean(undo) })
+  return masked(applied, mask) ? applied : denied('workspace_path_unavailable')
+}
+
+function validateGitCheckpointRestore(
+  request: Extract<WorkspaceReadRequest, { kind: 'git_checkpoint_restore' }>,
+  receipt: WorkspaceReadReceipt,
+  mask: Masker,
+): WorkspaceReadResult | null {
+  const parsed = workspaceGitCheckpointRestoreResult.safeParse(receipt.result)
+  if (!parsed.success) return null
+  const value = parsed.data
+  if (value.operationId !== request.operationId || value.previewVersion !== request.previewVersion
+    || value.checkpointId !== request.checkpointId || value.headSha !== request.expected.headSha) return null
+  const undo = receipt.gitUndo
+  if (undo) {
+    for (const file of undo.files) {
+      const bytes = Buffer.from(file.base64, 'base64')
+      if (bytes.toString('base64') !== file.base64 || gitDigest(bytes) !== file.sha256) return null
+    }
+  }
+  const restored = gitCheckpointRestored.parse({ ok: true, kind: 'git_checkpoint_restored', operationId: request.operationId,
+    previewVersion: request.previewVersion, appliedAt: value.appliedAt, headSha: value.headSha,
+    workingTreeVersion: value.workingTreeVersion, checkpointId: request.checkpointId, files: value.files,
+    idempotent: value.idempotent, undoAvailable: Boolean(undo) })
+  return masked(restored, mask) ? restored : denied('workspace_path_unavailable')
+}
+
 /** A device receipt is a claim about the exact checkout. Only verified blob
  * proofs may become a public patch; write receipts must match the confirmed
  * preview byte-for-byte before the server records them. */
@@ -48,60 +136,8 @@ export function validateGitReceipt(request: WorkspaceReadRequest, receipt: Works
         || new Set(parsed.data.commits.map(commit => commit.sha)).size !== parsed.data.commits.length) return null
       return masked(parsed.data, mask) ? parsed.data : denied('workspace_path_unavailable')
     }
-    case 'git_revert_preview': {
-      const parsed = workspaceGitRevertPreviewResult.safeParse(receipt.result)
-      if (!parsed.success) return null
-      const value = parsed.data
-      if (value.operationId !== request.operationId || !sameRevision(value.revision, request.revision)
-        || value.file.fileVersion !== request.file.fileVersion || !revertFileConsistent(value.file, request.file)
-        || value.target.kind !== request.target.kind) return null
-      if (request.target.kind === 'hunks' && (value.target.kind !== 'hunks'
-        || !isDeepStrictEqual([...value.target.fingerprints].sort(), [...request.target.fingerprints].sort()))) return null
-      if (request.target.kind === 'hunks' && (request.file.status !== 'modified' || request.file.binary)) return denied('workspace_unsupported')
-      const verified = verifyRevertProofs(request.file, request.revision, receipt.blobs ?? [])
-      if (!verified) return null
-      if (value.before.exists !== (verified.before !== null)
-        || value.before.contentSha256 !== (verified.before ? gitDigest(verified.before) : null)
-        || value.before.mode !== (verified.before ? value.file.newMode : null)
-        || value.before.size !== (verified.before ? verified.before.length : null)) return null
-      let after: GitRevertAfter, patch: string | null, additions: number, deletions: number, revertedBytes: Buffer | null
-      try {
-        const reverted = revertedAfter(request.file, request.revision, request.target, verified.before, verified.base)
-        after = reverted.after; revertedBytes = reverted.bytes
-        const inverse = inversePatch({ file: request.file, before: verified.before, after: reverted.bytes, mask })
-        patch = inverse.patch; additions = inverse.additions; deletions = inverse.deletions
-      } catch (error) {
-        if (error instanceof CodingWorkspaceError) return denied(error.code === 'workspace_unsupported' ? 'workspace_unsupported'
-          : error.code === 'workspace_version_conflict' ? 'workspace_version_conflict' : 'workspace_path_unavailable')
-        throw error
-      }
-      const previewVersion = gitRevertPreviewVersion({ operationId: request.operationId, revision: request.revision,
-        file: request.file, target: request.target, before: value.before, after })
-      const preview = gitRevertPreviewInternal.parse({ ok: true, kind: 'git_revert_preview', operationId: request.operationId,
-        previewVersion, expiresAt: new Date(Date.now() + WORKSPACE_GIT_OPERATION_TTL_MS).toISOString(), observedAt: value.observedAt,
-        revision: value.revision, file: value.file, target: value.target, before: value.before, after, patch, additions, deletions,
-        undoAvailable: true, ...(revertedBytes ? { afterContentBase64: revertedBytes.toString('base64') } : {}) })
-      return masked(preview, mask) ? preview : denied('workspace_path_unavailable')
-    }
-    case 'git_revert_apply': {
-      const parsed = workspaceGitRevertApplyResult.safeParse(receipt.result)
-      if (!parsed.success) return null
-      const value = parsed.data
-      if (value.operationId !== request.operationId || value.previewVersion !== request.previewVersion
-        || value.headSha !== request.expected.headSha || value.after.path !== request.file.path
-        || value.after.exists !== request.after.exists || value.after.contentSha256 !== request.after.contentSha256
-        || value.after.mode !== request.after.mode) return null
-      const undo = undoShape(receipt, request.file.path)
-      if (receipt.gitUndo && (!undo || undo.file.existed !== request.expected.exists
-        || (undo.file.existed ? undo.file.sha256 !== request.expected.contentSha256 : request.expected.contentSha256 !== null)
-        || !isDeepStrictEqual(undo.file.after, { exists: value.after.exists, contentSha256: value.after.contentSha256 }))) return null
-      const applied = gitRevertApplied.parse({ ok: true, kind: 'git_revert_applied', operationId: request.operationId,
-        previewVersion: request.previewVersion, appliedAt: value.appliedAt, headSha: value.headSha,
-        file: { path: request.file.path, action: value.after.exists ? 'restored' : 'deleted',
-          contentSha256: value.after.contentSha256, workingVersion: value.after.workingVersion },
-        index: 'untouched', idempotent: value.idempotent, undoAvailable: Boolean(undo) })
-      return masked(applied, mask) ? applied : denied('workspace_path_unavailable')
-    }
+    case 'git_revert_preview': return validateGitRevertPreview(request, receipt, mask)
+    case 'git_revert_apply': return validateGitRevertApply(request, receipt, mask)
     case 'git_undo': {
       const parsed = workspaceGitUndoResult.safeParse(receipt.result)
       if (!parsed.success) return null
@@ -134,25 +170,7 @@ export function validateGitReceipt(request: WorkspaceReadRequest, receipt: Works
         undoAvailable: true })
       return masked(preview, mask) ? preview : denied('workspace_path_unavailable')
     }
-    case 'git_checkpoint_restore': {
-      const parsed = workspaceGitCheckpointRestoreResult.safeParse(receipt.result)
-      if (!parsed.success) return null
-      const value = parsed.data
-      if (value.operationId !== request.operationId || value.previewVersion !== request.previewVersion
-        || value.checkpointId !== request.checkpointId || value.headSha !== request.expected.headSha) return null
-      const undo = receipt.gitUndo
-      if (undo) {
-        for (const file of undo.files) {
-          const bytes = Buffer.from(file.base64, 'base64')
-          if (bytes.toString('base64') !== file.base64 || gitDigest(bytes) !== file.sha256) return null
-        }
-      }
-      const restored = gitCheckpointRestored.parse({ ok: true, kind: 'git_checkpoint_restored', operationId: request.operationId,
-        previewVersion: request.previewVersion, appliedAt: value.appliedAt, headSha: value.headSha,
-        workingTreeVersion: value.workingTreeVersion, checkpointId: request.checkpointId, files: value.files,
-        idempotent: value.idempotent, undoAvailable: Boolean(undo) })
-      return masked(restored, mask) ? restored : denied('workspace_path_unavailable')
-    }
+    case 'git_checkpoint_restore': return validateGitCheckpointRestore(request, receipt, mask)
     default: return null
   }
 }

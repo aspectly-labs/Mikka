@@ -33,7 +33,11 @@ export function scratchStore(pool:Pick<Pool,'connect'|'query'>,authorize:(scope:
         }
         await client.query('COMMIT')
         return result.value
-      } catch(error) {await client.query('ROLLBACK').catch(()=>{});throw error}
+      } catch(error) {
+        // boundary-fallback: preserve primary transaction error if PostgreSQL connection closed before ROLLBACK
+        await client.query('ROLLBACK').catch(()=>{})
+        throw error
+      }
       finally {client.release()}
     },
     async remove({scope,sessionId}) {

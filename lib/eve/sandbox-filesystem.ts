@@ -73,9 +73,19 @@ export function scratchConnection(mutate:ScratchMutation):SandboxConnection {
       signal?.addEventListener('abort',abort,{once:true})
       const done=access('write',async(_fs,bash)=>bash.exec(command,{cwd:workingDirectory,env,signal:controller.signal}),controller.signal)
       const active={controller,done};processes.add(active)
+      // boundary-fallback: prevent unhandled rejection on detached cleanup chain; wait() and streams still observe done rejection
       void done.finally(()=>{processes.delete(active);signal?.removeEventListener('abort',abort)}).catch(()=>{})
       const stream=(kind:'stdout'|'stderr')=>new ReadableStream<Uint8Array>({start(c){void done.then(result=>{const bytes=kind==='stdout'?Buffer.from(latin1FromBytes(stdoutAsBytes(result)),'latin1'):new TextEncoder().encode(result.stderr);if(bytes.length)c.enqueue(bytes);c.close()},error=>c.error(error))}})
-      return {stdout:stream('stdout'),stderr:stream('stderr'),wait:async()=>({exitCode:(await done).exitCode}),kill:async()=>{controller.abort();await done.catch(()=>{})}}
+      return {
+        stdout:stream('stdout'),
+        stderr:stream('stderr'),
+        wait:async()=>({exitCode:(await done).exitCode}),
+        kill:async()=>{
+          controller.abort()
+          // boundary-fallback: wait for aborted JustBash command to settle during kill() without rethrowing abort error
+          await done.catch(()=>{})
+        },
+      }
     },
     readFile:({path,signal})=>access('read',async fs=>await fs.exists(path)?fs.readFileBuffer(path):null,signal),
     writeFiles:({files,signal})=>access('write',async fs=>{for(const file of files){await fs.mkdir(posix.dirname(file.path),{recursive:true});await fs.writeFile(file.path,file.content)}},signal),

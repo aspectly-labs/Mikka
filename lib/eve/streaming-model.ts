@@ -65,6 +65,7 @@ export function streamingModel(model: Model): Model {
         if (!finish) throw new Error('subscription_generation_failed')
         return { content, warnings, ...finish, request: result.request, response }
       } finally {
+        // boundary-fallback: best-effort model stream reader cancel in finally before releasing lock
         await reader.cancel().catch(() => undefined)
         reader.releaseLock()
       }

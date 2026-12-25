@@ -199,7 +199,9 @@ export async function publishNativeGitHubReview(grant: NativeReviewGrant, snapsh
   try {
     const current = await readGitHubPull(grant, bound.number)
     receipt.outdated = current.head.sha !== bound.head || current.base.sha !== bound.base
-  } catch { /* The accepted receipt is still authoritative; head state is unknown. */ }
+  } catch {
+    // boundary-fallback: post-write PR head readback failed over GitHub API; accepted receipt remains authoritative with unknown outdated state
+  }
   return receipt
 }
 
@@ -218,7 +220,10 @@ export async function reconcileNativeGitHubReview(grant: NativeReviewGrant, snap
         if (!await inlineReceiptMatches(grant, snapshot, write, receipt.id)) return null
         matches.push(receipt)
       }
-      catch { return null }
+      catch {
+        // boundary-fallback: malformed GitHub review row or failed inline-comment readback fails closed to unreconciled null
+        return null
+      }
     }
     if (matches.length > 1) return null
     if (!result.next) return matches[0] ?? null

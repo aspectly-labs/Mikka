@@ -53,8 +53,8 @@ export function daemonTraceSettings(env: Env = runtimeEnv(), token = posthogConf
   const settings = traceSettings(env, token)
   // Only a public project ingestion token may leave the server, never a personal management key.
   if (!settings || !/^phc_[A-Za-z0-9_-]{8,128}$/.test(settings.token)) return undefined
-  let endpoint: URL
-  try { endpoint = new URL(settings.endpoint) } catch { return undefined }
+  const endpoint = URL.parse(settings.endpoint)
+  if (!endpoint) return undefined
   const posthog = endpoint.protocol === 'https:' && ['us.i.posthog.com', 'eu.i.posthog.com'].includes(endpoint.hostname)
     && !endpoint.port && endpoint.pathname === '/i/v1/traces'
   // Test collectors are allowed only on the local development server, never distributed by production.

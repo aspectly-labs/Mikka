@@ -89,7 +89,10 @@ export class GatewayHub {
     if (socket.kind !== 'live' || !socket.sessionId) return true
     if (!this.authorizeSession || socket.expiresAt <= this.now()) return false
     try { return await this.authorizeSession(socket.sessionId, socket.key) && !this.revokedLive.has(socket.key) }
-    catch { return false } // An unavailable fresh authority never keeps a live capability open.
+    catch {
+      // boundary-fallback: fail closed when live session authority check throws or is unavailable
+      return false
+    }
   }
 
   async open(peer: GatewayPeer, socket: GatewaySocket) {
@@ -137,7 +140,10 @@ export class GatewayHub {
     }
     if (connection.socket.kind !== 'live' || !connection.socket.presence || data.length > 2048) return
     let command
-    try { command = presenceCommand(JSON.parse(data)) } catch { return }
+    try { command = presenceCommand(JSON.parse(data)) } catch {
+      // boundary-fallback: ignore malformed JSON frames from untrusted WebSocket clients
+      return
+    }
     if (command) return this.presence.command(peer, connection.socket, command)
   }
 
@@ -158,7 +164,11 @@ export class GatewayHub {
     if (connection.socket.kind === 'device' && connection.claimed && connection.socketId && code !== DEVICE_SOCKET_REPLACED_CODE && !this.stopping) {
       this.sessions.closed(connection.socket.key, id, connection.socketId, this.now())
     }
-    if (code !== undefined) { try { connection.peer.close(code, reason) } catch { /* already closed */ } }
+    if (code !== undefined) {
+      try { connection.peer.close(code, reason) } catch {
+        // boundary-fallback: peer WebSocket may already be closed or torn down
+      }
+    }
   }
 
   private localPresence(key: string): number {
@@ -320,6 +330,7 @@ export class GatewayHub {
     }
     if (message.type === 'probe') {
       const seen = this.localPresence(message.key)
+      // boundary-fallback: best-effort presence reply over PG bus; probe caller times out to offline if publish fails
       if (seen) void this.bus.publish({ type: 'presence', request: message.request, seen }).catch(() => {})
       return
     }

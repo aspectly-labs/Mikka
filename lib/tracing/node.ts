@@ -48,8 +48,14 @@ export class SafeExporter implements SpanExporter {
       done({ code: ExportResultCode.SUCCESS })
     }
   }
-  shutdown(): Promise<void> { return this.inner.shutdown().catch(() => {}) }
-  forceFlush(): Promise<void> { return this.inner.forceFlush?.().catch(() => {}) ?? Promise.resolve() }
+  shutdown(): Promise<void> {
+    // boundary-fallback: OTLP trace exporter shutdown errors are suppressed during teardown
+    return this.inner.shutdown().catch(() => {})
+  }
+  forceFlush(): Promise<void> {
+    // boundary-fallback: OTLP trace exporter flush errors are suppressed so unreachable collectors never fail requests
+    return this.inner.forceFlush?.().catch(() => {}) ?? Promise.resolve()
+  }
 }
 
 /**
@@ -65,7 +71,12 @@ class FlushOnRootEnd implements SpanProcessor {
     if (!this.serverless) return
     // Deferred jobs can outlive an ended local request. Their flush is retained too.
     if (span.parentSpanContext && !span.parentSpanContext.isRemote && !String(span.attributes['mikka.route']).startsWith('after:')) return
-    try { waitUntil(this.flush().catch(() => {})) } catch { /* not in a request */ }
+    try {
+      // boundary-fallback: suppress telemetry flush rejections inside waitUntil so collector outages never fail requests
+      waitUntil(this.flush().catch(() => {}))
+    } catch {
+      // boundary-fallback: Vercel waitUntil throws when invoked outside an active request context
+    }
   }
   forceFlush(): Promise<void> { return Promise.resolve() }
   shutdown(): Promise<void> { return Promise.resolve() }

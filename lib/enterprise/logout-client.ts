@@ -33,6 +33,7 @@ type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 export async function readLogoutTarget(fetchImpl: Fetch = (input, init) => fetch(input, init)): Promise<EnterpriseLogoutTarget | null> {
   const response = await fetchImpl(withBasePath(LOGOUT_TARGET_PATH), { method: 'GET', cache: 'no-store', credentials: 'same-origin' })
   if (!response.ok) throw new LogoutTargetError(response.status)
+  // boundary-fallback: malformed or non-JSON logout-target response degrades to undefined and triggers LogoutTargetError
   const target = parseLogoutTarget(await response.json().catch(() => undefined))
   if (target === undefined) throw new LogoutTargetError(response.status)
   return target
@@ -59,10 +60,8 @@ export class EnterpriseSignOutError extends Error {
 /** A navigation target from the server: http(s) only, anything else is refused. */
 function navigable(value: unknown, base: string): string | null {
   if (typeof value !== 'string' || !value) return null
-  try {
-    const url = new URL(value, base)
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
-  } catch { return null }
+  const url = URL.parse(value, base)
+  return url && (url.protocol === 'https:' || url.protocol === 'http:') ? url.href : null
 }
 
 export async function enterpriseSignOutStep(target: EnterpriseLogoutTarget, options: { origin: string; fetch?: Fetch }): Promise<EnterpriseSignOutStep> {
@@ -74,6 +73,7 @@ export async function enterpriseSignOutStep(target: EnterpriseLogoutTarget, opti
   const response = await fetchImpl(withBasePath(oidcLogoutPath(target.providerId)), {
     method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: '{}',
   })
+  // boundary-fallback: non-JSON OIDC logout error response degrades to null and triggers EnterpriseSignOutError
   const value = await response.json().catch(() => null) as { url?: unknown; upstream?: unknown; localSessionRevoked?: unknown } | null
   const url = navigable(value?.url, options.origin)
   if (!response.ok || value?.localSessionRevoked !== true || !url) throw new EnterpriseSignOutError(response.status)
@@ -122,6 +122,7 @@ export type EnterpriseSignOutRuntime = {
  */
 export async function routeEnterpriseSignOut(runtime: EnterpriseSignOutRuntime): Promise<boolean> {
   if (!runtime.cookieSession) return false
+  // boundary-fallback: unreachable or erroring logout-target probe falls back to local sign-out
   const target = await readLogoutTarget(runtime.fetch).catch(() => null)
   if (!target || target.protocol === 'saml') return false
   const step = await enterpriseSignOutStep(target, { origin: runtime.origin, fetch: runtime.fetch })

@@ -33,16 +33,15 @@ function parse<T>(schema: z.ZodType<T>, value: unknown): T {
  * The row itself came from this repository's exact immutable head query. */
 function nativeCheckUrl(value: string | null | undefined, fullName: string, nativeId: string, actions = false) {
   if (!value || value.length > 4096) return undefined
-  try {
-    const url = new URL(value), prefix = `/${fullName.toLowerCase()}/`
-    if (url.origin !== 'https://github.com' || url.username || url.password || url.hash
-      || !url.pathname.toLowerCase().startsWith(prefix)) return undefined
-    const path = url.pathname.slice(prefix.length)
-    if (!(path === `runs/${nativeId}` || actions && /^actions\/runs\/[1-9]\d*(?:\/job\/[1-9]\d*)?$/.test(path))) return undefined
-    if ([...url.searchParams].some(([key, item]) => key !== 'check_suite_focus' || item !== 'true')
-      || [...url.searchParams].length > 1) return undefined
-    return url.href
-  } catch { return undefined }
+  const url = URL.parse(value)
+  const prefix = `/${fullName.toLowerCase()}/`
+  if (!url || url.origin !== 'https://github.com' || url.username || url.password || url.hash
+    || !url.pathname.toLowerCase().startsWith(prefix)) return undefined
+  const path = url.pathname.slice(prefix.length)
+  if (!(path === `runs/${nativeId}` || actions && /^actions\/runs\/[1-9]\d*(?:\/job\/[1-9]\d*)?$/.test(path))) return undefined
+  if ([...url.searchParams].some(([key, item]) => key !== 'check_suite_focus' || item !== 'true')
+    || [...url.searchParams].length > 1) return undefined
+  return url.href
 }
 
 /** Each response is a complete, bounded observation of the exact immutable

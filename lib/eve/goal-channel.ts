@@ -48,6 +48,7 @@ export const eveGoalRoutes = [
     if (!target?.session || target.session.id !== args.params.sessionId) {
       return Response.json({ error: 'notFound' }, { status: 404 })
     }
+    // boundary-fallback: malformed JSON body degrades to null so schema check returns 400 validationGeneric
     const input = botGoalControlSchema.safeParse(await request.json().catch(() => null))
     if (!input.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
     const { scope, session } = target

@@ -25,7 +25,10 @@ async function json(response: Response): Promise<unknown> {
   const bytes = new Uint8Array(size)
   let offset = 0
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
-  try { return JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
+  try { return JSON.parse(new TextDecoder().decode(bytes)) } catch {
+    // boundary-fallback: untrusted remote server returned malformed JSON during discovery probe
+    return null
+  }
 }
 
 /** A browser probes directly: the cloud never fetches a supplied address and
@@ -62,7 +65,9 @@ export async function probeWebServer(input: unknown, options: { fetch: WebFetch;
       }
       const legacy = record(await json(await get(`${candidate}/api/version`)))
       if (typeof legacy?.build === 'string' && 'minDesktopVersion' in legacy) older = true
-    } catch { /* A different base path may still identify this exact origin. */ }
+    } catch {
+      // boundary-fallback: candidate base path probe failed over network/timeout; try remaining base paths or report unreachable
+    }
   }
   return older ? { status: 'server_update_required', version: null } : { status: reachable ? 'not_mikka' : 'unreachable' }
 }

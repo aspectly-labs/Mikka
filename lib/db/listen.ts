@@ -99,6 +99,7 @@ function openSharedSession(database: { options: PoolConfig }, channel: Channel, 
     closed = true
     if (sharedSessions.get(id) === session) sharedSessions.delete(id)
     client?.release(true)
+    // boundary-fallback: best-effort PG LISTEN pool teardown when connection or pool is already closed
     await sessions?.end().catch(() => {})
   }
   const ready = (async () => {

@@ -10,7 +10,10 @@ export const samlSpSigningInput = z.object({
     return key.asymmetricKeyType === 'rsa' && (key.asymmetricKeyDetails?.modulusLength ?? 0) >= 2048
       && Date.parse(certificate.validFrom) <= Date.now() && Date.parse(certificate.validTo) > Date.now()
       && createPublicKey(key).export({ type: 'spki', format: 'der' }).equals(certificate.publicKey.export({ type: 'spki', format: 'der' }))
-  } catch { return false }
+  } catch {
+    // boundary-fallback: malformed X.509 certificate or private key PEM/passphrase fails Zod validation cleanly
+    return false
+  }
 }, { message: 'A current RSA certificate and its matching private key are required' })
 
 const xml = (value: string) => value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!)

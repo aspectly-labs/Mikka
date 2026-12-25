@@ -71,6 +71,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
         if (!current) return
         if (typeof registration === 'string' && this.hasFreshData(registration)) return
         this.recoveredHydrationReads.add(registration)
+        // boundary-fallback: SWR stores revalidation errors in cache state; prevent unhandled rejection in post-hydration microtask
         void current().catch(() => undefined)
       })
     }
@@ -90,6 +91,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
       const revalidate = readers.values().next().value
       if (revalidate) {
         this.recoveredHydrationReads.add(key)
+        // boundary-fallback: SWR stores revalidation errors in cache state; prevent unhandled rejection when resuming startup reads
         void revalidate().catch(() => undefined)
       }
     }
@@ -97,6 +99,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
 
   private enqueue<T>(work: () => Promise<T>): Promise<T> {
     const next = this.pending.then(work)
+    // boundary-fallback: keep serialized IndexedDB queue alive after an individual storage failure; caller awaits next
     this.pending = next.catch(() => undefined)
     return next
   }
@@ -117,6 +120,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
     if (!this.enabled || this.restoring || !this.namespace || next.data === previous?.data && !failure) return this
     const namespace = this.namespace
     const data = persistentReadData(rawKey, next.data)
+    // boundary-fallback: IndexedDB persistence is a best-effort durable mirror; in-memory SWR cache stays authoritative
     void this.enqueue(() => !this.enabled ? Promise.resolve() : data === undefined ? this.storage.remove(namespace, key) : this.storage.write(namespace, { key, rawKey, data, savedAt: Date.now() })).catch(() => undefined)
     return this
   }
@@ -131,6 +135,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
   override delete(key: string) {
     this.freshData.delete(key)
     this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1)
+    // boundary-fallback: IndexedDB delete is a best-effort durable mirror; in-memory deletion already succeeded
     if (this.namespace) void this.enqueue(() => this.storage.remove(this.namespace!, key)).catch(() => undefined)
     return super.delete(key)
   }
@@ -165,8 +170,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
         } finally { this.restoring = false }
       }
     } catch {
-      // Storage may be unavailable, full or blocked in private browsing. The
-      // ordinary authorized network read remains the source of truth.
+      // boundary-fallback: IndexedDB may be unavailable, full, or blocked in private browsing; authorized network read remains source of truth
     } finally { this.hydrationComplete = true; this.finishHydration() }
   }
 
@@ -205,6 +209,7 @@ export class PersistentReadCache extends Map<string, ReadCacheState> {
     this.finishHydration()
     // Clear after any writes already in flight; future writes are disabled.
     // Retiring an old tab must not clear a newly activated account's namespace.
+    // boundary-fallback: best-effort IndexedDB namespace clear on invalidate; memory cache is already cleared and disabled
     void this.enqueue(() => this.storage.clear(this.namespace ?? undefined)).catch(() => undefined)
     if (broadcast) this.channel?.postMessage({ type: 'clear', scope: this.namespace })
     this.invalidated?.(documentNavigation)
@@ -238,5 +243,9 @@ export async function clearPersistentReadCaches(options: { documentNavigation?: 
   }
   await Promise.all(caches.map(cache => cache.flushed()))
   // There may be no mounted cache (for example sign-out from a plugin page).
-  try { if (typeof indexedDB !== 'undefined') await new IndexedReadStorage().clear() } catch { /* memory-only fallback */ }
+  try {
+    if (typeof indexedDB !== 'undefined') await new IndexedReadStorage().clear()
+  } catch {
+    // boundary-fallback: IndexedDB may be blocked or unavailable during sign-out; memory-only fallback
+  }
 }

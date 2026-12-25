@@ -37,7 +37,9 @@ export function runJob<T>(route: string, kind: JobKind, work: () => T): T {
         span?.setStatus({ code: SpanStatusCode.ERROR })
       }
       span?.end()
-    } catch { /* tracing never breaks the job */ }
+    } catch {
+      // boundary-fallback: OTel span error-attribution and end() must never break the wrapped job
+    }
   }
   return context.with(scope, () => routeScope.run(route, () => {
     let result: T

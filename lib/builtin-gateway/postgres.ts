@@ -114,7 +114,9 @@ export class PostgresGatewayBus implements GatewayBus {
         if (typeof envelope.node !== 'string' || !LIVE_ID.test(envelope.node)) return
         if (envelope.node === this.node && message?.type !== 'claim') return
         if (message) for (const listener of this.listeners) listener.receive(message, envelope.node)
-      } catch { /* malformed notifications have no authority */ }
+      } catch {
+        // boundary-fallback: ignore malformed PG NOTIFY JSON payloads; they carry no authority
+      }
     })
     try {
       await client.connect()
@@ -124,7 +126,11 @@ export class PostgresGatewayBus implements GatewayBus {
       if (this.stopped) { await client.end(); throw new CodedError('BUILTIN_GATEWAY_STOPPED') }
       this.node = source
       this.client = client
-    } catch (error) { await client.end().catch(() => {}); throw error }
+    } catch (error) {
+      // boundary-fallback: preserve primary PG connect error if client teardown also fails
+      await client.end().catch(() => {})
+      throw error
+    }
   }
 
   async publish(message: GatewayMessage) {
@@ -154,6 +160,7 @@ export class PostgresGatewayBus implements GatewayBus {
     for (const [source, watch] of this.sources) this.closeSource(source, watch, true)
     // Releasing this session's exclusive lease also invalidates its remote
     // observers when a publish fails but the TCP connection is still alive.
+    // boundary-fallback: best-effort PG client close after connection loss to release server-side advisory lock
     void client.end().catch(() => {})
   }
 
@@ -279,6 +286,7 @@ export class PostgresGatewayBus implements GatewayBus {
 
   async stop() {
     this.stopped = true
+    // boundary-fallback: let in-flight connect settle during stop() without surfacing a duplicate error
     await this.connecting?.catch(() => {})
     const client = this.client
     this.client = undefined

@@ -130,6 +130,7 @@ export async function prepareTerminal(scope: TaskReviewAuthority, signal?: Abort
       // A gateway from an older source hash keeps the socket and the service
       // lock for the VM's life; ending it frees both so the install below
       // takes over instead of refusing the terminal for good.
+      // boundary-fallback: pkill exits non-zero when no older gateway process is running
       await sandbox.commands.run(`pkill -f '${INSTALL}/gateway-' ; sleep 1`, { user: 'root', timeoutMs: 10_000, signal }).catch(() => undefined)
       current = null
     }
@@ -144,6 +145,7 @@ export async function prepareTerminal(scope: TaskReviewAuthority, signal?: Abort
       // The detached process writes one fixed readiness line and no content.
       const start = `import os,select,subprocess,sys\np=subprocess.Popen([sys.executable,'-I','-u',${JSON.stringify(path)}],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)\nready=select.select([p.stdout],[],[],10)[0]\nline=p.stdout.readline() if ready else b''\np.stdout.close()\nif line!=b'terminal-ready\\n':\n if p.poll() is None:p.terminate()\n raise SystemExit(1)\n`
       // A concurrent authorized preparation may own the listener already.
+      // boundary-fallback: concurrent gateway startup may already own listener; verified immediately by health() below
       await sandbox.commands.run(`python3 -I -c ${quote(start)}`, { user: 'root', timeoutMs: 15_000, signal }).catch(() => undefined)
       current = await health(origin, key, signal)
     }
