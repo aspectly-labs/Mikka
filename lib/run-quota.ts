@@ -4,7 +4,6 @@ import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
 import { serverRunFailure } from './run-failure-details'
 import { CodedError } from '@mikka/protocol/coded-error'
 import 'server-only'
-import { freezeExecutionIdentity, revalidateExecutionIdentity } from './execution-identity'
 import type { PoolClient } from 'pg'
 import { and, asc, eq } from 'drizzle-orm'
 import { z } from 'zod'
@@ -18,11 +17,10 @@ import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { borrowTaskWorkspaceMembership, withTaskWorkspace } from '@/lib/task-workspace'
 import { agentRuns, issues } from '@/lib/db/schema'
-import { apiKeyWorkerDefinition, retryWorkerDefinition, type WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
-import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
-import { runBlockedEvent, runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
+import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
 import { assertRunProjectResources, isProjectExecutionRefusal, type ProjectExecutionRefusal } from './project-resources/run-lease'
+import { buildQuotaResourcesBlockedEvent, continuationDefinition } from './run-quota-continuation'
 import { quotaContinuationNote, quotaContinuationPrompt } from '@/lib/run-retry'
 import { tiptapToText } from '@/lib/tiptap-text'
 import type { RunApiKey } from '@/lib/run-credential-source'
@@ -144,44 +142,6 @@ export async function planQuotaExhausted(query: Query, run: Run): Promise<QuotaP
   return key ? { ...scope, key } : { ...scope, why: 'noApiKey' }
 }
 
-/** The continuation's definition: on the key, or (null key) on the run's own credential. */
-async function continuationDefinition(run: Run, prompt: string, key: RunApiKey | null, queued?: Run, creditsModel?: string): Promise<WorkerDefinitionSnapshot | null> {
-  if (!run.workspaceId || (queued && queued.workspaceId !== run.workspaceId)) throw new ActionFailureError('executionAccountUnavailable')
-  const snapshot = run.agentDefinition!
-  await revalidateExecutionIdentity(pool, run)
-  const definition = key ? apiKeyWorkerDefinition(snapshot, prompt, key) : retryWorkerDefinition(snapshot, prompt)
-  if (definition) {
-    // #2938 (5): a credits continuation runs the chosen LiteLLM model on Mikka 额度.
-    if (creditsModel) {
-      definition.model = creditsModel
-      definition.cliModelSelection = 'explicit'
-      definition.credits = { model: creditsModel }
-      delete definition.subscription
-      delete (definition as unknown as Record<string, unknown>).apiKey
-      definition.definitionDigest = workerDefinitionDigest(definition)
-    }
-    // Cloud continuations are queued on the Bot's parent device before a new child is provisioned.
-    // Copy standing instructions from the source, but retain the new host-admitted placement.
-    if (queued) {
-      delete definition.repositoryAdmission
-      if (queued.agentDefinition?.repositoryAdmission) definition.repositoryAdmission = structuredClone(queued.agentDefinition.repositoryAdmission)
-      delete definition.taskCompute
-      delete definition.taskMachine
-      if (queued.agentDefinition?.taskCompute) definition.taskCompute = structuredClone(queued.agentDefinition.taskCompute)
-      if (queued.agentDefinition?.taskMachine) definition.taskMachine = structuredClone(queued.agentDefinition.taskMachine)
-      if (definition.allowLocalRecovery && !queued.agentDefinition?.allowLocalRecovery) {
-        delete definition.allowLocalRecovery
-      }
-      definition.definitionDigest = workerDefinitionDigest(definition)
-    }
-    definition.executionIdentity = await freezeExecutionIdentity(pool, { ...(queued ?? run), agentDefinition: definition }, undefined, run.workspaceId)
-    const current = definition.executionIdentity
-    if (current.workspaceId !== run.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
-    if (snapshot.executionIdentity && (current.requester !== snapshot.executionIdentity.requester || current.executionPrincipal !== snapshot.executionIdentity.executionPrincipal || current.outputOwner !== snapshot.executionIdentity.outputOwner || current.botId !== snapshot.executionIdentity.botId || current.botOwner !== snapshot.executionIdentity.botOwner || current.workspaceId !== snapshot.executionIdentity.workspaceId)) throw new ActionFailureError('executionAccountUnavailable')
-  }
-  return definition
-}
-
 /** A device run's continuation, in the caller's transaction, after the original ended. */
 async function queueDeviceContinuation(tx: Tx, query: Query, run: Run, key: RunApiKey | null, creditsModel?: string): Promise<string> {
   await assertRunProjectResources(query, run)
@@ -278,9 +238,7 @@ async function endPausedRun(tx: Tx, runId: string, userId: string, workspaceId: 
  */
 export async function settleQuotaExhausted(tx: Tx, run: Run, plan: QuotaPlan, resetsAt: string | null, query: Query): Promise<{ cloud: boolean; deviceId?: string | null }> {
   if (plan.resourceRefusal) {
-    const event = runBlockedEvent(run, `Quota continuation requires unchanged, currently authorized project resources (${plan.resourceRefusal}). No continuation was created; review the project configuration before retrying.`)
-    await recordCoordinatorEvent(tx, { ...event, dedupeKey: `quota_resources_blocked:${run.id}`,
-      payload: { ...event.payload, reasonCode: plan.resourceRefusal, resetsAt } })
+    await recordCoordinatorEvent(tx, buildQuotaResourcesBlockedEvent(run, plan.resourceRefusal, resetsAt))
     return { cloud: false }
   }
   if (plan.key && plan.cloud) return { cloud: true }
@@ -321,11 +279,14 @@ export async function continueCloudQuotaRun(run: Run, plan: QuotaPlan, resetsAt:
             const current = await quotaScope(client, locked.run)
             if (!current?.cloud || current.cloud.workspaceId !== workspaceId || current.cloud.botId !== cloud.botId) return
             if (isProjectExecutionRefusal(error)) {
-              const event = runBlockedEvent(locked.run, `Quota continuation requires unchanged, currently authorized project resources (${error.code}). No continuation was created; review the project configuration before retrying.`)
-              await recordCoordinatorEvent(tx, { ...event, dedupeKey: `quota_resources_blocked:${run.id}`,
-                payload: { ...event.payload, reasonCode: error.code, resetsAt } })
-            } else await recordCoordinatorEvent(tx, { ...runQuotaPausedEvent(locked.run, current.from, resetsAt, 'noApiKey'),
-              payload: { ...runQuotaPausedEvent(locked.run, current.from, resetsAt, 'noApiKey').payload, pausedThreadIds: await quotaPausedThreadIds(tx, run.userId) } })
+              await recordCoordinatorEvent(tx, buildQuotaResourcesBlockedEvent(locked.run, error.code, resetsAt))
+            } else {
+              const pausedEvent = runQuotaPausedEvent(locked.run, current.from, resetsAt, 'noApiKey')
+              await recordCoordinatorEvent(tx, {
+                ...pausedEvent,
+                payload: { ...pausedEvent.payload, pausedThreadIds: await quotaPausedThreadIds(tx, run.userId) },
+              })
+            }
           }))
         } finally { client.release() }
       }
@@ -406,6 +367,7 @@ async function afterContinue(userId: string, result: { runId: string }) {
   const [next] = await db.select({ retryOf: agentRuns.retryOf }).from(agentRuns).where(and(eq(agentRuns.id, result.runId),eq(agentRuns.userId,userId))).limit(1)
   if (next?.retryOf) await (await import('@/lib/run-completion-effects')).afterRunEnded(userId, next.retryOf)
   const { wakeCoordinator } = await import('@/lib/coordinator/wake')
+  // boundary-fallback: coordinator wake is non-blocking after quota continuation has committed
   await wakeCoordinator(userId).catch(() => undefined)
   return result
 }
