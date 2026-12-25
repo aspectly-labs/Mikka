@@ -303,10 +303,10 @@ test('billing re-export consumers accept only the existing workspace selector an
   for (const args of [[], [owner], [undefined, 10], ['invalid', 10], [owner, '10'], [owner, 0], [owner, -10], [owner, 10.5], [owner, 100], [owner, NaN], [owner, Infinity], [owner, 25, { userId: peer }]]) assert.equal(purchase.safeParse(args).success, false)
 })
 
-test('Coordinator history keeps the current bounded page size and previous two-argument calls', () => {
+test('Coordinator history keeps its current page size and old calls, with explicit Factory metadata opt-in', () => {
   const schema = desktopActionSchemas['coordinator.coordinatorHistory']
-  for (const args of [[null, 0], [owner, 20, undefined], [null, 50, 1], [owner, 500, 200]]) assert.equal(schema.safeParse(args).success, true)
-  for (const args of [[null, 20, 0], [null, 20, 201], [null, 20, 1.5], [null, 20, '20'], [null, -1, 20], [null, 20, 20, peer]]) assert.equal(schema.safeParse(args).success, false)
+  for (const args of [[null, 0], [owner, 20, undefined], [null, 50, 1], [owner, 500, 200], [owner, 500, 200, true], [null, 10, undefined, true]]) assert.equal(schema.safeParse(args).success, true)
+  for (const args of [[null, 20, 0], [null, 20, 201], [null, 20, 1.5], [null, 20, '20'], [null, -1, 20], [null, 20, 20, peer], [null, 20, 20, false], [null, 20, 20, true, true]]) assert.equal(schema.safeParse(args).success, false)
 })
 
 test('cached list cursors retain each reader limit, old calls and unique bounded row proofs', () => {

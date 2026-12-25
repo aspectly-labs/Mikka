@@ -1,5 +1,6 @@
 import { measured } from '../../tests/helpers/read-metrics';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
+import { seedBoundBot } from '../../tests/support/workspace-admin-db';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
@@ -7,7 +8,12 @@ import { readFile, readdir } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { observePoolCommits } from '../db/commit-effects';
 import { orderMigrations } from '../../scripts/migration-order.mjs';
-import { createFactoryStore } from './store';
+import { createFactoryStore, type FactoryTask } from './store';
+import { eveStreamId } from '../eve/stream-id';
+import { chatItems } from '../coordinator/context';
+import { QUIET_REPLY } from '../attention/handoff';
+import type { SourcedMessage } from '../coordinator/message-safety';
+import { readFactoryHistoryCandidates } from './history-link';
 import { readFactoryTaskView } from './public-task';
 import { handleFactoryFlow } from './flow-http';
 import { factoryCriteria } from './task-detail';
@@ -213,6 +219,120 @@ test('task detail GET exposes criteria and delivery without unused fields or wri
         await pool.query('DELETE FROM coordinator_events WHERE id=ANY($1::uuid[])', [[requestId, answerId]]);
         await pool.query('DELETE FROM issues WHERE id=$1', [clarificationIssue]);
       }
+    });
+
+    await t.test('old Bot messages locate only the exact persisted Factory Work Thread', async () => {
+      const workspaceId = await seedFixtureWorkspace(pool, 'owner');
+      const botId = await seedBoundBot(pool, workspaceId, 'owner', { name: 'History fixture' });
+      const { rows: [{ environmentId }] } = await pool.query<{ environmentId: string }>(`SELECT "environmentId" FROM bots WHERE id=$1`, [botId]);
+      const [firstIssue, otherIssue, firstSource, nextSource, oldMessage, newMessage, reply, unprojected, unlinked,
+        producerThread, checkThread, otherThread, firstRun, nextRun, checkRun, otherRun, checkAttempt, quietReply, stoppedReply, hiddenPhoto] = Array.from({length:20}, () => randomUUID());
+      await pool.query(`INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState")
+        VALUES ($1,'owner','Original work','{}','todo','normal',$3,'bound'),($2,'owner','Other work','{}','todo','normal',$3,'bound')`, [firstIssue,otherIssue,workspaceId]);
+      await pool.query(`INSERT INTO threads (id,workspace_id,owner_id,kind,bot_id,issue_id,environment_id)
+        VALUES ($1,$4,'owner','work',$5,$6,$8),($2,$4,'owner','work',$5,$6,$8),($3,$4,'owner','work',$5,$7,$8)`,
+      [producerThread,checkThread,otherThread,workspaceId,botId,firstIssue,otherIssue,environmentId]);
+      const insertRun = (id: string, issue: string, thread: string, kind: string, prior: string | null = null) => pool.query(
+        `INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId","botId","workspaceId",thread_id,status,kind,"continuesRunId")
+         VALUES ($1,'owner',$2,$3,$4,$5,$6,$7,'queued',$8,$9)`, [id,agentId,deviceId,issue,botId,workspaceId,thread,kind,prior]);
+      await insertRun(firstRun,firstIssue,producerThread,'implement');
+      // Inert metadata tokens, not decodable image fixtures. The stored message
+      // and the original host event carry the same ordered references.
+      const photos = ['AAAA','BBBB'].map((reference,index) => ({
+        mediaType:'image/png' as const,dataUrl:`data:image/png;base64,${reference}`,byteLength:3,sha256:String(index).repeat(64),
+      }));
+      const origin = {text:'',source:'person',images:photos};
+      await pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"deliveredAt")
+        VALUES ($1,'owner',$2,'user_message',$1::uuid::text,$3,now())`, [firstSource,botId,JSON.stringify(origin)]);
+      const scoped = (bot: string | null) => createFactoryStore(pool, async (owner,id) => owner === 'owner' && (id === firstIssue || id === otherIssue), bot, {});
+      const route = (issueId: string, sourceEventId: string) => scoped(botId).route('owner', {
+        issueId, sourceEventId, eventId: randomUUID(), rationale: 'Fixture request',
+      });
+      const bind = (task: FactoryTask, runId: string) => scoped(botId).apply('owner', { taskId: task.id, revision: task.revision }, task.attemptId, { action: 'bind_run', runId });
+      const first = await route(firstIssue,firstSource);
+      const firstBound = await bind(first.task,firstRun);
+      await pool.query("UPDATE agent_runs SET status='succeeded' WHERE id=$1", [firstRun]);
+      await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
+        VALUES ($1,'owner',$2,$3,'user_message',$1::uuid::text,$4,now())`, [nextSource,botId,firstIssue,JSON.stringify({
+        text:'Continue the same work',source:'thread_continuation',previousRunId:firstRun,
+      })]);
+      const advanced = await route(firstIssue,nextSource);
+      assert.equal(advanced.task.id, first.task.id);
+      assert.equal(advanced.task.sourceEventId, nextSource);
+      await insertRun(nextRun,firstIssue,producerThread,'implement',firstRun);
+      await bind(advanced.task,nextRun);
+
+      // An independent check can have its own exact bind receipt but is not the writer.
+      await insertRun(checkRun,firstIssue,checkThread,'acceptance');
+      await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason)
+        SELECT $1,$2,'review',1,max(position)+1,'passed',$3,'Review fixture' FROM factory_attempts WHERE "taskId"=$2`,
+      [checkAttempt,first.task.id,checkRun]);
+      await pool.query(`INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)`, [
+        first.task.id,checkAttempt,JSON.stringify({binding:{taskId:first.task.id,revision:firstBound.task.revision},change:{action:'bind_run',runId:checkRun}}),
+        JSON.stringify({task:{...firstBound.task,stage:'review',attemptId:checkAttempt}}),
+      ]);
+
+      const session = 'fixture-history';
+      await pool.query(`INSERT INTO eve_sessions (session_id,owner_id,bot_id,workspace_id,surface) VALUES ($1,'owner',$2,$3,'web')`, [session,botId,workspaceId]);
+      await pool.query(`INSERT INTO eve_turn_sources (session_id,turn_id,source_event_id) VALUES ($1,'saved',$2),($1,'open',$2)`, [session,firstSource]);
+      await pool.query(`INSERT INTO eve_projection_receipts (session_id,event_key) VALUES ($1,'saved')`, [session]);
+      const photoMessage: SourcedMessage = {
+        role:'user',content:[{type:'text',text:''},...photos.map(({dataUrl,mediaType}) => ({type:'file' as const,data:dataUrl,mediaType}))],
+        mikkaDisplay:{version:1,kind:'person',text:''},mikkaUserEvent:{id:firstSource,sentAt:null},
+      };
+      const bodies = [
+        [oldMessage, photoMessage],
+        [newMessage, {role:'user',content:'continuation fixture',mikkaUserEvent:{id:nextSource}}],
+        [reply, {role:'assistant',content:'reply fixture',mikkaStreamId:eveStreamId(session,'saved')}],
+        [unprojected, {role:'assistant',content:'not projected',mikkaStreamId:eveStreamId(session,'open')}],
+        [unlinked, {role:'user',content:'original private fixture'}],
+        [quietReply, {role:'assistant',content:QUIET_REPLY,mikkaStreamId:eveStreamId(session,'saved')}],
+        [stoppedReply, {role:'assistant',content:'Kept words after Stop',mikkaStreamId:eveStreamId(session,'saved'),mikkaStopped:true}],
+        [hiddenPhoto, {...photoMessage, mikkaDisplay:{version:1,kind:'hidden'}}],
+      ] as const;
+      for (const [i,[id,message]] of bodies.entries()) await pool.query(
+        `INSERT INTO coordinator_messages (id,"userId","botId",position,message,"createdAt")
+         VALUES ($1,'owner',$2,$3,$4,'2026-12-01T12:34:56.123456Z')`, [id,botId,i+1,JSON.stringify(message)]);
+      const snapshotMessages = async () => (await pool.query(`SELECT id,position,"createdAt"::text,message FROM coordinator_messages WHERE "botId"=$1 ORDER BY position`, [botId])).rows;
+      const before = await snapshotMessages();
+      const visible = chatItems(bodies.map(([id,message],i) => ({
+        id, message, position:i+1, createdAt:new Date('2026-12-01T12:34:56.123456Z'),
+      })));
+      const photo = visible.find(item => item.id === oldMessage);
+      assert.deepEqual([photo?.from,photo?.text,photo?.images],['person','',2]);
+      assert.ok(!visible.some(item => item.id === quietReply || item.id === hiddenPhoto));
+      assert.equal(visible.find(item => item.id === stoppedReply)?.stopped,true);
+      const originalView = structuredClone(visible);
+      const reverse = (items = visible) => readFactoryHistoryCandidates(pool,{userId:'owner',botId,workspaceId},items);
+      const links = (ids: string[]) => ids.map(messageId => ({messageId,factoryTaskId:first.task.id,threadId:producerThread}))
+        .sort((a,b) => a.messageId.localeCompare(b.messageId));
+      const sorted = async (items?: typeof visible) => (await reverse(items)).sort((a,b) => a.messageId.localeCompare(b.messageId));
+      assert.deepEqual(await sorted(),links([oldMessage,newMessage,reply]));
+      assert.deepEqual(await sorted(visible.map(item => item.id === oldMessage ? {...item,images:1} : item)),links([newMessage,reply]),'rendered count must match the original message');
+      const setPhotoOrigin = (payload: object) => pool.query('UPDATE coordinator_events SET payload=$2 WHERE id=$1', [firstSource,JSON.stringify(payload)]);
+      try {
+        for (const replacement of [
+          {...origin,images:[photos[1],photos[0]]},
+          {...origin,images:[photos[0],{...photos[1],dataUrl:photos[0].dataUrl}]},
+          {...origin,images:{mediaType:'image/png'}},
+          {...origin,stoppedBeforeTurn:true},
+        ]) {
+          await setPhotoOrigin(replacement);
+          assert.deepEqual(await sorted(),links([newMessage,reply]),'a photo without matching original metadata has no link');
+        }
+      } finally { await setPhotoOrigin(origin); }
+      assert.deepEqual(await sorted(),links([oldMessage,newMessage,reply]));
+      assert.deepEqual(visible,originalView);
+      assert.deepEqual(await snapshotMessages(),before,'reads preserve raw message IDs, positions, precision and contents');
+
+      // Two real writer placements for the same event are not one proven link.
+      await insertRun(otherRun,otherIssue,otherThread,'implement');
+      const other = await route(otherIssue,firstSource);
+      await bind(other.task,otherRun);
+      assert.deepEqual(await reverse(),links([newMessage]),'reject both candidate placements before authorization');
+      await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [firstRun]);
+      assert.deepEqual(await reverse(),links([newMessage]),'a known bind that loses its thread is not grounds to choose its rival');
+      assert.deepEqual(await snapshotMessages(),before);
     });
 
     assert.deepEqual(detail.decisionWarnings, [], 'ordinary completed work has no decision warning');

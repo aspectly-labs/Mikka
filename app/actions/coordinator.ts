@@ -9,6 +9,7 @@ import type { ListLiveRead } from '@/lib/live/list-read'
 
 import { cookies, headers } from '@/lib/server-runtime/headers'
 import { storedLocale } from '@mikka/protocol/locale-cookie'
+import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
@@ -22,6 +23,7 @@ import { botChats, chatVersionState, chatView, citationSources, storedReasoning,
 import * as chatStore from '@/lib/coordinator/store'
 import { refreshChatMetadata, type UnchangedChat } from '@/lib/coordinator/chat-poll'
 import type { CitationSource } from '@/lib/coordinator/citations'
+import type { FactoryHistoryPage } from '@/lib/factory/history-read'
 import { reasoningText, storedToolText } from '@/lib/coordinator/reasoning-mask'
 import { readCoordinatorToolCall, type StoredToolCall } from '@/lib/coordinator/tool-call-read'
 import { credentialChatFingerprints } from '@/lib/credentials/chat-guard'
@@ -165,13 +167,21 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
 
 /** A bounded older page overlaps the first rendered item, preserving multi-step reply grouping. The app's pages are
  * `CHAT_FIRST_PAGE` long; at most 200. */
-export async function coordinatorHistory(botId: string | null, through: number, limit = 200): Promise<ChatView> {
+export async function coordinatorHistory(botId: string | null, through: number, limit = 200, includeFactoryHistory?: true): Promise<FactoryHistoryPage> {
   z.number().int().min(0).parse(through)
   z.number().int().min(1).max(200).parse(limit)
   return withDatabaseOperation('/actions/coordinator/history', async () => {
     const user = await getUser()
     const bot = await ownBot(user, botId)
-    return chatView(user.id, limit, bot.id, { through })
+    const page = await chatView(user.id, limit, bot.id, { through })
+    if (includeFactoryHistory !== true) return page
+    try {
+      const { decorateFactoryHistory } = await import('@/lib/factory/history-read')
+      return await decorateFactoryHistory(page, { userId: user.id, sessionId: user[enterprisePrincipal].sessionId, botId: bot.id, workspaceId: bot.workspaceId })
+    } catch (cause) {
+      logCodedError(new CodedError('factoryHistoryUnavailable', { cause }))
+      return page
+    }
   })
 }
 
