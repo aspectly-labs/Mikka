@@ -1,6 +1,7 @@
 import type { RunReport } from '@mikka/protocol/run'
 import type { CoordinatorEventKind, RunStatus } from '@/lib/db/schema'
 import type { PublicationErrorCode, PublishedPullRequest } from '@/lib/run-publication-result'
+import { coordinatorEventDedupeKey } from '@/lib/coordinator/event-dedupe'
 
 /** One row for `coordinator_events`, before it gets an id. */
 export interface CoordinatorEventInput {
@@ -41,7 +42,9 @@ export function userMessageEvent(
     userId,
     botId: options.botId,
     kind: 'user_message',
-    dedupeKey: telegram ? 'telegram:' + telegram.threadId + ':' + telegram.messageId : 'user_message:' + id,
+    dedupeKey: telegram
+      ? coordinatorEventDedupeKey({ kind: 'telegram_message', threadId: telegram.threadId, messageId: telegram.messageId })
+      : coordinatorEventDedupeKey({ kind: 'user_message', id }),
     issueId: options.issueId ?? null,
     runId: null,
     payload: { text, ...(telegram ? { telegram } : {}) },
@@ -53,7 +56,7 @@ export function userMessageEvent(
  * it needs the person, is a result, or is background, like any runtime event.
  */
 export function peerCoordinatorMessageEvent(userId: string, botId: string, text: string): CoordinatorEventInput {
-  return { userId, botId, kind: 'run_report', dedupeKey: 'peer_message:' + crypto.randomUUID(), issueId: null, runId: null,
+  return { userId, botId, kind: 'run_report', dedupeKey: coordinatorEventDedupeKey({ kind: 'peer_message', id: crypto.randomUUID() }), issueId: null, runId: null,
     payload: { text, source: 'oauth_agent_mcp' } }
 }
 
@@ -78,7 +81,7 @@ export function runFinishedEvent(run: { id: string; userId: string; botId?: stri
     userId: run.userId,
     botId: run.botId ?? null,
     kind: 'run_finished',
-    dedupeKey: `run_finished:${run.id}`,
+    dedupeKey: coordinatorEventDedupeKey({ kind: 'run_finished', runId: run.id }),
     issueId: run.issueId,
     runId: run.id,
     payload: { status: run.status, stopReason: run.stopReason, runKind: run.kind, summary: run.report?.summary ?? null, ...(run.report?.awaitingCi ? { awaitingCi: true } : {}), ...(run.report?.verify?.status === 'not_run' && run.kind !== 'plan' ? { verification: 'not_run' } : {}), ...(run.publication ? { publication: run.publication } : {}) },
@@ -94,7 +97,7 @@ export function runRetriedEvent(run: { id: string; userId: string; botId?: strin
     userId: run.userId,
     botId: run.botId ?? null,
     kind: 'run_retried',
-    dedupeKey: `run_retried:${run.id}`,
+    dedupeKey: coordinatorEventDedupeKey({ kind: 'run_retried', runId: run.id }),
     issueId: run.issueId,
     runId: run.id,
     payload: { retryRunId: retry.runId, attempt: retry.attempt, maxAttempts: retry.maxAttempts, ...(retry.movedToDeviceId ? { movedToDeviceId: retry.movedToDeviceId } : {}), ...(retry.movedTo ? { movedTo: retry.movedTo } : {}) },
@@ -113,7 +116,7 @@ export function runCredentialSwitchedEvent(run: { id: string; userId: string; bo
     userId: run.userId,
     botId: run.botId ?? null,
     kind: 'run_credential_switched',
-    dedupeKey: `run_credential_switched:${run.id}`,
+    dedupeKey: coordinatorEventDedupeKey({ kind: 'run_credential_switched', runId: run.id }),
     issueId: run.issueId,
     runId: run.id,
     payload: {
@@ -131,7 +134,7 @@ export function runQuotaPausedEvent(run: { id: string; userId: string; botId?: s
     userId: run.userId,
     botId: run.botId ?? null,
     kind: 'run_quota_paused',
-    dedupeKey: `run_quota_paused:${run.id}`,
+    dedupeKey: coordinatorEventDedupeKey({ kind: 'run_quota_paused', runId: run.id }),
     issueId: run.issueId,
     runId: run.id,
     payload: {
@@ -155,7 +158,7 @@ export function issueStatusEvent(before: { status: string }, after: { id: string
     userId: after.userId,
     botId,
     kind: done ? 'issue_done' : 'issue_status_changed',
-    dedupeKey: `${done ? 'issue_done' : 'issue_status'}:${after.id}:${after.revision}`,
+    dedupeKey: coordinatorEventDedupeKey({ kind: done ? 'issue_done' : 'issue_status', issueId: after.id, revision: after.revision }),
     issueId: after.id,
     runId: null,
     payload: { title: after.title, previousStatus: before.status, ...(done ? {} : { status: after.status }) },
@@ -169,7 +172,7 @@ export function issueStatusEvent(before: { status: string }, after: { id: string
  */
 export function issueAssignedEvent(task: { id: string; ownerId: string; identifier: string | null; title: string; revision: number }, bot: { id: string }, actor: { name: string }): CoordinatorEventInput {
   return {
-    userId: task.ownerId, botId: bot.id, kind: 'issue_assigned', dedupeKey: `issue_assigned:${task.id}:${bot.id}:${task.revision}`,
+    userId: task.ownerId, botId: bot.id, kind: 'issue_assigned', dedupeKey: coordinatorEventDedupeKey({ kind: 'issue_assigned', taskId: task.id, botId: bot.id, revision: task.revision }),
     issueId: task.id, runId: null,
     payload: { title: task.title, identifier: task.identifier, actorName: actor.name },
   }
@@ -186,7 +189,7 @@ export const ISSUE_ACTIVITY_TEXT_MAX = 2000
 export function issueActivityEvent(task: { id: string; identifier: string | null; title: string }, bot: { id: string; ownerId: string },
   activity: { kind: 'comment' | 'mention'; key: string; actorId: string; actorName: string; text: string | null }): CoordinatorEventInput {
   return {
-    userId: bot.ownerId, botId: bot.id, kind: 'issue_activity', dedupeKey: `issue_activity:${task.id}:${bot.id}:${activity.key}`,
+    userId: bot.ownerId, botId: bot.id, kind: 'issue_activity', dedupeKey: coordinatorEventDedupeKey({ kind: 'issue_activity', taskId: task.id, botId: bot.id, activityKey: activity.key }),
     issueId: task.id, runId: null,
     // Who wrote it, and whether that is the Bot's owner: anyone who may steer the task can comment on it, so the
     // prompt quotes the text as untrusted content from that author (lib/coordinator/context.ts).
@@ -199,27 +202,28 @@ export function issueActivityEvent(task: { id: string; identifier: string | null
 /** The run an agent's worker tool call came from. */
 interface WorkerRun { id: string; userId: string; botId?: string | null; issueId: string | null }
 
-function workerEvent(kind: 'run_report' | 'run_question' | 'run_blocked', run: WorkerRun, payload: Record<string, unknown>): CoordinatorEventInput {
-  return { userId: run.userId, botId: run.botId ?? null, kind, dedupeKey: `${kind}:${run.id}:${crypto.randomUUID()}`, issueId: run.issueId, runId: run.id, payload }
+function workerEvent(kind: 'run_report' | 'run_question' | 'run_blocked', run: WorkerRun, payload: Record<string, unknown>, requestKey?: string): CoordinatorEventInput {
+  const key = requestKey?.trim() || crypto.randomUUID()
+  return { userId: run.userId, botId: run.botId ?? null, kind, dedupeKey: coordinatorEventDedupeKey({ kind, runId: run.id, requestKey: key }), issueId: run.issueId, runId: run.id, payload }
 }
 
 /** The agent inside a run reached a milestone and says so (MCP `report`). */
-export function runReportEvent(run: WorkerRun, text: string): CoordinatorEventInput {
-  return workerEvent('run_report', run, { text })
+export function runReportEvent(run: WorkerRun, text: string, requestKey?: string): CoordinatorEventInput {
+  return workerEvent('run_report', run, { text }, requestKey)
 }
 
 /** The agent inside a run asks the person something (MCP `ask`); the answer comes back as an instruction. */
-export function runQuestionEvent(run: WorkerRun, question: { question: string; options?: string[]; context?: string }): CoordinatorEventInput {
+export function runQuestionEvent(run: WorkerRun, question: { question: string; options?: string[]; context?: string; requestKey?: string }): CoordinatorEventInput {
   return workerEvent('run_question', run, {
     question: question.question,
     ...(question.options ? { options: question.options } : {}),
     ...(question.context ? { context: question.context } : {}),
-  })
+  }, question.requestKey)
 }
 
 /** The agent inside a run cannot go on (MCP `blocked`). */
-export function runBlockedEvent(run: WorkerRun, reason: string): CoordinatorEventInput {
-  return workerEvent('run_blocked', run, { reason })
+export function runBlockedEvent(run: WorkerRun, reason: string, requestKey?: string): CoordinatorEventInput {
+  return workerEvent('run_blocked', run, { reason }, requestKey)
 }
 
 /**
@@ -237,7 +241,7 @@ export interface BriefingEventItem { suggestionId: string; source: string; actio
  */
 export function briefingEvent(briefing: { userId: string; localDate: string; kind: 'first' | 'daily'; total: number; counts: Record<string, number> }, items: readonly BriefingEventItem[], personName: string | null, botId: string): CoordinatorEventInput {
   return {
-    userId: briefing.userId, botId, kind: 'daily_briefing', dedupeKey: `daily_briefing:${briefing.userId}:${briefing.localDate}:${briefing.kind}`, issueId: null, runId: null,
+    userId: briefing.userId, botId, kind: 'daily_briefing', dedupeKey: coordinatorEventDedupeKey({ kind: 'daily_briefing', userId: briefing.userId, localDate: briefing.localDate, briefingKind: briefing.kind }), issueId: null, runId: null,
     payload: { localDate: briefing.localDate, briefingKind: briefing.kind, total: briefing.total, counts: briefing.counts, items, ...(personName ? { personName } : {}) },
   }
 }
@@ -251,7 +255,7 @@ export function artifactSubmittedEvent(
     userId: submitter.userId,
     botId: submitter.botId ?? null,
     kind: 'artifact_submitted',
-    dedupeKey: `artifact_submitted:${artifact.artifactId}:${artifact.version}`,
+    dedupeKey: coordinatorEventDedupeKey({ kind: 'artifact_submitted', artifactId: artifact.artifactId, version: artifact.version }),
     issueId: submitter.issueId,
     runId: submitter.runId,
     payload: { artifactId: artifact.artifactId, version: artifact.version, title: artifact.title, artifactKind: artifact.kind, authorName: submitter.authorName },

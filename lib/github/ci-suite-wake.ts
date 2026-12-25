@@ -2,6 +2,7 @@ import 'server-only'
 import { db, pool } from '@/lib/db'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import type { CoordinatorEventInput } from '@/lib/coordinator-events'
+import { ciSuiteDedupeKey } from '@/lib/coordinator/event-dedupe'
 import { linkedCiSuiteRun, type CompletedCiSuite, type LinkedCiSuiteRun } from './ci-suite-event'
 
 /**
@@ -51,7 +52,13 @@ export async function wakeLinkedCiSuite(
       issueId: row.issueId,
       runId: row.runId,
       kind: 'run_report',
-      dedupeKey: `github_ci_suite:${row.runId}:${suite.repository}:${suite.headSha}:${suite.suiteId}:${suite.conclusion}`,
+      dedupeKey: ciSuiteDedupeKey({
+        runId: row.runId,
+        repository: suite.repository,
+        headSha: suite.headSha,
+        suiteId: suite.suiteId,
+        conclusion: suite.conclusion,
+      }),
       // Host-generated text; never copy webhook prose into the model's instructions.
       payload: {
         source: 'github_ci_suite',

@@ -1,6 +1,7 @@
 import type { RunChainQueryable } from './run-chain'
 import { threadProfile } from './issue-threads'
 import type { SubagentFacts } from './subagent-card'
+import { validateSubagentLink, type SubagentLinkErrorCode } from './subagents/contract'
 
 /**
  * Sub-agents as child runs (#2939, Figma "Chat+右栏" section 22). A child points at the run that dispatched it
@@ -46,19 +47,30 @@ export function subagentFacts(value: unknown): SubagentFacts {
 }
 
 export class SubagentLinkError extends Error {
-  constructor(readonly code: 'runNotFound' | 'subagentParentMismatch' | 'subagentParentFixed' | 'subagentParentCycle', options?: { cause?: unknown }) { super(code, options); this.name = 'SubagentLinkError' }
+  constructor(readonly code: SubagentLinkErrorCode, options?: { cause?: unknown }) { super(code, options); this.name = 'SubagentLinkError' }
 }
 
 /**
  * Record that `childRunId` was dispatched by `parentRunId`, with the line it was handed. Both runs must be the owner's;
- * the trigger keeps them in one Workspace and refuses a second parent or a loop. Repeating the same link only updates
- * an empty brief, so a retried dispatch is safe.
+ * the contract keeps them in one Workspace and one Environment, refuses replacing/blocking the parent thread, sets the
+ * parent once, and refuses a loop. Repeating the same link only updates an empty brief, so a retried dispatch is safe.
  */
-export async function linkSubagentRun(q: RunChainQueryable, ownerId: string, input: { parentRunId: string; childRunId: string; brief?: string | null }): Promise<void> {
+export async function linkSubagentRun(
+  q: RunChainQueryable,
+  ownerId: string,
+  input: {
+    parentRunId: string
+    childRunId: string
+    brief?: string | null
+    parentEnvironmentId?: string | null
+    childEnvironmentId?: string | null
+    parentReplacedBy?: string | null
+  },
+): Promise<void> {
   if (!UUID.test(input.parentRunId) || !UUID.test(input.childRunId)) throw new SubagentLinkError('runNotFound')
   const brief = normalizeBrief(input.brief)
-  // The edge's rules (one owner, one Workspace, set once, never a loop) are checked here, then the write keeps the
-  // first parent: main's schema (#2936 thread lifecycle) has no trigger for them.
+  // The edge's rules (one owner, one Workspace, same Environment, non-blocking parent, set once, never a loop) are
+  // checked via the canonical contract, then the write keeps the first parent.
   const { rows: [facts] } = await q.query(`WITH RECURSIVE up AS (
       SELECT id, "parentRunId", 0 AS depth FROM agent_runs WHERE id=$2 AND "userId"=$3
       UNION ALL SELECT r.id, r."parentRunId", up.depth + 1 FROM agent_runs r JOIN up ON r.id = up."parentRunId" WHERE up.depth < 64)
@@ -66,9 +78,18 @@ export async function linkSubagentRun(q: RunChainQueryable, ownerId: string, inp
       EXISTS (SELECT 1 FROM up WHERE up.id=$1) AS cycle
     FROM agent_runs c JOIN agent_runs p ON p.id=$2 AND p."userId"=$3 WHERE c.id=$1 AND c."userId"=$3`, [input.childRunId, input.parentRunId, ownerId])
   if (!facts) throw new SubagentLinkError('runNotFound')
-  if (input.childRunId === input.parentRunId || !facts.childWorkspace || facts.childWorkspace !== facts.parentWorkspace) throw new SubagentLinkError('subagentParentMismatch')
-  if (facts.childParent && facts.childParent !== input.parentRunId) throw new SubagentLinkError('subagentParentFixed')
-  if (facts.cycle) throw new SubagentLinkError('subagentParentCycle')
+  const verdict = validateSubagentLink({
+    parentRunId: input.parentRunId,
+    childRunId: input.childRunId,
+    parentWorkspaceId: (facts.parentWorkspace as string | null) ?? null,
+    childWorkspaceId: (facts.childWorkspace as string | null) ?? null,
+    parentEnvironmentId: input.parentEnvironmentId ?? null,
+    childEnvironmentId: input.childEnvironmentId ?? null,
+    childParentRunId: (facts.childParent as string | null) ?? null,
+    parentReplacedBy: input.parentReplacedBy ?? null,
+    cycle: Boolean(facts.cycle),
+  })
+  if (!verdict.ok) throw new SubagentLinkError(verdict.code)
   const { rows } = await q.query(`UPDATE agent_runs c SET "parentRunId"=$2, "threadRelation"=coalesce(c."threadRelation", 'subagent'), brief=coalesce(c.brief, $4)
       WHERE c.id=$1 AND c."userId"=$3 AND (c."parentRunId" IS NULL OR c."parentRunId"=$2)
       RETURNING c.id`, [input.childRunId, input.parentRunId, ownerId, brief])
