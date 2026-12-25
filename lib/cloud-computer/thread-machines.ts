@@ -36,14 +36,17 @@ export const revokeDeviceTokens = (client: Pick<PoolClient, 'query'>, deviceId: 
 export const lockPolicy = (client: Pick<PoolClient, 'query'>, workspaceId: string) =>
   client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
 
+// Load the native Cloudflare transport only for an explicitly sponsored machine.
 export async function releaseOwnedCloudflareTaskMachine(...args: Parameters<typeof import('../eve/cloudflare-task-bridge').releaseOwnedCloudflareTaskMachine>) {
   return (await import('../eve/cloudflare-task-bridge')).releaseOwnedCloudflareTaskMachine(...args)
 }
 
+/** Resolve the account that allocated this owner's sandbox. */
 export async function e2bSandboxOptions(ownerId: string, sandboxId: string) {
   return e2bApiOptions((await e2bResourceAccount(ownerId, 'sandbox', sandboxId)).apiKey)
 }
 
+/** The provider no longer has this sandbox (deleted, expired or killed outside Mikka). */
 export const sandboxGone = isE2bSandboxGone
 
 export class TaskComputeUnavailable extends ComputerError {
@@ -54,10 +57,12 @@ export class TaskComputeUnavailable extends ComputerError {
   }
 }
 
+/** A failed wake must not destroy a task's retained filesystem and sessions. */
 export class RetainedTaskMachineUnavailable extends ComputerError {
   constructor() { super(503, 'Retained task machine unavailable') }
 }
 
+/** A different Run of this Task holds the machine, not another worker for this Run. */
 export class TaskMachineOccupied extends ComputerError {
   constructor() { super(409, 'Thread provisioning in progress') }
 }
@@ -81,20 +86,30 @@ export const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
 type FailedThreadStart = Readonly<{ userId: string; workspaceId: string; runId: string; leaseId: string }>
 export type ThreadMachineFence = Readonly<{ epoch: number; sandboxId: string | null; requireClosedTask?: boolean; requireArchived?: boolean; suspendAfterStop?: boolean; revokeReview?: boolean }>
 
+// Only this module can attest the lease that actually failed. Keep the proof
+// off the original error: callers retain ComputerError semantics, and neither
+// public error fields nor serialized/replayed errors can authorize cleanup.
 const failedThreadStarts = new WeakMap<object, FailedThreadStart>()
-export const threadMachineStartFailure = (error: unknown): FailedThreadStart | null =>
-  error && typeof error === 'object' ? failedThreadStarts.get(error) ?? null : null
-export const recordFailedThreadStart = (error: object, failure: FailedThreadStart) => { failedThreadStarts.set(error, failure) }
+
+export function threadMachineStartFailure(error: unknown): FailedThreadStart | null {
+  return error && typeof error === 'object' ? failedThreadStarts.get(error) ?? null : null
+}
+
+export function recordFailedThreadStart(error: object, failure: FailedThreadStart) {
+  failedThreadStarts.set(error, failure)
+}
 
 export const threadMachineArchiveProvider = { connectRunning: connectRunningComputer }
-export const threadDesktop = { startDesktop, syncDesktopLease }
 
+/** Provider calls of scoped thread operations; tests replace them, production uses E2B. */
 export const threadMachineProvider: {
   prepareKill?: (ownerId: string, id: string) => Promise<(sandboxId: string) => Promise<void>>
   connect: (sandboxId: string, workspaceId: string, budget?: RuntimeBudget) => ReturnType<typeof connectComputer>
   create: (snapshotId: string, operationId: string, metadata: Record<string, string>, ownerId: string) => Promise<Sandbox>
   kill: (sandboxId: string, ownerId: string, use?: { teardown?: boolean }) => Promise<string | void>
 } = {
+  // Prepare the owner's key before a stop holds an APP client. The existing key
+  // reader may itself need that pool (including legacy-key adoption).
   prepareKill: async (ownerId, id) => {
     const preparedOptions = await e2bSandboxOptions(ownerId, id)
     return async (sandboxId) => {
@@ -117,6 +132,7 @@ export const threadMachineProvider: {
     if (isOfficialE2BTemplate(snapshotId)) await cloudStartupSpan('cloud.sandbox.bootstrap', attributes, () => bootstrapOfficialInstance(sandbox, snapshotId))
     return sandbox
   },
+  /** `teardown`: the workspace is being deleted, so the sandbox may be shut down on the key that created it (e2bTeardownAccount); returns that key's name. */
   kill: async (sandboxId, ownerId, use = {}) => {
     if (!use.teardown) { await Sandbox.kill(sandboxId, await e2bSandboxOptions(ownerId, sandboxId)); return }
     const { e2bTeardownAccount } = await import('@/lib/secrets/e2b-resource')
@@ -125,6 +141,8 @@ export const threadMachineProvider: {
     return account.keyId
   },
 }
+
+export const threadDesktop = { startDesktop, syncDesktopLease }
 
 export async function lockTaskMachine(tx: PoolClient, actor: Actor, issueId: string) {
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-task-machine:${actor.userId}:${actor.workspaceId}:${issueId}`])
@@ -295,6 +313,7 @@ export function buildBootstrapPublishCommand(handoff: string) {
     return publish
 }
 
+/** Register only while this provisioning lease still owns a non-ended row. */
 export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, stagePortableWorkspace = false) {
   const recorded = Boolean((await pool.query(THREAD_MACHINE_SQL.recordThreadSandbox, [runId, sandboxId, leaseId, stagePortableWorkspace])).rowCount)
   if (recorded) taskActivityChanged(pool, runId)
@@ -307,6 +326,7 @@ export async function recordCancelledSandbox(pool: Pick<Pool, 'query'>, runId: s
   return recorded
 }
 
+/** Shared by the Fork queue transaction and the actual machine reservation. */
 export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, issueId: string, exceptRunId?: string) {
   const run = alias(agentRuns, 'r')
   const busy = await drizzle(tx).select({ found: sql`1` }).from(sql`thread_machines m`)
@@ -334,6 +354,8 @@ export async function threadMachineAction(
       await client.query('COMMIT')
     } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
     if ('early' in committed) return committed.early
+    // This is a terminal write outside the daemon completion path: finalize a
+    // bound Factory task after commit. Flag-gated, idempotent, never throws.
     await afterRunEnded(actor.userId, runId)
     await finalizeEndedThreadMachine(pool, actor, runId, machine, committed)
     return { runId, state: 'ended' }
@@ -342,7 +364,11 @@ export async function threadMachineAction(
   if (action === 'refresh_runtime') return ensureThreadMachine(pool, actor, runId, threadMachineProvider, threadDesktop, true)
   if (action === 'resume') return ensureThreadMachine(pool, actor, runId)
   if (!machine.sandboxId) throw new ComputerError(409, 'Thread machine has not started')
-  await parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, { ...expectedFence,
-    epoch: expectedFence?.epoch ?? machine.epoch, sandboxId: expectedFence?.sandboxId ?? machine.sandboxId, revokeReview: true })
+  await parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, {
+    ...expectedFence,
+    epoch: expectedFence?.epoch ?? machine.epoch,
+    sandboxId: expectedFence?.sandboxId ?? machine.sandboxId,
+    revokeReview: true,
+  })
   return { runId, state: 'paused' }
 }

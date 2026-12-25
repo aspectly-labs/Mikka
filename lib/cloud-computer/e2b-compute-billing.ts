@@ -14,10 +14,20 @@ import { isE2bDefinitiveRefusal } from './machine-types'
 import { CLEAR_RENEWAL_SQL, e2bBillingUnavailable as unavailable, voidUnallocatedE2BCompute, VOID_HOSTED_USAGE_SET } from './e2b-compute-settlement'
 
 export {
-  canReplaceLegacyBotOperation, createPrepaidE2B, e2bCanReplaceOperation, e2bCreationRecoveryAt,
-  e2bInitialAllocationNeedsRecovery, e2bSnapshotCompute, e2bSnapshotFallbackSafe, isLegacyE2BThreadAllocation,
-  observeMissingE2BAllocation, recordE2BComputeSnapshot, releaseInterruptedE2BCreation,
-  settleE2BAwakeInterval, voidUnallocatedE2BCompute, type E2BAwakeSettleFence,
+  canReplaceLegacyBotOperation,
+  createPrepaidE2B,
+  e2bCanReplaceOperation,
+  e2bCreationRecoveryAt,
+  e2bInitialAllocationNeedsRecovery,
+  e2bSnapshotCompute,
+  e2bSnapshotFallbackSafe,
+  isLegacyE2BThreadAllocation,
+  observeMissingE2BAllocation,
+  recordE2BComputeSnapshot,
+  releaseInterruptedE2BCreation,
+  settleE2BAwakeInterval,
+  voidUnallocatedE2BCompute,
+  type E2BAwakeSettleFence,
 } from './e2b-compute-settlement'
 
 export const E2B_RENEW_LEAD_MS = 45_000
@@ -40,9 +50,11 @@ export async function recordE2BComputeSandbox(ownerId: string, operationId: stri
   if (result.rowCount !== 1) throw unavailable()
 }
 
+/** Verify the actual geometry before exposing the SDK handle to any task. */
 export async function verifyE2BAllocation(ownerId: string, operationId: string, sandboxId: string,
   options: SandboxApiOpts, observed?: Pick<E2BComputeSpec, 'cpuCount' | 'memoryMB'> & { startedAt?: Date; endAt?: Date }) {
   if (!isCloudEdition()) return
+  // An uncertain observation retains the prepayment and operation for reconciliation.
   const specs = observed ?? await Sandbox.getInfo(sandboxId, options)
   const { rows: [expected] } = await pool.query<Pick<E2BComputeSpec, 'cpuCount' | 'memoryMB'>>(
     `SELECT "cpuCount","memoryMB" FROM e2b_compute_leases WHERE "operationId"=$1 AND "ownerId"=$2 AND "paidUntil" IS NOT NULL`,
@@ -78,22 +90,36 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
     const index = claim.chunkIndex + 1
     const funded = await fundMachineChunk({ provider: 'e2b', ownerId: lease.ownerId, workspaceId: target.workspaceId, runId: claim.pendingRunId,
       operationId: lease.operationId, index, size: lease.size, hourlyMicroUsd: lease.hourlyMicroUsd })
+
+    // Settlement precedes activation. A lost response reuses this exact chunk;
+    // concurrent confirmations advance the paid deadline only once. The provider's
+    // last confirmed timeout stays until the provider confirms the new one
+    // (useE2BKeepAlivePayment): until then the sandbox can only run to the old one.
     if (funded) {
       const activation = await pool.query(`UPDATE e2b_compute_leases SET "chunkIndex"=$2,"previousPaidUntil"="paidUntil",
-        "previousActiveChunkIndex"="activeChunkIndex","activeChunkIndex"=$2,"previousActiveChunkStartedAt"="activeChunkStartedAt",
+        "previousActiveChunkIndex"="activeChunkIndex","activeChunkIndex"=$2,
+        "previousActiveChunkStartedAt"="activeChunkStartedAt",
         "activeChunkStartedAt"=CASE WHEN "activeChunkIndex"=-1 THEN COALESCE("activeChunkStartedAt",now()) ELSE greatest(now(),"paidUntil") END,
         "paidUntil"=greatest(now(),"paidUntil")+$3::int*interval '1 millisecond',
         "renewalReviewAt"=CASE WHEN "sandboxId" IS NOT NULL THEN clock_timestamp()+interval '30 seconds' ELSE NULL END,
-        ${CLEAR_RENEWAL_SQL},"pendingAt"=NULL,"pendingRunId"=NULL,"fundingOpenedAt"=NULL
+        ${CLEAR_RENEWAL_SQL},
+        "pendingAt"=NULL,"pendingRunId"=NULL,"fundingOpenedAt"=NULL
         WHERE "operationId"=$1 AND "chunkIndex"=$2-1`, [lease.operationId, index, MACHINE_CHUNK_MS])
-      if (activation.rowCount && !creation) { activated = index; armDueTimerSoon('run-recovery') }
-    } else await pool.query(`UPDATE e2b_compute_leases SET "pendingAt"=NULL,"pendingRunId"=NULL
+      if (activation.rowCount && !creation) {
+        activated = index
+        armDueTimerSoon('run-recovery')
+      }
+    }
+    // A concurrent refusal may clear admission for the next attempt but must
+    // leave evidence that this exact interval could already have settled.
+    else await pool.query(`UPDATE e2b_compute_leases SET "pendingAt"=NULL,"pendingRunId"=NULL
       WHERE "operationId"=$1 AND "chunkIndex"=$2-1 AND "pendingRunId" IS NOT DISTINCT FROM $3::uuid`,
     [lease.operationId, index, claim.pendingRunId])
   }
   const { rows: [row] } = await pool.query<{ remainingMs: number; chunkIndex: number }>(
     `SELECT "activeChunkIndex" AS "chunkIndex",floor(extract(epoch FROM ("paidUntil"-clock_timestamp()))*1000)::int AS "remainingMs"
       FROM e2b_compute_leases WHERE "operationId"=$1`, [lease.operationId])
+  // E2B rounds up to seconds. Use whole seconds and allow for provider request latency.
   const seconds = Math.floor((Math.min(requestedMs, row?.remainingMs ?? 0, MACHINE_CHUNK_MS + E2B_RENEW_LEAD_MS) - E2B_TIMEOUT_SAFETY_MS) / 1_000)
   if (seconds < 1) throw new E2BKeyError('e2b_limit_reached', 'Mikka credits are insufficient for five minutes of compute')
   return {
@@ -104,7 +130,8 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
 
 async function useE2BKeepAlivePayment(query: Pick<Pool, 'query'>, ownerId: string, payment: FundedKeepAlivePayment, observed = false, providerTimeoutAt?: Date) {
   const result = await query.query(`UPDATE e2b_compute_leases l SET "usedChunkIndex"=greatest("usedChunkIndex",$3),"renewalReviewAt"=NULL,
-      "providerTimeoutAt"=$5::timestamptz,${CLEAR_RENEWAL_SQL}
+      "providerTimeoutAt"=$5::timestamptz,
+      ${CLEAR_RENEWAL_SQL}
     WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3 AND ($4::boolean OR "paidUntil">clock_timestamp())
       AND EXISTS (SELECT 1 FROM hosted_usage u WHERE u.id='machine:e2b:'||l."operationId"||':'||$3::int
         AND u."executionOwnerId"=$2 AND u."usageWorkspaceId"=l."workspaceId" AND u.state='settled')`,
@@ -112,6 +139,9 @@ async function useE2BKeepAlivePayment(query: Pick<Pool, 'query'>, ownerId: strin
   return result.rowCount === 1
 }
 
+/** Record possible external I/O before taking the APP lifecycle locks.
+ * A rollback or a crashed process therefore cannot turn a sent request into
+ * an apparently untouched prepayment. An expired ticket cannot send. */
 async function prepareE2BKeepAliveDispatch(ownerId: string, payment: FundedKeepAlivePayment, inspect: () => Promise<SandboxInfo>) {
   if (!payment.baselineDeadline) {
     const waiting = await pool.query(`SELECT 1 FROM e2b_compute_leases WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3
@@ -145,16 +175,19 @@ async function releaseE2BKeepAlivePayment(ownerId: string, payment: FundedKeepAl
   if (payment.dispatchId) await pool.query(`UPDATE e2b_compute_leases SET "renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL
     WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3 AND "renewalDispatchId"=$4`,
   [payment.operationId, ownerId, payment.index, payment.dispatchId])
-  if (payment.activated !== undefined) await refundUnusedRenewal(ownerId, payment.operationId, payment.activated)
+  if (payment.activated !== undefined)
+    await refundUnusedRenewal(ownerId, payment.operationId, payment.activated)
 }
 
 async function refundUnusedRenewal(ownerId: string, operationId: string, index: number, dispatchId?: string) {
   await pool.query(`WITH unused AS (
     UPDATE e2b_compute_leases SET "paidUntil"="previousPaidUntil","previousPaidUntil"=NULL,
       "activeChunkIndex"="previousActiveChunkIndex","activeChunkStartedAt"="previousActiveChunkStartedAt",
-      "previousActiveChunkStartedAt"=NULL,"renewalReviewAt"=NULL,${CLEAR_RENEWAL_SQL}
+      "previousActiveChunkStartedAt"=NULL,"renewalReviewAt"=NULL,
+      ${CLEAR_RENEWAL_SQL}
       WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3 AND "chunkIndex"=$3 AND "usedChunkIndex"<$3
-        AND "lastSettledChunkIndex"<$3 AND "renewalDispatchId" IS NOT DISTINCT FROM $5::uuid
+        AND "lastSettledChunkIndex"<$3
+        AND "renewalDispatchId" IS NOT DISTINCT FROM $5::uuid
         AND ($5::uuid IS NULL OR "renewalUnchangedAt"<clock_timestamp()-interval '29 seconds')
       RETURNING "workspaceId"
     ) UPDATE hosted_usage u SET ${VOID_HOSTED_USAGE_SET}
@@ -164,6 +197,7 @@ async function refundUnusedRenewal(ownerId: string, operationId: string, index: 
 
 export async function reconcileE2BKeepAlivePayments() {
   if (!isCloudEdition()) return
+  // A settled but unactivated interval never authorized an external request.
   await pool.query(`WITH due AS (
     SELECT l."operationId" FROM e2b_compute_leases l WHERE l."sandboxId" IS NOT NULL
       AND coalesce(l."fundingOpenedAt",l."pendingAt")<=clock_timestamp()-interval '5 minutes'
@@ -187,12 +221,17 @@ export async function reconcileE2BKeepAlivePayments() {
         l."renewalDispatchId",l."renewalBaselineDeadline",l."renewalUnchangedAt"`)
   for (const row of rows) {
     const { ownerId, operationId, activeChunkIndex: index, renewalDispatchId } = row
-    if (!renewalDispatchId) { await refundUnusedRenewal(ownerId, operationId, index); continue }
+    if (!renewalDispatchId) {
+      await refundUnusedRenewal(ownerId, operationId, index)
+      continue
+    }
     if (!row.renewalBaselineDeadline) continue
     try {
       const account = await e2bResourceAccount(ownerId, 'sandbox', row.sandboxId)
       if (account.scope !== row.providerScope) continue
-      const observed = await Sandbox.getInfo(row.sandboxId, { apiKey: account.apiKey, requestTimeoutMs: E2B_TIMEOUT_REQUEST_BUDGET_MS, retries: 0 })
+      const observed = await Sandbox.getInfo(row.sandboxId, {
+        apiKey: account.apiKey, requestTimeoutMs: E2B_TIMEOUT_REQUEST_BUDGET_MS, retries: 0,
+      })
       if (observed.sandboxId !== row.sandboxId || !Number.isFinite(observed.endAt.getTime())) continue
       if (observed.endAt.getTime() !== row.renewalBaselineDeadline.getTime()) {
         await useE2BKeepAlivePayment(pool, ownerId, { kind: 'funded', operationId, index }, true, observed.endAt)
@@ -222,16 +261,21 @@ export async function e2bCreationTimeout(ownerId: string, providerScope: string,
     RETURNING l.*`, [operationId, target.workspaceId, ownerId, providerScope, templateId, price.size, price.hourlyMicroUsd, price.pricingVersion, price.cpuCount, price.memoryMB])
   if (!lease) throw unavailable()
   await paidTimeout(lease, target, requestedMs, true, true)
+  // E2B fingerprints the entire create body. A settled first interval funds at
+  // most five provider minutes, and retry submits exactly the same duration.
   return MACHINE_CHUNK_MS
 }
 
+/** Existing hosted sandboxes predate the compute ledger. Only a bound
+ * installation resource with measured, recognized hardware can acquire one. */
 async function adoptHostedE2BLease(ownerId: string, sandboxId: string, providerScope: string, info: SandboxInfo) {
   const specs = e2bPricingForHardware(info.cpuCount, info.memoryMB)
   if (!specs || providerScope === 'personal' || info.sandboxId !== sandboxId)
     throw new E2BKeyError('e2b_template_unavailable', 'Unverified E2B allocation geometry')
   const { rows: [placement, ambiguous] } = await pool.query<{ workspaceId: string }>(`SELECT "workspaceId" FROM cloud_machines
     WHERE "sandboxId"=$1 AND "ownerId"=$2
-    UNION SELECT "workspaceId" FROM thread_machines WHERE "sandboxId"=$1 AND "ownerId"=$2 AND state<>'ended'`, [sandboxId, ownerId])
+    UNION SELECT "workspaceId" FROM thread_machines WHERE "sandboxId"=$1 AND "ownerId"=$2 AND state<>'ended'`,
+  [sandboxId, ownerId])
   if (!placement || ambiguous) throw unavailable()
   await pool.query(`INSERT INTO e2b_compute_leases
     ("operationId","workspaceId","ownerId","providerScope","templateId",size,"hourlyMicroUsd","pricingVersion","cpuCount","memoryMB","sandboxId")
@@ -263,6 +307,7 @@ export async function readPaidE2BTimeout(ownerId: string, sandboxId: string, req
   return (await e2bSandboxTimeout(ownerId, sandboxId, requestedMs, false)).timeoutMs
 }
 
+/** Shared accounting for every provider action that can extend a paid lease. */
 export async function prepareE2BProviderTime(ownerId: string, sandboxId: string, requestedMs: number, observe: E2BObservation, renew = true) {
   let baselineDeadline: Date | undefined
   const inspect = async () => { const info = await observe.inspect(); baselineDeadline = info.endAt; return info }
@@ -295,14 +340,24 @@ export async function withE2BProviderTime<T>(ownerId: string, sandboxId: string,
   let sent = false
   try {
     await intent.begin()
+    // The sweeper can skip this row while the SDK request is in flight. The
+    // previously committed dispatch marker remains if this transaction fails.
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
-      const applied = await intent.apply(client, timeoutMs => { sent = true; return send(timeoutMs) })
+      const applied = await intent.apply(client, timeoutMs => {
+        sent = true
+        return send(timeoutMs)
+      })
       if (!applied) throw new E2BKeyError('e2b_limit_reached', 'The paid compute interval is awaiting reconciliation')
       await client.query('COMMIT')
       return applied.result
-    } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    } catch (error) {
+      await client.query('ROLLBACK')
+      throw error
+    } finally {
+      client.release()
+    }
   } catch (error) {
     if (!sent || isE2bDefinitiveRefusal(error)) await intent.cancel()
     throw error

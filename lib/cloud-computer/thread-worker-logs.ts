@@ -66,7 +66,8 @@ type TailSandbox = { commands: { run(cmd: string, opts: { user: 'root'; timeoutM
 export async function readWorkerTail(sandbox: () => Promise<TailSandbox>, timeoutMs = 8000): Promise<string | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const read = (async () => {
-    const { stdout } = await (await sandbox()).commands.run(
+    const box = await sandbox()
+    const { stdout } = await box.commands.run(
       `tail -n 200 ${WORKER_LOG} 2>/dev/null; for f in ${DAEMON_LOGS}/*; do [ -f "$f" ] && echo "--- $f" && tail -n 200 "$f"; done 2>/dev/null; true`,
       { user: 'root', timeoutMs },
     )
@@ -82,6 +83,11 @@ export async function readWorkerTail(sandbox: () => Promise<TailSandbox>, timeou
   }
 }
 
+/**
+ * Keeps a tail with the machine (masked with the workspace's secrets). With
+ * `asError`, a run that has no error yet also gets it as its error: a
+ * provisioning failure says what the worker printed.
+ */
 export async function saveWorkerTail(query: Pick<Pool, 'query'>, runId: string, tail: string | null, mask: Mask, asError?: string) {
   if (!tail) return
   const masked = mask(tail).slice(-TAIL_MAX)
@@ -91,3 +97,4 @@ export async function saveWorkerTail(query: Pick<Pool, 'query'>, runId: string, 
     if (updated.rowCount) { await runListChanged(query, runId); await runChanged(query, runId) }
   }
 }
+

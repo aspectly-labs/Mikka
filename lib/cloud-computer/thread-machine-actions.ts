@@ -23,11 +23,25 @@ import {
   type ThreadMachineActionResult, type ThreadMachineRecord,
 } from './machine-types'
 import {
-  COMPUTE_SECONDS_SQL, releaseOwnedCloudflareTaskMachine, RetainedTaskMachineUnavailable,
-  revokeDeviceTokens, sandboxGone, THREAD_MACHINE_SQL, threadMachineProvider, type ThreadMachineFence,
+  COMPUTE_SECONDS_SQL,
+  releaseOwnedCloudflareTaskMachine,
+  RetainedTaskMachineUnavailable,
+  revokeDeviceTokens,
+  sandboxGone,
+  THREAD_MACHINE_SQL,
+  threadMachineProvider,
+  type ThreadMachineFence,
 } from './thread-machines'
 import { releaseEndedThreadSnapshot } from './thread-machine-snapshots'
 
+/**
+ * A queued run whose stop was requested while it has a machine binding (stopOwnedRun leaves
+ * those to the machine lifecycle) ends here instead of provisioning. The caller is inside
+ * BEGIN and holds the agent_runs row lock. Same writes as the 'end' action: run 'stopped',
+ * machine 'ended' (sandboxId kept so a failed kill stays retryable; a lease another worker
+ * still holds keeps workerLeaseUntil so that worker cleans up its own sandbox). Commits and
+ * returns the sandbox to kill, if any.
+ */
 export async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, confirmedKilledSandboxId?: string) {
   const m = (await client.query('SELECT "sandboxId","deviceId","workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
   const pending = Boolean(m && !m.sandboxId && (m.workerLeaseId || m.workerLeaseUntil))
@@ -54,6 +68,9 @@ type QueuedStopCandidateRun = {
   questionContinuation: unknown; runtimeBotId: string; issueId: string | null; deviceId: string | null; deviceRepoId: string | null
 }
 
+/** Shared by explicit Stop and a queued wake that observes Stop before any
+ * provider work. A never-claimed continuation may still own its task's native
+ * history, so checking only the current run's status is not enough to kill. */
 export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, run: QueuedStopCandidateRun, machine: ThreadMachineRecord | undefined) {
   if (run.workspaceId !== actor.workspaceId || run.status !== 'queued' || !run.stopRequestedAt || run.startedAt != null || run.sessionId != null ||
     run.deviceTokenId != null || run.leaseExpiresAt != null || run.questionContinuation != null) return false
@@ -63,6 +80,9 @@ export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: 
     machine.workerLeaseId || isTimestampLive(machine.workerLeaseUntil) ||
     machine.lifecycle?.requiresNativeExit === true)) return false
   if (machine && legacyMachine) {
+    // The task-machine migration added a nullable column without backfilling
+    // old machines. A verified never-claimed binding may still be stopped;
+    // this does not assign a Task or authorize a wake, adoption or credential.
     if (!machine.deviceId || !machine.repoId || machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId) return false
     const target = await client.query(`SELECT 1 FROM devices d
       JOIN device_repos repo ON repo."deviceId"=d.id AND repo."userId"=d."ownerId"
@@ -74,10 +94,19 @@ export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: 
   return native.rowCount === 0
 }
 
+/** A rejected first claim may leave no daemon journal or lifecycle to acknowledge
+ * Stop. This host path handles only a bound, never-claimed run without native
+ * continuity. Its frozen Profile and retry lineage are not proof of a claim.
+ * Keep the original queued binding on an uncertain kill, so ordinary Stop can
+ * retry; only a confirmed kill (including provider not-found) commits the end. */
 export async function acknowledgeQueuedThreadStop(
-  pool: Pool, actor: Actor, runId: string,
+  pool: Pool,
+  actor: Actor,
+  runId: string,
   provider: Pick<typeof threadMachineProvider, 'kill' | 'prepareKill'> = threadMachineProvider,
 ): Promise<boolean> {
+  // This read releases its pool client before credential preparation. It is
+  // only a preflight: every authority/native check is repeated under locks.
   const candidate = await pool.query(THREAD_MACHINE_SQL.queuedStopCandidate, [runId, actor.userId, actor.workspaceId])
   if (!candidate.rowCount) return false
   const sponsored = candidate.rows[0]?.snapshotId === hostedSnapshot
@@ -90,9 +119,15 @@ export async function acknowledgeQueuedThreadStop(
     if (!run) { await client.query('ROLLBACK'); return false }
     const machine = (await client.query(`SELECT * FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
+    // A native claim is authoritative even if a stale status says queued.
+    // An adopted machine may retain the same task's native history without
+    // retryOf/continuesRunId. Protect actual history on this task/device; a
+    // frozen Profile or lineage id without a claim is not such history.
     if (!machine?.sandboxId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine)) {
       await client.query('ROLLBACK'); return false
     }
+    // The persisted stop blocks claims; these same run/machine locks fence
+    // adoption and provisioning. No nested transaction or Run write is used.
     if (machine.snapshotId === hostedSnapshot && sponsored) await releaseOwnedCloudflareTaskMachine(client, actor, runId, machine.operationId)
     else if (machine.snapshotId !== hostedSnapshot && kill) {
       await kill(machine.sandboxId)
@@ -105,6 +140,9 @@ export async function acknowledgeQueuedThreadStop(
   return true
 }
 
+/** An already admitted next run gets a short transfer window.
+ * The daemon must have closed the native session first; a status string alone
+ * never authorizes moving a still executing VM. */
 async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Actor, runId: string, nextRunId: string): Promise<boolean> {
   const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
     SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
@@ -133,7 +171,8 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   }
   const { rows: [placement] } = await client.query(THREAD_MACHINE_SQL.handoffPlacement, [nextRunId, actor.userId, machine.repoId])
   const nextKind = placement?.targetRemote ? placement.harness === 'claude_code' ? 'claude' : placement.harness === 'codex' ? 'codex' : null : 'desktop'
-  const targetCompute = admittedTaskCompute(placement?.agentDefinition), sourceCompute = admittedTaskCompute(run.agentDefinition)
+  const targetCompute = admittedTaskCompute(placement?.agentDefinition)
+  const sourceCompute = admittedTaskCompute(run.agentDefinition)
   if (!placement || placement.threadRelation === 'fork' || placement.threadRelation === 'side' ||
     targetCompute?.provider !== 'e2b' || placement.sourcePath !== placement.targetPath || placement.sourceRemote !== placement.targetRemote || threadMachineTemplateKind(machine) !== nextKind ||
     (targetCompute.sku && sourceCompute?.sku && targetCompute.sku.size !== sourceCompute.sku.size) ||
@@ -159,8 +198,15 @@ export async function retainThreadMachineForHandoff(pool: Pool, actor: Actor, ru
   } catch (error) { if (!existing) await client.query('ROLLBACK'); throw error } finally { if (!existing) client.release() }
 }
 
+/**
+ * One task, one sandbox (Alex, 2026-11-01). A new run of a task takes over the task's
+ * own paused sandbox: same owner, workspace, task and repository, and the run
+ * that left it has ended. Caller holds BEGIN and the new run's lock.
+ */
 export async function adoptTaskMachine(
-  client: PoolClient, actor: Actor, runId: string,
+  client: PoolClient,
+  actor: Actor,
+  runId: string,
   run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null },
   templateKind: CloudTemplateKind,
 ) {
@@ -201,11 +247,14 @@ export async function adoptTaskMachine(
     if (busy.rowCount) throw new ComputerError(409, 'Task runtime maintenance in progress')
     return null
   }
-  const { rows: [transfer] } = await client.query<{ transferredAt: string }>(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"sandboxId"=NULL,"lifecycleAt"=NULL,${COMPUTE_SECONDS_SQL},
+  const { rows: [transfer] } = await client.query<{ transferredAt: string }>(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"sandboxId"=NULL,"lifecycleAt"=NULL,
+    ${COMPUTE_SECONDS_SQL},
     lifecycle=lifecycle||jsonb_build_object('phase','transferred','transferredAt',GREATEST(clock_timestamp(),"runningSince"))
     WHERE "runId"=$1 RETURNING lifecycle->>'transferredAt' AS "transferredAt"`, [previous.runId])
   taskActivityChanged(client, previous.runId)
   taskActivityChanged(client, runId)
+  // A snapshot whose create response was lost is named after the previous run
+  // and cannot be reconciled by this row. Transfer only a settled reference.
   const snapshot = previous.snapshotState === 'creating'
     ? { state: 'none', operationId: null, takenAt: null }
     : { state: previous.snapshotState, operationId: previous.snapshotOperationId, takenAt: previous.snapshotTakenAt }
@@ -216,8 +265,12 @@ export async function adoptTaskMachine(
 }
 
 type EndThreadMachineCommit = {
-  sandboxId: string | null; filesystemSnapshotId: string | null; epoch: number
-  hosted: boolean; operationId: string | null; creationPending: boolean
+  sandboxId: string | null
+  filesystemSnapshotId: string | null
+  epoch: number
+  hosted: boolean
+  operationId: string | null
+  creationPending: boolean
 }
 
 export async function readOwnedThreadMachine(pool: Pool, actor: Actor, runId: string, allowEnded: boolean): Promise<ThreadMachineRecord> {
@@ -227,18 +280,26 @@ export async function readOwnedThreadMachine(pool: Pool, actor: Actor, runId: st
 }
 
 export async function prepareEndThreadMachine(
-  client: PoolClient, actor: Actor, runId: string, machine: ThreadMachineRecord,
+  client: PoolClient,
+  actor: Actor,
+  runId: string,
+  machine: ThreadMachineRecord,
   expectedFence: ThreadMachineFence | undefined,
 ): Promise<{ early: ThreadMachineActionResult } | EndThreadMachineCommit> {
+  // Task edits lock the task before their runs. Keep that order while
+  // validating automatic retirement, so reopening cannot race a kill.
   const issue = expectedFence?.requireClosedTask && machine.issueId
-    ? (await client.query(THREAD_MACHINE_SQL.lockEndIssue, [machine.issueId])).rows[0] : undefined
+    ? (await client.query(THREAD_MACHINE_SQL.lockEndIssue, [machine.issueId])).rows[0]
+    : undefined
   const lockedRun = (await client.query(THREAD_MACHINE_SQL.lockEndRun, [runId, actor.userId])).rows[0]
   const locked = (await client.query<ThreadMachineRecord>('SELECT "sandboxId","deviceId","operationId","snapshotId","workerLeaseId","workerLeaseUntil",epoch,state,"filesystemSnapshotId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
   if (!locked) throw new ComputerError(404, 'Thread unavailable')
-  if (expectedFence && (locked.epoch !== expectedFence.epoch || locked.sandboxId !== expectedFence.sandboxId))
+  if (expectedFence && (locked.epoch !== expectedFence.epoch || locked.sandboxId !== expectedFence.sandboxId)) {
     return { early: { runId, state: locked.state } }
-  if (expectedFence?.requireClosedTask && (!machine.issueId || (issue && !['done', 'canceled', 'duplicate'].includes(issue.status) && !issue.content?.attrs?.mikka?.deletedAt)))
+  }
+  if (expectedFence?.requireClosedTask && (!machine.issueId || (issue && !['done', 'canceled', 'duplicate'].includes(issue.status) && !issue.content?.attrs?.mikka?.deletedAt))) {
     return { early: { runId, state: locked.state } }
+  }
   if (expectedFence?.requireArchived) {
     const proof = lockedRun?.report?.safePoint
     const checkpoint = (await client.query(THREAD_MACHINE_SQL.endCheckpoint, [runId, actor.userId])).rows[0]
@@ -257,6 +318,9 @@ export async function prepareEndThreadMachine(
     "workerLeaseId"=NULL,"workerLeaseUntil"=CASE WHEN $2 THEN COALESCE("workerLeaseUntil",now()) ELSE NULL END,
     "lifecycleAt"=CASE WHEN "sandboxId" IS NOT NULL OR $2 THEN now()+interval '30 seconds' ELSE NULL END,
     lifecycle=lifecycle||jsonb_build_object('phase','retire_requested','owner','run-recovery') WHERE "runId"=$1`, [runId, creationPending])
+  // An adopted old row has given up its sandbox; its historical device ID
+  // belongs to the new stage now. Only the machine still owning a sandbox
+  // (or an in-flight creation) can revoke/retire that device.
   if (locked.sandboxId || creationPending) {
     await revokeDeviceTokens(client, locked.deviceId)
     await client.query('UPDATE devices SET "removedAt"=COALESCE("removedAt",now()) WHERE id=$1 AND "ownerId"=$2 AND kind=\'cloud\'', [locked.deviceId, actor.userId])
@@ -268,10 +332,16 @@ export async function prepareEndThreadMachine(
 }
 
 export async function finalizeEndedThreadMachine(
-  pool: Pool, actor: Actor, runId: string, machine: ThreadMachineRecord, committed: EndThreadMachineCommit,
+  pool: Pool,
+  actor: Actor,
+  runId: string,
+  machine: ThreadMachineRecord,
+  committed: EndThreadMachineCommit,
 ): Promise<void> {
   const { sandboxId, filesystemSnapshotId, epoch, hosted, operationId, creationPending } = committed
   if (creationPending && !hosted) throw new ComputerError(409, 'Thread creation cleanup pending')
+  // Run end has fenced new captures. Preserve existing recordings before
+  // destroying the dedicated filesystem that still holds their bytes.
   const { screenCaptures } = await import('@/lib/captures/screen')
   if (!hosted) await screenCaptures.stopRunRecordings([runId])
   try {
@@ -287,6 +357,7 @@ export async function finalizeEndedThreadMachine(
     if (retired.rowCount) {
       taskActivityChanged(pool, runId)
       logThreadLifecycle({ runId, issueId: machine.issueId, sandboxId, epoch }, { phase: 'retired', provider: sandboxId ? 'kill_ack' : 'not_observed', deadline: null, computeSeconds: retired.rows[0].computeSeconds })
+      // The VM is gone; a task-owned snapshot has no remaining reader once the task is closed or the run is ended.
       if (filesystemSnapshotId) await releaseEndedThreadSnapshot(pool, actor, runId, filesystemSnapshotId)
     }
   } catch (error) {

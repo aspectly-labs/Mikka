@@ -15,7 +15,7 @@ import { matchesRepositoryAdmission } from '@/lib/repository-admission'
 import { ComputerError } from '@/lib/computer/store'
 import { computerPermission } from '@/lib/computer/permission'
 import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
-import type { CloudTemplateKind } from '@/lib/cloud-template-models'
+import { type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { afterRunEnded } from '@/lib/run-completion-effects'
@@ -95,6 +95,9 @@ export async function lockPolicyAndQuestions(st: ProvisionContext, opts: { recov
     await lockQuestionRuntimeUpgrade(st.client, st.actor, st.runId, opts.upgradeQuestionId, st.questionRuntimeUpgrade)
 }
 
+/** Display :1 and its driver lease, published under the workspace policy lock so a
+ * concurrent policy change (ComputerStore.setPolicy) cannot be overwritten with an older version.
+ * No person can watch or take over a thread desktop (decision 1050): the lease is never controlled. */
 export async function startThreadDesktop(pool: Pool, actor: Actor, runId: string, leaseId: string, sandbox: Sandbox, runtime: typeof threadDesktop, budget?: RuntimeBudget) {
   await runtime.startDesktop(sandbox, 1, true, budget)
   const client = await connectForCommitEffects(pool)
@@ -110,6 +113,8 @@ export async function startThreadDesktop(pool: Pool, actor: Actor, runId: string
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 
+/** Maintenance uses the existing answer/recovery receipt for every stage. Lock
+ * the task/question before the run, matching answer, claim and cancellation. */
 export async function lockQuestionRuntimeUpgrade(tx: PoolClient, actor: Actor, runId: string, questionId: string, expected?: QuestionRuntimeUpgrade): Promise<QuestionRuntimeUpgrade> {
   const unavailable = (): never => { throw new ComputerError(409, 'Original question runtime is no longer current') }
   const { rows: [identity] } = await tx.query('SELECT "taskId" FROM factory_questions WHERE id=$1 AND "userId"=$2 AND "continuationRunId"=$3', [questionId, actor.userId, runId])
@@ -145,6 +150,9 @@ export async function lockQuestionRuntimeUpgrade(tx: PoolClient, actor: Actor, r
   return current
 }
 
+/** A failed claim owns the retained VM, but never acquired a native SID. The
+ * same immutable spec receipt used by recovery is the only authority to
+ * maintain that VM. Lock task/question before run/machine, as settle does. */
 export async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, actor: Actor, runId: string,
   expected?: UnclaimedQuestionRuntimeRecovery): Promise<UnclaimedQuestionRuntimeRecovery | null> {
   const unavailable = (): null => {
@@ -159,6 +167,8 @@ export async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, a
   if (!question) return unavailable()
   const continuation = await unclaimedPlanQuestionContinuation(client, task, runId)
   if (!continuation || continuation.continuationAttemptId !== task.attemptId || continuation.questionId !== question.id) return unavailable()
+  // A historical definition can predate executionIdentity. Keep this device
+  // fence explicit, including the transaction that publishes new credentials.
   const device = await client.query(THREAD_MACHINE_SQL.unclaimedQuestionDevice, [runId, actor.userId])
   if (!device.rowCount) return unavailable()
   const { rows: [receipt] } = await client.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2 FOR SHARE',
@@ -181,6 +191,8 @@ async function executeMaintenanceSwitch(
   await client.query('BEGIN')
   try {
     await applyTxBudget(client, budget)
+    // The cloud claim path uses this same lock: staging happens before it;
+    // only the bounded stop/switch window blocks new claims.
     await lockPolicy(client, actor.workspaceId)
     if (ctx.unclaimedQuestionRecovery && action === 'switch')
       await lockUnclaimedQuestionRuntimeRecovery(client, actor, runId, ctx.unclaimedQuestionRecovery)
@@ -206,6 +218,8 @@ async function executeMaintenanceSwitch(
 export async function runWorkerRefreshMaintenance(ctx: ProvisionContext, upgradeQuestion: boolean) {
   const { pool, client, actor, runId, leaseId, run, machine, sandbox } = ctx
   if (ctx.upgradeRetainedRuntime && upgradeQuestion) {
+    // Same VM, native CLI data and child. Only an idle Mikka worker moves
+    // to the published release; a claimed continuation keeps its process.
     ctx.refreshDeadline = Date.now() + 240_000
     ctx.refreshBudget = budgetUntil(ctx.refreshDeadline)
     ctx.refreshPhase = ctx.timings.next('stage_admission')
@@ -227,18 +241,25 @@ export async function runWorkerRefreshMaintenance(ctx: ProvisionContext, upgrade
     await lockPolicyAndQuestions(ctx, { recovery: true })
     await client.query('COMMIT')
   }
+  // Refuse busy/foreign machines before fetching or building any release.
   const idle = await pool.query(THREAD_MACHINE_SQL.maintenanceIdle, [runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, leaseId, ctx.upgradeRetainedRuntime])
   if (!idle.rowCount) throw new ComputerError(409, 'Task runtime is busy')
   ctx.refreshPhase = ctx.timings.next('stage_release')
   if (!ctx.officialKind) throw new ComputerError(409, 'Verified cloud template required')
   const release = await stageOfficialWorkerRelease(sandbox!, ctx.officialKind, ctx.sourceSha!, runtimeEnv(), undefined, ctx.refreshBudget)
   ctx.runtimeRollback = async () => {
+    // Staging alone did not switch the worker. Once a switch may have
+    // started, restore under this lease even if its answer/permission was
+    // revoked; forward work still revalidates the full question receipt.
     if (!ctx.unclaimedQuestionRecovery || ctx.unclaimedRuntimeSwitchStarted)
       await executeMaintenanceSwitch(ctx, 'rollback', release, budgetUntil(Date.now() + 30_000))
   }
   ctx.refreshPhase = ctx.timings.next('switch_release')
   await executeMaintenanceSwitch(ctx, 'switch', release)
-  ctx.verifyRefreshedRuntime = () => switchOfficialWorkerRelease(sandbox!, release, { deviceId: machine!.deviceId ?? '', workspaceId: actor.workspaceId, operationId: leaseId }, 'verify', undefined, ctx.refreshBudget)
+  ctx.verifyRefreshedRuntime = () => switchOfficialWorkerRelease(
+    sandbox!, release, { deviceId: machine!.deviceId ?? '', workspaceId: actor.workspaceId, operationId: leaseId },
+    'verify', undefined, ctx.refreshBudget,
+  )
   ctx.refreshPhase = ctx.timings.next('read_refreshed_worker')
   const refreshedSha = (await sandbox!.files.read('/opt/mikka/worker-source-sha', { user: 'root', ...runtimeRequestOptions(ctx.refreshBudget) })).trim()
   ctx.refreshPhase = ctx.timings.next('verify_refreshed_worker')
@@ -253,6 +274,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
     recovery: Boolean(ctx.unclaimedQuestionRecovery),
     upgradeQuestionId: ctx.questionRuntimeUpgrade ? run.questionContinuation.questionId : undefined,
   })
+  // Provision and end both lock the parent run before its machine.
   const current = (await client.query(ctx.refreshRuntime ? THREAD_MACHINE_SQL.lockRunWithStop : THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])).rows[0]
   const activeLease = await client.query('SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\' FOR UPDATE', [runId, leaseId])
   if (!activeLease.rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
@@ -282,6 +304,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
         remoteKey: run.repoPath, remoteUrl: run.remoteUrl, targetBranch: admission.targetBranch,
         workspaceId: admission.workspaceId, workspaceLinked: admission.workspaceLinked, requestEventId: admission.requestEventId,
       })) throw new ComputerError(409, 'Repository authority unavailable')
+    // Host-owned relocation changes the executor, never the admitted repository or branch.
     definition.repositoryAdmission = { ...admission, deviceId }
   }
   const issuedCredential = await prepareThreadRegistration(client, {
@@ -323,8 +346,10 @@ async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: 
 
 export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Promise<ThreadMachineActionResult> {
   const { pool, client, actor, runId, leaseId, run, machine, sandbox } = ctx
-  const deviceId = machine!.deviceId ?? randomUUID(), repoId = machine!.repoId ?? randomUUID()
-  const credential = `orv_${randomBytes(32).toString('base64url')}`, tokenSha256 = sha256Hex(credential)
+  const deviceId = machine!.deviceId ?? randomUUID()
+  const repoId = machine!.repoId ?? randomUUID()
+  const credential = `orv_${randomBytes(32).toString('base64url')}`
+  const tokenSha256 = sha256Hex(credential)
   ctx.refreshPhase = ctx.timings.next('credential_bootstrap')
   const committed = await commitCredentialBootstrap(ctx, deviceId, repoId, tokenSha256)
   if (committed.alreadyRunning) return { runId, state: 'running' }
@@ -349,7 +374,9 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
   ctx.refreshPhase = ctx.timings.next('start_worker')
   try {
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
-    const publication = ctx.workerBroker?.active ? await ctx.workerBroker.result : await sandbox!.commands.run(`install -d -o user -g user -m 700 /home/user/.mikka ${ctx.directory!} && ${registrationCommand({
+    const publication = ctx.workerBroker?.active
+      ? await ctx.workerBroker.result
+      : await sandbox!.commands.run(`install -d -o user -g user -m 700 /home/user/.mikka ${ctx.directory!} && ${registrationCommand({
       directory: ctx.directory!, deviceId, workspaceId: actor.workspaceId, workerSha: ctx.expectedSha ?? '', tokenSha256,
       publish: ctx.publish!, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
       wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,

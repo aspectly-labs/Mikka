@@ -29,9 +29,17 @@ function parseArchiveScope(scope: TaskWorkspaceArchiveScope) {
   return { ownerId, workspaceId, issueId, repositoryKey, parts, hash }
 }
 
-const objectKey = (scope: string, id: string) => `${TASK_WORKSPACE_PREFIX}${scope}/${id}${TASK_WORKSPACE_SUFFIX}`
-export const taskWorkspaceArchiveKey = (scope: TaskWorkspaceArchiveScope, archiveId: string): string =>
-  objectKey(parseArchiveScope(scope).hash, uuid.parse(archiveId))
+function digest(bytes: Uint8Array) {
+  return createHash('sha256').update(bytes).digest('hex')
+}
+
+export function taskWorkspaceArchiveKey(scope: TaskWorkspaceArchiveScope, archiveId: string): string {
+  return objectKey(parseArchiveScope(scope).hash, uuid.parse(archiveId))
+}
+
+function objectKey(scope: string, id: string) {
+  return `${TASK_WORKSPACE_PREFIX}${scope}/${id}${TASK_WORKSPACE_SUFFIX}`
+}
 
 const preparedArchive = Symbol('preparedTaskWorkspaceArchive')
 type PreparedTaskWorkspaceArchive = Readonly<{ [preparedArchive]: string; manifest: Readonly<TaskWorkspaceArchiveManifest> }>
@@ -43,7 +51,9 @@ function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: TaskWorks
     transform(value, controller) {
       if (value.byteLength > manifest.size - offset) throw new Error('Task workspace archive size mismatch')
       const bytes = Uint8Array.from(value)
-      hash.update(bytes); offset += bytes.byteLength; controller.enqueue(bytes)
+      hash.update(bytes)
+      offset += bytes.byteLength
+      controller.enqueue(bytes)
     },
     flush() {
       if (offset !== manifest.size || hash.digest('hex') !== manifest.sha256) throw new Error('Task workspace archive integrity mismatch')
@@ -53,20 +63,25 @@ function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: TaskWorks
 
 async function verifyStoredArchive(key: string, manifest: TaskWorkspaceArchiveManifest, signal: AbortSignal) {
   const reader = verifiedArchive(await getArtifactObjectStream(key, signal, 'task-workspaces'), manifest).getReader()
-  try { while (!(await reader.read()).done) { /* Drain through the digest verifier. */ } }
-  finally { reader.releaseLock() }
+  try {
+    while (!(await reader.read()).done) { /* Drain through the digest verifier. */ }
+  } finally {
+    reader.releaseLock()
+  }
 }
 
+/** Reserve and verify the immutable object before borrowing a park transaction. */
 export async function prepareTaskWorkspaceArchive(
   pool: Pool, scope: TaskWorkspaceArchiveScope, rawManifest: TaskWorkspaceArchiveManifest,
   input: Uint8Array | ReadableStream<Uint8Array>, signal: AbortSignal = new AbortController().signal,
 ): Promise<PreparedTaskWorkspaceArchive> {
+  // Keep network activity inside the independently committed reservation lease.
   signal = AbortSignal.any([signal, AbortSignal.timeout(12 * 60 * 60 * 1000)])
   const { hash } = parseArchiveScope(scope)
   const manifest = Object.freeze(manifestSchema.parse(rawManifest))
   if (input instanceof Uint8Array) {
     if (input.byteLength !== manifest.size) throw new Error('Task workspace archive size mismatch')
-    if (createHash('sha256').update(input).digest('hex') !== manifest.sha256) throw new Error('Task workspace archive integrity mismatch')
+    if (digest(input) !== manifest.sha256) throw new Error('Task workspace archive integrity mismatch')
   }
   signal.throwIfAborted()
   const { rowCount } = await pool.query(`INSERT INTO task_workspace_archive_objects AS object ("scopeHash", id, size, sha256, "headSha")
@@ -83,21 +98,23 @@ export async function prepareTaskWorkspaceArchive(
     start(controller) { controller.enqueue(input); controller.close() },
   }) : input
   await putArtifactObjectStream(key, verifiedArchive(stream, manifest), contentType, manifest.size, manifest.sha256, signal, 'task-workspaces')
+  // An existing immutable key is accepted only after verifying its exact bytes.
   await verifyStoredArchive(key, manifest, signal)
   signal.throwIfAborted()
   return Object.freeze({ [preparedArchive]: hash, manifest })
 }
 
-const sameArchiveManifest = (current: { size: string; sha256: string; headSha: string }, manifest: TaskWorkspaceArchiveManifest) =>
-  Number(current.size) === manifest.size && current.sha256 === manifest.sha256 && current.headSha === manifest.headSha
-
+/** The caller owns the transaction and the park locks on this exact run and machine. */
 export async function publishTaskWorkspaceArchive(
   client: PoolClient, scope: TaskWorkspaceArchiveScope, rawFence: TaskWorkspaceArchiveFence, prepared: PreparedTaskWorkspaceArchive,
 ): Promise<boolean> {
   const { ownerId, workspaceId, issueId, repositoryKey, parts, hash } = parseArchiveScope(scope)
   if (prepared[preparedArchive] !== hash) return false
-  const fence = fenceSchema.parse(rawFence), { manifest } = prepared
-  const { rows: [machine] } = await drizzle(client).execute<{ runCreatedAt: string; remoteUrl: string | null; threadId: string | null }>(sql`
+  const fence = fenceSchema.parse(rawFence)
+  const { manifest } = prepared
+  const { rows: [machine] } = await drizzle(client).execute<{
+    runCreatedAt: string; remoteUrl: string | null; threadId: string | null
+  }>(sql`
     SELECT run."createdAt"::text AS "runCreatedAt", repo."remoteUrl", run.thread_id AS "threadId"
     FROM thread_machines machine
     JOIN ${agentRuns} run ON run.id=machine."runId" AND run."userId"=machine."ownerId" AND run."issueId"=machine."issueId"
@@ -109,8 +126,14 @@ export async function publishTaskWorkspaceArchive(
       AND machine.state NOT IN ('ended', 'error') AND (run.thread_id IS NULL OR t.id IS NOT NULL)
     FOR UPDATE OF machine`)
   if (!machine?.remoteUrl || !repositoryBindingMatches(repositoryKey, machine.remoteUrl)) return false
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`task-workspace-archive:${hash}${machine.threadId ? ':' + machine.threadId : ''}`])
-  if (machine.threadId) return publishThreadArchive(client, hash, { threadId: machine.threadId, issueId, createdAt: machine.runCreatedAt, fence, manifest })
+
+  // Only publishes of the same latest pointer serialize. The live Task-only
+  // writer keeps its original lock and continues to see exactly its old row.
+  const lock = `task-workspace-archive:${hash}${machine.threadId ? ':' + machine.threadId : ''}`
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [lock])
+  if (machine.threadId) return publishThreadArchive(client, hash, {
+    threadId: machine.threadId, issueId, createdAt: machine.runCreatedAt, fence, manifest,
+  })
   const order = [...parts, machine.runCreatedAt, fence.runId, fence.epoch, fence.operationId]
   const { rows: [current] } = await client.query<{ id: string; newer: boolean; sameFence: boolean; size: string; sha256: string; headSha: string }>(`
     SELECT "archiveId" AS id, size, sha256, "headSha",
@@ -118,8 +141,9 @@ export async function publishTaskWorkspaceArchive(
       ("sourceRunId", "sourceEpoch", "sourceOperationId") = ($6::uuid, $7::int, $8::uuid) AS "sameFence"
     FROM task_workspace_archives
     WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "issueId"=$3 AND "repositoryKey"=$4`, order)
-  if (current?.sameFence) return sameArchiveManifest(current, manifest)
+  if (current?.sameFence) return Number(current.size) === manifest.size && current.sha256 === manifest.sha256 && current.headSha === manifest.headSha
   if (current?.newer) return false
+
   const { rowCount: reserved } = await client.query(`SELECT id FROM task_workspace_archive_objects
     WHERE "scopeHash"=$1 AND id=$2 AND size=$3 AND sha256=$4 AND "headSha"=$5 AND "deletedAt" IS NULL
       AND "headThreadId" IS NULL FOR UPDATE`,
@@ -137,24 +161,29 @@ export async function publishTaskWorkspaceArchive(
         < (excluded."sourceRunCreatedAt", excluded."sourceRunId", excluded."sourceEpoch")`,
   [...order, manifest.id, manifest.size, manifest.sha256, hash, manifest.headSha])
   if (rowCount && current && current.id !== manifest.id) {
-    await client.query(`UPDATE task_workspace_archive_objects SET "expiresAt"=now()+interval '1 day' WHERE "scopeHash"=$1 AND id=$2`, [hash, current.id])
+    await client.query(`UPDATE task_workspace_archive_objects SET "expiresAt"=now()+interval '1 day'
+      WHERE "scopeHash"=$1 AND id=$2`, [hash, current.id])
   }
   return rowCount === 1
 }
 
 async function publishThreadArchive(client: PoolClient, hash: string, input: {
-  threadId: string; issueId: string; createdAt: string; fence: TaskWorkspaceArchiveFence; manifest: TaskWorkspaceArchiveManifest
+  threadId: string; issueId: string; createdAt: string; fence: TaskWorkspaceArchiveFence
+  manifest: TaskWorkspaceArchiveManifest
 }): Promise<boolean> {
   const { threadId, issueId, createdAt, fence, manifest } = input
-  const { rows: [current] } = await client.query<{ id: string; newer: boolean; sameFence: boolean; size: string; sha256: string; headSha: string }>(`
+  const { rows: [current] } = await client.query<{
+    id: string; newer: boolean; sameFence: boolean; size: string; sha256: string; headSha: string
+  }>(`
     SELECT id, size, sha256, "headSha",
       ("headRunCreatedAt","headRunId","headEpoch") >= ($4::timestamptz,$5::uuid,$6::int) AS newer,
       ("headRunId","headEpoch","headOperationId") = ($5::uuid,$6::int,$7::uuid) AS "sameFence"
     FROM task_workspace_archive_objects
     WHERE "scopeHash"=$1 AND "headThreadId"=$2 AND "headIssueId"=$3`,
   [hash, threadId, issueId, createdAt, fence.runId, fence.epoch, fence.operationId])
-  if (current?.sameFence) return sameArchiveManifest(current, manifest)
+  if (current?.sameFence) return Number(current.size) === manifest.size && current.sha256 === manifest.sha256 && current.headSha === manifest.headSha
   if (current?.newer) return false
+
   const { rowCount: reserved } = await client.query(`SELECT id FROM task_workspace_archive_objects object
     WHERE "scopeHash"=$1 AND id=$2 AND size=$3 AND sha256=$4 AND "headSha"=$5 AND "deletedAt" IS NULL
       AND "headThreadId" IS NULL AND NOT EXISTS (SELECT 1 FROM task_workspace_archives prior
@@ -165,6 +194,8 @@ async function publishThreadArchive(client: PoolClient, hash: string, input: {
     "headThreadId"=NULL, "headIssueId"=NULL, "headRunId"=NULL, "headRunCreatedAt"=NULL,
     "headEpoch"=NULL, "headOperationId"=NULL, "expiresAt"=now()+interval '1 day'
     WHERE "scopeHash"=$1 AND id=$2`, [hash, current.id])
+  // The old recovery process only selects expired receipts. An active head
+  // must stay outside that expiry window during the additive rollout.
   await client.query(`UPDATE task_workspace_archive_objects SET
     "headThreadId"=$3, "headIssueId"=$4, "headRunCreatedAt"=$5, "headRunId"=$6,
     "headEpoch"=$7, "headOperationId"=$8, "expiresAt"='infinity'
@@ -172,6 +203,7 @@ async function publishThreadArchive(client: PoolClient, hash: string, input: {
   return true
 }
 
+/** Delete at most one expired unreachable object per call. Old IDs stay retired. */
 export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
   const client = await pool.connect()
   try {
@@ -186,6 +218,7 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
     let deleted = false
     if (object) {
       const parts = [object.scopeHash, object.id]
+      // Recheck after acquiring the reservation lock. Publishers also hold it.
       const { rowCount: reachable } = await client.query(`SELECT 1 FROM task_workspace_archives
         WHERE "scopeHash"=$1 AND "archiveId"=$2
         UNION ALL SELECT 1 FROM task_workspace_archive_objects o
@@ -199,7 +232,12 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
     }
     await client.query('COMMIT')
     return deleted
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally {
+    client.release()
+  }
 }
 
 type ArchiveHead = {
@@ -207,10 +245,14 @@ type ArchiveHead = {
   epoch: number; operationId: string; consistent: boolean
 }
 
+/** Look up the selected Run's receipt, not the most recent archive on the Task. */
 async function readWorkspaceArchiveHead(reader: Pool | PoolClient, input: {
   ownerId: string; workspaceId: string; issueId: string; repositoryKey: string; hash: string; sourceRunId: string
 }): Promise<ArchiveHead | null> {
-  const { ownerId, workspaceId, issueId, repositoryKey, hash, sourceRunId } = input, db = drizzle(reader)
+  const { ownerId, workspaceId, issueId, repositoryKey, hash, sourceRunId } = input
+  const db = drizzle(reader)
+  // An unauthorized/missing source yields no row; an authorized source with
+  // no durable receipt yields a null id. Only the latter needs compatibility.
   const durable = sql`
     SELECT object.id, object.size, object.sha256, object."headSha",
       object."headRunId" AS "runId", object."headEpoch" AS epoch, object."headOperationId" AS "operationId",
@@ -225,9 +267,14 @@ async function readWorkspaceArchiveHead(reader: Pool | PoolClient, input: {
       AND object."headRunId"=r.id AND object."deletedAt" IS NULL
     WHERE r.id=${sourceRunId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId}
       AND m."issueId"=${issueId} AND repo."repoPath"=${repositoryKey} AND (r.thread_id IS NULL OR t.id IS NOT NULL)`
+
   const { rows: [head] } = await db.execute<ArchiveHead | { id: null }>(durable)
   if (!head) return null
   if (head.id !== null) return head
+
+  // A park or scope change may commit between statements. Re-resolve the
+  // authorized source and prefer its new durable head in the SAME snapshot
+  // as the older pointer. Never treat the first miss as an authorization.
   const { rows: [fallback] } = await db.execute<ArchiveHead>(sql`
     WITH current_head AS (${durable})
     SELECT * FROM current_head WHERE id IS NOT NULL
@@ -251,5 +298,6 @@ export async function loadTaskWorkspaceArchive(reader: Pool | PoolClient, scope:
   if (!row.consistent) throw new Error('Task workspace archive metadata mismatch')
   const manifest = manifestSchema.parse({ ...row, size: Number(row.size) })
   const source = await getArtifactObjectStream(objectKey(hash, manifest.id), signal, 'task-workspaces')
+  // The reader publishes its staged restore only after this stream finishes.
   return { manifest, source: { runId: row.runId, epoch: row.epoch, operationId: row.operationId }, stream: verifiedArchive(source, manifest) }
 }

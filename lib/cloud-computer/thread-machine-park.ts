@@ -25,8 +25,13 @@ import {
   type BoundThreadMachine, type ParkThreadMachineResult, type ThreadMachineRecord,
 } from './machine-types'
 import {
-  COMPUTE_SECONDS_SQL, e2bSandboxOptions, releaseOwnedCloudflareTaskMachine, revokeDeviceTokens,
-  THREAD_MACHINE_SQL, threadMachineArchiveProvider, type ThreadMachineFence,
+  COMPUTE_SECONDS_SQL,
+  e2bSandboxOptions,
+  releaseOwnedCloudflareTaskMachine,
+  revokeDeviceTokens,
+  THREAD_MACHINE_SQL,
+  threadMachineArchiveProvider,
+  type ThreadMachineFence,
 } from './thread-machines'
 import { reconcileCreatingSnapshot, takeThreadSnapshot } from './thread-machine-snapshots'
 
@@ -55,7 +60,10 @@ async function capturePortableArchive(pool: Pool, actor: Actor, runId: string, m
     ? await (await import('../eve/cloudflare-task-bridge')).captureOwnedCloudflareTaskWorkspace(pool, actor, runId, machine.operationId, mask, signal)
     : await captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, machine.sandboxId), runId, mask, signal)
   try { return await prepareTaskWorkspaceArchive(pool, scope, manifest, stream, signal) }
-  finally { void cancelQuietly(stream); await dispose() }
+  finally {
+    void cancelQuietly(stream)
+    await dispose()
+  }
 }
 
 async function pauseBoundMachine(client: PoolClient, actor: Actor, runId: string, machine: BoundThreadMachine & { requiresNativeExit: boolean }, pause: (sandboxId: string) => Promise<unknown>, readTail: (sandboxId: string) => Promise<string | null>, inExistingTx: boolean) {
@@ -68,7 +76,7 @@ async function pauseBoundMachine(client: PoolClient, actor: Actor, runId: string
     await withDatabaseClient(client, () => takeThreadSnapshot(client, actor, runId, machine))
   if (machine.snapshotId === hostedSnapshot) {
     const checkpoint = await releaseOwnedCloudflareTaskMachine(client, actor, runId, machine.operationId)
-    if (checkpoint?.instanceId === machine.sandboxId)
+    if (checkpoint && checkpoint.instanceId === machine.sandboxId)
       await client.query(`UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object('sponsoredPreparedCheckpoint',$4::jsonb)
         WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3 AND "operationId"=$5`,
       [runId, machine.epoch, machine.sandboxId, JSON.stringify(checkpoint), machine.operationId])
@@ -79,7 +87,9 @@ async function pauseBoundMachine(client: PoolClient, actor: Actor, runId: string
 }
 
 async function lockMachineForPark(
-  client: PoolClient, actor: Actor, runId: string,
+  client: PoolClient,
+  actor: Actor,
+  runId: string,
   expectedFence: ThreadMachineFence | undefined,
   fenceOverride?: { epoch: number; sandboxId: string; operationId?: string },
 ): Promise<LockedParkState> {
@@ -90,6 +100,7 @@ async function lockMachineForPark(
   if (!isBoundThreadMachine(machine) ||
     (fence && (machine.epoch !== fence.epoch || machine.sandboxId !== fence.sandboxId)) ||
     (fenceOverride?.operationId && machine.operationId !== fenceOverride.operationId)) {
+    // Recovery ignores stale observations. A person's pause must acknowledge the binding it actually parked.
     if (expectedFence?.revokeReview) throw new ComputerError(409, 'Thread machine changed before it could be paused')
     return null
   }
@@ -101,12 +112,18 @@ async function lockMachineForPark(
       [runId, actor.userId, actor.workspaceId, machine.sandboxId, machine.epoch, machine.operationId])).rows[0]?.until
     if (held) return { reviewHeldUntil: held.getTime() }
   }
-  const now = Date.now(), terminal = isTerminalRunStatus(run?.status)
-  const quotaWait = run?.status === 'paused' && run.pauseReason === 'quota_exhausted' && run.report?.safePoint?.session === 'exited' && !isTimestampLive(run.leaseExpiresAt, now)
+  // A status alone is not a safe point. A live claim or bootstrap remains
+  // responsible for commands and checkpoint upload until it acknowledges end.
+  const now = Date.now()
+  const terminal = isTerminalRunStatus(run?.status)
+  const quotaWait = run?.status === 'paused' && run.pauseReason === 'quota_exhausted' && run.report?.safePoint?.session === 'exited' &&
+    !isTimestampLive(run.leaseExpiresAt, now)
   const stopExpired = expectedFence?.suspendAfterStop === true && Boolean(run?.stopRequestedAt) && timestampMs(run.stopRequestedAt) + 30_000 <= now
   if ((!terminal && !quotaWait && !stopExpired && (run?.status !== 'queued' || isTimestampLive(run.leaseExpiresAt, now))) ||
     (!stopExpired && isTimestampLive(machine.workerLeaseUntil, now)))
     throw new ComputerError(409, 'Only an idle unclaimed thread can pause; an active run keeps its lease')
+  // Forced suspension freezes the whole VM, including an unacknowledged
+  // native process. A host-only terminal transition must never unfreeze it.
   const hostEndedNative = run?.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null)
   return { ...machine, workspaceReady: run?.report?.safePoint?.session === 'exited' && run?.startedAt != null && !run?.agentDefinition?.readOnly,
     requiresNativeExit: Boolean(stopExpired || run?.stopRequestedAt || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true }
@@ -128,6 +145,8 @@ async function recordParkFailure(client: PoolClient, runId: string, intent: Park
 }
 
 async function commitParkedRow(client: PoolClient, runId: string, machine: LockedParkRow, intent: ParkIntent, existing: PoolClient | undefined) {
+  // An already paused provider/row still needs token revocation after a lost
+  // response. Both the run and machine stay locked through this commit.
   const parked = await client.query(`UPDATE thread_machines SET state='paused',"lastActiveAt"=now(),${COMPUTE_SECONDS_SQL},
     "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
     lifecycle=lifecycle||jsonb_build_object('phase','paused','owner','run-recovery','failures',0,'pausedAt',COALESCE(lifecycle->'pausedAt',to_jsonb(floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))
@@ -148,15 +167,29 @@ async function commitParkedRow(client: PoolClient, runId: string, machine: Locke
   }
 }
 
+/**
+ * A finished run of an open task keeps its sandbox for the task's next run:
+ * paused, which E2B neither bills nor expires (docs.e2b.dev/faq/calculate-sandbox-price:
+ * "Paused and killed sandboxes are not billed."; docs.e2b.dev/sandbox/persistence:
+ * "A paused sandbox is kept indefinitely."). Its worker's tokens are revoked;
+ * a resume mints new ones. A refused pause (503, the sandbox keeps running)
+ * throws, and the lifecycle tries again on its next tick.
+ */
 export async function parkThreadMachine(
-  pool: Pool, actor: Actor, runId: string,
+  pool: Pool,
+  actor: Actor,
+  runId: string,
   pause: (sandboxId: string) => Promise<unknown> = sandboxId => withE2BErrors(actor.userId, false, async () => Sandbox.pause(sandboxId, { ...await e2bSandboxOptions(actor.userId, sandboxId), requestTimeoutMs: 15_000 })),
+  // Connecting solely to fetch logs can resume an already paused machine.
+  // Keep the uploaded run/checkpoint evidence and any previously saved tail.
   readTail: (sandboxId: string) => Promise<string | null> = async () => null,
   existing?: PoolClient,
   expectedFence?: ThreadMachineFence,
 ): Promise<ParkThreadMachineResult> {
-  let client = existing ?? await connectForCommitEffects(pool), released = false
-  let archiveAttemptId: string | undefined, intent: ParkIntent | undefined
+  let client = existing ?? await connectForCommitEffects(pool)
+  let released = false
+  let archiveAttemptId: string | undefined
+  let intent: ParkIntent | undefined
   const relockOrExit = async (fenceOverride?: { epoch: number; sandboxId: string; operationId?: string }): Promise<{ done: true; value: ParkThreadMachineResult } | { done: false; machine: LockedParkRow }> => {
     const state = await lockMachineForPark(client, actor, runId, expectedFence, fenceOverride)
     if (!state) { if (!existing) await client.query('COMMIT'); return { done: true, value: undefined } }
@@ -172,6 +205,8 @@ export async function parkThreadMachine(
     if (initial.done) return initial.value
     let machine = initial.machine
     intent = { sandboxId: machine.sandboxId, epoch: machine.epoch, failures: Number(machine.lifecycle?.failures) || 0 }
+    // A previous attempt may have created the snapshot before its response was
+    // lost. Reconcile even on an already paused row, without connecting.
     if (machine.snapshotId !== hostedSnapshot && threadSnapshotsEnabled() && machine.snapshotState === 'creating' && !machine.requiresNativeExit)
       await withDatabaseClient(client, () => reconcileCreatingSnapshot(client, actor, runId, machine))
     if (machine.state !== 'paused') {
@@ -187,7 +222,12 @@ export async function parkThreadMachine(
           throw error
         }
         archiveAttemptId = reservation?.attemptId
+        // The image must never capture a live worker credential. Revoke this
+        // stage's token before the snapshot exists; a resumed machine mints a
+        // new one during registration. The parked write repeats it idempotently.
         await revokeDeviceTokens(client, machine.deviceId)
+        // Commit the intent before provider I/O, then recheck the same owner.
+        // A crash after E2B pauses is reconciled by the durable timer.
         await client.query('COMMIT')
         logThreadLifecycle({ runId, issueId: machine.issueId, ...intent }, { phase: 'pause_requested', provider: 'not_observed', deadline: Date.now() + 30_000, computeSeconds: machine.computeSeconds })
         const fence = { runId, epoch: machine.epoch, operationId: machine.operationId, sandboxId: machine.sandboxId }
@@ -210,6 +250,8 @@ export async function parkThreadMachine(
           await client.query(`UPDATE thread_machines SET lifecycle=(lifecycle-'portableWorkspaceCaptureId'-'portableWorkspaceCaptureUntil')
               ||jsonb_build_object('portableWorkspaceCapture','ready','portableWorkspaceSourceEpoch',$2::int,'portableWorkspaceSourceOperationId',$3::text)
             WHERE "runId"=$1 AND epoch=$2 AND "operationId"=$3`, [runId, fence.epoch, fence.operationId])
+          // Publish the verified source before the pause request. The source
+          // remains durable even if E2B loses the pause response.
           await client.query('COMMIT')
           await client.query('BEGIN')
           const afterPublish = await relockOrExit({ epoch: fence.epoch, sandboxId: fence.sandboxId, operationId: fence.operationId })

@@ -4,14 +4,18 @@ import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import { isCloudEdition } from '@/lib/edition'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
+/** The `application` metadata of every sandbox Mikka creates (thread-machines, computer/e2b-provider, environment builds). */
 const MIKKA_APPLICATIONS = new Set(['mikka', 'mikka-thread', 'mikka-environment-build'])
+/** A new sandbox is recorded only after its create returns: younger ones are not judged yet. */
 const GRACE_MS = 30 * 60_000
+/** A kill retried this often (about a day and a half, with its growing wait) is reported as stuck. */
 export const STUCK_KILL_ATTEMPTS = 12
 const PAGE_LIMIT = 20
 
 interface ListedSandbox { sandboxID: string; state: string; startedAt: string; metadata?: Record<string, string> }
 type ListSandboxes = (apiKey: string, nextToken?: string) => Promise<{ items: ListedSandbox[]; next: string | null }>
 
+/** One page of GET /v2/sandboxes (docs.e2b.dev/api-reference/sandboxes/list-sandboxes-v2): running and paused, 100 a page. */
 const listPage: ListSandboxes = async (apiKey, nextToken) => {
   const url = new URL('https://api.e2b.app/v2/sandboxes')
   url.searchParams.set('state', 'running,paused')
@@ -22,14 +26,24 @@ const listPage: ListSandboxes = async (apiKey, nextToken) => {
   return { items: await response.json() as ListedSandbox[], next: response.headers.get('x-next-token') || null }
 }
 
+/**
+ * Report only, never a kill. Finds the sandboxes the instance E2B account still
+ * runs or keeps paused that no machine row and no pending kill knows: their data
+ * is gone, they are not. Also the kills that keep failing. Both go to monitoring
+ * as one coded error with their ids, so a leftover machine is seen within one
+ * sweep instead of found on the bill. Sandboxes on a person's own E2B key cannot
+ * be listed here; their kills report through sandbox_kill_failed and the stuck list.
+ * Runs on Cloud with an instance key only; elsewhere it returns null.
+ */
 export async function reportOrphanSandboxes(database: Pick<Pool, 'query'>, options: { env?: EnvMap; list?: ListSandboxes; now?: number } = {}) {
-  const env = options.env ?? runtimeEnv(), apiKey = env.E2B_API_KEY?.trim()
+  const env = options.env ?? runtimeEnv()
+  const apiKey = env.E2B_API_KEY?.trim()
   if (!isCloudEdition(env) || !apiKey) return null
   const list = options.list ?? listPage, now = options.now ?? Date.now()
   const listed: ListedSandbox[] = []
   let next: string | null = null
   for (let page = 0; page < PAGE_LIMIT; page++) {
-    const result = await list(apiKey, next ?? undefined)
+    const result: { items: ListedSandbox[]; next: string | null } = await list(apiKey, next ?? undefined)
     listed.push(...result.items)
     next = result.next
     if (!next) break
