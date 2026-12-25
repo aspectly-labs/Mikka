@@ -7,10 +7,17 @@ import { E2BKeyError } from '@/lib/secrets/flag'
 import { e2bPricingForHardware } from './e2b-template-pricing'
 import { e2bAwakeSecondsMicroUsd, MACHINE_CHUNK_MS } from './machine-pricing'
 import { isE2bDefinitiveRefusal } from './machine-types'
-import type { E2BAwakeSettleFence } from './e2b-compute-billing'
 
 export const VOID_HOSTED_USAGE_SET = `state='failed',"costMicroUsd"=0,"purchasedMicroUsd"=0,"planMicroUsd"=0,"planAllocations"='{}',"purchasedAllocations"='{}'`
+export const CLEAR_RENEWAL_SQL = `"renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL,"renewalUnchangedAt"=NULL,"renewalBaselineDeadline"=NULL`
 export const e2bBillingUnavailable = () => new E2BKeyError('e2b_unavailable', 'E2B compute billing identity unavailable')
+
+export type E2BAwakeSettleFence = {
+  runId?: string
+  expectedEpoch?: number
+  expectedStates?: readonly ('paused' | 'error')[]
+  botWorkspaceId?: string
+}
 
 type OpenAwakeLease = {
   operationId: string; workspaceId: string; hourlyMicroUsd: number; paidUntil: Date; providerTimeoutAt: Date | null
@@ -138,15 +145,14 @@ async function settleE2BAwakeIntervalInTx(
        "paidUntil"=least("paidUntil",COALESCE("providerTimeoutAt","paidUntil"),$3::timestamptz),
        "providerTimeoutAt"=NULL,
        "previousPaidUntil"=NULL,"previousActiveChunkIndex"=-1,"previousActiveChunkStartedAt"=NULL,
-       "renewalReviewAt"=NULL,"renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL,
-       "renewalUnchangedAt"=NULL,"renewalBaselineDeadline"=NULL
+       "renewalReviewAt"=NULL,${CLEAR_RENEWAL_SQL}
      WHERE "operationId"=$1 AND "ownerId"=$2`,
     [lease.operationId, ownerId, effectiveEnd],
   )
   return { settled: true, refundedMicroUsd }
 }
 
-export async function settleE2BAwakeIntervalImpl(
+export async function settleE2BAwakeInterval(
   ownerId: string,
   sandboxId: string,
   endedAt?: Date,

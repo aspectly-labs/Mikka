@@ -11,7 +11,7 @@ import { e2bPricingForHardware, e2bTemplatePricing, type E2BComputeSpec } from '
 import { fundMachineChunk } from './machine-billing'
 import { MACHINE_CHUNK_MS, type E2BMachineSize } from './machine-pricing'
 import { isE2bDefinitiveRefusal } from './machine-types'
-import { e2bBillingUnavailable as unavailable, settleE2BAwakeIntervalImpl, voidUnallocatedE2BCompute, VOID_HOSTED_USAGE_SET } from './e2b-compute-settlement'
+import { CLEAR_RENEWAL_SQL, e2bBillingUnavailable as unavailable, voidUnallocatedE2BCompute, VOID_HOSTED_USAGE_SET } from './e2b-compute-settlement'
 
 export {
   canReplaceLegacyBotOperation,
@@ -25,7 +25,9 @@ export {
   observeMissingE2BAllocation,
   recordE2BComputeSnapshot,
   releaseInterruptedE2BCreation,
+  settleE2BAwakeInterval,
   voidUnallocatedE2BCompute,
+  type E2BAwakeSettleFence,
 } from './e2b-compute-settlement'
 
 export const E2B_RENEW_LEAD_MS = 45_000
@@ -33,23 +35,6 @@ export const E2B_TIMEOUT_REQUEST_BUDGET_MS = 5_000
 const E2B_TIMEOUT_SAFETY_MS = E2B_TIMEOUT_REQUEST_BUDGET_MS + 1_000
 export const E2B_REVIEW_TIMEOUT_MARGIN_MS = E2B_TIMEOUT_SAFETY_MS + 1_000
 const validDate = (value?: Date) => (value && Number.isFinite(value.getTime()) ? value : undefined)
-
-export type E2BAwakeSettleFence = {
-  runId?: string
-  expectedEpoch?: number
-  expectedStates?: readonly ('paused' | 'error')[]
-  botWorkspaceId?: string
-}
-
-export async function settleE2BAwakeInterval(
-  ownerId: string,
-  sandboxId: string,
-  endedAt?: Date,
-  existingTx?: Pick<PoolClient, 'query'>,
-  fence?: E2BAwakeSettleFence,
-): Promise<{ settled: boolean; refundedMicroUsd: number }> {
-  return settleE2BAwakeIntervalImpl(ownerId, sandboxId, endedAt, existingTx, fence)
-}
 
 export async function recordE2BComputeSandbox(ownerId: string, operationId: string, sandboxId: string, startedAt?: Date, endAt?: Date) {
   if (!isCloudEdition()) return
@@ -66,20 +51,16 @@ export async function recordE2BComputeSandbox(ownerId: string, operationId: stri
 }
 
 /** Verify the actual geometry before exposing the SDK handle to any task. */
-async function e2bAllocationMatches(ownerId: string, operationId: string, info: Pick<E2BComputeSpec, 'cpuCount' | 'memoryMB'>) {
-  const { rows: [expected] } = await pool.query<Pick<E2BComputeSpec, 'cpuCount' | 'memoryMB'>>(
-    `SELECT "cpuCount","memoryMB" FROM e2b_compute_leases WHERE "operationId"=$1 AND "ownerId"=$2 AND "paidUntil" IS NOT NULL`,
-    [operationId, ownerId])
-  if (!expected) throw unavailable()
-  return expected.cpuCount === info.cpuCount && expected.memoryMB === info.memoryMB
-}
-
 export async function verifyE2BAllocation(ownerId: string, operationId: string, sandboxId: string,
   options: SandboxApiOpts, observed?: Pick<E2BComputeSpec, 'cpuCount' | 'memoryMB'> & { startedAt?: Date; endAt?: Date }) {
   if (!isCloudEdition()) return
   // An uncertain observation retains the prepayment and operation for reconciliation.
   const specs = observed ?? await Sandbox.getInfo(sandboxId, options)
-  if (!await e2bAllocationMatches(ownerId, operationId, specs)) {
+  const { rows: [expected] } = await pool.query<Pick<E2BComputeSpec, 'cpuCount' | 'memoryMB'>>(
+    `SELECT "cpuCount","memoryMB" FROM e2b_compute_leases WHERE "operationId"=$1 AND "ownerId"=$2 AND "paidUntil" IS NOT NULL`,
+    [operationId, ownerId])
+  if (!expected) throw unavailable()
+  if (expected.cpuCount !== specs.cpuCount || expected.memoryMB !== specs.memoryMB) {
     await Sandbox.kill(sandboxId, options)
     await voidUnallocatedE2BCompute(ownerId, operationId)
     throw new E2BKeyError('e2b_template_unavailable', 'E2B allocation did not match its verified hardware')
@@ -121,7 +102,7 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
         "activeChunkStartedAt"=CASE WHEN "activeChunkIndex"=-1 THEN COALESCE("activeChunkStartedAt",now()) ELSE greatest(now(),"paidUntil") END,
         "paidUntil"=greatest(now(),"paidUntil")+$3::int*interval '1 millisecond',
         "renewalReviewAt"=CASE WHEN "sandboxId" IS NOT NULL THEN clock_timestamp()+interval '30 seconds' ELSE NULL END,
-        "renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL,"renewalUnchangedAt"=NULL,"renewalBaselineDeadline"=NULL,
+        ${CLEAR_RENEWAL_SQL},
         "pendingAt"=NULL,"pendingRunId"=NULL,"fundingOpenedAt"=NULL
         WHERE "operationId"=$1 AND "chunkIndex"=$2-1`, [lease.operationId, index, MACHINE_CHUNK_MS])
       if (activation.rowCount && !creation) {
@@ -150,7 +131,7 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
 async function useE2BKeepAlivePayment(query: Pick<Pool, 'query'>, ownerId: string, payment: FundedKeepAlivePayment, observed = false, providerTimeoutAt?: Date) {
   const result = await query.query(`UPDATE e2b_compute_leases l SET "usedChunkIndex"=greatest("usedChunkIndex",$3),"renewalReviewAt"=NULL,
       "providerTimeoutAt"=$5::timestamptz,
-      "renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL,"renewalUnchangedAt"=NULL,"renewalBaselineDeadline"=NULL
+      ${CLEAR_RENEWAL_SQL}
     WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3 AND ($4::boolean OR "paidUntil">clock_timestamp())
       AND EXISTS (SELECT 1 FROM hosted_usage u WHERE u.id='machine:e2b:'||l."operationId"||':'||$3::int
         AND u."executionOwnerId"=$2 AND u."usageWorkspaceId"=l."workspaceId" AND u.state='settled')`,
@@ -203,7 +184,7 @@ async function refundUnusedRenewal(ownerId: string, operationId: string, index: 
     UPDATE e2b_compute_leases SET "paidUntil"="previousPaidUntil","previousPaidUntil"=NULL,
       "activeChunkIndex"="previousActiveChunkIndex","activeChunkStartedAt"="previousActiveChunkStartedAt",
       "previousActiveChunkStartedAt"=NULL,"renewalReviewAt"=NULL,
-      "renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL,"renewalUnchangedAt"=NULL,"renewalBaselineDeadline"=NULL
+      ${CLEAR_RENEWAL_SQL}
       WHERE "operationId"=$1 AND "ownerId"=$2 AND "activeChunkIndex"=$3 AND "chunkIndex"=$3 AND "usedChunkIndex"<$3
         AND "lastSettledChunkIndex"<$3
         AND "renewalDispatchId" IS NOT DISTINCT FROM $5::uuid

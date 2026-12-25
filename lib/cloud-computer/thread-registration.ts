@@ -13,7 +13,7 @@ AND d.id=$3 AND m."deviceId"=d.id AND d."ownerId"=m."ownerId"
 AND t."tokenHash"=$4 AND t."revokedAt" IS NULL AND d."lastSeenAt">=$5 AND t."lastUsedAt">=$5
 RETURNING m."runId",m."issueId",m."sandboxId",m.epoch,m.lifecycle,m."computeSeconds"`
 
-export type ThreadRegistrationMaintenance = {
+type ThreadRegistrationMaintenance = {
   status: 'succeeded' | 'failed' | 'stopped' | 'cancelled'
   /** PostgreSQL's own timestamp text, preserving microseconds on this connection. */
   stopRequestedAt: string | null

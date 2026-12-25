@@ -17,7 +17,7 @@ import { holdCloudflareCompute, settleCloudflareCompute } from './cloudflare-com
 import { beginCloudflareEnvironmentBuild, failCloudflareEnvironmentBuild } from '../project-resources/cloudflare-environment-snapshot'
 import { DEFAULT_MACHINE_SIZE, MACHINE_CHUNK_MS, provisionableMachineSize, type MachineSize } from './machine-pricing'
 import { fundMachineChunk } from './machine-billing'
-import { isTimestampLive, sha256Hex, validateHttpsWorkerOrigin, type SponsoredLifecycleState } from './machine-types'
+import { cancelQuietly, isTimestampLive, sha256Hex, validateHttpsWorkerOrigin, type SponsoredLifecycleState } from './machine-types'
 import { readEnv } from '@/lib/env/server'
 import {
   applySponsoredDeadline,
@@ -31,6 +31,9 @@ import {
 
 const fixedWorker =
   'exec /usr/local/bin/node /opt/mikka/worker/packages/daemon/dist/cloud/cloud-worker.js --cloudflare-task'
+const drainStream = (stream: ReadableStream<Uint8Array>) =>
+  // boundary-fallback: Cloudflare task process stdout/stderr stream closes or aborts when worker exits
+  void stream.pipeTo(new WritableStream({ write() {} })).catch(() => {})
 
 type Handoff = {
   /** The size the machine is billed at (decision 2026-11-15-1900): the run's own, else Mikka's default. */
@@ -214,15 +217,12 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
       const signal = AbortSignal.timeout(60_000)
       const proc = await connection.spawn({ command: fixedWorker, workingDirectory: '/workspace', env: {}, stdin: true })
       if (!proc.stdin) throw unavailable()
-      const drain = new WritableStream<Uint8Array>({ write() {} })
-      // boundary-fallback: Cloudflare task process stderr stream closes or aborts when worker exits
-      void proc.stderr.pipeTo(drain).catch(() => {})
+      drainStream(proc.stderr)
       const writer = proc.stdin.getWriter()
       await writer.write(new TextEncoder().encode(JSON.stringify({ runId, bootstrap: handoff.bootstrap })))
       await writer.close()
       await waitForSponsoredRegistration(proc.stdout, signal)
-      // boundary-fallback: Cloudflare task process stdout stream closes or aborts when worker exits
-      void proc.stdout.pipeTo(new WritableStream({ write() {} })).catch(() => {})
+      drainStream(proc.stdout)
       const registered = await pool.connect()
       try {
         const result = await finishThreadRegistration(registered, runId, handoff.leaseId, handoff.deviceId, handoff.tokenHash, handoff.registrationAt)
@@ -231,28 +231,24 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
       await runChanged(pool, runId)
       return { runId, state: 'running' }
     } finally {
-      if (archive) {
-        // boundary-fallback: R2 portable workspace archive stream may already be consumed or closed on cleanup
-        void archive.stream.cancel().catch(() => undefined)
-      }
+      void cancelQuietly(archive?.stream)
     }
   } catch (error) {
     // Revoke before any external release. A lost response leaves the same
     // operation eligible for its durable DO alarm and existing recovery timer.
     await pool.query(`UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "tokenHash"=$1`, [handoff.tokenHash])
-    // boundary-fallback: preserve primary startup failure if external Cloudflare DO release fails; DO alarm provides backstop
-    await releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId).catch(() => {})
+    await Promise.allSettled([releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId)])
     await pool.query(
       `UPDATE thread_machines SET state='error',"workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
       WHERE "runId"=$1 AND "operationId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,
       [runId, handoff.operationId, handoff.leaseId],
     )
     if (handoff.metered) {
-      // boundary-fallback: preserve primary startup failure if marking Cloudflare environment build failed errors
-      await failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId).catch(() => undefined)
-      // boundary-fallback: preserve primary startup failure if Cloudflare compute hold settlement fails; reconciler retries
-      await settleCloudflareCompute(pool, { provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
-        runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false).catch(() => undefined)
+      await Promise.allSettled([
+        failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId),
+        settleCloudflareCompute(pool, { provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
+          runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false),
+      ])
     }
     throw error
   }

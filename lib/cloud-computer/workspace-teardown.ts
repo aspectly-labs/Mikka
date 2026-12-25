@@ -12,7 +12,7 @@ import { armDueTimerAfterCommit } from '@/lib/due-timer'
  * else (e2bTeardownAccount). Resolves to that key's name. Tests replace
  * threadMachineProvider.kill.
  */
-export type KillSandbox = (ownerId: string, sandboxId: string) => Promise<string | void>
+type KillSandbox = (ownerId: string, sandboxId: string) => Promise<string | void>
 export const teardownKill: KillSandbox = (ownerId, sandboxId) => threadMachineProvider.kill(sandboxId, ownerId, { teardown: true })
 
 interface Pending { sandboxId: string; ownerId: string; attempts?: number }
