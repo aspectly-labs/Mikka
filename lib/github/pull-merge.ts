@@ -93,7 +93,10 @@ export async function mergePullRequest(
       // before calling it a failure. Only this head merged counts as this merge.
       const after = await deps.github
         .pullRequest(token, repo, input.number)
-        .catch(() => null);
+        .catch(() => {
+          // boundary-fallback: post-timeout merge confirmation read may also fail; fall through to rethrow the original merge error
+          return null;
+        });
       if (after?.merged && after.headSha.toLowerCase() === input.expectedHeadSha)
         return { kind: "merged", mergeCommitSha: after.mergeCommitSha };
       throw error;

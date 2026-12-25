@@ -11,7 +11,7 @@ import { PublicationError, type PublicationErrorCode, type PublishedPullRequest 
 export { PublicationError, PUBLICATION_ERRORS, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/run-publication-result'
 
 /** What the person's own token reads back about the repository; never a token. */
-export interface GitHubRepositoryBinding {
+interface GitHubRepositoryBinding {
   repositoryId: number
   githubAccountId: string | null
   defaultBranch: string
@@ -24,6 +24,23 @@ type Options = {
   /** Host-issued cloud installation authority. Never read from agent-supplied publication input. */
   installationId?: string
   fetcher?: typeof fetch
+}
+
+type OpenRunPullRequestOptions = Options & {
+  issueId: string; identifier: string; title: string; summary: string
+  branch: string; commit: string; baseBranch: string | null
+  allowCreate?: boolean
+  existingOnly?: boolean
+  draft?: boolean
+  titlePrefix?: string
+  autoMerge?: boolean
+  verificationStatus?: 'passed' | 'failed' | 'not_run'
+  /** Host-generated links to captures whose producer explicitly checked them for public sharing. */
+  visualEvidence?: PublicationEvidence
+  /** The host holds current task/approval authority for each bounded write. */
+  withWrite?: <T>(write: () => Promise<T>) => Promise<T>
+  /** Bookkeeping once the repository is read with the owner's token; it must not throw. */
+  onVerified?: (binding: GitHubRepositoryBinding) => Promise<void>
 }
 
 const id = z.number().int().positive().refine(Number.isSafeInteger)
@@ -44,6 +61,7 @@ const prSchema = z.object({
   user: z.object({ login: z.string().max(100) }).nullable().optional(),
   created_at: z.iso.datetime({ offset: true }).optional(),
 })
+type PullRequestRecord = z.infer<typeof prSchema>
 
 export function githubRepository(key: string) {
   const [version, host, owner, repo, extra] = key.split('/')
@@ -112,27 +130,18 @@ async function repositoryAccess(options: Options) {
   return { ...repo, request, token: options.token, binding }
 }
 
-/**
- * One PR per task branch (ADR 0024). Replays and ambiguous POST responses
- * first find the issue-marked PR; a human's unrelated PR is never adopted.
- * Every request uses the run owner's own GitHub token (decision 2026-11-02-1600).
- */
-export async function openRunPullRequest(options: Options & {
-  issueId: string; identifier: string; title: string; summary: string
-  branch: string; commit: string; baseBranch: string | null
-  allowCreate?: boolean
-  existingOnly?: boolean
-  draft?: boolean
-  titlePrefix?: string
-  autoMerge?: boolean
-  verificationStatus?: 'passed' | 'failed' | 'not_run'
-  /** Host-generated links to captures whose producer explicitly checked them for public sharing. */
-  visualEvidence?: PublicationEvidence
-  /** The host holds current task/approval authority for each bounded write. */
-  withWrite?: <T>(write: () => Promise<T>) => Promise<T>
-  /** Bookkeeping once the repository is read with the owner's token; it must not throw. */
-  onVerified?: (binding: GitHubRepositoryBinding) => Promise<void>
-}): Promise<PublishedPullRequest> {
+type PublicationContext = {
+  options: OpenRunPullRequestOptions
+  access: Awaited<ReturnType<typeof repositoryAccess>>
+  marker: string
+  titlePrefix: string
+  visualEvidence: PublicationEvidence | undefined
+  write: <T>(operation: () => Promise<T>) => Promise<T>
+  assertHeadUnchanged: (latest?: PullRequestRecord, missing?: 'branch_not_pushed') => Promise<void>
+  verified: (raw: unknown) => PullRequestRecord
+}
+
+function validateOpenOptions(options: OpenRunPullRequestOptions) {
   // Factory's private identifier/title are intentionally unused. Its frozen
   // host branch and issue-bound evidence remain the publication authority.
   const branchIdentifier = options.visualEvidence ? options.branch.slice(options.branch.lastIndexOf('/') + 1) : options.identifier
@@ -143,12 +152,142 @@ export async function openRunPullRequest(options: Options & {
   if (options.autoMerge && options.installationId) throw new PublicationError('github_identity_required')
   const visualEvidence = options.visualEvidence === undefined ? undefined : validPublicationEvidence(options.visualEvidence)
   if (options.visualEvidence !== undefined && (!visualEvidence || visualEvidence.issueId !== options.issueId || visualEvidence.sha !== options.commit)) throw new PublicationError('factory_public_evidence_required')
+  return { titlePrefix: maskCredentials(prefix.data), visualEvidence: visualEvidence ?? undefined }
+}
+
+async function syncVisualEvidenceBody(pr: PullRequestRecord, ctx: PublicationContext): Promise<{ pr: PullRequestRecord; evidenceDigest: string | undefined }> {
+  const { options, access, marker, visualEvidence, write, assertHeadUnchanged } = ctx
+  if (!visualEvidence) return { pr, evidenceDigest: undefined }
+  const expectedBody = bodyWithPublicationEvidence(pr.body!, options.issueId, visualEvidence)
+  if (!expectedBody) throw new PublicationError('pull_request_conflict')
+  let current = pr
+  if (current.state === 'open' && !current.merged_at) {
+    // Read the current description inside the authority fence, preserving
+    // edits made after the PR list was read. Each bounded write rechecks head.
+    current = await write(async () => {
+      const latest = parse(prSchema, await access.request(`${access.path}/pulls/${current.number}`, access.token))
+      if (latest.number !== current.number || latest.html_url !== current.html_url) throw new PublicationError('github_request_failed')
+      if (latest.head.ref !== options.branch || latest.head.repo?.id !== access.binding.repositoryId
+        || latest.base.repo.id !== access.binding.repositoryId || !latest.body?.trimEnd().endsWith(marker)
+        || latest.state !== 'open' || latest.merged_at) throw new PublicationError('pull_request_conflict')
+      await assertHeadUnchanged(latest)
+      const body = bodyWithPublicationEvidence(latest.body, options.issueId, visualEvidence)
+      if (!body) throw new PublicationError('pull_request_conflict')
+      if (body === latest.body) return latest
+      const saved = parse(prSchema, await access.request(`${access.path}/pulls/${current.number}`, access.token, { method: 'PATCH', body: { body } }))
+      if (saved.number !== latest.number || saved.html_url !== latest.html_url || saved.body !== body
+        || saved.head.ref !== options.branch || saved.head.repo?.id !== access.binding.repositoryId || saved.base.repo.id !== access.binding.repositoryId) throw new PublicationError('github_request_failed')
+      if (saved.head.sha?.toLowerCase() !== options.commit.toLowerCase()) throw new PublicationError('branch_changed')
+      return saved
+    })
+  }
+  if (current.body !== bodyWithPublicationEvidence(current.body!, options.issueId, visualEvidence)) throw new PublicationError('factory_public_evidence_required')
+  return { pr: current, evidenceDigest: visualEvidence.digest }
+}
+
+async function syncTitlePrefix(pr: PullRequestRecord, ctx: PublicationContext): Promise<PullRequestRecord> {
+  const { options, access, titlePrefix, write, assertHeadUnchanged, verified } = ctx
+  // The native agent may already have opened this task's PR. Apply a saved
+  // prefix on that path too, without replacing its public title with private
+  // task prose. Replays never prepend the same prefix twice.
+  const prefixedTitle = (title: string) => title === titlePrefix || title.startsWith(titlePrefix + ' ')
+    ? title : `${titlePrefix} ${title}`.slice(0, 256)
+  if (!titlePrefix || pr.state !== 'open' || pr.merged_at || (pr.title && prefixedTitle(pr.title) === pr.title)) return pr
+  return write(async () => {
+    const latest = verified(await access.request(`${access.path}/pulls/${pr.number}`, access.token))
+    if (latest.number !== pr.number || latest.node_id !== pr.node_id || latest.state !== 'open' || latest.merged_at) throw new PublicationError('pull_request_conflict')
+    if (!latest.title?.trim()) throw new PublicationError('github_request_failed')
+    await assertHeadUnchanged(latest)
+    const title = prefixedTitle(latest.title)
+    if (title === latest.title) return latest
+    const saved = verified(await access.request(`${access.path}/pulls/${pr.number}`, access.token, { method: 'PATCH', body: { title } }))
+    if (saved.number !== latest.number || saved.node_id !== latest.node_id || saved.title !== title || saved.state !== 'open' || saved.merged_at) throw new PublicationError('github_request_failed')
+    if (saved.head.sha?.toLowerCase() !== options.commit.toLowerCase()) throw new PublicationError('branch_changed')
+    return saved
+  })
+}
+
+async function finalizePullRequest(initialPr: PullRequestRecord, ctx: PublicationContext, readChecks = true): Promise<PublishedPullRequest> {
+  const { options, access, write, assertHeadUnchanged, verified } = ctx
+  const { pr: withEvidence, evidenceDigest } = await syncVisualEvidenceBody(initialPr, ctx)
+  const pr = await syncTitlePrefix(withEvidence, ctx)
+  const lines = pr.additions !== undefined && pr.deletions !== undefined ? { additions: pr.additions, deletions: pr.deletions } : {}
+  const review: Partial<PublishedPullRequest> = { ...(pr.head.sha ? { branch: pr.head.ref, headSha: pr.head.sha.toLowerCase(),
+    ...(pr.changed_files === undefined ? {} : { changedFiles: pr.changed_files }) } : {}),
+    ...(pr.user?.login ? { author: pr.user.login } : {}), ...(pr.created_at ? { createdAt: new Date(pr.created_at).toISOString() } : {}) }
+  if (!readChecks) review.reviewChecks = null
+  else if (pr.head.sha) {
+    try { review.reviewChecks = await readReviewChecks(p => access.request(p, access.token), access.path, pr.head.sha) }
+    catch (error) {
+      // Optional review metadata cannot turn a successfully opened PR into a
+      // publication failure. Unknown remains explicit; no green is invented.
+      if (!(error instanceof PublicationError)) throw error
+      review.reviewChecks = null
+    }
+  }
+  // A later unverified run must not leave an earlier ready-for-review PR open.
+  // Only a task-marked PR may be converted; never reopen a closed/merged PR.
+  if (options.draft && pr.state === 'open' && !pr.draft && !pr.merged_at) {
+    if (!pr.node_id) throw new PublicationError('github_request_failed')
+    const converted = parse(z.object({ data: z.object({ convertPullRequestToDraft: z.object({ pullRequest: z.object({ id: z.string(), isDraft: z.literal(true) }) }) }) }), await write(() => access.request('/graphql', access.token, {
+      method: 'POST', body: {
+        query: 'mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { id isDraft } } }',
+        variables: { id: pr.node_id },
+      },
+    })))
+    if (converted.data.convertPullRequestToDraft.pullRequest.id !== pr.node_id) throw new PublicationError('github_request_failed')
+    return { url: pr.html_url, ...(pr.title ? { title: pr.title } : {}), state: 'draft', ...lines, ...review, ...(evidenceDigest ? { evidenceDigest } : {}) }
+  }
+  let autoMergeEnabled = false, autoMergeError: PublicationErrorCode | undefined, autoMergeRetryable = false, autoMergeRetryAt: number | undefined
+  if (options.autoMerge && !pr.draft && pr.state === 'open' && !pr.merged_at) {
+    if (!pr.node_id) throw new PublicationError('github_request_failed')
+    const nodeId = pr.node_id
+    await write(async () => {
+      const latest = verified(await access.request(`${access.path}/pulls/${pr.number}`, access.token))
+      if (latest.node_id !== nodeId || latest.state !== 'open' || latest.draft || latest.merged_at) throw new PublicationError('pull_request_conflict')
+      await assertHeadUnchanged(latest)
+      try {
+        const enabled = parse(z.object({ data: z.object({ enablePullRequestAutoMerge: z.object({ pullRequest: z.object({ id: z.string(), autoMergeRequest: z.object({ enabledAt: z.string() }) }) }) }) }),
+          await access.request('/graphql', access.token, { method: 'POST', body: {
+            query: 'mutation($id: ID!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, mergeMethod: MERGE}) { pullRequest { id autoMergeRequest { enabledAt } } } }',
+            variables: { id: nodeId, head: options.commit },
+          } }))
+        if (enabled.data.enablePullRequestAutoMerge.pullRequest.id !== nodeId) throw new PublicationError('github_request_failed')
+        autoMergeEnabled = true
+      } catch (error) {
+        if (!(error instanceof PublicationError)) throw error
+        autoMergeError = error.code; autoMergeRetryable = error.retryable; autoMergeRetryAt = error.retryAt
+      }
+    })
+  }
+  return { url: pr.html_url, ...(pr.title ? { title: pr.title } : {}), state: pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.draft ? 'draft' : 'open', ...lines, ...review, ...(evidenceDigest ? { evidenceDigest } : {}), ...(autoMergeEnabled ? { autoMergeEnabled } : {}), ...(autoMergeError ? { autoMergeError } : {}), ...(autoMergeRetryable ? { autoMergeRetryable: true } : {}), ...(autoMergeRetryAt ? { autoMergeRetryAt } : {}) }
+}
+
+function buildCreatePullRequestBody(options: OpenRunPullRequestOptions, marker: string, visualEvidence: PublicationEvidence | undefined): string {
+  const prose = visualEvidence ? factoryPullRequestText(options.issueId)
+    : { key: options.identifier, title: maskCredentials(options.title), summary: maskCredentials(options.summary) }
+  const draftNote = !options.draft ? '' : options.verificationStatus === 'passed' ? '\n\nOpened as a draft by the pull request defaults.'
+    : options.verificationStatus === 'failed' ? '\n\nVerification failed. This draft needs human review.'
+    : '\n\nVerification was not run: no repository verification command is configured. This draft needs human review.'
+  const body = `${pullRequestBody(undefined, prose)}${draftNote}\n\n${marker}`
+  const value = visualEvidence ? bodyWithPublicationEvidence(body, options.issueId, visualEvidence) : body
+  if (!value) throw new PublicationError('pull_request_conflict')
+  return value
+}
+
+/**
+ * One PR per task branch (ADR 0024). Replays and ambiguous POST responses
+ * first find the issue-marked PR; a human's unrelated PR is never adopted.
+ * Every request uses the run owner's own GitHub token (decision 2026-11-02-1600).
+ */
+export async function openRunPullRequest(options: OpenRunPullRequestOptions): Promise<PublishedPullRequest> {
+  const { titlePrefix, visualEvidence } = validateOpenOptions(options)
   const access = await repositoryAccess(options)
   const { request, path, binding } = access
   await options.onVerified?.(binding)
   const writeToken = access.token
   const branchRef = `${path}/git/ref/heads/${options.branch.split('/').map(encodeURIComponent).join('/')}`
-  const assertHeadUnchanged = async (latest?: z.infer<typeof prSchema>, missing?: 'branch_not_pushed') => {
+  const assertHeadUnchanged = async (latest?: PullRequestRecord, missing?: 'branch_not_pushed') => {
     const expected = options.commit.toLowerCase()
     if (latest && latest.head.sha?.toLowerCase() !== expected) throw new PublicationError('branch_changed')
     const ref = parse(z.object({ object: z.object({ sha: z.string() }) }), await request(branchRef, writeToken, missing ? { missing } : undefined))
@@ -166,111 +305,7 @@ export async function openRunPullRequest(options: Options & {
     if (pr.html_url.toLowerCase() !== expected.toLowerCase()) throw new PublicationError('github_request_failed')
     return pr
   }
-  const result = async (pr: ReturnType<typeof verified>, readChecks = true): Promise<PublishedPullRequest> => {
-    let evidenceDigest: string | undefined
-    if (visualEvidence) {
-      const expectedBody = bodyWithPublicationEvidence(pr.body!, options.issueId, visualEvidence)
-      if (!expectedBody) throw new PublicationError('pull_request_conflict')
-      if (pr.state === 'open' && !pr.merged_at) {
-        // Read the current description inside the authority fence, preserving
-        // edits made after the PR list was read. Each bounded write rechecks head.
-        const updated = await write(async () => {
-          const latest = parse(prSchema, await request(`${path}/pulls/${pr.number}`, writeToken))
-          if (latest.number !== pr.number || latest.html_url !== pr.html_url) throw new PublicationError('github_request_failed')
-          if (latest.head.ref !== options.branch || latest.head.repo?.id !== binding.repositoryId
-            || latest.base.repo.id !== binding.repositoryId || !latest.body?.trimEnd().endsWith(marker)
-            || latest.state !== 'open' || latest.merged_at) throw new PublicationError('pull_request_conflict')
-          await assertHeadUnchanged(latest)
-          const body = bodyWithPublicationEvidence(latest.body, options.issueId, visualEvidence)
-          if (!body) throw new PublicationError('pull_request_conflict')
-          if (body === latest.body) return latest
-          const saved = parse(prSchema, await request(`${path}/pulls/${pr.number}`, writeToken, { method: 'PATCH', body: { body } }))
-          if (saved.number !== latest.number || saved.html_url !== latest.html_url || saved.body !== body
-            || saved.head.ref !== options.branch || saved.head.repo?.id !== binding.repositoryId || saved.base.repo.id !== binding.repositoryId) throw new PublicationError('github_request_failed')
-          if (saved.head.sha?.toLowerCase() !== options.commit.toLowerCase()) throw new PublicationError('branch_changed')
-          return saved
-        })
-        pr = updated
-      }
-      if (pr.body === bodyWithPublicationEvidence(pr.body!, options.issueId, visualEvidence)) evidenceDigest = visualEvidence.digest
-      else throw new PublicationError('factory_public_evidence_required')
-    }
-    // The native agent may already have opened this task's PR. Apply a saved
-    // prefix on that path too, without replacing its public title with private
-    // task prose. Replays never prepend the same prefix twice.
-    const titlePrefix = maskCredentials(prefix.data)
-    const prefixedTitle = (title: string) => title === titlePrefix || title.startsWith(titlePrefix + ' ')
-      ? title : `${titlePrefix} ${title}`.slice(0, 256)
-    if (titlePrefix && pr.state === 'open' && !pr.merged_at && (!pr.title || prefixedTitle(pr.title) !== pr.title)) {
-      pr = await write(async () => {
-        const latest = verified(await request(`${path}/pulls/${pr.number}`, writeToken))
-        if (latest.number !== pr.number || latest.node_id !== pr.node_id || latest.state !== 'open' || latest.merged_at) throw new PublicationError('pull_request_conflict')
-        if (!latest.title?.trim()) throw new PublicationError('github_request_failed')
-        await assertHeadUnchanged(latest)
-        const title = prefixedTitle(latest.title)
-        if (title === latest.title) return latest
-        const saved = verified(await request(`${path}/pulls/${pr.number}`, writeToken, { method: 'PATCH', body: { title } }))
-        if (saved.number !== latest.number || saved.node_id !== latest.node_id || saved.title !== title || saved.state !== 'open' || saved.merged_at) throw new PublicationError('github_request_failed')
-        if (saved.head.sha?.toLowerCase() !== options.commit.toLowerCase()) throw new PublicationError('branch_changed')
-        return saved
-      })
-    }
-    const lines = pr.additions !== undefined && pr.deletions !== undefined ? { additions: pr.additions, deletions: pr.deletions } : {}
-    const review: Partial<PublishedPullRequest> = { ...(pr.head.sha ? { branch: pr.head.ref, headSha: pr.head.sha.toLowerCase(),
-      ...(pr.changed_files === undefined ? {} : { changedFiles: pr.changed_files }) } : {}),
-      ...(pr.user?.login ? { author: pr.user.login } : {}), ...(pr.created_at ? { createdAt: new Date(pr.created_at).toISOString() } : {}) }
-    if (!readChecks) review.reviewChecks = null
-    else if (pr.head.sha) {
-      try { review.reviewChecks = await readReviewChecks(p => request(p, access.token), path, pr.head.sha) }
-      catch (error) {
-        // Optional review metadata cannot turn a successfully opened PR into a
-        // publication failure. Unknown remains explicit; no green is invented.
-        if (!(error instanceof PublicationError)) throw error
-        review.reviewChecks = null
-      }
-    }
-    // A later unverified run must not leave an earlier ready-for-review PR open.
-    // Only a task-marked PR may be converted; never reopen a closed/merged PR.
-    if (options.draft && pr.state === 'open' && !pr.draft && !pr.merged_at) {
-      if (!pr.node_id) throw new PublicationError('github_request_failed')
-      const converted = parse(z.object({ data: z.object({ convertPullRequestToDraft: z.object({ pullRequest: z.object({ id: z.string(), isDraft: z.literal(true) }) }) }) }), await write(() => request('/graphql', writeToken, {
-        method: 'POST', body: {
-          query: 'mutation($id: ID!) { convertPullRequestToDraft(input: {pullRequestId: $id}) { pullRequest { id isDraft } } }',
-          variables: { id: pr.node_id },
-        },
-      })))
-      if (converted.data.convertPullRequestToDraft.pullRequest.id !== pr.node_id) throw new PublicationError('github_request_failed')
-      return { url: pr.html_url, ...(pr.title ? { title: pr.title } : {}), state: 'draft', ...lines, ...review, ...(evidenceDigest ? { evidenceDigest } : {}) }
-    }
-    let autoMergeEnabled = false
-    let autoMergeError: PublicationErrorCode | undefined
-    let autoMergeRetryable = false
-    let autoMergeRetryAt: number | undefined
-    if (options.autoMerge && !pr.draft && pr.state === 'open' && !pr.merged_at) {
-      if (!pr.node_id) throw new PublicationError('github_request_failed')
-      const nodeId = pr.node_id
-      await write(async () => {
-        const latest = verified(await request(`${path}/pulls/${pr.number}`, writeToken))
-        if (latest.node_id !== nodeId || latest.state !== 'open' || latest.draft || latest.merged_at) throw new PublicationError('pull_request_conflict')
-        await assertHeadUnchanged(latest)
-        try {
-          const enabled = parse(z.object({ data: z.object({ enablePullRequestAutoMerge: z.object({ pullRequest: z.object({ id: z.string(), autoMergeRequest: z.object({ enabledAt: z.string() }) }) }) }) }),
-            await request('/graphql', writeToken, { method: 'POST', body: {
-              query: 'mutation($id: ID!, $head: GitObjectID!) { enablePullRequestAutoMerge(input: {pullRequestId: $id, expectedHeadOid: $head, mergeMethod: MERGE}) { pullRequest { id autoMergeRequest { enabledAt } } } }',
-              variables: { id: nodeId, head: options.commit },
-            } }))
-          if (enabled.data.enablePullRequestAutoMerge.pullRequest.id !== nodeId) throw new PublicationError('github_request_failed')
-          autoMergeEnabled = true
-        } catch (error) {
-          if (!(error instanceof PublicationError)) throw error
-          autoMergeError = error.code
-          autoMergeRetryable = error.retryable
-          autoMergeRetryAt = error.retryAt
-        }
-      })
-    }
-    return { url: pr.html_url, ...(pr.title ? { title: pr.title } : {}), state: pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.draft ? 'draft' : 'open', ...lines, ...review, ...(evidenceDigest ? { evidenceDigest } : {}), ...(autoMergeEnabled ? { autoMergeEnabled } : {}), ...(autoMergeError ? { autoMergeError } : {}), ...(autoMergeRetryable ? { autoMergeRetryable: true } : {}), ...(autoMergeRetryAt ? { autoMergeRetryAt } : {}) }
-  }
+  const ctx: PublicationContext = { options, access, marker, titlePrefix, visualEvidence, write, assertHeadUnchanged, verified }
   const enriched = async (raw: unknown): Promise<PublishedPullRequest> => {
     // The original POST/list is already a complete authority receipt. Never
     // use optional details to rescue a wrong branch, repository or task marker.
@@ -282,13 +317,13 @@ export async function openRunPullRequest(options: Options & {
       // Retain known fields from the verified receipt; omitted counts/checks
       // remain unknown. This fallback cannot swallow contradictory JSON below.
       if (!(error instanceof PublicationError)) throw error
-      // Visual evidence publication remains mandatory inside result, including
+      // Visual evidence publication remains mandatory inside finalizePullRequest, including
       // its current authority/head read and acknowledged managed-body write.
-      return result(original, false)
+      return finalizePullRequest(original, ctx, false)
     }
     const resolved = verified(detail)
     if (resolved.number !== original.number || (original.node_id && resolved.node_id && original.node_id !== resolved.node_id)) throw new PublicationError('pull_request_conflict')
-    return result(resolved)
+    return finalizePullRequest(resolved, ctx)
   }
   const find = async () => {
     const query = new URLSearchParams({ state: 'all', head: `${access.owner}:${options.branch}`, per_page: '100', sort: 'created', direction: 'desc' })
@@ -305,31 +340,21 @@ export async function openRunPullRequest(options: Options & {
   if (existing) return existing
   if (options.existingOnly) throw new PublicationError('pull_request_missing')
   if (options.allowCreate === false) throw new PublicationError('pull_request_limit')
-  let created: z.infer<typeof prSchema>
+  let created: PullRequestRecord
   try {
     created = parse(prSchema, await write(async () => {
       if (visualEvidence) await assertHeadUnchanged()
       return request(`${path}/pulls`, writeToken, { method: 'POST', body: {
-      title: `${prefix.data ? `${maskCredentials(prefix.data)} ` : ''}${visualEvidence ? factoryPullRequestText(options.issueId).title : `${options.identifier}: ${maskCredentials(options.title)}`}`.slice(0, 256),
-      head: options.branch, base: options.baseBranch ?? binding.defaultBranch,
-      ...(options.draft ? { draft: true } : {}),
-      body: (() => {
-        const prose = visualEvidence ? factoryPullRequestText(options.issueId)
-          : { key: options.identifier, title: maskCredentials(options.title), summary: maskCredentials(options.summary) }
-        const draftNote = !options.draft ? '' : options.verificationStatus === 'passed' ? '\n\nOpened as a draft by the pull request defaults.'
-          : options.verificationStatus === 'failed' ? '\n\nVerification failed. This draft needs human review.'
-          : '\n\nVerification was not run: no repository verification command is configured. This draft needs human review.'
-        const body = `${pullRequestBody(undefined, prose)}${draftNote}\n\n${marker}`
-        const value = visualEvidence ? bodyWithPublicationEvidence(body, options.issueId, visualEvidence) : body
-        if (!value) throw new PublicationError('pull_request_conflict')
-        return value
-      })(),
+        title: `${titlePrefix ? `${titlePrefix} ` : ''}${visualEvidence ? factoryPullRequestText(options.issueId).title : `${options.identifier}: ${maskCredentials(options.title)}`}`.slice(0, 256),
+        head: options.branch, base: options.baseBranch ?? binding.defaultBranch,
+        ...(options.draft ? { draft: true } : {}),
+        body: buildCreatePullRequestBody(options, marker, visualEvidence),
       } })
     }))
   } catch (error) {
     // A timeout or 422 may mean GitHub accepted another concurrent attempt.
-    const created = await find()
-    if (created) return created
+    const found = await find()
+    if (found) return found
     throw error
   }
   // A successful POST's conflicts, draft mutation and optional enrichment are

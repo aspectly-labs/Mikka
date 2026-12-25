@@ -77,7 +77,10 @@ export function pullReviewDependencies(budget: RequestBudget): PullReviewDepende
         throw new GitHubAccessError("githubUnavailable", 502);
       }
       if (response.status === 422) {
-        const payload = (await response.json().catch(() => null)) as {
+        const payload = (await response.json().catch(() => {
+          // boundary-fallback: GitHub 422 review error body may be empty or non-JSON before throwing ReviewRefused
+          return null;
+        })) as {
           message?: string;
           errors?: Array<string | { message?: string }>;
         } | null;
@@ -102,7 +105,10 @@ export function pullReviewDependencies(budget: RequestBudget): PullReviewDepende
         await response.body?.cancel();
         throw new GitHubAccessError("githubUnavailable", 502);
       }
-      const review = (await response.json().catch(() => null)) as {
+      const review = (await response.json().catch(() => {
+        // boundary-fallback: GitHub already accepted the review (2xx); unreadable body omits optional review id instead of reporting false failure
+        return null;
+      })) as {
         id?: number;
       } | null;
       return typeof review?.id === "number" ? review.id : null;

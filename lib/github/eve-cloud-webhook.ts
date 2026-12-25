@@ -13,7 +13,10 @@ const eventData = z.object({
 export async function emitCloudGitHubEvent(event: string | null, rawBody: string, deliveryId: string) {
   if (!eveEventSubscriptionsEnabled()) return false
   let payload: unknown
-  try { payload = JSON.parse(rawBody) } catch { return false }
+  try { payload = JSON.parse(rawBody) } catch {
+    // boundary-fallback: external GitHub webhook deliveries may have non-JSON bodies and are ignored as non-matching events
+    return false
+  }
   const parsed = eventData.safeParse(payload)
   if (!parsed.success) return false
   const name = eventName.safeParse(`github.${event}.${parsed.data.action}`)
