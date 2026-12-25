@@ -73,7 +73,6 @@ test('the task list and a task\'s relations read metadata and checklist counts, 
   const { saveIssue, listIssues, pollIssues } = await import('../app/actions/issues')
   const { listIssueConnections, updateIssueRelation } = await import('../app/actions/issue-operations')
   const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
-  const { issueChecklist } = await import('../lib/issue-checklist')
   const owner = `issue-list-${randomUUID()}`
   const peer = `issue-list-peer-${randomUUID()}`
   const workspaceId = randomUUID(), personalWorkspace = randomUUID(), teamId = randomUUID(), requestId = randomUUID()
@@ -101,8 +100,7 @@ test('the task list and a task\'s relations read metadata and checklist counts, 
     await read(() => listIssues())
     const list = await measured(() => read(() => listIssues()))
     assert.equal(list.value.length, 30)
-    const expected = issueChecklist(content(0))
-    assert.deepEqual(expected, { total: 3, checked: 2, percentage: 67 })
+    const expected = { total: 3, checked: 2, percentage: 67 }
     for (const row of list.value) assert.deepEqual(row.checklist, expected)
     assert.equal(list.value.find(row => row.id === ids[0])?.metadata.estimate, 5)
     assert.equal('content' in list.value[0], false)
