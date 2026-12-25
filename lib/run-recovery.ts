@@ -39,7 +39,7 @@ export class RunRecoveryDegradedError extends Error {
  * to the sweeps whose work is due (lib/run-recovery-due.ts, #1371); a skipped
  * sweep reports null.
  */
-export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => unknown, only?: ReadonlySet<RunRecoverySweep>) {
+export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => unknown, only?: ReadonlySet<RunRecoverySweep>, options?: { skipTaskWorkspaceArchives?: boolean }) {
   const runs = (sweep: RunRecoverySweep) => !only || only.has(sweep)
   const failures: string[] = []
   // Backstop for a lost `disconnected` report, in the cron sweep only (no `only`):
@@ -58,12 +58,11 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
   // The same durable owner follows create/resume, pause retries and retention,
   // including running machines whose individual Workflow ended or disappeared.
   const taskMachines = runs('taskMachines') ? await swept('taskMachines', reconcileDueThreadMachines(pool), failures) : null
-  if (!only) await swept('taskWorkspaceArchives', (async () => {
+  if (!only && !options?.skipTaskWorkspaceArchives) await swept('taskWorkspaceArchives', (async () => {
     const { portableTaskArchiveEnabled } = await import('@/lib/cloud-computer/e2b-task-workspace-archive')
     if (!portableTaskArchiveEnabled()) return
-    const { pruneTaskWorkspaceArchives } = await import('@/lib/cloud-computer/task-workspace-archive-store')
-    const signal = AbortSignal.timeout(15_000)
-    for (let index = 0; index < 10 && await pruneTaskWorkspaceArchives(pool, signal); index++) { /* bounded cleanup */ }
+    const { sweepDueTaskWorkspaceArchives } = await import('@/lib/cloud-computer/task-workspace-archive-store')
+    await sweepDueTaskWorkspaceArchives(pool)
   })(), failures)
   // Sandboxes of deleted workspaces whose kill did not go through are killed again.
   const sandboxKills = runs('sandboxKills') ? await swept('sandboxKills', retrySandboxKills(pool), failures) : null
