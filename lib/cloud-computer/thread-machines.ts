@@ -1,6 +1,8 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
+import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
+import { afterRunEnded } from '@/lib/run-completion-effects'
 import type { Actor } from './subagents'
 import type { ParkThreadMachineResult, ThreadMachineActionResult } from './machine-types'
 import {
@@ -14,6 +16,9 @@ import { restoreThreadMachineFromSnapshotImpl } from './thread-machine-snapshots
 import { parkThreadMachineImpl } from './thread-machine-park'
 import {
   acknowledgeQueuedThreadStopImpl,
+  finalizeEndedThreadMachine,
+  prepareEndThreadMachine,
+  readOwnedThreadMachine,
   retainThreadMachineForHandoffImpl,
   threadMachineActionImpl,
 } from './thread-machine-actions'
@@ -264,5 +269,21 @@ export async function threadMachineAction(
   action: 'pause' | 'resume' | 'end' | 'refresh_runtime',
   expectedFence?: ThreadMachineFence,
 ): Promise<ThreadMachineActionResult> {
+  if (action === 'end') {
+    const machine = await readOwnedThreadMachine(pool, actor, runId, true)
+    const client = await connectForCommitEffects(pool)
+    let committed: Awaited<ReturnType<typeof prepareEndThreadMachine>>
+    try {
+      await client.query('BEGIN')
+      committed = await prepareEndThreadMachine(client, actor, runId, machine, expectedFence, THREAD_MACHINE_SQL)
+      await client.query('COMMIT')
+    } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    if ('early' in committed) return committed.early
+    // This is a terminal write outside the daemon completion path: finalize a
+    // bound Factory task after commit. Flag-gated, idempotent, never throws.
+    await afterRunEnded(actor.userId, runId)
+    await finalizeEndedThreadMachine(pool, actor, runId, machine, committed)
+    return { runId, state: 'ended' }
+  }
   return threadMachineActionImpl(pool, actor, runId, action, THREAD_MACHINE_SQL, ensureThreadMachine, expectedFence)
 }
