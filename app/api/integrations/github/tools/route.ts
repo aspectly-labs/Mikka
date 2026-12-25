@@ -34,9 +34,11 @@ export const GET = defineRoute(
     if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
       return routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId })
     }
-    const unexpectedKey = new URL(request.url).searchParams.keys().next().value
-    if (unexpectedKey !== undefined) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: unexpectedKey })
+    if (request.url) {
+      const unexpectedKey = new URL(request.url).searchParams.keys().next().value
+      if (unexpectedKey !== undefined) {
+        return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: unexpectedKey })
+      }
     }
 
     const viewerId = session.user.id

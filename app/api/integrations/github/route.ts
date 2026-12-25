@@ -34,13 +34,14 @@ export const GET = defineRoute(
       if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
         return Response.json({ error: 'sessionRequired' }, { status: 403, headers: viewHeaders })
       }
-      const searchParams = new URL(request.url).searchParams
-      const unexpectedKey = searchParams.keys().next().value
-      if (unexpectedKey !== undefined) {
-        return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
-          requestId,
-          param: unexpectedKey,
-        })
+      if (request.url) {
+        const unexpectedKey = new URL(request.url).searchParams.keys().next().value
+        if (unexpectedKey !== undefined) {
+          return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
+            requestId,
+            param: unexpectedKey,
+          })
+        }
       }
       viewerId = session.user.id
       const result = await listAuthorizedRepositories(request.headers)
