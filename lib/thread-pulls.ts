@@ -1,7 +1,16 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
+import { sql } from 'drizzle-orm'
+import { alias, PgDialect } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
+import { bots, issues } from '@/lib/db/schema'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
+import { threadChanged } from '@/lib/live/panels'
+import { writeTransaction } from '@/lib/operations/write-transaction'
+import { jsonbPath, jsonbText } from '@/lib/primitives/jsonb-predicates'
+import { threadPullMergeInput, type ThreadPullMergeInput, type PullMergeResult } from '@/lib/pull-directory'
+import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
+import { publishedThreadPull } from './thread-pull-scope'
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
  * plus whether the owner armed a "merge when ready" intent on it. */
@@ -74,77 +83,150 @@ export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: st
   return pulls
 }
 
+const dialect = new PgDialect()
+const task = alias(issues, 'task')
+
+/** Recheck the publisher's task access both when arming and at submission.
+ * The numbering trigger can create attrs.mikka alongside a legacy deletion. */
+function mergeAuthority(ownerId: string) {
+  return sql`r."userId"=${ownerId} AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL
+    AND ${jsonbText(jsonbPath(task.content, 'attrs', 'mikka'), 'deletedAt')} IS NULL
+    AND ${jsonbText(jsonbPath(task.content, 'attrs', 'orvilo'), 'deletedAt')} IS NULL
+    AND ${resourceAccessPredicate(ownerId, task.workspaceId, 'task', task.id)}
+    AND (r."botId" IS NULL OR EXISTS (SELECT 1 FROM ${bots} b
+      WHERE b.id=r."botId" AND b."workspaceId"=r."workspaceId" AND b."ownerId"=r."userId"))`
+}
+
 /** Arm or clear the intent for one pull the thread published. The pull must
  * be a publication receipt of this chain — an intent can never be planted on
  * a pull the thread did not produce. */
 export async function setThreadPullMergeIntent(database: Pick<Pool, 'query'>,
   ownerId: string, workspaceId: string | null, taskId: string | null, runId: string,
-  input: { repo: string; number: number; headSha: string; enabled: boolean; confirmFailedChecks?: boolean }): Promise<ThreadPullRef['mergeIntentState']> {
-  const { rows: [pub] } = await database.query(
-    `SELECT 1 FROM run_publications WHERE "runId"=$1 AND "userId"=$2
-       AND "pullRequest"->>'url'=$3`, [runId, ownerId, `https://github.com/${input.repo}/pull/${input.number}`])
-  if (!pub) return null
+  input: ThreadPullMergeInput,
+  chain: readonly string[] = [runId]): Promise<ThreadPullRef['mergeIntentState']> {
+  if (!threadPullMergeInput.safeParse(input).success) return null
+  const url = `https://github.com/${input.repo}/pull/${input.number}`
   if (input.enabled) {
-    await database.query(
-      `INSERT INTO thread_pull_merge_intents (id,"ownerId","workspaceId","taskId","runId",repo,number,"headSha","confirmFailedChecks",state,"failCode","mergeCommitSha")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'armed',NULL,NULL)
-       ON CONFLICT ("runId",repo,number) DO UPDATE SET "headSha"=$8,"confirmFailedChecks"=$9,state='armed',"failCode"=NULL,"mergeCommitSha"=NULL,"updatedAt"=now()`,
-      [randomUUID(), ownerId, workspaceId ?? '00000000-0000-0000-0000-000000000000', taskId, runId, input.repo, input.number, input.headSha, !!input.confirmFailedChecks])
+    if (!workspaceId || !taskId) return null
+    const query = dialect.sqlToQuery(sql`WITH eligible AS (
+         SELECT r.id AS "runId",r."userId" AS "ownerId",r."workspaceId",task.id AS "taskId"
+         ${publishedThreadPull}
+         WHERE r.id=${runId} AND r."workspaceId"=${workspaceId} AND task.id=${taskId}
+           AND p."pullRequest"->>'url'=${url} AND ${mergeAuthority(ownerId)}
+         FOR SHARE OF task,r,p
+       ), saved AS (
+         INSERT INTO thread_pull_merge_intents AS i
+           (id,"ownerId","workspaceId","taskId","runId",repo,number,"headSha","confirmFailedChecks",state)
+         SELECT ${randomUUID()}::uuid,"ownerId","workspaceId","taskId","runId",${input.repo},${input.number}::integer,
+           ${input.headSha},${!!input.confirmFailedChecks}::boolean,'armed' FROM eligible
+         ON CONFLICT ("runId",repo,number) DO UPDATE SET "headSha"=excluded."headSha",
+           "confirmFailedChecks"=excluded."confirmFailedChecks",state='armed',"failCode"=NULL,"mergeCommitSha"=NULL,
+           "taskId"=excluded."taskId","updatedAt"=now()
+         WHERE i."ownerId"=excluded."ownerId" AND i."workspaceId"=excluded."workspaceId"
+         RETURNING i."runId",i."ownerId",i."workspaceId",i.repo,i.number
+       ), superseded AS (
+         UPDATE thread_pull_merge_intents i SET state='cancelled',"updatedAt"=now() FROM saved s
+         WHERE i."ownerId"=s."ownerId" AND i."workspaceId"=s."workspaceId"
+           AND i."runId"=ANY(${sql.param(chain)}::uuid[]) AND i."runId"<>s."runId"
+           AND i.repo=s.repo AND i.number=s.number AND i.state='armed'
+       )
+       SELECT "runId" FROM saved`)
+    const saved = await database.query(query.sql, query.params)
+    if (!saved.rowCount) return null
+    await threadChanged(database, runId)
     return 'armed'
   }
-  await database.query(
+  const cancelled = await database.query<{ runId: string }>(
     `UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
-      WHERE "runId"=$1 AND "ownerId"=$2 AND repo=$3 AND number=$4 AND state='armed'`,
-    [runId, ownerId, input.repo, input.number])
+      WHERE "runId"=ANY($1::uuid[]) AND "ownerId"=$2 AND repo=$3 AND number=$4 AND state='armed'
+        AND "workspaceId"=$5 AND EXISTS (SELECT 1 FROM run_publications
+          WHERE "runId"=$6 AND "userId"=$2 AND "pullRequest"->>'url'=$7)
+      RETURNING "runId"`,
+    [chain, ownerId, input.repo, input.number, workspaceId, runId, url])
+  if (!cancelled.rowCount) return null
+  for (const row of cancelled.rows) await threadChanged(database, row.runId)
   return 'cancelled'
 }
 
+type Intent = {
+  id: string; workspaceId: string; runId: string; repo: string; number: number; headSha: string; confirmFailedChecks: boolean; version: string
+}
+
+function eligibleIntents(ownerId: string, runIds: readonly string[], workspaceId?: string) {
+  return sql`${publishedThreadPull}
+    JOIN thread_pull_merge_intents i ON i."runId"=r.id AND i."ownerId"=r."userId"
+      AND i."workspaceId"=r."workspaceId" AND i."taskId"=task.id
+      AND p."pullRequest"->>'url'='https://github.com/'||i.repo||'/pull/'||i.number
+    WHERE i."runId"=ANY(${sql.param(runIds)}::uuid[]) AND i.state='armed'
+      ${workspaceId === undefined ? sql`` : sql`AND i."workspaceId"=${workspaceId}`}
+      AND ${mergeAuthority(ownerId)}`
+}
+
+async function settle(database: Pick<Pool, 'query'>, ownerId: string, intent: Intent, outcome: PullMergeResult) {
+  const merged = outcome.kind === 'merged'
+  const failure = outcome.kind === 'refused' && TERMINAL_REFUSALS.has(outcome.code) ? outcome.code : null
+  if (!merged && !failure) return false
+  const saved = await database.query(
+    `UPDATE thread_pull_merge_intents SET state=$4,"mergeCommitSha"=$5,"failCode"=$6,"updatedAt"=now()
+     WHERE id=$1 AND "ownerId"=$2 AND state='armed' AND xmin::text=$3 AND "workspaceId"=$7 AND "runId"=$8`,
+    [intent.id, ownerId, intent.version, merged ? 'merged' : 'failed', merged ? outcome.mergeCommitSha : null, failure,
+      intent.workspaceId, intent.runId])
+  return Boolean(saved.rowCount)
+}
+
+/** Hold the same row that cancellation updates until GitHub answers and
+ * settlement commits. All slow readiness reads happen before this lock. */
+async function submitIfArmed(database: Pick<Pool, 'connect'>, ownerId: string, intent: Intent,
+  submit: () => Promise<PullMergeResult>): Promise<PullMergeResult> {
+  return writeTransaction<PullMergeResult>(database, async client => {
+    const query = dialect.sqlToQuery(sql`SELECT i.id ${eligibleIntents(ownerId, [intent.runId], intent.workspaceId)}
+      AND i.id=${intent.id} AND i.xmin::text=${intent.version}
+      FOR UPDATE OF i SKIP LOCKED FOR SHARE OF task,r,p SKIP LOCKED`)
+    const locked = await client.query(query.sql, query.params)
+    if (!locked.rowCount) return { kind: 'refused', code: 'githubMergeBlocked' }
+    const outcome = await submit()
+    await settle(client, ownerId, intent, outcome)
+    return outcome
+  })
+}
+
 /** Try every armed intent on these runs once. Still-blocked pulls stay armed;
- * merged pulls record their commit; terminal refusals close the intent. The
- * merge runs as the person with their own GitHub token — same gate as the
- * pull directory's merge endpoint. */
-export async function drainThreadPullMergeIntents(database: Pick<Pool, 'query'>,
-  ownerId: string, runIds: readonly string[], budget = { deadline: Date.now() + 50_000 }): Promise<ThreadPullMergeResult[]> {
+ * merged pulls record their commit; terminal refusals close the intent. */
+export async function drainThreadPullMergeIntents(database: Pick<Pool, 'query' | 'connect'>,
+  ownerId: string, runIds: readonly string[], budget = { deadline: Date.now() + 50_000 }, workspaceId?: string): Promise<ThreadPullMergeResult[]> {
   if (!runIds.length) return []
-  const { rows } = await database.query<{
-    id: string; runId: string; repo: string; number: number; headSha: string; confirmFailedChecks: boolean
-  }>(
-    `SELECT id,"runId",repo,number,"headSha","confirmFailedChecks" FROM thread_pull_merge_intents
-      WHERE "ownerId"=$1 AND "runId"=ANY($2::uuid[]) AND state='armed' ORDER BY "createdAt"`,
-    [ownerId, [...runIds]])
+  const query = dialect.sqlToQuery(sql`SELECT i.id,i."workspaceId",i."runId",i.repo,i.number,
+    i."headSha",i."confirmFailedChecks",i.xmin::text AS version
+    ${eligibleIntents(ownerId, runIds, workspaceId)} ORDER BY i."createdAt"`)
+  const { rows } = await database.query<Intent>(query.sql, query.params)
   const deps = pullMergeDependencies(budget)
   const results: ThreadPullMergeResult[] = []
   for (const intent of rows) {
-    // A cancel can land between the SELECT and the merge: atomically confirm
-    // the intent is still armed before calling the provider.
-    const { rows: armed } = await database.query<{ id: string }>(
-      `UPDATE thread_pull_merge_intents SET "updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed' RETURNING id`,
-      [intent.id, ownerId])
-    if (!armed.length) continue
-    // A provider error (expired token, network) blocks this intent only —
-    // it must not abort the drain or the read that invoked it.
+    if (Date.now() >= budget.deadline) break
+    const pull = { repo: intent.repo, number: intent.number }
+    let submitted = false
     let outcome
     try {
       outcome = await mergePullRequest(ownerId, {
-      repo: intent.repo, number: intent.number,
-      expectedHeadSha: intent.headSha, confirmFailedChecks: intent.confirmFailedChecks,
-    }, deps)
+        ...pull, expectedHeadSha: intent.headSha, confirmFailedChecks: intent.confirmFailedChecks,
+      }, deps, async submit => {
+        const result = await submitIfArmed(database, ownerId, intent, submit)
+        submitted = true
+        return result
+      })
     } catch {
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'armed', code: null })
+      results.push({ ...pull, outcome: 'armed', code: null })
       continue
     }
-    if (outcome.kind === 'merged') {
-      await database.query(
-        `UPDATE thread_pull_merge_intents SET state='merged',"mergeCommitSha"=$3,"updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed'`,
-        [intent.id, ownerId, outcome.mergeCommitSha])
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'merged', code: outcome.mergeCommitSha })
-    } else if (outcome.kind === 'refused' && TERMINAL_REFUSALS.has(outcome.code)) {
-      await database.query(
-        `UPDATE thread_pull_merge_intents SET state='failed',"failCode"=$3,"updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed'`,
-        [intent.id, ownerId, outcome.code])
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'failed', code: outcome.code })
+    if (outcome.kind === 'merged' || (outcome.kind === 'refused' && TERMINAL_REFUSALS.has(outcome.code))) {
+      // GitHub may already have merged or closed the PR before submission.
+      if (!submitted && !await settle(database, ownerId, intent, outcome)) continue
+      await threadChanged(database, intent.runId)
+      results.push(outcome.kind === 'merged'
+        ? { ...pull, outcome: 'merged', code: outcome.mergeCommitSha }
+        : { ...pull, outcome: 'failed', code: outcome.code })
     } else {
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'armed', code: outcome.kind === 'refused' ? outcome.code : null })
+      results.push({ ...pull, outcome: 'armed', code: outcome.kind === 'refused' ? outcome.code : null })
     }
   }
   return results

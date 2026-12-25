@@ -19,7 +19,7 @@ const TABLES = ['coordinator_events', 'coordinator_sessions', 'user_schedules', 
   'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns', 'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events',
   'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'account_storage_retirements', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments', 'workspace_storage_uploads',
   'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions', 'thread_queued_messages',
-  'billing_entitlement_outbox']
+  'billing_entitlement_outbox', 'thread_pull_merge_intents']
 
 test('the safety-net check names exactly the jobs with work already due', { skip: !valid }, async t => {
   const schema = `reconcile_due_${randomUUID().replaceAll('-', '')}`
@@ -40,12 +40,23 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   const pool = new Pool({ connectionString: target, options: `-c search_path=${schema}`, max: 2 })
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   const due = (factoryLifecycle = true) => reconcileDue(pool, { factoryLifecycle, workspace: pool })
-  const none = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false }
+  const none = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false, pullMerges: false }
   const clear = async () => { for (const table of TABLES) await pool.query(`DELETE FROM ${table}`) }
   const event = (values: string) => pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"nextWakeAt","wakeLeaseUntil",tier,"deliveredAt") VALUES ($1,'owner',$2,'user_message',$3,'{}',${values})`, [randomUUID(), randomUUID(), randomUUID()])
 
   await t.test('idle: nothing is due, so the sweep does nothing else', async () => {
     assert.deepEqual(await due(), none)
+  })
+
+  await t.test('only an overdue armed merge wakes reconciliation', async () => {
+    await pool.query(`INSERT INTO thread_pull_merge_intents (id,"ownerId","workspaceId","runId",repo,number,"headSha")
+      VALUES ($1,'owner',$2,$3,'example/app',7,$4)`, [randomUUID(), randomUUID(), randomUUID(), 'a'.repeat(40)])
+    assert.deepEqual(await due(), none)
+    await pool.query(`UPDATE thread_pull_merge_intents SET "updatedAt"=now()-interval '16 minutes'`)
+    assert.deepEqual(await due(), { ...none, pullMerges: true })
+    await pool.query(`UPDATE thread_pull_merge_intents SET state='cancelled'`)
+    assert.deepEqual(await due(), none)
+    await clear()
   })
 
   await t.test('expired upload receipts wake account cleanup if its timer was lost', async () => {

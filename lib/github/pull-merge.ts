@@ -10,6 +10,7 @@ import { readPullDetail } from "./pull-detail";
 import type { RequestBudget } from "../request-budget";
 import {
   pullMergeInput,
+  pullDirectoryState,
   type PullDetail,
   type PullMergeInput,
   type PullMergeResult,
@@ -47,6 +48,7 @@ export async function mergePullRequest(
   userId: string,
   raw: PullMergeInput,
   deps: PullMergeDependencies,
+  claimWhenReady?: (submit: () => Promise<PullMergeResult>) => Promise<PullMergeResult>,
 ): Promise<PullMergeResult> {
   const input = pullMergeInput.parse(raw);
   const detail = await deps.detail(userId, input.repo, input.number);
@@ -55,6 +57,12 @@ export async function mergePullRequest(
     return { kind: "refused", code: "githubMergeClosed" };
   if (detail.headSha !== input.expectedHeadSha)
     return { kind: "refused", code: "githubMergeHeadMoved" };
+  // A deferred merge needs a fresh readiness verdict. A webhook is only
+  // a hint to read it, and can arrive before other checks have finished.
+  if (claimWhenReady && (detail.mergeable !== "MERGEABLE" || detail.isInMergeQueue ||
+    pullDirectoryState(detail) !== "ready" ||
+    detail.checkRuns.some(check => check.state === "pending" || check.state === "failure")))
+    return { kind: "refused", code: "githubMergeBlocked" };
   const failing = detail.checkRuns.filter(
     (check) => check.state === "failure",
   ).length;
@@ -76,31 +84,36 @@ export async function mergePullRequest(
       return { kind: "refused", code: "githubMergeClosed" };
     if (pull.headSha.toLowerCase() !== input.expectedHeadSha)
       return { kind: "refused", code: "githubMergeHeadMoved" };
+    if (claimWhenReady && pull.mergeableState !== "clean")
+      return { kind: "refused", code: "githubMergeBlocked" };
     const methods = await deps.github.mergeMethods(token, repo);
     const method =
       input.method && methods.includes(input.method)
         ? input.method
         : methods[0];
     if (!method) return { kind: "refused", code: "githubMergeBlocked" };
-    let merged: Awaited<ReturnType<GitHubMergePort["merge"]>>;
-    try {
-      merged = await deps.github.merge(token, repo, input.number, {
-        sha: input.expectedHeadSha,
-        method,
-      });
-    } catch (error) {
-      // The answer can be lost after GitHub merged (a timeout, a reset): read the PR once more
-      // before calling it a failure. Only this head merged counts as this merge.
-      const after = await deps.github
-        .pullRequest(token, repo, input.number)
-        .catch(() => null);
-      if (after?.merged && after.headSha.toLowerCase() === input.expectedHeadSha)
-        return { kind: "merged", mergeCommitSha: after.mergeCommitSha };
-      throw error;
-    }
-    return merged.merged
-      ? { kind: "merged", mergeCommitSha: merged.mergeCommitSha }
-      : { kind: "refused", code: refusalFor(merged.status, pull.mergeableState) };
+    const submit = async (): Promise<PullMergeResult> => {
+      let merged: Awaited<ReturnType<GitHubMergePort["merge"]>>;
+      try {
+        merged = await deps.github.merge(token, repo, input.number, {
+          sha: input.expectedHeadSha,
+          method,
+        });
+      } catch (error) {
+        // The answer can be lost after GitHub merged (a timeout, a reset): read the PR once more
+        // before calling it a failure. Only this head merged counts as this merge.
+        const after = await deps.github
+          .pullRequest(token, repo, input.number)
+          .catch(() => null);
+        if (after?.merged && after.headSha.toLowerCase() === input.expectedHeadSha)
+          return { kind: "merged", mergeCommitSha: after.mergeCommitSha };
+        throw error;
+      }
+      return merged.merged
+        ? { kind: "merged", mergeCommitSha: merged.mergeCommitSha }
+        : { kind: "refused", code: refusalFor(merged.status, pull.mergeableState) };
+    };
+    return await (claimWhenReady ? claimWhenReady(submit) : submit());
   } catch (error) {
     if (error instanceof FactoryMergeRefused)
       return { kind: "refused", code: error.code };
