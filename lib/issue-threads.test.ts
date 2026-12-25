@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { agentStretches, taskThreadRoots, canReadThread, projectIssueThreads, taskFreeThreadMembers, threadName, threadQuestionRunId, threadQuestionView, threadTime, withRunChain } from './issue-threads'
-import type { RunChain } from './run-chain'
 import type { RunFailure } from '@mikka/protocol/run-failure'
+
+type ThreadRunChain = NonNullable<Parameters<typeof withRunChain>[1]>
 
 const make = (id: string, userId = 'teammate', issueId = 'issue') => ({
   id, issueId, userId, status: 'running', prompt: 'Route group replies\nthen run e2e', report: { summary: 'Done' }, error: null,
@@ -92,7 +93,7 @@ test('a resumed question is one thread: its run chain folds the continuation int
   const members = new Set(['viewer'])
   const origin = { ...make('origin', 'viewer'), status: 'succeeded', prompt: 'Speed up the home page', createdAt: new Date('2026-01-01T00:00:00Z') }
   const attempt = (runId: string, n: number, status: string, minute: number) => ({ runId, attempt: n, status, stopRequestedAt: null, createdAt: new Date(`2026-01-01T00:0${minute}:00Z`), finishedAt: null })
-  const chain = (status: string): RunChain => ({ rootRunId: 'origin', latestRunId: 'next', attempts: [attempt('origin', 1, 'succeeded', 0), attempt('next', 2, status, 5)] })
+  const chain = (status: string): ThreadRunChain => ({ rootRunId: 'origin', latestRunId: 'next', attempts: [attempt('origin', 1, 'succeeded', 0), attempt('next', 2, status, 5)] })
   // The read path lists chain roots only (lib/run-chain.ts listIssueRunChains); the continuation is an attempt, not a row.
   const threads = projectIssueThreads([origin], 'issue', 'viewer', members).map(thread => withRunChain(thread, chain('queued')))
   assert.deepEqual(threads.map(thread => thread.id), ['origin'])
@@ -208,7 +209,7 @@ test('thread lists expose only compact diagnostics, including the latest continu
   assert.equal(foreign.detail, null)
   assert.doesNotMatch(JSON.stringify(foreign), /private provider response|APIError/)
   const [own] = projectIssueThreads([{ ...make('root', 'viewer'), failureDetails: failure }], 'issue', 'viewer', members)
-  const chain: RunChain = { rootRunId: 'root', latestRunId: 'next', attempts: [
+  const chain: ThreadRunChain = { rootRunId: 'root', latestRunId: 'next', attempts: [
     { runId: 'root', attempt: 1, status: 'failed', failureDetails: failure, stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() },
     { runId: 'next', attempt: 2, status: 'failed', failureDetails: { ...failure, runId: 'next', code: 'run_quota_exceeded', category: 'quota' }, stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() },
   ] }
