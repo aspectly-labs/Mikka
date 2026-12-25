@@ -1,5 +1,5 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { githubThreadEventSchema, type GitHubThreadEvent } from '@mikka/protocol/slash-commands'
@@ -178,6 +178,40 @@ export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId:
   return { modes, queued: rows }
 }
 
+async function resolveEditedQueuedControl(
+  client: PoolClient,
+  userId: string,
+  latestRunId: string,
+  text: string,
+  existingControl: QueuedControl | undefined,
+): Promise<{ ok: true; control: QueuedControl | undefined } | { ok: false; reason: 'invalid' }> {
+  if (existingControl?.kind === 'client_composed') {
+    // Preserve explicit "Send as text" literal delivery through text edits.
+    return { ok: true, control: existingControl }
+  }
+  const slashProtocol = await import('@mikka/protocol/slash-commands')
+  const leadingSlash = slashProtocol.parseLeadingSlashCommand(text)
+  if (!leadingSlash) return { ok: true, control: undefined }
+  const { readThreadRuntimeCommands } = await import('./thread-commands')
+  const runtime = await readThreadRuntimeCommands(client, userId, latestRunId)
+  if (!runtime) return { ok: true, control: undefined }
+  if (runtime.harness === 'claude_code' && slashProtocol.isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands).blocked) {
+    return { ok: false, reason: 'invalid' }
+  }
+  const cmdLower = leadingSlash.name.toLowerCase()
+  if (slashProtocol.isNativeThreadPlanHarness(runtime.harness) && cmdLower === 'plan') {
+    return { ok: false, reason: 'invalid' }
+  }
+  if (cmdLower === 'compact') {
+    const instructions = leadingSlash.args.trim().slice(0, 4_000)
+    return { ok: true, control: { kind: 'compact', ...(instructions ? { instructions } : {}) } }
+  }
+  const matched = runtime.commands.find(
+    c => c.name.toLowerCase() === cmdLower || c._meta.aliases?.some(a => a.toLowerCase() === cmdLower),
+  )
+  return { ok: true, control: matched ? { kind: 'slash', name: matched.name, ...(leadingSlash.args ? { args: leadingSlash.args } : {}) } : undefined }
+}
+
 /** #2938 (3) + #3333: edit a still-queued message's text and atomically recompute or clear its slash-command control; 'tooLate' once claimed, 'invalid' if edited into a blocked command. */
 export async function editQueuedThreadReply(pool: Pool, userId: string, runId: string, messageId: string, text: string) {
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
@@ -204,48 +238,19 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
         return 'tooLate' as const
       }
       const existingControl = await readQueuedControl(client, userId, messageId)
-      let nextControl: QueuedControl | undefined
-      if (existingControl?.kind === 'client_composed') {
-        // Preserve explicit "Send as text" literal delivery through text edits.
-        nextControl = existingControl
-      } else {
-        const slashProtocol = await import('@mikka/protocol/slash-commands')
-        const leadingSlash = slashProtocol.parseLeadingSlashCommand(text)
-        if (leadingSlash) {
-          const { readThreadRuntimeCommands } = await import('./thread-commands')
-          const runtime = await readThreadRuntimeCommands(client, userId, chain.latestRunId)
-          if (runtime) {
-            if (runtime.harness === 'claude_code' && slashProtocol.isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands).blocked) {
-              await client.query('ROLLBACK')
-              return 'invalid' as const
-            }
-            const cmdLower = leadingSlash.name.toLowerCase()
-            if (slashProtocol.isNativeThreadPlanHarness(runtime.harness) && cmdLower === 'plan') {
-              await client.query('ROLLBACK')
-              return 'invalid' as const
-            }
-            if (cmdLower === 'compact') {
-              const instructions = leadingSlash.args.trim().slice(0, 4_000)
-              nextControl = { kind: 'compact', ...(instructions ? { instructions } : {}) }
-            } else {
-              const matched = runtime.commands.find(
-                c => c.name.toLowerCase() === cmdLower || c._meta.aliases?.some(a => a.toLowerCase() === cmdLower),
-              )
-              if (matched) {
-                nextControl = { kind: 'slash', name: matched.name, ...(leadingSlash.args ? { args: leadingSlash.args } : {}) }
-              }
-            }
-          }
-        }
+      const resolved = await resolveEditedQueuedControl(client, userId, chain.latestRunId, text, existingControl)
+      if (!resolved.ok) {
+        await client.query('ROLLBACK')
+        return resolved.reason
       }
       await client.query(`UPDATE thread_queued_messages SET text=$2 WHERE id=$1 AND "userId"=$3 AND status='queued'`, [messageId, text, userId])
       const key = queueControlKey(messageId)
-      if (nextControl) {
+      if (resolved.control) {
         await client.query(
           `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
            VALUES ($1, $2, $3, $4, 'user_message', $5, $6::jsonb, 'background', now())
            ON CONFLICT ("dedupeKey") DO UPDATE SET payload = EXCLUDED.payload WHERE coordinator_events."userId" = EXCLUDED."userId"`,
-          [crypto.randomUUID(), userId, locked.botId ?? null, locked.issueId ?? null, key, JSON.stringify({ threadQueuedControl: nextControl })],
+          [crypto.randomUUID(), userId, locked.botId ?? null, locked.issueId ?? null, key, JSON.stringify({ threadQueuedControl: resolved.control })],
         )
       } else {
         await client.query(`DELETE FROM coordinator_events WHERE "userId"=$1 AND "dedupeKey"=$2`, [userId, key])
@@ -254,7 +259,7 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
       await runChanged(pool, runId)
       return 'edited' as const
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {})
+      await client.query('ROLLBACK').catch(() => { /* boundary-fallback: preserve primary transaction error if pg connection already dropped */ })
       throw error
     } finally {
       client.release()

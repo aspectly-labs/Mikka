@@ -42,13 +42,27 @@ export function groupMessagesUrl(id: string, before?: string | null, after?: str
   return withBasePath(`/api/conversations/${encodeURIComponent(id)}/messages?${params}`)
 }
 
+function mapGroupStatusError(status: number, cause?: unknown): GroupMessagesRequestError {
+  const code: GroupMessagesError = status === 401 ? 'unauthorized' : status === 404 ? 'not_found' : 'unavailable'
+  return new GroupMessagesRequestError(code, status, cause === undefined ? undefined : { cause })
+}
+
+async function parseGroupJson(response: Response): Promise<unknown> {
+  if (!response.ok) throw mapGroupStatusError(response.status)
+  try {
+    return await response.json()
+  } catch (cause) {
+    throw new GroupMessagesRequestError('unavailable', response.status, { cause })
+  }
+}
+
 export async function fetchGroupMessages(id: string, before?: string | null, fetcher: typeof fetch = fetch, after?: string | null): Promise<GroupMessagePage> {
   let response: Response
   try { response = await fetcher(groupMessagesUrl(id, before, after), { cache: 'no-store', credentials: 'same-origin' }) }
   catch (cause) { throw new GroupMessagesRequestError('unavailable', undefined, { cause }) }
-  const body = await response.json().catch(() => null) as GroupMessagePage | null
-  if (response.ok && body && Array.isArray(body.messages)) return body
-  throw new GroupMessagesRequestError(response.status === 401 ? 'unauthorized' : response.status === 404 ? 'not_found' : 'unavailable', response.status)
+  const body = await parseGroupJson(response) as GroupMessagePage | null
+  if (body && Array.isArray(body.messages)) return body
+  throw new GroupMessagesRequestError('unavailable', response.status)
 }
 
 /** POST a message to the group; the bots it @mentions answer it, else the ones the server judges should. */
@@ -59,9 +73,9 @@ export async function postGroupMessage(id: string, body: string, mentions: Group
       method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body, mentions, ...operation }),
     })
   } catch (cause) { throw new GroupMessagesRequestError('unavailable', undefined, { cause }) }
-  const sent = await response.json().catch(() => null) as GroupMessage | null
-  if (response.ok && sent?.id) return sent
-  throw new GroupMessagesRequestError(response.status === 401 ? 'unauthorized' : response.status === 404 ? 'not_found' : 'unavailable', response.status)
+  const sent = await parseGroupJson(response) as GroupMessage | null
+  if (sent?.id) return sent
+  throw new GroupMessagesRequestError('unavailable', response.status)
 }
 
 /** 停止: ends the reply the group is waiting on. Replies already posted stay. */
@@ -69,7 +83,7 @@ export async function stopGroupReply(id: string, fetcher: typeof fetch = fetch):
   let response: Response
   try { response = await fetcher(withBasePath(`/api/conversations/${encodeURIComponent(id)}/stop`), { method: 'POST', credentials: 'same-origin' }) }
   catch (cause) { throw new GroupMessagesRequestError('unavailable', undefined, { cause }) }
-  if (!response.ok) throw new GroupMessagesRequestError(response.status === 401 ? 'unauthorized' : response.status === 404 ? 'not_found' : 'unavailable', response.status)
+  if (!response.ok) throw mapGroupStatusError(response.status)
 }
 
 /**
@@ -131,9 +145,9 @@ async function readGroupApi<T>(path: string, pick: (body: unknown) => T | undefi
   let response: Response
   try { response = await fetcher(withBasePath(path), { cache: 'no-store', credentials: 'same-origin' }) }
   catch (cause) { throw new GroupMessagesRequestError('unavailable', undefined, { cause }) }
-  const value = response.ok ? pick(await response.json().catch(() => null)) : undefined
+  const value = pick(await parseGroupJson(response))
   if (value !== undefined) return value
-  throw new GroupMessagesRequestError(response.status === 401 ? 'unauthorized' : response.status === 404 ? 'not_found' : 'unavailable', response.status)
+  throw new GroupMessagesRequestError('unavailable', response.status)
 }
 
 const listIn = <T>(key: string) => (body: unknown) => {
@@ -173,16 +187,8 @@ export function mayLeaveGroup(members: readonly GroupMember[] | undefined, userI
 }
 
 /** Voluntary departure uses the authenticated membership command, not an owner-only delete. */
-export async function leaveGroupConversation(id: string, userId: string, fetcher: typeof fetch = fetch): Promise<void> {
-  let response: Response
-  try {
-    response = await fetcher(withBasePath(`/api/conversations/${encodeURIComponent(id)}/members`), {
-      method: 'DELETE', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ memberType: 'user', memberId: userId }),
-    })
-  } catch (cause) { throw new GroupMessagesRequestError('unavailable', undefined, { cause }) }
-  if (response.ok && (await response.json().catch(() => null))?.ok === true) return
-  throw new GroupMessagesRequestError(response.status === 401 ? 'unauthorized' : response.status === 404 ? 'not_found' : 'unavailable', response.status)
+export function leaveGroupConversation(id: string, userId: string, fetcher: typeof fetch = fetch): Promise<void> {
+  return writeGroupMember(id, 'DELETE', { memberType: 'user', memberId: userId }, fetcher)
 }
 
 /** Owner-side membership change: add a member or remove one (a user leaves via leaveGroupConversation). */
@@ -192,7 +198,7 @@ export async function setGroupLead(id: string, lead: { leadAgentId: string | nul
     method: 'PATCH', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(lead),
   })
-  if (!response.ok) throw new GroupMessagesRequestError(response.status === 401 ? 'unauthorized' : response.status === 404 ? 'not_found' : 'unavailable', response.status)
+  if (!response.ok) throw mapGroupStatusError(response.status)
 }
 
 export async function writeGroupMember(id: string, method: 'POST' | 'DELETE', member: { memberType: 'user' | 'agent' | 'bot'; memberId: string }, fetcher: typeof fetch = fetch): Promise<void> {
@@ -202,8 +208,9 @@ export async function writeGroupMember(id: string, method: 'POST' | 'DELETE', me
       method, credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(member),
     })
   } catch (cause) { throw new GroupMessagesRequestError('unavailable', undefined, { cause }) }
-  if (response.ok && (await response.json().catch(() => null))?.ok === true) return
-  throw new GroupMessagesRequestError(response.status === 401 ? 'unauthorized' : response.status === 404 ? 'not_found' : 'unavailable', response.status)
+  const body = await parseGroupJson(response) as { ok?: unknown } | null
+  if (body?.ok === true) return
+  throw new GroupMessagesRequestError('unavailable', response.status)
 }
 
 /** SWR can pass either an array key or an encoded infinite-page key. Revoke both, not just the visible list. */
