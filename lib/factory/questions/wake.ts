@@ -139,8 +139,8 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
     await pool.query(`UPDATE factory_events SET result=result || jsonb_build_object('submittedWorkflowId',$4::text)
       WHERE "taskId"=$1 AND "eventId"=$2 AND result->>'generation'=$3`, [launch.taskId, launch.wake.eventId, launch.wake.generation, submittedWorkflowId])
   } catch {
-    // Unknown enqueue outcome: keep the generation until its deadline. A late
-    // callback may still win; the next generation fences it before provider I/O.
+    // boundary-fallback: external workflow enqueue RPC or receipt update may fail with unknown delivery outcome; keep generation until deadline
+    // A late callback may still win; the next generation fences it before provider I/O.
   }
   return { handled: true, launched: true, recognized: true }
 }

@@ -118,7 +118,7 @@ export function createVercelMonitorProbe(
             chunks.push(part.value);
           }
         } finally {
-          await reader.cancel().catch(() => undefined);
+          await reader.cancel().catch(() => undefined); // boundary-fallback: cancelling an aborted or errored HTTP stream reader in finally must not mask the probe error
         }
         try {
           return {
