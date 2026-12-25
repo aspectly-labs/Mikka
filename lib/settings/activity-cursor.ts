@@ -33,7 +33,10 @@ export function decodeActivityCursor(cursor: string): ActivityPosition | null {
   try {
     const parsed = positionSchema.safeParse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')))
     return parsed.success ? parsed.data : null
-  } catch { return null }
+  } catch {
+    // boundary-fallback: untrusted base64url cursor may contain invalid JSON; null signals caller to reject cursor
+    return null
+  }
 }
 
 const inputSchema = z.object({
