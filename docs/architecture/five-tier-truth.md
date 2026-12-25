@@ -1,8 +1,8 @@
 # Five-Tier Truth Model & anti-hardcoding gates
 
-**Audience:** Engineers and coding agents adding configuration, pricing, entitlements, model catalogs, host routing, runtime flags, or localized copy across `aspectly-labs/Mikka` and `mikka-hosted-ui`.
+**Audience:** Engineers and coding agents adding configuration, pricing, entitlements, model catalogs, host routing, runtime flags, or localized copy across `aspectly-labs/Mikka` and `aspectly-labs/Mikka-frontend` (sole active frontend as of 2026-12-25; `mikka-hosted-ui` and `MikkaUI` are frozen/deprecated).
 **Scope:** The five truth tiers (T1–T5), the placement decision rule, the six mechanical CI gates (G1–G6) enforced at zero ratchet baselines, and the four-rule semantic lint gate.
-**Out of scope:** Secret values and private deployment inventories (see private `mikka-cloud/AGENTS.md`), visual token rules ([Design System v2](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/design-system.md)), and historical decision snapshots (`docs/design/decisions.md` is frozen pre-2026-11-01 history and is not operating policy).
+**Out of scope:** Secret values and private deployment inventories (see private `mikka-cloud/AGENTS.md`), frontend token and UI SDK rules (`Mikka-frontend/packages/ui/src/theme.css`, `Mikka-frontend/scripts/rules.mjs`; historical [Design System v2](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/design-system.md) is frozen reference), and historical decision snapshots (`docs/design/decisions.md` is frozen pre-2026-11-01 history and is not operating policy).
 
 Start at the [documentation index](../README.md) for general orientation and [7-layer primitive architecture](primitives.md) for the broader executable gate map. When prose and code disagree, the executable gate wins; update this document in the same pull request.
 
@@ -46,9 +46,11 @@ All six anti-hardcoding gates run at **zero ratchet baselines**. The historical 
 | **G5** | `mikka/no-hardcoded-hosts` | `scripts/oxlint-plugin-mikka.mjs` (`.oxlintrc.json`), `pnpm lint:code`, `pnpm test:anti-hardcoding` | Bans literal `127.0.0.1`, `localhost`, `::1`, `[::1]`, and `product.internal` in strings, templates, and regexes outside `lib/env/**` and explicit dev-script/test allowlists. |
 | **G6** | Config & capability contract sync | `scripts/config-contract-sync.mjs`, `pnpm check:config-contracts`, `pnpm docs:check` | Validates every `RUNTIME_CONFIG_DEFINITIONS` entry (`key`, unique `mikka-config-*` flag, `owner`, `description`, optional `environments`, strict Zod `schema`, schema-valid `fallback`), enforces 1:1 owner coverage between `workspaceCapabilitiesSchema` and `WORKSPACE_CAPABILITY_OWNERS`, and verifies [`docs/operations/config-contracts.md`](../operations/config-contracts.md) is freshly generated. |
 
-### Companion hosted-UI gates
+### Companion frontend gates
 
-Private `mikka-hosted-ui` enforces matching zero-baseline AST rules across Mikka-owned UI production directories (`components/mikka/**`, `slots/**`, `web/**`, `core/**`, `hooks/**`, `lib/**`, `utils/**`) via `mikka-hosted-ui/scripts/oxlint-plugin-mikka-ui.mjs`:
+Public `aspectly-labs/Mikka-frontend` (sole active frontend as of 2026-12-25) enforces semantic-token-only styling, package dependency boundaries, UI SDK registry provenance, and bundle budgets via `Mikka-frontend/scripts/rules.mjs`, `Mikka-frontend/scripts/policy.mjs`, and `Mikka-frontend/scripts/budget.mjs`, consuming server-authoritative T3/T4 responses through typed `zod/mini` client contracts rather than hardcoding hosts, plans, or model catalogs.
+
+Frozen/deprecated `mikka-hosted-ui` retains its matching zero-baseline AST rules across Mikka-owned overlay directories (`components/mikka/**`, `slots/**`, `web/**`, `core/**`, `hooks/**`, `lib/**`, `utils/**`) via `mikka-hosted-ui/scripts/oxlint-plugin-mikka-ui.mjs` strictly for critical production hotfixes until archival:
 
 - `mikka-ui/no-raw-process-env` (G1)
 - `mikka-ui/no-plan-name-branching` (G3)
@@ -56,7 +58,7 @@ Private `mikka-hosted-ui` enforces matching zero-baseline AST rules across Mikka
 - `mikka-ui/no-hardcoded-hosts` (G5)
 - `mikka-ui/no-hardcoded-pricing-literals` (UI companion to G2 for inline TSX/TS strings)
 
-As-shipped paid-block vendor directories remain untouched under R-90.
+As-shipped paid-block vendor directories in frozen `mikka-hosted-ui` remain untouched until archival.
 
 ## Semantic lint gate
 

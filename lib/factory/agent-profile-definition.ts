@@ -19,28 +19,11 @@ const source = z.discriminatedUnion('kind', [
  * hold bare official ids, which remain valid. */
 export const AGENT_PROFILE_SKILL_ID = /^(?:[a-z][a-z0-9-]{0,63}|official:[a-z][a-z0-9-]{0,63}|personal:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|workspace:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|repository:[a-z0-9][a-z0-9-]{0,63})$/
 /**
- * Canonical Agent Profile preset contract (Mikka #4075 / #2300):
- * an Agent Profile is strictly a reusable role + instructions + skills preset,
- * never a second model or harness router.
- */
-export const agentProfilePresetSchema = z.strictObject({
-  name: z.string().trim().min(1).max(80),
-  description: z.string().trim().max(600).default(''),
-  roles: z.array(z.string().trim().min(1).max(48)).max(12).default([]),
-  enabled: z.boolean().default(true),
-  instructions: z.string().max(24_000).default(''),
-  skills: z.array(z.string().max(160).regex(AGENT_PROFILE_SKILL_ID)).max(12).default([]),
-}).superRefine((value, ctx) => {
-  for (const field of ['skills', 'roles'] as const) if (new Set(value[field]).size !== value[field].length) ctx.addIssue({ code: 'custom', path: [field], message: 'Duplicate reference' })
-})
-export type AgentProfilePreset = z.infer<typeof agentProfilePresetSchema>
-
-/**
  * Full stored Profile definition schema.
  *
  * `harness`, `model`, and `effort` are deprecated legacy read-compat fields kept
  * solely so pre-existing stored rows and frozen digests continue to parse cleanly.
- * New preset writes use `agentProfilePresetSchema` or normalize via `contentOnlyAgentProfile`.
+ * New preset writes normalize via `contentOnlyAgentProfile`.
  */
 export const agentProfileDefinitionSchema = z.strictObject({
   name: z.string().trim().min(1).max(80),
@@ -116,30 +99,6 @@ export function contentOnlyAgentProfile(definition: AgentProfileDefinition): Age
   const { effort: _effort, ...rest } = definition
   return { ...rest, roles: [], harness: 'auto', model: { mode: 'inherit' } }
 }
-/** Project any stored Agent Profile definition into the canonical routing-free preset shape. */
-export function toAgentProfilePreset(definition: AgentProfileDefinition): AgentProfilePreset {
-  return {
-    name: definition.name,
-    description: definition.description,
-    roles: [...definition.roles],
-    enabled: definition.enabled,
-    instructions: definition.instructions,
-    skills: [...definition.skills],
-  }
-}
-/** Lift a routing-free Agent Profile preset into the stored definition envelope without model/harness pins. */
-export function agentProfilePresetToDefinition(preset: AgentProfilePreset): AgentProfileDefinition {
-  return {
-    name: preset.name,
-    description: preset.description,
-    roles: [...preset.roles],
-    enabled: preset.enabled,
-    harness: 'auto',
-    model: { mode: 'inherit' },
-    instructions: preset.instructions,
-    skills: [...preset.skills],
-  }
-}
 export type AgentProfileErrorDetail = ProfileDecisionFailure
   | 'checking' | 'quota' | 'expired' | 'paused' | 'missing' | 'removed' | 'model_gone' | 'key_refused' | 'balance' | 'provider_unavailable'
   | 'disabled' | 'forbidden' | 'invalid'
@@ -151,11 +110,6 @@ export class AgentProfileError extends CodedError<string, AgentProfileErrorDetai
 export function parseAgentProfile(input: unknown) {
   if (Buffer.byteLength(JSON.stringify(input) ?? '', 'utf8') > 32_000) throw new AgentProfileError('agentProfileTooLarge', 413)
   return agentProfileDefinitionSchema.parse(input)
-}
-/** Strict parser for new Agent Profile presets: rejects legacy `harness`, `model`, and `effort` fields. */
-export function parseAgentProfilePreset(input: unknown): AgentProfilePreset {
-  if (Buffer.byteLength(JSON.stringify(input) ?? '', 'utf8') > 32_000) throw new AgentProfileError('agentProfileTooLarge', 413)
-  return agentProfilePresetSchema.parse(input)
 }
 export function agentProfileDigest(definition: AgentProfileDefinition, skills: readonly AgentProfileSkill[]) {
   return digest({ definition, skills })

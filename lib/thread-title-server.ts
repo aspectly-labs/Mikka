@@ -5,7 +5,7 @@ import { pool } from '@/lib/db'
 import { defaultModelAvailable } from '@/lib/default-model'
 import { runListChanged } from '@/lib/live/lists'
 import { readRuntimeSetting } from '@/lib/settings/runtime'
-import { readRunChain } from '@/lib/run-chain'
+import { readThreadRunIds } from '@/lib/threads/read'
 import { threadTitlePlan, effectiveTitleSettings, manualThreadTitle, READ_CHAIN_TITLE, READ_TITLE_SETTINGS, titleTriggerAllows, WRITE_THREAD_TITLE, type ThreadTitleSettingRow, type ThreadTitleSource, type ThreadTitleTrigger } from './thread-title'
 
 type Query = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
@@ -23,8 +23,8 @@ const READ_RUN = `SELECT r."userId", r."workspaceId", r.title, r."titleSource",
 const READ_PULL_REQUEST = `SELECT p."pullRequest"->>'title' AS title FROM run_publications p WHERE p."runId"=ANY($1::uuid[]) AND p."pullRequest"->>'title' IS NOT NULL ORDER BY p."updatedAt" DESC LIMIT 1`
 
 async function chainOf(database: Query, ownerId: string, runId: string) {
-  const chain = await readRunChain(database, ownerId, runId)
-  return chain ? chain.attempts.map(attempt => attempt.runId) : [runId]
+  const thread = await readThreadRunIds(database, ownerId, runId)
+  return thread ? thread.runIds : [runId]
 }
 
 async function write(database: Query, ownerId: string, workspaceId: string, runIds: string[], title: string, source: ThreadTitleSource, overManual: boolean, observedManual?: string | null) {

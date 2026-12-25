@@ -1,4 +1,4 @@
-import { ORIGIN, PARENT, RUN_CHAIN_MAX_DEPTH, UUID } from './threads/history-sql'
+import { isThreadRootSql, ORIGIN, PARENT, RUN_CHAIN_MAX_DEPTH, UUID } from './threads/history-sql'
 import { FACTORY_STAGES, type FactoryStage } from './factory/contract'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
@@ -54,7 +54,7 @@ export interface RunChain {
 
 
 export function isRunChainRootSql(alias: string) {
-  return `NOT EXISTS (SELECT 1 FROM agent_runs parent WHERE ${PARENT(alias, 'parent', ORIGIN(alias))})`
+  return isThreadRootSql(alias)
 }
 
 /**

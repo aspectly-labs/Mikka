@@ -175,7 +175,7 @@ export const e2bPerSecondMicroUsd = (size: E2BMachineSize): number =>
 
 /** E2B hourly list rate in micro-USD and USD. */
 export const e2bHourlyMicroUsd = (size: E2BMachineSize): number => e2bSizes[size].hourlyMicroUsd
-export const e2bHourlyUsd = (size: E2BMachineSize): number => e2bHourlyMicroUsd(size) / 1_000_000
+const e2bHourlyUsd = (size: E2BMachineSize): number => e2bHourlyMicroUsd(size) / 1_000_000
 /** Rounded integer USD cents per hour (`$0.12`, `$0.23`, `$0.46`, `$0.92`). */
 export const e2bHourlyRateCents = (size: E2BMachineSize): number => Math.round(e2bHourlyUsd(size) * 100)
 

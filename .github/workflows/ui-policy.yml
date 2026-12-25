@@ -204,6 +204,8 @@ jobs:
       - run: pnpm check:sql-safety
       - run: pnpm check:route-guard
         if: always()
+      - run: pnpm check:anti-bloat
+        if: always()
       - run: pnpm test:anti-hardcoding
         if: always()
       - run: pnpm check:config-contracts

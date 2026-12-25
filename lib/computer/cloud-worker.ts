@@ -1,24 +1,24 @@
 import 'server-only'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { Sandbox } from 'e2b'
 import type { Pool } from 'pg'
 import { provisionCloudDevice } from './cloud-device'
 import { claimWorkerLease, releaseWorkerLease, renewWorkerLease } from './worker-lease'
-import * as provider from './e2b-provider'
 import { CloudWorkerError } from './worker-error'
 import { CLOUD_WORKER_COMMAND } from './worker-command'
 import { desktopGitHubConfig, installDesktopGitHub } from './desktop-github'
 import { deviceIsOnline } from '../device-presence'
 import { vercelPreviewProtectionBypass } from './preview-transport'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
+import { sha256Hex, validateHttpsWorkerOrigin } from '@/lib/cloud-computer/machine-types'
 
 type Actor = { userId: string; workspaceId: string }
 
 /** Start or rotate the trusted worker on an existing machine. The database
  * lease serializes handoffs even when Postgres connections are pooled. */
-export async function startCloudWorker(pool: Pool, actor: Actor, sandbox: Sandbox, server: string, sourceSha: string, _runtime = provider) {
-  const url = new URL(server)
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || !/^[a-f0-9]{40}$/.test(sourceSha)) throw new Error('Invalid cloud worker configuration')
+export async function startCloudWorker(pool: Pool, actor: Actor, sandbox: Sandbox, server: string, sourceSha: string) {
+  const url = validateHttpsWorkerOrigin(server, true)
+  if (!url || !/^[a-f0-9]{40}$/.test(sourceSha)) throw new Error('Invalid cloud worker configuration')
   const protectionBypass = vercelPreviewProtectionBypass(url.toString())
   const leaseId = randomUUID()
   if (!await claimWorkerLease(pool, actor, sandbox.sandboxId, leaseId)) throw new Error('Cloud worker provisioning is busy or unavailable')
@@ -40,7 +40,7 @@ export async function startCloudWorker(pool: Pool, actor: Actor, sandbox: Sandbo
     if (!await renewWorkerLease(pool, actor, leaseId)) throw new Error('Cloud worker lease expired')
     const started = (await pool.query('SELECT clock_timestamp() AS now')).rows[0].now as Date
     const credential = await provisionCloudDevice(pool, actor, new Date(started.getTime() + 24 * 60 * 60_000), leaseId)
-    const hash = createHash('sha256').update(credential.token).digest('hex')
+    const hash = sha256Hex(credential.token)
     // The staging directory is root-only; the handoff is the worker's own file and
     // no credential appears in a shell command, argument or environment.
     await sandbox.files.write(temporary, JSON.stringify({ deviceId: credential.deviceId, workspaceId: actor.workspaceId, credential: credential.token, server: url.toString(), ...(protectionBypass ? { protectionBypass } : {}) }), { user: 'root' })

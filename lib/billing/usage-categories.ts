@@ -1,11 +1,11 @@
 import { parseMachineLedgerLabel } from '@/lib/cloud-computer/machine-pricing'
 
 /**
- * Canonical 3-category billing & usage contract (#4074, #2506):
- * separates model inference, cloud machine compute, and independent review services
- * across classification and production read aggregation.
+ * Canonical 2-category billing & usage contract (ADR 2026-11-26-0300):
+ * separates model inference and cloud machine compute across classification
+ * and production read aggregation.
  */
-const BILLING_USAGE_CATEGORIES = ['model', 'machine', 'review'] as const
+const BILLING_USAGE_CATEGORIES = ['model', 'machine'] as const
 type BillingUsageCategory = (typeof BILLING_USAGE_CATEGORIES)[number]
 
 export interface UsageCategoryBucketRow {
@@ -13,8 +13,6 @@ export interface UsageCategoryBucketRow {
   model: string
   state?: 'pending' | 'unknown' | 'settled' | 'failed' | string | null
   billingSource?: 'credits' | 'subscription' | 'api_key' | string | null
-  usageTurnRef?: string | null
-  reviewService?: boolean | null
   receipts: number | string
   unpricedReceipts?: number | string | null
   costMicroUsd?: number | string | null
@@ -84,28 +82,15 @@ function isMachineReceipt(
   return (identity.provider === 'e2b') === id.startsWith('machine:e2b:')
 }
 
-function isReviewReceipt(
-  receipt: Pick<UsageCategoryBucketRow, 'id' | 'model' | 'usageTurnRef' | 'reviewService'>,
-): boolean {
-  if (receipt.reviewService === true) return true
-  const id = receipt.id ?? ''
-  if (id.startsWith('review:') || id.startsWith('code-review:')) return true
-  const turnRef = receipt.usageTurnRef ?? ''
-  if (turnRef.startsWith('review:') || turnRef.startsWith('code-review:')) return true
-  return receipt.model.startsWith('review/') || receipt.model.startsWith('code-review/')
-}
-
 /**
- * Classifies a `hosted_usage` receipt or SQL bucket into one of the 3 billing categories:
+ * Classifies a `hosted_usage` receipt or SQL bucket into one of the 2 billing categories:
  * - `machine`: E2B / Cloudflare cloud machine compute (id + SKU label verified, credits source only)
- * - `review`: independent code/PR review service receipts
  * - `model`: model inference / token receipts (default)
  */
 export function classifyUsageReceipt(
-  receipt: Pick<UsageCategoryBucketRow, 'id' | 'model' | 'billingSource' | 'usageTurnRef' | 'reviewService'>,
+  receipt: Pick<UsageCategoryBucketRow, 'id' | 'model' | 'billingSource'>,
 ): BillingUsageCategory {
   if (isMachineReceipt(receipt)) return 'machine'
-  if (isReviewReceipt(receipt)) return 'review'
   return 'model'
 }
 
@@ -122,8 +107,8 @@ function addTotals(target: CategoryUsageTotals, delta: CategoryUsageTotals) {
 }
 
 /**
- * Aggregates classified usage bucket rows into strictly separated `model`, `machine`,
- * and `review` totals while preserving the canonical funding invariant
+ * Aggregates classified usage bucket rows into strictly separated `model` and
+ * `machine` totals while preserving the canonical funding invariant
  * (`cost = charged + covered + fundingUnknown` for Mikka credits receipts;
  * failed holds excluded; tokens kept off `machine`, active compute seconds on `machine`).
  */
@@ -133,7 +118,6 @@ export function aggregateUsageCategoryBuckets(
   const byCategory: Record<BillingUsageCategory, CategoryUsageTotals> = {
     model: emptyTotals(),
     machine: emptyTotals(),
-    review: emptyTotals(),
   }
 
   for (const { category, row } of rows) {

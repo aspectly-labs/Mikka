@@ -217,7 +217,6 @@ before(async () => {
       runListChanged: async (_db: unknown, id: string) => { liveInvalidations.push(`runList:${id}`) },
       ownerListChanged: async () => {},
       botListChanged: async () => {},
-      deviceCheckoutsChanged: async () => {},
       workspaceListChanged: async () => {},
     },
   })
@@ -228,7 +227,13 @@ before(async () => {
   })
   mock.module('./schedules/runtime.ts', {
     namedExports: {
-      schedules: { wake: async () => {} },
+      schedules: () => ({
+        command: async (_actor: unknown, cmd: Record<string, unknown>) => {
+          const seen = scheduleCommands.some(prev => prev.requestId === cmd.requestId)
+          scheduleCommands.push(cmd)
+          return { schedule: { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' }, ...(seen ? { replayed: true } : {}) }
+        },
+      }),
     },
   })
   mock.module('./live/panels.ts', {
@@ -285,6 +290,8 @@ before(async () => {
   attentionStore = await import('./attention/store')
 })
 
+let scheduleCommands: Array<Record<string, unknown>> = []
+
 beforeEach(() => {
   sqlLog = []
   failChunkCopy = false
@@ -293,6 +300,7 @@ beforeEach(() => {
   liveInvalidations = []
   citationCalls = []
   conversationQueryCalls = []
+  scheduleCommands = []
   authSession = { user: { id: OWNER, [tokenWorkspace]: WORKSPACE } }
   attentionOpenRows = []
   dbQueryHandler = null
@@ -333,6 +341,39 @@ test('P0 #4: spawnThread runs insert + bounded message/chunk copy inside one tra
   assert.ok(!failedTx.includes('COMMIT'))
   assert.deepEqual(notifiedDevices, [])
   assert.deepEqual(liveInvalidations, [])
+})
+
+test('Wave 2: threadToAutomation scopes Idempotency-Key per thread, skips source_run_id overwrite on replay, and standalone forks seal GitHub writes', async () => {
+  const user = { id: OWNER, [tokenWorkspace]: WORKSPACE }
+  const first = await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, 'idem-auto-retry-1')
+  assert.ok(first && typeof first === 'object')
+  const second = await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, 'idem-auto-retry-1')
+  assert.ok(second && typeof second === 'object')
+  await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, 'idem-auto-retry-2')
+  const explicitUuid = '99999999-9999-4999-8999-999999999999'
+  await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, explicitUuid.toUpperCase())
+  await lifecycle.threadToAutomation(user, ROOT_RUN, { name: 'Daily check' }, explicitUuid.toUpperCase())
+
+  assert.equal(scheduleCommands.length, 5)
+  assert.equal(scheduleCommands[0]!.requestId, scheduleCommands[1]!.requestId)
+  assert.notEqual(scheduleCommands[0]!.requestId, scheduleCommands[2]!.requestId)
+  // Even UUID Idempotency-Keys are scoped via factoryEventId so they never collide with another thread or 'page' requests.
+  assert.notEqual(scheduleCommands[3]!.requestId, explicitUuid)
+  assert.equal(scheduleCommands[3]!.requestId, scheduleCommands[4]!.requestId)
+
+  // First creation links source_run_id only when NULL; replayed creations never touch user_schedules.source_run_id.
+  const sourceUpdates = sqlLog.filter(entry => entry.sql.includes('UPDATE user_schedules SET source_run_id=$1'))
+  assert.equal(sourceUpdates.length, 3, 'replayed schedule creations must not overwrite source_run_id')
+  for (const entry of sourceUpdates) {
+    assert.match(entry.sql, /AND source_run_id IS NULL/)
+  }
+
+  // Standalone run (device_repos."remoteUrl" IS NULL -> no row returned) cannot escalate fork to pull_request.
+  const forked = await lifecycle.spawnThread(user, ROOT_RUN, { relation: 'fork', mode: 'summary', outcome: 'pull_request' })
+  assert.ok(forked)
+  assert.equal(forked.agentDefinition?.factoryExecution?.outcome, 'deliverable')
+  assert.equal(forked.agentDefinition?.factoryExecution?.githubWriteAllowed, false)
+  assert.equal(forked.agentDefinition?.repositoryAdmission, undefined)
 })
 
 test('P0 #4: spawnThread + /fork & /side-threads honor Idempotency-Key replays and reject mismatched conflicts with 409', async () => {

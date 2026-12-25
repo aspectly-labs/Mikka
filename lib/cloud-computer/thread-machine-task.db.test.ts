@@ -2038,7 +2038,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const token = randomUUID();
       await pool.query(`INSERT INTO device_tokens (id,"userId",name,"tokenHash","boundDeviceId","expiresAt") VALUES ($1,$2,'Lost pause',$3,$4,now()+interval '1 day')`, [token, owner, randomUUID(), before.device]);
       let providerState: 'running' | 'paused' = 'running', first = true;
-      const provider = { info: async () => ({ state: providerState, endAt: Date.now()+900_000 }), keepAlive: async () => { assert.fail('terminal work must not renew compute'); } };
+      const provider = { info: async () => (providerState === 'running' ? { state: 'running' as const, endAt: Date.now() + 900_000 } : { state: 'paused' as const, endAt: null }), keepAlive: async () => { assert.fail('terminal work must not renew compute'); } };
       const park: NonNullable<Parameters<typeof reconcileThreadMachine>[3]>['park'] = (p, a, id, fence) => parkThreadMachine(p, a, id, async () => {
         providerState = 'paused';
         if (first) { first = false; throw new Error('provider completed pause but the response was lost'); }

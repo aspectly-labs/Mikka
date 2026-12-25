@@ -6,38 +6,10 @@
     "test": "lib/factory/agent-profile.db.test.ts",
     "suite": "test:factory-routing-db"
   },
-  "lib/project-resources/device-checkouts.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the installation database under the existing active Project content lease to list, set or clear only the signed-in person's local-device Git directory bookmarks.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
   "drizzle/20261117062300_device_project_checkouts.sql": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Store private Git directory bookmarks scoped to their account, local device and Project. Device removal and Project or account deletion erase the associated bookmarks.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/devices/[deviceId]/project-checkout/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Save a private checkout bookmark for an owned local device and a readable active Project. No filesystem access or execution is granted.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/devices/[deviceId]/project-checkout/clear/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Clear only the signed-in person’s checkout bookmark for the specified local device and active Project.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/device-checkouts/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read only the signed-in person’s local checkout bookmarks for an active, readable Project.",
     "test": "tests/device-project-checkouts.db.test.ts",
     "suite": "test:project-resources-db"
   },
@@ -61,13 +33,6 @@
     "behavior": "Archive, restore and delete a person's own bot in one installation database transaction: deletion releases group memberships, led threads and thread machines, keeps dispatched runs, and cascades the bot's chat.",
     "test": "lib/bot-lifecycle.db.test.ts",
     "suite": "test:bot-chats-db"
-  },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/setup/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads the active Project repository and branch bindings, selected Environment overrides, and current setup recipes through the same binding selection used for Run admission. Reading never approves or runs a recipe.",
-    "test": "tests/project-setup-history.db.test.ts",
-    "suite": "test:project-resources-db"
   },
   "app/actions/agents.ts": {
     "mode": "built-in",
@@ -688,20 +653,6 @@
     "test": "lib/coding-workspace/terminal/http.test.ts",
     "suite": "test:coding-workspace-review-runtime"
   },
-  "app/api/organizations/[organizationId]/projects/[projectId]/environment-variables/[name]/value/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read one ordinary value through the active Organization attachment, membership and the Project's current content access using the installation PostgreSQL databases.",
-    "test": "tests/project-resources.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/environment-variables/[name]/value/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read a named ordinary variable from the accessible project's active default environment in the selected workspace using the installation PostgreSQL database.",
-    "test": "tests/project-resources.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
   "app/api/workspaces/[workspaceId]/service-identities/[identityId]/credential/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1151,13 +1102,6 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Store the personal Project default in the Workspace database under the existing composite Organization membership foreign key.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/workspaces/[workspaceId]/project-visibility-default/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads or updates the current Organization member’s new Project sharing default using the installation Workspace database.",
     "test": "tests/resource-access.db.test.ts",
     "suite": "test:visibility-db"
   },
@@ -4642,13 +4586,6 @@
     "test": "lib/plugins/workspace-servers.db.test.ts",
     "suite": "test:plugins-db"
   },
-  "lib/plugins/skills-and-mcp-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Canonical Skills catalog resolution and unified personal/workspace MCP & Plugin connection contract enforcing non-shareable personal MCP isolation (ADR 2026-11-27-1700) and zero second permission approvals.",
-    "test": "lib/plugins/skills-and-mcp-contract.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/plugins/mcp-oauth.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4807,5 +4744,39 @@
     "behavior": "Run the existing quarter-hour cron delivery in-process only for a community self-hosted leader when no external scheduler, cloud edition or Vercel deployment owns it; idle minutes perform no leader read and endpoint failures are isolated until the minute completes.",
     "test": "lib/builtin-gateway/scheduler.test.ts",
     "suite": "test:device-gateway"
+  },
+  "lib/factory/execution-envelope.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Unified Warp Factory execution envelope resolver converging side threads, forks, group chat, automations, and web subagents onto resolveFactoryOutcome, stage skipping, fail-closed GitHub write sealing, and canonical factoryWorkStatus.",
+    "test": "lib/factory/execution-envelope.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/threads/read.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Direct thread_id-first run lookup helpers replacing retired recursive lib/run-chain callers with bounded pre-migration fallback.",
+    "test": "lib/threads/read.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/factory/contract.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Warp Factory stage, outcome, and unified execution outcome resolution contract with fail-closed GitHub write gating.",
+    "test": "lib/factory/contract.test.ts",
+    "suite": "test:factory"
+  },
+  "lib/threads/history-sql.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Bounded SQL predicates and thread-root helpers shared by direct thread readers and historical lineage queries.",
+    "test": "lib/threads/read.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/primitives/define-route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Canonical HTTP route boundary wrapper enforcing auth, origin, workspace fencing, Stripe request/idempotency/body/deprecation headers, and typed error contracts.",
+    "test": "scripts/stripe-api-contract-policy.test.mjs"
   }
 }

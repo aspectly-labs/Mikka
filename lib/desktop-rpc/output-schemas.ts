@@ -892,6 +892,18 @@ const readThreadCostOutput = z.union([
   object({ error: z.literal('runNotFound') }),
 ])
 
+const timeZoneSettingOutput = z.union([
+  object({
+    timeZone: z.string().min(1).max(64).nullable(),
+    source: z.enum(['auto', 'manual']),
+    detected: z.string().min(1).max(64).nullable(),
+  }),
+  object({
+    error: z.enum(['authRequired', 'timeZoneInvalid', 'generic']),
+    params: z.undefined().optional(),
+  }),
+])
+
 /** Producer-owned output contracts for the vertical slices whose clients already
  * depend on a stable wire shape. Actions absent from this map are legacy unfrozen
  * outputs tracked by scripts/check-desktop-output-schemas.mjs; new RPC actions
@@ -905,6 +917,8 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'passkeys.listPasskeys': listPasskeysOutput,
   'tokens.listAccessTokens': listAccessTokensOutput,
   'preferences.getPreferences': preferencesOutput,
+  'preferences.getTimeZoneSetting': timeZoneSettingOutput,
+  'preferences.setTimeZone': timeZoneSettingOutput,
   'personal-policy.getSharePolicy': sharePolicyOutput,
   'personal-policy.getCreditShare': creditShareOutput,
   'personal-policy.getPaymentDesignation': paymentDesignationOutput,

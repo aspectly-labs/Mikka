@@ -1,5 +1,5 @@
 import 'server-only'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { assertRunProjectResources } from '../project-resources/run-lease'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
@@ -19,6 +19,8 @@ import { portableTaskArchiveEnabled } from './e2b-task-workspace-archive'
 import { holdCloudflareCompute, settleCloudflareCompute } from './cloudflare-compute-billing'
 import { beginCloudflareEnvironmentBuild, failCloudflareEnvironmentBuild } from '../project-resources/cloudflare-environment-snapshot'
 import { DEFAULT_MACHINE_SIZE, isMachineSize, machineSkuListPrice, MACHINE_CHUNK_MS, MACHINE_GRACE_MS, MACHINE_RENEW_BEFORE_MS, provisionableMachineSize, type MachineSize } from './machine-pricing'
+import { fundMachineChunk } from './machine-billing'
+import { isTerminalRunStatus, isTimestampLive, parseSponsoredLifecycleState, sha256Hex, timestampMs, validateHttpsWorkerOrigin, type InstantValue, type SponsoredLifecycleState, type ThreadMachineLifecycleMetadata } from './machine-types'
 import { readEnv } from '@/lib/env/server'
 
 const unavailable = () => new ComputerError(409, 'Cloudflare task machine unavailable')
@@ -86,23 +88,12 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): 
     throw unavailable()
   await assertRunProjectResources(tx, run)
   await revalidateExecutionIdentity(tx, run)
-  if (
-    machine.state === 'running' &&
-    machine.sandboxId &&
-    new Date(machine.lifecycle.sponsoredUntil).getTime() > Date.now()
-  )
+  if (machine.state === 'running' && machine.sandboxId && isTimestampLive(machine.lifecycle.sponsoredUntil))
     return null
-  if (
-    run.status !== 'queued' ||
-    run.startedAt ||
-    run.sessionId ||
-    run.deviceTokenId ||
-    (machine.workerLeaseUntil && new Date(machine.workerLeaseUntil).getTime() > Date.now())
-  )
+  if (run.status !== 'queued' || run.startedAt || run.sessionId || run.deviceTokenId || isTimestampLive(machine.workerLeaseUntil))
     throw unavailable()
-  const origin = new URL(readEnv('MIKKA_CLOUD_WORKER_URL') ?? '')
-  if (origin.protocol !== 'https:' || origin.username || origin.password || origin.search || origin.hash)
-    throw unavailable()
+  const origin = validateHttpsWorkerOrigin(readEnv('MIKKA_CLOUD_WORKER_URL'), true)
+  if (!origin) throw unavailable()
   let requiredCheckpoint = machine.lifecycle.sponsoredRestore
   if (run.questionContinuation?.requireSessionResume) {
     const expected = run.questionContinuation.requiredSandboxId
@@ -120,7 +111,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): 
     deviceId = machine.deviceId ?? randomUUID(),
     repoId = machine.repoId ?? randomUUID()
   const credential = 'orv_' + randomBytes(32).toString('base64url'),
-    tokenHash = createHash('sha256').update(credential).digest('hex'),
+    tokenHash = sha256Hex(credential),
     tokenId = randomUUID()
   const definition = structuredClone(run.agentDefinition)
   if (definition.repositoryAdmission) {
@@ -287,7 +278,6 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
   }
   try {
     // Machine time is paid from Mikka 额度 before the machine opens (decision 2026-11-15-1900).
-    const { fundMachineChunk } = await import('./machine-billing')
     const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId: handoff.operationId, index: 0, size: handoff.size }
     if (!(handoff.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)))
       throw new PaidResourceError('points_exhausted')
@@ -383,38 +373,22 @@ export async function prepareSponsoredQuestionRecovery(pool: Pool, actor: TaskMa
 }
 
 type Reconciliation = {
-  epoch: number
-  sandboxId: string | null
-  operationId?: string
-  state: string
-  workerLeaseUntil: Date | string | number | null
-  status: string
-  stopRequestedAt: unknown
-  lifecycle: Record<string, unknown>
-  taskClosed: boolean
+  epoch: number; sandboxId: string | null; operationId?: string; state: string
+  workerLeaseUntil: InstantValue; status: string; stopRequestedAt: unknown
+  lifecycle: ThreadMachineLifecycleMetadata | Record<string, unknown>; taskClosed: boolean
 }
 
-export async function reconcileSponsoredTaskMachine(
-  pool: Pool,
-  actor: TaskMachineActor,
-  runId: string,
-  row: Reconciliation,
-  now: number,
-): Promise<false | number> {
+export async function reconcileSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string, row: Reconciliation, now: number): Promise<false | number> {
   const fence = { epoch: row.epoch, sandboxId: row.sandboxId }
-  const terminal = ['succeeded', 'failed', 'stopped', 'cancelled'].includes(row.status)
-  const deadline = typeof row.lifecycle.sponsoredUntil === 'string' ? Date.parse(row.lifecycle.sponsoredUntil) : NaN
+  const terminal = isTerminalRunStatus(row.status)
+  const state = parseSponsoredLifecycleState(row.lifecycle)
   // A funded machine has a grace period past its paid time: a late renewal
   // wake pays the missed chunks below instead of ending the thread.
-  const unfundedNow = row.lifecycle.sponsoredUnfunded === true
-  const metered = row.lifecycle.portableCompute === true
-  const expired = Number.isFinite(deadline) && deadline + (metered || unfundedNow ? 0 : MACHINE_GRACE_MS) <= now
-  const settleStopped = async () => {
-    if (!metered || !row.operationId || !isMachineSize(row.lifecycle.sponsoredSize)) return
-    const index = Number(row.lifecycle.sponsoredChunks) - 1
-    if (index < 0 || !Number.isSafeInteger(index)) return
+  const expired = state.deadlineMs !== null && state.deadlineMs + (state.metered || state.unfunded ? 0 : MACHINE_GRACE_MS) <= now
+  const settleStopped = async (chunks = state.chunks) => {
+    if (!state.metered || !row.operationId || !state.size || chunks < 1) return
     await settleCloudflareCompute(pool, { provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
-      runId, operationId: row.operationId, index, size: row.lifecycle.sponsoredSize }, false)
+      runId, operationId: row.operationId, index: chunks - 1, size: state.size }, false)
   }
   if (row.stopRequestedAt || row.taskClosed || (expired && !terminal && row.state !== 'paused')) {
     const { threadMachineAction } = await import('./thread-machines')
@@ -422,18 +396,16 @@ export async function reconcileSponsoredTaskMachine(
     await settleStopped()
     return false
   }
-  if (!terminal && row.state === 'starting' && row.workerLeaseUntil) {
-    const leaseUntil = new Date(row.workerLeaseUntil).getTime()
-    if (leaseUntil > now) return leaseUntil
-  }
-  if (terminal && row.state === 'running' && row.sandboxId && (metered || portableTaskArchiveEnabled())) {
+  if (!terminal && row.state === 'starting' && isTimestampLive(row.workerLeaseUntil, now))
+    return timestampMs(row.workerLeaseUntil)
+  if (terminal && row.state === 'running' && row.sandboxId && (state.metered || portableTaskArchiveEnabled())) {
     const { parkThreadMachine } = await import('./thread-machines')
     const parked = await parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, fence)
     if (!parked?.reviewHeldUntil) await settleStopped()
     return parked?.reviewHeldUntil ?? false
   }
   if (terminal || ['error', 'ended', 'paused'].includes(row.state)) {
-    if (row.operationId && Number.isFinite(deadline))
+    if (row.operationId && state.deadlineMs !== null)
       await releaseOwnedCloudflareTaskMachine(pool, actor, runId, row.operationId)
     await settleStopped()
     const client = await pool.connect()
@@ -462,47 +434,43 @@ export async function reconcileSponsoredTaskMachine(
   }
   // Prepaid machine time: just before the paid chunk ends, pay the next one from
   // Mikka 额度 and extend the lease, or stop the run when nothing can pay.
-  if (row.operationId && typeof row.lifecycle.sponsoredChunks === 'number' && row.lifecycle.sponsoredChunks > 1 &&
-      row.lifecycle.sponsoredAppliedChunks !== row.lifecycle.sponsoredChunks)
-    await applySponsoredDeadline(pool, actor, runId, row.operationId, row.lifecycle.sponsoredChunks)
-  let until = deadline, unfunded = row.lifecycle.sponsoredUnfunded === true
+  if (row.operationId && state.chunks > 1 && state.appliedChunks !== state.chunks)
+    await applySponsoredDeadline(pool, actor, runId, row.operationId, state.chunks)
+  let until = state.deadlineMs, unfunded = state.unfunded, chunks = state.chunks
   // A late wake pays every missed chunk in order until the paid time is ahead of now again.
-  while (Number.isFinite(until) && row.operationId && !unfunded && now >= until - MACHINE_RENEW_BEFORE_MS) {
-    const renewed = await renewSponsoredMachine(pool, actor, runId, row, until)
+  while (until !== null && row.operationId && !unfunded && now >= until - MACHINE_RENEW_BEFORE_MS) {
+    const renewed = await renewSponsoredMachine(pool, actor, runId, row.epoch, row.operationId, state, chunks, until)
     if (renewed.until === until && !renewed.unfunded) break
     ;({ until, unfunded } = renewed)
-    row = { ...row, lifecycle: { ...row.lifecycle, sponsoredUntil: new Date(until).toISOString(), sponsoredChunks: (typeof row.lifecycle.sponsoredChunks === 'number' ? row.lifecycle.sponsoredChunks : 1) + 1 } }
+    chunks += 1
   }
-  if (unfunded && metered) {
+  if (unfunded && state.metered) {
     // No next interval was authorized. Stop immediately after measurement;
     // the provider alarm remains the shutdown backstop for a lost response.
     const { threadMachineAction } = await import('./thread-machines')
     await threadMachineAction(pool, actor, runId, 'end', fence)
-    await settleStopped()
+    await settleStopped(chunks)
     return false
   }
   // Unfunded: wake at the paid deadline to end the machine. Otherwise wake to renew (never sooner than 5 s).
-  const wake = !Number.isFinite(until) ? NaN : unfunded ? until : Math.max(now + 5_000, until - MACHINE_RENEW_BEFORE_MS)
+  if (until === null) return false
   // The common run-recovery claim persists the next wake. The DO's hard
   // alarm independently stops the machine if the application disappears.
-  return Number.isFinite(wake) ? wake : false
+  return unfunded ? until : Math.max(now + 5_000, until - MACHINE_RENEW_BEFORE_MS)
 }
 
 /** Pays the next chunk and extends the lease; returns the (possibly new) paid deadline. */
-async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId: string, row: Reconciliation, deadline: number): Promise<{ until: number; unfunded: boolean }> {
+async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId: string, epoch: number, operationId: string, state: SponsoredLifecycleState, index: number, deadline: number): Promise<{ until: number; unfunded: boolean }> {
   // Rows admitted before the quota gate may still carry an over-limit size:
   // they are billed at what can actually start, like new admissions (#3080).
-  const stored = isMachineSize(row.lifecycle.sponsoredSize) ? row.lifecycle.sponsoredSize : DEFAULT_MACHINE_SIZE
-  const metered = row.lifecycle.portableCompute === true
-  const size = metered ? stored : provisionableMachineSize(stored, verifiedMachineQuota()).size
-  const index = typeof row.lifecycle.sponsoredChunks === 'number' ? row.lifecycle.sponsoredChunks : 1
-  const { fundMachineChunk } = await import('./machine-billing')
-  const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId: row.operationId!, index, size }
+  const stored = state.size ?? DEFAULT_MACHINE_SIZE
+  const size = state.metered ? stored : provisionableMachineSize(stored, verifiedMachineQuota()).size
+  const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId, index, size }
   // Finalize the prior interval before asking the ledger for another hold.
   // Until renewal succeeds the existing provider deadline still applies.
-  const sample = metered && index > 0 ? await settleCloudflareCompute(pool, { ...chunk, index: index - 1 }, true) : null
-  if (metered && !sample) throw new ComputerError(503, 'Cloudflare compute measurement unavailable')
-  const funded = metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)
+  const sample = state.metered && index > 0 ? await settleCloudflareCompute(pool, { ...chunk, index: index - 1 }, true) : null
+  if (state.metered && !sample) throw new ComputerError(503, 'Cloudflare compute measurement unavailable')
+  const funded = state.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)
   if (!funded) {
     // Out of Mikka 额度: the run stops at the end of what is paid, with its reason in the thread.
     await pool.query(
@@ -514,7 +482,7 @@ async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId:
     await pool.query(
       `UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object('sponsoredUnfunded',true)
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND epoch=$4 AND "operationId"=$5`,
-      [runId, actor.userId, actor.workspaceId, row.epoch, row.operationId],
+      [runId, actor.userId, actor.workspaceId, epoch, operationId],
     )
     await runChanged(pool, runId)
     return { until: deadline, unfunded: true }
@@ -528,11 +496,11 @@ async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId:
         AND state<>'ended' AND COALESCE(${jsonbSafeIntSql('lifecycle', 'sponsoredChunks')},1)=$7::int
         AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=$1 AND r."stopRequestedAt" IS NOT NULL)
       RETURNING lifecycle->>'sponsoredUntil' AS until`,
-    [runId, actor.userId, actor.workspaceId, row.epoch, row.operationId, MACHINE_CHUNK_MS, index, sample?.observedAt ?? null],
+    [runId, actor.userId, actor.workspaceId, epoch, operationId, MACHINE_CHUNK_MS, index, sample?.observedAt ?? null],
   )
   const next = extended.rows[0] ? Date.parse(extended.rows[0].until) : deadline
   // The DO lease follows the paid deadline (same grant, later expiry).
-  if (extended.rows[0]) await applySponsoredDeadline(pool, actor, runId, row.operationId!, index + 1)
+  if (extended.rows[0]) await applySponsoredDeadline(pool, actor, runId, operationId, index + 1)
   return { until: next, unfunded: false }
 }
 

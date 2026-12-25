@@ -23,21 +23,19 @@ export type TaskWorkspaceArchiveScope = z.infer<typeof scopeSchema>
 export type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
 export type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
 
-function scopeParts(scope: TaskWorkspaceArchiveScope) {
+function parseArchiveScope(scope: TaskWorkspaceArchiveScope) {
   const { ownerId, workspaceId, issueId, repositoryKey } = scopeSchema.parse(scope)
-  return [ownerId, workspaceId, issueId, repositoryKey] as const
+  const parts = [ownerId, workspaceId, issueId, repositoryKey] as const
+  const hash = createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+  return { ownerId, workspaceId, issueId, repositoryKey, parts, hash }
 }
 
 function digest(bytes: Uint8Array) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function scopeHash(scope: TaskWorkspaceArchiveScope) {
-  return createHash('sha256').update(JSON.stringify(scopeParts(scope))).digest('hex')
-}
-
 export function taskWorkspaceArchiveKey(scope: TaskWorkspaceArchiveScope, archiveId: string): string {
-  return objectKey(scopeHash(scope), uuid.parse(archiveId))
+  return objectKey(parseArchiveScope(scope).hash, uuid.parse(archiveId))
 }
 
 function objectKey(scope: string, id: string) {
@@ -80,7 +78,7 @@ export async function prepareTaskWorkspaceArchive(
 ): Promise<PreparedTaskWorkspaceArchive> {
   // Keep network activity inside the independently committed reservation lease.
   signal = AbortSignal.any([signal, AbortSignal.timeout(12 * 60 * 60 * 1000)])
-  const hash = scopeHash(scope)
+  const { hash } = parseArchiveScope(scope)
   const manifest = Object.freeze(manifestSchema.parse(rawManifest))
   if (input instanceof Uint8Array) {
     if (input.byteLength !== manifest.size) throw new Error('Task workspace archive size mismatch')
@@ -111,13 +109,10 @@ export async function prepareTaskWorkspaceArchive(
 export async function publishTaskWorkspaceArchive(
   client: PoolClient, scope: TaskWorkspaceArchiveScope, rawFence: TaskWorkspaceArchiveFence, prepared: PreparedTaskWorkspaceArchive,
 ): Promise<boolean> {
-  const parts = scopeParts(scope)
-  const hash = scopeHash(scope)
+  const { ownerId, workspaceId, issueId, repositoryKey, parts, hash } = parseArchiveScope(scope)
   if (prepared[preparedArchive] !== hash) return false
   const fence = fenceSchema.parse(rawFence)
   const { manifest } = prepared
-
-  const [ownerId, workspaceId, issueId, repositoryKey] = parts
   const { rows: [machine] } = await drizzle(client).execute<{
     runCreatedAt: string; remoteUrl: string | null; threadId: string | null
   }>(sql`
@@ -248,13 +243,12 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
 
 export async function loadTaskWorkspaceArchive(reader: Pool | PoolClient, scope: TaskWorkspaceArchiveScope, sourceRunId: string,
   signal: AbortSignal = new AbortController().signal) {
-  const [ownerId, workspaceId, issueId, repositoryKey] = scopeParts(scope)
-  const hash = scopeHash(scope)
+  const { ownerId, workspaceId, issueId, repositoryKey, hash } = parseArchiveScope(scope)
   const row = await readWorkspaceArchiveHead(reader, { ownerId, workspaceId, issueId, repositoryKey, hash, sourceRunId })
   if (!row) return null
   if (!row.consistent) throw new Error('Task workspace archive metadata mismatch')
   const manifest = manifestSchema.parse({ ...row, size: Number(row.size) })
-  const source = await getArtifactObjectStream(taskWorkspaceArchiveKey(scope, manifest.id), signal, 'task-workspaces')
+  const source = await getArtifactObjectStream(objectKey(hash, manifest.id), signal, 'task-workspaces')
   // The reader publishes its staged restore only after this stream finishes.
   return { manifest, source: { runId: row.runId, epoch: row.epoch, operationId: row.operationId }, stream: verifiedArchive(source, manifest) }
 }

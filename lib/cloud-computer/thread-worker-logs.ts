@@ -11,6 +11,7 @@ import { runChanged } from '../live/panels'
 import type { Pool } from 'pg'
 import { runListChanged } from '../live/lists'
 import { isRuntimeGuardPhase, isRuntimeRefreshCode } from '../computer/runtime-refresh-refusal'
+import { e2bErrorStatus } from './machine-types'
 
 type Mask = (text: string) => string
 
@@ -37,16 +38,16 @@ const REFRESH_ERROR_CODES = new Set(['ENOENT', 'EACCES', 'EINVAL', 'ETIMEDOUT', 
 export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPhase, error: unknown,
   log: (line: string) => void = line => console.warn(line), operation: 'refresh' | 'start' = 'refresh') {
   try {
-    const value = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown; exitCode?: unknown; status?: unknown; statusCode?: unknown; runtimePhase?: unknown } : {}
+    const value = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown; exitCode?: unknown; runtimePhase?: unknown } : {}
     const name = value.name, code = value.code
     const errorClass = typeof name === 'string' && REFRESH_ERROR_CLASSES.has(name) ? name : 'unknown'
     const runtimeCode = errorClass === 'RuntimeRefreshError' && isRuntimeRefreshCode(code)
     const errorCode = runtimeCode || typeof code === 'string' && REFRESH_ERROR_CODES.has(code) ? code : 'unknown'
     const runtimePhase = runtimeCode ? value.runtimePhase : undefined
-    const status = value.status ?? value.statusCode, exitCode = value.exitCode
+    const status = e2bErrorStatus(error), exitCode = value.exitCode
     log(JSON.stringify({ event: operation === 'start' ? 'thread_runtime_start_failed' : 'thread_runtime_refresh_failed', runId, phase, errorClass, errorCode,
       ...(isRuntimeGuardPhase(runtimePhase) ? { runtimePhase } : {}),
-      ...(typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
+      ...(status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
       ...(typeof exitCode === 'number' && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? { exitCode } : {}),
     }))
   } catch { /* Diagnostics cannot replace the original error or prevent lease cleanup/rollback. */ }

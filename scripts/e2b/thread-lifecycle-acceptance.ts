@@ -140,7 +140,7 @@ export async function runThreadLifecycleAcceptance({ checkOnly = false } = {}) {
       owned(id); counters.info++
       try {
         const observed = await Sandbox.getInfo(id, connection)
-        return { state: observed.state === 'paused' ? 'paused' : 'running', endAt: observed.state === 'paused' ? null : observed.endAt.getTime() }
+        return observed.state === 'paused' ? { state: 'paused', endAt: null } : { state: 'running', endAt: observed.endAt.getTime() }
       } catch (error) { if (missing(error)) return { state: 'missing', endAt: null }; throw error }
     }
     const provider = { info, keepAlive: async (id: string, _owner: string, timeoutMs: number) => {
