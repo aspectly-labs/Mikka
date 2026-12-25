@@ -29,6 +29,11 @@ export function allocatedTaskProvider(machine: { snapshotId?: string | null }): 
   return machine.snapshotId === cloudflareTaskMachineSource ? 'cloudflare' : 'e2b'
 }
 
+/** The recorded tier of the same machine (m) and its bound Run (r). */
+export function recordedTaskMachineSize(allocatedE2BSize: SQL) {
+  return sql`COALESCE(m.lifecycle->>'sponsoredSize', ${allocatedE2BSize}, r."agentDefinition"#>>'{taskCompute,size}')`
+}
+
 type PreviousTaskSource = {
   runId: string
   state: string
@@ -66,7 +71,7 @@ export async function previousTaskComputeSource(query: Pool | PoolClient, scope:
 }): Promise<PreviousTaskSource | null> {
   const { rows: [source] } = await drizzle(query).execute<PreviousTaskSource>(sql`
     SELECT m."runId",m.state,m."snapshotId",m.lifecycle->>'portableWorkspaceCapture' AS capture,
-      COALESCE(m.lifecycle->>'sponsoredSize', l.size, r."agentDefinition"#>>'{taskCompute,size}') AS size,
+      ${recordedTaskMachineSize(sql`l.size`)} AS size,
       (l."operationId" IS NOT NULL OR COALESCE(r."agentDefinition"#>'{taskCompute,requireVerifiedHardware}'='true'::jsonb,false)) AS "hardwareVerified"
     FROM thread_machines m
     JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"

@@ -10,7 +10,8 @@ import { captureTraceContext, withRunSpan } from '@/lib/tracing/context'
 import { daemonTraceSettings } from '@/lib/tracing/config'
 import 'server-only'
 import { E2BKeyError } from '@/lib/secrets/flag'
-import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource, taskMachineContinuationSource, taskWorkspaceArchiveSource } from './task-compute-provider'
+import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource, recordedTaskMachineSize, taskMachineContinuationSource, taskWorkspaceArchiveSource } from './task-compute-provider'
+import type { E2BMachineSize } from './machine-pricing'
 import { createPrepaidE2B, e2bCanReplaceOperation, e2bCreationTimeout, settleE2BAwakeInterval, verifyE2BAllocation, e2bSnapshotFallbackSafe } from './e2b-compute-billing'
 import { e2bResourceAccount, e2bCreateAccount, bindE2BResource } from '@/lib/secrets/e2b-resource'
 import { runListChanged } from '../live/lists'
@@ -529,7 +530,7 @@ export async function assertTaskMachineAvailable(tx: PoolClient, actor: Actor, i
  * the worker survive. No other task's machine can match. Caller holds BEGIN
  * and the new run's lock.
  */
-async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }, templateKind: CloudTemplateKind) {
+async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string, run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null }, templateKind: CloudTemplateKind, requestedPausedSize?: E2BMachineSize) {
   // The Task still owns occupancy, but a durable continuation owns only its
   // own Thread's worktree. Legacy Task-scoped admissions keep their old lookup.
   const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
@@ -553,11 +554,14 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
       AND m.state='running' AND m."sandboxId" IS NOT NULL
     ORDER BY m."lastActiveAt" DESC LIMIT 1`)
   if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
+  const pausedSize = requestedPausedSize === undefined ? sql`NULL` : sql`CASE WHEN m.state='paused'
+    THEN ${recordedTaskMachineSize(sql`(SELECT l.size FROM e2b_compute_leases l
+      WHERE l."sandboxId"=m."sandboxId" AND l."ownerId"=m."ownerId")`)} END`
   const { rows: [previous] } = await db.execute<{
     runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
     sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
-    snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
-  }>(sql`SELECT m.* FROM thread_machines m
+    snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string; recordedSize: string | null
+  }>(sql`SELECT m.*, ${pausedSize} AS "recordedSize" FROM thread_machines m
       JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
     WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
@@ -572,7 +576,10 @@ async function adoptTaskMachine(client: PoolClient, actor: Actor, runId: string,
       AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
       AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
     ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`)
-  if (!previous) {
+  // The latest eligible VM can differ from the latest writable Run used for archive selection.
+  // Keep the original ordering and allow historical machines with no recorded tier.
+  if (!previous || (previous.state === 'paused' && requestedPausedSize !== undefined &&
+    previous.recordedSize !== null && previous.recordedSize !== requestedPausedSize)) {
     const busy = await client.query(`SELECT 1 FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
       WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=$1 AND m."workspaceId"=$2 AND m."issueId"=$3 AND m."runId"<>$4 AND m.state='paused'
@@ -1132,7 +1139,8 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
     if (!compute || compute.provider !== 'e2b') throw new ComputerError(409, 'Task machine provider changed')
     const machineSize = compute.sku?.provider === 'e2b' ? compute.sku.size : run.agentDefinition?.projectExecution?.environment?.e2bMachineSize ?? undefined
     const requireVerifiedHardware = run.agentDefinition?.taskCompute?.requireVerifiedHardware === true
-    const priorSource = compute.sku && !exactQuestionMachine && !refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
+    const checkPriorPlacement = compute.sku && !exactQuestionMachine && !refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
+    const priorSource = checkPriorPlacement
       ? await previousTaskComputeSource(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, runId, repositoryKey: run.repoPath })
       : null
     const requiresPortableSource = priorSource && (allocatedTaskProvider(priorSource) !== 'e2b' ||
@@ -1247,7 +1255,10 @@ async function ensureThreadMachineInternal(pool: Pool, actor: Actor, runId: stri
       // Non-repository work starts from the official desktop template too.
       const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
       const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
-      const adopted = !newThread && !requiresPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind) : null
+      // Only fresh work can fall back without substituting another VM for a continuation.
+      const requestedPausedSize = checkPriorPlacement && !run.continuesRunId && compute.sku?.provider === 'e2b' ? compute.sku.size : undefined
+      const adopted = !newThread && !requiresPortableSource && run.issueId && kind
+        ? await adoptTaskMachine(client, actor, runId, run, kind, requestedPausedSize) : null
       if (adopted) { machine = adopted; retainedSandboxId = adopted.sandboxId }
       else {
         if (run.issueId) await assertTaskMachineAvailable(client, actor, run.issueId, runId)
