@@ -98,7 +98,6 @@
     "lib/self-improvement/benchmark-claim.test.ts": 1,
     "lib/settings/delete-threads.ts": 1,
     "lib/settings/workspace-activity.ts": 1,
-    "lib/standalone-chat-controls.ts": 1,
     "lib/subagent-run-read.ts": 1,
     "lib/task-create-scope.ts": 2,
     "lib/task-identifier-server.ts": 1,
