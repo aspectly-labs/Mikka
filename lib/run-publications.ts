@@ -202,7 +202,7 @@ export function createOwnerPullRequestOpener(deps: { credential?: (userId: strin
       } })
   }
 }
-export const openOwnerPullRequest = createOwnerPullRequestOpener()
+const openOwnerPullRequest = createOwnerPullRequestOpener()
 
 /** The run owner's own GitHub token, as a publication outcome when there is none. */
 async function ownerGitHubCredential(userId: string, remoteKey: string, requireUserToken = false): Promise<{ token: string; githubAccountId?: string; installationId?: string }> {

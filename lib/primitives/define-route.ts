@@ -16,7 +16,7 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { selectedWorkspaceId, workspaceSelection } from '@/lib/workspace-selection'
 
-export const ROUTE_AUTH_MODES = [
+const ROUTE_AUTH_MODES = [
   'public',
   'session',
   'mobile-or-session',
@@ -25,13 +25,13 @@ export const ROUTE_AUTH_MODES = [
   'webhook-signature',
 ] as const
 
-export const ROUTE_ORIGIN_POLICIES = [
+const ROUTE_ORIGIN_POLICIES = [
   'any',
   'same-origin-or-desktop',
   'native-mobile-allowed',
 ] as const
 
-export const ROUTE_WORKSPACE_POLICIES = [
+const ROUTE_WORKSPACE_POLICIES = [
   'none',
   'member',
   'admin',
@@ -56,10 +56,9 @@ export const LEGACY_PROJECT_API_DEPRECATION = Object.freeze({
 })
 export const DEFAULT_MAX_BODY_BYTES = 262_144
 
-export type SessionAuthMode = 'session' | 'mobile-or-session' | 'human-session-only'
-export type NonSessionAuthMode = 'public' | 'cron-secret' | 'webhook-signature'
+type SessionAuthMode = 'session' | 'mobile-or-session' | 'human-session-only'
 export type RouteAuthMode = (typeof ROUTE_AUTH_MODES)[number]
-export type RouteOriginPolicy = (typeof ROUTE_ORIGIN_POLICIES)[number]
+type RouteOriginPolicy = (typeof ROUTE_ORIGIN_POLICIES)[number]
 export type RouteWorkspacePolicy = (typeof ROUTE_WORKSPACE_POLICIES)[number]
 type RouteIdempotencyPolicy = (typeof ROUTE_IDEMPOTENCY_POLICIES)[number]
 type RouteDeprecationPolicy = Readonly<{ id: string; sunset: string }>
@@ -71,8 +70,8 @@ type RouteErrorOptions = {
 }
 
 export type RouteHandlerParams = Record<string, string | string[] | undefined>
-export type RouteAuthFailureReason = 'unauthenticated' | 'patNotAllowed' | 'humanSessionRequired'
-export type RouteHandlerContext<P extends RouteHandlerParams = RouteHandlerParams> = {
+type RouteAuthFailureReason = 'unauthenticated' | 'patNotAllowed' | 'humanSessionRequired'
+type RouteHandlerContext<P extends RouteHandlerParams = RouteHandlerParams> = {
   params: Promise<P>
 }
 export type RouteHandler<P extends RouteHandlerParams = Record<string, string>> = (
@@ -89,11 +88,11 @@ export type WebhookVerifyResult<TWebhook = unknown> =
   | { ok: false; status?: number; error?: string }
   | Response
 
-export type WebhookVerifier<TWebhook = unknown> = (
+type WebhookVerifier<TWebhook = unknown> = (
   request: Request,
 ) => WebhookVerifyResult<TWebhook> | Promise<WebhookVerifyResult<TWebhook>>
 
-export type ResolvedWorkspaceContext = {
+type ResolvedWorkspaceContext = {
   id: string
   name: string
   kind: 'personal' | 'team'
@@ -502,7 +501,7 @@ export function checkMobileWriteOrigin(
     || origin.startsWith(mobilePrefix)
 }
 
-export function extractTokenWorkspaceId(session: ApiSession | null | undefined): string | undefined {
+function extractTokenWorkspaceId(session: ApiSession | null | undefined): string | undefined {
   if (!session) return undefined
   const principal = session.user[enterprisePrincipal]
   return session.tokenWorkspaceId

@@ -18,7 +18,7 @@ import { approveSecretDelivery, effectiveSecretDelivery, type SecretDelivery } f
 import { stopRunsForSecretChanges, type SecretChange } from './run-invalidation'
 
 export type SecretsTx = Parameters<Parameters<typeof db.transaction>[0]>[0]
-export type SecretAuditAction = 'secret.created' | 'secret.replaced' | 'secret.deleted' | 'env.created' | 'env.updated' | 'env.deleted' | 'secret.replace_denied' | 'secret.injection_skipped'
+type SecretAuditAction = 'secret.created' | 'secret.replaced' | 'secret.deleted' | 'env.created' | 'env.updated' | 'env.deleted' | 'secret.replace_denied' | 'secret.injection_skipped'
 export interface SecretAuditEvent {
   workspaceId: string
   actorId: string
@@ -111,7 +111,7 @@ export async function workspaceRole(userId: string, workspaceId: string): Promis
   return membership.role === 'admin' ? 'admin' : 'member'
 }
 /** Throws secretPermissionDenied when the matrix (./permissions) says no. */
-export function assertSecretPermission(role: WorkspaceRole, action: SecretAction, targets: readonly SecretTarget[] = [], ownsAll = true) {
+function assertSecretPermission(role: WorkspaceRole, action: SecretAction, targets: readonly SecretTarget[] = [], ownsAll = true) {
   if (!secretActionAllowed(role, action, targets, ownsAll)) throw new WorkspaceError('secretPermissionDenied')
 }
 /**
@@ -136,7 +136,6 @@ export async function listWorkspaceSecrets(userId: string, workspaceId: string):
 
 /** D6 新建. Errors: validationGeneric, secretNameTaken, secretLimitReached, secretsUnavailable, workspaceAccessDenied. */
 /** Values shorter than this are not masked in runtime output (4e2), so saving one returns a warning. */
-export { MASK_MIN_LENGTH } from './mask'
 import { MASK_MIN_LENGTH } from './mask'
 export type SavedSecretView = WorkspaceSecretView & { warning: 'shortValueNotMasked' | null }
 /** Counts code points, not UTF-16 units: '🔑🔑🔑🔑' is 4 characters, so it is short. */

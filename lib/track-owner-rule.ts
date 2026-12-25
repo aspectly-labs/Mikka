@@ -12,7 +12,7 @@
  *   a key or token, or a long number, also in fullwidth or other scripts' digits. The path and the label also may
  *   not name a domain, and the label may not hold seven or more digits. A hashed message-key label
  *   (`FeatureCopy.c_30108106`) is a name, so its digits are allowed. */
-export const TRACK_OWNER_MAX_LENGTH = 191
+const TRACK_OWNER_MAX_LENGTH = 191
 // <path>#<Component>:<Element>[onX=<handler>] or [<label>], then .<N>: groups 1 path (no extension), 2 component,
 // 3 element, 4 handler, 5 label, 6 index.
 const TRACK_OWNER =
@@ -39,14 +39,14 @@ function normalized(text: string): string {
 }
 
 /** Whether text in any part of an owner looks like data. Fullwidth forms (`＠`, `４`) count as their ASCII letters. */
-export function looksLikeOwnerData(text: string): boolean {
+function looksLikeOwnerData(text: string): boolean {
   const value = normalized(text)
   return OWNER_DATA.some(shape => shape.test(value))
 }
 
 /** Whether a label is data rather than a control's name: anything above, a domain, or seven or more digits however
  * they are separated. A hashed message key (`FeatureCopy.c_30108106`) is a name. */
-export function isDataLabel(label: string): boolean {
+function isDataLabel(label: string): boolean {
   if (MESSAGE_KEY_LABEL.test(label)) return false
   const value = normalized(label).replace(/[[\]]/g, ' ')
   return looksLikeOwnerData(value) || DOMAIN.test(value) || (value.match(/\p{Nd}/gu)?.length ?? 0) >= 7

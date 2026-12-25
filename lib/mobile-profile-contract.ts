@@ -7,8 +7,6 @@ export const mobileProfilePatchSchema = z
   })
   .strict()
 
-export type MobileProfilePatch = z.infer<typeof mobileProfilePatchSchema>
-
 export interface MobileProfileUser {
   id: string
   name: string

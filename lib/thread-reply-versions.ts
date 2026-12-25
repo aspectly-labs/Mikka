@@ -10,7 +10,7 @@ import { factoryEventId } from './factory/event-id'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { withFactoryBackgroundWorkspace } from './factory/background-workspace'
 
-export const versionInput = z.discriminatedUnion('operation', [
+const versionInput = z.discriminatedUnion('operation', [
   z.object({ operation: z.literal('edit'), anchorRunId: z.uuid(), anchorKey: z.uuid(), requestId: z.uuid(), text: z.string().trim().min(1).max(10_000), expectedCodexPlan: z.boolean().optional() }).strict(),
   z.object({ operation: z.literal('rerun'), anchorRunId: z.uuid(), anchorKey: z.string().min(1).max(320), requestId: z.uuid(), expectedCodexPlan: z.boolean().optional() }).strict(),
 ])

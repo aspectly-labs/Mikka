@@ -23,15 +23,6 @@ export function botChatResourceId(ownerId: string, botId: string | null): string
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-export function resourceAncestry(reference: ResourceReference) {
-  return sql`with recursive ancestry as (
-    select kind,id,"parentKind","parentId",0 as depth,array[kind||':'||id::text] as path,false as cycle
-      from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid
-    union all select p.kind,p.id,p."parentKind",p."parentId",a.depth+1,a.path||(p.kind||':'||p.id::text),(p.kind||':'||p.id::text)=any(a.path)
-      from ancestry a join resource_access_policies p on p.kind=a."parentKind" and p.id=a."parentId" where a.depth<32 and not a.cycle
-  )`
-}
-
 /** The caller has already proved the exact Workspace. All content checks,
  * including list predicates, resolve this same ancestry and grant function. */
 export async function resourceActionAllowed(executor: ResourceExecutor, readerId: string, reference: ResourceReference, action: ResourceAction): Promise<boolean> {

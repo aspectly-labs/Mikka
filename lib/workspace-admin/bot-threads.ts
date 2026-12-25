@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { workspaceLink } from '@/lib/workspace-navigation'
-export const BOT_THREAD_PAGE_DEFAULT = 20
-export const BOT_THREAD_PAGE_MAX = 50
+const BOT_THREAD_PAGE_DEFAULT = 20
+const BOT_THREAD_PAGE_MAX = 50
 export const BOT_THREAD_TITLE_MAX = 80
 
 /** Keyset position: the thread's last activity and its threadId. */
@@ -15,7 +15,7 @@ export interface BotThreadPosition { at: string; threadId: string }
  * leaks its id through the row key or the cursor. Same formula in SQL
  * (listBotThreadsFor) and here (tests); stable across pages.
  */
-export const BOT_THREAD_ID = /^t_[0-9a-f]{32}$/
+const BOT_THREAD_ID = /^t_[0-9a-f]{32}$/
 export const botThreadPublicId = (botId: string, threadKey: string) => `t_${createHash('sha256').update(`${botId}:${threadKey}`).digest('hex').slice(0, 32)}`
 
 export const botThreadsInput = z.object({

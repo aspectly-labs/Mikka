@@ -24,7 +24,7 @@ export interface ThreadMachine {
 }
 
 /** How many characters of the sandbox ID name a cloud machine: enough to tell two apart in one person's list. */
-export const CLOUD_SHORT_ID_LENGTH = 6
+const CLOUD_SHORT_ID_LENGTH = 6
 
 export function cloudShortId(sandboxId: string): string {
   return sandboxId.slice(0, CLOUD_SHORT_ID_LENGTH)

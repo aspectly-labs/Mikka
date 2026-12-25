@@ -5,7 +5,7 @@ import { digest, ImprovementError } from './contract'
 // or a statement that past runs used this Skill.
 export const SKILL_PATH = 'lib/self-improvement/skills/run-report/SKILL.md'
 export const BASELINE = '# Run report\n\nSummarize the work and the observed result.\n'
-export const GUIDELINE = 'Report the exact command, exit code, commit SHA and environment; mark missing evidence unknown and never infer success from silence.'
+const GUIDELINE = 'Report the exact command, exit code, commit SHA and environment; mark missing evidence unknown and never infer success from silence.'
 export const BENCHMARK = Object.freeze({ id: 'report-document-contract', version: 1, cases: [
   { id: 'summary', requires: 'Summarize the work' },
   { id: 'command', requires: 'exact command' },
@@ -34,7 +34,7 @@ export function createSkillCandidate() {
     diff: `--- a/${SKILL_PATH}\n+++ b/${SKILL_PATH}\n@@ -1,3 +1,7 @@\n # Run report\n \n Summarize the work and the observed result.\n+\n+## Evidence\n+\n+${GUIDELINE}\n`, result }
 }
 
-export type ReportField = 'command' | 'exitCode' | 'commit' | 'environment' | 'verification' | 'unknowns'
+type ReportField = 'command' | 'exitCode' | 'commit' | 'environment' | 'verification' | 'unknowns'
 export interface ReportQualitySignals {
   instanceId: string
   instanceDigest: string

@@ -13,12 +13,12 @@ const validSha=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{40}$/.test(v
 const SKILL_HEADER='---\nname: Run report\n---\n\n'
 // Transport bounds only, not model budgets, benchmark/scorer thresholds or
 // effect judgments. Reuse #192's 64KB text bound conservatively across a read.
-export const COMPARISON_TEXT_BOUNDS=Object.freeze({maxVersions:100,maxBytes:64000})
+const COMPARISON_TEXT_BOUNDS=Object.freeze({maxVersions:100,maxBytes:64000})
 const settingsSchema=z.object({harness:z.string().min(1),model:z.string().min(1),policyDigest:z.string().regex(/^[a-f0-9]{64}$/),
   fixtureDigest:z.string().regex(/^[a-f0-9]{64}$/),verifyCommand:z.literal(REPORT_BENCHMARK.verifyCommand)}).strict()
 export interface RegisteredComparisonRequest {userId:string;issueId:string;proposalId:string;evaluationId?:string}
-export interface CollectedTextArtifact {artifactId:string;version:number;digest:string;kind:'markdown'|'html';text:string;recordedAt:string}
-export interface RegisteredCaseObservation {
+interface CollectedTextArtifact {artifactId:string;version:number;digest:string;kind:'markdown'|'html';text:string;recordedAt:string}
+interface RegisteredCaseObservation {
   caseId:string;arm:'baseline'|'candidate';runId:string;sessionId:string;deviceId:string;sourceCommit:string;
   artifact:SkillArtifactRef;mountReceiptId:string;startedAt:string;finishedAt:string;mountedAt:string;
   output:string;outputDigest:string;documents:CollectedTextArtifact[];

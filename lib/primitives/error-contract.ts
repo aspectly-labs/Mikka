@@ -39,7 +39,7 @@ export const MIKKA_ERROR_CODES = [
   'INTERNAL_ERROR',
 ] as const
 
-export type MikkaErrorCode = (typeof MIKKA_ERROR_CODES)[number]
+type MikkaErrorCode = (typeof MIKKA_ERROR_CODES)[number]
 
 export const MIKKA_ERROR_CATEGORIES = [
   'quota',
@@ -52,7 +52,7 @@ export const MIKKA_ERROR_CATEGORIES = [
   'internal',
 ] as const
 
-export type MikkaErrorCategory = (typeof MIKKA_ERROR_CATEGORIES)[number]
+type MikkaErrorCategory = (typeof MIKKA_ERROR_CATEGORIES)[number]
 
 export const MIKKA_ERROR_HTTP_STATUSES = [
   400,
@@ -67,7 +67,7 @@ export const MIKKA_ERROR_HTTP_STATUSES = [
   503,
 ] as const
 
-export type MikkaErrorHttpStatus = (typeof MIKKA_ERROR_HTTP_STATUSES)[number]
+type MikkaErrorHttpStatus = (typeof MIKKA_ERROR_HTTP_STATUSES)[number]
 
 export const MIKKA_ERROR_ACTION_KINDS = [
   'none',
@@ -80,10 +80,10 @@ export const MIKKA_ERROR_ACTION_KINDS = [
   'upgrade_plan',
 ] as const
 
-export type MikkaErrorActionKind = (typeof MIKKA_ERROR_ACTION_KINDS)[number]
+type MikkaErrorActionKind = (typeof MIKKA_ERROR_ACTION_KINDS)[number]
 
 /** Strictly one typed recovery CTA (or `'none'` when no action is appropriate). */
-export type MikkaErrorPrimaryAction<K extends MikkaErrorActionKind = MikkaErrorActionKind> =
+type MikkaErrorPrimaryAction<K extends MikkaErrorActionKind = MikkaErrorActionKind> =
   K extends 'none'
     ? { readonly kind: 'none'; readonly target?: undefined }
     : { readonly kind: K; readonly target?: string }

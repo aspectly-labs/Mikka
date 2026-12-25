@@ -69,7 +69,7 @@ const FORWARDED_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELET
  * tail that could still be the start of a credential, and a body that carries
  * one is cut off. Nothing here depends on which route answered.
  */
-export function withholdCredentials<T extends Uint8Array>(body: ReadableStream<T>, credentials: readonly string[], found: () => void): ReadableStream<T> {
+function withholdCredentials<T extends Uint8Array>(body: ReadableStream<T>, credentials: readonly string[], found: () => void): ReadableStream<T> {
   const secrets = credentials.map(value => Buffer.from(value))
   if (!secrets.length) return body
   let held: Buffer = Buffer.alloc(0)

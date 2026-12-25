@@ -6,7 +6,7 @@ import { callAction, DesktopTransportError } from './rpc'
 import type { DesktopPublicConfiguration } from './client-configuration'
 import { markStartup } from '../startup'
 
-export type AuthConfiguration = { googleEnabled: boolean; githubEnabled: boolean; emailEnabled: boolean } & Partial<DesktopPublicConfiguration>
+type AuthConfiguration = { googleEnabled: boolean; githubEnabled: boolean; emailEnabled: boolean } & Partial<DesktopPublicConfiguration>
 export type DesktopBootstrap = AuthConfiguration & {
   user: DesktopSession['user'] | null
   session: DesktopSession['session'] | null

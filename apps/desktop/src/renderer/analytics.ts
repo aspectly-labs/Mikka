@@ -13,7 +13,7 @@ import type { BundledBridge } from '@mikka/protocol/bridge'
 type Telemetry = NonNullable<BundledBridge['telemetry']>
 
 /** The stand-in client: the methods callers use on the PostHog browser SDK, nothing more. */
-export function desktopAnalyticsTransport(telemetry: Telemetry, location: { origin: string; pathname: string } = window.location): AnalyticsTransport {
+function desktopAnalyticsTransport(telemetry: Telemetry, location: { origin: string; pathname: string } = window.location): AnalyticsTransport {
   let distinctId = ''
   const capture = ((event: string, properties?: Record<string, unknown> | null) => {
     try {

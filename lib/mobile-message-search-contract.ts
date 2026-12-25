@@ -3,12 +3,12 @@ import { z } from 'zod'
 import { parseSearchQuery, SearchInputError } from '@/lib/issue-search'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 
-export const MESSAGE_SEARCH_SCOPES = ['all', 'bot', 'group', 'thread'] as const
-export type MessageSearchScope = (typeof MESSAGE_SEARCH_SCOPES)[number]
+const MESSAGE_SEARCH_SCOPES = ['all', 'bot', 'group', 'thread'] as const
+type MessageSearchScope = (typeof MESSAGE_SEARCH_SCOPES)[number]
 
-export const MESSAGE_SEARCH_LIMIT_DEFAULT = 20
-export const MESSAGE_SEARCH_LIMIT_MAX = 50
-export const MESSAGE_SEARCH_SNIPPET_MAX = 220
+const MESSAGE_SEARCH_LIMIT_DEFAULT = 20
+const MESSAGE_SEARCH_LIMIT_MAX = 50
+const MESSAGE_SEARCH_SNIPPET_MAX = 220
 
 const cursorTime = z
   .string()

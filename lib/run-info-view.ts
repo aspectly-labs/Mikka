@@ -3,7 +3,7 @@
  * reads it). No server imports, so the web and phone clients can use it.
  */
 
-export type RunMachine = { kind: 'cloud' } | { kind: 'device'; name: string }
+type RunMachine = { kind: 'cloud' } | { kind: 'device'; name: string }
 
 export interface RunInfo {
   /** The machine: a device by name, or the cloud (E2B). */

@@ -36,7 +36,7 @@ export interface SlackChannelDependencies {
   recordSource?: (scope: SlackScope, message: SlackMessage) => Promise<string>
 }
 
-export interface SlackRoute { alias?: string | null; thread?: SlackThreadKey | null }
+interface SlackRoute { alias?: string | null; thread?: SlackThreadKey | null }
 
 async function defaultScope(ownerId: string, workspaceId: string | null, route: SlackRoute = {}): Promise<SlackScope> {
   const [{ coordinatorBot }, { requireTaskWorkspace }] = await Promise.all([

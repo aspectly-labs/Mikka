@@ -46,7 +46,7 @@ export function modelVendor(id: string): ModelVendor {
 
 const CLAUDE_FAMILIES: Record<string, string> = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' }
 /** Display order of the series a picker groups by; any other family follows, then unrecognised ids. */
-export const MODEL_FAMILY_ORDER = ['Fable', 'Opus', 'Sonnet', 'Haiku', 'GPT', 'DeepSeek'] as const
+const MODEL_FAMILY_ORDER = ['Fable', 'Opus', 'Sonnet', 'Haiku', 'GPT', 'DeepSeek'] as const
 
 const word = (part: string) => /^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)
 const dotted = (version: string) => version.replace(/[-_]/g, '.')
@@ -96,7 +96,7 @@ function modelName(id: string): Omit<ModelDisplayName, 'vendor'> {
 }
 
 /** Rank for grouping by series: known families in MODEL_FAMILY_ORDER, then others, then unrecognised ids. */
-export function modelFamilyRank(id: string): number {
+function modelFamilyRank(id: string): number {
   const { family } = modelDisplayName(id)
   if (!family) return MODEL_FAMILY_ORDER.length + 1
   const at = (MODEL_FAMILY_ORDER as readonly string[]).indexOf(family)

@@ -28,7 +28,7 @@ export type OperationReceipt = z.infer<typeof receiptSchema>
 
 /** Enforce immutable run binding for run-backed operations. Legacy session
  * operations omit executionRunId and retain their existing authorization path. */
-export function assertOperationRun(binding: OperationIntent, runId: string | null) {
+function assertOperationRun(binding: OperationIntent, runId: string | null) {
   if (binding.executionRunId && binding.executionRunId !== runId) throw new OperationError('operationRunMismatch')
 }
 export interface OperationRecord extends OperationIdentity {

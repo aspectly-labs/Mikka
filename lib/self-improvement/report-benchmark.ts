@@ -6,8 +6,6 @@ import {
   type ReportFacts,
 } from "./report-benchmark-cases";
 
-export type { ReportFacts };
-
 const fields = [
   "command",
   "exitCode",

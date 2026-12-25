@@ -163,9 +163,9 @@ export type ActivityPiece =
   | { kind: 'pull'; text: string; href: string }
 
 /** What a task code's hover card shows, as Capy's: status, priority, title, assignee. */
-export type TaskPreview = { title?: string; status?: string; priority?: string; assignee?: string }
+type TaskPreview = { title?: string; status?: string; priority?: string; assignee?: string }
 /** What a conversation chip's hover card shows, as Capy's thread card: its Agent, its title, how its run ended and when. */
-export type RunPreview = { harness?: string; title?: string; result?: string; time?: string }
+type RunPreview = { harness?: string; title?: string; result?: string; time?: string }
 
 /** The task the page is showing, and the other tasks this page can name by code (sub-tasks, parent, related). */
 export type ActivitySubject = { taskId: string; code: string | null; refs?: Readonly<Record<string, { code: string | null } & TaskPreview>> } & TaskPreview
@@ -203,7 +203,7 @@ function withChips(rendered: string, chips: ActivityPiece[]): ActivityPiece[] {
 }
 
 /** The clause for one event, after the actor, in Capy's words. A task code is a chip when this page can name it. */
-export function taskHistoryPieces(event: IssueActivityEvent, labels: ActivityLabels, subject?: ActivitySubject | null): ActivityPiece[] {
+function taskHistoryPieces(event: IssueActivityEvent, labels: ActivityLabels, subject?: ActivitySubject | null): ActivityPiece[] {
   const t = labels.activity
   const own: ActivityPiece | null = subject?.code ? { kind: 'task', text: subject.code, taskId: subject.taskId, ...defined({ title: subject.title, status: subject.status, priority: subject.priority, assignee: subject.assignee }) } : null
   const other = (id: string | undefined, code?: string, title?: string): ActivityPiece => {
@@ -251,7 +251,7 @@ export function taskHistoryLabel(event: IssueActivityEvent, labels: ActivityLabe
 
 /** Only a run recorded on the source event can identify its conversation. A unique
  * timestamp/actor match is still a guess: an Agent can write outside a run. */
-export function activityStretch(_at: string, actor: { type?: string | null; id?: string | null } | null | undefined, stretches: readonly ActivityStretch[], sourceRunId?: string | null): ActivityStretch | null {
+function activityStretch(_at: string, actor: { type?: string | null; id?: string | null } | null | undefined, stretches: readonly ActivityStretch[], sourceRunId?: string | null): ActivityStretch | null {
   if (actor?.type !== 'agent' || !actor.id || !sourceRunId) return null
   const matches = stretches.filter(stretch => stretch.runId === sourceRunId && stretch.agentId === actor.id && stretch.linked)
   return matches.length === 1 ? matches[0] : null
