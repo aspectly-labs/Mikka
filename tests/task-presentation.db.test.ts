@@ -11,6 +11,8 @@ import { orderMigrations } from '../scripts/migration-order.mjs'
 import { applyMigration, planMigration } from '../scripts/migration-steps.mjs'
 import { scopeMigrationBeforeCommit } from '../scripts/scope-migration-history.mjs'
 import type { FactoryTask } from '../lib/factory/store'
+import type { TaskStateView } from '../lib/task-state'
+import { userWorkStatusFromTaskState } from '../lib/user-work-status'
 
 const url = process.env.E2E_DATABASE_URL
 if (url && !disposableDatabase()) throw new Error('Task presentation requires isolated loopback *_e2e databases')
@@ -128,8 +130,11 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       finally { client.release() }
       return { id, source, attempt, issueId, userId }
     }
-    const expected = (patch: Record<string, unknown> = {}) => ({ version: 1, primaryStatus: 'doing', factoryStage: null, runStatus: null, needsAction: null, blockedReason: null, completion: null,
-      state: 'todo', reason: null, blockedBy: null, group: 'todo', ...patch })
+    const expected = (patch: Record<string, unknown> = {}) => {
+      const base = { version: 1, primaryStatus: 'doing', factoryStage: null, runStatus: null, needsAction: null, blockedReason: null, completion: null,
+        state: 'todo', reason: null, blockedBy: null, group: 'todo', ...patch }
+      return { ...base, workStatus: patch.workStatus ?? userWorkStatusFromTaskState(base as TaskStateView) }
+    }
 
     await t.test('conversation lists and owner changes read workspace authority from the workspace database', async () => {
       const { conversationDirectory, conversationSidebar } = await import('../lib/conversation-directory')
