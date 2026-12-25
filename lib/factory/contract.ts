@@ -24,6 +24,13 @@ export const FACTORY_STATUSES = [
 ] as const;
 export type FactoryStage = (typeof FACTORY_STAGES)[number];
 export type FactoryStatus = (typeof FACTORY_STATUSES)[number];
+export const FACTORY_OUTCOMES = [
+  "answer",
+  "pull_request",
+  "deliverable",
+  "detect",
+] as const;
+export type FactoryOutcome = (typeof FACTORY_OUTCOMES)[number];
 const canonicalUuid = z.uuid().transform((value) => value.toLowerCase());
 const reason = z.string().trim().min(1).max(4000);
 export const routeSchema = z
@@ -36,6 +43,7 @@ export const routeSchema = z
     missingInformation: z.array(reason).max(20).default([]),
     missingPermissions: z.array(reason).max(20).default([]),
     needsSpec: z.boolean().default(false),
+    outcome: z.enum(FACTORY_OUTCOMES).optional(),
   })
   .strict();
 export type FactoryRoute = z.infer<typeof routeSchema>;
@@ -43,13 +51,11 @@ export function routeStage(
   route: Pick<
     FactoryRoute,
     "missingInformation" | "missingPermissions" | "needsSpec"
-  >,
+  > & { outcome?: FactoryOutcome },
 ): FactoryStage {
-  return route.missingInformation.length || route.missingPermissions.length
-    ? "clarify"
-    : route.needsSpec
-      ? "spec"
-      : "execute";
+  if (route.missingInformation.length || route.missingPermissions.length) return "clarify";
+  if (route.outcome === "answer") return "execute";
+  return route.needsSpec ? "spec" : "execute";
 }
 export const bindingSchema = z
   .object({
@@ -151,13 +157,6 @@ export class FactoryError extends CodedError {
     this.name = "FactoryError";
   }
 }
-export const FACTORY_OUTCOMES = [
-  "answer",
-  "pull_request",
-  "deliverable",
-  "detect",
-] as const;
-export type FactoryOutcome = (typeof FACTORY_OUTCOMES)[number];
 
 /** Frozen by the host on creation, never accepted from route/change input.
  * Missing means the existing execute/review/verify contract, including its receipts. */

@@ -10,7 +10,7 @@ import * as cronAuth from '@/lib/cron-auth'
 import * as desktopAuth from '@/lib/desktop-auth'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import * as freshSessionModule from '@/lib/fresh-session'
-import type { MikkaErrorContract } from './error-contract'
+import { isMikkaErrorContract, type MikkaErrorContract } from './error-contract'
 import * as requestLog from '@/lib/request-log'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
@@ -251,6 +251,26 @@ const PAYLOAD_TOO_LARGE_CONTRACT: MikkaErrorContract = {
   primaryAction: { kind: 'none' },
 }
 
+const INTERNAL_ERROR_CONTRACT: MikkaErrorContract = {
+  code: 'INTERNAL_ERROR',
+  category: 'internal',
+  httpStatus: 500,
+  retryable: false,
+  primaryAction: { kind: 'none' },
+}
+
+const REPLAY_BODY_PROPS = new Set<PropertyKey>([
+  'body',
+  'bodyUsed',
+  'arrayBuffer',
+  'blob',
+  'bytes',
+  'formData',
+  'json',
+  'text',
+  'clone',
+])
+
 export function routeJson(
   body: unknown,
   status = 200,
@@ -261,20 +281,26 @@ export function routeJson(
 
 /**
  * Canonical Stripe-style single-CTA error envelope backed by `MikkaErrorContract`.
- * Attaches `NO_STORE_PRIVATE_HEADERS`, `X-Request-Id`, and API version/floor headers.
+ * Validates both `contract` and `requestId` fail-closed and attaches
+ * `NO_STORE_PRIVATE_HEADERS`, `X-Request-Id`, and API version/floor headers.
  */
 export function routeError(
   contract: MikkaErrorContract,
   options: RouteErrorOptions = {},
 ): Response {
+  const safeContract = isMikkaErrorContract(contract) ? contract : INTERNAL_ERROR_CONTRACT
   const headers = new Headers(NO_STORE_PRIVATE_HEADERS)
   if (options.headers) {
     new Headers(options.headers).forEach((value, key) => {
       headers.set(key, value)
     })
   }
-  if (options.requestId && !headers.has(REQUEST_ID_HEADER)) {
-    headers.set(REQUEST_ID_HEADER, options.requestId)
+  const rawReqId = typeof options.requestId === 'string' ? options.requestId.trim() : ''
+  const safeRequestId = rawReqId
+    ? (REQUEST_ID_PATTERN.test(rawReqId) ? rawReqId : `req_${globalThis.crypto.randomUUID()}`)
+    : undefined
+  if (safeRequestId && !headers.has(REQUEST_ID_HEADER)) {
+    headers.set(REQUEST_ID_HEADER, safeRequestId)
   }
   if (!headers.has(HOSTED_API_VERSION_HEADER)) {
     headers.set(API_VERSION_HEADER, String(HOSTED_API_VERSION))
@@ -287,12 +313,12 @@ export function routeError(
   return Response.json(
     {
       error: {
-        ...contract,
-        ...(options.requestId ? { requestId: options.requestId } : {}),
+        ...safeContract,
+        ...(safeRequestId ? { requestId: safeRequestId } : {}),
         ...(param ? { param } : {}),
       },
     },
-    { status: contract.httpStatus, headers },
+    { status: safeContract.httpStatus, headers },
   )
 }
 
@@ -357,11 +383,15 @@ async function readBoundedBodyBytes(
       return { ok: false, reason: 'too_large' }
     }
   }
-  const reader = request.body?.getReader()
-  if (!reader) return { ok: true, bytes: null }
+  if (!request.body) return { ok: true, bytes: null }
+  if (request.bodyUsed || request.body.locked) {
+    return { ok: false, reason: 'read_error' }
+  }
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
   const chunks: Uint8Array[] = []
   let total = 0
   try {
+    reader = request.body.getReader()
     for (;;) {
       const chunk = await reader.read()
       if (chunk.done) break
@@ -382,8 +412,37 @@ async function readBoundedBodyBytes(
   } catch {
     return { ok: false, reason: 'read_error' }
   } finally {
-    reader.releaseLock()
+    try {
+      reader?.releaseLock()
+    } catch {
+      // Ignore already-released reader locks.
+    }
   }
+}
+
+/**
+ * Replays verified raw bytes for routes that set `maxBodyBytes` without `bodySchema`,
+ * preserving subclass properties (e.g. `NextRequest.nextUrl`, `NextRequest.cookies`).
+ */
+function wrapReplayedRequest(request: Request, bytes: Uint8Array<ArrayBuffer>): Request {
+  const replay = new Request(request.url, {
+    method: request.method,
+    headers: request.headers,
+    body: bytes,
+  })
+  if (Object.getPrototypeOf(request) === Request.prototype && Object.keys(request).length === 0) {
+    return replay
+  }
+  return new Proxy(request, {
+    get(target, prop) {
+      if (REPLAY_BODY_PROPS.has(prop)) {
+        const value = Reflect.get(replay, prop, replay)
+        return typeof value === 'function' ? value.bind(replay) : value
+      }
+      const value = Reflect.get(target, prop, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
 }
 
 /** Pure mobile-compatible write origin check matching `lib/mobile-api.ts#writeAllowed`. */
@@ -706,7 +765,8 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
 
     const execute: PublicRouteHandler<P> = async (maybeRequest, context) => {
       const request = maybeRequest as Request
-      const requestId = resolveRequestId(maybeRequest)
+      const requestId = (typeof requestLog.currentRequestId === 'function' ? requestLog.currentRequestId() : undefined)
+        ?? resolveRequestId(maybeRequest)
       let idempotencyKey: string | undefined
 
       const run = async (): Promise<Response> => {
@@ -920,11 +980,7 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
               }
               parsedBody = parsed.data
             } else if (rawRead.bytes !== null) {
-              forwardedRequest = new Request(request.url, {
-                method: request.method,
-                headers: request.headers,
-                body: rawRead.bytes,
-              })
+              forwardedRequest = wrapReplayedRequest(request, rawRead.bytes)
             }
           }
 
@@ -966,7 +1022,7 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
 
     return (
       spec.route && typeof requestLog.withRequestLog === 'function'
-        ? requestLog.withRequestLog(spec.route, withFreshness as RouteHandler<P>)
+        ? requestLog.withRequestLog(spec.route, withFreshness as RouteHandler<P>, undefined, { resolveRequestId })
         : withFreshness
     ) as PublicRouteHandler<P>
   }

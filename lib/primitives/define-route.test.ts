@@ -995,13 +995,28 @@ test('routeError produces canonical MikkaErrorContract envelope and validateSpec
   assert.equal(res.headers.get(REQUEST_ID_HEADER), 'req_test-429')
   assert.equal(res.headers.get(API_VERSION_HEADER), String(HOSTED_API_VERSION))
   assert.equal(res.headers.get(API_FLOOR_HEADER), String(HOSTED_API_FLOOR))
-  assert.deepEqual(await res.json(), {
+  const body = await res.json() as { error: unknown }
+  assert.equal(isMikkaErrorContract(body.error), true)
+  assert.deepEqual(body, {
     error: {
       ...contract,
       requestId: 'req_test-429',
       param: 'prompt',
     },
   })
+
+  // Malformed contract fails closed to 500 INTERNAL_ERROR; malformed requestId is replaced safely.
+  const badContractRes = routeError({ code: 'NOT_A_CODE', stack: 'secret stack' } as unknown as MikkaErrorContract, {
+    requestId: 'bad\r\nid with spaces',
+    param: '../bad param!',
+  })
+  assert.equal(badContractRes.status, 500)
+  const badContractBody = await badContractRes.json() as { error: MikkaErrorContract }
+  assert.equal(isMikkaErrorContract(badContractBody.error), true)
+  assert.equal(badContractBody.error.code, 'INTERNAL_ERROR')
+  assert.match(badContractBody.error.requestId ?? '', /^req_[0-9a-f-]{36}$/i)
+  assert.equal(badContractBody.error.requestId, badContractRes.headers.get(REQUEST_ID_HEADER))
+  assert.equal(badContractBody.error.param, undefined)
 
   assert.throws(
     () => defineRoute(
@@ -1026,4 +1041,92 @@ test('routeError produces canonical MikkaErrorContract envelope and validateSpec
     ),
     /bodySchema must be a Zod schema/,
   )
+})
+
+test('Stripe guards: locked/consumed bodies return 400 (never 500), NextRequest subclass properties survive maxBodyBytes, and request-log shares exact X-Request-Id', async t => {
+  const harness = makeHarness()
+
+  // 1. Already-locked / consumed body returns clean 400 VALIDATION_ERROR (never uncaught 500).
+  const schemaRoute = harness.guard(
+    {
+      auth: 'session',
+      origin: 'any',
+      workspace: 'none',
+      bodySchema: z.object({ ok: z.boolean() }),
+      maxBodyBytes: 128,
+    },
+    async ({ body }) => routeJson(body),
+  )
+  const lockedReq = req('/api/locked', { method: 'POST', body: JSON.stringify({ ok: true }) })
+  const reader = lockedReq.body!.getReader()
+  try {
+    const lockedRes = await schemaRoute(lockedReq)
+    assert.equal(lockedRes.status, 400)
+    const lockedJson = await lockedRes.json() as { error: MikkaErrorContract }
+    assert.equal(isMikkaErrorContract(lockedJson.error), true)
+    assert.equal(lockedJson.error.code, 'VALIDATION_ERROR')
+    assert.equal(lockedJson.error.param, 'body')
+  } finally {
+    reader.releaseLock()
+  }
+
+  const consumedReq = req('/api/consumed', { method: 'POST', body: JSON.stringify({ ok: true }) })
+  await consumedReq.text()
+  const consumedRes = await schemaRoute(consumedReq)
+  assert.equal(consumedRes.status, 400)
+
+  // 2. maxBodyBytes without bodySchema preserves NextRequest-like subclass properties (nextUrl/cookies) and JSON body.
+  class FakeNextRequest extends Request {
+    readonly nextUrl: URL
+    readonly cookies: { get: (name: string) => { value: string } | undefined }
+    constructor(url: string, init?: RequestInit) {
+      super(url, init)
+      this.nextUrl = new URL(url)
+      this.cookies = { get: name => (name === 'sid' ? { value: 'cookie-123' } : undefined) }
+    }
+  }
+  const rawRoute = harness.guard(
+    { auth: 'session', origin: 'any', workspace: 'none', maxBodyBytes: 128 },
+    async ({ request }) => {
+      const nextReq = request as FakeNextRequest
+      return routeJson({
+        pathname: nextReq.nextUrl.pathname,
+        cookie: nextReq.cookies.get('sid')?.value ?? null,
+        payload: await request.json(),
+      })
+    },
+  )
+  const nextRes = await rawRoute(new FakeNextRequest(`${ORIGIN}/api/next-like`, {
+    method: 'POST',
+    body: JSON.stringify({ hello: 'world' }),
+  }))
+  assert.equal(nextRes.status, 200)
+  assert.deepEqual(await nextRes.json(), {
+    pathname: '/api/next-like',
+    cookie: 'cookie-123',
+    payload: { hello: 'world' },
+  })
+
+  // 3. withRequestLog logs the EXACT same X-Request-Id returned in ctx.requestId and response header.
+  const logged: Array<{ msg: string; requestId: string }> = []
+  t.mock.method(console, 'log', (line: unknown) => {
+    if (typeof line === 'string' && line.startsWith('{')) {
+      const parsed = JSON.parse(line) as { msg?: string; requestId?: string }
+      if (parsed.msg && parsed.requestId) logged.push({ msg: parsed.msg, requestId: parsed.requestId })
+    }
+  })
+  const loggedRoute = harness.guard(
+    { route: '/api/stripe-correlation', auth: 'session', origin: 'any', workspace: 'none' },
+    async ({ requestId }) => routeJson({ requestId }),
+  )
+  const corrRes = await loggedRoute(req('/api/stripe-correlation'))
+  assert.equal(corrRes.status, 200)
+  const corrHeader = corrRes.headers.get(REQUEST_ID_HEADER)
+  const corrBody = await corrRes.json() as { requestId: string }
+  assert.match(corrHeader ?? '', /^req_[0-9a-f-]{36}$/i)
+  assert.equal(corrBody.requestId, corrHeader)
+  const routeLogs = logged.filter(entry => entry.msg === 'api_request_started' || entry.msg === 'api_request')
+  assert.equal(routeLogs.length, 2)
+  assert.equal(routeLogs[0].requestId, corrHeader)
+  assert.equal(routeLogs[1].requestId, corrHeader)
 })

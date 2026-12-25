@@ -5,7 +5,7 @@ import type { IssueStatus } from './issue-meta'
 import { taskBlock, type BlockIssue } from './task-blocked'
 import type { FactoryCompletion, FactoryFlowView } from './factory/public-flow'
 import { taskStateOf, type TaskStateContext, type TaskStateRun, type TaskStateView } from './task-state'
-import type { UserWorkStatus } from './user-work-status'
+import type { UserWorkStatus, UserWorkStatusTask } from './user-work-status'
 
 export type TaskPresentation = TaskStateView & {
   linkedChats?: { id: string; title: string }[]
@@ -48,7 +48,7 @@ type PresentationContext = Pick<TaskStateContext, 'schedule'> & { blockerIdentif
 
 /** This projection describes work; it does not authorize approval or change
  * Task state. A successful Run alone never proves delivery or PR merge. */
-export function taskPresentation(issue: BlockIssue & { status: IssueStatus }, run: TaskStateRun | undefined,
+export function taskPresentation(issue: BlockIssue & UserWorkStatusTask & { status: IssueStatus }, run: TaskStateRun | undefined,
   flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'> | null, isOpen: (id: string) => boolean,
   context: PresentationContext = {}): TaskPresentation {
   const closed = ['done', 'canceled', 'duplicate'].includes(issue.status)

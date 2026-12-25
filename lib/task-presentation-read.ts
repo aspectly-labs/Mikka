@@ -23,7 +23,7 @@ import { taskPresentation, type TaskPresentation } from '@/lib/task-presentation
 import { readTaskStateRuns } from '@/lib/task-state-read'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
-import { userWorkStatusFromTaskState, type UserWorkStatusTask } from '@/lib/user-work-status'
+import { userWorkStatusFromTaskState } from '@/lib/user-work-status'
 import { workspaceDb } from '@/lib/workspace-db'
 
 type Reader = Exclude<IssueReader, string>
@@ -161,7 +161,6 @@ async function readPresentationBatch(user: Reader, input: TaskPresentationsInput
         const counts = parsed.folderStoredIds ? await factoryEvidenceFolderCounts(client, workspaceId, reader.id,
           authorized.map(task => task.id), parsed.folderStoredIds) : undefined
         return Object.fromEntries(visible.map(task => {
-          const workTask: UserWorkStatusTask = { status: task.status, metadata: task.metadata }
           const presentation = taskPresentation({
             status: z.enum(ISSUE_STATUS_CODES).parse(task.status), metadata: task.metadata,
           }, runByIssue.get(task.id), flowByIssue.get(task.id) ?? null,
@@ -169,7 +168,7 @@ async function readPresentationBatch(user: Reader, input: TaskPresentationsInput
           { schedule: task.schedule, blockerIdentifier: id => identifiers.get(id) ?? null })
           return [task.id, {
             ...presentation,
-            workStatus: userWorkStatusFromTaskState(presentation, { archived: Boolean(workTask.archivedAt) }),
+            workStatus: userWorkStatusFromTaskState(presentation),
             ...(parsed.includeLinkedChats ? { linkedChats: chatsByIssue.get(task.id) ?? [] } : {}),
             ...(stageComments ? { factoryStageComments: stageComments.get(task.id) ?? [] } : {}),
             ...(parsed.includePullRequests ? { pullRequests: pullsByIssue.get(task.id) ?? [] } : {}),

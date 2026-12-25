@@ -78,11 +78,14 @@ export function factoryWorkStatus(
   task: Pick<FactoryTask, 'stage' | 'status'>,
   flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
 ): UserWorkStatus {
-  const run: UserWorkStatusRun | null = task.status === 'running'
-    ? { status: 'running', outcome: null }
-    : task.status === 'pending'
-      ? { status: 'queued', outcome: null }
-      : null;
+  const terminal = flow.stage === 'completed' || flow.stage === 'cancelled';
+  const run: UserWorkStatusRun | null = terminal
+    ? null
+    : task.status === 'running'
+      ? { status: 'running', outcome: null }
+      : task.status === 'pending'
+        ? { status: 'queued', outcome: null }
+        : null;
   const status = userWorkStatusSchema.parse(deriveUserWorkStatus({ factory: flow, ...(run ? { run } : {}) }));
   return USER_WORK_STATUSES.includes(status) ? status : 'waiting';
 }

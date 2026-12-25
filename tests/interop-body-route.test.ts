@@ -140,10 +140,26 @@ test('POST /api/v1/threads enforces threads:write scope, validates body/Idempote
 
     // Valid direct message + Idempotency-Key header -> 202 with Stripe correlation, version, and echoed idempotency headers
     const key = '8f8fad5b-d9cb-469f-a165-70867728950e'
-    const ok = await postThreads(JSON.stringify({ message: 'Start direct thread' }), { 'idempotency-key': key })
+    const loggedIds: string[] = []
+    const origLog = console.log
+    console.log = (...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].startsWith('{')) {
+        const entry = JSON.parse(args[0]) as { route?: string; requestId?: string }
+        if (entry.route === '/api/v1/threads' && entry.requestId) loggedIds.push(entry.requestId)
+      }
+      origLog(...args)
+    }
+    let ok: Response
+    try {
+      ok = await postThreads(JSON.stringify({ message: 'Start direct thread' }), { 'idempotency-key': key })
+    } finally {
+      console.log = origLog
+    }
     assert.equal(ok.status, 202)
     assert.equal(ok.headers.get('cache-control'), 'private, no-store')
-    assert.match(ok.headers.get('x-request-id') ?? '', /^req_[0-9a-f-]{36}$/i)
+    const reqId = ok.headers.get('x-request-id') ?? ''
+    assert.match(reqId, /^req_[0-9a-f-]{36}$/i)
+    assert.deepEqual(loggedIds, [reqId, reqId])
     assert.equal(ok.headers.get('x-mikka-api-version'), '1')
     assert.equal(ok.headers.get('x-mikka-api-floor'), '0')
     assert.equal(ok.headers.get('idempotency-key'), key)

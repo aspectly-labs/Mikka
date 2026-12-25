@@ -1,7 +1,6 @@
 import { noteLogUser } from '@/lib/request-log'
 import { getVercelOidcToken } from '@vercel/oidc'
-import { cloudflareCredentialToken, credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
-import { envString, runtimeEnv } from '@/lib/env/server'
+import { envString } from '@/lib/env/server'
 
 import { SKILLS_MAX_PAGE, SKILLS_PAGE_SIZE, SKILLS_SEARCH_MAX, skillsPage, skillsSearchResponseSchema, skillsUpstreamUrl } from '@/lib/skills-search'
 import { auth } from '@/lib/api-auth'
@@ -13,9 +12,10 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' }
 async function resolveSkillsSearchToken(): Promise<string> {
   const configured = envString('SKILLS_CATALOG_API_TOKEN') ?? envString('SKILLS_SH_TOKEN')
   if (configured) return configured
-  const environment = runtimeEnv()
-  if (credentialRuntimeEnvironment(environment)) {
-    return cloudflareCredentialToken(environment)
+  // Security invariant: NEVER forward Cloudflare/AWS STS workload identity JWTs
+  // (aud: sts.amazonaws.com) to external third-party https://skills.sh.
+  if (envString('CREDENTIAL_RUNTIME')) {
+    throw new Error('skills_search_identity_unavailable')
   }
   return getVercelOidcToken()
 }

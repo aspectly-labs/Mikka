@@ -59,7 +59,10 @@ export type AcceptanceMerge = { candidateId: string; status: 'merging' | 'merged
 
 /** Merge controls follow the public flow. A ledger receipt alone cannot mark a v2 task completed. */
 export function flowMergeAcceptance(input: { flow: Pick<FactoryFlow, 'stage' | 'needsYou' | 'completion'> | null; candidateId: string | null; merges: AcceptanceMerge[] }): { state: AcceptanceState; refusal?: string } {
-  if (input.flow?.stage === 'completed') return { state: input.flow.completion === 'accepted' ? 'accepted' : 'merged' }
+  if (input.flow?.stage === 'completed') {
+    if (input.flow.completion === 'answered') return { state: 'unavailable' }
+    return { state: input.flow.completion === 'accepted' ? 'accepted' : 'merged' }
+  }
   if (input.flow?.stage !== 'handoff' || input.flow.needsYou?.kind !== 'pr_review' || !input.candidateId) return { state: 'unavailable' }
   const latest = input.merges.filter(merge => merge.candidateId === input.candidateId)
     .reduce<AcceptanceMerge | undefined>((last, merge) => !last || Date.parse(merge.createdAt) >= Date.parse(last.createdAt) ? merge : last, undefined)

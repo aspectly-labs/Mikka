@@ -114,20 +114,21 @@ export async function readFactoryActivity(pool: Pool, store: Pick<ReturnType<typ
 /** Caller has already applied the canonical owner/Bot/source/issue boundary. */
 export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const flow = await readFactoryFlow(tx, task)
-  const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; cancelledAt: Instant }>(
+  const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; answeredAt: Instant; cancelledAt: Instant }>(
     `SELECT t."createdAt",transaction_timestamp() AS "observedAt",
       (SELECT min(m."finishedAt") FROM factory_merges m JOIN factory_candidates c ON c.id=m."candidateId" AND c."taskId"=m."taskId"
        WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND c.kind='repository') AS "mergedAt",
       (SELECT min(a."createdAt") FROM factory_deliverable_acceptances a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
        WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND c.kind IN ('report','deliverable')) AS "acceptedAt",
+      (SELECT max(a."finishedAt") FROM factory_attempts a WHERE a."taskId"=t.id AND a.stage='execute' AND a.status='passed') AS "answeredAt",
       (SELECT min(e."createdAt") FROM factory_events e WHERE e."taskId"=t.id
        AND e.request->'change'->>'action' IN ('cancel','revoke') AND e.result->'task'->>'id'=t.id::text
        AND e.result->'task'->>'status' IN ('cancelled','revoked')) AS "cancelledAt"
      FROM factory_tasks t WHERE t.id=$1 AND t."userId"=$2`, [task.id, task.userId])
   const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion === 'accepted' ? 'accepted'
-    : flow.completion === 'merged' ? 'merged' : null
+    : flow.completion === 'answered' ? 'answered' : flow.completion === 'merged' ? 'merged' : null
   const endedAt = iso(endedAtSource === 'cancelled' ? times.cancelledAt : endedAtSource === 'accepted' ? times.acceptedAt
-    : endedAtSource === 'merged' ? times.mergedAt : null)
+    : endedAtSource === 'answered' ? times.answeredAt : endedAtSource === 'merged' ? times.mergedAt : null)
   const observedAt = iso(times.observedAt)!
   const { rows: allAttempts } = await tx.query<AttemptRow>(`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",a.reason,
       a."runId" AS "boundRunId",r.id AS "runId",left(r.report->>'summary',4000) AS summary,left(a.output->'completion'->>'summary',4000) AS "completionSummary",

@@ -1,5 +1,5 @@
 import { factoryNextStage } from './flow'
-import { factoryFlowVersion } from './contract'
+import { factoryFlowVersion, factoryOutcome } from './contract'
 import type { PoolClient } from 'pg'
 import type { FactoryEvidence, FactoryBinding } from './contract'
 import { runCaptureEvidence } from './evidence'
@@ -12,14 +12,17 @@ const binding = (task: FactoryTask): FactoryBinding => ({ taskId: task.id, issue
 export async function completeFactoryExecution(tx: PoolClient, store: Pick<ReturnType<typeof createFactoryStore>, 'apply'>, task: FactoryTask, run: Record<string, any>): Promise<FactoryTask> {
   const userId = task.userId
   const eventId = factoryEventId('run-completion', run.id)
+  const isAnswer = factoryOutcome(task) === 'answer'
   const sha = run.report?.publish?.commit ?? ((run.agentDefinition?.readOnly || !run.remoteUrl) ? run.report?.sourceCommit : undefined);
   const repository = run.remoteUrl ?? run.repoPath;
   const deliverable = !run.remoteUrl && typeof run.repoPath === 'string' && run.repoPath.startsWith('/home/user/.mikka/bot-workspaces/');
+  const environment = run.deviceId ? `device:${run.deviceId}` : isAnswer ? 'answer' : null;
   if (
     !run.sessionId ||
     !run.report ||
-    !run.deviceId ||
+    !environment ||
     (task.stage === "execute" &&
+      !isAnswer &&
       (!repository ||
         (!deliverable && (typeof sha !== 'string' || !/^[a-f0-9]{40}$/.test(sha)))))
   ) {
@@ -30,8 +33,9 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
       {
         action: "finish",
         status: "blocked",
-        reason:
-          "Run ended without a traceable session, report or exact repository candidate; trusted recovery required",
+        reason: isAnswer
+          ? "Answer run ended without a traceable session and report; trusted recovery required"
+          : "Run ended without a traceable session, report or exact repository candidate; trusted recovery required",
         evidence: [],
         output: { runId: run.id },
       },
@@ -40,7 +44,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
     return blocked.task;
   } else {
     let current = task;
-    if (task.stage === "execute") {
+    if (task.stage === "execute" && !isAnswer) {
       const next = await store.apply(
         userId,
         binding(current),
@@ -52,7 +56,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
             sha: deliverable ? null : sha,
             ...(deliverable ? { kind: 'deliverable' as const } : run.agentDefinition?.readOnly || !run.remoteUrl ? { kind: 'report' as const } : {}),
             repository,
-            environment: `device:${run.deviceId}`,
+            environment,
             scope: `issue:${task.issueId}`,
           },
         },
@@ -66,8 +70,8 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
       runId: run.id,
       sessionId: run.sessionId,
       candidateId: current.candidateId,
-      sha: task.stage === "execute" && !deliverable ? sha : null,
-      environment: `device:${run.deviceId}`,
+      sha: task.stage === "execute" && !deliverable && !isAnswer ? sha : null,
+      environment,
       recordedAt: (run.finishedAt ?? new Date()).toISOString(),
     };
     const next = await store.apply(
@@ -77,14 +81,14 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
       {
         action: "finish",
         status: "passed",
-        reason: "Persisted completed Harness run and artifact matched",
+        reason: isAnswer ? "Persisted completed answer run and report matched" : "Persisted completed Harness run and artifact matched",
         // The report, then the screenshots and recordings the run took.
         evidence: [report, ...(await runCaptureEvidence(tx, { id: run.id, userId }, report))],
         output: { runId: run.id },
       },
       tx,
     );
-    if (next.task.status !== 'passed' || (task.stage === 'spec' && factoryFlowVersion(task) === 2)) return next.task;
+    if (next.task.status !== 'passed' || (task.stage === 'spec' && factoryFlowVersion(task) === 2 && !isAnswer)) return next.task;
     const stage = await factoryNextStage(tx, next.task);
     if (!stage) return next.task;
     const advanced = await store.apply(

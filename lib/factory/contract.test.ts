@@ -224,4 +224,111 @@ test("Warp Factory unified outcomes: answer short-circuits execute -> terminal c
   assert.equal(factoryOutcomeAllowsGitHubWrite("pull_request"), true);
   assert.equal(factoryOutcomeAllowsGitHubWrite("detect"), true);
   assert.equal(factoryOutcomeAllowsGitHubWrite("forged" as FactoryOutcome), false);
+
+  // routeSchema accepts validated optional outcome and rejects unknown outcomes; routeStage skips spec for answer.
+  const baseRoute = { issueId: randomUUID(), eventId: randomUUID(), sourceEventId: randomUUID(), rationale: 'Quick answer' };
+  const parsedAnswer = routeSchema.parse({ ...baseRoute, outcome: "answer", needsSpec: true });
+  assert.equal(parsedAnswer.outcome, "answer");
+  assert.equal(routeStage(parsedAnswer), "execute");
+  assert.equal(routeStage({ ...parsedAnswer, missingInformation: ["Need context"] }), "clarify");
+  assert.equal(routeSchema.safeParse({ ...baseRoute, outcome: "forged" }).success, false);
+});
+
+test("completeFactoryExecution completes repo-less/SHA-less answer runs without candidates or review advance, and still blocks repo-less PR runs", async () => {
+  const { completeFactoryExecution } = await import("./completed-execution");
+  const tx = { query: async () => ({ rows: [] }) } as unknown as import("pg").PoolClient;
+  const makeTask = (stage: "execute" | "spec", outcome: FactoryOutcome) => ({
+    id: randomUUID(),
+    userId: "owner-1",
+    botId: null,
+    issueId: randomUUID(),
+    workspaceId: randomUUID(),
+    scopeVersion: 1,
+    sourceEventId: randomUUID(),
+    route: { flowVersion: 2, outcome },
+    stage: stage as "clarify" | "spec" | "execute" | "review" | "approval",
+    status: "running" as "pending" | "running" | "passed" | "blocked",
+    revision: 1,
+    attemptId: randomUUID(),
+    candidateId: null,
+    reason: "test",
+  });
+  const makeStore = (initialTask: ReturnType<typeof makeTask>) => {
+    const actions: Array<{ action: string; status?: string; stage?: string }> = [];
+    let current = { ...initialTask };
+    const store = {
+      apply: async (_userId: string, _binding: unknown, _eventId: string, change: Record<string, unknown>) => {
+        actions.push({
+          action: String(change.action),
+          ...(typeof change.status === "string" ? { status: change.status } : {}),
+          ...(typeof change.stage === "string" ? { stage: change.stage } : {}),
+        });
+        current = {
+          ...current,
+          revision: current.revision + 1,
+          ...(change.action === "finish" ? { status: change.status as typeof current.status } : {}),
+          ...(change.action === "advance" ? { stage: change.stage as typeof current.stage, status: "pending" as const } : {}),
+        };
+        return { task: current, replayed: false, eventId: randomUUID() };
+      },
+    };
+    return { store, actions };
+  };
+
+  // 1. Answer execute run with NO remoteUrl, NO repoPath, NO git SHA -> passes directly with ZERO candidate & ZERO advance!
+  const answerTask = makeTask("execute", "answer");
+  const answerHarness = makeStore(answerTask);
+  const completedAnswer = await completeFactoryExecution(tx, answerHarness.store as never, answerTask as never, {
+    id: randomUUID(),
+    sessionId: "sess-answer-1",
+    report: { summary: "The answer is 42." },
+    deviceId: null,
+    remoteUrl: null,
+    repoPath: null,
+    finishedAt: new Date("2026-12-25T07:00:00Z"),
+  });
+  assert.equal(completedAnswer.stage, "execute");
+  assert.equal(completedAnswer.status, "passed");
+  assert.equal(completedAnswer.candidateId, null);
+  assert.deepEqual(answerHarness.actions, [{ action: "finish", status: "passed" }]);
+
+  // 2. Answer run missing sessionId or report -> blocks fail-closed.
+  const incompleteTask = makeTask("execute", "answer");
+  const incompleteHarness = makeStore(incompleteTask);
+  const blockedAnswer = await completeFactoryExecution(tx, incompleteHarness.store as never, incompleteTask as never, {
+    id: randomUUID(),
+    sessionId: null,
+    report: null,
+  });
+  assert.equal(blockedAnswer.status, "blocked");
+  assert.deepEqual(incompleteHarness.actions, [{ action: "finish", status: "blocked" }]);
+
+  // 3. Answer task at v2 spec short-circuits directly to execute instead of pausing on spec_review.
+  const specAnswerTask = makeTask("spec", "answer");
+  const specHarness = makeStore(specAnswerTask);
+  const advancedAnswer = await completeFactoryExecution(tx, specHarness.store as never, specAnswerTask as never, {
+    id: randomUUID(),
+    sessionId: "sess-spec-1",
+    report: { summary: "Ready to answer" },
+    finishedAt: new Date("2026-12-25T07:00:00Z"),
+  });
+  assert.equal(advancedAnswer.stage, "execute");
+  assert.deepEqual(specHarness.actions, [
+    { action: "finish", status: "passed" },
+    { action: "advance", stage: "execute" },
+  ]);
+
+  // 4. pull_request execute run without repository / 40-char SHA still blocks fail-closed.
+  const prTask = makeTask("execute", "pull_request");
+  const prHarness = makeStore(prTask);
+  const blockedPr = await completeFactoryExecution(tx, prHarness.store as never, prTask as never, {
+    id: randomUUID(),
+    sessionId: "sess-pr-1",
+    report: { summary: "No commit" },
+    deviceId: "dev-1",
+    remoteUrl: null,
+    repoPath: null,
+  });
+  assert.equal(blockedPr.status, "blocked");
+  assert.deepEqual(prHarness.actions, [{ action: "finish", status: "blocked" }]);
 });

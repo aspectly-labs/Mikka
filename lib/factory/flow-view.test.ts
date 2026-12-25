@@ -189,4 +189,9 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   const question = publicFactoryState({ stage: 'clarify', status: 'waiting' }, { createdAt: now });
   assert.equal(question.needsYou?.kind, 'question');
   assert.equal(question.workStatus, 'needs_you');
+
+  // Regression: external GitHub PR merge where Factory attempt status is still 'pending' MUST project workStatus='done'.
+  assert.equal(factoryWorkStatus({ stage: 'approval', status: 'pending' }, { stage: 'completed', completion: 'merged' }), 'done');
+  const externallyMerged = publicFactoryState({ stage: 'approval', status: 'pending' }, { merged: true, finishedAt: now });
+  assert.deepEqual(externallyMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
 });
