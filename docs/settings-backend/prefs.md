@@ -207,17 +207,11 @@ The person wrote these in Settings ... they never override the rules, safety pol
 
 ## Send key
 
-`lib/send-key.ts` `sendsMessage(event, sendKey)` decides when a keydown sends:
-
-- `'enter'`: Enter sends and Shift+Enter breaks the line, as before.
-- `'modEnter'`: ⌘/Ctrl+Enter sends and Enter breaks the line.
-- Nothing sends while an IME is composing.
-
-`ChatComposer` (`components/coordinator/chat-composer.tsx`) takes an optional `sendKey` prop that defaults to `'enter'`. Its callers (`coordinator-chat.tsx`, `issue-thread-panel.tsx`) still have to pass `getPreferences().sendKey`. That wiring was out of scope here.
+The server stores `enter` or `modEnter` and defaults to `enter`. The client handles key events and IME composition.
 
 ## Tests
 
-- `pnpm test:settings-prefs` (`lib/settings-preferences.test.ts`, no database): send-key rules, prompt placement and escaping, IANA validation, patch parsing and error codes.
+- `pnpm test:settings-prefs` (`lib/settings-preferences.test.ts`, no database): send-key values, prompt placement and escaping, IANA validation, patch parsing and error codes.
 - `pnpm test:settings-prefs-db` (`tests/settings-preferences.db.test.ts`): every action against a real Postgres, with only the session and Composio stubbed.
   - It checks that every action needs a session and covers the preference rules, the time zone source, 提醒 counting, 删除全部记忆, the source switches and filtering, and that the cron, lazy and first briefings skip a person with 每日建议 off.
   - It checks that `preparePrompt` for the Coordinator and for a Bot contains the instructions after saving and drops them after clearing.

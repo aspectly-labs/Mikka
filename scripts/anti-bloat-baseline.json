@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2385,
-    "totalProductionLines": 226707
+    "filesScanned": 2383,
+    "totalProductionLines": 226153
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -282,7 +282,6 @@
     "lib/secrets/delivery.ts": 1,
     "lib/secrets/e2b-runtime.ts": 1,
     "lib/server-info.ts": 2,
-    "lib/settings-navigation.ts": 1,
     "lib/short-title.ts": 1,
     "lib/site-search.ts": 1,
     "lib/slack/automation-notice.ts": 1,
@@ -319,7 +318,6 @@
     "lib/tracing/logs.ts": 3,
     "lib/tracing/node.ts": 4,
     "lib/tracing/spans.ts": 5,
-    "lib/ui-preferences.ts": 1,
     "lib/web-connection/auth-server.ts": 1,
     "lib/web-connection/auth.ts": 1,
     "lib/web-connection/browser.ts": 2,

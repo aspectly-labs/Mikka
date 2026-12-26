@@ -3,8 +3,6 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { officialRendererFiles } from './official-ui-tree.mjs'
 
-export const navigationModules = ['lib/settings-navigation.ts']
-
 /** file → rule → { count, reason } */
 export const navigationAllowlist = {
   'app/api/desktop/finish/route.ts': { 'navigation/history': { count: 1, reason: 'inline script in the desktop sign-in hand-off page drops its one-time token from the address' } },
@@ -32,7 +30,6 @@ function withoutComments(source) {
 }
 
 export function auditNavigation(file, source) {
-  if (navigationModules.includes(file)) return []
   const code = withoutComments(source)
   const diagnostics = []
   for (const { rule, pattern, message } of rules) {
