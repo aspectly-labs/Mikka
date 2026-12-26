@@ -7,7 +7,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { bindingSchema, FactoryError, type FactoryBinding } from "./contract";
+import { factoryBinding, bindingSchema, FactoryError, type FactoryBinding } from "./contract";
 import type { FactoryAuthorize, FactoryTask, FactoryAttempt } from "./store";
 import { digest } from "./evidence";
 import {
@@ -114,14 +114,6 @@ export interface MonitorProbeAdapter {
     health?: MonitorAudit["health"];
   }>;
 }
-const bindingFor = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
-
 // Static, trusted child program. Inputs choose neither code nor a path outside the registered root.
 const localProgram = String.raw`
 import {open,lstat,realpath} from 'node:fs/promises';
@@ -325,7 +317,7 @@ export function createMonitorProbeRecorder(
         throw new FactoryError("factoryMonitorProbeUnavailable");
       const { rows: [attempt] } = await tx.query<FactoryAttempt>("SELECT * FROM factory_attempts WHERE id=$1", [task.attemptId]);
       const eventId = factoryEventId("monitor-probe", runId);
-      const binding = bindingFor(task);
+      const binding = factoryBinding(task);
       if (attempt.output.monitorProof) {
         const prior = proofSchema.parse(attempt.output.monitorProof);
         if (prior.eventId !== eventId || digest(prior.binding) !== digest(binding) || prior.audit.publicationId !== receipt.publicationId)
@@ -387,7 +379,7 @@ export async function validatedMonitorProof(
     v = receipt.verifiedTarget;
   if (
     proof.eventId !== factoryEventId("monitor-probe", run.id) ||
-    digest(proof.binding) !== digest(bindingFor(task)) ||
+    digest(proof.binding) !== digest(factoryBinding(task)) ||
     a.publicationId !== receipt.publicationId ||
     a.approvalId !== receipt.approvalId ||
     a.candidateId !== task.candidateId ||

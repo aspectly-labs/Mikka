@@ -9,7 +9,7 @@ import { intersectRunPolicy } from '../run-assignment-policy'
 import { credentialStates, orderCandidates } from '../model-order'
 import type { OrderEntry } from '../model-order-plan'
 import { historicalFactoryCheckAssignment } from './checks'
-import { FactoryError, factoryFlowVersion } from './contract'
+import { factoryBinding, FactoryError, factoryFlowVersion } from './contract'
 import type { FrozenFactoryCheck } from './check-start-recovery'
 import type { FactoryTask } from './store'
 
@@ -105,7 +105,7 @@ export async function candidateRecheckForRecovery(tx: Query, task: FactoryTask, 
       question.originSessionId !== verify.run.sessionId ||
       ['answerId', 'answerSource', 'answerSourceEventId', 'answerFingerprint', 'answeredAt', 'answer', 'result', 'continuationRunId'].some(key => question[key] != null) ||
       (expiresAt !== null && !Number.isFinite(expiresAt)) || (question.status === 'expired' && !expired) ||
-      !isDeepStrictEqual(question.waitingBinding, { taskId: task.id, issueId: task.issueId, attemptId: task.attemptId, revision: task.revision, candidateId: task.candidateId }) ||
+      !isDeepStrictEqual(question.waitingBinding, factoryBinding(task)) ||
       verify.run.status !== 'stopped' || verify.run.stopReason !== 'asked_human' || verify.run.questionContinuation)) return null
   if (task.status === 'waiting' && !question) return null
   return { review, verify, question: question ? { id: question.id, revision: question.revision, status: question.status,
