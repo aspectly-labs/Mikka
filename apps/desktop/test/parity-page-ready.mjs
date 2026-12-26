@@ -33,13 +33,21 @@ export function observeReads(page, requirements, basePath) {
       if (requirement.path) return request.method() === 'GET' && pathname === `${basePath}${requirement.path}`
       return observedAction(request, pathname, basePath)?.action === requirement.action
     }, { timeout: 45_000 }).then(async response => {
-      assert.equal(response.ok(), true, `Read must succeed: ${requirement.path ?? requirement.action}`)
+      if (requirement.isolatedCatalogBase) {
+        assert.equal(requirement.path, '/api/skills/search')
+        assert.equal(response.url(), requirement.isolatedCatalogBase + '/api/skills/search?q=&page=0')
+        assert.equal(response.status(), 503)
+      } else assert.equal(response.ok(), true, `Read must succeed: ${requirement.path ?? requirement.action}`)
       const headers = response.headers()
       assert.ok((headers['content-type'] ?? '').includes('application/json'), 'The observed API/RPC read must return JSON')
       phase = 'body'
       assert.equal(await response.finished(), null, 'Read body must finish before capture')
       phase = 'json'
       const data = await response.json()
+      if (requirement.isolatedCatalogBase) {
+        assert.deepEqual(data, { error: 'skills_search_identity_unavailable' })
+        return { catalogUnavailable: { status: response.status(), error: data.error } }
+      }
       assert.ok(!data?.error && data?.ok !== false, 'Successful transport must contain successful application data')
       if (requirement.action) {
         const result = rpcReadResult(data)
@@ -70,9 +78,14 @@ export function observeReads(page, requirements, basePath) {
   const results = Promise.allSettled(waits)
   return async () => {
     const settled = await results
-    for (const result of settled) if (result.status === 'rejected') throw result.reason
+    const status = { linearUnavailable: false }
+    for (const result of settled) {
+      if (result.status === 'rejected') throw result.reason
+      if (result.value.linearUnavailable) status.linearUnavailable = true
+      if (result.value.catalogUnavailable) status.catalogUnavailable = result.value.catalogUnavailable
+    }
     if (waits.length) await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    return { linearUnavailable: settled.some(result => result.status === 'fulfilled' && result.value.linearUnavailable) }
+    return status
   }
 }
 

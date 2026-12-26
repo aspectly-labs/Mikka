@@ -7,6 +7,7 @@ import vm from 'node:vm'
 import { Window } from 'happy-dom'
 import { captureParityReadReceipts, parityBotReadKeys } from './parity-reads.mjs'
 import { observeReads, pageReady, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
+import { isolatedCatalogScenario, settingsReadRequirements } from './parity-settings-ready.mjs'
 import { compareImages } from './parity-images.mjs'
 
 const ids = { coordinator: 'coordinator-bot', bot: 'bot', coordinatorUser: 'c1', coordinatorReply: 'c2', botUser: 'b1', botReply: 'b2' }
@@ -161,6 +162,39 @@ test('a non-JSON RPC response is not successful completion', async () => {
   for (const headers of [{ 'content-type': 'text/x-component' }, { 'content-type': 'text/html' }]) {
     await assert.rejects(observedResponse({ browser: true, headers }).finish(), assert.AssertionError)
   }
+})
+
+test('the catalog exception needs explicit local desktop selection without an identity', () => {
+  const args = ['--isolated-no-skills-identity']
+  const local = { kind: 'isolated-ci' }
+  assert.equal(isolatedCatalogScenario([], local, 'desktop', {}), false)
+  assert.equal(isolatedCatalogScenario(args, local, 'desktop', {}), true)
+  assert.throws(() => isolatedCatalogScenario(['--other'], local, 'desktop', {}))
+  assert.throws(() => isolatedCatalogScenario(args, local, 'web-capture', {}))
+  assert.throws(() => isolatedCatalogScenario(args, { kind: 'isolated-docker' }, 'desktop', {}))
+  for (const key of ['SKILLS_CATALOG_API_TOKEN', 'SKILLS_SH_TOKEN', 'VERCEL_OIDC_TOKEN'])
+    assert.throws(() => isolatedCatalogScenario(args, local, 'desktop', { [key]: 'configured' }))
+})
+
+test('only the first empty skills search can prove the isolated missing-identity contract', async () => {
+  const base = 'http://localhost:3004/mikka'
+  const catalog = address => settingsReadRequirements('skills-mcp', { workspace: crypto.randomUUID() }, address)
+    .find(read => read.path === '/api/skills/search')
+  const error = 'skills_search_identity_unavailable'
+  const read = (requirement, { status = 503, data = { error }, query = 'q=&page=0' } = {}) =>
+    observedResponse({ requirement, path: requirement.path + '?' + query, status, json: async () => data }).finish()
+  const normal = catalog()
+  await read(normal, { status: 200, data: { data: [] } })
+  await assert.rejects(read(normal), assert.AssertionError)
+  const isolated = catalog(base)
+  assert.deepEqual((await read(isolated)).catalogUnavailable, { status: 503, error })
+  for (const mismatch of [
+    { status: 200, data: { data: [] } }, { status: 502 }, { data: { error: 'skills_search_identity_rejected' } },
+    { data: { error: 'skills_search_unavailable' } }, { data: { error, extra: true } },
+    { query: 'page=0' }, { query: 'q=other&page=0' }, { query: 'q=&page=1' }, { query: 'q=&page=0&page=0' },
+  ]) await assert.rejects(read(isolated, mismatch), assert.AssertionError)
+  await assert.rejects(read(catalog('mikka://app/mikka')), assert.AssertionError)
+  await assert.rejects(read({ ...isolated, path: '/api/skills' }), assert.AssertionError)
 })
 
 test('only the exact successful Linear unavailable payload enables its existing status message', async () => {
