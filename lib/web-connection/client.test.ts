@@ -70,8 +70,13 @@ test('a confirmed remote Workspace selection reaches every RPC/REST and survives
   await restored.fetch('/mikka/api/workspace')
   assert.equal(f.calls.at(-1)!.headers.get(WORKSPACE_SELECTION_HEADER), workspaceA)
   assert.equal(JSON.stringify([...f.storage.values]).includes(workspaceA), false, 'selection does not enter the persistent server directory')
-  await f.directory.fetch('/mikka/api/version')
-  assert.equal(f.calls.at(-1)!.headers.has(WORKSPACE_SELECTION_HEADER), false)
+  for (const path of ['/mikka/api/version', '/mikka/api/desktop/config']) {
+    await f.directory.fetch(path)
+    const request = f.calls.at(-1)!
+    assert.equal(request.url, 'https://app.aspectlylabs.com' + path)
+    assert.equal(request.headers.has(WORKSPACE_SELECTION_HEADER), false)
+    assert.equal(request.headers.has('authorization'), false)
+  }
 })
 
 test('server/account/logout transitions clear Workspace selection instead of inheriting another session preference', async () => {
