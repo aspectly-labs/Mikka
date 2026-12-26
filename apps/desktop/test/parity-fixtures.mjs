@@ -24,6 +24,7 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
     workspaceSlug: 'desktop-review', finalReply: 'The review is complete. Conversations, task details and artifacts are ready.',
     markdownToken: `mks_${randomBytes(24).toString('base64url')}`, htmlToken: `mks_${randomBytes(24).toString('base64url')}`,
   }
+  const runResource = ['agent_runs', ids.run]
   const resources = [
     ['workspaces', ids.workspace], ['workspace_members', ids.workspace],
     ['teams', ids.team], ['team_members', ids.team], ['team_issues', ids.issue],
@@ -34,7 +35,7 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
       ['coordinator_sessions', ids.peerCoordinator, scope.peer.userId],
     ] : []),
     ['issues', ids.issue], ['issue_versions', ids.version], ['devices', ids.device], ['agents', ids.agent],
-    ['threads', ids.thread], ['agent_runs', ids.run], ['run_chunks', ids.chunk],
+    ['threads', ids.thread], runResource, ['run_chunks', ids.chunk],
     ['artifacts', ids.markdown], ['artifact_versions', ids.markdownVersion], ['artifacts', ids.html], ['artifact_versions', ids.htmlVersion],
     ['artifact_shares', ids.markdownShare], ['artifact_shares', ids.htmlShare],
     ...[ids.coordinatorUser, ids.coordinatorReply, ids.botUser, ids.botReply].map(id => ['coordinator_messages', id]),
@@ -94,7 +95,8 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
   try {
     await transaction(async client => {
       const owner = scope.owner.userId
-      cleanupReads = await captureParityReadReceipts(client, owner, fixture)
+      cleanupReads = await captureParityReadReceipts(client, owner, fixture, async tx =>
+        (await scope.pool.ownedRows(tx, owner)).get(runResource[0]))
       cleanupDefaults = await captureParityReaderDefaults(client, owner, includePeerCoordinator ? scope.peer.userId : undefined)
       const users = (await client.query('SELECT id,name,email FROM public."user" WHERE id=ANY($1::text[])', [[owner, scope.peer.userId]])).rows
       if (users.length !== 2) throw new Error('PARITY_LEASE_USERS_MISSING')

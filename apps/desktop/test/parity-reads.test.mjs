@@ -71,12 +71,23 @@ test('only new receipts for the seeded owner messages and exact positions are re
   assert.deepEqual(state.deletes, [['leased-owner', 'coordinator', 'c2', 2], ['leased-owner', 'bot:bot', 'b2', 2]])
 })
 test('a thread receipt needs the seeded run and its exact observed activity', async () => {
-  const receipt = { conversationId: 'run:run', lastReadMessageId: null, lastReadPosition: 0, fixtureRun: true }
+  const receipt = { conversationId: 'run:run', lastReadMessageId: null, lastReadPosition: 0, exactRead: true, activity: ids.epoch }
   const { client, state } = fixture()
-  const clean = await captureParityReadReceipts(client, 'leased-owner', ids)
-  state.reads = [coordinator, { ...receipt, fixtureRun: false }]
+  const clean = await captureParityReadReceipts(client, 'leased-owner', ids, async tx => {
+    assert.equal(tx, client)
+    return [{ value: state.run }]
+  })
+  state.reads = [coordinator, { ...receipt, exactRead: false }]
   await assert.rejects(clean(client), /PARITY_READ_OWNERSHIP_UNPROVEN/)
   assert.deepEqual(state.deletes, [])
+  const run = { id: ids.run, userId: 'leased-owner', workspaceId: ids.workspace, thread_id: ids.thread, lastReplyAt: ids.epoch, finishedAt: ids.epoch }
+  state.reads = [coordinator, receipt]
+  for (const field of Object.keys(run)) {
+    state.run = { ...run, [field]: 'different' }
+    await assert.rejects(clean(client), /PARITY_READ_OWNERSHIP_UNPROVEN/)
+    assert.deepEqual(state.deletes, [])
+  }
+  state.run = run
   state.reads = [receipt]
   await clean(client)
   assert.deepEqual(state.deletes, [['leased-owner', 'run:run', null, 0]])
