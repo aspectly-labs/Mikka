@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
-import { addThread, createThreadStore, replyToThread } from '@/lib/rich-text/comments-model'
+import { addThread, replyToThread } from '@/lib/rich-text/comments-model'
 import { readDocumentThreads } from '@/lib/task-activity-wake'
 import { taskDiscussionEvents } from '@/lib/task-activity-timeline'
 import { sniffTaskFileMediaType, taskFileDisplayPath, taskFileDownloadPath, taskInlineFileUploadPath } from '@/lib/task-attachments/contract'
@@ -64,18 +64,16 @@ test('a reply written offline survives concurrent deletion of the only saved com
   const offline = new Y.Doc()
   Y.applyUpdate(offline, Y.encodeStateAsUpdate(server))
   const before = Y.encodeStateVector(offline)
-  const store = createThreadStore(server)
   replyToThread(offline, 'discussion-1', { id: 'reply', author: 'Bo', body: 'Reply', at: LATER })
   deleteThreadMessage(server, findThreadMessage(server, 'discussion-1', 'discussion-1-1')!, 'ann', LATER)
-  assert.equal(store.isOpen('discussion-1'), false)
+  assert.deepEqual(visibleThreadMessages(thread(server)!), [])
   Y.applyUpdate(server, Y.encodeStateAsUpdate(offline, before))
   Y.applyUpdate(offline, Y.encodeStateAsUpdate(server, Y.encodeStateVector(offline)))
   for (const peer of [server, offline]) {
     assert.deepEqual(visibleThreadMessages(thread(peer)!).map(message => [message.id, message.body]),
       [['discussion-1-1', ''], ['reply', 'Reply']])
   }
-  assert.equal(store.isOpen('discussion-1'), true)
-  store.destroy()
+  assert.equal(thread(server)!.resolved, false)
   server.destroy()
   offline.destroy()
 })

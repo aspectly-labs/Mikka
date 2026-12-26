@@ -1,7 +1,7 @@
 import * as Y from 'yjs'
 import type { JSONContent } from '@tiptap/core'
 import type { ThreadMessage, ThreadRecord } from '@/lib/task-discussion'
-import { THREADS_FIELD } from '@/lib/rich-text/comment-mark'
+import { threadMap } from '@/lib/rich-text/comments-model'
 import { isDeletedMessage, TASK_FILE_NODE, type TaskCommentAttachment } from './contract'
 
 // Edits to a task document's discussions made by the server (app/actions/task-comments.ts).
@@ -16,7 +16,7 @@ const TASK_COMMENT_ORIGIN = 'task-comment'
 export type LocatedMessage = { thread: Y.Map<unknown>; messages: Y.Array<ThreadMessage>; index: number; message: ThreadMessage }
 
 export function findThreadMessage(doc: Y.Doc, threadId: string, messageId: string): LocatedMessage | null {
-  const thread = doc.getMap<Y.Map<unknown>>(THREADS_FIELD).get(threadId)
+  const thread = threadMap(doc).get(threadId)
   if (!(thread instanceof Y.Map) || thread.get('id') !== threadId) return null
   const messages = thread.get('messages')
   if (!(messages instanceof Y.Array)) return null

@@ -1,8 +1,8 @@
 import 'server-only'
 import { serverIssueSchema } from '@/lib/issue-editor-schema-snapshot'
 import { prosemirrorJSONToYXmlFragment } from '@tiptap/y-tiptap'
-import { THREADS_FIELD } from '@/lib/rich-text/comment-mark'
-import type { ThreadMessage, ThreadRecord } from '@/lib/rich-text/comments-model'
+import { addThread, threadMap } from '@/lib/rich-text/comments-model'
+import type { ThreadMessage, ThreadRecord } from '@/lib/task-discussion'
 import type { JSONContent } from '@tiptap/core'
 import * as Y from 'yjs'
 
@@ -14,30 +14,21 @@ export function loadIssueDocument(state: string | null, content: JSONContent) {
 }
 
 export function readIssueThreads(doc: Y.Doc): ThreadRecord[] {
-  const value = doc.getMap<Y.Map<unknown>>(THREADS_FIELD).toJSON() as Record<string, ThreadRecord>
+  const value = threadMap(doc).toJSON() as Record<string, ThreadRecord>
   return Object.values(value).filter(thread => typeof thread?.id === 'string' && Array.isArray(thread.messages))
 }
 
 export function upsertThreadMessage(doc: Y.Doc, input: { threadId: string; messageId: string; author: string; authorUserId?: string; body: string; at: string }) {
-  const threads = doc.getMap<Y.Map<unknown>>(THREADS_FIELD)
-  const thread = threads.get(input.threadId)
+  const next: ThreadMessage = { id: input.messageId, author: input.author, body: input.body, at: input.at, ...(input.authorUserId ? { authorUserId: input.authorUserId } : {}) }
+  const thread = threadMap(doc).get(input.threadId)
   if (!thread) {
-    const record = new Y.Map<unknown>()
-    const messages = new Y.Array<ThreadMessage>()
-    messages.push([{ id: input.messageId, author: input.author, body: input.body, at: input.at, ...(input.authorUserId ? { authorUserId: input.authorUserId } : {}) }])
-    record.set('id', input.threadId)
-    record.set('author', input.author)
-    record.set('createdAt', input.at)
-    record.set('resolved', false)
-    record.set('messages', messages)
-    doc.transact(() => threads.set(input.threadId, record), 'discussion')
+    addThread(doc, { id: input.threadId, author: input.author, createdAt: input.at, messages: [next] }, 'discussion')
     return
   }
   const messages = thread.get('messages')
   if (!(messages instanceof Y.Array)) return
   const current = messages.toArray() as ThreadMessage[]
   const index = current.findIndex(message => message.id === input.messageId)
-  const next: ThreadMessage = { id: input.messageId, author: input.author, body: input.body, at: input.at, ...(input.authorUserId ? { authorUserId: input.authorUserId } : {}) }
   doc.transact(() => {
     if (index < 0) messages.push([next])
     else {

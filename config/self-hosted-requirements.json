@@ -1319,6 +1319,13 @@
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
   },
+  "lib/rich-text/comments-model.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Store task discussions in the Yjs threads map, preserving explicit message identifiers and assigning stable positional identifiers to new messages.",
+    "test": "lib/task-comments/document.test.ts",
+    "suite": "test:issues"
+  },
   "lib/server-only.ts": {
     "mode": "built-in",
     "environment": [],
