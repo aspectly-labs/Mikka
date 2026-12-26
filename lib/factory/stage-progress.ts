@@ -29,7 +29,7 @@ export async function syncFactoryPresentation(tx: PoolClient, task: FactoryTask)
   let body = flow.stage === 'completed' && flow.completion === 'accepted' ? messages.FactoryAcceptance.state.accepted : copy.stages[flow.stage];
   if (flow.needsYou?.kind === 'spec_review') {
     body = copy.specReady;
-    if (specArtifact) body += ` [${copy.stages.spec}](${withBasePath(workspaceLink({ artifact: specArtifact.artifactId }))})`;
+    if (specArtifact) body += ` [${copy.stages.spec}](${withBasePath(workspaceLink({ artifact: specArtifact.artifactId }, task.workspaceId ?? undefined))})`;
   }
   else if (flow.needsYou?.kind === 'question') body = copy.questionReady;
   else if (flow.needsYou?.kind === 'blocked' || flow.needsYou?.kind === 'failed') body = copy[flow.needsYou.kind].replace('{reason}', () => redactFactoryCheckText(task.reason).slice(0,500));
@@ -37,7 +37,7 @@ export async function syncFactoryPresentation(tx: PoolClient, task: FactoryTask)
     const { counts, artifactId } = flow.acceptance;
     body = copy.acceptanceCounts.replace('{passed}', String(counts.passed ?? 0)).replace('{unverified}', String(counts.unverified ?? 0));
     if (counts.failed) body += ` ${copy.failedCount.replace('{failed}', String(counts.failed))}`;
-    body += ` [${copy.acceptance}](${withBasePath(workspaceLink({ artifact: artifactId }))})`;
+    body += ` [${copy.acceptance}](${withBasePath(workspaceLink({ artifact: artifactId }, task.workspaceId ?? undefined))})`;
   }
   if (flow.pullRequest?.url && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(flow.pullRequest.url)) body += ` [PR](${flow.pullRequest.url})`;
   if (flow.stage === 'handoff' && flow.acceptance) {

@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 import { applicationPlugin } from '@mikka/frontend/scripts/application-plugin'
 import { uiFixture } from '@mikka/frontend/scripts/application-test-build'
-import { needsOfficialUi, readUi, resolveOfficialUiFile, uiExists } from '../scripts/official-ui-tree.mjs'
+import { needsOfficialUi, officialRendererFiles } from '../scripts/official-ui-tree.mjs'
 import { analyticsPath, redactReplayRequest, sanitizeAnalyticsEvent } from '../lib/analytics-policy.ts'
 import { safeLanding } from '../lib/first-touch.ts'
 import { computerAcceptancePreview, computerProductionEnabled, featureAvailability, gatedFeatureEnabled, gatedFeatures, killSwitches, proactiveFeatures, upcomingFeatures } from '../lib/feature-flags.ts'
@@ -86,7 +86,7 @@ test('sanitizing twice is sanitizing once: the desktop renderer\'s path, sanitiz
   for (const path of paths) {
     const once = analyticsPath(path)
     assert.equal(analyticsPath(once), once, path)
-    // What apps/desktop/src/renderer/analytics.ts sends, then main's own pass (apps/desktop/src/main/telemetry.ts).
+    // The analytics bridge input, then the main process pass (apps/desktop/src/main/telemetry.ts).
     for (const origin of ['mikka://app', 'https://app.aspectlylabs.com']) {
       const direct = sanitizeAnalyticsEvent({ event: '$pageview', properties: { $current_url: `${origin}${path}?q=private` } })
       const renderer = sanitizeAnalyticsEvent({ event: '$pageview', properties: { $current_url: `${origin}${analyticsPath(path)}` } })
@@ -117,7 +117,7 @@ test('automatic top-level person mutations are stripped without losing ingestion
 })
 
 test('unknown events never pass the allowlist, and an exception without a usable entry is dropped', () => {
-  for (const event of ['$autocapture', '$exception_steps', 'unknown']) {
+  for (const event of ['$autocapture', '$exception_steps', 'unknown', 'mikka_live_socket', 'mikka_live_received', 'mikka_live_skipped', 'mikka_live_read']) {
     assert.equal(sanitizeAnalyticsEvent({ event, properties: {} }), null)
   }
   for (const properties of [{}, { $exception_list: 'private' }, { $exception_list: ['private'] }, { $exception_list: [null] }]) {
@@ -296,40 +296,30 @@ test('gated features are on only when the remote flag is exactly true', () => {
 test('the 电脑 tab has its own kill switch, apart from the cloud computer rollout flag', () => {
   assert.equal(killSwitches.computerTab, 'mikka-computer-tab-off')
   assert.notEqual(killSwitches.computerTab, gatedFeatures.cloudComputer.key)
-  const desktopHook = readFileSync(new URL('../apps/desktop/src/renderer/feature-availability.ts', import.meta.url), 'utf8')
-  assert.match(desktopHook, /export function useComputerTab\(\)[\s\S]*?killSwitches\.computerTab[\s\S]*?!== true/)
-  const webHookPath = resolveOfficialUiFile([
-    'shared/hooks/use-feature-availability.ts',
-    'web/hooks/use-feature-availability.ts',
-  ])
-  if (webHookPath) {
-    const webHook = readFileSync(webHookPath, 'utf8')
-    assert.match(webHook, /export function useComputerTab\(\)[\s\S]*?killSwitches\.computerTab[\s\S]*?!== true/)
-  }
 })
 
-test('the active Vite web entry initializes PostHog and the shared application mounts its pageview tracker', async () => {
+test('the active Vite web entry initializes PostHog after idle', async () => {
   const source = path => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
-  assert.match(source('apps/frontend/src/index.ts'), /import 'mikka:frontend-runtime'[\s\S]*await import\('mikka:application'\)/)
-  // The runtime module is the same for any checkout; a stand-in one is enough to load it.
   const fixture = await uiFixture()
   try {
     const plugin = await applicationPlugin('web', { overlay: fixture.overlay() })
     const runtimeId = await plugin.resolveId('mikka:frontend-runtime')
     const entry = fileURLToPath(new URL('../apps/frontend/src/web/runtime.ts', import.meta.url))
-    for (const development of [false, true]) {
-      plugin.configResolved({ command: development ? 'serve' : 'build' })
-      const code = await plugin.load(runtimeId)
-      assert.ok(code.split('\n').includes(`import ${JSON.stringify(entry)};`))
-      assert.equal(code.includes('openui.devtools'), false)
-    }
+    assert.equal(runtimeId, entry)
+    const app = plugin.transform('boot()', fixture.overlay().application.entry)
+    assert.match(app.code, /^import 'mikka:frontend-runtime';\nboot\(\)/)
+    assert.doesNotMatch(app.code, /openui\.devtools/)
+    const desktop = await applicationPlugin('desktop', { overlay: fixture.overlay() })
+    assert.equal(desktop.transform('boot()', fixture.overlay().application.entry), undefined)
   } finally {
     await fixture.cleanup()
   }
   assert.match(source('apps/frontend/src/web/runtime.ts'), /import '@\/instrumentation-client'/)
   // PostHog starts after first paint: the runtime only schedules it, and posthog-js is never a static client import.
-  assert.match(source('instrumentation-client.ts'), /if \(posthogConfig\.token\) loadPostHogAfterIdle\(window\)/)
-  assert.match(source('lib/analytics/posthog.ts'), /import\('posthog-js'\), import\('\.\/posthog-init'\)/)
+  const startup = source('instrumentation-client.ts')
+  assert.match(startup, /if \(posthogConfig\.token\) \{\s*const start = .*import\('@\/lib\/analytics\/posthog-init'\)/)
+  assert.match(startup, /window\.requestIdleCallback\(start, \{ timeout: 3000 \}\)/)
+  assert.match(startup, /else window\.setTimeout\(start, 1\)/)
   assert.match(source('lib/analytics/posthog-init.ts'), /posthog\.init\(posthogConfig\.token/)
   assert.match(source('lib/analytics/posthog-init.ts'), /capture_pageview: false/)
   assert.match(source('lib/analytics/posthog-init.ts'), /capture_unhandled_errors: true/)
@@ -337,19 +327,10 @@ test('the active Vite web entry initializes PostHog and the shared application m
   assert.match(source('lib/analytics/posthog-init.ts'), /capture_console_errors: false/)
 })
 
-test('the official interface never imports posthog-js statically and mounts the pageview tracker', { skip: needsOfficialUi }, () => {
-  // The interface lives in the official UI checkout (canonical 4-layer and legacy core/web, decision 2026-11-24-1000-all-ui-in-hosted).
-  for (const [label, candidates] of [
-    ['components/posthog-analytics.tsx', ['components/posthog-analytics.tsx']],
-    ['hooks/use-feature-availability.ts', ['shared/hooks/use-feature-availability.ts', 'web/hooks/use-feature-availability.ts', 'hooks/use-feature-availability.ts']],
-    ['components/teams/team-form.tsx', ['features/teams/team-form.tsx', 'web/components/teams/team-form.tsx', 'components/teams/team-form.tsx']],
-    ['hooks/settings/use-team-directory.ts', ['shared/hooks/settings/use-team-directory.ts', 'features/settings/use-team-directory.ts', 'web/hooks/settings/use-team-directory.ts', 'hooks/settings/use-team-directory.ts']],
-  ]) {
-    const path = candidates.find(uiExists)
-    if (path) assert.doesNotMatch(readUi(path), /from 'posthog-js'/, label)
+test('the official interface never imports posthog-js statically', { skip: needsOfficialUi }, () => {
+  for (const file of officialRendererFiles) {
+    assert.doesNotMatch(readFileSync(file, 'utf8'), /\b(?:from|import)\s*['"]posthog-js['"]/, file)
   }
-  assert.match(readUi('renderer/app.tsx'), /<PlatformExtras \/>/)
-  assert.match(readUi('renderer/web/platform.tsx'), /posthogConfig\.token && <PostHogAnalytics \/>/)
 })
 
 test('analytics acceptance preserves the three real anonymous routes and isolated database restriction', () => {

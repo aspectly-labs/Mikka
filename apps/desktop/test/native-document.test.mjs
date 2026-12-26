@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import vm from 'node:vm'
-import { selectWorkspaceMenuItem } from './parity-page-ready.mjs'
+import { selectParityWorkspace } from './parity-page-ready.mjs'
 import { nativeLifecycleFailure, observeNativeNavigation, selectBundledServer, waitForBundledDocument } from './native-document.mjs'
 
 // Exercise the installed SDK's actual URL matcher and Frame.waitForURL branch,
@@ -164,15 +164,15 @@ const lifecycleSource = await readFile(new URL('./lifecycle.mjs', import.meta.ur
 const selectFixtureSource = lifecycleSource.match(/^async function selectFixture\(page\) \{[\s\S]*?^\}/m)?.[0]
 assert.ok(selectFixtureSource, 'exercise the actual lifecycle workspace-selection function')
 
-// Deliver the real page contract's events in a controlled order. The old
-// document is already loaded and has the seeded chat; only a *new* DCL makes
-// its successor safe to read. No application response or authority is mocked.
+// The renderer refreshes in place. Observe the response before the click even
+// when the old document already contains a visible, usable chat.
 function workspaceSelectionPage({ current = false, immediateLoad = false, clickFailure, usableFailure } = {}) {
   const events = new EventEmitter(), calls = []
   let loaded = current, rejectNavigation, usableCalls = 0, waits = 0
-  const ready = () => { loaded = true; events.emit('domcontentloaded') }
+  const ready = () => { loaded = true; events.emit('switcher') }
   const item = {
-    async getAttribute(name) { assert.equal(name, 'aria-checked'); return current ? 'true' : 'false' },
+    filter: () => item, waitFor: async () => {},
+    locator: () => ({ count: () => Number(current) }),
     async click() {
       calls.push('workspace-click')
       if (clickFailure) throw clickFailure
@@ -180,37 +180,32 @@ function workspaceSelectionPage({ current = false, immediateLoad = false, clickF
     },
   }
   const page = {
-    async waitForLoadState(state) { assert.equal(state, 'domcontentloaded') },
-    async waitForFunction(predicate) {
-      assert.equal(vm.runInNewContext('(' + predicate + ')()', { document: { documentElement: { lang: 'en' } } }), true)
-    },
-    async evaluate(read) {
-      return vm.runInNewContext('(' + read + ')()', { document: { documentElement: { lang: 'en' } } })
-    },
-    getByRole(role, options) {
-      assert.equal(options.exact, true)
-      if (role === 'button') {
-        assert.equal(options.name, 'Workspace menu')
-        return { first: () => ({ async click() { calls.push('open-menu') } }) }
-      }
-      assert.equal(role, 'menuitemradio'); assert.equal(options.name, 'Fixture workspace')
+    evaluate: async () => 'zh-CN',
+    getByTitle: () => 'Fixture workspace', getByText: text => text,
+    getByRole(role) {
+      if (role === 'button') return { click: async () => calls.push('open-menu'), and: () => ({ waitFor: async () => {} }) }
+      assert.equal(role, 'menuitem')
       return item
     },
-    waitForEvent(event, options) {
-      assert.equal(event, 'domcontentloaded'); assert.equal(options.timeout, 60_000)
-      calls.push('arm-new-document'); waits++
+    waitForResponse(predicate, options) {
+      assert.equal(options.timeout, 60_000)
+      calls.push('arm-switcher'); waits++
       const result = Promise.withResolvers()
-      const resolve = () => { events.off(event, resolve); rejectNavigation = undefined; result.resolve() }
-      events.once(event, resolve)
-      rejectNavigation = error => { events.off(event, resolve); result.reject(error) }
+      const resolve = () => {
+        rejectNavigation = undefined
+        result.resolve({ ok: () => true, json: async () => ({ currentAccountId: 'owner', workspace: { id: 'workspace' } }) })
+      }
+      events.once('switcher', resolve)
+      rejectNavigation = error => { events.off('switcher', resolve); result.reject(error) }
       return result.promise
     },
   }
   const select = vm.runInNewContext('(' + selectFixtureSource + ')', {
-    selectWorkspaceMenuItem, menuNames: { en: 'Workspace menu' }, fixtures: { fixture: { workspaceName: 'Fixture workspace' } },
+    selectParityWorkspace, scope: { owner: { userId: 'owner' } }, ownerEmail: 'owner@example.test',
+    fixtures: { fixture: { workspace: 'workspace', workspaceName: 'Fixture workspace' } },
     async usable() {
       usableCalls++; calls.push('usable')
-      if (!loaded) throw new Error('page.evaluate: Execution context was destroyed, most likely because of a navigation')
+      if (!loaded) throw new Error('STALE_WORKSPACE')
       if (usableFailure) throw usableFailure
     },
   })
@@ -218,26 +213,26 @@ function workspaceSelectionPage({ current = false, immediateLoad = false, clickF
     run: () => select(page), ready, calls,
     rejectNavigation: error => rejectNavigation?.(error),
     get usableCalls() { return usableCalls }, get waits() { return waits },
-    get listeners() { return events.listenerCount('domcontentloaded') },
+    get listeners() { return events.listenerCount('switcher') },
   }
 }
 
-test('workspace selection waits for its new document before reading the old ready chat', async () => {
+test('workspace selection waits for the switcher before reading the old ready chat', async () => {
   const state = workspaceSelectionPage()
   const pending = state.run().then(value => ({ value }), error => ({ error }))
   await new Promise(setImmediate)
-  assert.equal(state.usableCalls, 0, 'old chat readiness cannot race the requested full-document navigation')
+  assert.equal(state.usableCalls, 0, 'old chat readiness cannot race the requested workspace refresh')
   assert.equal(state.waits, 1)
-  assert.ok(state.calls.indexOf('arm-new-document') < state.calls.indexOf('workspace-click'))
+  assert.ok(state.calls.indexOf('arm-switcher') < state.calls.indexOf('workspace-click'))
   state.ready()
-  assert.deepEqual(await pending, { value: 'en' })
+  assert.deepEqual(await pending, { value: 'zh-CN' })
   assert.equal(state.usableCalls, 1)
   assert.equal(state.listeners, 0)
 })
 
-test('selecting the current workspace does not wait for a nonexistent new document', async () => {
+test('selecting the current workspace does not wait for a nonexistent refresh', async () => {
   const state = workspaceSelectionPage({ current: true })
-  assert.equal(await state.run(), 'en')
+  assert.equal(await state.run(), 'zh-CN')
   assert.equal(state.waits, 0)
   assert.equal(state.usableCalls, 1)
   assert.equal(state.listeners, 0)
@@ -269,7 +264,7 @@ test('workspace selection keeps the original event timeout and page-close failur
   })
 })
 
-test('a document arriving during the click still runs the unchanged viewport and usable checks', async () => {
+test('a switcher response arriving during the click still runs the unchanged viewport and usable checks', async () => {
   const failure = new assert.AssertionError({ message: 'Native renderer layout mismatch' })
   const state = workspaceSelectionPage({ immediateLoad: true, usableFailure: failure })
   await assert.rejects(state.run(), error => error === failure)
@@ -305,7 +300,7 @@ function serverSelectionPage({ initialServer = builtInServer, deliveredServer = 
   }
   const on = page.on
   page.on = function (event, listener) {
-    if (event === 'domcontentloaded') calls.push('arm-new-document')
+    if (event === 'domcontentloaded') calls.push('arm-switcher')
     return on.call(this, event, listener)
   }
   const main = { _page: page, _parentFrame: null, _loadStates: new Set(oldDocumentLoading ? [] : ['domcontentloaded']), _eventEmitter: new EventEmitter() }
@@ -353,7 +348,7 @@ test('server selection waits for a new main document after a destroyed evaluate 
     () => { settled = true; return { passed: true } }, error => { settled = true; return { error } },
   )
   await new Promise(setImmediate)
-  assert.deepEqual(state.calls, ['current-domcontentloaded', 'arm-new-document', 'select'])
+  assert.deepEqual(state.calls, ['current-domcontentloaded', 'arm-switcher', 'select'])
   assert.deepEqual(state.selected, [selectedServer])
   assert.equal(settled, false); assert.equal(state.reads, 0)
   state.loaded({ childFrame: true })
@@ -369,7 +364,7 @@ test('returning to the built-in server accepts a target document arriving before
     immediateDocument: true, transportFailure: selectionContextError() })
   await selectBundledServer(state.page, null, builtInServer, { timeout: 137 })
   assert.deepEqual(state.selected, [null])
-  assert.deepEqual(state.calls, ['current-domcontentloaded', 'arm-new-document', 'select', 'read-target'])
+  assert.deepEqual(state.calls, ['current-domcontentloaded', 'arm-switcher', 'select', 'read-target'])
   assert.equal(state.listeners, 0)
 })
 

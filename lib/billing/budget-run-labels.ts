@@ -2,7 +2,7 @@ import 'server-only'
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { ApiSession } from '@/lib/api-auth'
-import { db, pool } from '@/lib/db'
+import { db } from '@/lib/db'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { issueVisibility } from '@/lib/issue-visibility'
 import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
@@ -15,10 +15,6 @@ const run = alias(agentRuns, 'r')
 /** A Run budget names its exact execution. A stored title alone may be shared by every retry. */
 export async function readBudgetRunLabels(reader: ApiSession['user'], scope: BillingScope, workspaceId: string) {
   return withBudgetLabelScope(reader, scope, workspaceId, async () => {
-    const { rows: [metadata] } = await pool.query<{ available: boolean }>(
-      "select to_regclass('resource_access_policies') is not null available",
-    )
-    if (!metadata?.available) return []
     const visibility = await issueVisibility(reader, false, workspaceId)
     if (!visibility.workspaceIds.includes(workspaceId)) return []
     const rows = await db.select({ id: run.id, name: run.title, createdAt: run.createdAt }).from(run)

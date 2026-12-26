@@ -86,20 +86,24 @@ test('promotion workflow parses cleanly as YAML with four isolated jobs and stri
 
   const probeSteps = parsed.jobs['verify-overlay-pairing'].steps
   const pullIdx = probeSteps.findIndex(step => /Pull digest-pinned sandbox image/i.test(step.name ?? ''))
-  const scrubIdx = probeSteps.findIndex(step => /Scrub App credentials/i.test(step.name ?? ''))
+  assert.deepEqual(parsed.jobs['verify-overlay-pairing'].permissions, { contents: 'read' })
+  assert.doesNotMatch(JSON.stringify(probeSteps), /Infisical|create-github-app-token|OVERLAY_TOKEN/)
+  assert.match(planEval.run, /integration-promotion-probe\.mjs check-frontend/)
+  assert.equal(planEval.env.UI_OWNER, 'aspectly-labs')
   const mirrorIdx = probeSteps.findIndex(step => /Fetch candidate overlay commits into local bare mirror/i.test(step.name ?? ''))
   const installIdx = probeSteps.findIndex(step => /Install public workspace/i.test(step.name ?? ''))
   const probeIdx = probeSteps.findIndex(step => step.id === 'probe')
   const cleanupStep = probeSteps.find(step => step.if === 'always()')
-  assert.ok(pullIdx > 0 && scrubIdx > pullIdx && mirrorIdx > scrubIdx && installIdx > mirrorIdx && probeIdx > installIdx)
+  assert.ok(pullIdx > 0 && mirrorIdx > pullIdx && installIdx > mirrorIdx && probeIdx > installIdx)
   assert.ok(cleanupStep && /rm -rf integration\/\.hosted-ui/.test(cleanupStep.run ?? ''))
+  assert.equal(probeSteps[mirrorIdx].env.UI_REPO, 'aspectly-labs/Mikka-frontend')
   assert.match(probeSteps[mirrorIdx].run, /--depth=1 --update-shallow .*\$\{sha\}:refs\/candidates\/\$\{sha\}/)
   assert.match(probeSteps[installIdx].run, /pnpm --dir integration install --frozen-lockfile --ignore-scripts/)
   assert.match(probeSteps[installIdx].run, /pnpm --dir main install --frozen-lockfile --ignore-scripts/)
   assert.match(probeSteps[probeIdx].run, /git init --quiet "\$overlay_dir"/)
   assert.match(probeSteps[probeIdx].run, /fetch --quiet --no-tags --depth=1 --update-shallow "\$RUNNER_TEMP\/overlay-mirror\.git" "refs\/candidates\/\$\{sha\}"/)
   assert.match(probeSteps[probeIdx].run, /test "\$\(git -C "\$overlay_dir" rev-parse HEAD\)" = "\$sha"/)
-  assert.match(probeSteps[probeIdx].run, /--prod --ignore-scripts/)
+  assert.match(probeSteps[probeIdx].run, /--frozen-lockfile --ignore-scripts --ignore-pnpmfile/)
   assert.match(probeSteps[probeIdx].run, /--integration-dir "\$GITHUB_WORKSPACE\/integration"/)
   assert.match(probeSteps[probeIdx].run, /--main-dir "\$GITHUB_WORKSPACE\/main"/)
   assert.match(probeSteps[probeIdx].run, /--docker-image "\$PROBE_DOCKER_IMAGE"/)
@@ -188,11 +192,11 @@ test('parseDeployBuildInputs enforces strict version=1 and 40-char lowercase ove
 
 test('diffOverlayTypeErrors ignores baseline main errors, catches new breaks, and emits zero private paths', () => {
   const mainOutput = [
-    '/tmp/w/.hosted-ui/core/renderer/app.tsx(79,49): error TS2322: pre-existing type mismatch',
+    '/tmp/w/.hosted-ui/apps/web/src/main.tsx(79,49): error TS2322: pre-existing type mismatch',
     'lib/unrelated.ts(10,1): error TS2304: outside overlay',
   ].join('\n')
   const integrationOutput = [
-    '/tmp/w/.hosted-ui/core/renderer/app.tsx(79,49): error TS2322: pre-existing type mismatch',
+    '/tmp/w/.hosted-ui/apps/web/src/main.tsx(79,49): error TS2322: pre-existing type mismatch',
     '/tmp/w/.hosted-ui/slots/model-picker.tsx(94,128): error TS2339: Property featured does not exist',
     '/tmp/w/.hosted-ui/web/components/workspace/issue-editor.tsx(9,40): error TS2307: Cannot find module',
   ].join('\n')
@@ -316,9 +320,9 @@ test('selectPairingCandidates prioritizes pinned overlay and adds coordinated Re
     )
   }
 
-  assert.equal(hasPassingUiPolicyCheck([{ name: 'Cloudflare UI Policy', status: 'completed', conclusion: 'success' }]), true)
-  assert.equal(hasPassingUiPolicyCheck([{ name: 'Cloudflare UI Policy', status: 'completed', conclusion: 'failure' }]), false)
-  assert.equal(hasPassingUiPolicyCheck([{ name: 'Other check', status: 'completed', conclusion: 'success' }]), false)
+  assert.equal(hasPassingUiPolicyCheck([{ name: 'frontend-required', app: { slug: 'github-actions' }, status: 'completed', conclusion: 'success' }]), true)
+  assert.equal(hasPassingUiPolicyCheck([{ name: 'frontend-required', app: { slug: 'github-actions' }, status: 'completed', conclusion: 'failure' }]), false)
+  assert.equal(hasPassingUiPolicyCheck([{ name: 'frontend-required', status: 'completed', conclusion: 'success' }]), false)
 })
 
 test('evaluatePromotionGate requires approved pinned_overlay by default and formats dry-run notes accurately', () => {
@@ -493,12 +497,20 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
   try {
     const intDir = join(root, 'integration')
     const mainDir = join(root, 'main')
-    const writeFixture = (dir, tsrsErrors) => {
+    const frontendReads = [
+      'coordinator.syncCoordinatorChat',
+      'issues.listWorkspaceTaskPage',
+      'task-runs.listConversations',
+      'issues.getIssue',
+      'agents.getIssueThread',
+      'agents.getOlderIssueThread',
+    ]
+    const writeFixture = (dir, tscErrors, reads = frontendReads) => {
       mkdirSync(join(dir, 'apps/frontend/scripts'), { recursive: true })
       mkdirSync(join(dir, 'apps/frontend/dist/web'), { recursive: true })
       mkdirSync(join(dir, 'scripts/acceptance'), { recursive: true })
       mkdirSync(join(dir, 'scripts/release'), { recursive: true })
-      mkdirSync(join(dir, 'node_modules/.bin'), { recursive: true })
+      mkdirSync(join(dir, '.hosted-ui/node_modules/.bin'), { recursive: true })
       mkdirSync(join(dir, 'node_modules/tsx'), { recursive: true })
       mkdirSync(join(dir, '.hosted-ui'), { recursive: true })
       writeFileSync(join(dir, 'node_modules/tsx/package.json'), '{"name":"tsx","type":"module","exports":"./index.mjs"}\n')
@@ -507,33 +519,28 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
       writeFileSync(join(dir, 'apps/frontend/scripts/build.mjs'), `
         import { writeFileSync } from 'node:fs'
         if (process.env.GITHUB_STEP_SUMMARY || process.env.GH_TOKEN) process.exit(99)
-        const usedActions = [
-          'coordinator.syncCoordinatorChat',
-          'issues.syncIssueList',
-          'task-runs.syncThreadList',
-          'issues.pollIssue',
-          'issues.pollIssueActivityPage',
-          'issues.loadEarlierIssueActivity',
-        ]
+        writeFileSync('public-build', process.env.MIKKA_PUBLIC_BUILD ?? '')
+        const usedActions = ${JSON.stringify(reads)}
+        const modules = {}
+        for (const action of usedActions) {
+          const [name, method] = action.split('.')
+          ;(modules[name] ??= []).push(method)
+        }
         writeFileSync('apps/frontend/dist/web/renderer-manifest.json', JSON.stringify({
           version: 1,
           target: 'web',
           rendererBuild: 'a'.repeat(64),
           usedActions,
-          modules: {
-            coordinator: ['syncCoordinatorChat'],
-            issues: ['syncIssueList', 'pollIssue', 'pollIssueActivityPage', 'loadEarlierIssueActivity'],
-            'task-runs': ['syncThreadList'],
-          },
+          modules,
         }))
       `)
       writeFileSync(join(dir, 'scripts/release/hosted-ui.mjs'), 'process.exit(0)\n')
-      const tsrsPath = join(dir, 'node_modules/.bin/tsrs')
-      writeFileSync(tsrsPath, `#!/usr/bin/env node\nconsole.log(${JSON.stringify(tsrsErrors.join('\n'))})\nprocess.exit(${tsrsErrors.length ? 1 : 0})\n`)
-      chmodSync(tsrsPath, 0o755)
+      const tscPath = join(dir, '.hosted-ui/node_modules/.bin/tsc')
+      writeFileSync(tscPath, `#!/usr/bin/env node\nif (!process.argv.at(-1).endsWith('apps/web/tsconfig.json')) process.exit(0)\nconsole.log(${JSON.stringify(tscErrors.join('\n'))})\nprocess.exit(${tscErrors.length ? 1 : 0})\n`)
+      chmodSync(tscPath, 0o755)
     }
 
-    const baselineErr = `${join(intDir, '.hosted-ui/core/renderer/app.tsx')}(79,49): error TS2322: pre-existing`
+    const baselineErr = `${join(intDir, '.hosted-ui/apps/web/src/main.tsx')}(79,49): error TS2322: pre-existing`
     writeFixture(mainDir, [baselineErr.replace(intDir, mainDir)])
     writeFixture(intDir, [baselineErr])
 
@@ -554,6 +561,17 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
       newTypeErrorCount: 0,
       newErrorCodes: [],
     })
+
+    const release = () => verifyPairingInWorkspace({ integrationDir: intDir, sourceCommit: SHA2, overlaySha: SHA, mode: 'release' })
+    assert.equal(release().compatible, false, 'a release cannot subtract its own type errors')
+    writeFixture(intDir, [])
+    assert.equal(release().compatible, true)
+    assert.equal(readFileSync(join(intDir, 'public-build'), 'utf8'), SHA2)
+
+    writeFixture(intDir, [], frontendReads.slice(0, -1))
+    const incomplete = verifyPairingInWorkspace({ integrationDir: intDir, mainDir, overlaySha: SHA, mode: 'pinned_overlay' })
+    assert.equal(incomplete.actionContractOk, false)
+    assert.equal(incomplete.compatible, false)
 
     // Now add a brand-new integration TS error in a private overlay path and verify fail-closed + zero leakage.
     writeFixture(intDir, [

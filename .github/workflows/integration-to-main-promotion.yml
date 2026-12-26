@@ -16,7 +16,6 @@ concurrency:
 
 env:
   MIKKA_PRIVATE_GITHUB_OWNER: ${{ vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324' }}
-  MIKKA_HOSTED_UI_GITHUB_OWNER: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER }}
   PROBE_DOCKER_IMAGE: node:24.22.1-trixie@sha256:f1e034976f948cf212ef1f659c12e5dd58ac7eab947831813e81a62401ca38be
 
 jobs:
@@ -152,8 +151,8 @@ jobs:
         with:
           app-id: ${{ env.GITHUB_APP_ID }}
           private-key: ${{ env.GITHUB_APP_PRIVATE_KEY }}
-          owner: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || (vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'alexj11324' && 'alexj11324' || (vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324')) }}
-          repositories: mikka-hosted-ui
+          owner: aspectly-labs
+          repositories: Mikka-frontend
           permission-contents: read
           permission-checks: read
           permission-pull-requests: read
@@ -170,7 +169,7 @@ jobs:
           OPS_READ_TOKEN: ${{ steps.ops-token.outputs.token }}
           OVERLAY_META_TOKEN: ${{ steps.overlay-meta-token.outputs.token }}
           OPS_REPO: ${{ format('{0}/mikka-cloud', vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324') }}
-          UI_OWNER: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || (vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'alexj11324' && 'alexj11324' || (vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324')) }}
+          UI_OWNER: aspectly-labs
           PROMOTE_FREEZE: ${{ vars.MIKKA_INTEGRATION_PROMOTE_FREEZE }}
           SKIP_OVERLAY_PROBE: ${{ vars.MIKKA_INTEGRATION_SKIP_OVERLAY_PROBE }}
           ALLOW_COORDINATED_UNPINNED: ${{ vars.MIKKA_INTEGRATION_ALLOW_COORDINATED_UNPINNED_PROMOTE }}
@@ -430,7 +429,7 @@ jobs:
           fi
 
           # Read current pinned overlaySource from mikka-cloud/main and check if a coordinated
-          # Ready integration PR exists on mikka-hosted-ui (metadata only; never logs private paths).
+          # Ready integration PR exists on Mikka-frontend (metadata only; never logs private paths).
           pinned_overlay_sha=""
           pinned_overlay_short="unavailable"
           if ops_b64=$(GH_TOKEN="$OPS_READ_TOKEN" gh api "repos/${OPS_REPO}/contents/docs/operations/releases/deploy-build-inputs.json?ref=main" --jq '.content' 2>/dev/null); then
@@ -442,7 +441,7 @@ jobs:
             rm -f "$RUNNER_TEMP/deploy-build-inputs.json"
           fi
 
-          ui_repo="${UI_OWNER}/mikka-hosted-ui"
+          ui_repo="${UI_OWNER}/Mikka-frontend"
           hosted_ui_pr_json="null"
           hosted_ui_child_count=0
           hosted_ui_policy_ok="false"
@@ -457,9 +456,7 @@ jobs:
               ui_child_b=$(GH_TOKEN="$OVERLAY_META_TOKEN" gh api --paginate --slurp "repos/${ui_repo}/pulls?state=open&base=claude%2Ffunny-cannon-llofk8&per_page=100" 2>/dev/null | jq -r '[flatten[] | select(.draft | not)] | length' || echo 1)
               hosted_ui_child_count=$((ui_child_a + ui_child_b))
               if ui_checks=$(GH_TOKEN="$OVERLAY_META_TOKEN" gh api --paginate --slurp "repos/${ui_repo}/commits/${ui_pr_sha}/check-runs?per_page=100" 2>/dev/null | jq -c '[.[].check_runs[]]'); then
-                if jq -e 'any(.[]; (.name == "Cloudflare UI Policy" or .name == "UI policy") and .status == "completed" and .conclusion == "success")' <<< "$ui_checks" >/dev/null 2>&1; then
-                  hosted_ui_policy_ok="true"
-                fi
+                hosted_ui_policy_ok=$(node scripts/ci/integration-promotion-probe.mjs check-frontend <<< "$ui_checks")
               fi
               hosted_ui_pr_json=$(jq -nc --argjson number "$ui_pr_num" --arg baseRef "$ui_pr_base" --arg headSha "$ui_pr_sha" --argjson draft "$ui_pr_draft" '{number:$number,baseRef:$baseRef,headSha:$headSha,draft:$draft}')
               hosted_ui_status="UI PR #${ui_pr_num} (draft=${ui_pr_draft}, policy_ok=${hosted_ui_policy_ok}, open_ui_children=${hosted_ui_child_count})"
@@ -864,7 +861,6 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      id-token: write
     outputs:
       compatible: ${{ steps.probe.outputs.compatible }}
       mode: ${{ steps.probe.outputs.mode }}
@@ -899,7 +895,7 @@ jobs:
         run: |
           node .trusted-probe/scripts/release/zero-install-protocol.mjs
 
-      - name: Pull digest-pinned sandbox image (Node 24 + Git) before fetching private UI overlay
+      - name: Pull digest-pinned sandbox image (Node 24 + Git) before fetching the frontend
         run: docker pull --quiet "$PROBE_DOCKER_IMAGE"
 
       - name: Check out Mikka integration head into isolated integration/ directory
@@ -920,89 +916,29 @@ jobs:
         with:
           version: 10.34.3
 
-      - name: Select the source App before credential access
-        id: source-app
-        env:
-          SOURCE_OWNER: ${{ vars.MIKKA_PRIVATE_GITHUB_OWNER || 'alexj11324' }}
-          ORG_SECRET_PATH: ${{ vars.MIKKA_ORG_GITHUB_SECRET_PATH }}
-        run: |
-          node --input-type=module <<'JS'
-          import { appendFileSync } from 'node:fs'
-          const owner = process.env.SOURCE_OWNER
-          if (!['alexj11324', 'aspectly-labs'].includes(owner)) throw Error('CI_SOURCE_APP_OWNER_REQUIRED')
-          const path = owner === 'aspectly-labs' ? process.env.ORG_SECRET_PATH?.trim() : '/github'
-          if (!path || /[\r\n]/.test(path)) throw Error('CI_SOURCE_APP_SECRET_PATH_REQUIRED')
-          appendFileSync(process.env.GITHUB_OUTPUT, `owner=${owner}\nsecret-path=${path}\napp-id=${owner === 'aspectly-labs' ? '5853576' : '4840908'}\n`)
-          JS
-
-      - name: Read the existing source App id
-        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
-        with:
-          method: oidc
-          identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac
-          oidc-audience: mikka-infisical
-          project-id: 89850d6a-f020-4936-863e-df77380dfe40
-          env-slug: prod
-          secret-path: ${{ steps.source-app.outputs.secret-path }}
-          secret-name: GITHUB_APP_ID
-          recursive: false
-          include-imports: false
-
-      - name: Read the existing source App private key
-        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
-        with:
-          method: oidc
-          identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac
-          oidc-audience: mikka-infisical
-          project-id: 89850d6a-f020-4936-863e-df77380dfe40
-          env-slug: prod
-          secret-path: ${{ steps.source-app.outputs.secret-path }}
-          secret-name: GITHUB_APP_PRIVATE_KEY
-          recursive: false
-          include-imports: false
-
-      - name: Verify the selected source App
-        env:
-          EXPECTED_SOURCE_APP_ID: ${{ steps.source-app.outputs.app-id }}
-        run: node -e 'if (!process.env.EXPECTED_SOURCE_APP_ID || process.env.GITHUB_APP_ID !== process.env.EXPECTED_SOURCE_APP_ID) throw Error("CI_SOURCE_APP_ID_MISMATCH")'
-
-      - name: Mint short-lived read-only overlay checkout token
-        id: overlay-token
-        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
-        with:
-          app-id: ${{ env.GITHUB_APP_ID }}
-          private-key: ${{ env.GITHUB_APP_PRIVATE_KEY }}
-          owner: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || (vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'alexj11324' && 'alexj11324' || (vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324')) }}
-          repositories: mikka-hosted-ui
-          permission-contents: read
-
-      - name: Scrub App credentials before fetching overlay or installing dependencies
-        run: |
-          echo 'GITHUB_APP_ID=' >> "$GITHUB_ENV"
-          echo 'GITHUB_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
-
       - name: Fetch candidate overlay commits into local bare mirror (never persisted)
         env:
-          OVERLAY_TOKEN: ${{ steps.overlay-token.outputs.token }}
-          UI_REPO: ${{ format('{0}/mikka-hosted-ui', vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || (vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'alexj11324' && 'alexj11324' || (vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324'))) }}
+          UI_REPO: aspectly-labs/Mikka-frontend
           CANDIDATES_JSON: ${{ needs.plan.outputs.candidates_json }}
         run: |
           set -euo pipefail
           git init --quiet --bare "$RUNNER_TEMP/overlay-mirror.git"
-          auth_header=$(printf 'x-access-token:%s' "$OVERLAY_TOKEN" | base64 -w 0)
           while IFS= read -r sha; do
             [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
-            git -C "$RUNNER_TEMP/overlay-mirror.git" -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" \
-              fetch --quiet --no-tags --depth=1 --update-shallow "https://github.com/${UI_REPO}.git" "${sha}:refs/candidates/${sha}"
+            git -C "$RUNNER_TEMP/overlay-mirror.git" \
+              fetch --quiet --no-tags --depth=1 --update-shallow "https://github.com/${UI_REPO}.git" "${sha}:refs/candidates/${sha}" 2>/dev/null || {
+                echo "::error::Selected frontend revision unavailable"
+                exit 1
+              }
           done < <(jq -r '.[].sha' <<< "$CANDIDATES_JSON")
 
       - name: Install public workspace dependencies for integration and main without lifecycle scripts
         run: |
           set -euo pipefail
           env -u GITHUB_APP_ID -u GITHUB_APP_PRIVATE_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
-            pnpm --dir integration install --frozen-lockfile --ignore-scripts
+            pnpm --dir integration install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
           env -u GITHUB_APP_ID -u GITHUB_APP_PRIVATE_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
-            pnpm --dir main install --frozen-lockfile --ignore-scripts
+            pnpm --dir main install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
 
       - name: Probe candidate overlays in network-isolated sandbox (public-safe output only)
         id: probe
@@ -1027,9 +963,9 @@ jobs:
             git -C "$overlay_dir" -c core.hooksPath=/dev/null fetch --quiet --no-tags --depth=1 --update-shallow "$RUNNER_TEMP/overlay-mirror.git" "refs/candidates/${sha}"
             git -C "$overlay_dir" -c core.hooksPath=/dev/null checkout --quiet --detach FETCH_HEAD
             test "$(git -C "$overlay_dir" rev-parse HEAD)" = "$sha"
-            # Match official service-build-ci.mjs (--prod --ignore-scripts --frozen-lockfile).
+            # The renderer uses the full frontend workspace, including build dependencies.
             if ! env -u GITHUB_APP_ID -u GITHUB_APP_PRIVATE_KEY -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
-              pnpm --dir "$overlay_dir" install --frozen-lockfile --ignore-workspace --prod --ignore-scripts >/dev/null 2>&1; then
+              pnpm --dir "$overlay_dir" install --frozen-lockfile --ignore-scripts --ignore-pnpmfile >/dev/null 2>&1; then
               summaries+=("${mode}@${short_sha}: compatible=false (overlay_install_failed)")
               continue
             fi
@@ -1068,7 +1004,7 @@ jobs:
             echo "summary=$joined_summary"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Remove unpacked private overlay and build output
+      - name: Remove unpacked frontend and build output
         if: always()
         run: rm -rf integration/.hosted-ui integration/apps/frontend/dist main/.hosted-ui "$RUNNER_TEMP/overlay-mirror.git"
 

@@ -14,11 +14,11 @@ import {
 import type { FactoryBinding } from "./contract";
 import { factoryCheckRecoverySchema } from "./check-recovery-schema";
 import { factoryEventId } from "./event-id";
+import { digest as factoryCheckObservationDigest } from "./evidence";
 import { factoryBinding } from "./dispatch";
 import { redactFactoryCheckText } from "./checks";
 import {
   readFactoryCheckFailure,
-  factoryCheckObservationDigest,
   checkFactoryRecoveryBudget,
   recoveryFail as fail,
 } from "./check-recovery-evidence";

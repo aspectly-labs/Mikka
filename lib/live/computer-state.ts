@@ -15,35 +15,29 @@ export async function computerLiveTargets(database: Database, workspaceDatabase:
       AND ($2::text IS NULL OR "ownerId"=$2) AND ($3::uuid IS NULL OR "workspaceId"=$3)`,
     [target.botId ?? null, target.ownerId ?? null, target.workspaceId ?? null],
   )
-  const groups = new Map<string, { scope: LiveScope; events: LiveInvalidation[] }>()
-  for (const row of rows) {
-    const key = `${row.ownerId}:${row.workspaceId}`
-    let group = groups.get(key)
-    if (!group) {
-      const member = await workspaceDatabase.query(
-        'SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status=\'active\'',
-        [row.workspaceId, row.ownerId],
-      )
-      if (!member.rowCount) continue
-      group = { scope: { ownerId: row.ownerId, workspaceId: row.workspaceId }, events: [] }
-      groups.set(key, group)
-    }
-    group.events.push({ kind: 'computer_state', id: row.id })
-  }
-  return [...groups.values()]
+  if (!rows.length) return []
+  const key = ({ ownerId, workspaceId }: LiveScope) => `${ownerId}:${workspaceId}`
+  const groups = Map.groupBy(rows, key)
+  const scopes = Array.from(groups.values(), ([{ ownerId, workspaceId }]) => ({ ownerId, workspaceId }))
+  const { rows: members } = await workspaceDatabase.query<LiveScope>(
+    `SELECT s.* FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
+     JOIN mikka_workspace_members m ON m."workspaceId"=s."workspaceId" AND m."userId"=s."ownerId" AND m.status='active'`,
+    [JSON.stringify(scopes)],
+  )
+  const active = new Set(members.map(key))
+  return scopes.filter(scope => active.has(key(scope))).map(scope => ({
+    scope, events: groups.get(key(scope))!.map(({ id }): LiveInvalidation => ({ kind: 'computer_state', id })),
+  }))
 }
 
 async function sender(database: Database, target: Target) {
   const { scheduleLive, sendLiveInvalidations } = await import('./notify')
   return () => scheduleLive(async () => {
-    const { withoutDatabaseClient } = await import('../db/request-scope')
     const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const groups = await computerLiveTargets(database, workspacePool, target)
-      for (const { scope, events } of groups) {
-        for (let offset = 0; offset < events.length; offset += 16) await sendLiveInvalidations(scope, events.slice(offset, offset + 16))
-      }
-    })
+    const groups = await computerLiveTargets(database, workspacePool, target)
+    for (const { scope, events } of groups) {
+      for (let offset = 0; offset < events.length; offset += 16) await sendLiveInvalidations(scope, events.slice(offset, offset + 16))
+    }
   })
 }
 

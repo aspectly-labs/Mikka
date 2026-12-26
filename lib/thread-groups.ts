@@ -56,18 +56,6 @@ export function nextReply(stored: StoredReply, chunks: readonly Record<string, u
   return { lastReply: Array.from(update.text).slice(0, LAST_REPLY_CHARS).join(''), lastReplyPart: update.part }
 }
 
-/** A thread's last activity, whether it was a reply or a status update. */
-export function lastActivity(thread: { lastReplyAt?: string | null; updatedAt: string }) {
-  return thread.lastReplyAt && thread.lastReplyAt > thread.updatedAt ? thread.lastReplyAt : thread.updatedAt
-}
-
-/** How a row says when: 刚刚 under a minute, 昨天 for the calendar day before, else a relative time. */
-export function activityLabel(at: Date, now: Date): 'justNow' | 'yesterday' | 'relative' {
-  if (now.getTime() - at.getTime() < 60_000) return 'justNow'
-  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
-  return at.getFullYear() === yesterday.getFullYear() && at.getMonth() === yesterday.getMonth() && at.getDate() === yesterday.getDate() ? 'yesterday' : 'relative'
-}
-
 export type ThreadGroup = 'running' | 'blocked' | 'waiting' | 'idle' | 'resolved'
 /** The order everywhere: 等待你 → 进行中 → 受阻 → 空闲 → 已解决; what needs the person comes first (R-52). */
 export const THREAD_GROUPS: readonly ThreadGroup[] = ['waiting', 'running', 'blocked', 'idle', 'resolved']
@@ -138,7 +126,6 @@ export function groupThreads<T extends GroupedThread>(threads: readonly T[], iss
 }
 
 export type PrGroup = 'review' | 'running' | 'merged'
-export const PR_GROUPS: readonly PrGroup[] = ['review', 'running', 'merged']
 
 /** `state` is GitHub's, for the row's PR icon (R-34: never colour alone). */
 export type PullRequestRow = { url: string; number: number; issueId: string; group: PrGroup; state: Exclude<PrLink['state'], 'closed'> }
@@ -167,21 +154,4 @@ export function pullRequestsOf(threads: readonly Omit<GroupedThread, 'createdAt'
     }
   }
   return rows
-}
-
-/**
- * What a bot is doing, for 概览's rows: tasks by their newest thread, and its PRs that are not merged. The two rows
- * never count one thing twice: a task that waits only because its PR awaits review is the PR row's (等待审查), so
- * 等你处理 is what asks for the person otherwise, a question, an answer the judge found missing, an unjudged run.
- */
-export function botGlance(threads: readonly GroupedThread[], issues: readonly (PrIssue & GroupIssue)[]): { running: number; waiting: number; pullRequests: { review: number; running: number } } {
-  const grouped = groupThreads(threads, id => issues.find(item => item.id === id))
-  const rows = pullRequestsOf(threads, issues)
-  const inReview = new Set(rows.filter(row => row.group === 'review').map(row => row.issueId))
-  const asksDirectly = (thread: GroupedThread) => thread.status === 'waiting_input' || thread.outcome === 'needs_input'
-  return {
-    running: grouped.running.length,
-    waiting: grouped.waiting.filter(thread => asksDirectly(thread) || !thread.issueId || !inReview.has(thread.issueId)).length,
-    pullRequests: { review: rows.filter(row => row.group === 'review').length, running: rows.filter(row => row.group === 'running').length },
-  }
 }

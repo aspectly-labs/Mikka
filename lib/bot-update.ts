@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACCEPTED_BOT_SHAPES, BOT_NAME_MAX, isStoredBotColor } from '@/lib/bot-shapes'
 import type { BotSettingsInput } from '@/lib/bot-settings'
-import { aliasConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
+import { botConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { db, pool } from '@/lib/db'
 import { bots } from '@/lib/db/schema'
 import { botGroupsChanged, botListChanged } from './live/lists'
@@ -60,10 +60,7 @@ export async function updateOwnedBot(owner: { ownerId: string; workspaceId: stri
       .where(and(owned, binding))
       .returning(returned)
   } catch (error) {
-    if (aliasConflict(error)) throw new ActionFailureError('botAliasTaken', undefined, undefined, { cause: error })
-    // 23505 is the per-person, per-workspace name index.
-    if ((error as { code?: string }).code === '23505' || (error as { cause?: { code?: string } }).cause?.code === '23505') throw new ActionFailureError('botDuplicateName', undefined, undefined, { cause: error })
-    throw error
+    throw botConflict(error) ?? error
   }
   if (!row) throw new ActionFailureError(binding && (await findMine()).length ? 'botEnvironmentUnavailable' : 'botNotFound')
   await botListChanged(db, botId)

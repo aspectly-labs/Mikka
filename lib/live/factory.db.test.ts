@@ -5,7 +5,8 @@ import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { isolatedPostgresURL } from '../../tests/helpers/isolated-postgres.mjs'
 import { afterCommit, observePoolCommits } from '../db/commit-effects'
-import { factoryLiveScopes, factoryLiveTargets, factoryIssueLiveScope } from './factory'
+import { issueListTargets } from './lists'
+import { factoryLiveScopes, factoryLiveTargets } from './factory'
 import { liveChannelId } from './scope'
 
 const url = process.env.E2E_DATABASE_URL
@@ -68,7 +69,7 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
     await t.test('task and issue keys share the stored tenant even when legacy scope or page selection differs', async () => {
       const emptyIssue = randomUUID()
       await pool.query(`INSERT INTO issues VALUES ($1,'owner',$2,'bound','personal')`, [emptyIssue, personal])
-      assert.deepEqual(await factoryIssueLiveScope(pool, pool, emptyIssue, 'owner'), { ownerId: 'owner', workspaceId: personal }, 'the list can subscribe before its first Factory task exists')
+      assert.deepEqual((await issueListTargets(pool, pool, emptyIssue)).map(target => target.scope), [{ ownerId: 'owner', workspaceId: personal }], 'the list can subscribe before its first Factory task exists')
       const task = await fixture('owner', a, 'personal')
       const scopes = await factoryLiveScopes(pool, pool, task.id, 'owner')
       assert.deepEqual(scopes?.task, { ownerId: 'owner', workspaceId: a })

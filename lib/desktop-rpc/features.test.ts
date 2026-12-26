@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { CLIENT_FLAG_KEYS, gatedFeatures, killSwitches, upcomingFeatures, type FlagKey } from '@/lib/feature-flags'
+import { CLIENT_FLAG_KEYS, gatedFeatures, killSwitches, upcomingFeatures } from '@/lib/feature-flags'
 import { desktopFeatures } from './features'
 
 test('desktop flags use only the client flag keys and the verified user identity', async () => {
@@ -42,7 +42,7 @@ test('the cloud-computer snapshot keeps the exact existing public environment pr
   assert.equal((await desktopFeatures(undefined, { env: { MIKKA_PUBLIC_COMPUTER_MOCK: '1' } })).cloudComputer, true)
 })
 
-test('a remote PostHog flag reaches the desktop renderer through postHogFlag, as on the web', async () => {
+test('the desktop bootstrap carries only the verified owner’s PostHog flags', async t => {
   const { serverFlagEnabled, clearFlagCache } = await import('@/lib/posthog-server')
   // A stubbed flags answer: PostHog has turned this flag on for this one person.
   const asked: string[] = []
@@ -51,27 +51,10 @@ test('a remote PostHog flag reaches the desktop renderer through postHogFlag, as
     capture() {}, async flush() {},
   }
   clearFlagCache()
+  t.after(clearFlagCache)
   const features = await desktopFeatures('owner', { evaluate: (key, userId) => serverFlagEnabled(key, userId, { posthog }), env: {} })
   assert.ok(asked.includes(`${killSwitches.computerTab}|owner`), 'the server asks PostHog with the web\'s distinct id, the user id')
-  const previous = (globalThis as { window?: unknown }).window
-  ;(globalThis as { window?: unknown }).window = { mikka: { bundled: {} }, location: { origin: 'mikka://app', pathname: '/mikka' } }
-  try {
-    const { setClientConfiguration } = await import('@/apps/desktop/src/renderer/client-configuration')
-    const { onPostHogFlags, postHogFlag } = await import('@/lib/analytics/posthog')
-    assert.equal(postHogFlag(killSwitches.computerTab), undefined, 'not loaded yet: the caller keeps its default')
-    let notified = 0
-    const stop = onPostHogFlags(() => { notified++ })
-    setClientConfiguration({ features })
-    assert.equal(postHogFlag(killSwitches.computerTab), true)
-    assert.equal(postHogFlag(gatedFeatures.memory.key), false)
-    assert.equal(postHogFlag('mikka-not-a-client-flag' as FlagKey), undefined, 'only client flags are sent')
-    assert.equal(notified, 1)
-    // Signing out drops the snapshot: flags read as not loaded again.
-    setClientConfiguration(null)
-    assert.equal(postHogFlag(killSwitches.computerTab), undefined)
-    stop()
-  } finally {
-    ;(globalThis as { window?: unknown }).window = previous
-    clearFlagCache()
-  }
+  assert.equal(features.flags[killSwitches.computerTab], true)
+  assert.equal(features.flags[gatedFeatures.memory.key], false)
+  assert.deepEqual(Object.keys(features.flags).sort(), [...CLIENT_FLAG_KEYS].sort())
 })

@@ -38,6 +38,8 @@ import {
   HOSTED_API_HEADERS,
   hostedApiUpgrade,
   REPO_ORIGIN_HEADER,
+  STANDALONE_THREAD_HEADER,
+  STANDALONE_PRELAUNCH_HEADER,
   PROJECT_ENVIRONMENT_HEADER,
   CODEX_GOAL_HEADER,
   CODEX_GOAL_RESUME_HEADER,
@@ -73,6 +75,8 @@ import {
   runCommandsResponse,
   daemonVersionsSchema,
   runCompletePath,
+  runCompletion,
+  RUN_LEASE_MS,
   runEventsAccepted,
   type DeviceReport,
   type DeviceReportResult,
@@ -340,6 +344,8 @@ export class HttpServerLink implements ServerLink {
           [SKILL_ARTIFACT_HEADER]: '1',
           [TEAM_SKILL_HEADER]: '1',
           [REPO_ORIGIN_HEADER]: '1',
+          [STANDALONE_THREAD_HEADER]: '1',
+          [STANDALONE_PRELAUNCH_HEADER]: '1',
           [PROJECT_ENVIRONMENT_HEADER]: '1',
           [CODEX_GOAL_HEADER]: '1',
           [CODEX_GOAL_RESUME_HEADER]: '1',
@@ -493,6 +499,8 @@ export class HttpServerLink implements ServerLink {
       devicePaths.claim(checkId(deviceId), checkId(runId)),
       { schema: runAssignmentSchema, claimOf: runId, signal, initialRepository: options?.initialRepository }
     )
+    if (assignment.issueId === null && (assignment.runId !== runId || assignment.deviceId !== deviceId))
+      throw new Error('Unexpected standalone thread assignment')
     const model = assignment.modelCredential
     if (model?.kind === 'provider' && new URL(model.baseUrl).protocol === 'http:'
       && new URL(model.baseUrl).origin !== new URL(this.baseUrl).origin) throw new Error('Loopback model gateway unavailable')
@@ -679,8 +687,18 @@ export class HttpServerLink implements ServerLink {
   }
 
   async completeRun(runId: string, completion: RunCompletion) {
-    await this.call("POST", runCompletePath(checkId(runId)), {
-      body: completion,
-    })
+    try {
+      await this.call("POST", runCompletePath(checkId(runId)), { body: completion })
+    } catch (error) {
+      // A different replica may still have the old completion schema. Keep
+      // the exact receipt in the outbox for at most one execution lease.
+      const point = completion.report.safePoint
+      if (error instanceof DaemonError && error.code === 400 && refusalCode(error.data) === "Invalid completion." &&
+        point?.session === "not_started" && runCompletion.safeParse(completion).success &&
+        Date.now() < Date.parse(point.observedAt) + RUN_LEASE_MS) {
+        throw new ServerUnreachableError(error)
+      }
+      throw error
+    }
   }
 }

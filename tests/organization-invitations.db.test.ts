@@ -221,11 +221,17 @@ test('Organization invitations grant only a verified Member without inheriting W
     const issued = first.outcomes[0]
     assert.equal(issued.created, true)
     if (!issued.created) throw new Error('fixture link not created')
+    const listed = async () => (await invite.listOrganizationInvitations(organizationId, other.id))
+      .invitations.find(row => row.id === issued.id)
+    assert.equal(issued.expiresAt, (await listed())!.expiresAt.toISOString())
     await assert.rejects(invite.revokeOrganizationInvitation(organizationId, sender.id, { invitationId: issued.id }))
     await invite.revokeOrganizationInvitation(organizationId, owner.id, { invitationId: issued.id })
     await assert.rejects(invite.acceptOrganizationInvitation({ token: issued.path.split('/').at(-1)! }, outsider))
     const expired = await invite.issueOrganizationInvitations(organizationId, other.id, { emails: [outsider.email] })
     if (!expired.outcomes[0].created) throw new Error('fixture retry not created')
+    assert.equal(expired.outcomes[0].id, issued.id)
+    assert.equal(expired.outcomes[0].expiresAt, (await listed())!.expiresAt.toISOString())
+    assert.notEqual(expired.outcomes[0].expiresAt, issued.expiresAt)
     // The same invitation row ID is reused. Reissuing it must still invalidate
     // the previously revoked bearer while the new invitation remains pending.
     await assert.rejects(invite.acceptOrganizationInvitation({ token: issued.path.split('/').at(-1)! }, outsider),

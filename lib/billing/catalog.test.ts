@@ -18,18 +18,10 @@ import {
   resolveEligibleCheckoutOffer,
 } from './catalog'
 import {
-  BillingCatalogError,
-  billingCatalogKey,
-  billingCatalogPath,
   billingCatalogViewSchema,
   DEFAULT_CREDIT_CONVERSION,
   deriveE2BMachineSkuCatalog,
   deriveMachineSkuCatalog,
-  fetchBillingCatalog,
-  formatCatalogCurrency,
-  formatCreditRateParams,
-  formatMachineSkuParams,
-  formatPlanSummaryParams,
 } from './catalog-client'
 import { resolveSubscriptionGrantPoints } from './subscription-webhook'
 
@@ -38,6 +30,8 @@ const TEST_ENV = {
   NODE_ENV: 'test',
   MIKKA_EDITION: 'cloud',
   STRIPE_SECRET_KEY: 'sk_test_catalog_synthetic',
+  STRIPE_WEBHOOK_SECRET: 'whsec_fixture',
+  BETTER_AUTH_URL: 'https://app.example',
   STRIPE_TEAM_RESOURCE_PRICE_ID: 'price_resource_pro',
 } as const
 
@@ -217,6 +211,24 @@ test('resolveBillingCatalog parses live Stripe resource price and caches by pric
   assert.equal(seenUrls.length, 2)
 })
 
+test('top-ups need payment fulfillment and a return origin, not a subscription price', async () => {
+  const { fetchImpl, seenUrls } = makeStripeFetch()
+  const ready = { ...TEST_ENV, STRIPE_TEAM_RESOURCE_PRICE_ID: undefined }
+  for (const env of [
+    { ...ready, STRIPE_WEBHOOK_SECRET: undefined },
+    { ...ready, STRIPE_WEBHOOK_SECRET: ' ' },
+    { ...ready, BETTER_AUTH_URL: undefined },
+  ]) {
+    const catalog = await resolveBillingCatalog({ env, fetchImpl, activeOfferOverride: null })
+    assert.equal(catalog.configured, true)
+    assert.deepEqual(catalog.creditConversion, { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd: [] })
+  }
+  const catalog = await resolveBillingCatalog({ env: ready, fetchImpl, activeOfferOverride: null })
+  assert.deepEqual(catalog.plans, [])
+  assert.deepEqual(catalog.creditConversion, DEFAULT_CREDIT_CONVERSION)
+  assert.deepEqual(seenUrls, [])
+})
+
 test('resolveBillingCatalog falls back gracefully without fabricating prices when Stripe is unconfigured or unreachable', async () => {
   clearBillingCatalogCache()
   let called = false
@@ -235,6 +247,7 @@ test('resolveBillingCatalog falls back gracefully without fabricating prices whe
   })
   assert.equal(called, false)
   assert.equal(unconfigured.configured, false)
+  assert.deepEqual(unconfigured.creditConversion.topUpAmountsUsd, [])
   assert.deepEqual(unconfigured.plans, [])
   assert.equal(unconfigured.activeOffer, null)
   assert.equal(unconfigured.machineSkus.length, selectableMachineSizeOptions().length)
@@ -595,41 +608,7 @@ test('machine SKUs derive directly from selectableMachineSizeOptions and exclude
   )
 })
 
-test('catalog-client pure formatters, keys, and fetchBillingCatalog work without server-only dependencies', async () => {
-  assert.equal(formatCatalogCurrency(2000, 'usd', 'en'), '$20')
-  assert.equal(formatCatalogCurrency(20, 'usd', 'en'), '$0.20')
-  assert.equal(formatCatalogCurrency(150, 'usd', 'en'), '$1.50')
-
-  const planParams = formatPlanSummaryParams({
-    id: 'pro',
-    plan: 'pro',
-    name: 'Pro',
-    stripePriceId: 'price_resource_pro',
-    amountCents: 2000,
-    currency: 'usd',
-    interval: 'month',
-    includedCreditCents: 2000,
-    includedPoints: 2000,
-    seatModel: 'per_workspace',
-    active: true,
-  }, 'en')
-  assert.equal(planParams.price, '$20')
-  assert.equal(planParams.includedCredits, '$20')
-  assert.equal(planParams.formattedPoints, '2,000')
-
-  const skuParams = formatMachineSkuParams(deriveMachineSkuCatalog()[0], 'usd', 'en')
-  assert.equal(skuParams.hourlyPrice, '$0.10')
-  assert.equal(skuParams.memoryGib, 4)
-
-  const rateParams = formatCreditRateParams(DEFAULT_CREDIT_CONVERSION, 'en')
-  assert.equal(rateParams.amount, '$1')
-  assert.equal(rateParams.points, 100)
-  assert.deepEqual(rateParams.topUpAmounts.map(item => item.usd), [5, 10, 25, 50])
-
-  assert.equal(billingCatalogPath(), '/api/billing/catalog')
-  assert.equal(billingCatalogPath(WORKSPACE_ID), `/api/billing/catalog?workspace=${WORKSPACE_ID}`)
-  assert.deepEqual(billingCatalogKey(WORKSPACE_ID), ['billing:catalog', WORKSPACE_ID])
-
+test('the unconfigured catalog keeps the published credit conversion, top-ups and machine rates', () => {
   const sampleView = billingCatalogViewSchema.parse({
     currency: 'usd',
     configured: false,
@@ -639,14 +618,11 @@ test('catalog-client pure formatters, keys, and fetchBillingCatalog work without
     activeOffer: null,
     fetchedAt: '2026-11-15T12:00:00.000Z',
   })
-  const okFetch = (async () => new Response(JSON.stringify(sampleView), { status: 200 })) as unknown as typeof fetch
-  assert.deepEqual(await fetchBillingCatalog(WORKSPACE_ID, okFetch), sampleView)
-
-  const errFetch = (async () => new Response(JSON.stringify({ error: 'workspaceAccessDenied' }), { status: 403 })) as unknown as typeof fetch
-  await assert.rejects(
-    fetchBillingCatalog(WORKSPACE_ID, errFetch),
-    (error: unknown) => error instanceof BillingCatalogError && error.code === 'workspaceAccessDenied' && error.status === 403,
-  )
+  assert.equal(sampleView.creditConversion.displayAmountCents, 100)
+  assert.equal(sampleView.creditConversion.displayPoints, 100)
+  assert.deepEqual(sampleView.creditConversion.topUpAmountsUsd, [5, 10, 25, 50])
+  assert.equal(sampleView.machineSkus[0].hourlyRateCents, 10)
+  assert.equal(sampleView.machineSkus[0].memoryGib, 4)
 })
 
 test('subscription webhook enforces intro credit cap on subscription_create and grants full monthlyPoints on subscription_cycle renewals', () => {

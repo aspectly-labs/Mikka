@@ -3,14 +3,12 @@ import type { FactoryTask } from './store'
 import { factoryEventId } from './event-id'
 import { readDeliverableSnapshotReceipt } from './deliverable-snapshot'
 import { humanQuestionAnswerSchema, questionFingerprint, questionRecoverySchema } from './questions/contract'
-import { redactArtifact } from './evidence'
-import { resumedCommandObservations } from './resumed-command-observations'
+import { readCommandObservations, resumedCommandObservations } from './resumed-command-observations'
 
 type Query = Pick<PoolClient, 'query'>
 type Task = Pick<FactoryTask, 'id' | 'userId' | 'issueId'>
 type Candidate = { id: string; executionSha: string; producerExecution: { runId: string; sessionId: string } }
-export type InheritedCommandObservation = {
-  inherited: true
+export type CommandSource = {
   sourceRunId: string
   sourceSessionId: string
   sourceStatus: 'failed' | 'stopped'
@@ -21,6 +19,9 @@ export type InheritedCommandObservation = {
   answerId: string
   requestEpoch: string
   candidateSha: string
+}
+export type InheritedCommandObservation = CommandSource & {
+  inherited: true
   inputChunkId: string
   outputChunkId: string
   seq: number
@@ -40,16 +41,17 @@ const time = (value: unknown) => value instanceof Date ? value.getTime() : typeo
 export async function inheritedCommandObservations(tx: Query, task: Task, candidate: Candidate) {
   const receipt = await readDeliverableSnapshotReceipt(tx, task, candidate.id)
   return receipt?.scope.legacyQuestionSubmission
-    ? legacyInheritedCommandObservations(tx, task, candidate)
+    ? legacyInheritedCommandObservations(tx, task, candidate, receipt)
     : resumedCommandObservations(tx, task, candidate)
 }
 
 /** Retained legacy delivery snapshots keep their additional recovery fences. */
-async function legacyInheritedCommandObservations(tx: Query, task: Task, candidate: Candidate): Promise<{ records: InheritedCommandObservation[]; omitted: boolean }> {
-  const receipt = await readDeliverableSnapshotReceipt(tx, task, candidate.id)
-  const legacy = receipt?.scope.legacyQuestionSubmission
+async function legacyInheritedCommandObservations(
+  tx: Query, task: Task, candidate: Candidate, receipt: NonNullable<Awaited<ReturnType<typeof readDeliverableSnapshotReceipt>>>,
+) {
+  const legacy = receipt.scope.legacyQuestionSubmission
   const producer = candidate.producerExecution
-  if (!receipt || !legacy || receipt.snapshot.head !== candidate.executionSha ||
+  if (!legacy || receipt.snapshot.head !== candidate.executionSha ||
     receipt.scope.producerRunId !== producer.runId || receipt.scope.producerSessionId !== producer.sessionId) return empty()
 
   const { rows } = await tx.query(`SELECT t."sourceEventId",t."botId",
@@ -147,30 +149,9 @@ async function legacyInheritedCommandObservations(tx: Query, task: Task, candida
   if (![answeredAt, sourceStartedAt, sourceFinishedAt, recoveredAt, producerStartedAt].every(Number.isFinite) ||
     answeredAt > sourceStartedAt || sourceStartedAt > sourceFinishedAt || sourceFinishedAt > recoveredAt || recoveredAt > producerStartedAt) return empty()
 
-  // These times identify the earlier execution segment, not this independent check.
-  const { rows: chunks } = await tx.query(`SELECT i.id AS "inputChunkId",o.id AS "outputChunkId",i.seq,i.chunk->>'toolName' AS "toolName",
-      i."createdAt" AS "inputObservedAt",o."createdAt" AS "observedAt",
-      left((i.chunk->'input')::text,4000) AS "inputJson",length((i.chunk->'input')::text)>4000 AS "inputTruncated",
-      o.chunk->>'type' AS "outputType",left(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text),6000) AS "outputJson",
-      length(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text))>6000 AS "outputTruncated"
-    FROM run_chunks i LEFT JOIN run_chunks o ON o."runId"=i."runId" AND o.seq>i.seq AND o.chunk->>'toolCallId'=i.chunk->>'toolCallId'
-      AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
-      AND o."createdAt">=i."createdAt" AND o."createdAt"<=$4
-    WHERE i."runId"=$1 AND i.chunk->>'type'='tool-input-available'
-      AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
-      AND i."createdAt">=$2 AND i."createdAt">=$3 AND i."createdAt"<=$4
-    ORDER BY i.seq DESC,o.seq DESC LIMIT 33`, [row.sourceRunId, row.answeredAt, row.sourceStartedAt, row.sourceFinishedAt])
-  // No partial or oversized historical set can look like complete evidence.
-  if (chunks.length > 32 || chunks.some(chunk => !chunk.outputChunkId || chunk.inputTruncated || chunk.outputTruncated) ||
-    new Set(chunks.map(chunk => chunk.inputChunkId)).size !== chunks.length) return { records: [], omitted: true }
-  const records: InheritedCommandObservation[] = chunks.reverse().map(chunk => ({
-    inherited: true,
+  return readCommandObservations(tx, {
     sourceRunId: row.sourceRunId, sourceSessionId: row.sourceSessionId, sourceStatus: 'failed', sourceStopReason: row.sourceStopReason,
     recoveryEventId: row.recoveryEventId, snapshotRecoveryEventId: receipt.eventId,
     questionId: row.questionId, answerId: row.answerId, requestEpoch: row.sourceEventId, candidateSha: candidate.executionSha,
-    inputChunkId: chunk.inputChunkId, outputChunkId: chunk.outputChunkId, seq: chunk.seq, toolName: chunk.toolName,
-    inputObservedAt: new Date(chunk.inputObservedAt).toISOString(), observedAt: new Date(chunk.observedAt).toISOString(), outputType: chunk.outputType,
-    input: redactArtifact(JSON.parse(chunk.inputJson ?? 'null')), output: redactArtifact(JSON.parse(chunk.outputJson ?? 'null')),
-  }))
-  return JSON.stringify(records).length <= 12_000 ? { records, omitted: false } : { records: [], omitted: true }
+  }, row.sourceStartedAt, row.sourceFinishedAt, row.answeredAt)
 }

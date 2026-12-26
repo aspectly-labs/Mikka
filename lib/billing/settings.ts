@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { workspaceBilling } from '@/lib/db/schema'
 import { organizationBillingAccounts, organizationMembers } from '@/lib/db/governance-schema'
-import { workspaces } from '@/lib/db/workspace-schema'
 import { workspaceDb } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import type { EnterprisePrincipal } from '@/lib/enterprise/principal'
@@ -30,13 +29,7 @@ async function resolveWorkspaceBillingSettingsAuthority(
 ) {
   z.uuid().parse(workspaceId)
   return workspaceDb.transaction(async tx => {
-    await requireWorkspace(tx, workspaceId, actorId, true, principal)
-    const [workspace] = await tx
-      .select({ id: workspaces.id, ownerId: workspaces.userId })
-      .from(workspaces)
-      .where(eq(workspaces.id, workspaceId))
-      .limit(1)
-    if (!workspace) throw new WorkspaceError('workspaceAccessDenied')
+    const { workspace } = await requireWorkspace(tx, workspaceId, actorId, true, principal)
     const [orgPayer] = await tx
       .select({
         organizationId: organizationBillingAccounts.organizationId,
@@ -65,9 +58,34 @@ async function resolveWorkspaceBillingSettingsAuthority(
     }
     return {
       accountWorkspaceId: workspace.id,
-      canManageRecharge: principal?.kind !== 'pat' && workspace.ownerId === actorId,
+      canManageRecharge: principal?.kind !== 'pat' && workspace.userId === actorId,
     }
   })
+}
+
+async function billingSettingsView(
+  workspaceId: string,
+  { accountWorkspaceId, canManageRecharge }: Awaited<ReturnType<typeof resolveWorkspaceBillingSettingsAuthority>>,
+  saved: Partial<Pick<WorkspaceBillingSettingsView, 'autoRecharge' | 'overage'>> = {},
+): Promise<WorkspaceBillingSettingsView> {
+  const [billing] = await db.select({
+    autoRechargeThreshold: workspaceBilling.autoRechargeThreshold,
+    autoRechargeAmountPoints: workspaceBilling.autoRechargeAmountPoints,
+    autoRechargeMonthlyCap: workspaceBilling.autoRechargeMonthlyCap,
+    autoRechargeRevision: workspaceBilling.autoRechargeRevision,
+    overageEnabled: workspaceBilling.overageEnabled,
+    overageMonthlyCapPoints: workspaceBilling.overageMonthlyCapPoints,
+    overageRevision: workspaceBilling.overageRevision,
+  }).from(workspaceBilling).where(eq(workspaceBilling.workspaceId, accountWorkspaceId)).limit(1)
+  return {
+    workspaceId,
+    accountWorkspaceId,
+    canManageRecharge,
+    ...BILLING_RECEIPTS_POLICY,
+    receipts: BILLING_RECEIPTS_POLICY,
+    autoRecharge: saved.autoRecharge ?? autoRechargePolicy(billing),
+    overage: saved.overage ?? overagePolicy(billing, await readMonthlyOverageMicroUsd(accountWorkspaceId)),
+  }
 }
 
 export async function readWorkspaceBillingSettings(
@@ -75,27 +93,8 @@ export async function readWorkspaceBillingSettings(
   workspaceId: string,
   principal?: EnterprisePrincipal,
 ): Promise<WorkspaceBillingSettingsView> {
-  const { accountWorkspaceId, canManageRecharge } = await resolveWorkspaceBillingSettingsAuthority(
-    actorId,
-    workspaceId,
-    principal,
-  )
-  const [billing] = await db
-    .select()
-    .from(workspaceBilling)
-    .where(eq(workspaceBilling.workspaceId, accountWorkspaceId))
-    .limit(1)
-  const spentOverageMicroUsd = await readMonthlyOverageMicroUsd(accountWorkspaceId)
-  return {
-    workspaceId,
-    accountWorkspaceId,
-    canManageRecharge,
-    receiptsManagedBy: BILLING_RECEIPTS_POLICY.receiptsManagedBy,
-    source: BILLING_RECEIPTS_POLICY.source,
-    receipts: BILLING_RECEIPTS_POLICY,
-    autoRecharge: autoRechargePolicy(billing),
-    overage: overagePolicy(billing, spentOverageMicroUsd),
-  }
+  const authority = await resolveWorkspaceBillingSettingsAuthority(actorId, workspaceId, principal)
+  return billingSettingsView(workspaceId, authority)
 }
 
 export async function writeWorkspaceAutoRecharge(
@@ -104,29 +103,10 @@ export async function writeWorkspaceAutoRecharge(
   rawPolicy: unknown,
   principal?: EnterprisePrincipal,
 ): Promise<WorkspaceBillingSettingsView> {
-  const { accountWorkspaceId, canManageRecharge } = await resolveWorkspaceBillingSettingsAuthority(
-    actorId,
-    workspaceId,
-    principal,
-  )
-  if (!canManageRecharge) throw new WorkspaceError('workspaceAccessDenied')
-  const saved = await saveAutoRechargePolicy(actorId, accountWorkspaceId, rawPolicy)
-  const [billing] = await db
-    .select()
-    .from(workspaceBilling)
-    .where(eq(workspaceBilling.workspaceId, accountWorkspaceId))
-    .limit(1)
-  const spentOverageMicroUsd = await readMonthlyOverageMicroUsd(accountWorkspaceId)
-  return {
-    workspaceId,
-    accountWorkspaceId,
-    canManageRecharge,
-    receiptsManagedBy: BILLING_RECEIPTS_POLICY.receiptsManagedBy,
-    source: BILLING_RECEIPTS_POLICY.source,
-    receipts: BILLING_RECEIPTS_POLICY,
-    autoRecharge: saved,
-    overage: overagePolicy(billing, spentOverageMicroUsd),
-  }
+  const authority = await resolveWorkspaceBillingSettingsAuthority(actorId, workspaceId, principal)
+  if (!authority.canManageRecharge) throw new WorkspaceError('workspaceAccessDenied')
+  const autoRecharge = await saveAutoRechargePolicy(actorId, authority.accountWorkspaceId, rawPolicy)
+  return billingSettingsView(workspaceId, authority, { autoRecharge })
 }
 
 export async function writeWorkspaceOveragePolicy(
@@ -135,26 +115,8 @@ export async function writeWorkspaceOveragePolicy(
   rawPolicy: unknown,
   principal?: EnterprisePrincipal,
 ): Promise<WorkspaceBillingSettingsView> {
-  const { accountWorkspaceId, canManageRecharge } = await resolveWorkspaceBillingSettingsAuthority(
-    actorId,
-    workspaceId,
-    principal,
-  )
-  if (!canManageRecharge) throw new WorkspaceError('workspaceAccessDenied')
-  const savedOverage = await saveOveragePolicy(actorId, accountWorkspaceId, rawPolicy)
-  const [billing] = await db
-    .select()
-    .from(workspaceBilling)
-    .where(eq(workspaceBilling.workspaceId, accountWorkspaceId))
-    .limit(1)
-  return {
-    workspaceId,
-    accountWorkspaceId,
-    canManageRecharge,
-    receiptsManagedBy: BILLING_RECEIPTS_POLICY.receiptsManagedBy,
-    source: BILLING_RECEIPTS_POLICY.source,
-    receipts: BILLING_RECEIPTS_POLICY,
-    autoRecharge: autoRechargePolicy(billing),
-    overage: savedOverage,
-  }
+  const authority = await resolveWorkspaceBillingSettingsAuthority(actorId, workspaceId, principal)
+  if (!authority.canManageRecharge) throw new WorkspaceError('workspaceAccessDenied')
+  const overage = await saveOveragePolicy(actorId, authority.accountWorkspaceId, rawPolicy)
+  return billingSettingsView(workspaceId, authority, { overage })
 }

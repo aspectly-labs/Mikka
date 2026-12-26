@@ -111,7 +111,7 @@ test('a profile write replaces only this browser’s SDK session cache and prese
 test('browser RPC rejects origin, cookie/bearer confusion, unknown actions and invalid args before execution', async () => {
   let reads = 0, invoked = 0
   const rpc = createBrowserRpc({
-    trustedBaseURL: 'https://example.test', authenticate: async () => { reads++; return session },
+    trustedBaseURL: 'https://example.test', authenticate: async headers => { reads++; return headers.get('cookie') === 'session=one' ? session : null },
     scope: (_session, work) => work(),
     actions: { 'test.read': { args: z.tuple([z.string().uuid()]), invoke: async () => { invoked++; return new Date('2026-01-01') } } },
   })
@@ -126,7 +126,11 @@ test('browser RPC rejects origin, cookie/bearer confusion, unknown actions and i
   assert.equal((await rpc(request({ ...valid, args: ['not-a-uuid'] }))).status, 400)
   assert.equal((await rpc(request({ ...valid, version: 99 }))).status, 426)
   assert.equal(invoked, 0)
-  const response = await rpc(request(valid, { 'x-deployment-id': 'dpl_public' }))
+  const [response, expired] = await Promise.all([
+    rpc(request(valid, { 'x-deployment-id': 'dpl_public' })), rpc(request(valid, { cookie: 'session=expired' })),
+  ])
+  assert.equal(expired.status, 401)
+  assert.equal(expired.headers.get('vary'), 'Cookie')
   assert.equal(response.status, 200); assert.equal(response.headers.get('vary'), 'Cookie')
   assert.equal((await response.json()).ok, true); assert.equal(invoked, 1)
 })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { oauthResumePath, safeAuthReturn } from './auth-return'
+import { safeAuthReturn } from './auth-return'
+import { serverPageKind } from './server-pages'
 
 const workspaceId = 'f6a2f5d8-1c08-4f20-9ba5-ffb596f2443c'
 const issueId = 'e98b4c53-dc40-4c49-9d83-3af884c6e00e'
@@ -48,13 +49,10 @@ test('rejects external redirects, unsupported settings state, and malformed cont
   assert.equal(safeAuthReturn('/settings/members?invite=0'), '/')
   assert.equal(safeAuthReturn('/settings/members?invite=1&invite=1'), '/')
   assert.equal(safeAuthReturn('/?issue=bad-id'), '/')
+  assert.equal(safeAuthReturn(`/?issue=${issueId}&workspace=bad`), '/')
+  assert.equal(serverPageKind(new URL(`https://example.test/mikka/?issue=${issueId}&workspace=${workspaceId}`)), null)
   assert.equal(safeAuthReturn('/api/integrations/composio/callback/other'), '/')
   assert.equal(safeAuthReturn('https://example.com/api/integrations/composio/callback'), '/')
-})
-
-test('OAuth resume URLs omit app-only parameters while preserving the signed request', () => {
-  const path = oauthResumePath({ sig: 'signed', exp: '123', client_id: 'client', response_type: 'code', oauth: 'failed', continue: 'google', next: '/' })
-  assert.equal(path, '/api/auth/oauth2/authorize?client_id=client&response_type=code')
 })
 
 test('cold desktop links retain the existing workspace selection through sign-in', () => {
@@ -63,6 +61,8 @@ test('cold desktop links retain the existing workspace selection through sign-in
     `/?group=${workspaceId}`,
     `/?bot=${workspaceId}&thread=${issueId}`,
     `/?issue=${issueId}&thread=${workspaceId}`,
+    `/?issue=${issueId}&workspace=${workspaceId}`,
+    `/?section=automations&automation=${issueId}&workspace=${workspaceId}`,
     `/?artifact=${issueId}`,
     '/?threads=all',
     `/?threads=${workspaceId}`,
@@ -116,4 +116,24 @@ test('Slack handoff accepts an opaque intent and an optional allowlisted Setting
     path + '!',
     path.replace('slack', 'other'),
   ]) assert.equal(safeAuthReturn(target), '/')
+})
+
+test('authentication returns remain server documents without a workspace session', () => {
+  for (const path of ['/sign-in', '/sign-up', '/device', '/oauth/consent', '/invite/' + 'a'.repeat(64), '/organization-invite/' + 'b'.repeat(64)]) {
+    assert.equal(serverPageKind(new URL('/mikka' + path, 'https://self.example')), 'authentication')
+  }
+  assert.equal(serverPageKind(new URL('https://self.example/mikka/invite/invalid')), null)
+})
+
+test('desktop sign-in returns accept current settings and legacy section names', () => {
+  for (const id of ['preferences', 'security', 'mcp', 'skills-mcp', 'developer', 'members', 'teams', 'billing', 'cloud', 'profile', 'devices', 'workspace', 'bots']) {
+    const path = '/settings?section=' + id
+    assert.equal(safeAuthReturn(path), path, id)
+  }
+})
+
+test('withheld, retired and unknown section names cannot be used for sign-in returns', () => {
+  for (const id of ['review-repositories', 'review-config', 'referrals', 'experiments', 'cloud-credentials', 'bot-permissions', 'unknown', 'constructor']) {
+    assert.equal(safeAuthReturn('/settings?section=' + id), '/', id)
+  }
 })

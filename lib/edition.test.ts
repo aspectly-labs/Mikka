@@ -4,7 +4,6 @@ import type { Pool } from 'pg'
 import { getEdition, isCloudEdition } from './edition'
 import { HostedUsageStore } from './abuse/store'
 import { githubAppInstallUrl } from './github/install-url'
-import { visibleSettingsSections } from './settings-sections'
 
 test('edition defaults to community and rejects misspelled deployment configuration', () => {
   assert.equal(getEdition({}), 'community')
@@ -31,9 +30,7 @@ test('community own-provider usage never touches hosted billing, including beyon
   assert.equal(new HostedUsageStore(pool).metered, true)
 })
 
-test('community settings omit billing, and the GitHub install target is the configured app', () => {
-  assert.equal(visibleSettingsSections({ admin: true, billing: false }).some(section => section.id === 'billing'), false)
-  assert.equal(visibleSettingsSections({ admin: true, billing: true }).some(section => section.id === 'billing'), true)
+test('the GitHub install target is the configured app', () => {
   assert.equal(githubAppInstallUrl({}), null)
   assert.equal(githubAppInstallUrl({ GITHUB_APP_SLUG: 'acme-mikka' }), 'https://github.com/apps/acme-mikka/installations/new')
   assert.equal(githubAppInstallUrl({ MIKKA_EDITION: 'cloud' }), 'https://github.com/apps/mikka-github/installations/new')

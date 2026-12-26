@@ -1,3 +1,5 @@
+import { sql } from 'drizzle-orm'
+import { resourceAccessPredicate } from './resource-access/predicate'
 import { ActionFailureError } from './action-error'
 import type { IssueReader } from './issue-visibility'
 import type { TaskWorkspace } from './task-workspace'
@@ -29,14 +31,19 @@ export function requireLockedIssueScope<T extends { workspaceId: string | null; 
 /** An APP row lock may have waited while membership was revoked. Read the WS
  * authority again without locking: taking a member lock here reverses the
  * WS -> APP write order. Carry the authenticated principal for Org/PAT gates. */
-export async function requireCurrentIssueWorkspace(reader: IssueReader, workspaceId: string | null, issueId: string) {
-  const { activeTaskWorkspaces } = await import('./task-workspace')
+export async function requireCurrentIssueWorkspace(reader: IssueReader, workspaceId: string | null, issueId: string, projection?: 'detail') {
+  const { activeTaskWorkspaces, taskReaderScope } = await import('./task-workspace')
   const { db } = await import('./db')
   const { captureDatabaseQuery } = await import('./db/commit-effects')
   if (!workspaceId || !(await activeTaskWorkspaces(reader, workspaceId, captureDatabaseQuery(db))).some(workspace => workspace.id === workspaceId)) throw new ActionFailureError('issueNotFound')
-  const { taskReaderScope } = await import('./task-workspace')
-  const { resourceActionAllowed } = await import('./resource-access/store')
-  if (!await resourceActionAllowed(db, taskReaderScope(reader).userId, { kind: 'task', id: issueId, workspaceId }, 'canReadContent')) throw new ActionFailureError('issueNotFound')
+  // A SELECT FOR SHARE can use an ACL snapshot from before the lock wait.
+  // Read both capabilities together here so a downgrade reaches the editor.
+  const { userId } = taskReaderScope(reader)
+  const { rows: [access] } = await db.execute<{ allowed: boolean; canSteer?: boolean }>(sql`
+    SELECT ${resourceAccessPredicate(userId, workspaceId, 'task', issueId, 'canReadContent')} AS allowed
+    ${projection === 'detail' ? sql`, ${resourceAccessPredicate(userId, workspaceId, 'task', issueId, 'canSteer')} AS "canSteer"` : sql``}`)
+  if (access?.allowed !== true) throw new ActionFailureError('issueNotFound')
+  return access
 }
 
 /** Hold membership before entering the APP transaction and through its commit.

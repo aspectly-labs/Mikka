@@ -272,7 +272,7 @@ export async function startDevelopment({ args = [], root = repository, log = con
     vite = await createServer({
       ...configuration,
       appType: 'custom',
-      plugins: [...configuration.plugins, developmentPages({ root, origin: env.BETTER_AUTH_URL ?? options.origin })],
+      plugins: [...configuration.plugins, developmentPages({ origin: env.BETTER_AUTH_URL ?? options.origin })],
       server: {
         ...configuration.server, host: options.host, port: options.port, strictPort: true,
         // Machine endpoints retain their own CORS/auth rules. Only the configured
