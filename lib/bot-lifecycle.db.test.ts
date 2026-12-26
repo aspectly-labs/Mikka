@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { isE2eTarget } from '../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../tests/support/live-runtime'
 import { seedFixtureWorkspace } from '../tests/helpers/task-workspace'
 import { seedAgent, seedRun } from '../tests/support/workspace-admin-db'
 
@@ -15,6 +16,7 @@ if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=
 const dbTest = databaseUrl ? test : test.skip
 
 dbTest('a person archives, restores and deletes their own bot; cannot alter other people\'s bots', async t => {
+  await ownLiveRuntime(t)
   const [{ createRequestDatabaseScope, pool }, lifecycle, { listOwnerBots }, { ActionFailureError }] = await Promise.all([
     import('./db'), import('./bot-lifecycle'), import('./coordinator/coordinator-bot'), import('./action-error')])
   const scope = createRequestDatabaseScope(databaseUrl!)
