@@ -41,7 +41,7 @@ function createFixture(t) {
   write('docs/linear-sync.md', '# Linear sync\n')
   write('lib/primitives/error-contract.ts', 'export type MikkaErrorContract = {}\n')
   write('lib/primitives/define-route.ts', 'export const defineRoute = () => {}\n')
-  write('lib/primitives/conversation-protocol.ts', 'export type MikkaConversationKind = "bot"\n')
+  write('lib/conversation-directory-input.ts', 'export type ConversationTarget = string\n')
   write('lib/primitives/jsonb-predicates.ts', 'export const jsonbText = () => ""\n')
   write('scripts/route-guard-policy.mjs', '// gate\n')
   write('scripts/sql-safety-policy.mjs', '// gate\n')
@@ -90,7 +90,7 @@ function createFixture(t) {
     '| **1** | UI | Tokens | `docs/design/design-system.md`, `Mikka-frontend/packages/ui/src/theme.css`, `/mikka/` | `Mikka-frontend/scripts/policy.mjs`, `.github/workflows/ui-policy.yml` |',
     '| **2** | Error | Single CTA | `lib/primitives/error-contract.ts` | `.github/workflows/ui-policy.yml` |',
     '| **3** | Route | Guard | `lib/primitives/define-route.ts`, `app/api/**/route.ts` | `scripts/route-guard-policy.mjs` |',
-    '| **4** | Protocol | Unified | `lib/primitives/conversation-protocol.ts`, `workflows/thread-machine/steps.ts` | `.github/workflows/ui-policy.yml` |',
+    '| **4** | Protocol | Unified | `lib/conversation-directory-input.ts`, `workflows/thread-machine/steps.ts` | `.github/workflows/ui-policy.yml` |',
     '| **5** | SQL | Safe JSONB | `lib/primitives/jsonb-predicates.ts` | `scripts/sql-safety-policy.mjs` |',
     '| **6** | Ops | Probes | `mikka-cloud/operations/primitives/rollout-probe.mjs` | `mikka-cloud/.github/workflows/zero-residency-guard.yml` |',
     '| **7** | Audit | Rule-as-code | `scripts/rule-as-code-audit.mjs` | `pnpm check:rule-as-code`, `scripts/rule-as-code-audit.test.mjs` |',
@@ -313,7 +313,7 @@ test('the repository itself passes the rule-as-code audit gate', () => {
   assert.ok(result.summary.checkedDocsIndexLinks >= 50, `expected >= 50 docs/README links, got ${result.summary.checkedDocsIndexLinks}`)
 })
 
-test('rule-as-code audit runs once on every non-draft candidate including docs-only PRs and conversation-protocol test is CI-wired', () => {
+test('rule-as-code audit runs once on every non-draft candidate including docs-only PRs and conversation entry points run in CI', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   assert.equal(
     pkg.scripts['check:rule-as-code'],
@@ -325,10 +325,9 @@ test('rule-as-code audit runs once on every non-draft candidate including docs-o
     false,
     'rule-as-code tests must not duplicate between test:ui-policy and check:rule-as-code',
   )
-  assert.ok(
-    pkg.scripts['test:coordinator-stream'].includes('lib/primitives/conversation-protocol.test.ts'),
-    'Layer 4 conversation-protocol test must be wired into a registered CI test script',
-  )
+  assert.ok(pkg.scripts['test:issues'].includes('lib/issue-run-conversation.test.ts'))
+  assert.ok(pkg.scripts['test:run-publication-db'].includes('tests/conversation-target.db.test.ts'))
+  assert.ok(pkg.scripts['test:workspace-admin-db'].includes('tests/subagent-runs-read.db.test.ts'))
 
   const workflow = readFileSync(new URL('../.github/workflows/ui-policy.yml', import.meta.url), 'utf8')
   const sourceChecks = workflow.slice(workflow.indexOf('\n  source-checks:'), workflow.indexOf('\n  daemon-checks:'))

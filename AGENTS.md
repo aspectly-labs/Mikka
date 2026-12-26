@@ -58,7 +58,7 @@ Always-resident reuse index, decision boundaries, and stage isolation ([Handbook
 | --- | --- |
 | **HTTP routes & auth** | `hono`, `better-auth`, `lib/primitives/define-route.ts` (`defineRoute`, `routeError`, Stripe `X-Request-Id` / version / `Idempotency-Key` / `bodySchema` + `maxBodyBytes`), `lib/primitives/error-contract.ts` (`MikkaErrorContract`) |
 | **DB, SQL & validation** | `drizzle-orm` + `drizzle/` migrations, `lib/primitives/jsonb-predicates.ts`, `zod` v4 |
-| **Domain protocol & live push** | `lib/primitives/conversation-protocol.ts`, `@mikka/protocol`, `lib/live/*` (zero new polling) |
+| **Domain protocol & live push** | `lib/conversation-directory-input.ts`, `lib/issue-run-conversation.ts`, `@mikka/protocol`, `lib/live/*` (zero new polling) |
 | **AI, workflows & runtime config** | `ai` SDK + LiteLLM egress, `workflow` / `eve`, `lib/env/index.ts`, `lib/runtime-config/index.ts`, `lib/governance/capabilities.ts`, `lib/billing/catalog.ts`, `lib/tracing/sanitize.ts` |
 | **Specs, quality & merge gates** | `.specify/` (Spec Kit: `specify integration status` / `specify integration upgrade codex\|claude`), `oxlint` + `scripts/semantic-lint/`, `knip`, `scripts/stripe-api-contract-policy.mjs`, `.github/CODEOWNERS`, `scripts/ci/architecture-approval-gate.mjs`, Mergify (`@Mergifyio queue`) |
 | **Frontend (`aspectly-labs/Mikka-frontend`)** | Capy + Figma blueprint, `@ui-sdk/react` + `@ui-sdk/core` + shadcn + Modern Web Guidance, Tailwind v4 semantic tokens, `@tanstack/react-query`, `zod/mini`, Warp Factory |

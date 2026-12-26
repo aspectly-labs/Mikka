@@ -21,7 +21,7 @@ Describe the owning reader, owning writer, existing entry points, and exact code
 
 ## 3. Proposed architecture and contracts
 
-- **Pit-of-Success primitive reuse:** Name the existing layer(s) in `docs/architecture/primitives.md` this design builds on (`defineRoute`, `MikkaErrorContract`, `conversation-protocol`, `jsonb-predicates`, `CapyListPage`, `ChatBottomSlotProvider`, ops primitives). Justify any new primitive.
+- **Pit-of-Success primitive reuse:** Name the existing layer(s) in `docs/architecture/primitives.md` this design builds on (`defineRoute`, `MikkaErrorContract`, `conversation-directory-input`, `jsonb-predicates`, `CapyListPage`, `ChatBottomSlotProvider`, ops primitives). Justify any new primitive.
 - **Data flow and ownership:** Define the single authorized reader and writer per operation. Include a concise diagram or interface signature when introducing a new contract.
 - **API / protocol / schema contract:** Specify request/response shapes, error codes (`MikkaErrorContract`), idempotency keys, and bounds/pagination limits.
 
