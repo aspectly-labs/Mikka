@@ -914,7 +914,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
       })
       assert.equal(staleSend.status, 409)
       assert.deepEqual(await staleSend.json(), { error: 'workspace_snapshot_outdated' })
-      const { readRunChain } = await import('../../lib/run-chain')
+      const { readRunChain } = await import('../../lib/threads/read')
       const chain = await readRunChain(pool, owner, attempts[1]!.id)
       assert.ok(chain); assert.equal(chain.rootRunId, runId); assert.equal(chain.latestRunId, attempts[1]!.id)
       assert.deepEqual(chain.attempts.map(attempt => attempt.runId), [runId, ...attempts.map(attempt => attempt.id)])
