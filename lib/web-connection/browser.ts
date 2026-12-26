@@ -17,7 +17,7 @@ export const currentWebServers = () => directory
 /** Installed by the official browser entry, never by Electron/iOS or a server
  * render. The browser owns this state; no selected URL/token goes to the cloud. */
 export function installWebServerTransport(target: Window) {
-  const state = target as Window & { [installed]?: true }
+  const state = target as Window & { [installed]?: (response: Response) => boolean }
   if (state[installed]) return
   const appUrl = `${target.location.origin}${withBasePath('/')}`
   if (!canonicalWebServer(appUrl)) return
@@ -30,7 +30,7 @@ export function installWebServerTransport(target: Window) {
     await clearPersistentReadCaches()
   } })
   installWebSelection(directory.getSnapshot, () => directory?.getConfirmedWorkspaceId() ?? null)
-  state[installed] = true
+  state[installed] = directory.isCurrentResponse.bind(directory)
   target.fetch = directory.fetch
 }
 

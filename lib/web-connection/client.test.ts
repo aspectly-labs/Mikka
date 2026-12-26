@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { WebServerDirectory } from './client'
+import { currentWebServers, installWebServerTransport } from './browser'
 import type { WebFetch } from './discovery'
 import { WORKSPACE_SELECTION_HEADER } from '../workspace-selection'
 import { BASE_PATH } from '../base-path'
@@ -384,25 +385,32 @@ test('a revoked account stays on its installation across reload and cannot write
   await f.signIn('b')
   await f.signIn('a')
   f.respond(() => new Response(null, { status: 401 }))
-  assert.equal((await f.directory.fetch('/mikka/api/workspace')).status, 401)
+  const expired = await f.directory.fetch('/mikka/api/workspace')
+  assert.equal(expired.status, 401)
+  assert.equal(f.directory.isCurrentResponse(expired), true)
   assert.equal(f.directory.getActiveAccount(), null)
   assert.equal(f.directory.getSnapshot().expiredServer, 'https://a.test/mikka')
-  const restored = new WebServerDirectory({ appUrl: f.directory.app.href, fetch: f.fetch, storage: f.storage, sessionStorage: f.sessionStorage })
+  const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+  installWebServerTransport(target)
+  const restored = currentWebServers()!
+  const isCurrent = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
   assert.equal(restored.getSnapshot().expiredServer, 'https://a.test/mikka')
   assert.equal(restored.getServers().find(server => server.active)?.url, 'https://a.test/mikka')
   const before = f.calls.length
-  const refused = await restored.fetch('/mikka/api/rpc', switching(workspaceA))
+  const refused = await target.fetch(`${BASE_PATH}/api/rpc`, switching(workspaceA))
   assert.equal(refused.status, 401)
-  assert.equal(restored.isCurrentResponse(refused), true, 'a settled refusal belongs to this pinned account generation')
+  assert.equal(isCurrent(refused), true, 'a settled refusal belongs to this pinned account generation')
   assert.equal(f.calls.length, before)
   assert.equal(await restored.readSession(), null)
   f.respond(() => new Response(null))
   await restored.switchServer('https://b.test/mikka', 'b')
-  assert.equal(restored.isCurrentResponse(refused), false, 'switching accounts retires the pinned refusal')
-  await restored.fetch('/mikka/api/workspace')
+  assert.equal(isCurrent(refused), false, 'switching accounts retires the pinned refusal')
+  const remote = await target.fetch(`${BASE_PATH}/api/workspace`)
+  assert.equal(isCurrent(remote), true)
   assert.equal(new URL(f.calls.at(-1)!.url).origin, 'https://b.test')
   await restored.switchServer(null)
-  await restored.fetch('/mikka/api/workspace')
+  assert.equal(isCurrent(remote), false)
+  assert.equal(isCurrent(await target.fetch(`${BASE_PATH}/api/workspace`)), true)
   assert.equal(new URL(f.calls.at(-1)!.url).origin, restored.app.origin)
   assert.equal(f.calls.at(-1)!.headers.has('authorization'), false)
 })
