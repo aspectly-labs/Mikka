@@ -1,10 +1,10 @@
-import { sql } from 'drizzle-orm'
+import { mapColumnsInSQLToAlias, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { FACTORY_STAGES, type FactoryStage } from '../factory/contract'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
-import { readCompactRunFailure, type CompactRunFailure } from '../run-failure-view'
+import { readCompactRunFailure, runFailureBrief, type CompactRunFailure } from '../run-failure-projection'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { ORIGIN, PARENT, runChainSql, RUN_CHAIN_MAX_DEPTH, selectedChainSql, UUID } from './history-sql'
 
@@ -33,7 +33,7 @@ export async function readThreadRunIds(
   if (!UUID_RE.test(runId)) return null
   const normalizedRunId = runId.toLowerCase()
   const anchorStmt = dialect.sqlToQuery(sql`
-    SELECT id::text AS id, thread_id::text AS "threadId", "workspaceId"::text AS "workspaceId", "issueId"::text AS "issueId"
+    SELECT thread_id::text AS "threadId", "workspaceId"::text AS "workspaceId", "issueId"::text AS "issueId"
     FROM ${agentRuns}
     WHERE id=${normalizedRunId} AND "userId"=${userId}`)
   const { rows: [anchor] } = await q.query(anchorStmt.sql, anchorStmt.params)
@@ -100,12 +100,7 @@ export interface RunChain {
 }
 
 // Chain lists must not transfer the private response text from any attempt.
-const COMPACT_FAILURE = `CASE WHEN jsonb_typeof(x."failureDetails")='object' AND x."failureDetails"->>'schemaVersion'='1' THEN
-  jsonb_build_object('schemaVersion',x."failureDetails"->'schemaVersion','code',x."failureDetails"->'code',
-    'category',x."failureDetails"->'category','runId',x."failureDetails"->'runId',
-    'occurredAt',x."failureDetails"->'occurredAt','appVersion',x."failureDetails"->'appVersion') ||
-  jsonb_strip_nulls(jsonb_build_object('detail',x."failureDetails"->'detail','provider',x."failureDetails"->'provider',
-    'status',x."failureDetails"->'status','recovery',x."failureDetails"->'recovery')) END`
+const COMPACT_FAILURE = dialect.sqlToQuery(mapColumnsInSQLToAlias(runFailureBrief, 'x')).sql
 const selectAttempts = (ownerDetail = false) => `a."depthExceeded", a.root::text AS "rootRunId", x.id::text AS "runId", x.status, x.outcome, x."pauseReason",
   x.thread_id AS "threadId", x."stopRequestedAt", x."createdAt", x."finishedAt", ${ownerDetail ? 'x."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
   (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId" = x.id) AS "factoryStage"${ownerDetail ? `,

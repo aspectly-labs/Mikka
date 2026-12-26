@@ -184,26 +184,18 @@ export type TimestampInput = Date | string | number | null | undefined
 
 const EPOCH_ISO = '1970-01-01T00:00:00.000Z'
 
-/**
- * Normalizes a Date, ISO-8601 string, or Unix-millisecond number to an ISO-8601 string.
- * Returns `null` for nullish, empty, non-finite, or unparseable inputs.
- */
+const EPOCH = { createdAt: EPOCH_ISO, createdAtMs: 0 }
+
+function timestamp(value: TimestampInput) {
+  const ms = value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value.trim()) : value
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null
+  const date = new Date(ms)
+  return { createdAtMs: date.getTime(), createdAt: date.toISOString() }
+}
+
+/** Normalizes a Date, ISO string, or Unix milliseconds. Invalid dates stay absent. */
 export function normalizeIsoTimestamp(value: TimestampInput): string | null {
-  if (value === null || value === undefined) return null
-  if (value instanceof Date) {
-    const ms = value.getTime()
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? new Date(value).toISOString() : null
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (!trimmed) return null
-    const ms = Date.parse(trimmed)
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  return null
+  return timestamp(value)?.createdAt ?? null
 }
 
 /** Converts Codex-style Unix timestamps in seconds into canonical ISO-8601 strings. */
@@ -213,22 +205,16 @@ export function isoFromUnixSeconds(seconds: number | null | undefined): string |
 }
 
 /** Computes non-negative elapsed milliseconds between two timestamps, or `null` if incomplete/invalid. */
-export function computeDurationMs(
-  startedAt: TimestampInput,
-  finishedAt: TimestampInput,
-): number | null {
-  const startIso = normalizeIsoTimestamp(startedAt)
-  const endIso = normalizeIsoTimestamp(finishedAt)
-  if (!startIso || !endIso) return null
-  const delta = Date.parse(endIso) - Date.parse(startIso)
-  return Number.isFinite(delta) && delta >= 0 ? Math.round(delta) : null
+export function computeDurationMs(startedAt: TimestampInput, finishedAt: TimestampInput): number | null {
+  return elapsedMs(timestamp(startedAt)?.createdAtMs, timestamp(finishedAt)?.createdAtMs)
 }
 
-function toTimestampMs(value: TimestampInput): number | null {
-  const iso = normalizeIsoTimestamp(value)
-  if (!iso) return null
-  const ms = Date.parse(iso)
-  return Number.isFinite(ms) ? ms : null
+function elapsedMs(start?: number, end?: number) {
+  return start !== undefined && end !== undefined && end >= start ? end - start : null
+}
+
+function explicitDurationMs(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null
 }
 
 export function isActiveConversationStatus(status: MikkaConversationStatus): boolean {
@@ -742,26 +728,27 @@ export function groupItemsIntoTurns(
     options.working === true ||
     (options.conversationStatus !== undefined && isWorkingConversationStatus(options.conversationStatus))
 
-  return buckets.flatMap((bucket, index): MikkaProtocolTurn[] => {
+  return buckets.map((bucket, index): MikkaProtocolTurn => {
     const first = bucket[0]
     const last = bucket[bucket.length - 1]
-    if (!first || !last) return []
     const isLast = index === buckets.length - 1
     const turnId = first.turnId ?? `${conversationId}:turn:${index}:${first.id}`
-
-    const errorNotice = [...bucket]
-      .reverse()
-      .find(
-        (item): item is MikkaStatusNoticeItem =>
-          item.type === 'status_notice' && item.level === 'error',
-      )
-    const hasStoppedReply = bucket.some((item) => item.type === 'message' && item.stopped === true)
-    const hasStreamingOrPending = bucket.some(
-      (item) =>
-        (item.type === 'message' && (item.streaming === true || item.pending === true)) ||
-        (item.type === 'tool' && item.status === 'running'),
-    )
-
+    let errorNotice: MikkaStatusNoticeItem | undefined
+    let hasStoppedReply = false
+    let hasStreamingOrPending = false
+    let earliest: typeof EPOCH | null = null
+    let latest: typeof EPOCH | null = null
+    for (const item of bucket) {
+      if (item.type === 'status_notice' && item.level === 'error') errorNotice = item
+      if (item.type === 'message') {
+        hasStoppedReply ||= item.stopped === true
+        hasStreamingOrPending ||= item.streaming === true || item.pending === true
+      } else if (item.type === 'tool' && item.status === 'running') hasStreamingOrPending = true
+      const start = timestamp(item.startedAtMs ?? item.createdAt)
+      if (start && start.createdAtMs > 0 && (!earliest || start.createdAtMs < earliest.createdAtMs)) earliest = start
+      const end = timestamp(item.completedAtMs ?? item.createdAt)
+      if (end && end.createdAtMs > 0 && (!latest || end.createdAtMs > latest.createdAtMs)) latest = end
+    }
     let status: MikkaTurnStatus
     if (isLast && (activeTail || hasStreamingOrPending)) {
       status = 'in_progress'
@@ -775,38 +762,19 @@ export function groupItemsIntoTurns(
       status = 'completed'
     }
 
-    let minStartMs: number | null = null
-    let maxEndMs: number | null = null
-    for (const item of bucket) {
-      const itemStart = toTimestampMs(item.startedAtMs ?? item.createdAt)
-      if (itemStart !== null && itemStart > 0 && (minStartMs === null || itemStart < minStartMs)) {
-        minStartMs = itemStart
-      }
-      const itemEnd = toTimestampMs(item.completedAtMs ?? item.createdAt)
-      if (itemEnd !== null && itemEnd > 0 && (maxEndMs === null || itemEnd > maxEndMs)) {
-        maxEndMs = itemEnd
-      }
+    const start = earliest ?? timestamp(first.startedAtMs ?? first.createdAt)
+    const end = status === 'in_progress' ? null : latest ?? timestamp(last.completedAtMs ?? last.createdAt)
+    return {
+      id: turnId,
+      conversationId,
+      rootTurnId,
+      status,
+      items: bucket.map((item) => ({ ...item, conversationId: item.conversationId ?? conversationId, turnId })),
+      error: errorNotice ? { message: errorNotice.text, code: errorNotice.code ?? null } : null,
+      startedAt: start?.createdAt ?? null,
+      completedAt: end?.createdAt ?? null,
+      durationMs: elapsedMs(start?.createdAtMs, end?.createdAtMs),
     }
-    const startedAt = normalizeIsoTimestamp(minStartMs ?? first.startedAtMs ?? first.createdAt)
-    const completedAt =
-      status === 'in_progress'
-        ? null
-        : normalizeIsoTimestamp(maxEndMs ?? last.completedAtMs ?? last.createdAt)
-    const durationMs = computeDurationMs(startedAt, completedAt)
-
-    return [
-      {
-        id: turnId,
-        conversationId,
-        rootTurnId,
-        status,
-        items: bucket.map((item) => ({ ...item, conversationId: item.conversationId ?? conversationId, turnId })),
-        error: errorNotice ? { message: errorNotice.text, code: errorNotice.code ?? null } : null,
-        startedAt,
-        completedAt,
-        durationMs,
-      },
-    ]
   })
 }
 
@@ -1214,8 +1182,7 @@ export function normalizeBotHistoryPage(
 
   for (const row of input.items) {
     const key = row.id ?? row.submissionId ?? `${row.position}:${row.from}`
-    const createdAt = normalizeIsoTimestamp(row.createdAt) ?? EPOCH_ISO
-    const createdAtMs = toTimestampMs(createdAt)
+    const { createdAt, createdAtMs } = timestamp(row.createdAt) ?? EPOCH
     const position = Number.isFinite(row.position) ? String(row.position) : null
 
     if (row.welcome === true && !row.failure && !row.text.trim()) {
@@ -1559,8 +1526,7 @@ export function normalizeGroupHistoryPage(
 
   for (const msg of sortedMessages) {
     const posStr = String(msg.position)
-    const createdAt = normalizeIsoTimestamp(msg.createdAt) ?? EPOCH_ISO
-    const createdAtMs = toTimestampMs(createdAt)
+    const { createdAt, createdAtMs } = timestamp(msg.createdAt) ?? EPOCH
     const mine = msg.authorType === 'user' && Boolean(input.viewerId) && msg.authorId === input.viewerId
 
     items.push({
@@ -1789,8 +1755,7 @@ function projectThreadRows(
   const items: MikkaProtocolItem[] = []
 
   for (const row of input.items) {
-    const createdAt = normalizeIsoTimestamp(row.at) ?? EPOCH_ISO
-    const createdAtMs = toTimestampMs(createdAt)
+    const { createdAt, createdAtMs } = timestamp(row.at) ?? EPOCH
 
     const base = { id: row.id, conversationId, createdAt, startedAtMs: createdAtMs, completedAtMs: createdAtMs }
     switch (row.kind) {
@@ -1829,22 +1794,14 @@ function projectThreadRows(
       case 'steps': {
         for (const [index, step] of row.steps.entries()) {
           const status = normalizeStepStatus(step, runActive)
-          const durationMs =
-            typeof step.ms === 'number' && Number.isFinite(step.ms) && step.ms >= 0
-              ? Math.round(step.ms)
-              : null
+          const durationMs = explicitDurationMs(step.ms)
           items.push({
             type: 'tool',
             id: `${row.id}:${step.id || index}`,
             conversationId,
             createdAt,
             startedAtMs: createdAtMs,
-            completedAtMs:
-              status === 'running'
-                ? null
-                : createdAtMs !== null && durationMs !== null
-                  ? createdAtMs + durationMs
-                  : createdAtMs,
+            completedAtMs: status === 'running' ? null : createdAtMs + (durationMs ?? 0),
             callId: step.id || `${row.id}:${index}`,
             name: step.name,
             kind: normalizeToolKind(step.kind),
@@ -1917,7 +1874,7 @@ function projectThreadRows(
         ? items.findIndex(
             (entry) =>
               entry.type !== 'subagent_summary' &&
-              (entry.startedAtMs ?? toTimestampMs(entry.createdAt) ?? 0) > childAt,
+              (entry.startedAtMs ?? timestamp(entry.createdAt)?.createdAtMs ?? 0) > childAt,
           )
         : -1
     items.splice(insertIndex === -1 ? items.length : insertIndex, 0, child)
@@ -2080,16 +2037,9 @@ export function normalizeSubagentSummaryItem(
 ): MikkaSubagentSummaryItem {
   const subagentId = subagentConversationId(input.id)
   const { latestRunId, status, parentThreadId, harness, model, agentRole, brief, profile, finishedAt } = subagentDetails(input)
-  const startedAt = normalizeIsoTimestamp(input.startedAt ?? input.createdAt) ?? EPOCH_ISO
-  const startedAtMs = toTimestampMs(startedAt)
-  const completedAtMs = toTimestampMs(finishedAt)
-  const explicitDuration =
-    typeof input.durationMs === 'number' &&
-    Number.isFinite(input.durationMs) &&
-    input.durationMs >= 0
-      ? Math.round(input.durationMs)
-      : null
-  const durationMs = explicitDuration ?? computeDurationMs(startedAt, finishedAt)
+  const { createdAt: startedAt, createdAtMs: startedAtMs } = timestamp(input.startedAt ?? input.createdAt) ?? EPOCH
+  const completedAtMs = finishedAt ? Date.parse(finishedAt) : null
+  const durationMs = explicitDurationMs(input.durationMs) ?? elapsedMs(startedAtMs, completedAtMs ?? undefined)
 
   return {
     type: 'subagent_summary',

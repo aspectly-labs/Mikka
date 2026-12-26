@@ -24,28 +24,32 @@ export interface BotAccessView { visibility: BotVisibility; ownerId: string | nu
 
 const botId = z.uuid()
 const userIds = z.array(z.string().min(1).max(128)).max(200)
+const subscriberIds = (actor: BotActor, subscribers: string[]) =>
+  [...new Set(userIds.parse(subscribers))].filter(id => id !== actor.userId)
+
 type Executor = Pick<typeof db, 'execute'>
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 
-async function ownedBot(executor: Executor, actor: BotActor, id: string, lock = false) {
+async function lockOwnedBot(executor: Transaction, actor: BotActor, id: string) {
   if (!botId.safeParse(id).success) throw new ActionFailureError('botNotFound')
-  const { rows: [row] } = await executor.execute<{ id: string; name: string }>(sql`select b.id,b.name from bots b where b.id=${id}::uuid
+  const { rows: [row] } = await executor.execute<{ name: string }>(sql`select b.name from bots b where b.id=${id}::uuid
     and b."workspaceId"=${actor.workspaceId}::uuid and b."ownerId"=${actor.userId} and b."archivedAt" is null
-    ${lock ? sql`for update of b` : sql``}`)
+    for update of b`)
   if (!row) throw new ActionFailureError('botNotFound')
   return row
 }
 
-async function canDiscover(executor: Executor, userId: string, workspaceId: string, id: string) {
-  const { rows: [row] } = await executor.execute<{ allowed: boolean }>(sql`select mikka_resource_acl_allowed('account',${userId},${workspaceId}::uuid,'bot',${id}::uuid,'canDiscover') as allowed`)
-  return row?.allowed === true
+async function canDiscover(executor: Executor, users: string[], workspaceId: string, id: string) {
+  const denied = await executor.execute(sql`select 1 from unnest(${sql.param(users)}::text[]) as member(id)
+    where mikka_resource_acl_allowed('account',member.id,${workspaceId}::uuid,'bot',${id}::uuid,'canDiscover') is not true limit 1`)
+  return denied.rowCount === 0
 }
 
-async function activeMembers(workspaceId: string, ids: string[]) {
-  if (!ids.length) return new Set<string>()
-  const rows = await workspaceDb.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.status, 'active'), inArray(workspaceMembers.userId, ids)))
-  return new Set(rows.map(row => row.id))
+async function allActiveMembers(workspaceId: string, ids: string[]) {
+  if (!ids.length) return true
+  const members = await workspaceDb.$count(workspaceMembers,
+    and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.status, 'active'), inArray(workspaceMembers.userId, ids)))
+  return members === ids.length
 }
 
 async function readAccess(executor: Executor, workspaceId: string, id: string): Promise<BotAccessView> {
@@ -65,21 +69,17 @@ async function pruneSubscribers(executor: Executor, workspaceId: string, id: str
  * workspace, and a private Bot has no one else who could follow it.
  */
 export async function assertBotAccessInput(actor: BotActor, visibility: BotVisibility, subscribers: string[]) {
-  const wanted = [...new Set(userIds.parse(subscribers))].filter(userId => userId !== actor.userId)
-  if (visibility === 'shared') {
-    const [workspace] = await workspaceDb.select({ kind: workspaces.kind }).from(workspaces).where(eq(workspaces.id, actor.workspaceId)).limit(1)
-    if (workspace?.kind !== 'team') throw new ActionFailureError('botShareUnavailable')
-  }
+  const wanted = subscriberIds(actor, subscribers)
+  if (visibility === 'shared' && !await botsShareable(actor.workspaceId)) throw new ActionFailureError('botShareUnavailable')
   if (!wanted.length) return
   if (visibility !== 'shared') throw new ActionFailureError('botSubscriberNoAccess')
-  const members = await activeMembers(actor.workspaceId, wanted)
-  if (wanted.some(userId => !members.has(userId))) throw new ActionFailureError('workspaceAccessDenied')
+  if (!await allActiveMembers(actor.workspaceId, wanted)) throw new ActionFailureError('workspaceAccessDenied')
 }
 
 /** The Bot's visibility and followers, for anyone who can find it. */
 export async function botAccess(actor: BotActor, id: string): Promise<BotAccessView> {
   if (!botId.safeParse(id).success) throw new ActionFailureError('botNotFound')
-  if (!(await activeMembers(actor.workspaceId, [actor.userId])).has(actor.userId) || !await canDiscover(db, actor.userId, actor.workspaceId, id)) throw new ActionFailureError('botNotFound')
+  if (!await allActiveMembers(actor.workspaceId, [actor.userId]) || !await canDiscover(db, [actor.userId], actor.workspaceId, id)) throw new ActionFailureError('botNotFound')
   return readAccess(db, actor.workspaceId, id)
 }
 
@@ -89,7 +89,7 @@ export async function setBotVisibility(actor: BotActor, id: string, visibility: 
   const write = async (main: Transaction) => {
     const workspace = requireTaskWorkspaceLease(actor.userId, actor.workspaceId)
     if (visibility === 'shared' && workspace.kind === 'personal') throw new ActionFailureError('botShareUnavailable')
-    await ownedBot(main, actor, id, true)
+    await lockOwnedBot(main, actor, id)
     const { rows: [current] } = await main.execute<{ visibility: string }>(sql`SELECT visibility FROM resource_access_policies
       WHERE kind='bot' AND id=${id}::uuid AND "workspaceId"=${actor.workspaceId}::uuid FOR UPDATE`)
     if (!current) throw new ActionFailureError('botNotFound')
@@ -108,14 +108,13 @@ export async function setBotVisibility(actor: BotActor, id: string, visibility: 
  * Each must be an active member who can find the Bot; the owner is never listed.
  */
 export async function setBotSubscribers(actor: BotActor, id: string, subscribers: string[]): Promise<BotAccessView> {
-  const wanted = [...new Set(userIds.parse(subscribers))].filter(userId => userId !== actor.userId)
-  const members = await activeMembers(actor.workspaceId, wanted)
-  if (wanted.some(userId => !members.has(userId))) throw new ActionFailureError('workspaceAccessDenied')
+  const wanted = subscriberIds(actor, subscribers)
+  if (!await allActiveMembers(actor.workspaceId, wanted)) throw new ActionFailureError('workspaceAccessDenied')
   return db.transaction(async main => {
-    await ownedBot(main, actor, id, true)
-    for (const userId of wanted) if (!await canDiscover(main, userId, actor.workspaceId, id)) throw new ActionFailureError('botSubscriberNoAccess')
+    await lockOwnedBot(main, actor, id)
+    if (wanted.length && !await canDiscover(main, wanted, actor.workspaceId, id)) throw new ActionFailureError('botSubscriberNoAccess')
     await main.execute(sql`delete from bot_subscribers where "botId"=${id}::uuid and not ("userId"=any(${sql.param(wanted)}::text[]))`)
-    for (const userId of wanted) await main.execute(sql`insert into bot_subscribers("botId","userId") values(${id}::uuid,${userId}) on conflict do nothing`)
+    if (wanted.length) await main.execute(sql`insert into bot_subscribers("botId","userId") select ${id}::uuid,unnest(${sql.param(wanted)}::text[]) on conflict do nothing`)
     await botListChanged(main, id)
     return readAccess(main, actor.workspaceId, id)
   })
@@ -124,10 +123,10 @@ export async function setBotSubscribers(actor: BotActor, id: string, subscribers
 /** A member follows (or stops following) a Bot they can find. Following one's own Bot changes nothing. */
 export async function followBot(actor: BotActor, id: string, follow: boolean): Promise<{ subscribed: boolean }> {
   if (!botId.safeParse(id).success) throw new ActionFailureError('botNotFound')
-  if (!(await activeMembers(actor.workspaceId, [actor.userId])).has(actor.userId)) throw new ActionFailureError('botNotFound')
+  if (!await allActiveMembers(actor.workspaceId, [actor.userId])) throw new ActionFailureError('botNotFound')
   return db.transaction(async main => {
     const { rows: [bot] } = await main.execute<{ ownerId: string | null }>(sql`select "ownerId" from bots where id=${id}::uuid and "workspaceId"=${actor.workspaceId}::uuid and "archivedAt" is null for share`)
-    if (!bot || !await canDiscover(main, actor.userId, actor.workspaceId, id)) throw new ActionFailureError('botNotFound')
+    if (!bot || !await canDiscover(main, [actor.userId], actor.workspaceId, id)) throw new ActionFailureError('botNotFound')
     if (bot.ownerId === actor.userId) return { subscribed: true }
     if (follow) await main.execute(sql`insert into bot_subscribers("botId","userId") values(${id}::uuid,${actor.userId}) on conflict do nothing`)
     else await main.execute(sql`delete from bot_subscribers where "botId"=${id}::uuid and "userId"=${actor.userId}`)
@@ -152,7 +151,7 @@ export async function transferBotOwnership(actor: BotActor, id: string, toUserId
       .where(and(eq(workspaceMembers.workspaceId, actor.workspaceId), eq(workspaceMembers.userId, toUserId), eq(workspaceMembers.status, 'active'))).limit(1)
     if (!target) throw new ActionFailureError('workspaceAccessDenied')
     return db.transaction(async main => {
-      const bot = await ownedBot(main, actor, id, true)
+      const bot = await lockOwnedBot(main, actor, id)
       await enqueueWorkspaceAudit(tx, { workspaceId: actor.workspaceId, actor: { type: 'user', id: actor.userId, name: membership.name }, action: 'bot.transferred', target: { type: 'bot', id, label: bot.name } })
       const moved = await transferBots(main, actor.workspaceId, actor.userId, toUserId, [id], tx)
       if (!moved.bots) throw new ActionFailureError('botNotFound')
