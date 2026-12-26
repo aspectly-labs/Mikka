@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2371,
-    "totalProductionLines": 223111
+    "filesScanned": 2369,
+    "totalProductionLines": 223056
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,

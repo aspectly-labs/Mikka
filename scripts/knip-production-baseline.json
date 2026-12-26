@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1458,
+  "count": 1456,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1204,8 +1204,6 @@
     "file::lib/governance/service-identity-client.ts",
     "file::lib/intl/i18n-client.ts",
     "file::lib/live/wire-keys.test-support.ts",
-    "file::lib/platform/detect.ts",
-    "file::lib/platform/public-origin.ts",
     "file::lib/primitives/conversation-protocol.ts",
     "file::lib/self-improvement/testing/evaluation-fixture.ts",
     "file::lib/self-improvement/testing/evaluation-result-fixture.ts",
