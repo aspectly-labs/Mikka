@@ -720,6 +720,10 @@ test('GET and POST /api/workspaces/[workspaceId]/billing enforce strict Zod sche
 
   const oversizedPost = await postBilling(JSON.stringify({ action: 'portal', pad: 'a'.repeat(20_000) }))
   await assertCanonicalError(oversizedPost, 413, 'MESSAGE_TOO_LONG', 'body')
+
+  const expanded = await postBilling(`{"action":"budget","workspaceId":"${WS_A}","budget":{"values":[${'1e20,'.repeat(800)}0]}}`)
+  assert.equal(expanded.status, 400)
+  assert.deepEqual(await expanded.json(), { error: 'validationGeneric' })
   assert.equal(billingMutateCalls.length, 0)
 
   // Stateless execution: accepts incoming Idempotency-Key without echoing a false replay guarantee or caching live Stripe URLs.
