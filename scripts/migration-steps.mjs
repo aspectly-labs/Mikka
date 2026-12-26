@@ -262,21 +262,8 @@ export async function backfillRunThreads(application, { workspaceId = null } = {
         root."workspaceId" AS workspace_id,
         CASE WHEN u.id IS NOT NULL THEN root."userId" ELSE NULL END AS owner_id,
         'work' AS kind,
-        CASE
-          WHEN b.id IS NOT NULL
-           AND b."workspaceId" = root."workspaceId"
-           AND (cb."botId" IS NOT NULL OR b."environmentId" IS NOT NULL)
-          THEN b.id
-          ELSE NULL
-        END AS bot_id,
-        CASE
-          WHEN b.id IS NOT NULL
-           AND b."workspaceId" = root."workspaceId"
-           AND cb."botId" IS NULL
-           AND b."environmentId" IS NOT NULL
-          THEN b."environmentId"
-          ELSE NULL
-        END AS environment_id,
+        b.id AS bot_id,
+        b."environmentId" AS environment_id,
         CASE
           WHEN i.id IS NOT NULL AND i."workspaceId" = root."workspaceId" THEN i.id
           ELSE NULL
@@ -289,7 +276,7 @@ export async function backfillRunThreads(application, { workspaceId = null } = {
       JOIN agent_runs root ON root.id = ca.root_id
       LEFT JOIN "user" u ON u.id = root."userId"
       LEFT JOIN bots b ON b.id = root."botId"
-      LEFT JOIN coordinator_bots cb ON cb."botId" = b.id
+        AND b."workspaceId" = root."workspaceId" AND b."environmentId" IS NOT NULL
       LEFT JOIN issues i ON i.id = root."issueId"
       ON CONFLICT (id) DO NOTHING
       RETURNING id

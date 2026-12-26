@@ -9,6 +9,8 @@ import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
 import { ThreadInvariantError } from '../lib/threads/invariants'
+import { createBillingDualDatabase } from './support/billing-dual-db'
+import { backfillBotEnvironments } from '../scripts/bot-environment-backfill.mjs'
 import { backfillRunThreads } from '../scripts/migration-steps.mjs'
 
 // Both top-level tests exercise production operations on the shared pools.
@@ -27,7 +29,7 @@ async function seedBotWithEnv(pool: Pool, workspaceId: string, ownerId: string, 
   return id
 }
 
-async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string, environmentId: string) {
+async function seedCoordinator(pool: Pool, workspaceId: string, ownerId: string, environmentId: string | null) {
   const botId = await seedBotWithEnv(pool, workspaceId, ownerId, environmentId, `Coordinator-${randomUUID().slice(0, 6)}`)
   await pool.query('INSERT INTO coordinator_bots ("ownerId", "workspaceId", "botId") VALUES ($1, $2, $3)', [ownerId, workspaceId, botId])
   return botId
@@ -434,4 +436,35 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
   const followUpRun = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId, issueId })
   assert.equal(await attachRunToThread(db, { runId: followUpRun, workspaceId: ws.id, threadId: rootId }), true)
   assert.equal(await attachRunToThread(db, { runId: followUpRun, workspaceId: ws.id, threadId: rootId }), false)
+})
+
+test('historical first Bot runs use the Environment bound by the preceding APP/WS migration', { skip: !dbUrl }, async t => {
+  const fixture = await createBillingDualDatabase()
+  const app = new Pool({ connectionString: fixture.appDatabaseUrl })
+  const workspace = new Pool({ connectionString: fixture.workspaceDatabaseUrl })
+  t.after(async () => {
+    try { await Promise.all([app.end(), workspace.end()]) }
+    finally { await fixture.close() }
+  })
+  const userId = await seedUser(app, 'first-bot-backfill')
+  const { id: workspaceId } = await seedWorkspace(workspace, userId, [])
+  const agentId = await seedAgent(app, userId)
+  const botId = await seedCoordinator(app, workspaceId, userId, null)
+  const runId = await seedRun(app, { userId, agentId, workspaceId, botId })
+  // The preceding migration skips Bots whose workspace is no longer present.
+  const removed = randomUUID()
+  const unbound = await seedCoordinator(app, removed, userId, null)
+  const historical = await seedRun(app, { userId, agentId, workspaceId: removed, botId: unbound })
+
+  await backfillBotEnvironments(app, workspace)
+  const { rows: [env] } = await workspace.query('SELECT id FROM workspace_environments WHERE "workspaceId"=$1', [workspaceId])
+  assert.ok(env)
+  assert.deepEqual(await backfillRunThreads(app), { threadsCreated: 2, runsLinked: 2 })
+  assert.deepEqual((await app.query(`SELECT t.id, t.owner_id, t.workspace_id, t.bot_id, t.environment_id
+    FROM threads t JOIN agent_runs r ON r.thread_id=t.id WHERE r.id=$1`, [runId])).rows, [{
+    id: runId, owner_id: userId, workspace_id: workspaceId, bot_id: botId, environment_id: env.id,
+  }])
+  assert.deepEqual((await app.query('SELECT owner_id, workspace_id, bot_id, environment_id FROM threads WHERE id=$1', [historical])).rows,
+    [{ owner_id: userId, workspace_id: removed, bot_id: null, environment_id: null }])
+  assert.deepEqual(await backfillRunThreads(app), { threadsCreated: 0, runsLinked: 0 })
 })
