@@ -20,7 +20,7 @@ Public and fork PRs can verify the server and headless shell independently. Neve
 
 ## Release inputs and build history
 
-The original official release workflow `.github/workflows/web-deploy.yml` used a **public-root** checkout, then obtained `HOSTED_UI_READ_KEY` through a trusted identity and installed the private UI under `.hosted-ui/`. Historical receipts from that workflow still refer to the former private renderer.
+Historical receipts from the retired `web-deploy.yml` workflow still refer to the former private renderer. Current builds use the pinned Mikka-frontend checkout.
 
 The temporary private-UI Cloudflare-native builder is retired. Its old `publication=none` receipts and historical OCI issuer instructions do not authorize a release.
 
@@ -32,7 +32,7 @@ A build keeps its original reviewed source pair when later main merges arrive. T
 
 For a shared World authority hotfix, `.github/workflows/cloudflare-world-deploy.yml` retrieves the successful original public build artifact on the GitHub runner, verifies its digest and source, and invokes the pinned private operations publisher. It uses prebuilt modules without compiling the product again. The deployment does not depend on a Codex workspace downloading a build artifact. The private operations release plan pins both previous World versions and preserves their signing identity and physical storage.
 
-Backend-only work (Eve / Task) should not import paid UI source unless a reviewed, independently testable build dependency truly requires it. Docker must send only required build context, not the entire dependency or Git-history tree.
+Keep paid source and proprietary assets (BoardUI Pro, affectUI, beUI Pro) out of both public repositories and their images. Docker must send only required build context, excluding unrelated dependencies and Git history.
 
 ## Service builds and release manifests
 

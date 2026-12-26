@@ -32,35 +32,35 @@ const READS = {
   preferences: () => getPreferences(),
   'issue-prefix': () => getIssuePrefixState(),
   'saved-logins': () => listSavedLogins(),
-  activity: query => listActivity({ filter: (query.get('filter') ?? undefined) as NonNullable<Parameters<typeof listActivity>[0]>['filter'], cursor: query.get('cursor') }),
-  'workspace-general': query => getWorkspaceGeneral(workspace(query)),
-  'transfer-targets': query => getWorkspaceTransferTargets(workspace(query)),
-  'deletion-impact': query => getWorkspaceDeletionImpact(workspace(query)),
-  'app-policy': query => getAppPolicy(workspace(query)),
-  'share-policy': query => getSharePolicy(workspace(query)),
+  activity: (_, query) => listActivity({ filter: (query.get('filter') ?? undefined) as NonNullable<Parameters<typeof listActivity>[0]>['filter'], cursor: query.get('cursor') }),
+  'workspace-general': workspaceId => getWorkspaceGeneral(workspaceId),
+  'transfer-targets': workspaceId => getWorkspaceTransferTargets(workspaceId),
+  'deletion-impact': workspaceId => getWorkspaceDeletionImpact(workspaceId),
+  'app-policy': workspaceId => getAppPolicy(workspaceId),
+  'share-policy': workspaceId => getSharePolicy(workspaceId),
   // 团队工作区专属 (#838, 决定 2310): 个人工作区视图里这两项不出现，函数返回成员视角的空值。
-  'payment-designation': query => getPaymentDesignation(workspace(query)),
-  'credit-share': query => getCreditShare(workspace(query)),
-  secrets: query => listSecrets(workspace(query)),
+  'payment-designation': workspaceId => getPaymentDesignation(workspaceId),
+  'credit-share': workspaceId => getCreditShare(workspaceId),
+  secrets: workspaceId => listSecrets(workspaceId),
   // The E2B row needs canEdit as well as the key's state.
-  'e2b-key': query => getE2BKeyCapability(workspace(query)),
-  usage: query => getUsage(query.get('month') ?? undefined, workspace(query)),
-  billing: query => getBilling(workspace(query)),
-  'credit-billing': query => getCreditBilling(workspace(query)),
-  'card-verification': query => cardVerificationStatus(workspace(query)),
+  'e2b-key': workspaceId => getE2BKeyCapability(workspaceId),
+  usage: (workspaceId, query) => getUsage(query.get('month') ?? undefined, workspaceId),
+  billing: workspaceId => getBilling(workspaceId),
+  'credit-billing': workspaceId => getCreditBilling(workspaceId),
+  'card-verification': workspaceId => cardVerificationStatus(workspaceId),
   // listWorkspaceAudit validates the filter and cursor.
   // 模型与订阅: the allowed models in order and 运行位置 (decision 2026-11-02-1400).
-  'model-order': query => getModelOrder(workspace(query)),
-  bots: query => listBots(workspace(query)),
-  'workspace-bots': query => listWorkspaceBots(workspace(query)),
-  'api-keys': query => getApiKeys(workspace(query)),
-  environments: query => listEnvironments(workspace(query)),
+  'model-order': workspaceId => getModelOrder(workspaceId),
+  bots: workspaceId => listBots(workspaceId),
+  'workspace-bots': workspaceId => listWorkspaceBots(workspaceId),
+  'api-keys': workspaceId => getApiKeys(workspaceId),
+  environments: workspaceId => listEnvironments(workspaceId),
   // The workspace's task states (decision 2026-11-19-2115): the settings page, the board and every status picker.
-  'issue-states': query => getIssueStates(workspace(query)),
+  'issue-states': workspaceId => getIssueStates(workspaceId),
   // Capy's "Thread titles": the workspace's and the reader's own naming settings.
-  'thread-titles': query => getThreadTitleSettings(workspace(query)),
-  audit: query => listAuditLog({ ...auditScopeQuery(query), cursor: query.get('cursor') } as Parameters<typeof listAuditLog>[0], workspace(query)),
-} satisfies Record<string, (query: URLSearchParams) => Promise<unknown>>
+  'thread-titles': workspaceId => getThreadTitleSettings(workspaceId),
+  audit: (workspaceId, query) => listAuditLog({ ...auditScopeQuery(query), cursor: query.get('cursor') } as Parameters<typeof listAuditLog>[0], workspaceId),
+} satisfies Record<string, (workspaceId: string | undefined, query: URLSearchParams) => Promise<unknown>>
 
 /**
  * Each request is authorized on its own: its session and, for a workspace read,
@@ -68,38 +68,23 @@ const READS = {
  * or is refused). Identical concurrent reads with the same authorization share
  * one read, which still runs its own checks. Any failure here reads unshared.
  */
-async function shareKey(read: string, query: URLSearchParams, session: ApiSession) {
+async function shareKey(read: string, query: URLSearchParams, session: ApiSession, workspaceId: string | undefined) {
   // The same account's devices mark different sessions as current. This read
   // has request/session-specific output, not just an account/workspace input.
   // Workspace-scoped PATs never join an owner's in-flight human session read.
   if (read === 'sessions' || isPatSession(session)) return null
   try {
     const { user } = session
-    const normalizedQuery = normalizedSearchKey(read, query)
+    const normalizedQuery = query.toString()
     if (ACCOUNT_READS.has(read)) return ['/api/settings', read, user.id, normalizedQuery]
     const { loadWorkspaceContext } = await import('@/lib/workspace-access')
-    const context = await loadWorkspaceContext(workspace(query), user)
+    const context = await loadWorkspaceContext(workspaceId, user)
     return ['/api/settings', read, user.id, context.workspace.id, context.role, normalizedQuery]
   } catch { return null }
 }
 
 /** Reads of the signed-in account alone, with no workspace input. */
 const ACCOUNT_READS = new Set<string>(['password', 'preferences', 'issue-prefix', 'saved-logins', 'activity'])
-
-function workspace(query: URLSearchParams) {
-  const raw = query.get('workspace')
-  if (!raw) return undefined
-  return selectedWorkspaceId(raw) ?? undefined
-}
-
-function normalizedSearchKey(read: string, query: URLSearchParams) {
-  if (ACCOUNT_READS.has(read) || !query.has('workspace')) return query.toString()
-  const normalized = new URLSearchParams(query)
-  const id = workspace(query)
-  if (id) normalized.set('workspace', id)
-  else normalized.delete('workspace')
-  return normalized.toString()
-}
 
 export const GET = defineRoute<'session', 'pat-scoped', { read: string }>(
   {
@@ -116,21 +101,26 @@ export const GET = defineRoute<'session', 'pat-scoped', { read: string }>(
     const { read } = params
     if (!Object.hasOwn(READS, read)) return RouteResponse.json({ error: 'notFound' }, { status: 404, headers: { 'Cache-Control': 'private, no-store' } })
     const query = new URL(request.url).searchParams
+    let workspaceId: string | undefined
     // Actions re-auth with Better Auth, which ignores mkp_ and falls through to
     // the Cookie. Without ?workspace=, they would load the cookie home instead of
     // the PAT pin. Forward the already-fenced tenant so a PAT+Cookie request
     // cannot read another workspace of the same account.
-    if (tokenWorkspaceId && !ACCOUNT_READS.has(read) && read !== 'sessions') {
-      const pinned = workspace(query)
-        ?? selectedWorkspaceId(requestedWorkspaceId)
-        ?? selectedWorkspaceId(tokenWorkspaceId)
-      if (!pinned) throw new WorkspaceError('workspaceAccessDenied')
-      assertWorkspaceAllowed(pinned)
-      if (!query.get('workspace')) query.set('workspace', pinned)
+    if (!ACCOUNT_READS.has(read) && read !== 'sessions') {
+      if (tokenWorkspaceId) {
+        const pinned = requestedWorkspaceId ?? selectedWorkspaceId(tokenWorkspaceId)
+        if (!pinned) throw new WorkspaceError('workspaceAccessDenied')
+        assertWorkspaceAllowed(pinned)
+        workspaceId = pinned
+      } else if (query.get('workspace')) {
+        workspaceId = requestedWorkspaceId ?? undefined
+      }
+      if (workspaceId) query.set('workspace', workspaceId)
+      else query.delete('workspace')
     }
     const body = await cacheReadAction(() => withDatabaseOperation(`/api/settings/${read}`, async () => {
-      const run = (): Promise<unknown> => READS[read as keyof typeof READS](query)
-      const key = await shareKey(read, query, session)
+      const run = (): Promise<unknown> => READS[read as keyof typeof READS](workspaceId, query)
+      const key = await shareKey(read, query, session, workspaceId)
       return key ? singleFlight(key, run) : run()
     }))
     const code = body && typeof body === 'object' && 'error' in body ? body.error : undefined

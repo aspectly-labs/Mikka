@@ -4,13 +4,9 @@ This folder holds Mikka's product and backend design: the words, the
 orchestration model, feature specs that public code implements, and the
 backend, product, architecture and process decision records.
 
-UI rules and UI design live in the private hosted repository
-(`mikka-hosted-ui/docs/design/`), not here (owner decision, 2026-11-27): the
-design system, `rules.md`, `components.md`, `copy.md`, `brand.md`, the
-information architecture, UI-only decision records, design research and
-screenshots. Research derived from competitor apps is in
-`mikka-hosted-ui/docs/research/` and `mikka-hosted-ui/docs/tasks/`. Start UI
-work at `mikka-hosted-ui/docs/design/README.md`.
+Start UI work with Mikka-frontend’s [frontend design](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md), [quality gates](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/engineering/quality-gates.md)
+and [Warp Factory and Stripe contracts](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/adr/0002-capy-figma-warp-factory-and-stripe-standards.md). Keep proprietary assets and competitor source
+research out of both public repositories.
 
 ## Read in this order
 
@@ -39,14 +35,13 @@ source is now out of date and who owns it.
 
 Chat messages, project memory and handoff notes are not sources. Record a
 lasting decision in `decisions/` (backend, product, architecture, process) or
-in `mikka-hosted-ui/docs/design/decisions/` (UI only). Feature specs record
+in [frontend ADRs](https://github.com/aspectly-labs/Mikka-frontend/tree/main/docs/adr) (UI only). Feature specs record
 requirements and their stated implementation evidence; acceptance of a design
 does not establish that it shipped. Dated audits and research keep their
 original revision and findings.
 
-There is one UI ([decision](decisions/2026-11-08-2133-one-ui.md)), and all of
-its code lives in `mikka-hosted-ui`
-([decision](decisions/2026-11-24-1000-all-ui-in-hosted.md)).
+Mikka-frontend shares one interface across Web and Electron. Every Thread,
+including quick Q&A, shows only the stages visited in its Warp Factory lifecycle.
 Web and Electron are active this phase. See the [iOS development pause](mobile.md) for the retained native implementation and resumption scope.
 
 ## Where things live and who keeps them
@@ -55,9 +50,9 @@ Web and Electron are active this phase. See the [iOS development pause](mobile.m
 | --- | --- | --- |
 | Words | `docs/design/glossary.md` | Whoever changes the model, in the same PR |
 | Backend, product and process decisions | `docs/design/decisions/`, one file each (`decisions.md` is frozen) | Whoever hears the decision, the same day |
-| UI rules, design system, components, copy, brand, UI decisions | `mikka-hosted-ui/docs/design/` | Frontend threads, after Alex decides |
-| Enforced UI rules that run here | `scripts/lint-ui.mjs`, `scripts/*-policy.mjs`, `scripts/no-public-ui.test.mjs` | Frontend threads |
-| UI copy | `messages/zh-CN.json`, `messages/en.json` | The thread that writes the UI |
+| UI standards and decisions | [frontend design](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md) and frontend ADRs | Frontend threads, after Alex decides |
+| UI checks | `scripts/no-public-ui.test.mjs` here and the frontend [quality gates](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/engineering/quality-gates.md) | Frontend threads |
+| UI copy | Mikka-frontend components and patterns | The thread that writes the UI |
 | Feature specs | `docs/design/<feature>.md` | The feature's thread |
 | Review and done | `docs/review-checklist.md` | Any thread; Alex decides changes to the definition of done |
 

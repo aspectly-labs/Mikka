@@ -7,7 +7,7 @@ import test, { after } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedBoundBot, seedPersonalWorkspace, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
+import { admitWorkThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
 import { withPoolTransaction } from '../lib/db/pool-transaction'
 import { ThreadInvariantError } from '../lib/threads/invariants'
 import { createBillingDualDatabase } from './support/billing-dual-db'
@@ -380,10 +380,6 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   const agentId = await seedAgent(pool, ownerId)
   const foreignRun = await seedRun(pool, { userId: ownerId, agentId, workspaceId: wsB.id })
   await assert.rejects(
-    attachRunToThread(db, { runId: foreignRun, workspaceId: wsB.id, threadId: workA.id }),
-    (err: { code?: string }) => err.code === 'run_thread_workspace_mismatch',
-  )
-  await assert.rejects(
     pool.query('UPDATE agent_runs SET thread_id = $1 WHERE id = $2', [workA.id, foreignRun]),
     /run_thread_workspace_mismatch/,
   )
@@ -502,11 +498,24 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
 
   // Chain 2: standalone task-free run (issueId = null, botId = null)
   const standaloneRunId = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId: null, issueId: null })
+  const turn = randomUUID()
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId",kind,status,origin)
+    VALUES ($1,$2,$3,$4,'group_chat','running','web')`, [turn, ownerId, agentId, ws.id])
+  const { conversationDirectory } = await import('../lib/conversation-directory')
+  const directory = async () => (await conversationDirectory(pool, ownerId, ws.id, {})).items.map(item => item.id)
+  assert.ok(!(await directory()).includes(turn), 'a live group turn is not a separate work thread')
 
   // Scope backfill to this isolated test workspace so concurrent DB suites are unaffected
   const first = await backfillRunThreads(pool, { workspaceId: ws.id })
   assert.equal(first.threadsCreated, 2)
   assert.equal(first.runsLinked, 5)
+  assert.equal((await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [turn])).rows[0].thread_id, null)
+  assert.ok((await directory()).includes(standaloneRunId))
+
+  // Upgrades may encounter a status row linked by an earlier backfill.
+  await pool.query("INSERT INTO threads (id, workspace_id, owner_id, kind) VALUES ($1,$2,$3,'work')", [turn, ws.id, ownerId])
+  await pool.query('UPDATE agent_runs SET thread_id=id WHERE id=$1', [turn])
+  assert.ok(!(await directory()).includes(turn))
 
   // Verify all 4 runs in Chain 1 share thread_id = rootId
   const chainRows = await pool.query<{ id: string; thread_id: string }>(
@@ -539,12 +548,6 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
   const second = await backfillRunThreads(pool, { workspaceId: ws.id })
   assert.equal(second.threadsCreated, 0)
   assert.equal(second.runsLinked, 0)
-
-  // Verify attachRunToThread helper for newly created runs
-  const db = drizzle(pool)
-  const followUpRun = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId, issueId })
-  assert.equal(await attachRunToThread(db, { runId: followUpRun, workspaceId: ws.id, threadId: rootId }), true)
-  assert.equal(await attachRunToThread(db, { runId: followUpRun, workspaceId: ws.id, threadId: rootId }), false)
 })
 
 test('historical first Bot runs use the Environment bound by the preceding APP/WS migration', { skip: !dbUrl }, async t => {

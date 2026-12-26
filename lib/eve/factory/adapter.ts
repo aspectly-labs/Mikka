@@ -22,9 +22,9 @@ import {
   EVE_FACTORY_CONTRACT_VERSION,
   EVE_FACTORY_EXECUTOR,
   eveFactoryRefusal,
+  eveFactoryRouteReceipt,
   isEveFactoryDefinition,
   readEveFactoryPlan,
-  recordEveFactoryRoute,
   type EveFactoryDispatchRole,
   type EveFactoryPlan,
 } from './contract'
@@ -35,19 +35,6 @@ import type { EveTurnSettlement } from '../settlement'
 import type { EveScope } from '../scope'
 
 type Actor = { userId: string; workspaceId: string }
-
-/** The role's provider/model selection frozen onto the task at intake. */
-function taskEveSelection(task: { route?: unknown }): { provider: string; model: string | null; effort: string | null } | null {
-  const eve = task.route && typeof task.route === 'object'
-    ? (task.route as Record<string, unknown>).eveFactory : undefined
-  if (!eve || typeof eve !== 'object') return null
-  const record = eve as Record<string, unknown>
-  return typeof record.provider === 'string' ? {
-    provider: record.provider,
-    model: typeof record.model === 'string' ? record.model : null,
-    effort: typeof record.effort === 'string' ? record.effort : null,
-  } : null
-}
 
 const eveRoleKind: Record<EveFactoryDispatchRole, string> = {
   analyst: 'plan', implementer: 'implement', reviewer: 'acceptance',
@@ -85,12 +72,14 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   const stage = context.stage ?? task?.stage
   const role = stage ? stageDispatchRole(stage) : null
   if (!task || !role) eveFactoryRefusal('eveFactoryRouteMismatch')
-  const selection = taskEveSelection(task)
-  if (!selection) eveFactoryRefusal('eveFactoryProviderUnavailable')
+  const eve = task.route && typeof task.route === 'object'
+    ? (task.route as Record<string, unknown>).eveFactory : undefined
+  if (!eve || typeof eve !== 'object') eveFactoryRefusal('eveFactoryProviderUnavailable')
+  const selection = eve as Record<string, unknown>
   const { descriptor, model, effort } = admitEveFactoryProvider({
     provider: selection.provider,
-    ...(selection.model ? { model: selection.model } : {}),
-    ...(selection.effort ? { effort: selection.effort } : {}),
+    ...(typeof selection.model === 'string' && selection.model ? { model: selection.model } : {}),
+    ...(typeof selection.effort === 'string' && selection.effort ? { effort: selection.effort } : {}),
   })
   const capabilityLimitations = assertEveFactoryRoleCapability(descriptor, role)
 
@@ -124,9 +113,10 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     capabilityLimitations,
     releasedWhileWaiting: true,
   }
-  await recordEveFactoryRoute(tx, { taskId: task.id, attemptId: context.attemptId }, descriptor.id)
-  await tx.query(`UPDATE factory_attempts SET output = output || $2::jsonb WHERE id=$1`,
-    [context.attemptId, JSON.stringify({ eveFactory: plan })])
+  await tx.query(
+    `UPDATE factory_attempts SET output = output || $3::jsonb || $4::jsonb WHERE id=$1 AND "taskId"=$2`,
+    [context.attemptId, task.id, JSON.stringify({ executionRoute: eveFactoryRouteReceipt(descriptor.id) }), JSON.stringify({ eveFactory: plan })],
+  )
 
   // The implementer's task branch is admitted through the ordinary
   // publication machinery before the prompt names it: push goes through the

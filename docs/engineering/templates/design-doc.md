@@ -3,7 +3,7 @@
 - **Status:** Draft | In Review | Accepted | Superseded by `<link>`
 - **Owner:** `<engineer or agent>`
 - **Tracking issue:** `#<number>`
-- **Target repositories:** `aspectly-labs/Mikka` | `aspectly-labs/mikka-hosted-ui` | `aspectly-labs/mikka-cloud`
+- **Target repositories:** `aspectly-labs/Mikka` | `aspectly-labs/Mikka-frontend` | `aspectly-labs/mikka-cloud`
 - **Related ADRs / specs:** `<relative links or none>`
 
 Delete sections that do not apply only with a one-line reason; never leave placeholders unfilled.

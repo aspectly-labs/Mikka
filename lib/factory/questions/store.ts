@@ -140,19 +140,20 @@ function undeliveredQuestionAnswerPrompt(q: FactoryQuestion): string {
     answerText: personalRunMessageText(answer.answerId, text, source === "orchestrator" ? "peer" : "user") });
 }
 
+export const factoryStageAssignment = (tx: PoolClient, task: FactoryTask, runId: string): Promise<Record<string, unknown>> =>
+  (task.stage === "monitor" ? factoryMonitorDispatchAssignment : factoryCheckAssignment)(tx, task.userId, runId);
+
 /** Existing Factory/run/event transactions; a question is domain state, not a new queue. */
 export function createFactoryQuestions(
   pool: Pool,
   authorize: FactoryAuthorize,
   store: ReturnType<typeof createFactoryStore>,
   dispatch: Dispatch,
-  validateCheckOrSkills?: ((tx: PoolClient, task: FactoryTask, runId: string) => Promise<Record<string, unknown>>) | QuestionSkillGuards,
-  skillGuards?: QuestionSkillGuards,
+  validateCheck = factoryStageAssignment,
+  skills?: QuestionSkillGuards,
   afterContinuation?: (userId: string, result: QuestionContinuation) => Promise<void>,
   beforeRecovery?: (userId: string, scope: { runId: string; workspaceId: string }) => Promise<void>,
 ) {
-  const skills = typeof validateCheckOrSkills === "object" ? validateCheckOrSkills : skillGuards;
-  const validateCheck = typeof validateCheckOrSkills === "function" ? validateCheckOrSkills : (tx:PoolClient,task:FactoryTask,id:string) => task.stage === "monitor" ? factoryMonitorDispatchAssignment(tx,task.userId,id) : factoryCheckAssignment(tx,task.userId,id);
   async function transaction<T>(
     fn: (tx: PoolClient) => Promise<T>,
     existing?: PoolClient,
@@ -972,10 +973,7 @@ export function createFactoryQuestions(
             historyRunId=edge.historyRunId;
           } else historyRunId=source.id;
         }
-        const check =
-          run.kind === "acceptance"
-            ? validateCheck ? await validateCheck(tx, task, runId) : fail("factoryDispatchAdapterRequired")
-            : {};
+        const check = run.kind === "acceptance" ? await validateCheck(tx, task, runId) : {};
         if (!existing) {
           await tx.query('UPDATE agent_runs SET status=\'preparing\',"startedAt"=now(),"leaseExpiresAt"=$2,"updatedAt"=now() WHERE id=$1',[runId,leaseExpiresAt]);
           advanceTaskAfterRunStart(tx,runId);

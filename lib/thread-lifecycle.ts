@@ -1,4 +1,7 @@
 import 'server-only'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns } from './db/schema'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { pool } from '@/lib/db'
@@ -76,9 +79,6 @@ async function rootRunId(user: ApiUser, runId: string): Promise<string | null> {
   return chain ? String(chain.rootRunId) : null
 }
 
-const RUN_COPY_COLUMNS = `"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId","agentDefinition",kind,"baseBranch","machineAuthority",source`
-const RUN_COPY_VALUES = RUN_COPY_COLUMNS.replace('"agentDefinition"', `"agentDefinition" - 'codexGoal'`)
-
 /** Every run id of the thread rooted at $1 (the root plus all continuations). */
 const CHAIN_SQL = `WITH chain AS (
   SELECT members.id FROM agent_runs root
@@ -147,27 +147,33 @@ async function queueCloudThreadChild(client: PoolClient, ownerId: string, source
   return { run, replayed: false }
 }
 
-async function insertLocalSpawnChild(client: PoolClient, userId: string, args: {
-  id: string; root: string; prompt: string; relation: Exclude<ThreadRelation, 'subagent'>
+async function insertLocalSpawnChild(client: PoolClient, args: {
+  userId: string; source: Run; root: string; prompt: string; relation: Exclude<ThreadRelation, 'subagent'>
   fromMessageId?: string | null; dispatchKey: string | null; dispatchFingerprint: string | null
+  factoryExecution: FactoryExecutionEnvelope
 }): Promise<{ run?: Run; replayed: boolean }> {
-  if (!args.dispatchKey) {
-    const { rows: [inserted] } = await client.query(
-      `INSERT INTO agent_runs (id,${RUN_COPY_COLUMNS},status,prompt,"parentRunId","threadRelation","sourceMessageId","startedAt","leaseExpiresAt",origin)
-       SELECT $1,${RUN_COPY_VALUES},'queued',$3,$4,$5,$6,now(),now()+interval '60 seconds','web' FROM agent_runs WHERE id=$2 RETURNING *`,
-      [args.id, args.root, args.prompt, args.root, args.relation, args.fromMessageId ?? null])
-    return { run: inserted, replayed: false }
+  const { userId, dispatchKey, dispatchFingerprint } = args
+  if (dispatchKey) {
+    const collision = await resolveDispatchKeyCollision(client, userId, dispatchKey, dispatchFingerprint)
+    if (collision.status === 'replayed') return { run: collision.run, replayed: true }
   }
-  const insertSql = `INSERT INTO agent_runs (id,${RUN_COPY_COLUMNS},status,prompt,"parentRunId","threadRelation","sourceMessageId","startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-     SELECT $1,${RUN_COPY_VALUES},'queued',$3,$4,$5,$6,now(),now()+interval '60 seconds','web',$7,$8 FROM agent_runs WHERE id=$2
-     ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING
-     RETURNING *`
-  const insertParams = [args.id, args.root, args.prompt, args.root, args.relation, args.fromMessageId ?? null, args.dispatchKey, args.dispatchFingerprint]
-  // A soft-deleted child still occupies (userId, dispatchKey). Two attempts clear the tombstone then insert or replay.
+  const admission = await admitLocalChildThread(client, userId, args.root, args.source)
+  if (!admission) return { replayed: false }
+  const definition = sealSpawnAgentDefinition(admission.parent, false, args.factoryExecution)
+  const insert = sql`INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
+      "agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"parentRunId","threadRelation","sourceMessageId",
+      "startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
+    SELECT ${randomUUID()},${admission.threadId},"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
+      ${JSON.stringify(definition)}::jsonb,kind,"baseBranch","machineAuthority",source,'queued',${args.prompt},id,${args.relation},
+      ${args.fromMessageId ?? null},now(),now()+interval '60 seconds','web',${dispatchKey},${dispatchFingerprint}
+    FROM ${agentRuns} WHERE id=${args.root} AND "userId"=${userId}
+    ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING RETURNING *`
+  // A competing writer can still win the key or leave a soft-deleted tombstone.
   for (let attempt = 0; attempt < 2; attempt++) {
-    const { rows: [inserted] } = await client.query(insertSql, insertParams)
+    const { rows: [inserted] } = await drizzle(client).execute<Run>(insert)
     if (inserted) return { run: inserted, replayed: false }
-    const collision = await resolveDispatchKeyCollision(client, userId, args.dispatchKey, args.dispatchFingerprint)
+    if (!dispatchKey) break
+    const collision = await resolveDispatchKeyCollision(client, userId, dispatchKey, dispatchFingerprint)
     if (collision.status === 'none') break
     if (collision.status === 'replayed') return { run: collision.run, replayed: true }
   }
@@ -205,7 +211,6 @@ async function writeSpawnChild(args: {
   dispatchKey: string | null; dispatchFingerprint: string | null; cloudChild: boolean
   factoryExecution: FactoryExecutionEnvelope
 }): Promise<{ run: Run; replayed: boolean } | null> {
-  const id = randomUUID()
   let inTx = false
   const client = await connectForCommitEffects(pool)
   try {
@@ -218,24 +223,18 @@ async function writeSpawnChild(args: {
           readOnly: args.factoryExecution.readOnly, allowGitHubWrite: args.factoryExecution.githubWriteAllowed,
           factoryExecution: args.factoryExecution,
         })
-      : await insertLocalSpawnChild(client, args.userId, {
-          id, root: args.root, prompt: args.prompt, relation: args.relation,
-          fromMessageId: args.fromMessageId, dispatchKey: args.dispatchKey, dispatchFingerprint: args.dispatchFingerprint,
-        })
-    if (!run) {
+      : await insertLocalSpawnChild(client, args)
+    // A local ON CONFLICT replay must discard its provisional work thread.
+    if (!run || replayed) {
       await client.query('ROLLBACK')
       inTx = false
-      return null
+      return run ? { run, replayed } : null
     }
-    if (!replayed && !args.cloudChild && run.workspaceId) {
-      await admitLocalChildThread(client, args.userId, run, () => new ThreadSpawnConflictError())
+    if (args.cloudChild) {
+      run.agentDefinition = sealSpawnAgentDefinition(run, true, args.factoryExecution)
+      await client.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [run.id, JSON.stringify(run.agentDefinition)])
     }
-    if (!replayed) {
-      await sealSpawnAgentDefinition(client, run, args.cloudChild, args.factoryExecution, async (runId, def) => {
-        await client.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [runId, JSON.stringify(def)])
-      })
-    }
-    if (!replayed && args.relation === 'fork' && args.mode !== 'summary') {
+    if (args.relation === 'fork' && args.mode !== 'summary') {
       await copyForkTranscript(client, args.root, run.id, args.cutoff)
     }
     await client.query('COMMIT')

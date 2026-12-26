@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { validateCompatLifecycleLedger } from './compat-lifecycle-ledger.mjs'
+import { CROSS_REPO_PREFIXES } from './rule-as-code-audit.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const HANDBOOK_PATH = 'docs/engineering/HANDBOOK.md'
@@ -16,7 +17,6 @@ const REQUIRED_TEMPLATES = [
   'docs/engineering/templates/coe-postmortem.md',
 ]
 
-const CROSS_REPO_PREFIXES = ['mikka-hosted-ui/', 'mikka-cloud/']
 const LOCAL_DIR_PREFIXES = new Set([
   '.agents',
   '.claude',
@@ -37,8 +37,8 @@ const LOCAL_DIR_PREFIXES = new Set([
 ])
 const LOCAL_ROOT_FILES = new Set(['AGENTS.md', 'CONTRIBUTING.md', 'package.json'])
 
-// A successor is a record in this folder, or a UI-only record in the private hosted repository
-// (UI decisions moved there on 2026-11-27; only the link's shape can be checked here).
+// Historical ADRs preserve their original UI-only successor URLs.
+// Check the archived link format without requiring a live repository.
 const HOSTED_DECISIONS_URL = 'https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/'
 const CANONICAL_ADR_STATUS_RE =
   /^(?:-\s+)?(?:\*\*Status:\*\*|Status:)\s*(Accepted\b|Superseded(?:\s+in\s+part)?\s+by\s+\[[^\]]+\]\(((?:https:\/\/github\.com\/aspectly-labs\/mikka-hosted-ui\/blob\/main\/docs\/design\/decisions\/)?[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+\.md)\))/

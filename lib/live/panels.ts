@@ -66,7 +66,9 @@ export async function issueAudienceTargets(database: Database, workspaceDatabase
   const scopes = await documentScopes(workspaceDatabase, [...byWorkspace.keys()], viewerId)
   return scopes.flatMap(scope => {
     const events: LiveInvalidation[] = byWorkspace.get(scope.workspaceId)!.map(id => ({ kind, id }))
-    if (scope.workspaceId === previous?.workspaceId && previous.readers.has(scope.ownerId)) events.push(...previous.events)
+    if (scope.workspaceId === previous?.workspaceId && previous.readers.has(scope.ownerId)) {
+      events.push(...previous.events.filter(event => !events.some(current => current.kind === event.kind && current.id === event.id)))
+    }
     return events.length ? [{ scope, events }] : []
   })
 }

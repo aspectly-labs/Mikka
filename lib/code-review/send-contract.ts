@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { WORKSPACE_ERROR_CODES } from '@mikka/protocol/coding-workspace-common'
 import { reviewBatchReceipt, taskReviewRef, taskReviewNativeRef, WORKSPACE_REVIEW_ERROR_CODES } from '@mikka/protocol/coding-workspace-review'
+import { sameNativeChecksReference, sameReviewReference } from './read-contract'
 import type { AnyReviewSendReceipt, NativeReviewSendReceipt, ReviewSendReceipt } from './contract'
 
 const fields = {
@@ -10,11 +11,10 @@ const fields = {
   reason: z.literal('github_permission').optional(),
 }
 const unknownDelivery = new Set(['workspace_review_delivery_uncertain', 'workspace_review_github_unavailable'])
-const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
 const agentDelivery = z.strictObject({ kind: z.enum(['run_message', 'run_continuation', 'factory_repair']),
-  id: z.uuid(), runId: z.uuid(), messageId: z.uuid(), headSha: sha.optional() })
+  id: z.uuid(), runId: z.uuid(), messageId: z.uuid(), headSha: taskReviewNativeRef.shape.headSha.optional() })
 const nativeDelivery = z.strictObject({ kind: z.literal('github_review'), id: z.string().regex(/^[1-9]\d{0,39}$/),
-  url: z.url().max(2048), headSha: sha, commitSha: sha, outdated: z.boolean().optional() })
+  url: z.url().max(2048), headSha: taskReviewNativeRef.shape.headSha, commitSha: taskReviewNativeRef.shape.headSha, outdated: z.boolean().optional() })
   .refine(delivery => delivery.headSha === delivery.commitSha)
 
 /** Validate the existing server projection without deriving opaque IDs from a
@@ -23,7 +23,7 @@ const reviewSendReceipt = z.discriminatedUnion('state', [
   z.strictObject({ ...fields, reviewRef: taskReviewRef, state: z.literal('sent'), messageId: z.uuid(), attempt: z.number().int().positive() }),
   z.strictObject({ ...fields, reviewRef: taskReviewRef, state: z.enum(['pending', 'partial', 'rejected', 'blocked']) }),
 ]).superRefine(validateReceipt) satisfies z.ZodType<ReviewSendReceipt>
-const nativeFields = { ...fields, nativeRef: taskReviewNativeRef, sourceVersion: z.string().regex(/^[a-f0-9]{64}$/), github: reviewBatchReceipt }
+const nativeFields = { ...fields, nativeRef: taskReviewNativeRef, sourceVersion: taskReviewRef.shape.sourceVersion, github: reviewBatchReceipt }
 export const nativeReviewSendReceipt = z.discriminatedUnion('state', [
   z.strictObject({ ...nativeFields, state: z.literal('sent'), messageId: z.uuid(), attempt: z.number().int().positive() }),
   z.strictObject({ ...nativeFields, state: z.enum(['pending', 'partial', 'rejected', 'blocked']) }),
@@ -72,9 +72,8 @@ export function reviewSendStatus(receipt: AnyReviewSendReceipt): number {
 type SendSource = { reviewRef: ReviewSendReceipt['reviewRef'] } | { nativeRef: NativeReviewSendReceipt['nativeRef']; sourceVersion: string }
 export function sameSendSource(previous: SendSource, current: SendSource): boolean {
   if ('nativeRef' in previous || 'nativeRef' in current) return 'nativeRef' in previous && 'nativeRef' in current
-    && previous.sourceVersion === current.sourceVersion
-    && (['runId', 'repoId', 'repositoryId', 'number', 'baseSha', 'headSha'] as const).every(key => previous.nativeRef[key] === current.nativeRef[key])
-  return previous.reviewRef.snapshotId === current.reviewRef.snapshotId && previous.reviewRef.sourceVersion === current.reviewRef.sourceVersion
+    && previous.sourceVersion === current.sourceVersion && sameNativeChecksReference(previous.nativeRef, current.nativeRef)
+  return sameReviewReference(previous.reviewRef, current.reviewRef)
 }
 export function sameSendReceipt(previous: AnyReviewSendReceipt, current: AnyReviewSendReceipt): boolean {
   return previous.submissionId === current.submissionId && previous.agent.batchId === current.agent.batchId

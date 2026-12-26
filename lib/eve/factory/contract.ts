@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { PoolClient } from 'pg'
 import { FactoryError, type FactoryStage } from '../../factory/contract'
 
 /**
@@ -94,9 +93,7 @@ export const eveFactoryPlanSchema = z.strictObject({
 })
 export type EveFactoryPlan = z.infer<typeof eveFactoryPlanSchema>
 
-/** The #3081 execution-route receipt restricted to the Eve route. Written
- * here until lib/factory/execution-route.ts lands: identical bytes, one
- * contract, two writers (#3081 dispatch hook writes native routes). */
+/** The #3081 execution-route receipt restricted to the Eve route. */
 const eveFactoryRouteSchema = z.strictObject({
   version: z.literal(1),
   routeId: z.literal('cloud.eve_factory'),
@@ -126,17 +123,6 @@ export function readEveFactoryPlan(output: unknown): EveFactoryPlan | null {
     ? eveFactoryPlanSchema.safeParse((output as Record<string, unknown>).eveFactory)
     : { success: false as const }
   return parsed.success ? parsed.data : null
-}
-
-/** Write the Eve route receipt on the attempt inside the dispatch
- * transaction — same shape as #3081's recordExecutionRoute. */
-export async function recordEveFactoryRoute(
-  tx: Pick<PoolClient, 'query'>,
-  input: { taskId: string; attemptId: string },
-  provider: string,
-) {
-  await tx.query(`UPDATE factory_attempts SET output = output || $3::jsonb WHERE id=$1 AND "taskId"=$2`,
-    [input.attemptId, input.taskId, JSON.stringify({ executionRoute: eveFactoryRouteReceipt(provider) })])
 }
 
 /** Whether a frozen run belongs to this adapter (its definition was frozen

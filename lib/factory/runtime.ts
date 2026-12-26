@@ -7,7 +7,6 @@ import { pool } from '@/lib/db';
 import { factoryAuthorize } from './authorize';
 import { factoryCheckIndependent } from './check-independence';
 import { createFactoryReconciler } from './reconcile';
-import { factoryCheckAssignment } from './checks';
 import { reconcileFactoryCheck } from './reconcile-check';
 import { createFactoryCheckRecovery, type FactoryCheckRecoveryDependencies } from './check-recovery';
 import { observeFactoryCheckDispatch } from './check-dispatch';
@@ -17,10 +16,9 @@ import { createFactoryStore, type FactoryLifecycle } from './store';
 import type { FactoryDispatchAdapters } from './dispatch';
 import { createFactoryMonitor, createFactoryMonitorRunConsumer } from './monitor';
 import { configuredMonitorProbes } from './monitor-probe';
-import { factoryMonitorDispatchAssignment } from './monitor-dispatch';
 import { appendMonitorEvidence } from './monitor-evidence';
 import { dispatchCompletedFactoryTask, factoryDispatchForStore, factoryGates, factoryMonitorWorkspaceKey, questionSkillAssignments } from './server';
-import { createFactoryQuestions } from './questions/store';
+import { createFactoryQuestions, factoryStageAssignment } from './questions/store';
 import { bindFactoryStoreWorkspace, bindFactoryQuestionsWorkspace, factoryBackgroundReference, factoryTaskWorkspaceBoundary, withFactoryBackgroundWorkspace } from './background-workspace';
 import { runtimeEnv } from '@/lib/env/server';
 
@@ -35,8 +33,7 @@ export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLif
     onTransition: syncFactoryPresentation, ...lifecycle, independent: factoryCheckIndependent,
     gates: { ...factoryGates, ...lifecycle.gates },
   }), botId);
-  const validate = validateCheck ?? ((tx: PoolClient, task: import('./store').FactoryTask, id: string) =>
-    task.stage === 'monitor' ? factoryMonitorDispatchAssignment(tx, task.userId, id) : factoryCheckAssignment(tx, task.userId, id));
+  const validate = validateCheck ?? factoryStageAssignment;
   const dispatch = factoryDispatchForStore(store, botId, configure);
   const questions = bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool,factoryAuthorize,store,dispatch,validate,questionSkillAssignments,
     (userId,result)=>wakeCloudQuestionContinuation(pool,userId,result),

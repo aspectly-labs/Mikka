@@ -20,7 +20,7 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
 import {
   getWorkspaceReader, isReadOnlyForHuman, linkedThread, readHumanControlTarget, readableThread,
-  threadColumns, threadCursorColumns, threadIdentityColumns,
+  threadColumns, threadCursorColumns, threadIdentityColumns, workThreadRun,
   type ChainSummary, type IssueThreadDetail, type ThreadFullRow,
 } from './agents-auth'
 
@@ -62,8 +62,8 @@ export async function threadQuestions(threads: readonly IssueThread[], viewerId:
 
 export async function readThreadIssueImpl(runId: string): Promise<{ issueId: string | null } | null> {
   if (!z.uuid().safeParse(runId).success) return null
-  const [run] = await db.select({ ...threadIdentityColumns, issueId: agentRuns.issueId, workspaceId: agentRuns.workspaceId })
-    .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).where(eq(agentRuns.id, runId)).limit(1)
+  const [run] = await db.select({ ...threadIdentityColumns, issueId: agentRuns.issueId })
+    .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).where(and(workThreadRun, eq(agentRuns.id, runId))).limit(1)
   try {
     if (!run) {
       const reader = await getWorkspaceReader()
