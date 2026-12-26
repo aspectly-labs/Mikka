@@ -7,6 +7,7 @@ import type { FactoryTask } from './store'
 
 test('independent delivery prompt carries host execution observations and usable file evidence, without producer credentials', async () => {
   const sha = 'a'.repeat(40)
+  let proofReads = 0
   let prompt = ''
   const tx = { query: async (sql: string, args: unknown[]) => {
     if (sql.startsWith('SELECT c.*')) return { rows: [{ id: 'candidate', kind: 'deliverable', executionSha: sha,
@@ -20,6 +21,7 @@ test('independent delivery prompt carries host execution observations and usable
       assert.deepEqual(args, ['bot', 'owner', 'workspace', 'agent', 'repo'])
       return { rows: [{ deviceId: 'device', harness: 'claude_code' }] }
     }
+    if (sql.includes(`p."questionContinuation"->>'questionId' IS NOT NULL`)) proofReads++
     if (sql.startsWith('SELECT c.id,c.kind')) return { rows: [{ id: 'candidate', kind: 'deliverable', reportedSha: sha }] }
     if (sql.includes('FROM run_chunks i JOIN run_chunks o')) {
       assert.deepEqual(args, ['producer', 'native-session', 'owner', 'issue', 'candidate', 'task'])
@@ -29,6 +31,7 @@ test('independent delivery prompt carries host execution observations and usable
     return { rows: [], rowCount: 1 }
   } } as unknown as PoolClient
   await configureFactoryCheck(tx, { stage: 'verify', status: 'pending', candidateId: 'candidate', id: 'task', userId: 'owner', issueId: 'issue', attemptId: 'attempt' } as FactoryTask, 'check-run')
+  assert.equal(proofReads, 1, 'command and execution observations share the same continuation check')
   assert.match(prompt, /Persisted producer command observations/)
   assert.match(prompt, /git diff --check/)
   assert.match(prompt, /input-id/)

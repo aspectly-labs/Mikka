@@ -16,7 +16,8 @@ import { questionFingerprint } from './contract'
 import { questionExecutionContinuation } from './execution-continuation'
 import { checkFactoryRepairBudget } from '../check-recovery-evidence'
 import { appendFactoryCheckContinuationContext, producerCommandObservations } from '../checks'
-import { questionExecutionObservations, questionExecutionObservationPrompt } from '../question-execution-observations'
+import { completedQuestionExecution } from '../resumed-command-observations'
+import { questionExecutionObservations, questionExecutionObservationPrompt, type ExecutionObservationWatermark } from '../question-execution-observations'
 import { freezeWorkerDefinition } from '../../agent-kit/worker'
 import { digest } from '../evidence'
 
@@ -574,7 +575,9 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.equal(observations.inheritedRecords[0].candidateSha, head)
       assert.doesNotMatch(JSON.stringify(observations), /fixture-value/)
       assert.deepEqual(await snapshot(), before, 'reading evidence never rewrites an attempt, report, receipt or verdict')
-      const execution = await questionExecutionObservations(pool, task, candidate)
+      const observe = async (tx: Pick<PoolClient, 'query'>, watermark?: ExecutionObservationWatermark, maxLength?: number, version?: 1 | 2) =>
+        questionExecutionObservations(tx, await completedQuestionExecution(tx, task, candidate), watermark, maxLength, version)
+      const execution = await observe(pool)
       assert.ok(execution.data && 'question' in execution.data)
       assert.equal(execution.data.lifecycleComplete, true)
       assert.equal(execution.data.question.text, exactQuestion)
@@ -590,7 +593,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.deepEqual(execution.data.producerToolActivity.tools.map(tool => tool.toolName), ['ToolSearch', 'mcp__mikka__submit'])
       assert.doesNotMatch(JSON.stringify(execution), /untrusted summary|fixture-value/)
       assert.deepEqual(await snapshot(), before)
-      const legacy = await questionExecutionObservations(pool, task, candidate, undefined, undefined, 1)
+      const legacy = await observe(pool, undefined, undefined, 1)
       assert.ok(legacy.data && 'question' in legacy.data)
       const expectedLegacy = { ...execution.data, schemaVersion: 1, question: { ...execution.data.question, nativeQuestion: {
         ...execution.data.sourceToolActivity.tools.find(tool => tool.inputChunkId === askInputId),
@@ -600,7 +603,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.equal(legacy.digest, digest(expectedLegacy))
       assert.notEqual(execution.digest, legacy.digest, 'the new projection must not reuse a v1 digest')
       for (const [version, recorded] of [[1, legacy], [2, execution]] as const) {
-        const replay = await questionExecutionObservations(pool, task, candidate, recorded.watermark ?? undefined, undefined, version)
+        const replay = await observe(pool, recorded.watermark ?? undefined, undefined, version)
         assert.deepEqual(replay, recorded, 'each version reproduces its own frozen data, watermark and digest')
       }
       const summaryCases: [string, unknown, string][] = [
@@ -617,14 +620,14 @@ test('real PG: question receipts preserve one execution without opening a repair
       for (const [label, summary, status] of summaryCases) await transaction(async tx => {
         if (summary === undefined) await tx.query("UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input}',(chunk->'input')-'summary') WHERE id=$1", [askInputId])
         else await tx.query("UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input,summary}',$2::jsonb) WHERE id=$1", [askInputId, JSON.stringify(summary)])
-        const actual = await questionExecutionObservations(tx, task, candidate, execution.watermark ?? undefined)
+        const actual = await observe(tx, execution.watermark ?? undefined)
         assert.ok(actual.data && 'question' in actual.data, label)
         assert.equal(actual.data.question.nativeQuestion?.summaryStatus, status, label)
         assert.equal(actual.data.question.nativeQuestion?.summary, status === 'complete' ? summary : null, label)
         assert.equal(actual.data.lifecycleComplete, true, 'an optional summary cannot invalidate the independently verified question lifecycle: ' + label)
         assert.deepEqual(actual.data.lifecycleIncompleteReasons, [], label)
         assert.notEqual(actual.digest, execution.digest, 'v2 binds the summary observation: ' + label)
-        assert.equal((await questionExecutionObservations(tx, task, candidate, legacy.watermark ?? undefined, undefined, 1)).digest, legacy.digest,
+        assert.equal((await observe(tx, legacy.watermark ?? undefined, undefined, 1)).digest, legacy.digest,
           'v1 does not acquire summary fields after dispatch: ' + label)
         assert.doesNotMatch(JSON.stringify(actual), /synthetic-summary-secret|untrusted summary|Synthetic complete report|plausible recap/, label)
       }, true)
@@ -632,7 +635,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       assert.match(summaryPrompt, /summaryStatus=complete/)
       assert.match(summaryPrompt, /summary is optional/)
       assert.match(summaryPrompt, /original criterion requires/)
-      const omitted = await questionExecutionObservations(pool, task, candidate, undefined, 0)
+      const omitted = await observe(pool, undefined, 0)
       assert.ok(omitted.data)
       assert.equal(omitted.data.lifecycleComplete, false)
       assert.deepEqual(omitted.data.lifecycleIncompleteReasons, ['execution_observations_omitted'])
@@ -660,7 +663,7 @@ test('real PG: question receipts preserve one execution without opening a repair
             [ids.input, f.originRunId, 4 + index * 2, JSON.stringify({ type: 'tool-input-available', toolName: tool.toolName, toolCallId: tool.toolCallId, input: tool.input }), at(40 + index * 10),
               ids.output, 5 + index * 2, JSON.stringify({ type: 'tool-output-available', toolCallId: tool.toolCallId, output: tool.output }), at(41 + index * 10)])
         }
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'sourceToolActivity' in actual.data)
         assert.equal(actual.data.sourceToolActivity.enumerationComplete, true, 'known state-changing tools remain explicitly enumerated')
         assert.equal(actual.data.lifecycleComplete, true)
@@ -673,7 +676,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         assert.doesNotMatch(prompt, /synthetic-decision-reason|synthetic-file-content|PRIVATE-DETAIL\.md/)
         assert.ok(!prompt.includes(decisionResultId), 'a paired tool result is not promoted into verified decision evidence')
         await tx.query('DELETE FROM run_chunks WHERE id=$1', [pairIds[1].output])
-        const missing = await questionExecutionObservations(tx, task, candidate)
+        const missing = await observe(tx)
         assert.ok(missing.data && 'sourceToolActivity' in missing.data)
         assert.equal(missing.data.sourceToolActivity.enumerationComplete, false)
         assert.equal(missing.data.lifecycleComplete, false)
@@ -689,18 +692,18 @@ test('real PG: question receipts preserve one execution without opening a repair
           await tx.query(`INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,1,'{"type":"data-run-state","transient":true,"data":{"state":"preparing"}}',$3)`,
             [randomUUID(), runId, at(start)])
         }
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'producerToolActivity' in actual.data)
         assert.equal(actual.data.lifecycleComplete, true)
         assert.equal(actual.data.producerToolActivity.enumerationComplete, true)
         assert.equal(actual.data.producerToolActivity.start.seq, 2)
         await tx.query(`UPDATE run_chunks SET chunk=chunk-'transient' WHERE "runId"=$1 AND seq=1`, [child.runId])
-        const invalid = await questionExecutionObservations(tx, task, candidate)
+        const invalid = await observe(tx)
         assert.ok(invalid.data && 'producerToolActivity' in invalid.data)
         assert.equal(invalid.data.producerToolActivity.enumerationComplete, false)
         assert.ok(invalid.data.producerToolActivity.incompleteReasons.includes('message_boundary_incomplete'))
         await tx.query(`UPDATE run_chunks SET chunk='{"type":"tool-input-available","toolName":"Bash","toolCallId":"outside-message"}' WHERE "runId"=$1 AND seq=1`, [child.runId])
-        const outside = await questionExecutionObservations(tx, task, candidate)
+        const outside = await observe(tx)
         assert.ok(outside.data && 'producerToolActivity' in outside.data)
         assert.equal(outside.data.producerToolActivity.enumerationComplete, false)
         assert.ok(outside.data.producerToolActivity.incompleteReasons.includes('message_boundary_incomplete'))
@@ -709,11 +712,11 @@ test('real PG: question receipts preserve one execution without opening a repair
         await tx.query('UPDATE run_chunks SET seq=10 WHERE "runId"=$1 AND seq=7', [f.originRunId])
         for (const [seq, chunk] of [[7, { type: 'start' }], [8, { type: 'text-delta', delta: 'Waiting for the owner' }], [9, { type: 'finish' }]] as const)
           await tx.query('INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") VALUES($1,$2,$3,$4,$5)', [randomUUID(), f.originRunId, seq, JSON.stringify(chunk), at(109 + seq)])
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'sourceToolActivity' in actual.data)
         assert.equal(actual.data.lifecycleComplete, true, 'multiple closed messages remain a complete native stream')
         await tx.query('DELETE FROM run_chunks WHERE "runId"=$1 AND seq=9', [f.originRunId])
-        const invalid = await questionExecutionObservations(tx, task, candidate)
+        const invalid = await observe(tx)
         assert.ok(invalid.data && 'sourceToolActivity' in invalid.data)
         assert.equal(invalid.data.sourceToolActivity.enumerationComplete, false, 'an unclosed later message cannot become complete')
       }, true)
@@ -725,7 +728,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         ['oversized native question output', `UPDATE run_chunks SET chunk=jsonb_set(chunk,'{output}',to_jsonb($2::text)) WHERE id=$1`, [askOutputId, 'x'.repeat(2100)], 'native_question_mismatch_or_incomplete'],
       ] as [string, string, unknown[], string][]) await transaction(async tx => {
         await tx.query(sql, args)
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'question' in actual.data, label)
         assert.equal(actual.data.lifecycleComplete, false, label)
         assert.ok(actual.data.lifecycleIncompleteReasons.includes(reason), label)
@@ -737,7 +740,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         ['stream without terminal state', 'DELETE FROM run_chunks WHERE id=$1', [producerTerminalId], 'stream_not_closed'],
       ] as [string, string, unknown[], string][]) await transaction(async tx => {
         await tx.query(sql, args)
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'producerToolActivity' in actual.data, label)
         assert.equal(actual.data.producerToolActivity.enumerationComplete, false, label)
         assert.ok(actual.data.producerToolActivity.incompleteReasons.includes(reason), label)
@@ -749,7 +752,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         await tx.query(`UPDATE coordinator_events SET payload=jsonb_set(payload,'{question}',to_jsonb($2::text)) WHERE id=$1`, [sourceEventId, text])
         await tx.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{input,question}',to_jsonb($2::text)) WHERE id=$1`, [askInputId, text])
         await tx.query(`UPDATE run_chunks SET chunk=jsonb_set(chunk,'{type}','"secret=synthetic-chunk-secret"') WHERE id=$1`, [producerTerminalId])
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'question' in actual.data)
         assert.equal(actual.data.lifecycleComplete, false, 'a redacted exact question cannot prove exact wording')
         assert.ok(actual.data.lifecycleIncompleteReasons.includes('question_or_answer_text_incomplete'))
@@ -763,7 +766,7 @@ test('real PG: question receipts preserve one execution without opening a repair
             THEN jsonb_build_object('type','tool-input-available','toolName','ToolSearch','toolCallId','bounded-'||(g/2)::text)
             ELSE jsonb_build_object('type','tool-output-available','toolCallId','bounded-'||(g/2)::text) END,$2::timestamptz
           FROM generate_series(0,65) g`, [child.runId, at(520)])
-        const actual = await questionExecutionObservations(tx, task, candidate)
+        const actual = await observe(tx)
         assert.ok(actual.data && 'producerToolActivity' in actual.data)
         assert.equal(actual.data.producerToolActivity.enumerationComplete, false)
         assert.ok(actual.data.producerToolActivity.incompleteReasons.includes('tool_index_omitted'))
@@ -783,7 +786,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         const result = JSON.parse(await producerCommandObservations(tx, task, candidate))
         assert.deepEqual(result.inheritedRecords, [], label)
         assert.equal(result.inheritedRecordsOmitted, omitted, label)
-        if (!omitted) assert.equal((await questionExecutionObservations(tx, task, candidate)).data, null, label)
+        if (!omitted) assert.equal((await observe(tx)).data, null, label)
       }, true)
 
       // The continuation message uses this same receipt-bound reader and the
@@ -822,7 +825,7 @@ test('real PG: question receipts preserve one execution without opening a repair
           'late output and terminal chunks cannot rewrite this attempt’s incomplete prefix')
         assert.equal((await dispatch('owner', input, tx)).replayed, true, 'dispatch replay retains its saved evidence descriptor')
         assert.deepEqual((await tx.query('SELECT output FROM factory_attempts WHERE id=$1', [incomplete.task.attemptId])).rows[0].output.check.questionExecutionObservation, frozen)
-        const refreshed = await questionExecutionObservations(tx, incomplete.task, candidate)
+        const refreshed = await questionExecutionObservations(tx, await completedQuestionExecution(tx, incomplete.task, candidate))
         assert.ok(refreshed.data && 'producerToolActivity' in refreshed.data)
         assert.equal(refreshed.data.producerToolActivity.enumerationComplete, true, 'a new configuration can observe the now-closed stream')
         assert.notEqual(refreshed.digest, frozen.digest)

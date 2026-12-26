@@ -19,6 +19,7 @@ import { redactArtifact } from "./evidence";
 import { humanQuestionAnswerSchema, questionFingerprint } from './questions/contract';
 import { factoryEventId } from './event-id';
 import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverable-snapshot';
+import { completedQuestionExecution, type ObservationTask } from './resumed-command-observations';
 import { inheritedCommandObservations } from './inherited-command-observations';
 import { intersectRunPolicy } from '../run-assignment-policy';
 import type { QuestionCommandSource } from './question-command-sources';
@@ -177,8 +178,8 @@ export async function currentFactoryRequest(tx: Pick<PoolClient, 'query'>, task:
 
 /** Persisted native tool observations, bound to the exact producer and candidate.
  * These are evidence to inspect, never new instructions or a synthesized pass. */
-async function producerCommandObservationContext(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id' | 'userId' | 'issueId'>,
-  candidate: { id: string; executionSha: string; producerExecution: { runId: string; sessionId: string } }, watermark?: ExecutionObservationWatermark,
+async function producerCommandObservationContext(tx: Pick<PoolClient, 'query'>, task: ObservationTask,
+  candidate: ObservedCandidate, watermark?: ExecutionObservationWatermark,
   projectionVersion: 1 | 2 = 2) {
   const producer = candidate.producerExecution
   const { rows: [bound] } = await tx.query(`SELECT c.id,c.kind,${reportedCandidateShaSql('c', 'r')} AS "reportedSha"
@@ -202,31 +203,30 @@ async function producerCommandObservationContext(tx: Pick<PoolClient, 'query'>, 
   const records = rows.slice(0, 32).reverse().map(({ inputJson, outputJson, ...record }) => ({ ...record,
     input: record.inputTruncated ? null : redactArtifact(JSON.parse(inputJson ?? 'null')),
     output: record.outputTruncated ? null : redactArtifact(JSON.parse(outputJson ?? 'null')) }))
+  const completed = await completedQuestionExecution(tx, task, candidate)
   const inherited = bound?.kind === 'deliverable' && fixedSha === candidate.executionSha
-    ? await inheritedCommandObservations(tx, task, candidate) : { records: [], omitted: false }
+    ? await inheritedCommandObservations(tx, task, candidate, completed) : { records: [], omitted: false }
   const current = { producerRunId: producer.runId, producerSessionId: producer.sessionId,
     candidateId: candidate.id, candidateSha: candidate.executionSha, earlierRecordsOmitted: rows.length > 32, records }
   let value = JSON.stringify({ ...current, inheritedRecords: inherited.records, inheritedRecordsOmitted: inherited.omitted })
   // Preserve the current producer's record budget. Never slice a historical
   // collection into something that could look like a complete observation.
-  let retained = inherited.records
-  if (value.length > 24000 && inherited.records.length) {
+  const fits = value.length <= 24000
+  if (!fits && inherited.records.length) {
     value = JSON.stringify({ ...current, inheritedRecords: [], inheritedRecordsOmitted: true })
-    retained = []
   }
-  const sources: QuestionCommandSource[] = value.length <= 24000 && !inherited.omitted ? retained.map(record => ({
+  const sources: QuestionCommandSource[] = fits && !inherited.omitted ? inherited.records.map(record => ({
     runId: record.sourceRunId, sessionId: record.sourceSessionId, status: record.sourceStatus,
     recoveryEventId: record.recoveryEventId, candidateSha: record.candidateSha,
     outputChunkId: record.outputChunkId, observedAt: record.observedAt,
   })) : []
   // Share the existing bounded evidence budget instead of displacing the
   // authenticated request with two maximum-sized observation collections.
-  const execution = await questionExecutionObservations(tx, task, candidate, watermark, Math.max(0, 22_000 - value.length), projectionVersion)
+  const execution = await questionExecutionObservations(tx, completed, watermark, Math.max(0, 22_000 - value.length), projectionVersion)
   return { sources, execution, text: value.length <= 24000 ? value : value.slice(0, 24000) + '\n[Producer command observations truncated; missing observations cannot establish a pass.]' }
 }
 
-export async function producerCommandObservations(tx: Pick<PoolClient, 'query'>, task: Pick<FactoryTask, 'id' | 'userId' | 'issueId'>,
-  candidate: { id: string; executionSha: string; producerExecution: { runId: string; sessionId: string } }) {
+export async function producerCommandObservations(tx: Pick<PoolClient, 'query'>, task: ObservationTask, candidate: ObservedCandidate) {
   return (await producerCommandObservationContext(tx, task, candidate)).text
 }
 

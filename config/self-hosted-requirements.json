@@ -4796,7 +4796,7 @@
   "lib/factory/resumed-command-observations.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Read command observations for the same task and attempt, respecting the answer time when inheriting a prior command.",
+    "behavior": "Validate the task, candidate SHA, native session and execution times once for command and question observations.",
     "test": "lib/factory/inherited-command-observations.db.test.ts",
     "suite": "test:factory-checks-db"
   }
