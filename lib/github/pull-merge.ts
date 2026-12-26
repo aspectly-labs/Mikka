@@ -5,21 +5,15 @@ import {
   refusalFor,
   type GitHubMergePort,
 } from "../factory/merge";
-import { githubTokenForUser, GitHubAccessError } from "./user-access";
-import { readPullDetail } from "./pull-detail";
+import { pullWriteAccess, resolvePullUserToken, type PullWriteAccess } from "./pull-detail";
 import type { RequestBudget } from "../request-budget";
 import {
   pullMergeInput,
-  type PullDetail,
   type PullMergeInput,
   type PullMergeResult,
 } from "../pull-directory";
 
-export type PullMergeDependencies = {
-  /** The admitted-repository read: the same gate as the directory and the PR page. */
-  detail: (userId: string, repo: string, number: number) => Promise<PullDetail>;
-  /** The person's own GitHub user-to-server token: Mikka never merges as an app or an agent. */
-  userToken: (userId: string) => Promise<string>;
+export type PullMergeDependencies = PullWriteAccess & {
   github: GitHubMergePort;
 };
 
@@ -27,10 +21,7 @@ export function pullMergeDependencies(
   budget: RequestBudget,
 ): PullMergeDependencies {
   return {
-    detail: (userId, repo, number) =>
-      readPullDetail(userId, repo, number, budget),
-    userToken: async (userId) =>
-      (await githubTokenForUser(userId, { budget })).token,
+    ...pullWriteAccess(budget),
     github: githubMergeApi(fetch, budget),
   };
 }
@@ -61,14 +52,9 @@ export async function mergePullRequest(
   if (failing && !input.confirmFailedChecks)
     return { kind: "needs_confirm", failing };
   try {
-    let token: string;
-    try {
-      token = await deps.userToken(userId);
-    } catch (error) {
-      if (error instanceof GitHubAccessError)
-        return { kind: "refused", code: "githubMergeAuthorizationRequired" };
-      throw error;
-    }
+    const token = await resolvePullUserToken(userId, deps);
+    if (token === null)
+      return { kind: "refused", code: "githubMergeAuthorizationRequired" };
     const repo = detail.repo;
     const pull = await deps.github.pullRequest(token, repo, input.number);
     if (pull.merged) return { kind: "merged", mergeCommitSha: pull.mergeCommitSha };

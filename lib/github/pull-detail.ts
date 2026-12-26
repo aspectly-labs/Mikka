@@ -2,6 +2,7 @@ import "server-only";
 import type { z } from "zod";
 import {
   githubRepositoryReadCredential,
+  githubTokenForUser,
   GitHubAccessError,
 } from "./user-access";
 import { githubGraphql } from "./pull-directory";
@@ -134,4 +135,26 @@ export async function readPullDetail(
       ? { state: rollup.state, hasNextPage: rollup.contexts.pageInfo.hasNextPage }
       : undefined,
   );
+}
+
+/** Read through repository admission first. Writes always use the person's own token. */
+export function pullWriteAccess(budget: RequestBudget) {
+  return {
+    detail: (userId: string, repo: string, number: number) => readPullDetail(userId, repo, number, budget),
+    userToken: async (userId: string) => (await githubTokenForUser(userId, { budget })).token,
+  };
+}
+
+export type PullWriteAccess = ReturnType<typeof pullWriteAccess>;
+
+export async function resolvePullUserToken(
+  userId: string,
+  deps: Pick<PullWriteAccess, "userToken">,
+): Promise<string | null> {
+  try {
+    return await deps.userToken(userId);
+  } catch (error) {
+    if (error instanceof GitHubAccessError) return null;
+    throw error;
+  }
 }

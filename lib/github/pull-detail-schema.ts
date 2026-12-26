@@ -18,6 +18,31 @@ const actorSchema = z
     avatarUrl: z.string().url().optional().nullable(),
   })
   .nullable();
+
+const commentSchema = z.object({
+  id: z.string().max(256),
+  fullDatabaseId: githubNumericIdSchema.nullable().optional().catch(null),
+  body: z.string().optional(),
+  bodyText: z.string().optional(),
+  createdAt: githubIsoDateSchema.nullable().optional().catch(null),
+  updatedAt: githubIsoDateSchema.nullable().optional().catch(null),
+  url: githubUrlLinkSchema.optional().catch(null),
+  author: actorSchema.optional(),
+});
+
+const issueCommentSchema = commentSchema.extend({
+  isMinimized: z.boolean().optional(),
+  authorAssociation: z.string().max(64).nullable().optional(),
+});
+export type GitHubComment = z.infer<typeof commentSchema>;
+export type GitHubIssueComment = z.infer<typeof issueCommentSchema>;
+
+export const threadCommentSchema = commentSchema.extend({
+  diffHunk: z.string().nullable().optional(),
+  outdated: z.boolean().optional(),
+});
+export type GitHubThreadComment = z.infer<typeof threadCommentSchema>;
+
 const commitActorSchema = z.object({
   name: z.string().nullable().optional(),
   avatarUrl: z.string().url().nullable().optional().catch(null),
@@ -227,22 +252,7 @@ const pullNodeSchema = z.object({
     .object({
       totalCount: z.number().int().nonnegative().optional(),
       pageInfo: pageInfoSchema.optional(),
-      nodes: z
-        .array(
-          z.object({
-            id: z.string().max(256),
-            fullDatabaseId: githubNumericIdSchema.nullable().optional().catch(null),
-            body: z.string().optional(),
-            bodyText: z.string().optional(),
-            createdAt: githubIsoDateSchema.nullable().optional().catch(null),
-            updatedAt: githubIsoDateSchema.nullable().optional().catch(null),
-            url: githubUrlLinkSchema.optional().catch(null),
-            isMinimized: z.boolean().optional(),
-            authorAssociation: z.string().max(64).nullable().optional(),
-            author: actorSchema.optional(),
-          }),
-        )
-        .max(100),
+      nodes: z.array(issueCommentSchema).max(100),
     })
     .optional()
     .catch(undefined),
@@ -286,22 +296,7 @@ const pullNodeSchema = z.object({
             comments: z.object({
               totalCount: z.number().int().nonnegative().optional(),
               pageInfo: pageInfoSchema.optional(),
-              nodes: z
-                .array(
-                  z.object({
-                    id: z.string().max(256),
-                    fullDatabaseId: githubNumericIdSchema.nullable().optional().catch(null),
-                    body: z.string().optional(),
-                    bodyText: z.string().optional(),
-                    diffHunk: z.string().nullable().optional(),
-                    createdAt: githubIsoDateSchema.nullable().optional().catch(null),
-                    updatedAt: githubIsoDateSchema.nullable().optional().catch(null),
-                    url: githubUrlLinkSchema.optional().catch(null),
-                    outdated: z.boolean().optional(),
-                    author: actorSchema.optional(),
-                  }),
-                )
-                .max(50),
+              nodes: z.array(threadCommentSchema).max(50),
             }),
           }),
         )
