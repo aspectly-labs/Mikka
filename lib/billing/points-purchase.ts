@@ -2,10 +2,9 @@ import 'server-only'
 import { z } from 'zod'
 import { authTrustedOrigins, resolveAppOrigin } from '@/lib/auth-config'
 import { withBasePath } from '@/lib/base-path'
-import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
 import { WorkspaceError } from '@/lib/workspace-access'
 import { withBillingAuthority } from './authority'
-import { POINTS_PURCHASE_AMOUNTS } from './points'
+import { POINTS_PER_USD, POINTS_PURCHASE_AMOUNTS } from './points'
 import { pointsCheckoutConfig, stripeConfig, stripePost, StripeRequestError } from './stripe'
 import { ensureBillingCustomer } from './customer'
 import { publicEnv } from '@/lib/public-env.mjs'
@@ -55,7 +54,7 @@ export async function pointsPurchase(actorId: string, workspaceId: string, amoun
     // The bundled renderer cannot load Stripe's remote script. Its authenticated
     // RPC scope selects the existing hosted flow, retaining the same chat return.
     const embedded = Boolean(chat && publicEnv('MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY', env) && !from.hosted)
-    const metadata = { workspaceId, points: String(amount * 1_000_000 / MICRO_USD_PER_POINT), purpose: 'points_purchase' }
+    const metadata = { workspaceId, points: String(amount * POINTS_PER_USD), purpose: 'points_purchase' }
     try {
       const customer = await ensureBillingCustomer(workspaceId, config, fetchImpl)
       back.searchParams.set('topup', 'success')

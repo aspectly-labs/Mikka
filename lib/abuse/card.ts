@@ -4,7 +4,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { stripeConfig, stripeGet } from '@/lib/billing/stripe'
 import { hostedUsage } from './runtime'
-import { MICRO_USD_PER_POINT } from './policy'
+import { MICRO_USD_PER_POINT } from '../billing/points'
 
 export { createCardSetup } from './card-checkout'
 

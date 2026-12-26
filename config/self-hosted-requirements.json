@@ -1,4 +1,11 @@
 {
+  "lib/billing/points.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The catalog and server use the same conversion of 100 points per USD for credit balances.",
+    "test": "lib/billing/hosted-usage.test.ts",
+    "suite": "test:hosted-usage"
+  },
   "lib/billing/stripe.ts": {
     "mode": "optional-cloud",
     "environment": [
