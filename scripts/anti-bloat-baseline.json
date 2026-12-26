@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2507,
-    "totalProductionLines": 233223
+    "filesScanned": 2504,
+    "totalProductionLines": 232817
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -20,7 +20,7 @@
     "lib/factory/store.ts": 1488,
     "lib/model-api-keys.ts": 845,
     "lib/primitives/conversation-protocol.ts": 2160,
-    "lib/primitives/define-route.ts": 1077,
+    "lib/primitives/define-route.ts": 1073,
     "lib/primitives/error-contract.ts": 1466,
     "lib/run-provider-fallback.ts": 496,
     "lib/subscription-service.ts": 527
@@ -76,8 +76,8 @@
     "lib/operations/write-transaction.ts::writeTransaction": 130,
     "lib/primitives/conversation-protocol.ts::normalizeBotHistoryPage": 130,
     "lib/primitives/conversation-protocol.ts::projectThreadRows": 155,
-    "lib/primitives/define-route.ts::createRouteGuard": 311,
-    "lib/primitives/define-route.ts::createRouteGuard.defineRoute": 277,
+    "lib/primitives/define-route.ts::createRouteGuard": 307,
+    "lib/primitives/define-route.ts::createRouteGuard.defineRoute": 273,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute": 248,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute.run": 238,
     "lib/primitives/error-contract.ts::classifyKnownCode": 220,
@@ -303,7 +303,6 @@
     "lib/slack/eve-channel.ts": 1,
     "lib/slack/installation-store.ts": 1,
     "lib/slack/installed-routing.ts": 1,
-    "lib/ssh.ts": 1,
     "lib/subagents/login-needs.ts": 1,
     "lib/subscription-access-ready.ts": 1,
     "lib/subscription-chat-bridge.ts": 1,

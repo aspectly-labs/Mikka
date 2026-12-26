@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { GitHubAccessError, listAuthorizedRepositories } from '@/lib/github/user-access'
 import { disconnectGitHub, githubConnectConfigured, githubConnection } from '@/lib/github/connection'
 import { useCloudGitHub } from '@/lib/github/cloud'
@@ -101,7 +100,7 @@ export const GET = defineRoute(
 )
 
 /** Compatibility for shipped clients. The current UI confirms the account at /github/connection. */
-const DELETEBody = defineRoute<'session', 'none', Record<string, string>, unknown, undefined, 'optional'>(
+export const DELETE = defineRoute<'session', 'none', Record<string, string>, unknown, undefined, 'optional'>(
   {
     route: '/api/integrations/github',
     auth: 'session',
@@ -148,8 +147,3 @@ const DELETEBody = defineRoute<'session', 'none', Record<string, string>, unknow
     }
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const DELETE = freshSessionRoute(DELETEBody)
-
-

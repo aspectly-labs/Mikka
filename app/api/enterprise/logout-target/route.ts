@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { GovernanceError } from '@/lib/governance/errors'
 import { governanceResponse } from '@/lib/governance/http'
 import { organizationAccountSession } from '@/lib/enterprise/http'
@@ -10,11 +9,11 @@ const governanceDenied = () => Response.json(
   { status: 403, headers: { 'cache-control': 'private, no-store' } },
 )
 
-export const GET = freshSessionRoute(defineRoute(
+export const GET = defineRoute(
   { auth: 'session', origin: 'any', workspace: 'none', freshSession: true, onAuthFailure: governanceDenied },
   async ({ request }) => governanceResponse(async () => {
     const session = await organizationAccountSession(request)
     if (new URL(request.url).searchParams.size) throw new GovernanceError('invalid_request')
     return { target: await enterpriseLogoutTarget(session) }
   }),
-))
+)

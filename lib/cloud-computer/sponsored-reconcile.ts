@@ -1,5 +1,6 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { matchesRepositoryAdmission } from '../repository-admission'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '../computer/store'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
@@ -151,9 +152,7 @@ export async function reconcileSponsoredTaskMachineImpl(
     if (row.operationId && state.deadlineMs !== null)
       await releaseOwnedCloudflareTaskMachine(pool, actor, runId, row.operationId)
     await settleStopped()
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
+    await withPoolTransaction(pool, async client => {
       const done = await client.query(
         `UPDATE thread_machines SET state=CASE WHEN state='ended' THEN state WHEN $6 THEN 'paused' ELSE state END,
         "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),
@@ -166,13 +165,7 @@ export async function reconcileSponsoredTaskMachineImpl(
           `UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1`,
           [done.rows[0].deviceId],
         )
-      await client.query('COMMIT')
-    } catch (error) {
-      await client.query('ROLLBACK')
-      throw error
-    } finally {
-      client.release()
-    }
+    })
     return false
   }
   // Prepaid machine time: just before the paid chunk ends, pay the next one from

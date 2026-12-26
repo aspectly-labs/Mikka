@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import {
   deleteUserPasskey,
   passkeyAccountSession,
@@ -18,7 +17,7 @@ const passkeyOriginDenied = () => Response.json(
   { status: 403, headers: { 'cache-control': 'private, no-store' } },
 )
 
-export const PATCH = freshSessionRoute(defineRoute<'session', 'none', { passkeyId: string }>(
+export const PATCH = defineRoute<'session', 'none', { passkeyId: string }>(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
@@ -34,9 +33,9 @@ export const PATCH = freshSessionRoute(defineRoute<'session', 'none', { passkeyI
     const passkey = await renameUserPasskey(session.user.id, session.session.id, { id, name: body.name })
     return { passkey }
   }),
-))
+)
 
-export const DELETE = freshSessionRoute(defineRoute<'session', 'none', { passkeyId: string }>(
+export const DELETE = defineRoute<'session', 'none', { passkeyId: string }>(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
@@ -50,4 +49,4 @@ export const DELETE = freshSessionRoute(defineRoute<'session', 'none', { passkey
     const id = passkeyIdSchema.parse(params.passkeyId)
     return deleteUserPasskey(session.user.id, session.session.id, { id })
   }),
-))
+)

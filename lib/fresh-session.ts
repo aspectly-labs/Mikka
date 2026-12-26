@@ -17,11 +17,6 @@ export function withFreshSession<T>(work: () => T): T {
   return fresh.run(true, work)
 }
 
-/** For a route handler: each request reads its session from the database. */
-export function freshSessionRoute<Args extends unknown[], R>(handler: (...args: Args) => Promise<R>): (...args: Args) => Promise<R> {
-  return (...args: Args) => fresh.run(true, () => handler(...args))
-}
-
 export function sessionMustBeFresh(): boolean {
   return fresh.getStore() === true
 }

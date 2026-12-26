@@ -1332,6 +1332,13 @@
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
   },
+  "lib/api-auth.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the installation's session store for fresh human workspace reads and keep delegated tokens scoped to their own workspace.",
+    "test": "tests/personal-access-token-api.db.test.ts",
+    "suite": "test:pat-api-db"
+  },
   "lib/auth-error.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1783,6 +1790,13 @@
     "test": "tests/organization-invitations.db.test.ts",
     "suite": "test:organization-invitations-db"
   },
+  "lib/db/pool-transaction.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Commit successful changes and roll back refused writes on the same pooled PostgreSQL connection before releasing it.",
+    "test": "lib/plugins/workspace-servers.db.test.ts",
+    "suite": "test:plugins-db"
+  },
   "lib/db/request-scope.ts": {
     "mode": "built-in",
     "environment": [
@@ -2097,6 +2111,13 @@
     "behavior": "Dispatch and reconcile tasks with their stored workspace configuration and existing approval gates.",
     "test": "tests/factory-runtime-freeze.db.test.ts",
     "suite": "test:factory-all-dispatch-db"
+  },
+  "lib/http-security.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The GitHub link and loopback confirmation require a human session and same-origin browser writes on this installation.",
+    "test": "tests/github-connect-intent.db.test.ts",
+    "suite": "test:github-connections-db"
   },
   "lib/github/ci-suite-event.ts": {
     "mode": "operator-configured",
@@ -2477,6 +2498,13 @@
     "environment": [],
     "behavior": "Recognize local authentication documents and valid Workspace and Organization invitations so invitees can sign in even when Workspace bootstrap is unavailable.",
     "test": "apps/frontend/scripts/auth-only-bootstrap.test.mjs"
+  },
+  "lib/settings/device-policy-http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Device and billing settings enforce cookie write origins and preserve workspace and device ownership checks on the installation database.",
+    "test": "tests/settings-ws-g.db.test.ts",
+    "suite": "test:workspace-admin-db"
   },
   "lib/settings-data.ts": {
     "mode": "built-in",
