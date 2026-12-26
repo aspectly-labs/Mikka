@@ -141,7 +141,12 @@ export async function queueFactoryRun(tx: import('pg').PoolClient, userId: strin
   return withDatabaseClient(tx, async () => {
     const [repo] = await executor.select().from(deviceRepos).where(and(eq(deviceRepos.id, parsed.data.deviceRepoId), eq(deviceRepos.userId, userId))).limit(1)
     if (!repo?.remoteUrl) throw new ActionFailureError('agentRepoMissing')
-    let requestEventId: string | undefined
+    const [source] = sourceRunId ? await executor.select({ botId: agentRuns.botId, definition: agentRuns.agentDefinition }).from(agentRuns)
+      .where(and(eq(agentRuns.id, sourceRunId), eq(agentRuns.userId, userId), eq(agentRuns.issueId, parsed.data.issueId),
+        eq(agentRuns.agentId, parsed.data.agentId), eq(agentRuns.deviceRepoId, parsed.data.deviceRepoId))).limit(1) : []
+    if (sourceRunId && !source) throw new ActionFailureError('runInvalid')
+    if (source) botId = source.botId
+    let requestEventId = source?.definition?.repositoryAdmission?.requestEventId
     let profileStage: string = 'execute'
     if (context) {
       const { rows: [event] } = await tx.query(`SELECT e.payload,a.stage FROM coordinator_events e
@@ -164,17 +169,10 @@ export async function queueFactoryRun(tx: import('pg').PoolClient, userId: strin
       // Even malformed destination data must reach the strict host-bound
       // admission check; an unbound ordinary chat request remains valid intake.
       if (Object.hasOwn(event.payload ?? {}, 'taskDestination')) requestEventId = context.sourceEventId
-    } else if (sourceRunId) {
-      const [source] = await executor.select().from(agentRuns).where(and(eq(agentRuns.id, sourceRunId), eq(agentRuns.userId, userId), eq(agentRuns.issueId, parsed.data.issueId), eq(agentRuns.agentId, parsed.data.agentId), eq(agentRuns.deviceRepoId, parsed.data.deviceRepoId))).limit(1)
-      if (!source) throw new ActionFailureError('runInvalid')
-      botId = source.botId
-      requestEventId = source.agentDefinition?.repositoryAdmission?.requestEventId
     }
-    // One place picks the model (lib/computer/run-model.ts): the host's choice, else a rerun's source run's own,
-    // else 优先使用的模型 for this computer's Agent. A Factory run is never queued without one.
     const { execution, origin: selectedOrigin, originRef: selectedOriginRef, ...chosen } = selection
-    const runModel = await factoryRunModel(userId, botId, parsed.data.agentId, chosen, sourceRunId
-      ? (await executor.select({ agentDefinition: agentRuns.agentDefinition }).from(agentRuns).where(and(eq(agentRuns.id, sourceRunId), eq(agentRuns.userId, userId))).limit(1))[0]?.agentDefinition : null, parsed.data.profileId, profileStage, parsed.data.issueId, tx)
+    const runModel = await factoryRunModel(userId, botId, parsed.data.agentId, chosen, source?.definition,
+      parsed.data.profileId, profileStage, parsed.data.issueId, tx)
     const result = await queueAdmittedRun(userId, { ...parsed.data, ...runModel, threadRunId: selection.threadRunId ?? sourceRunId, ...(chosen.pinnedDeviceId ? { pinnedDeviceId: chosen.pinnedDeviceId } : {}), ...(profileStage === 'spec' || chosen.readOnly || context?.readOnly ? { readOnly: true } : {}), repo: repo.remoteUrl, requestKey: parsed.data.requestKey ?? (context ? `factory:${context.attemptId}` : undefined) }, botId, execution, requestEventId,
       { source: null, ...resolveRunOrigin({ explicit: selectedOrigin ? { origin: selectedOrigin, originRef: selectedOriginRef } : null, defaultOrigin: 'factory' }) },
       { executor, repo, client: tx, sourceRunId, factoryContext: context })

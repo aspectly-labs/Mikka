@@ -22,14 +22,13 @@ function historyMembersSql(threadId?: string) {
     ), runs AS (
       SELECT * FROM direct
       UNION ALL
-      SELECT * FROM scoped_runs WHERE ${threadId} IS NULL
-        OR (thread_id IS DISTINCT FROM ${threadId} AND EXISTS (
+      SELECT * FROM scoped_runs WHERE (${threadId} IS NULL OR EXISTS (
           SELECT 1 FROM scoped_runs other WHERE other.thread_id IS DISTINCT FROM ${threadId}
             AND (other."continuesRunId" IN (SELECT id FROM direct)
               OR other."retryOf" IN (SELECT id FROM direct)
               OR other.origin IN (SELECT id FROM direct)
               OR other.id IN (SELECT unnest(ARRAY[origin,"retryOf","continuesRunId"]) FROM direct))
-        ))
+        )) AND (thread_id=${threadId}) IS NOT TRUE
     )`
 }
 
@@ -50,9 +49,8 @@ export function runChainSql(scope: string, depth: string, threadId?: string) {
     ), ${historyMembersSql(threadId)}, edges AS (
       SELECT DISTINCT c.id AS child, p.id AS parent, c.thread_id AS child_thread, p.thread_id AS parent_thread,
         (p."createdAt",p.id) >= (c."createdAt",c.id) AS reversed
-      FROM runs c
-      CROSS JOIN LATERAL (VALUES (c.origin),(c."retryOf"),(c."continuesRunId")) link(id)
-      JOIN runs p ON p.id=link.id AND ${sameScope('c', 'p')}
+      FROM (SELECT *,unnest(ARRAY[origin,"retryOf","continuesRunId"]) AS parent FROM runs) c
+      JOIN runs p ON p.id=c.parent AND ${sameScope('c', 'p')}
     ), gaps AS (
       SELECT child AS source,parent AS target FROM edges WHERE parent_thread IS NULL
       UNION ALL

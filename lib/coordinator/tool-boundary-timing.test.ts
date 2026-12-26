@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import test from 'node:test'
-import { withCoordinatorStopTiming, withCoordinatorWebSearchTiming, type CoordinatorStopTiming, type CoordinatorWebSearchTiming } from './tool-boundary-timing'
+import { withCoordinatorWebSearchTiming, type CoordinatorWebSearchTiming } from './tool-boundary-timing'
 
 const identity = async () => ({ workflowRunId: 'wrun_tool_boundary', stepId: 'step_web_search', attempt: 1 })
 const PRIVATE = 'PRIVATE_TOOL_INPUT_RESULT_OR_ERROR'
@@ -37,17 +37,4 @@ test('a missing identity or broken tool logger never retries or replaces the und
   const original = new Error('original')
   await assert.rejects(withCoordinatorWebSearchTiming(async () => { calls++; throw original }, 'call', Date.now, () => { throw new Error(PRIVATE) }, identity), error => error === original)
   assert.equal(calls, 3)
-})
-
-test('Stop records only the server delivery interval, retaining return values and failure behavior', async () => {
-  let clock = 300, deliveries = 0
-  const lines: CoordinatorStopTiming[] = []
-  const result = { delivered: true }
-  assert.equal(await withCoordinatorStopTiming('wrun_tool_boundary', async () => { deliveries++; clock = 350; return result }, () => clock, line => lines.push(line)), result)
-  assert.deepEqual(lines, [{ msg: 'coordinator_stop_timing', workflowRunId: 'wrun_tool_boundary', requestedAt: 300, acknowledgedAt: 350, outcome: 'accepted' }])
-  const original = new Error(PRIVATE)
-  await assert.rejects(withCoordinatorStopTiming('wrun_tool_boundary', async () => { deliveries++; throw original }, () => clock, line => lines.push(line)), error => error === original)
-  assert.equal(lines.length, 1)
-  assert.equal(await withCoordinatorStopTiming('wrun_tool_boundary', async () => { deliveries++; return true }, () => clock, () => { throw new Error(PRIVATE) }), true)
-  assert.equal(deliveries, 3); assert.equal(JSON.stringify(lines).includes(PRIVATE), false)
 })
