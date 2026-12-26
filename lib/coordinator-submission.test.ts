@@ -216,7 +216,6 @@ const callbacks: Array<() => unknown> = []
 let retiredPosts: ((request: Request) => Promise<Response>)[]
 let sendSuggestion: typeof import('../app/actions/coordinator').sendSuggestion
 let retryCoordinatorTurn: typeof import('../app/actions/coordinator').retryCoordinatorTurn
-let getCoordinatorChat: typeof import('../app/actions/coordinator').getCoordinatorChat
 let pollCoordinatorChat: typeof import('../app/actions/coordinator').pollCoordinatorChat
 const CHAT_HOME = 'a4000000-0000-4000-8000-0000000c0de3'
 const CHAT_VERSION = '0123456789abcdef0123456789abcdef'
@@ -270,13 +269,13 @@ before(async () => {
   mock.module('@/lib/coordinator/store', { namedExports: {
     CHAT_FIRST_PAGE: 200,
     chatView: async () => { chatReadTrace.push('view'); return chatSnapshot() },
-    chatViewState: async (owner: string, limit: number, bot: string) => {
-      assert.equal(owner, 'owner'); assert.equal(limit, 200); assert.equal(bot, COORDINATOR_BOT)
-      chatReadTrace.push('view-state'); return { chat: chatSnapshot(), expiries: [chatExpiry], observedAt: chatObservedAt }
-    },
     chatUpdate: async () => { chatReadTrace.push('update'); return chatSnapshot() },
     chatVersion: async () => ({ version: CHAT_VERSION, cursor: 0, working: retryWorking, error: null }),
-    chatVersionState: async () => { chatReadTrace.push('version'); return { version: CHAT_VERSION, cursor: 0, working: retryWorking, error: null, expiries: [chatExpiry], observedAt: chatObservedAt } },
+    chatVersionState: async (owner: string, limit: number, bot: string) => {
+      assert.equal(owner, 'owner'); assert.equal(limit, 200); assert.equal(bot, COORDINATOR_BOT)
+      chatReadTrace.push('version')
+      return { version: CHAT_VERSION, cursor: 0, working: retryWorking, error: null, expiries: [chatExpiry], observedAt: chatObservedAt }
+    },
     botChats: async () => ({}),  citationSources: async () => ({}), storedReasoning: async () => [],
   } })
   mock.module('@/lib/live/list-read-server', { namedExports: { ownerListRead: async (owner: string, expiries: Date[], observedAt: number) => {
@@ -294,7 +293,7 @@ before(async () => {
       : options)) satisfies typeof background.afterJob,
   } })
   retiredPosts = [(await import('../app/api/coordinator/messages/route')).POST, (await import('../app/api/mobile/chat/route')).POST]
-  ;({ sendSuggestion, retryCoordinatorTurn, getCoordinatorChat, pollCoordinatorChat } = await import('../app/actions/coordinator'))
+  ;({ sendSuggestion, retryCoordinatorTurn, pollCoordinatorChat } = await import('../app/actions/coordinator'))
 })
 test('retired personal HTTP sends stop before writing an event or waking a Bot', async () => {
   current = fixture()
@@ -311,39 +310,41 @@ test('retired personal HTTP sends stop before writing an event or waking a Bot',
   assert.equal(callbacks.length, 0)
 })
 
-test('both shared chat readers keep the owner live scope and an observed lease without duplicate body reads', async () => {
+test('full and unchanged polls keep the owner live scope and an observed lease without duplicate body reads', async () => {
   current = fixture(); userId = 'owner'; enabled = true; retryWorking = true; chatHome = CHAT_HOME; chatReadTrace.length = 0
-  const full = await observeListRead(() => getCoordinatorChat())
-  assert.deepEqual(chatReadTrace, ['view-state', 'live'], 'the full reader reuses its session/inbox observation instead of reading a second version')
+  const full = await observeListRead(() => pollCoordinatorChat())
+  assert.deepEqual(chatReadTrace, ['version', 'live', 'update'])
+  assert.ok('items' in full)
+  assert.equal(full.working, true)
   assert.equal(ownerListWorkspace(full, 'owner'), CHAT_HOME)
   assert.deepEqual(listReadDeadline(full, 'owner', full.requestedAt + 250), { at: chatExpiry.toISOString(), afterMs: 29_750, observation: full.requestedAt })
   chatReadTrace.length = 0
   const unchanged = await observeListRead(() => pollCoordinatorChat(null, CHAT_VERSION))
   assert.deepEqual(chatReadTrace, ['version', 'live'], 'an unchanged read does not load the body')
-  assert.deepEqual(unchanged.live, full.live, 'either fetcher may populate the same SWR key without removing its transport or deadline')
+  assert.deepEqual(unchanged.live, full.live, 'full and unchanged reads carry the same transport and deadline')
   retryWorking = false
 })
 
 test('shared full chat reads do not guess a live workspace when the owned home is absent', async () => {
   current = fixture(); userId = 'owner'; chatHome = null; chatReadTrace.length = 0
   try {
-    const full = await observeListRead(() => getCoordinatorChat())
+    const full = await observeListRead(() => pollCoordinatorChat())
     assert.equal(full.live?.workspaceId, null)
     assert.equal(ownerListWorkspace(full, 'owner'), null)
-    assert.deepEqual(chatReadTrace, ['view-state', 'live'])
+    assert.deepEqual(chatReadTrace, ['version', 'live', 'update'])
   } finally { chatHome = CHAT_HOME }
 })
 
-test('both chat readers reject foreign bots, other workspaces and anonymous requests before resolving live scope', async () => {
+test('full and conditional polls reject foreign bots, other workspaces and anonymous requests before resolving live scope', async () => {
   current = fixture(); userId = 'owner'; chatReadTrace.length = 0
   const foreign = 'b4000000-0000-4000-8000-000000000099'
   current.botRows.set(foreign, { id: foreign, name: 'Other Bot', ownerId: 'foreign', workspaceId: PROFILE_WORKSPACE })
-  for (const read of [() => getCoordinatorChat(foreign), () => pollCoordinatorChat(foreign)]) await assert.rejects(read)
+  for (const known of [undefined, CHAT_VERSION]) await assert.rejects(() => pollCoordinatorChat(foreign, known))
   current.botRows.set(foreign, { id: foreign, name: 'Other workspace Bot', ownerId: 'owner', workspaceId: CHAT_HOME })
-  for (const read of [() => getCoordinatorChat(foreign), () => pollCoordinatorChat(foreign)]) await assert.rejects(read)
+  for (const known of [undefined, CHAT_VERSION]) await assert.rejects(() => pollCoordinatorChat(foreign, known))
   userId = null
   try {
-    for (const read of [() => getCoordinatorChat(), () => pollCoordinatorChat()]) await assert.rejects(read)
+    for (const known of [undefined, CHAT_VERSION]) await assert.rejects(() => pollCoordinatorChat(null, known))
     assert.deepEqual(chatReadTrace, [], 'no chat or live scope is read before the ordinary authentication and ownership checks')
   } finally { userId = 'owner' }
 })
