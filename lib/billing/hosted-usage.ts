@@ -4,7 +4,7 @@ import { toMikkaErrorContract, type MikkaErrorContract } from '../primitives/err
 
 /** Every state `getHostedUsage` reports; a refused model call carries the same code. */
 export const HOSTED_STATES = ['ready', 'verification_required', 'free_allowance_used', 'points_exhausted', 'platform_paused', 'usage_in_progress', 'usage_concurrency_limit', 'usage_cost_unavailable', 'usage_budget_exhausted', 'billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing'] as const
-export type HostedState = (typeof HOSTED_STATES)[number]
+type HostedState = (typeof HOSTED_STATES)[number]
 export type HostedRefusal = Exclude<HostedState, 'ready'>
 
 export interface HostedBalance {
@@ -29,33 +29,6 @@ export interface HostedUsage {
   subscribed?: boolean
   /** The workspace this was read for, so a dialog opened from the chat acts there. */
   workspaceId?: string
-}
-
-/** #558 `cardVerificationStatus`. */
-export interface CardVerificationStatus {
-  status: 'unverified' | 'pending' | 'verified' | 'unavailable'
-  last4?: string | null
-  /** Whether this card granted the allowance, or it was already claimed by another workspace. */
-  allowance?: 'granted' | 'claimed_elsewhere' | null
-}
-
-/** #559 `getCreditBilling`: one balance (allowance included at 100 points per dollar) and 账单记录. */
-export interface CreditTransaction {
-  id: string
-  date: string
-  type: 'topup' | 'verification' | 'refund' | 'subscription'
-  points: number
-  amountCents: number | null
-  currency: string | null
-  stripeFeeCents: number | null
-  status: 'succeeded'
-  receiptUrl: string | null
-  expiresAt?: string | null
-}
-
-export interface CreditBillingView {
-  balancePoints: number
-  transactions: CreditTransaction[]
 }
 
 /** #559 `startPointsPurchase` accepts only these USD amounts. */

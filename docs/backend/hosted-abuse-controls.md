@@ -82,28 +82,16 @@ verification grants exactly USD 1 once, not a periodically renewed credit.
   normalized uniqueness claim is enforced by a database trigger, including
   concurrent signup and email changes. Existing aliases are not removed.
 
-The original backend delivery excluded frontend work. The application now
-includes the billing adapter described next and the Turnstile component in
-`components/auth-form.tsx`. Signup and resend still require their configured
-verification proof.
-
 ### Frontend integration (#563)
 
-`lib/billing/verification-client.ts` connects `startCardVerification`,
-`cardVerificationStatus`, `getCreditBilling`, and `startPointsPurchase` to their
-real actions in `app/actions/billing.ts`. Checkout actions return `{ url }`;
-there is no Payment Element client secret. Action successes are flat objects,
-and failures are `{ error }`.
+Signup and resend require the configured verification proof. The shared Web
+and desktop client reads the credit balance and transactions through
+`billing.getCreditBilling`. The server preserves fractional points.
 
-The points action is `startPointsPurchase(workspaceId, amount)` for USD
-10 / 25 / 50. The #559 `CreditBillingView` and `CreditTransaction` field names
-match #563's types. The backend's `balancePoints` can contain fractional
-points; the adapter rounds down for the existing whole-point display and
-preserves every transaction. The browser fixture uses no Stripe keys and
-checks the real status contract: a Checkout return remains `unavailable`
-even when a verified row exists, while the granted gift remains in the balance.
-Source tests verify action mapping, argument forwarding, authorization errors,
-and transaction preservation without Stripe calls.
+`app/actions/billing.ts` owns card verification and points checkout.
+`startPointsPurchase(workspaceId, amount)` accepts USD 10, 25 or 50.
+Checkout returns `{ url }` and failures return `{ error }`. The client never
+receives a Payment Element secret.
 
 ## Scope and accounting
 

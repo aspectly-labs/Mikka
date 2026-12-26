@@ -73,7 +73,6 @@
     "scripts/test-accounts/**",
     "lib/swr/**",
     "lib/coordinator/chat-cache*",
-    "lib/settings-read.ts",
     "app/actions/coordinator.ts",
     "app/actions/issues.ts",
     "app/actions/task-runs.ts",

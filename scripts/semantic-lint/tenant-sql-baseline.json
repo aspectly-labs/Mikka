@@ -2368,12 +2368,6 @@
       "5546d05cd03d24612bba5188": 1
     }
   },
-  "lib/settings-read.ts": {
-    "fingerprints": {
-      "10b8ecc0d7ffa69355fc2ad9": 1,
-      "85170608d41b8bc1c3f52d2c": 1
-    }
-  },
   "lib/slack/eve-channel.ts": {
     "fingerprints": {
       "a355c8e2376194bf4cf2de3f": 1,
