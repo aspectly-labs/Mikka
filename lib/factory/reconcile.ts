@@ -1,6 +1,6 @@
 import type { FactoryWorkspaceBoundary } from './background-workspace';
 import type { Pool, PoolClient } from "pg";
-import { FactoryError, type FactoryBinding } from "./contract";
+import { factoryBinding, FactoryError } from "./contract";
 import { completeFactoryExecution } from "./completed-execution";
 import { factoryEventId } from "./event-id";
 import type { FactoryCompletionDispatch, FactoryTask, createFactoryStore } from "./store";
@@ -37,20 +37,16 @@ export async function failIntoRepairLoop(
       exhausted = true;
     }
   }
-  const failed = await store.apply(userId, binding(task), factoryEventId(eventKey, task.attemptId), {
+  const failed = await store.apply(userId, factoryBinding(task), factoryEventId(eventKey, task.attemptId), {
     action: "finish", status: "failed",
     reason: (exhausted ? `Repair budget exhausted. ${reason}` : reason).slice(0, 4000),
     evidence: [], output: { ...output, reasonCode: exhausted ? "repair_budget_exhausted" : reasonCode },
   }, tx);
   if (!loop || exhausted) return failed;
-  return store.apply(userId, binding(failed.task), factoryEventId(`${eventKey}:${loop}`, task.attemptId), {
+  return store.apply(userId, factoryBinding(failed.task), factoryEventId(`${eventKey}:${loop}`, task.attemptId), {
     action: loop, reason: `Repair after ${reasonCode}`,
   }, tx);
 }
-const binding = (task: FactoryTask): FactoryBinding => ({
-  taskId: task.id, issueId: task.issueId, attemptId: task.attemptId, revision: task.revision, candidateId: task.candidateId,
-});
-
 /** A rejected role Decision blocks only the unstarted independent check.
  * Preserve the complete host tuple, including optional recovery authority. */
 export function observeFactoryProfileDispatch(dispatch: FactoryCompletionDispatch): FactoryCompletionDispatch {
@@ -77,7 +73,7 @@ export function observeFactoryProfileDispatch(dispatch: FactoryCompletionDispatc
       const { rows: [attempt] } = await tx.query('SELECT * FROM factory_attempts WHERE id=$1 AND "taskId"=$2 FOR UPDATE', [current.attemptId, current.id]);
       if (!attempt || attempt.status !== 'pending' || attempt.stage !== current.stage || attempt.candidateId !== current.candidateId ||
           attempt.runId !== null || attempt.sessionId !== null || attempt.output?.requestEpoch !== current.sourceEventId) throw error;
-      await store.apply(current.userId, binding(current), factoryEventId('check-dispatch-decision-unavailable', current.attemptId), {
+      await store.apply(current.userId, factoryBinding(current), factoryEventId('check-dispatch-decision-unavailable', current.attemptId), {
         action: 'finish', status: 'blocked',
         reason: 'Independent check could not select an Agent Profile. Check the available profiles and retry the check.',
         evidence: [], output: { dispatch: { code: 'agentProfileDecisionUnavailable' } },
@@ -99,7 +95,7 @@ async function settleMissingRun(tx: PoolClient, store: FactoryStore, questions: 
     }
   }
   if (task.status === "running") {
-    await store.apply(userId, binding(task), factoryEventId("run-missing", task.attemptId), {
+    await store.apply(userId, factoryBinding(task), factoryEventId("run-missing", task.attemptId), {
       action: "finish",
       status: "blocked",
       reason: "Bound run is unavailable or access changed; execution cannot continue",
@@ -129,7 +125,7 @@ async function adoptRetryChain(tx: PoolClient, store: FactoryStore, userId: stri
       [run.id, userId, task.issueId, provider && fallback.success ? fallback.data.retryRunId : null],
     );
     if (!child) break;
-    const adopted = await store.apply(userId, binding(task), factoryEventId("adopt-retry", child.id), {
+    const adopted = await store.apply(userId, factoryBinding(task), factoryEventId("adopt-retry", child.id), {
       action: "adopt_retry",
       runId: child.id,
       reason: provider ? "Continue with the next preferred model after the provider failed" : "Resumed the existing device-loss or quota continuation; no new dispatch",
@@ -145,7 +141,7 @@ async function handleProviderFailure(tx: PoolClient, store: FactoryStore, userId
   const parsed = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
   const fallback = parsed.success ? parsed.data : undefined;
   if (run.stopRequestedAt || fallback?.state === "stopped") {
-    await store.apply(userId, binding(task), factoryEventId("provider-stopped", run.id), {
+    await store.apply(userId, factoryBinding(task), factoryEventId("provider-stopped", run.id), {
       action: "cancel", reason: "The original request ended before model recovery could continue.", internal: true,
     }, tx);
     return true;
@@ -155,7 +151,7 @@ async function handleProviderFailure(tx: PoolClient, store: FactoryStore, userId
     // recovery sweep will settle it before checks or repair can run.
     return false;
   }
-  await store.apply(userId, binding(task), factoryEventId("provider-blocked", run.id), {
+  await store.apply(userId, factoryBinding(task), factoryEventId("provider-blocked", run.id), {
     action: "finish", status: "blocked",
     reason: (fallback?.card?.description ?? (fallback?.state === "picked"
       ? "The selected model is unavailable. Choose another model or restore its credential."
@@ -175,7 +171,7 @@ async function handleRepositorySelection(pool: Pool, tx: PoolClient, store: Fact
   } catch (error) {
     await tx.query('ROLLBACK TO SAVEPOINT repository_selection');
     if (error instanceof FactoryError && ['factoryNotFound', 'factoryStopped', 'factoryStale'].includes(error.code)) throw error;
-    await store.apply(userId, binding(task), factoryEventId('repository-selection-unavailable', run.id), {
+    await store.apply(userId, factoryBinding(task), factoryEventId('repository-selection-unavailable', run.id), {
       action: 'finish', status: 'blocked',
       reason: 'The selected repository could not be admitted with the original runtime and credential; previous work is retained.',
       evidence: [], output: { runId: run.id, reasonCode: 'repository_selection_unavailable' },
@@ -195,7 +191,7 @@ async function handleQuestionOrBlockedStop(
   eventId: string,
 ) {
   if (!questions) {
-    await store.apply(userId, binding(task), eventId, {
+    await store.apply(userId, factoryBinding(task), eventId, {
       action: "finish",
       status: run.stopReason === "asked_human" ? "waiting" : "blocked",
       reason: run.report?.openQuestions?.join("\n").slice(0, 4000) || run.report?.blockedOn || "Execution needs input; question recovery is required",
@@ -210,7 +206,7 @@ async function handleQuestionOrBlockedStop(
   } catch (error) {
     await tx.query("ROLLBACK TO SAVEPOINT question_recovery");
     if (!(error instanceof FactoryError)) throw error;
-    await store.apply(userId, binding(task), factoryEventId("question-recovery-blocked", run.id), {
+    await store.apply(userId, factoryBinding(task), factoryEventId("question-recovery-blocked", run.id), {
       action: "finish", status: "blocked", reason: `Question recovery blocked: ${error.code}`, evidence: [], output: { runId: run.id },
     }, tx);
   }
@@ -218,24 +214,24 @@ async function handleQuestionOrBlockedStop(
 
 async function applyStandardRunCompletion(tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask, run: Record<string, any>, eventId: string) {
   if (run.stopRequestedAt || run.status === "cancelled" || run.stopReason === "cancelled") {
-    await store.apply(userId, binding(task), eventId, {
+    await store.apply(userId, factoryBinding(task), eventId, {
       action: "cancel", reason: `Run stopped: ${run.stopReason ?? run.status}`, internal: true,
     }, tx);
   } else if (run.status === "stopped") {
-    await store.apply(userId, binding(task), eventId, {
+    await store.apply(userId, factoryBinding(task), eventId, {
       action: "finish", status: "blocked", reason: "Run ended without completed submission", evidence: [], output: { runId: run.id },
     }, tx);
   } else if (run.status === "failed") {
     // A run-level retry (agent_runs.retryOf) owns recovery; do not start a second loop.
     const { rows: retrying } = await tx.query('SELECT 1 FROM agent_runs WHERE "retryOf"=$1 LIMIT 1', [run.id]);
     if (retrying.length) {
-      await store.apply(userId, binding(task), eventId, {
+      await store.apply(userId, factoryBinding(task), eventId, {
         action: "finish", status: "failed", reason: String(run.error ?? run.stopReason ?? "Run failed").slice(0, 4000), evidence: [], output: { runId: run.id, reasonCode: "run_failed" },
       }, tx);
     } else if (run.stopReason === "device_lost") {
       // The lease host already exhausted/denied safe takeover. A generic
       // repair would silently dispatch back to that same offline device.
-      await store.apply(userId, binding(task), eventId, {
+      await store.apply(userId, factoryBinding(task), eventId, {
         action: "finish", status: "blocked", reason: String(run.error ?? "No authorized online device can continue this task").slice(0, 4000), evidence: [], output: { runId: run.id, reasonCode: "device_recovery_unavailable" },
       }, tx);
     } else {
@@ -257,7 +253,7 @@ async function recoverReconcileError(tx: PoolClient, deps: ReconcilerDeps, userI
       // Like a failed required check: visible failure with a reason code, back into the capped repair loop.
       await failIntoRepairLoop(tx, deps.store, userId, current, `reconcile-evidence:${current.attemptId}`, "Verify gate rejected evidence: factoryEvidenceMismatch", "factoryEvidenceMismatch", { errorCode: error.code });
     } else if (current.status === "running") {
-      await deps.store.apply(userId, binding(current), factoryEventId(`reconcile-blocked:${error.code}`, current.attemptId), {
+      await deps.store.apply(userId, factoryBinding(current), factoryEventId(`reconcile-blocked:${error.code}`, current.attemptId), {
         action: "finish", status: "blocked", reason: `Reconciliation blocked: ${error.code}`, evidence: [], output: { errorCode: error.code },
       }, tx);
     }
@@ -303,7 +299,7 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
   if (task.status === "failed" || !run || !["succeeded", "failed", "stopped", "cancelled"].includes(run.status))
     return { recovered: false };
   if (run.agentDefinition?.codexGoal && !run.stopRequestedAt && !['goal_finished', 'goal_stopped', 'asked_human'].includes(run.stopReason ?? '')) {
-    await store.apply(userId, binding(task), factoryEventId('run-completion', run.id), {
+    await store.apply(userId, factoryBinding(task), factoryEventId('run-completion', run.id), {
       action: 'finish', status: 'blocked', reason: 'Goal execution was interrupted',
       output: { runId: run.id, reasonCode: run.stopReason }, evidence: [],
     }, tx);
@@ -320,7 +316,7 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
   const goalFinished = run.status === "succeeded" && run.stopReason === "goal_finished";
   const goalStopped = run.status === "stopped" && run.stopReason === "goal_stopped";
   if (!run.stopRequestedAt && (goalFinished || goalStopped)) {
-    await store.apply(userId, binding(task), eventId, {
+    await store.apply(userId, factoryBinding(task), eventId, {
       action: "finish", status: "waiting", reason: goalFinished ? "Goal completed" : "Goal stopped",
       output: { runId: run.id, reasonCode: run.stopReason }, evidence: [],
     }, tx);
@@ -333,7 +329,7 @@ async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: s
   if (!run.stopRequestedAt && (run.stopReason === 'plan_finished' && run.status === 'succeeded' ||
       run.agentDefinition?.followUpControl?.kind === 'plan' && (run.status === 'failed' || run.status === 'stopped'))) {
     const finished = run.stopReason === 'plan_finished' && run.status === 'succeeded';
-    await store.apply(userId, binding(task), eventId, {
+    await store.apply(userId, factoryBinding(task), eventId, {
       action: 'finish', status: finished ? 'waiting' : 'failed',
       reason: finished ? 'Planning finished' : String(run.error ?? 'Planning failed').slice(0, 4000),
       evidence: [], output: { runId: run.id },

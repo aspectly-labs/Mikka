@@ -6,7 +6,7 @@ import type { RunReport } from "@mikka/protocol/run";
 import {
   FactoryError,
   factoryFlowVersion,
-  type FactoryBinding,
+  factoryBinding,
   type FactoryEvidence,
 } from "./contract";
 import { factoryCheckAssignment, verifierCommandEvidence } from "./checks";
@@ -14,14 +14,6 @@ import { factoryCheckIndependent } from "./check-independence";
 import { factoryEventId } from "./event-id";
 import { runCaptureEvidence } from "./evidence";
 import type { FactoryTask, createFactoryStore } from "./store";
-
-const binding = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
 
 /** Uses the same completion records and transaction as spec/execute reconciliation. */
 export async function reconcileFactoryCheck(
@@ -54,7 +46,7 @@ export async function reconcileFactoryCheck(
   ) {
     await store.apply(
       task.userId,
-      binding(task),
+      factoryBinding(task),
       factoryEventId("check-cancel", run.id),
       { action: "cancel", reason: "Independent check cancelled", internal: true },
       tx,
@@ -198,7 +190,7 @@ export async function reconcileFactoryCheck(
     await tx.query("SAVEPOINT factory_check_finish");
     finished = await store.apply(
       task.userId,
-      binding(task),
+      factoryBinding(task),
       event,
       {
         action: "finish",
@@ -226,7 +218,7 @@ export async function reconcileFactoryCheck(
     status = "blocked";
     finished = await store.apply(
       task.userId,
-      binding(task),
+      factoryBinding(task),
       event,
       {
         action: "finish",
@@ -241,7 +233,7 @@ export async function reconcileFactoryCheck(
   if (status === "passed") {
     await store.apply(
       task.userId,
-      binding(finished.task),
+      factoryBinding(finished.task),
       factoryEventId("check-advance", run.id),
       {
         action: "advance",

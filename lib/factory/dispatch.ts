@@ -7,13 +7,13 @@ import { factoryReviewPreferences } from '../code-review/configuration';
 import type { CodeReviewConfiguration } from '../code-review/settings-contract';
 import type { DispatchInput, DispatchResult } from '../run-dispatch';
 import { workerDefinitionDigest } from '../agent-kit/worker-digest';
-import { FactoryError, factoryOutcome, factoryOutcomeAllowsGitHubWrite, type FactoryBinding, type FactoryOutcome, type FactoryStage } from './contract';
+import { factoryBinding, FactoryError, factoryOutcome, factoryOutcomeAllowsGitHubWrite, type FactoryBinding, type FactoryOutcome, type FactoryStage } from './contract';
 import { buildFactoryExecutionEnvelope, factoryExecutionEnvelopeSchema, type FactoryExecutionEnvelope } from './execution-envelope';
 import { factoryEventId } from './event-id';
 import { maskFactoryNote } from './note-mask';
 import type { createFactoryStore, FactoryTask, FactorySnapshot } from './store';
 import { factoryDispatchSchema, type FactoryDispatchInput } from './dispatch-schema';
-export { factoryDispatchSchema, type FactoryDispatchInput };
+export { factoryBinding, factoryDispatchSchema, type FactoryDispatchInput };
 export type QueueFactoryRun = (tx: PoolClient, userId: string, input: DispatchInput, sourceRunId?: string) => Promise<DispatchResult>;
 export type FactoryQueueContext = {
   sourceEventId: string
@@ -87,10 +87,6 @@ export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
 export interface FactoryDispatchResult extends FactorySnapshot {
   runId: string; replayed: boolean; binding: FactoryBinding;
 }
-export const factoryBinding = (task: FactoryTask): FactoryBinding => ({
-  taskId: task.id, issueId: task.issueId, attemptId: task.attemptId,
-  candidateId: task.candidateId, revision: task.revision,
-});
 function fail(code: string): never { throw new FactoryError(code); }
 /** Task -> issue/access -> run. The existing queue writes through this transaction.
  * Ledger, queue, server configuration, frozen definition and binding commit together. */

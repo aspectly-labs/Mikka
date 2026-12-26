@@ -7,7 +7,7 @@ import { factoryScopeAllows, type FactoryIssueScope } from "./scope";
 import { lockSkillPublication } from "../self-improvement/activation";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { bindingSchema, FactoryError, type FactoryBinding } from "./contract";
+import { factoryBinding, bindingSchema, FactoryError } from "./contract";
 import { factoryEventId } from "./event-id";
 import { monitorFingerprint } from "./monitor-fingerprint";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
@@ -56,14 +56,6 @@ export type MonitorNotice = {
 function fail(code: string): never {
   throw new FactoryError(code);
 }
-const bindingFor = (task: FactoryTask): FactoryBinding => ({
-  taskId: task.id,
-  issueId: task.issueId,
-  attemptId: task.attemptId,
-  revision: task.revision,
-  candidateId: task.candidateId,
-});
-
 /** #195 only. Other consumers remain closed until their own trusted validators are installed. */
 export const monitorGate: FactoryGate = async (tx, task, attempt, change) => {
   if (task.stage !== "monitor" || !task.candidateId || !attempt.runId || !(await factoryCheckIndependent(tx, task, attempt.runId))) return false;
@@ -382,7 +374,7 @@ async function consumeMonitorInTx(
     await tx.query("UPDATE factory_monitor_observations SET deliveries=deliveries+1 WHERE id=$1", [prior.id]);
     return { ...notice, replayed: true };
   }
-  if (digest(bindingFor(task)) !== digest(input.binding)) fail("factoryStale");
+  if (digest(factoryBinding(task)) !== digest(input.binding)) fail("factoryStale");
   if (task.stage !== "monitor" || !task.candidateId) fail("factoryTransition");
   const { rows: [skillPublication] } = await tx.query(
     `SELECT action FROM factory_publications WHERE "taskId"=$1 AND "candidateId"=$2 AND status='succeeded' ORDER BY "finishedAt" DESC LIMIT 1`,
@@ -511,7 +503,7 @@ export function createFactoryMonitor(
       let observed = 0;
       for (const task of rows) {
         try {
-          await consume(userId, { binding: bindingFor(task), sourceEventId: task.monitorEventId });
+          await consume(userId, { binding: factoryBinding(task), sourceEventId: task.monitorEventId });
           observed++;
         } catch (error) {
           if (
@@ -573,6 +565,6 @@ export function createFactoryMonitorRunConsumer(monitor: ReturnType<typeof creat
   return async (tx: PoolClient, _store: ReturnType<typeof createFactoryStore>, task: FactoryTask, run: Record<string, unknown>) => {
     const {rows:[event]}=await tx.query(`SELECT id FROM coordinator_events WHERE "userId"=$1 AND "issueId"=$2 AND "runId"=$3 AND "botId" IS NOT DISTINCT FROM $4::uuid AND kind='run_finished' ORDER BY "createdAt" DESC LIMIT 1`,[task.userId,task.issueId,run.id,task.botId]);
     if (!event) throw new FactoryError("factoryMonitorSourceMismatch");
-    return monitor.consume(task.userId,{binding:bindingFor(task),sourceEventId:event.id},tx);
+    return monitor.consume(task.userId,{binding:factoryBinding(task),sourceEventId:event.id},tx);
   };
 }

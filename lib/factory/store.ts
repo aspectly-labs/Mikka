@@ -45,7 +45,7 @@ import {
   FactoryError,
   routeSchema,
   routeStage,
-  type FactoryBinding,
+  factoryBinding, type FactoryBinding,
   type FactoryBindingInput,
   type FactoryChange,
   type FactoryEvidence,
@@ -128,7 +128,7 @@ export async function adoptProviderContinuation(tx: PoolClient, userId: string, 
     const task = await store.lockTask(tx, userId, bound.id)
     if (task.status !== 'running' || task.attemptId !== bound.sourceAttemptId || task.sourceEventId !== bound.sourceEventId)
       throw new FactoryError('factoryStale')
-    await store.apply(userId, { taskId: task.id, issueId: task.issueId, attemptId: task.attemptId, revision: task.revision, candidateId: task.candidateId },
+    await store.apply(userId, factoryBinding(task),
       factoryEventId('adopt-retry', retryRunId), { action: 'adopt_retry', runId: retryRunId, reason: 'Continue with the next preferred model after the provider failed' }, tx)
   }
   return bindings.length

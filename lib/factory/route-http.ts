@@ -1,5 +1,5 @@
 import { factoryRoutingError, factoryWriteOriginAllowed } from "./http";
-import type { FactoryBinding } from "./contract";
+import { factoryBinding } from "./contract";
 import { maskFactoryNote } from "./note-mask";
 import type { FactorySnapshot } from "./store";
 
@@ -26,10 +26,6 @@ export function maskRouteText(body: unknown): unknown {
   }
   return out;
 }
-
-const binding = (task: FactorySnapshot["task"]): FactoryBinding => ({
-  taskId: task.id, issueId: task.issueId, attemptId: task.attemptId, candidateId: task.candidateId, revision: task.revision,
-});
 
 /**
  * POST /api/factory/tasks/route (BE-10b): route an issue into Factory without an
@@ -60,7 +56,7 @@ export async function handleFactoryRoute(
     const result = await (await route())(req.userId, maskRouteText(req.body));
     return {
       status: 200,
-      body: { taskId: result.task.id, stage: result.task.stage, status: result.task.status, binding: binding(result.task), task: result.task },
+      body: { taskId: result.task.id, stage: result.task.stage, status: result.task.status, binding: factoryBinding(result.task), task: result.task },
     };
   } catch (error) {
     return factoryRoutingError(error);

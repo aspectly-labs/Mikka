@@ -1,7 +1,6 @@
 import type { Pool, PoolClient } from 'pg'
 import { withDatabaseClient } from '@/lib/db'
-import { factoryFlowVersion, type FactoryBinding } from './contract'
-import { factoryBinding } from './dispatch'
+import { factoryBinding, factoryFlowVersion, type FactoryBinding } from './contract'
 import { maskFactoryNote } from './note-mask'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import type { Masker } from '@/lib/secrets/mask'

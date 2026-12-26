@@ -7,16 +7,16 @@
   },
   "summary": {
     "filesScanned": 2506,
-    "totalProductionLines": 233922
+    "totalProductionLines": 233870
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
     "lib/db/schema.ts": 1841,
-    "lib/factory/approval.ts": 1030,
+    "lib/factory/approval.ts": 1023,
     "lib/factory/checks.ts": 796,
-    "lib/factory/monitor-probe.ts": 552,
-    "lib/factory/monitor.ts": 578,
-    "lib/factory/questions/store.ts": 1078,
+    "lib/factory/monitor-probe.ts": 544,
+    "lib/factory/monitor.ts": 570,
+    "lib/factory/questions/store.ts": 1071,
     "lib/factory/store.ts": 1488,
     "lib/model-api-keys.ts": 845,
     "lib/primitives/conversation-protocol.ts": 2160,

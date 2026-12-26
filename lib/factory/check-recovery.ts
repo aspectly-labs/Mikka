@@ -11,10 +11,9 @@ import {
   type DecisionImage,
   type DecisionQuestion,
 } from "../coordinator/decision";
-import type { FactoryBinding } from "./contract";
+import { factoryBinding, type FactoryBinding } from "./contract";
 import { factoryCheckRecoverySchema } from "./check-recovery-schema";
 import { factoryEventId } from "./event-id";
-import { factoryBinding } from "./dispatch";
 import { redactFactoryCheckText } from "./checks";
 import {
   readFactoryCheckFailure,

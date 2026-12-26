@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
   bindingSchema,
+  factoryBinding,
   revisionBindingSchema,
   routeSchema,
   routeStage,
@@ -20,6 +21,14 @@ import { factoryScopeAllows } from "./scope";
 import { handleFactory } from "./http";
 import type { FactoryStore } from "./http";
 import { createFactoryHumanStore } from "./human-store";
+
+test("Factory projects only the five binding fields, including an absent candidate", () => {
+  for (const candidateId of [null, randomUUID()]) {
+    const task = { id: randomUUID(), issueId: randomUUID(), attemptId: randomUUID(), revision: 4, candidateId, scopeVersion: 3 };
+    const { id: taskId, issueId, attemptId, revision } = task;
+    assert.deepEqual(factoryBinding(task), { taskId, issueId, attemptId, revision, candidateId });
+  }
+});
 
 test("mutation requests need only the owned task id and revision", () => {
   const binding = { taskId: randomUUID(), revision: 1 };
