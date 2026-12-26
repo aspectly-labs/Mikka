@@ -11,7 +11,7 @@ descriptions below refer to the retired hosted UI.
 ## Sections
 
 The table lists section IDs recorded in `lib/settings-sections.ts`, including
-withheld sections. Desktop sign-in accepts the active IDs and four historical
+withheld sections. Desktop sign-in accepts the active IDs and three historical
 aliases. Each endpoint checks permissions independently. Run `pnpm docs:generate`
 after editing the source.
 
@@ -38,6 +38,8 @@ Source: `SETTINGS_SECTIONS` in `lib/settings-sections.ts`.
 | `compute` | `developer` | API |
 | `agent` | `instructions` | Instructions |
 | `agent` | `team-skills` | Skills |
+| `agent` | `bots` | Bot management |
+| `agent` | `skills-mcp` | Skills and MCP |
 | `agent` | `threads` | Threads |
 | `agent` | `git` | Git and pull requests |
 | `agent` | `agent-configs` | Agent configurations |

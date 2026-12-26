@@ -3,7 +3,7 @@ import test from 'node:test'
 import { isSettingsSectionParam } from '../lib/settings-sections.ts'
 
 test('desktop sign-in returns accept current settings and legacy section names', () => {
-  for (const id of ['preferences', 'security', 'mcp', 'developer', 'members', 'teams', 'billing', 'cloud', 'profile', 'devices', 'workspace', 'bots']) {
+  for (const id of ['preferences', 'security', 'mcp', 'skills-mcp', 'developer', 'members', 'teams', 'billing', 'cloud', 'profile', 'devices', 'workspace', 'bots']) {
     assert.equal(isSettingsSectionParam(id), true, id)
   }
 })
