@@ -97,7 +97,7 @@ export async function workspaceListTargets(workspaceDatabase: Database, workspac
   return (await workspaceScopes(workspaceDatabase, workspaceId)).map(scope => target(scope, kinds))
 }
 
-export function mergeTargets(targets: readonly Target[]): Target[] {
+function mergeTargets(targets: readonly Target[]): Target[] {
   const merged = new Map<string, Target>()
   for (const value of targets) {
     const key = JSON.stringify(value.scope)
