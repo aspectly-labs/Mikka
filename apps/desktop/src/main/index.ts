@@ -13,7 +13,7 @@ import { AppSettings } from './app-settings'
 import { registerBridge } from './bridge'
 import { localDeviceStatus, localQuota, watchLocalRunActivity } from './daemon'
 import { connectForUpdate, updateLocalDaemon } from './daemon-update'
-import { readLocalDeviceAccount, readLocalDeviceOwner } from './local-setup'
+import { deviceEnrollment } from './local-setup'
 import { AppLoadState, offlineReason, offlineRetryDelay } from './offline'
 import { startLoopbackAuth, type LoopbackAuthServer } from './loopback'
 import { startReturnListener, type ReturnListener } from './return-listener'
@@ -787,16 +787,9 @@ async function start(): Promise<void> {
     serverUrl: currentServer,
     rendererUrl: PAGE_URL,
     flavor: FLAVOR,
-    mintEnrollment: async () => {
-      const url = `${APP_URL.replace(/\/$/, '')}/api/devices/enrollment`
-      const init: RequestInit = {
-        method: 'POST', headers: { origin: APP_ORIGIN }, redirect: 'error',
-      }
-      const response = bundledAuth ? await bundledAuth.request('/api/devices/enrollment', init) : await session.fromPartition(PARTITION).fetch(url, init)
-      if (!response.ok) throw new Error('Sign in to register a device')
-      const body = await response.json() as { token: string }
-      return body.token
-    },
+    ...deviceEnrollment((path, init) => bundledAuth
+      ? bundledAuth.request(path, init)
+      : session.fromPartition(PARTITION).fetch(APP_URL.replace(/\/$/, '') + path, init), APP_ORIGIN),
     openExternal: async url => {
       await bundledAuth?.whenRestored()
       const server = currentServer()
@@ -818,8 +811,6 @@ async function start(): Promise<void> {
     agentHistory,
     importAgentHistory,
     previewHtml: html => previewStore.add(html),
-    localAccount: () => readLocalDeviceAccount((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
-    localOwner: () => readLocalDeviceOwner((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment?view=owner', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
     quota: localQuota,
     notifications,
     openNotificationSettings,

@@ -1,19 +1,21 @@
 import { localDeviceAccount, type LocalDeviceAccount } from '@mikka/protocol/bridge'
 import type { SshInstaller } from './ssh-install'
 
-/** Uses the desktop's cookie partition; redirects and cached account reads
- * cannot transfer setup authority to another page or an earlier login. */
-export async function readLocalDeviceAccount(fetcher: (url: string, init: RequestInit) => Promise<Response>, appUrl: string): Promise<LocalDeviceAccount> {
-  const response = await fetcher(`${appUrl.replace(/\/$/, '')}/api/devices/enrollment`, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000) })
-  if (!response.ok) throw new Error('Sign in to register a device')
-  return localDeviceAccount.parse(await response.json())
-}
-
-/** Setup admission consumes only the fresh owner, never a device-list snapshot. */
-export async function readLocalDeviceOwner(fetcher: (url: string, init: RequestInit) => Promise<Response>, appUrl: string): Promise<Pick<LocalDeviceAccount, 'ownerId'>> {
-  const response = await fetcher(`${appUrl.replace(/\/$/, '')}/api/devices/enrollment?view=owner`, { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000) })
-  if (!response.ok) throw new Error('Sign in to register a device')
-  return localDeviceAccount.pick({ ownerId: true }).parse(await response.json())
+export function deviceEnrollment(fetcher: (path: string, init: RequestInit) => Promise<Response>, origin: string) {
+  const owner = localDeviceAccount.pick({ ownerId: true })
+  const read = async (view: 'owner' | 'devices' | 'token') => {
+    const path = '/api/devices/enrollment' + (view === 'owner' ? '?view=owner' : '')
+    const response = await fetcher(path, view === 'token'
+      ? { method: 'POST', headers: { origin }, redirect: 'error' }
+      : { cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(10_000) })
+    if (!response.ok) throw new Error('Sign in to register a device')
+    return response.json()
+  }
+  return {
+    localOwner: async () => owner.parse(await read('owner')),
+    localAccount: async () => localDeviceAccount.parse(await read('devices')),
+    mintEnrollment: async () => (await read('token') as { token: string }).token,
+  }
 }
 
 /** Main owns the account key. A workspace change is the same account; A→B→A
