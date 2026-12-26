@@ -62,6 +62,7 @@ async function fixtureContract(createParityFixtures, mode) {
     }
     const remove = /^DELETE FROM public\."([^"]+)" WHERE "([^"]+)"::text = ANY\(\$1::text\[\]\)$/.exec(sql)
     if (remove) {
+      if (remove[1] === 'threads') assert.equal(rows('agent_runs').length, 0)
       const before = rows(remove[1])
       const after = before.filter(row => !args[0].includes(String(row[remove[2]])))
       tables.set(remove[1], after)
@@ -116,6 +117,13 @@ async function fixtureContract(createParityFixtures, mode) {
   assert.equal(rows('mikka_teams')[0].identifier, 'APP', 'the historical Team label remains unchanged')
   assert.equal(rows('mikka_team_issues')[0].issueId, fixture.issue)
   assert.equal(rows('mikka_team_issues')[0].workspaceId, fixture.workspace)
+  assert.notEqual(fixture.thread, fixture.run)
+  assert.ok(reserved.some(r => r.type === 'threads' && r.id === fixture.thread && r.ownerId === owner))
+  assert.equal(rows('agent_runs')[0].thread_id, fixture.thread)
+  assert.equal(rows('threads')[0].id, fixture.thread)
+  assert.equal(rows('threads')[0].owner_id, owner)
+  assert.equal(rows('threads')[0].workspace_id, fixture.workspace)
+  assert.equal(rows('threads')[0].issue_id, fixture.issue)
   if (mode === 'default') {
     assert.equal(Object.hasOwn(fixture, 'peerCoordinator'), false)
     assert.equal(rows('coordinator_bots').filter(row => row.workspaceId === fixture.workspace).length, 1)
@@ -124,6 +132,7 @@ async function fixtureContract(createParityFixtures, mode) {
     rows('bots').push(unknown)
     rows('coordinator_bots').push({ ownerId: peer, workspaceId: fixture.workspace, botId: unknown.id })
     await result.cleanup()
+    assert.equal(rows('threads').length, 0)
     assert.deepEqual(rows('bots'), [...baseline, unknown])
     assert.deepEqual(rows('coordinator_bots').map(row => row.botId), [...baseline.map(row => row.id), unknown.id])
     return
@@ -150,6 +159,7 @@ async function fixtureContract(createParityFixtures, mode) {
     rows('coordinator_bots').push({ ownerId: peer, workspaceId: fixture.workspace, botId: unknown.id })
     rows('coordinator_sessions').push({ userId: peer, botId: fixture.peerCoordinator }, { userId: peer, botId: unknown.id })
     await result.cleanup()
+    assert.equal(rows('threads').length, 0)
     assert.deepEqual(rows('bots'), [...baseline, unknown], 'personal and unreserved peer rows are never swept away')
     assert.deepEqual(rows('coordinator_bots').map(row => row.botId), [...baseline.map(row => row.id), unknown.id])
     assert.deepEqual(rows('coordinator_sessions'), [{ userId: peer, botId: unknown.id }])

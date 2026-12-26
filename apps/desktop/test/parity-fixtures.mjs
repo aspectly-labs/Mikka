@@ -16,11 +16,11 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
   const at = Date.parse(epoch)
   if (!/^\d{4}-\d{2}-\d{2}T00:00:00\.000Z$/.test(epoch) || !Number.isFinite(at) || at > Date.now() || at <= Date.now() - 30 * 86_400_000) throw new TestAccountError('PARITY_FIXTURE_EPOCH_INVALID')
   const AT = epoch
-  const ids = Object.fromEntries(['workspace', 'team', 'coordinator', ...(includePeerCoordinator ? ['peerCoordinator'] : []), 'bot', 'issue', 'version', 'device', 'agent', 'run', 'chunk', 'group', 'groupMessage', 'markdown', 'markdownVersion', 'markdownShare', 'html', 'htmlVersion', 'htmlShare', 'coordinatorUser', 'coordinatorReply', 'botUser', 'botReply'].map(key => [key, randomUUID()]))
+  const ids = Object.fromEntries(['workspace', 'team', 'coordinator', ...(includePeerCoordinator ? ['peerCoordinator'] : []), 'bot', 'issue', 'version', 'device', 'agent', 'thread', 'run', 'chunk', 'markdown', 'markdownVersion', 'markdownShare', 'html', 'htmlVersion', 'htmlShare', 'coordinatorUser', 'coordinatorReply', 'botUser', 'botReply'].map(key => [key, randomUUID()]))
   const coordinatorIds = [ids.coordinator, ...(includePeerCoordinator ? [ids.peerCoordinator] : [])]
   const fixture = {
-    ...ids, epoch, workspaceName: 'Desktop acceptance', teamName: 'Application', botName: 'Ada', groupName: 'Release review',
-    agentLabel: 'Codex', issueTitle: 'Review the desktop workspace', issueIdentifier: null, artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview',
+    ...ids, epoch, workspaceName: 'Desktop acceptance', teamName: 'Application', botName: 'Ada',
+    issueTitle: 'Review the desktop workspace', issueIdentifier: null, artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview',
     // The address is visible in Settings. Independent baseline/candidate
     // databases need the same display text; fresh UUIDs still own every row.
     workspaceSlug: 'desktop-review',
@@ -36,8 +36,7 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
       ['coordinator_sessions', ids.peerCoordinator, scope.peer.userId],
     ] : []),
     ['issues', ids.issue], ['issue_versions', ids.version], ['devices', ids.device], ['agents', ids.agent],
-    ['agent_runs', ids.run], ['run_chunks', ids.chunk],
-    ['conversations', ids.group], ['conversation_members', ids.group], ['conversation_messages', ids.groupMessage],
+    ['threads', ids.thread], ['agent_runs', ids.run], ['run_chunks', ids.chunk],
     ['artifacts', ids.markdown], ['artifact_versions', ids.markdownVersion], ['artifacts', ids.html], ['artifact_versions', ids.htmlVersion],
     ['artifact_shares', ids.markdownShare], ['artifact_shares', ids.htmlShare],
     ...[ids.coordinatorUser, ids.coordinatorReply, ids.botUser, ids.botReply].map(id => ['coordinator_messages', id]),
@@ -83,9 +82,8 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
       await cleanupReads?.(client)
       await cleanupDefaults?.(client)
       for (const [table, key, values] of [
-        ['conversation_messages', 'conversationId', [ids.group]], ['conversation_members', 'conversationId', [ids.group]], ['conversations', 'id', [ids.group]],
         ['artifact_shares', 'id', [ids.markdownShare, ids.htmlShare]], ['artifact_versions', 'artifactId', [ids.markdown, ids.html]], ['artifacts', 'id', [ids.markdown, ids.html]],
-        ['run_chunks', 'runId', [ids.run]], ['agent_runs', 'id', [ids.run]], ['agents', 'id', [ids.agent]], ['devices', 'id', [ids.device]],
+        ['run_chunks', 'runId', [ids.run]], ['agent_runs', 'id', [ids.run]], ['threads', 'id', [ids.thread]], ['agents', 'id', [ids.agent]], ['devices', 'id', [ids.device]],
         ['issue_versions', 'issueId', [ids.issue]], ['issue_documents', 'issueId', [ids.issue]], ['mikka_team_issues', 'issueId', [ids.issue]], ['issues', 'id', [ids.issue]],
         ['coordinator_messages', 'botId', [...coordinatorIds, ids.bot]], ['coordinator_sessions', 'botId', [...coordinatorIds, ids.bot]],
         ['coordinator_bots', 'botId', coordinatorIds], ['bots', 'id', [...coordinatorIds, ids.bot]],
@@ -102,10 +100,9 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
       cleanupDefaults = await captureParityReaderDefaults(client, owner)
       const users = (await client.query('SELECT id,name,email FROM public."user" WHERE id=ANY($1::text[])', [[owner, scope.peer.userId]])).rows
       if (users.length !== 2) throw new Error('PARITY_LEASE_USERS_MISSING')
-      // The real board defaults to Assignee=Me. Its task must be assigned to
-      // this leased member; merely creating an unassigned task is not "Me".
       const assignee = users.find(user => user.id === owner)
       content.attrs.mikka.assignee = { kind: 'member', id: owner, name: assignee.name, image: null }
+      fixture.ownerEmail = assignee.email
       fixture.dynamicIdentityEmails = users.map(user => user.email)
       await insert(client, 'mikka_workspaces', { id: ids.workspace, userId: owner, name: fixture.workspaceName, slug: fixture.workspaceSlug, kind: 'team', createdAt: AT })
       for (const user of users) await insert(client, 'mikka_workspace_members', { workspaceId: ids.workspace, userId: user.id, name: user.name, email: user.email, role: user.id === owner ? 'admin' : 'member', status: 'active', createdAt: AT })
@@ -137,7 +134,8 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
       await insert(client, 'mikka_team_issues', { issueId: ids.issue, teamId: ids.team, workspaceId: ids.workspace, userId: owner, createdAt: AT })
       await insert(client, 'devices', { id: ids.device, ownerId: owner, name: 'Review laptop', hostname: 'review-laptop', kind: 'local', deviceType: 'laptop', platform: 'darwin', arch: 'arm64', harnesses: '[]', enabled: false, nameLocked: true, lastSeenAt: AT, createdAt: AT, updatedAt: AT })
       await insert(client, 'agents', { id: ids.agent, userId: owner, harness: 'codex', name: 'Desktop reviewer', description: 'Review fixture', deviceId: ids.device, createdAt: AT, updatedAt: AT })
-      await insert(client, 'agent_runs', { id: ids.run, userId: owner, workspaceId: ids.workspace, issueId: ids.issue, agentId: ids.agent, botId: ids.bot, deviceId: ids.device, status: 'succeeded', kind: 'implement', prompt: 'Review the desktop workspace', lastReply: 'The review is complete. Conversations, task details and artifacts are ready.', lastReplyPart: 'review-answer', lastReplyAt: AT, outcome: 'done', outcomeDecidedBy: 'decision', outcomeAt: AT, startedAt: AT, finishedAt: AT, createdAt: AT, updatedAt: AT })
+      await insert(client, 'threads', { id: ids.thread, workspace_id: ids.workspace, owner_id: owner, issue_id: ids.issue, title: fixture.issueTitle, kind: 'work', created_at: AT, updated_at: AT })
+      await insert(client, 'agent_runs', { id: ids.run, thread_id: ids.thread, title: fixture.issueTitle, userId: owner, workspaceId: ids.workspace, issueId: ids.issue, agentId: ids.agent, botId: ids.bot, deviceId: ids.device, status: 'succeeded', kind: 'implement', prompt: 'Review the desktop workspace', lastReply: 'The review is complete. Conversations, task details and artifacts are ready.', lastReplyPart: 'review-answer', lastReplyAt: AT, outcome: 'done', outcomeDecidedBy: 'decision', outcomeAt: AT, startedAt: AT, finishedAt: AT, createdAt: AT, updatedAt: AT })
       await insert(client, 'run_chunks', { id: ids.chunk, runId: ids.run, seq: 1, chunk: JSON.stringify({ type: 'text-delta', id: 'review-answer', delta: 'The review is complete. Conversations, task details and artifacts are ready.' }), createdAt: AT })
       for (const [id, version, title, kind, text] of [[ids.markdown, ids.markdownVersion, fixture.artifactTitle, 'markdown', markdown], [ids.html, ids.htmlVersion, fixture.htmlTitle, 'html', html]]) {
         await insert(client, 'artifacts', { id, userId: owner, workspaceId: ids.workspace, kind, title, runId: ids.run, issueId: ids.issue, latestVersion: 1, createdAt: AT, updatedAt: AT })
@@ -150,9 +148,6 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
         [ids.coordinator, ids.coordinatorUser, ids.coordinatorReply, 'What should we review today?', 'Review the desktop workspace, including conversations, tasks, artifacts and settings.'],
         [ids.bot, ids.botUser, ids.botReply, 'Please review the workspace.', 'The review is complete. The task and its artifacts are ready for you.'],
       ]) for (const [id, position, role, text] of [[first, 1, 'user', request], [second, 2, 'assistant', reply]]) await insert(client, 'coordinator_messages', { id, userId: owner, botId, position, message: JSON.stringify({ role, content: text }), createdAt: AT })
-      await insert(client, 'conversations', { id: ids.group, workspaceId: ids.workspace, kind: 'group', title: fixture.groupName, createdBy: owner, lastPosition: 1, leadBotId: ids.bot, createdAt: AT })
-      for (const [memberType, memberId, role] of [['user', owner, 'owner'], ['user', scope.peer.userId, 'member'], ['bot', ids.bot, 'member']]) await insert(client, 'conversation_members', { conversationId: ids.group, memberType, memberId, role, joinedAt: AT })
-      await insert(client, 'conversation_messages', { id: ids.groupMessage, conversationId: ids.group, position: 1, authorType: 'user', authorId: owner, body: 'The desktop review is ready. Please check the task and its artifacts.', mentions: '[]', createdAt: AT })
     })
   } catch (error) {
     await cleanup().catch(() => {})
