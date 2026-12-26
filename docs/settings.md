@@ -5,45 +5,15 @@ writes, workspace inheritance, reset and row-search metadata for #2956.
 The [Git and review backend](settings-backend/git-review.md) describes PR
 defaults, repository automation and the existing execution boundaries.
 
-Each section is a small heading over one card of rows, as in
-Comma's 「模型与 API」 (decision 2026-10-30). This is the open-source default
-settings surface; the hosted settings are affectUI screens edited to match the reference product
-([2026-11-27-1409](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md)).
-`components/settings/primitives.tsx` owns the shapes; product code only
-supplies content.
-
-## Rules
-
-1. **One setting, one row.** Title and description on the left, value or
-   control on the right. Use `SettingRow`.
-2. **No surface on a row.** A row never carries `bg-*`, `rounded-*`, `border`,
-   `shadow-*` or `ring-*`. `SettingsSection` already separates rows with
-   `divide-y`; that is the only separator.
-3. **One card per section.** `SettingsSection` renders the heading and one
-   bordered card of hairline-separated rows. Do not nest more cards or tinted
-   boxes inside it.
-4. **Selects are filled.** A choice on the right is a fixed-width select
-   button with the grey `--control` fill and no stroke (R-31): icon (R-74)
-   and value, then a chevron.
-5. **Cards only at the "repeated subject" level.** When a category repeats a
-   subject — one device, one member — one card per subject is
-   allowed. The card contains rows, not a grid of tinted boxes, and the card
-   itself must not have a background colour.
-6. **Navigation and search stay in the sidebar.** Do not build a second list,
-   selection region or scroll container inside the panel.
-
-## Layout
-
-The official app shows Settings in its own frame. Use the sidebar to search
-sections and teams, or use Back to return to the previous page. Settings
-keeps the selected workspace when moving between sections. On narrow screens,
-open the sidebar from the page header.
+Mikka-frontend owns the settings navigation and page layout. The screen
+descriptions below refer to the retired hosted UI.
 
 ## Sections
 
-The section list is `SETTINGS_SECTIONS` in `lib/settings-sections.ts`; the
-sidebar, URL parsing and page body all read it. The table below is generated
-from that source; edit the source, then run `pnpm docs:generate`.
+The table lists section IDs recorded in `lib/settings-sections.ts`, including
+withheld sections. Desktop sign-in accepts the active IDs and four historical
+aliases. Each endpoint checks permissions independently. Run `pnpm docs:generate`
+after editing the source.
 
 <!-- generated:settings-sections -->
 Source: `SETTINGS_SECTIONS` in `lib/settings-sections.ts`.
