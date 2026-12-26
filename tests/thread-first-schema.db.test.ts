@@ -80,6 +80,19 @@ test('renamed first and ordinary Bots admit Work Threads under the same explicit
     await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, workspaceId: foreign.id, issueId: null })),
       { code: 'thread_workspace_mismatch' })
   }
+  await t.test('task-free Work Thread admission keeps the Bot and inherits its Environment', async () => {
+    const before = await pool.query('SELECT count(*)::int AS count FROM issues WHERE "userId"=$1', [ownerId])
+    const threadId = await db.transaction(tx => admitWorkThread(tx, {
+      ...scope, botId: ordinary.id, issueId: null, environmentId: null,
+    }))
+    assert.ok(threadId)
+    assert.deepEqual((await pool.query(`SELECT owner_id, workspace_id, issue_id, kind, bot_id, environment_id
+      FROM threads WHERE id=$1`, [threadId])).rows, [{
+      owner_id: ownerId, workspace_id: ws.id, issue_id: null, kind: 'work', bot_id: ordinary.id, environment_id: environmentId,
+    }])
+    assert.deepEqual((await pool.query('SELECT count(*)::int AS count FROM issues WHERE "userId"=$1', [ownerId])).rows,
+      before.rows, 'admission neither requires nor synthesizes a Task')
+  })
 })
 
 test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigid Bot binding, and reparenting matrix', { skip: !dbUrl }, async t => {
