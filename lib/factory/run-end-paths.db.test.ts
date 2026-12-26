@@ -8,14 +8,12 @@ import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool, type PoolClient } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
+import { E2E_DB_RULE, isE2eTarget } from "../../tests/helpers/e2e-target.mjs";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
 
 const url = process.env.E2E_DATABASE_URL;
-if (url) {
-  const u = new URL(url);
-  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(u.hostname), "loopback only");
-  assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
-} else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
+if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
+else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
 test("cancel and thread end reach a terminal run, then afterRunEnded finalizes the Factory task", { skip: !url, timeout: 180000 }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
@@ -23,7 +21,6 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
   await createTestDatabase(admin, database, 'template0');
   const target = new URL(url!);
   target.pathname = `/${database}`;
-  const saved = { m: process.env.MIKKA_DATABASE_URL, d: process.env.DATABASE_URL, r: process.env.MIKKA_FACTORY_ROUTING_ENABLED, l: process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED };
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   try {
@@ -31,8 +28,11 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
       await pool.query(await readFile(new URL(f, dir), "utf8"));
     // The application pool binds at import: point it at this database first.
-    process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
-    process.env.MIKKA_FACTORY_ROUTING_ENABLED = process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = "1";
+    t.mock.property(process, "env", {
+      ...process.env, MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(),
+      MIKKA_FACTORY_ROUTING_ENABLED: "1", MIKKA_FACTORY_LIFECYCLE_ENABLED: "1",
+      E2B_API_KEY: "synthetic-only", E2B_TEAM_ID: "fixture",
+    });
     const db = await import("../db");
     appPool = db.pool;
     const { requestRunStop } = await import("../agent-runs");
@@ -287,8 +287,6 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
       }
     });
   } finally {
-    for (const [k, v] of [["MIKKA_DATABASE_URL", saved.m], ["DATABASE_URL", saved.d], ["MIKKA_FACTORY_ROUTING_ENABLED", saved.r], ["MIKKA_FACTORY_LIFECYCLE_ENABLED", saved.l]] as const)
-      if (v === undefined) delete process.env[k]; else process.env[k] = v;
     await appPool?.end();
     // Loaded transitively by the run-stop path; it binds to the same database.
     await (globalThis as { workspacePool?: { end: () => Promise<void> } }).workspacePool?.end();

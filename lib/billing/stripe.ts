@@ -31,6 +31,11 @@ export function stripeConfig(env: EnvMap = runtimeEnv()): StripeConfig | null {
   }
 }
 
+/** Top-ups use inline pricing, but need webhook fulfillment and a return origin. */
+export function pointsCheckoutConfig(config: StripeConfig | null, origin: string | undefined) {
+  return config?.webhookSecret && origin ? { config, origin } : null
+}
+
 /** Ordered, deduplicated list of all configured resource_v1 Stripe price IDs (Pro → Team → Enterprise). */
 export function configuredResourcePriceIds(
   config: Pick<StripeConfig, 'resourcePriceId' | 'proResourcePriceId' | 'enterpriseResourcePriceId'> | null | undefined,

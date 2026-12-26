@@ -35,7 +35,7 @@ const LOCAL_DIR_PREFIXES = new Set([
   'scripts',
   'tests',
 ])
-const LOCAL_ROOT_FILES = new Set(['AGENTS.md', 'CONTRIBUTING.md', 'package.json', 'ui-policy.json'])
+const LOCAL_ROOT_FILES = new Set(['AGENTS.md', 'CONTRIBUTING.md', 'package.json'])
 
 // A successor is a record in this folder, or a UI-only record in the private hosted repository
 // (UI decisions moved there on 2026-11-27; only the link's shape can be checked here).

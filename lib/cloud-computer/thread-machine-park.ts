@@ -94,10 +94,12 @@ async function lockMachineForPark(
   fenceOverride?: { epoch: number; sandboxId: string; operationId?: string },
 ): Promise<LockedParkState> {
   const run = (await client.query(THREAD_MACHINE_SQL.lockParkRun, [runId, actor.userId])).rows[0]
-  const machine = (await client.query<ThreadMachineRecord>(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId" FROM thread_machines
+  const machine = (await client.query<ThreadMachineRecord>(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId","workerLeaseId" FROM thread_machines
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
   const fence = fenceOverride ?? expectedFence
   if (!isBoundThreadMachine(machine) ||
+    (expectedFence?.workerLeaseId && (machine.state !== 'paused' || machine.workerLeaseId !== expectedFence.workerLeaseId)) ||
+
     (fence && (machine.epoch !== fence.epoch || machine.sandboxId !== fence.sandboxId)) ||
     (fenceOverride?.operationId && machine.operationId !== fenceOverride.operationId)) {
     // Recovery ignores stale observations. A person's pause must acknowledge the binding it actually parked.
@@ -126,7 +128,7 @@ async function lockMachineForPark(
   // native process. A host-only terminal transition must never unfreeze it.
   const hostEndedNative = run?.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null)
   return { ...machine, workspaceReady: run?.report?.safePoint?.session === 'exited' && run?.startedAt != null && !run?.agentDefinition?.readOnly,
-    requiresNativeExit: Boolean(stopExpired || run?.stopRequestedAt || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true }
+    requiresNativeExit: Boolean(stopExpired || (run?.stopRequestedAt && !machine.lifecycle?.stoppedBeforeClaim) || hostEndedNative) || machine.lifecycle?.requiresNativeExit === true }
 }
 
 async function recordParkFailure(client: PoolClient, runId: string, intent: ParkIntent, archiveAttemptId?: string) {

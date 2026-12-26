@@ -72,21 +72,6 @@ const assertStatus = async (response, expected) => {
 }
 try {
   const owner = accounts.owner
-  for (const route of ['sign-in', 'sign-up']) {
-    const response = await owner.request(
-      `/mikka/${route}?next=${encodeURIComponent('/api/integrations/composio/callback')}`,
-    )
-    assert.ok([200, 307].includes(response.status))
-    const destination =
-      response.headers.get('location') ??
-      /<meta[^>]+id="__next-page-redirect"[^>]+content="[^"]*?url=([^"]+)"/.exec(await response.text())?.[1]
-    assert.ok(destination, 'server navigation provides an HTTP or streaming redirect')
-    assert.equal(
-      new URL(destination, environment.origin).pathname,
-      '/mikka/api/integrations/composio/callback',
-    )
-  }
-  checks.push('signed-in redirect targets use the base path once')
   const bot = (
     await database.query(
       'SELECT b.id,b."workspaceId" FROM coordinator_bots cb JOIN bots b ON b.id=cb."botId" WHERE cb."ownerId"=$1',

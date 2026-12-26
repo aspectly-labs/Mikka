@@ -42,8 +42,8 @@ async function resolveBillingManagementContext(
   principal: EnterprisePrincipal | undefined,
 ) {
   let scopeName = '', organizationId: string | null = null
-  if (target.kind === 'workspace') {
-    const { workspace } = await requireWorkspace(tx, target.id, actorId, true, principal)
+  const workspace = target.kind === 'workspace' ? (await requireWorkspace(tx, target.id, actorId, true, principal)).workspace : null
+  if (workspace) {
     scopeName = workspace.name
     const [link] = await tx.select({ id: organizationWorkspaces.organizationId }).from(organizationWorkspaces)
       .innerJoin(organizationMembers, and(eq(organizationMembers.organizationId, organizationWorkspaces.organizationId),
@@ -59,14 +59,13 @@ async function resolveBillingManagementContext(
     linked = await tx.select({ id: workspaces.id, name: workspaces.name, ownerId: workspaces.userId, kind: workspaces.kind }).from(organizationWorkspaces)
       .innerJoin(workspaces, eq(workspaces.id, organizationWorkspaces.workspaceId))
       .where(eq(organizationWorkspaces.organizationId, organizationId)).orderBy(asc(workspaces.name))
-    const [account] = await tx.select().from(organizationBillingAccounts).where(eq(organizationBillingAccounts.organizationId, organizationId)).limit(1)
+    const [account] = await tx.select({ workspaceId: organizationBillingAccounts.workspaceId }).from(organizationBillingAccounts).where(eq(organizationBillingAccounts.organizationId, organizationId)).limit(1)
     organization = { id: organizationId, name: authority.organization.name, role: authority.membership.role as 'owner' | 'admin',
       accountWorkspaceId: account?.workspaceId ?? null, canDesignate: false, accounts: [] }
   }
-  const [ownWorkspace] = target.kind === 'workspace' ? await tx.select({ id: workspaces.id, name: workspaces.name, ownerId: workspaces.userId, kind: workspaces.kind })
-    .from(workspaces).where(eq(workspaces.id, target.id)).limit(1) : []
-  if (target.kind === 'workspace' && !ownWorkspace) throw new WorkspaceError('workspaceAccessDenied')
-  const available = target.kind === 'workspace' ? [ownWorkspace!] : linked
+  const available = workspace
+    ? [{ id: workspace.id, name: workspace.name, ownerId: workspace.userId, kind: workspace.kind }]
+    : linked
   const accountId = target.kind === 'organization' ? organization?.accountWorkspaceId ?? null : target.id
   const allIds = [...new Set([...available.map(row => row.id), ...linked.map(row => row.id)])]
   const memberships = allIds.length ? await tx.select({ workspaceId: workspaceMembers.workspaceId, role: workspaceMembers.role }).from(workspaceMembers)
@@ -92,7 +91,7 @@ async function resolveBillingManagementContext(
     grants: [localGrant, orgGrant],
     capabilityOverrides: getRuntimeConfig('planEntitlementOverrides'),
   })
-  const [designation] = accountId ? await tx.select().from(organizationBillingAccounts).where(eq(organizationBillingAccounts.workspaceId, accountId)).limit(1) : []
+  const [designation] = accountId ? await tx.select({ organizationId: organizationBillingAccounts.organizationId }).from(organizationBillingAccounts).where(eq(organizationBillingAccounts.workspaceId, accountId)).limit(1) : []
   const canManageRecharge = Boolean(account && (designation ? organization?.id === designation.organizationId && organization.role === 'owner' : account.ownerId === actorId))
   const memberCount = target.kind === 'organization'
     ? (await tx.select({ n: sql<number>`count(*)::int` }).from(organizationMembers).where(and(eq(organizationMembers.organizationId, target.id), eq(organizationMembers.status, 'active'))))[0]?.n ?? 0 : members.length

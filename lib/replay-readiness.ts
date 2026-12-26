@@ -1,4 +1,4 @@
-export const ACCEPTANCE_REPLAY_MARKER = '__mikkaAcceptanceReplayUntil'
+import { ACCEPTANCE_REPLAY_MARKER } from './analytics-policy.ts'
 
 /** An owned document may explicitly admit automation during bounded acceptance.
  * This qualifies initialization only; closing the context ends the SDK instance. */

@@ -16,6 +16,7 @@ import { acquireTestAccounts, recordAuthenticationSecrets, type AccountScope } f
 import { capturePosterBinary } from '../lib/captures/poster'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../lib/desktop-rpc/wire'
 import type { FactoryActivityView } from '../lib/factory/activity'
+import type { FactoryExecutionView } from '../lib/factory/execution-view'
 import { assertE2eTarget, disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { seedAgent, seedBot, seedTeam, seedWorkspace } from './support/workspace-admin-db'
@@ -225,6 +226,8 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
   await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","botId",status) VALUES($1,$2,$3,$4,$5,'succeeded')`,[unrelatedRun,owner,issueId,agent,bot])
   const unrelated=await capture(unrelatedRun,png,'image')
   const activityPath=`/api/factory/tasks/${taskId}/activity`,mediaPath=(id:string)=>`/api/factory/tasks/${taskId}/media/${id}`
+  const executionPath=`/api/factory/tasks/${taskId}/execution`
+  const protectedPaths=[activityPath,executionPath,mediaPath(movie),`${mediaPath(movie)}/poster`]
   let taskPat:string|undefined,taskPatId:string|undefined
   const anonymous=(path:string,token?:string,selectedWorkspace?:string)=>{
     const headers=new Headers()
@@ -233,12 +236,12 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     return fetch(`${origin}/mikka${path}`,{redirect:'error',signal:AbortSignal.timeout(30_000),headers})
   }
   const denied=async(response:Response,status:401|404,path:string)=>{
-    if(path===activityPath){
+    if(path===activityPath||path===executionPath){
       const body=await response.json()
-      assert.deepEqual(Object.keys(body),['error'],'activity denial contains no task data')
+      assert.deepEqual(Object.keys(body),['error'],'task view denial contains no task data')
       assert.equal(body.error,status===401?'authRequired':'factoryNotFound')
     }
-    assert.equal(response.status,status,`${path.endsWith('/activity')?'activity':path.endsWith('/poster')?'poster':'media'} denial status`)
+    assert.equal(response.status,status,`${path.split('/').at(-1)} denial status`)
     assert.equal(response.headers.get('cache-control'),'private, no-store')
   }
 
@@ -248,6 +251,12 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     const view=await response.json() as FactoryActivityView
     assert.equal(view.version,1);assert.equal(view.agents.length,24);assert.equal(view.timeline.attempts.length,24)
     assert.equal(view.liveWorkspaceId,workspace.id)
+    const execution=await ownerRequest(executionPath)
+    assert.equal(execution.status,200)
+    assert.equal(execution.headers.get('cache-control'),'private, no-store')
+    const envelope=await execution.json() as FactoryExecutionView & { liveWorkspaceId: string | null }
+    assert.equal(envelope.liveWorkspaceId,workspace.id)
+    assert.deepEqual(envelope.executions.map(row=>row.attemptId),view.timeline.attempts.map(row=>row.id))
     assert.equal(view.artifacts.filter(artifact=>'captureId' in artifact).length,25)
     for(const id of [...images,movie])assert.ok(view.artifacts.some(artifact=>artifact.id===id))
     assert.ok(!view.artifacts.some(artifact=>artifact.id===unrelated))
@@ -264,7 +273,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     for(const privateField of ['HTTP_PRIVATE_SECOND_LINE','HTTP_PRIVATE_REPORT','storageKey','inlineContent'])assert.ok(!JSON.stringify(view).includes(privateField))
   })
   await t.test('anonymous and another authenticated workspace member cannot read task-owned originals or render covers',async()=>{
-    for(const path of [activityPath,mediaPath(movie),`${mediaPath(movie)}/poster`]){
+    for(const path of protectedPaths){
       await denied(await anonymous(path),401,path)
       await denied(await peerRequest(path),404,path)
     }
@@ -272,7 +281,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
   })
   await t.test('cookie workspace selection cannot cross the task-detail boundary',async()=>{
     for(const selected of [outsideWorkspace.id,'invalid-workspace']){
-      for(const path of [`/api/factory/tasks/${taskId}`,activityPath,mediaPath(movie),`${mediaPath(movie)}/poster`])
+      for(const path of [`/api/factory/tasks/${taskId}`,...protectedPaths])
         await denied(await ownerRequest(path,{headers:{[WORKSPACE_SELECTION_HEADER]:selected}}),404,path)
     }
     assert.equal((await ownerRequest(activityPath)).status,200)
@@ -319,7 +328,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     }
     const allowed=await token(workspace.id),outside=await token(outsideWorkspace.id)
     taskPat=allowed
-    for(const path of [activityPath,mediaPath(movie),`${mediaPath(movie)}/poster`]){
+    for(const path of protectedPaths){
       const ok=await anonymous(path,allowed);assert.equal(ok.status,200);await ok.body?.cancel()
       await denied(await anonymous(path,outside),404,path)
       await denied(await anonymous(path,allowed,outsideWorkspace.id),404,path)
@@ -476,17 +485,17 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
   await t.test('live task-detail boundaries revoke even already-cached cover access after source or membership changes',async()=>{
     await pool.query('UPDATE coordinator_events SET "userId"=$2 WHERE id=$1',[source,peer])
     assert.equal((await ownerRequest(`/api/factory/tasks/${taskId}`)).status,404)
-    for(const path of [activityPath,mediaPath(movie),`${mediaPath(movie)}/poster`]){
+    for(const path of protectedPaths){
       await denied(await ownerRequest(path),404,path)
       await denied(await anonymous(path,taskPat),404,path)
     }
     await pool.query('UPDATE coordinator_events SET "userId"=$2 WHERE id=$1',[source,owner])
     await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2',[workspace.id,owner])
     assert.equal((await ownerRequest(`/api/factory/tasks/${taskId}`)).status,404)
-    for(const path of [activityPath,mediaPath(movie),`${mediaPath(movie)}/poster`])await denied(await ownerRequest(path),404,path)
+    for(const path of protectedPaths)await denied(await ownerRequest(path),404,path)
     const revokedPatStatus=(await anonymous(`/api/factory/tasks/${taskId}`,taskPat)).status
     assert.ok(revokedPatStatus===401||revokedPatStatus===404)
-    for(const path of [activityPath,mediaPath(movie),`${mediaPath(movie)}/poster`])
+    for(const path of protectedPaths)
       await denied(await anonymous(path,taskPat),revokedPatStatus,path)
     await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2',[workspace.id,owner])
     assert.equal((await ownerRequest(`/api/factory/tasks/${taskId}`)).status,200)
@@ -498,7 +507,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     const revokeEnvelope=await revoked.json();assert.equal(revokeEnvelope.ok,true)
     const revokedToken=decode(revokeEnvelope.result) as {id?:string;error?:string}
     assert.equal(revokedToken.error,undefined);assert.equal(revokedToken.id,taskPatId)
-    for(const path of [`/api/factory/tasks/${taskId}`,activityPath,mediaPath(movie),`${mediaPath(movie)}/poster`])
+    for(const path of [`/api/factory/tasks/${taskId}`,...protectedPaths])
       await denied(await anonymous(path,taskPat),401,path)
     assert.equal((await ownerRequest(activityPath)).status,200,'revoking a PAT does not revoke the active browser member')
   })

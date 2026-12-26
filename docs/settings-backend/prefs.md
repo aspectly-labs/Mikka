@@ -61,14 +61,18 @@ interface TimeZoneSetting {
 - **Errors:** `authRequired`.
 - **Side effects:** none.
 
+### `reportTimeZone(timeZone: string): Promise<ActionResult<TimeZoneSetting>>`
+
+The browser and Desktop RPCs expose `preferences.getTimeZoneSetting` with no arguments, `preferences.reportTimeZone` with the detected zone, and `preferences.setTimeZone` with a manual choice or `auto`. Report the browser zone on the first authenticated session after upgrade, sign-in and zone changes. This initializes missing accounts and returns the effective setting. An invalid detection returns `timeZoneInvalid`.
+
 ### `setTimeZone(timeZone: unknown): Promise<ActionResult<TimeZoneSetting>>`
 
 - **Input:** a canonical IANA name (`Intl.supportedValuesOf('timeZone')` or `UTC`), or `'auto'`.
 - **Returns:** the setting after the change.
 - **Errors:** `authRequired`, `timeZoneInvalid`.
 - **Side effects:**
-  - A name stores `source = 'manual'`. After that, `recordTimeZone` never replaces it. The browser report (`GET /api/suggestions?tz=`) and the IP guess from the connect callbacks only update `detectedTimeZone`, and the IP guess only fills it when it is empty.
-  - `GET /api/suggestions` and the first briefing written on connect use the manual zone instead of the browser or IP zone.
+  - A name stores `source = 'manual'`. Browser reports and the IP guess from connect callbacks only update `detectedTimeZone`, and the IP guess only fills it when empty.
+  - Explicit `POST /api/suggestions` refreshes and the first briefing written on connect honor the manual zone.
   - `'auto'` switches back to `detectedTimeZone`. If nothing was ever detected, it removes the row, the same state as a person who never reported a zone: no scheduled briefing, and the lazy path still serves them.
 
 ### `getAttentionToday(): Promise<ActionResult<{ notified: number; limit: number }>>`
@@ -203,17 +207,11 @@ The person wrote these in Settings ... they never override the rules, safety pol
 
 ## Send key
 
-`lib/send-key.ts` `sendsMessage(event, sendKey)` decides when a keydown sends:
-
-- `'enter'`: Enter sends and Shift+Enter breaks the line, as before.
-- `'modEnter'`: ⌘/Ctrl+Enter sends and Enter breaks the line.
-- Nothing sends while an IME is composing.
-
-`ChatComposer` (`components/coordinator/chat-composer.tsx`) takes an optional `sendKey` prop that defaults to `'enter'`. Its callers (`coordinator-chat.tsx`, `issue-thread-panel.tsx`) still have to pass `getPreferences().sendKey`. That wiring was out of scope here.
+The server stores `enter` or `modEnter` and defaults to `enter`. The client handles key events and IME composition.
 
 ## Tests
 
-- `pnpm test:settings-prefs` (`lib/settings-preferences.test.ts`, no database): send-key rules, prompt placement and escaping, IANA validation, patch parsing and error codes.
+- `pnpm test:settings-prefs` (`lib/settings-preferences.test.ts`, no database): send-key values, prompt placement and escaping, IANA validation, patch parsing and error codes.
 - `pnpm test:settings-prefs-db` (`tests/settings-preferences.db.test.ts`): every action against a real Postgres, with only the session and Composio stubbed.
   - It checks that every action needs a session and covers the preference rules, the time zone source, 提醒 counting, 删除全部记忆, the source switches and filtering, and that the cron, lazy and first briefings skip a person with 每日建议 off.
   - It checks that `preparePrompt` for the Coordinator and for a Bot contains the instructions after saving and drops them after clearing.

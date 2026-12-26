@@ -150,12 +150,13 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     },
     '@/lib/run-completion-effects':{afterRunEnded:async()=>{calls.push('runEnded');return 0}},
     '@/lib/factory/profile-admission':{AgentProfileAdmissionError:class extends Error {},refreshProfileQuota:async()=>{}},
-    '@/lib/factory/profile-native-session':{profileNativeSessionMatches:(before:{agentProfile?:unknown}|null|undefined,after:{agentProfile?:unknown}|null|undefined)=>{
-      assertNoProfile(before);assertNoProfile(after);return true
-    }},
     '@/lib/factory/runtime':{guardFactoryClaim:async()=>{calls.push('guard');if(stopped)throw new FactoryError('stopped');return {preserveQuestionWorktree:true}}},
     '@mikka/protocol/agent-policy':{defaultRunPolicy},
     '@/lib/computer/local-authority':{localComputerAuthority:async()=>null},
+    '@/lib/computer/claim-continuation':{
+      readClaimContinuation:()=>{assert.ok(!('continuesRunId' in run));return {}},
+      readClaimRetry:()=>{assert.ok(!('retryOf' in run));return {}},
+    },
     '@/lib/computer/claim':{claimLocalRun:async(_pool:unknown,_runId:string,_deviceId:string,_lease:Date,_subscription:unknown,guard:(tx:object)=>Promise<boolean>,after:(tx:object)=>Promise<void>)=>{
       assert.equal(projectLease.active,true)
       assertNoProfile(run.agentDefinition)
@@ -188,10 +189,9 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/eve/subscription-release':{eveEventSubscriptionsEnabled:()=>false},
     '@/lib/env/server':{runtimeEnv:()=>env,readEnv:(name:string)=>(env as Record<string,string|undefined>)[name],envString:(name:string)=>(env as Record<string,string|undefined>)[name]?.trim()||undefined},
     '@/lib/computer/native-run-binding':{nativeRunBinding:async()=>({id:'subscription',ownerId:'owner',consumerId:'agent',workspaceId:'task-workspace',modelId:'native-default',route:'codex_cli'})},
-    '@/lib/personal-policy':{sharedNativeBinding:async()=>null},
+    '@/lib/tenant-data/thread-bindings':{standaloneRunBound:()=>assert.fail('Benchmark claims require a task')},
     // The benchmark device holds its gateway session; the claim checks it inside the transaction.
     '@/lib/device-session':{deviceSessionHeld:async()=>true},
-    '@/lib/secrets/flag':{byoE2BKeyEnabled:()=>false},
     '@/lib/secrets/runtime':{
       taskSecretInjection:async(workspaceId:string|null,repository:string|null,runtimeEnv:unknown,executor:unknown,ownerId:string)=>{
         assert.equal(projectLease.active,true)

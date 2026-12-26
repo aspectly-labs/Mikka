@@ -14,10 +14,10 @@ const githubApiEnvironment = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'alexj
 const env = githubApiEnvironment
 const context = sourceContext(env, publicSha, privateSha)
 const receipt = { version: 1, context, provider: context.provider, publicSha, privateSha, target: 'native-api', publication: 'none',
-  overlayCheckout: { repository: 'alexj11324/mikka-hosted-ui', requestedSha: privateSha, actualSha: privateSha },
+  overlayCheckout: { repository: 'aspectly-labs/Mikka-frontend', requestedSha: privateSha, actualSha: privateSha },
   stages: ['public-install', 'private-install', 'script-tests'].map(name => ({ name, exit: 0 })) }
 
-test('the native build belongs to the public checkout and pins the private overlay', () => {
+test('the native build belongs to the public checkout and pins the frontend checkout', () => {
   assert.equal(context.publicSha, publicSha)
   assert.equal(context.privateSha, privateSha)
   assert.throws(() => sourceContext({ ...env, GITHUB_SHA: privateSha }, publicSha, privateSha), /CI_PUBLIC_SOURCE_MISMATCH/)
@@ -142,7 +142,7 @@ test('API workflow keeps source qualification unprivileged and publication on th
   const build = sections['service-build']
   assert.ok(build.includes('needs: service-plan'))
   assert.ok(build.includes("if: needs.service-plan.outputs.changed == 'true'"))
-  assert.ok(build.includes("(matrix.service == 'api' || matrix.service == 'web') && secrets.HOSTED_UI_READ_KEY || ''"))
+  assert.doesNotMatch(workflow, /HOSTED_UI_READ_KEY|MIKKA_HOSTED_UI_GITHUB_OWNER/)
   assert.ok(build.includes('environment: cloudflare-runtime-release'))
   for (const step of ['Build and verify service', 'Publish immutable service image', 'Upload service artifact', 'Upload service cache receipt']) assert.ok(build.includes('name: ' + step), step)
   const qualification = sections['litellm-qualification']

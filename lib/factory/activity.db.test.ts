@@ -3,13 +3,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { assertE2eTarget, disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { seedUser, seedWorkspace, seedBot, seedAgent, seedIssue } from '../../tests/support/workspace-admin-db'
 import { createFactoryStore } from './store'
 import { readFactoryActivity } from './activity'
-import { handleFactoryActivity } from './activity-http'
+import { handleFactoryTaskView } from './http'
 import { observePoolCommits } from '../db/commit-effects'
 import { createRequestDatabaseScope } from '../db'
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database'
@@ -37,6 +38,7 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 
 test('Factory activity: one owner-scoped SQL read model for every run, computer interval and artifact', { skip: !base, timeout: 120_000 }, async t => {
   assert.ok(disposableDatabase())
+  const live = await ownLiveRuntime(t)
   const adminUrl = assertE2eTarget(base!), name = `activity_${randomUUID().replaceAll('-', '')}_e2e`
   const admin = new Pool({ connectionString: adminUrl.toString(), max: 1 })
   await createTestDatabase(admin, name, 'template0')
@@ -142,11 +144,11 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       const before = await snapshot()
       await readFactoryActivity(pool, store, owner, f.task.id)
       assert.deepEqual(await snapshot(), before)
-      assert.equal((await handleFactoryActivity(pool,store,{ userId:other,taskId:f.task.id })).status,404)
-      assert.equal((await handleFactoryActivity(pool,store,{ userId:null,taskId:f.task.id })).status,401)
-      assert.equal((await handleFactoryActivity(pool,store,{ userId:owner,taskId:'not-a-uuid' })).status,404)
+      assert.equal((await handleFactoryTaskView(readFactoryActivity, pool, store, { userId:other,taskId:f.task.id })).status,404)
+      assert.equal((await handleFactoryTaskView(readFactoryActivity, pool, store, { userId:null,taskId:f.task.id })).status,401)
+      assert.equal((await handleFactoryTaskView(readFactoryActivity, pool, store, { userId:owner,taskId:'not-a-uuid' })).status,404)
       await pool.query('UPDATE coordinator_events SET "userId"=$2 WHERE id=$1',[f.source,other])
-      assert.equal((await handleFactoryActivity(pool,store,{ userId:owner,taskId:f.task.id })).status,404)
+      assert.equal((await handleFactoryTaskView(readFactoryActivity, pool, store, { userId:owner,taskId:f.task.id })).status,404)
       await pool.query('UPDATE coordinator_events SET "userId"=$2 WHERE id=$1',[f.source,owner])
     })
     await t.test('a foreign run binding never becomes an unbound control attempt or an attention interval', async () => {
@@ -351,7 +353,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         {action:'advance',stage:'approval',reason:'Hand over reviewed API observations'})
       assert.equal(blocked.task.status,'blocked')
       assert.equal(blocked.refusal?.code,'factory_visual_evidence_required')
-      const refused = await handleFactoryActivity(pool,evidenceStore,{userId:owner,taskId:evidenceTask.task.id})
+      const refused = await handleFactoryTaskView(readFactoryActivity, pool,evidenceStore,{userId:owner,taskId:evidenceTask.task.id})
       assert.equal(refused.status,200)
       assert.ok('task' in refused.body)
       assert.equal(refused.body.task.needsYou?.kind,'blocked')
@@ -392,7 +394,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         assert.equal(source.capture?.captureId,screenshotId)
       } finally {reader.release()}
       assert.equal(await evidenceStore.resumeEvidenceHandoff(owner,producer.runId),null,'the same evidence event cannot repeat handoff')
-      const response = await handleFactoryActivity(pool,evidenceStore,{userId:owner,taskId:evidenceTask.task.id})
+      const response = await handleFactoryTaskView(readFactoryActivity, pool,evidenceStore,{userId:owner,taskId:evidenceTask.task.id})
       assert.equal(response.status,200)
       assert.ok('artifacts' in response.body)
       const view = response.body, acceptance = view.task.acceptance
@@ -449,6 +451,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       } finally {document.destroy()}
     }))
   } finally {
+    await live.close()
     await application.close()
     await closeWorkspace()
     await pool.end()

@@ -3,8 +3,10 @@ import { runtimeEnv, type EnvMap } from '@/lib/env/server';
 import { maskFactoryNote } from "./note-mask";
 import { logCodedError } from "@mikka/protocol/coded-error";
 import { z } from "zod";
+import type { Pool } from "pg";
 import { revisionBindingSchema, FactoryError } from "./contract";
 import type { createFactoryStore } from "./store";
+import type { FactoryTaskReader } from "./task-view";
 
 export type FactoryStore = ReturnType<typeof createFactoryStore>;
 export interface FactoryRequest {
@@ -112,5 +114,21 @@ export async function handleFactory(
             : 409,
       body: { error: error.code },
     };
+  }
+}
+
+export async function handleFactoryTaskView<T extends object>(
+  read: FactoryTaskReader<T>,
+  pool: Pool,
+  store: Pick<FactoryStore, "readTask">,
+  input: Pick<FactoryRequest, "userId" | "taskId">,
+) {
+  if (!input.userId) return { status: 401, body: { error: "authRequired" } };
+  if (!z.uuid().safeParse(input.taskId).success) return { status: 404, body: { error: "factoryNotFound" } };
+  try {
+    return { status: 200, body: await read(pool, store, input.userId, input.taskId) };
+  } catch (error) {
+    if (!(error instanceof FactoryError)) throw error;
+    return { status: error.code === "factoryNotFound" ? 404 : 409, body: { error: error.code } };
   }
 }

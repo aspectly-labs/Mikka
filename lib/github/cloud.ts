@@ -1,5 +1,6 @@
 import 'server-only'
 import { pool } from '@/lib/db'
+import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { cloudRequest } from '@/lib/cloud-services/runtime'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
 import { readCloudJson } from '@/lib/cloud-services/transport'
@@ -55,9 +56,7 @@ async function installations(userId: string, budget?: RequestBudget): Promise<{ 
     if (!isId(row.id) || !isId(row.accountId) || !['User', 'Organization'].includes(row.accountType) || typeof row.accountLogin !== 'string' || !/^[A-Za-z0-9-]{1,100}$/.test(row.accountLogin)) throw protocol()
     return { id: row.id, accountId: row.accountId, accountLogin: row.accountLogin, accountType: row.accountType }
   })
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  await withPoolTransaction(pool, async client => {
     if (budget) {
       const timeout = String(Math.min(2000, remainingRequestBudget(budget)))
       await client.query("SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$1,true)", [timeout])
@@ -67,9 +66,7 @@ async function installations(userId: string, budget?: RequestBudget): Promise<{ 
     await client.query('DELETE FROM cloud_github_installations WHERE user_id=$1 AND NOT installation_id=ANY($2::text[])', [userId, list.map(item => item.id)])
     for (const item of list) await client.query(`INSERT INTO cloud_github_installations(user_id,installation_id,account_id,account_login,account_type,github_account_id,cloud_subject,cloud_workspace_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)
       ON CONFLICT(user_id,installation_id) DO UPDATE SET account_id=EXCLUDED.account_id,account_login=EXCLUDED.account_login,account_type=EXCLUDED.account_type,github_account_id=EXCLUDED.github_account_id,cloud_subject=EXCLUDED.cloud_subject,cloud_workspace_id=EXCLUDED.cloud_workspace_id,verified_at=now()`, [userId, item.id, item.accountId, item.accountLogin, item.accountType, value.githubAccountId, value.subject, value.workspaceId])
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error }
-  finally { client.release() }
+  })
   return { installations: list, githubAccountId: value.githubAccountId as string | null }
 }
 
@@ -123,9 +120,7 @@ export async function cloudGitHubRepositories(userId: string): Promise<{ githubA
       if (page === 100) throw protocol()
     }
   }
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  await withPoolTransaction(pool, async client => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mikka_cloud_github_user:'||$1,0))", [userId])
     await client.query('DELETE FROM cloud_github_repositories WHERE user_id=$1', [userId])
     if (repositories.length) {
@@ -136,8 +131,6 @@ export async function cloudGitHubRepositories(userId: string): Promise<{ githubA
       [userId, repositories.map(repo => `v2/github.com/${repo.fullName.toLowerCase()}`),
         repositories.map(repo => repo.installationId), repositories.map(repo => repo.id)])
     }
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error }
-  finally { client.release() }
+  })
   return { githubAccountId: linked.githubAccountId, login: null, installationAccounts: linked.installations.map(i => i.accountLogin), installations: linked.installations.map(i => i.id), repositories, token: null }
 }

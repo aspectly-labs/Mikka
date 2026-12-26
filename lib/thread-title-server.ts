@@ -4,7 +4,7 @@ import { causeFields } from '@mikka/protocol/coded-error'
 import { pool } from '@/lib/db'
 import { defaultModelAvailable } from '@/lib/default-model'
 import { runListChanged } from '@/lib/live/lists'
-import { readRuntimeSetting } from '@/lib/settings/runtime'
+import { readRuntimeSettings } from '@/lib/settings/runtime'
 import { readThreadRunIds } from '@/lib/threads/read'
 import { threadTitlePlan, effectiveTitleSettings, manualThreadTitle, READ_CHAIN_TITLE, READ_TITLE_SETTINGS, titleTriggerAllows, WRITE_THREAD_TITLE, type ThreadTitleSettingRow, type ThreadTitleSource, type ThreadTitleTrigger } from './thread-title'
 
@@ -51,7 +51,7 @@ export async function nameThread(database: Query, runId: string, ownerId: string
     const chain = ((await database.query(READ_CHAIN_TITLE, [runIds, ownerId])).rows[0] ?? { title: null, titleSource: null }) as { title: string | null; titleSource: ThreadTitleSource | null }
     // Protection as it stands before the model runs; the write re-reads it and both must allow
     // the replacement, so a change either way during generation keeps a manual title.
-    const protection = await readRuntimeSetting(database, 'protectManualThreadTitles', { userId: ownerId, workspaceId: tenant })
+    const { protectManualThreadTitles: protection } = await readRuntimeSettings(database, ['protectManualThreadTitles'], { userId: ownerId, workspaceId: tenant })
     const plan = threadTitlePlan(trigger, run, chain, runIds.length, protection.value)
     if (plan.do === 'keep') return null
     if (plan.do === 'copy') {
@@ -70,7 +70,7 @@ export async function nameThread(database: Query, runId: string, ownerId: string
   const title = await generate(ownerId, { title: input.first, body: input.body }, tenant, input.naming)
   if (!title) return null
   const changed = await withConversationWorkspace(ownerId, tenant, async () => {
-    const protection = await readRuntimeSetting(database, 'protectManualThreadTitles', { userId: ownerId, workspaceId: tenant })
+    const { protectManualThreadTitles: protection } = await readRuntimeSettings(database, ['protectManualThreadTitles'], { userId: ownerId, workspaceId: tenant })
     // A protection change during generation must not authorize overwriting a manual title.
     const mayReplaceManual = trigger === 'regenerate' || (!input.protectManual && !protection.value)
     return write(database, ownerId, tenant, input.runIds, title, 'generated', mayReplaceManual,

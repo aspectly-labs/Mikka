@@ -63,12 +63,13 @@ export function botSettingsColumns(settings: BotSettings): Partial<{ alias: stri
   return Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined))
 }
 
-/** A unique violation on the alias index, as opposed to the per-owner name index. */
-export function aliasConflict(error: unknown): boolean {
+/** Alias uniqueness belongs to the workspace, name uniqueness to the Bot owner. */
+export function botConflict(error: unknown) {
   const failure = error as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } }
   const code = failure.code ?? failure.cause?.code
   const constraint = failure.constraint ?? failure.cause?.constraint
-  return code === '23505' && constraint === 'bots_workspace_alias_key'
+  if (code === '23505' && constraint === 'bots_workspace_alias_key') return new ActionFailureError('botAliasTaken', undefined, undefined, { cause: error })
+  if (failure.code === '23505' || failure.cause?.code === '23505') return new ActionFailureError('botDuplicateName', undefined, undefined, { cause: error })
 }
 
 /** The Bot's own dispatch defaults, read by the dispatcher (workflows/coordinator/steps.ts). Null for a Bot that does not exist. */
