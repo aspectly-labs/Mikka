@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createServer } from 'node:net'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -25,7 +25,7 @@ import { readNativeDaemonMetadata } from './native-metadata.mjs'
 import { readNativeStartup } from './native-startup.mjs'
 import { assertNativeViewport, assertViewportPng, setNativeViewport } from './native-viewport.mjs'
 import { waitForNativeDevice } from './native-device-ready.mjs'
-import { signInBundledAccount } from './bundled-sign-in.mjs'
+import { seedHostedAccount, signInBundledAccount } from './bundled-sign-in.mjs'
 import { nativeLifecycleFailure, observeNativeNavigation, waitForBundledDocument } from './native-document.mjs'
 import { createLifecycleQueryCounter, queryCountDelta } from './lifecycle-query-counts.mjs'
 import { observeReads, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
@@ -179,22 +179,6 @@ async function prepareNativeDevice(run, mode) {
   })
 }
 
-async function seedHosted(app, page) {
-  const state = JSON.parse(await readFile(scope.owner.storageStatePath, 'utf8'))
-  await app.evaluate(async ({ session }, { cookies, origin }) => {
-    const partition = session.fromPartition('persist:mikka-dev')
-    for (const cookie of cookies) await partition.cookies.set({
-      url: `${origin}${cookie.path}`, name: cookie.name, value: cookie.value,
-      domain: cookie.domain, path: cookie.path, secure: cookie.secure, httpOnly: cookie.httpOnly,
-      sameSite: cookie.sameSite === 'None' ? 'no_restriction' : cookie.sameSite?.toLowerCase(),
-      ...(cookie.expires > 0 ? { expirationDate: cookie.expires } : {}),
-    })
-    await partition.cookies.set({ url: origin, name: 'mikka-locale', value: 'zh-CN', path: '/' })
-    await partition.cookies.flushStore()
-  }, { cookies: state.cookies, origin: environment.origin })
-  await page.goto(`${environment.origin}/mikka`, { waitUntil: 'domcontentloaded' })
-}
-
 async function offline(app, value) {
   let closedPort = null
   if (value) {
@@ -336,7 +320,8 @@ try {
   run = await launch('hosted')
   application = run.app
   mark('prepare-hosted-authentication')
-  await seedHosted(run.app, run.page)
+  await seedHostedAccount(run.app, scope.owner, environment.origin)
+  await run.page.goto(`${environment.origin}/mikka`, { waitUntil: 'domcontentloaded' })
   await selectFixture(run.page)
   await prepareNativeDevice(run, 'hosted')
   await recordNativeState(run.page, 'authenticated-profile', 'hosted')

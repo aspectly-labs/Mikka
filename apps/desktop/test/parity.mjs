@@ -14,7 +14,7 @@ import { createParityFixtures } from './parity-fixtures.mjs'
 import { compareImages, screenshot } from './parity-images.mjs'
 import { createCaptureClock, installCaptureClock } from './parity-clock.mjs'
 import { launchElectron } from './electron-launch.mjs'
-import { signInBundledAccount } from './bundled-sign-in.mjs'
+import { seedHostedAccount, signInBundledAccount } from './bundled-sign-in.mjs'
 import { closeElectron, stopLocalDaemons } from './native-cleanup.mjs'
 import { captureNativeResources } from './native-resources.mjs'
 import { captureGeneratedWorkspaceName } from './generated-workspace-name.mjs'
@@ -220,25 +220,6 @@ async function offlinePairs(targets) {
   }
 }
 
-async function authenticateHosted(hosted) {
-  const state = JSON.parse(await readFile(scope.owner.storageStatePath, 'utf8'))
-  // Hosted fallback remains a normal web session. Bundled receives no cookies;
-  // its session goes through the actual browser/loopback/PKCE implementation.
-  await hosted.application.evaluate(async ({ BrowserWindow }, { cookies, origin }) => {
-    // Electron uses its explicitly named window session, which need not be
-    // Playwright's default browser context. Seed only the hosted window.
-    const partition = BrowserWindow.getAllWindows()[0].webContents.session
-    for (const cookie of cookies) await partition.cookies.set({
-      url: `${origin}${cookie.path}`, name: cookie.name, value: cookie.value,
-      domain: cookie.domain, path: cookie.path, secure: cookie.secure, httpOnly: cookie.httpOnly,
-      sameSite: cookie.sameSite === 'None' ? 'no_restriction' : cookie.sameSite?.toLowerCase(),
-      ...(cookie.expires > 0 ? { expirationDate: cookie.expires } : {}),
-    })
-    await partition.cookies.flushStore()
-  }, { cookies: state.cookies, origin: environment.origin })
-  await selectFixtureWorkspace(hosted)
-}
-
 async function authenticateBundled(bundled) {
   stage = 'bundled-auth-browser'
   systemBrowser = await chromium.launch({ headless: true })
@@ -361,7 +342,7 @@ try {
   if (mode === 'desktop') nativeResources = await captureNativeResources(scope)
   if (mode === 'web-capture') {
     webBrowser = await chromium.launch({ headless: true })
-    const context = await webBrowser.newContext({ viewport: report.viewport, deviceScaleFactor: 1, reducedMotion: 'reduce', timezoneId: 'UTC' })
+    const context = await webBrowser.newContext({ viewport: report.viewport, locale: 'zh-CN', deviceScaleFactor: 1, reducedMotion: 'reduce', timezoneId: 'UTC' })
     const page = await context.newPage()
     await installCaptureClock(page, report.captureClock)
     page.setDefaultTimeout(45_000)
@@ -430,7 +411,8 @@ try {
     await captureAuthenticated(bundled)
     await closeTarget(bundled)
     const hosted = await launch('hosted')
-    await authenticateHosted(hosted)
+    await seedHostedAccount(hosted.application, scope.owner, environment.origin)
+    await selectFixtureWorkspace(hosted)
     await captureAuthenticated(hosted)
     await closeTarget(hosted)
     assert.deepEqual(errors, [], 'The reused renderer must have no uncaught page errors')

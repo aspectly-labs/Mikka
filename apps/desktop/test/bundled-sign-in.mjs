@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { continueInSystemBrowser } from './browser-handoff.mjs'
 import { waitForBundledDocument } from './native-document.mjs'
@@ -44,4 +45,23 @@ export async function signInBundledAccount({ application, page, browser, account
     await scope.recordResource({ type: 'session', id: session.session.id, ownerId: account.userId })
     return session
   } finally { await context.close() }
+}
+
+export async function seedHostedAccount(application, account, origin) {
+  const state = JSON.parse(await readFile(account.storageStatePath, 'utf8'))
+  // Hosted fallback remains a normal web session. Bundled receives no cookies;
+  // its session goes through the actual browser/loopback/PKCE implementation.
+  await application.evaluate(async ({ BrowserWindow }, { cookies, origin }) => {
+    // Electron uses its explicitly named window session, which need not be
+    // Playwright's default browser context. Seed only the hosted window.
+    const partition = BrowserWindow.getAllWindows()[0].webContents.session
+    for (const cookie of cookies) await partition.cookies.set({
+      url: `${origin}${cookie.path}`, name: cookie.name, value: cookie.value,
+      domain: cookie.domain, path: cookie.path, secure: cookie.secure, httpOnly: cookie.httpOnly,
+      sameSite: cookie.sameSite === 'None' ? 'no_restriction' : cookie.sameSite?.toLowerCase(),
+      ...(cookie.expires > 0 ? { expirationDate: cookie.expires } : {}),
+    })
+    await partition.cookies.set({ url: origin, name: 'mikka-locale', value: 'zh-CN', path: '/' })
+    await partition.cookies.flushStore()
+  }, { cookies: state.cookies, origin })
 }
