@@ -89,7 +89,7 @@ export function attemptStateOf(run: TaskStateRun): AttemptState {
   return 'done'
 }
 
-export type RunIndicator = 'working' | 'waiting' | 'error'
+type RunIndicator = 'working' | 'waiting' | 'error'
 /**
  * What a conversation (a run) is doing, for the one small mark on the conversation's own surfaces: its title link, its
  * dispatch card (decision 2026-11-13-1405). Working while it runs or waits for a machine, waiting when it has stopped
