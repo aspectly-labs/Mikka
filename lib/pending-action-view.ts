@@ -14,9 +14,6 @@ export interface PendingActionView {
   createdAt: string
 }
 
-/** Kept for the official UI's cache helper (lib/live/pending-action-cache.ts) until its follow-up. */
-export const PENDING_ACTION_TTL_MS = 7 * 24 * 60 * 60 * 1000
-
 function record(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 }

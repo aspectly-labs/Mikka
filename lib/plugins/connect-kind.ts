@@ -6,7 +6,7 @@
 // catalog, the app page, the connect route and tests.
 
 /** Credential schemes a person can fill in themselves. */
-export const CREDENTIAL_SCHEMES = ['API_KEY', 'BEARER_TOKEN', 'BASIC'] as const
+const CREDENTIAL_SCHEMES = ['API_KEY', 'BEARER_TOKEN', 'BASIC'] as const
 export type CredentialScheme = (typeof CREDENTIAL_SCHEMES)[number]
 export type ConnectKind = 'managed' | 'credentials' | 'none' | 'oauthSetupRequired' | 'unsupported'
 
@@ -30,7 +30,7 @@ export function detailAuthSchemes(details: unknown): string[] {
   return Array.isArray(details) ? details.flatMap(detail => typeof (detail as { mode?: unknown })?.mode === 'string' ? [(detail as { mode: string }).mode] : []) : []
 }
 
-export type CredentialField = { name: string; label: string; description: string; secret: boolean; required: boolean; defaultValue: string | null }
+type CredentialField = { name: string; label: string; description: string; secret: boolean; required: boolean; defaultValue: string | null }
 export type CredentialForm = { scheme: CredentialScheme; fields: CredentialField[] }
 
 type RawField = { name?: unknown; displayName?: unknown; display_name?: unknown; description?: unknown; is_secret?: unknown; required?: unknown; default?: unknown; user_visible?: unknown; type?: unknown }
@@ -63,7 +63,7 @@ export function credentialForms(details: unknown): CredentialForm[] {
   return forms
 }
 
-export const MAX_CREDENTIAL_CHARS = 4096
+const MAX_CREDENTIAL_CHARS = 4096
 
 /**
  * What a person submitted, checked against Composio's form: only its fields,

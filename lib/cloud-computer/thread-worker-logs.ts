@@ -74,15 +74,12 @@ export async function readWorkerTail(sandbox: () => Promise<TailSandbox>, timeou
     const text = stdout.trim()
     return text ? text.slice(-TAIL_MAX) : null
   })()
+    // boundary-fallback: E2B sandbox may already be stopped, expired, or unreachable when reading worker log tail
+    .catch(() => null)
   try {
     return await Promise.race([read, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), timeoutMs) })])
-  } catch {
-    // boundary-fallback: E2B sandbox may already be stopped, expired, or unreachable when reading worker log tail
-    return null
   } finally {
     clearTimeout(timer)
-    // boundary-fallback: suppress late rejection from timed-out E2B tail read after timeout race completes
-    read.catch(() => undefined)
   }
 }
 

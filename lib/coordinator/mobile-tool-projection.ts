@@ -45,12 +45,10 @@ import {
 } from './mobile-tool-values'
 
 export { classifyShellCommand } from './mobile-tool-shell'
-export type { CodexAgentAction, CodexToolKind } from './mobile-tool-classify'
-export type { CodexFileChange, CodexFileChangeKind } from './mobile-tool-values'
 
-export type CodexToolStatus = 'running' | 'completed' | 'failed' | 'declined'
+type CodexToolStatus = 'running' | 'completed' | 'failed' | 'declined'
 
-export type CodexToolProjectionFields = {
+type CodexToolProjectionFields = {
   /** Codex 1:1 tool category for rendering & exploration coalescing. */
   codexKind: CodexToolKind
   /** Codex lifecycle status (`running` while active; `declined` when denied or interrupted mid-call). */

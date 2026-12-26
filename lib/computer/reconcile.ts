@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { isCloudEdition } from '@/lib/edition'
 import { machineCommitted } from '@/lib/live/computer-state'
 
@@ -79,8 +80,8 @@ async function recoverInitialCloudMachines(pool: Pick<Pool, 'query'>, limit: num
         recovered += committed.rowCount
         await machineCommitted(pool, row.ownerId, row.workspaceId)
       }
-    } catch {
-      // boundary-fallback: transient E2B provider error on one allocation defers to next timer without aborting batch recovery
+    } catch (error) {
+      console.warn('[computer-reconcile] initial allocation recovery deferred', { causes: causeFields(error) })
     }
   }
   return recovered

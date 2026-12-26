@@ -44,7 +44,7 @@ export interface GitHubMergePort {
     Promise<{ merged: true; mergeCommitSha: string | null } | { merged: false; status: number }>;
 }
 
-export const acceptRequest = z.object({ binding: bindingSchema, eventId: z.uuid() }).strict();
+const acceptRequest = z.object({ binding: bindingSchema, eventId: z.uuid() }).strict();
 
 const PULL = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/([1-9]\d*)\/?$/i;
 const STALE_MERGING_MS = 60_000;

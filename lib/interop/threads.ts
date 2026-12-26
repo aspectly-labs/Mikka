@@ -107,7 +107,7 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
 export interface ThreadAttemptView { runId: string; attempt: number; status: string; summary: string | null; agentText: string; messages: { text: string; createdAt: string }[] }
 
 /** Text an agent streamed, assembled from its AI SDK text deltas. */
-export function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit = AGENT_TEXT_TAIL): string {
+function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit = AGENT_TEXT_TAIL): string {
   let text = ''
   for (const chunk of chunks) if (chunk.type === 'text-delta' && typeof chunk.delta === 'string') text += chunk.delta
   return text.length > limit ? text.slice(-limit) : text

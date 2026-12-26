@@ -43,7 +43,7 @@ export type OrganizationSummary = {
 }
 
 export type IdentityProvider = { providerId: string; domain: string; domainVerified: boolean; protocol: 'oidc' | 'saml'; createdAt: string; updatedAt: string }
-export type ScimConnection = { id: string; providerId: string; revokedAt: string | null; createdAt: string }
+type ScimConnection = { id: string; providerId: string; revokedAt: string | null; createdAt: string }
 export type IdentitySummary = { providers: IdentityProvider[]; connections: ScimConnection[]; policy: { enforceSso: boolean; allowMachineCredentials: boolean } }
 
 export type OidcProviderInput = {
@@ -82,7 +82,7 @@ export type ResourcePolicyState = { policy: ResourcePolicy; approvals: ResourceA
 
 export type AuditManifest = { format: 'mikka-organization-audit-export'; version: 1; id: string; organizationId: string; createdAt: string; expiresAt: string; from: string; until: string; count: number; digest: string }
 export type AuditExportPage = { manifest: AuditManifest; events: OrganizationAuditEvent[]; nextOffset: number | null }
-export type AuditExportDetail = 'auditExportLimitExceeded' | 'auditExportUnavailable' | 'auditExportChanged'
+type AuditExportDetail = 'auditExportLimitExceeded' | 'auditExportUnavailable' | 'auditExportChanged'
 
 /** A refusal from the audit export routes, which answer with their own code instead of governance_denied. */
 export class AuditExportRequestError extends Error {
@@ -178,9 +178,8 @@ export async function linkExistingAccount(providerId: string, callbackURL: strin
   return signInWithSso({ providerId }, callbackURL)
 }
 
-
 /** Which company sign-in to start: a known method, or the one registered for an email's or a domain's verified domain. */
-export type SsoTarget = { providerId: string } | { email: string } | { domain: string }
+type SsoTarget = { providerId: string } | { email: string } | { domain: string }
 
 /**
  * Starts company sign-in (Better Auth SSO, /sign-in/sso) and returns where to
@@ -197,10 +196,5 @@ export async function signInWithSso(target: SsoTarget, callbackURL: string, erro
 /** No verified company sign-in for that email or domain (404), or the request was refused. */
 export class SsoStartError extends Error {
   constructor(public status: number) { super(status === 404 ? 'not_found' : 'failed'); this.name = 'SsoStartError' }
-}
-
-/** OIDC RP-initiated logout for the provider of the current session (the server checks it matches). `upstream` says how far it got; local sign-out has happened in every case. */
-export async function oidcSignOut(providerId: string) {
-  return send<{ localSessionRevoked: true; upstream: 'requested' | 'not_supported' | 'unavailable'; url: string }>(`/api/auth/sso/oidc/logout/${encodeURIComponent(providerId)}`, 'POST', {})
 }
 

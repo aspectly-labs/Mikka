@@ -7,7 +7,7 @@
  */
 import type { SubscriptionCallTiming, SubscriptionStages, WorkerTransportTiming, WorkerServiceTier } from './subscription-worker-timing'
 
-export type ModelRoute = 'hosted' | 'subscription'
+type ModelRoute = 'hosted' | 'subscription'
 
 export interface ModelCallTiming {
   msg: 'model_call_timing'
@@ -121,7 +121,6 @@ export function modelFinishReason(value: unknown): string | null {
   const reason = typeof value === 'string' ? value : value && typeof value === 'object' && 'unified' in value ? value.unified : null
   return typeof reason === 'string' && ['stop', 'length', 'content-filter', 'tool-calls', 'error', 'other', 'unknown'].includes(reason) ? reason : null
 }
-
 
 export type SubscriptionTransportLog = {
   msg: 'subscription_transport_timing'

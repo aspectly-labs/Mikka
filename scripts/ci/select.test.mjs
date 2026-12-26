@@ -48,7 +48,7 @@ test('approved-write policy, provider and UI regressions have one selected prima
   for (const [input, proof] of [
     ['lib/operations/write-feature.ts', 'lib/operations/write-feature.test.ts'],
     ['lib/operations/policy-authorization.ts', 'lib/operations/policy-authorization.test.ts'],
-    ['lib/operations/write-client.ts', 'lib/operations/write-client.test.ts'],
+    ['lib/operations/write-view.ts', 'lib/operations/write-view.test.ts'],
   ]) {
     const result = await pick(input)
     const owners = result.units.filter(unit =>

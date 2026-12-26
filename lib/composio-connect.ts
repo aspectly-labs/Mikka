@@ -111,9 +111,9 @@ export async function followUpComposioConnect(
   return reconnectComplete
 }
 
-export const EMAIL_BACKFILL_LIMIT = 5
+const EMAIL_BACKFILL_LIMIT = 5
 /** A lookup that got no final answer waits this long before the next try. */
-export const EMAIL_RETRY_AFTER_MS = 60 * 60 * 1000
+const EMAIL_RETRY_AFTER_MS = 60 * 60 * 1000
 
 /**
  * Accounts connected before Mikka read emails: asks the provider for up to

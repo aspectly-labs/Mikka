@@ -13,8 +13,8 @@ import { e2bApiOptions, findUniqueE2bSandbox, isE2bSandboxGone, type E2bCreatedS
 const options = (apiKey: string) => e2bApiOptions(apiKey, { requestTimeoutMs: 15_000 })
 
 export type ThreadProviderInfo = E2bProviderInfo
-export type ThreadCreatedSandbox = E2bCreatedSandbox
-export type ThreadSnapshotInfo = { snapshotId: string; names: string[] }
+type ThreadCreatedSandbox = E2bCreatedSandbox
+type ThreadSnapshotInfo = { snapshotId: string; names: string[] }
 
 /** A kill switch, not a feature flag branch: snapshots become reachable only
  * when the operator opts in, because E2B documents no price or retention. */

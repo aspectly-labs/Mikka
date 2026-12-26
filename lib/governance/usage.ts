@@ -21,10 +21,9 @@ import { readGovernanceUsageCategories } from '@/lib/billing/usage-categories-qu
  * present in a row; `member`, `repository` and `environment` subdivide on top
  * of them, which keeps each row a dated point a chart can plot.
  */
-export const USAGE_GROUP_BY = ['day', 'model', 'member', 'repository', 'environment'] as const
-export type UsageGroupBy = (typeof USAGE_GROUP_BY)[number]
+const USAGE_GROUP_BY = ['day', 'model', 'member', 'repository', 'environment'] as const
 /** The optional subdivisions. Anything else in USAGE_GROUP_BY is always there. */
-export const USAGE_SUBDIVISIONS = ['member', 'repository', 'environment'] as const
+const USAGE_SUBDIVISIONS = ['member', 'repository', 'environment'] as const
 export type UsageSubdivision = (typeof USAGE_SUBDIVISIONS)[number]
 
 export type UsageRow = {
@@ -62,7 +61,7 @@ export function usageRange(input: { from?: string | null; to?: string | null }, 
 }
 
 /** Unknown is not zero: an omitted subdivision keeps the response exactly as it was. */
-export function usageSubdivision(input: string | null | undefined): UsageSubdivision | null {
+function usageSubdivision(input: string | null | undefined): UsageSubdivision | null {
   if (input === null || input === undefined || input === '') return null
   const match = USAGE_SUBDIVISIONS.find(value => value === input)
   if (!match) throw new GovernanceError('invalid_request')

@@ -3,12 +3,12 @@
 import { z } from 'zod'
 import { AUDIT_CATEGORIES } from './categories'
 
-export const AUDIT_FILTERS = ['all', 'security'] as const
+const AUDIT_FILTERS = ['all', 'security'] as const
 export type AuditFilter = (typeof AUDIT_FILTERS)[number]
 export const AUDIT_PAGE_DEFAULT = 50
 export const AUDIT_PAGE_MAX = 100
 /** N6 shows the last 90 days. */
-export const AUDIT_WINDOW_DAYS = 90
+const AUDIT_WINDOW_DAYS = 90
 
 export interface AuditPosition { micros: string; id: string }
 

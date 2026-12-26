@@ -6,7 +6,7 @@ import { isComposioToolkitSlug, TOOLKIT_SLUG } from '@/lib/composio-accounts'
 
 /** A Composio toolkit slug (gmail, hubspot, googlesheets…). */
 export type PolicyApp = string
-export const APP_ACCESS = ['allow', 'deny'] as const
+const APP_ACCESS = ['allow', 'deny'] as const
 export type AppAccess = (typeof APP_ACCESS)[number]
 
 /** Any store app can be turned off for a workspace's bots, not only the rows the settings page lists. */
@@ -28,5 +28,3 @@ export const WRITE_TOOL_APPS: Readonly<Record<string, string>> = {
   cancel_calendar_event: 'googlecalendar',
 }
 
-/** What a blocked tool call returns to the model: a plain error code, as other tool failures do. */
-export const APP_BLOCKED = { error: 'integrationBlockedByWorkspace' } as const

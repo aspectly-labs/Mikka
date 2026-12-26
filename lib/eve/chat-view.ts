@@ -2,7 +2,7 @@ import type { EveMessage, EveToolPart } from 'eve/client'
 import { eveStreamId } from './stream-id'
 import { eveTurnMessageId } from '@/lib/conversation/ids'
 /** A tool a live reply is using, as the stream reports it. */
-export type CoordinatorLiveTool = { call: string; name: string; state: 'running' | 'done' | 'error'; input?: string; output?: string; quote?: string; at?: number; target?: string; displayName?: string; errorCode?: string; errorDetail?: string }
+type CoordinatorLiveTool = { call: string; name: string; state: 'running' | 'done' | 'error'; input?: string; output?: string; quote?: string; at?: number; target?: string; displayName?: string; errorCode?: string; errorDetail?: string }
 
 export type CoordinatorLiveReply = {
   id: string

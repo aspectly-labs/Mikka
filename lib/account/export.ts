@@ -24,7 +24,7 @@ import {
 /** How long an emailed download link works. */
 export const EXPORT_LINK_TTL_MS = 24 * 60 * 60 * 1000
 /** One export request per person per hour: each one sends an email and later reads all their data. */
-export const EXPORT_COOLDOWN_MS = 60 * 60 * 1000
+const EXPORT_COOLDOWN_MS = 60 * 60 * 1000
 const TOKEN_PREFIX = 'mkx_'
 const TOKEN_SHAPE = /^mkx_[A-Za-z0-9_-]{43}$/
 const DOWNLOAD_LEASE_MS = 60_000

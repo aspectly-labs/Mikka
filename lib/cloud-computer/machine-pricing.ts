@@ -20,7 +20,7 @@ export const E2B_MICRO_USD_PER_GIB_SECOND = 4.5
 export const DEFAULT_E2B_MACHINE_SIZE: E2BMachineSize = 'medium'
 /** Machine time is prepaid in chunks while the machine is awake. */
 export const MACHINE_CHUNK_MS = 5 * 60_000
-export const MACHINE_LIST_PRICE_VERSION = '2026-11-26'
+const MACHINE_LIST_PRICE_VERSION = '2026-11-26'
 export const MACHINE_LIST_PRICE_START = '2026-11-26T00:00:00.000Z'
 type MachinePriceTerm = { version: string; effectiveFrom: string; effectiveUntil: string | null; minimumPrepaidSeconds: number }
 export type MachineListPrice = MachinePriceTerm & (
@@ -80,7 +80,7 @@ export const QUOTA_GATED_SIZES: ReadonlySet<MachineSize> = new Set<MachineSize>(
 /** The largest size inside the provider's default account limit. */
 export const LARGEST_DEFAULT_QUOTA_SIZE: MachineSize = 'standard-4'
 
-export type ProvisionedMachineSize = {
+type ProvisionedMachineSize = {
   /** The size the run or its Environment asked for, kept for the record. */
   readonly requested: MachineSize
   /** The size allowed to start and be billed. */
@@ -100,7 +100,7 @@ export const provisionableMachineSize = (requested: MachineSize, verifiedQuota: 
     ? { requested, size: LARGEST_DEFAULT_QUOTA_SIZE, adjusted: 'provider_quota_unverified' }
     : { requested, size: requested, adjusted: null }
 export const CLOUDFLARE_LEGACY_PRICE_VERSION = 'cloudflare-legacy-memory-2026-11-15'
-export const MICRO_USD_PER_GIB_HOUR = 25_000
+const MICRO_USD_PER_GIB_HOUR = 25_000
 export const MACHINE_RENEW_BEFORE_MS = 60_000
 /** The machine's lease runs this far past the paid time, so a late renewal wake catches up instead of ending the thread (Alex, 2026-11-15: a little extra charge is fine). */
 export const MACHINE_GRACE_MS = 10 * 60_000
@@ -131,7 +131,7 @@ export const machineChunkMicroUsd = (size: MachineSize) => prepaidMachineMicroUs
 export const machineHourlyUsd = (size: MachineSize) => machineHourlyMicroUsd(size) / 1_000_000
 export const isMachineSize = (value: unknown): value is MachineSize => typeof value === 'string' && Object.hasOwn(MACHINE_SIZES, value)
 
-export interface MachineSizeOption {
+interface MachineSizeOption {
   readonly id: MachineSize
   readonly vcpu: number
   readonly ramGib: number
@@ -185,7 +185,7 @@ export function e2bAwakeSecondsMicroUsd(hourlyMicroUsd: number, awakeSeconds: nu
   return integerHourCost(BigInt(Math.round(hourlyMicroUsd)) * BigInt(Math.floor(awakeSeconds)) * 1_000n)
 }
 
-export interface E2BMachineSizeOption {
+interface E2BMachineSizeOption {
   readonly id: E2BMachineSize
   readonly vcpu: number
   readonly ramGib: number

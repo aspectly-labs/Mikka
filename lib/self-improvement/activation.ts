@@ -12,7 +12,7 @@ import { digest } from "./contract";
 import { isModelEvaluationResult } from "./evaluation-comparison";
 import { lockSkillScope, resolveSkillVersion } from "./registry";
 
-export const SKILL_ACTIVATION_TARGET = "mikka-builtin:run-report";
+const SKILL_ACTIVATION_TARGET = "mikka-builtin:run-report";
 type Registered = Awaited<ReturnType<typeof resolveSkillVersion>>;
 export type SkillActivationDependencies = {
   readRegisteredCandidate(

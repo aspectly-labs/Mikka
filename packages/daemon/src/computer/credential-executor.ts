@@ -8,8 +8,8 @@ export type CredentialIntent = {
   targetId: string; origin: string; loaderId: string; backendNodeId: number
   role: 'username' | 'password'
 }
-export type LiveCredentialLease = Omit<CredentialIntent, 'actionId' | 'callDigest' | 'expiresAt' | 'role'> & { running: boolean }
-export type CredentialResolution = { kind: 'ordinary' } | { kind: 'consumed' } | { kind: 'credential'; intent: CredentialIntent }
+type LiveCredentialLease = Omit<CredentialIntent, 'actionId' | 'callDigest' | 'expiresAt' | 'role'> & { running: boolean }
+type CredentialResolution = { kind: 'ordinary' } | { kind: 'consumed' } | { kind: 'credential'; intent: CredentialIntent }
 
 /** Trusted host implementation must persist and atomically consume action ids,
  * and keep the live desktop/target fence held throughout the credential call. */
@@ -19,7 +19,7 @@ export type CredentialExecutorAuthority = {
   executeCredential: (intent: CredentialIntent, assertLive: () => void) => Promise<unknown>
   now?: () => number
 }
-export function credentialAwareExecutor(deps: CredentialExecutorAuthority & {
+function credentialAwareExecutor(deps: CredentialExecutorAuthority & {
   executeOrdinary: (driver: ComputerDriver, call: ComputerCall, display: string | undefined, runId: string, assertLive: () => void) => Promise<unknown>
 }) {
   return async (driver: ComputerDriver, call: ComputerCall, display: string | undefined, runId: string, context: { actionId: string; assertLive: () => void }) => {

@@ -6,7 +6,7 @@ import { runtimeRefreshRefusal } from './runtime-refresh-refusal'
 import { recordCloudBootstrapPhases } from './startup-tracing'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
-export const OFFICIAL_E2B_TEMPLATES = ['desktop', 'claude', 'codex'] as const
+const OFFICIAL_E2B_TEMPLATES = ['desktop', 'claude', 'codex'] as const
 export type OfficialE2BTemplate = typeof OFFICIAL_E2B_TEMPLATES[number]
 export function isOfficialE2BTemplate(template: string): template is OfficialE2BTemplate {
   return (OFFICIAL_E2B_TEMPLATES as readonly string[]).includes(template)

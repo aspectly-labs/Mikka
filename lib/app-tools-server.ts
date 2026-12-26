@@ -15,14 +15,14 @@ import type { NativeWriteReview } from './operations/native-write-review'
 type Client = NonNullable<ReturnType<typeof getComposio>>
 
 /** Runs a pinned call in one connected account, or with no account for an app that needs none. */
-export async function executeAppToolCall(client: Client, userId: string, call: AppToolCall, accountId: string | null, signal?:AbortSignal): Promise<AppToolExecution> {
+async function executeAppToolCall(client: Client, userId: string, call: AppToolCall, accountId: string | null, signal?:AbortSignal): Promise<AppToolExecution> {
   // A no-auth app's tools run with the person's id alone; every other call names its account.
   signal?.throwIfAborted()
   const result = await client.tools.execute(call.tool, { userId, ...(accountId ? { connectedAccountId: accountId } : {}), version: call.version, arguments: call.arguments }, {signal})
   return { successful: result.successful, data: result.data, error: result.error, ...(result.logId ? { logId: result.logId } : {}) }
 }
 
-export function appToolDeps(userId: string, botId: string | null, client: Client, signal?:AbortSignal): AppToolDeps {
+function appToolDeps(userId: string, botId: string | null, client: Client, signal?:AbortSignal): AppToolDeps {
   return {
     appAllowed: async toolkit => (await import('@/lib/app-policy/store')).botMayUseApp(botId, toolkit, userId),
     noAuth: toolkit => isNoAuthToolkit(composioToolkitLister(client), toolkit).catch(() => false),

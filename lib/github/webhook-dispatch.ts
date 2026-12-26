@@ -7,7 +7,7 @@ import { completedCiSuite } from './ci-suite-event'
 import { pullWakeEvent } from './pull-request-wake-event'
 import { createHash } from 'node:crypto'
 
-export const GITHUB_WEBHOOK_MAX_BYTES = 1_000_000
+const GITHUB_WEBHOOK_MAX_BYTES = 1_000_000
 const noStore = { 'Cache-Control': 'no-store' }
 
 export async function readGitHubWebhookBody(request: Request, limit = GITHUB_WEBHOOK_MAX_BYTES): Promise<string | null> {

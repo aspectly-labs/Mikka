@@ -10,7 +10,7 @@ type Database = Pick<PoolClient, 'query'>
 /** Personal-account proposals retain their existing owner-wide authority. The
  * transport uses that owner's real personal workspace, never the selected Bot
  * workspace. No input, provider/account identifiers or result enters the key. */
-export async function approvedWriteTargets(database: Database, workspaceDatabase: Database, id: string, ownerId: string) {
+async function approvedWriteTargets(database: Database, workspaceDatabase: Database, id: string, ownerId: string) {
   const proposal = await database.query(
     'SELECT id FROM pending_actions WHERE id=$1 AND "userId"=$2 AND action=ANY($3::text[]) AND "operationBinding" IS NOT NULL',
     [id, ownerId, WRITE_ACTIONS],

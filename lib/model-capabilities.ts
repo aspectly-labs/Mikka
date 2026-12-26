@@ -79,7 +79,7 @@ function builtinKey(modelId: string): string {
 }
 
 /** The CLI family whose built-in list describes a model. */
-export function capabilityHarness(modelId: string, provider?: string): OrderHarness {
+function capabilityHarness(modelId: string, provider?: string): OrderHarness {
   return catalogProviderHarness(provider) ?? (/(^|\/)(gpt|o\d)/i.test(modelId) ? 'codex' : 'claude_code')
 }
 
@@ -205,7 +205,6 @@ export function daybreakTierFor(access: DaybreakAccess | null | undefined, model
   if (!named(access.granted)) return undefined
   return DAYBREAK_TIERS.find(tier => access.tiers?.includes(tier))
 }
-
 
 export function modesFromTier(tier: string | null | undefined): ModelModes {
   return { ...NO_MODES, fast: tier === 'fast', ultrafast: tier === 'ultrafast' }

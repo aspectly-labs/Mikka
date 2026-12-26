@@ -1,8 +1,8 @@
 import 'server-only'
-import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isSafeTarget } from './ssh-target'
 
 export interface SshHost {
   alias: string
@@ -32,7 +32,7 @@ export async function listSshHosts(): Promise<SshHost[]> {
     const name = key.toLowerCase()
     if (name === 'host') {
       for (const alias of value.split(/\s+/)) {
-        if (!alias || alias.includes('*') || alias.includes('?')) continue
+        if (!alias || alias.includes('*') || alias.includes('?') || !isSafeTarget(alias)) continue
         current = { alias, hostName: null, user: null }
         hosts.push(current)
       }
@@ -40,34 +40,6 @@ export async function listSshHosts(): Promise<SshHost[]> {
     else if (current && name === 'user') current.user = value
   }
   return hosts
-}
-
-import { isSafeTarget } from './ssh-target'
-
-export { parseSshTarget, isSafeTarget } from './ssh-target'
-
-export interface SshResult {
-  code: number
-  stdout: string
-  stderr: string
-}
-
-/** `rsync -az` of one local path to a remote path; directories included. */
-export function rsync(localPath: string, target: string, remotePath: string, extra: string[] = []): Promise<SshResult> {
-  if (!isSafeTarget(target)) return Promise.resolve({ code: 1, stdout: '', stderr: 'Refused an unsafe ssh target.' })
-  return new Promise(resolve => {
-    execFile(
-      'rsync',
-      ['-az', '--delete', ...extra, '-e', 'ssh -o BatchMode=yes -o ConnectTimeout=10', localPath, `${target}:${remotePath}`],
-      { timeout: 600_000, maxBuffer: 8 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const code = error && typeof (error as { code?: unknown }).code === 'number'
-          ? (error as { code: number }).code
-          : error ? 1 : 0
-        resolve({ code, stdout: String(stdout), stderr: String(stderr) })
-      },
-    )
-  })
 }
 
 /** The first line of output worth showing as a step's detail. */

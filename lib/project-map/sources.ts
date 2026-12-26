@@ -338,7 +338,7 @@ export async function resolveDecisionSources(scope: ProjectScope, sources: reado
 }
 
 /** Display privacy is applied after workspace/credential masking, never persisted. */
-export function sanitizeSourceText(text: string): string {
+function sanitizeSourceText(text: string): string {
   return text
     .replace(/https?:\/\/[^\s"'<>\\]+/gi, value => {
       try {

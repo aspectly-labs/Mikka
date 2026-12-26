@@ -11,7 +11,7 @@ const response = z.object({ repository: z.object({ pullRequest: z.object({ numbe
   reviewDecision: z.enum(['APPROVED', 'CHANGES_REQUESTED', 'REVIEW_REQUIRED']).nullable(),
   repository: z.object({ fullDatabaseId: id, nameWithOwner: z.string() }),
 }) }) })
-export const observedPullState = z.strictObject({ repositoryId: id, number: z.number().int().positive(), headSha: sha, baseSha: sha,
+const observedPullState = z.strictObject({ repositoryId: id, number: z.number().int().positive(), headSha: sha, baseSha: sha,
   state: z.enum(['open', 'approved', 'changes_requested', 'closed', 'merged']), observedAt: z.iso.datetime() })
 export type ObservedPullState = z.infer<typeof observedPullState>
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)

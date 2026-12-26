@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Sandbox } from 'e2b'
 import type { PoolClient } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { RECORDING_MAX_SECONDS, type CaptureView } from '@mikka/protocol/capture'
 import { pool } from '@/lib/db'
 import * as provider from '@/lib/computer/e2b-provider'
@@ -57,8 +58,8 @@ export class ScreenCaptures {
   }
 
   private async connect(workspaceId: string, sandboxId: string, signal?: AbortSignal): Promise<Sandbox | null> {
-    return this.runtime.connectComputer(workspaceId, sandboxId, signal).catch(() => {
-      // boundary-fallback: E2B sandbox connect failure maps to unavailable without leaking provider details
+    return this.runtime.connectComputer(workspaceId, sandboxId, signal).catch(error => {
+      console.warn('[screen-capture] connect failed', { causes: causeFields(error) })
       return null
     })
   }
@@ -111,8 +112,8 @@ export class ScreenCaptures {
       signal.throwIfAborted()
       if (!sandbox) return unavailable
       // Provider errors may carry request URLs or headers; never pass them on.
-      const bytes = await this.runtime.captureScreenshot(sandbox, target.display, crypto.randomUUID(), signal).catch(() => {
-        // boundary-fallback: E2B screenshot errors may carry provider URLs or headers and map to uncertain outcome
+      const bytes = await this.runtime.captureScreenshot(sandbox, target.display, crypto.randomUUID(), signal).catch(error => {
+        console.warn('[screen-capture] screenshot failed', { causes: causeFields(error) })
         return null
       })
       signal.throwIfAborted()
@@ -198,8 +199,8 @@ export class ScreenCaptures {
     signal?.throwIfAborted()
     const steps = await recordingSteps(row.id)
     const file = sandbox
-      ? await this.runtime.stopScreenRecording(sandbox, row.display!, row.id, signal, steps).catch(() => {
-          // boundary-fallback: E2B stopScreenRecording failure marks recording failed and maps to unavailable
+      ? await this.runtime.stopScreenRecording(sandbox, row.display!, row.id, signal, steps).catch(error => {
+          console.warn('[screen-capture] stop recording failed', { causes: causeFields(error) })
           return null
         })
       : null
@@ -217,9 +218,8 @@ export class ScreenCaptures {
    */
   async stopRunRecordings(runIds: readonly string[]) {
     for (const row of await runRecordings(runIds)) {
-      await this.finalize(row).catch(() => {
-        // boundary-fallback: finalizing one ended run's recording must not abort cleanup of remaining runs
-        return undefined
+      await this.finalize(row).catch(error => {
+        console.warn('[screen-capture] finalize on run end failed', { runId: row.runId, causes: causeFields(error) })
       })
     }
   }

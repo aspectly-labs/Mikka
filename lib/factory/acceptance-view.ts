@@ -5,7 +5,7 @@
 import type { EvidenceEntry } from './evidence-view'
 import type { QuestionCommandOrigin } from './question-command-sources'
 
-export type CheckStatus = 'pending' | 'running' | 'waiting' | 'passed' | 'failed' | 'blocked' | 'cancelled' | 'revoked'
+type CheckStatus = 'pending' | 'running' | 'waiting' | 'passed' | 'failed' | 'blocked' | 'cancelled' | 'revoked'
 export interface AcceptanceCheck {
   attemptId: string
   stage: 'review' | 'verify' | 'monitor'
@@ -24,7 +24,7 @@ export interface AcceptanceCheck {
  * and `machine` come with #541 and stay optional, so the card works before and
  * after the backend sends them.
  */
-export interface AcceptanceDelivery {
+interface AcceptanceDelivery {
   candidateSha: string | null
   pullRequest: { url: string; state: 'open' | 'draft' | 'merged' | 'closed'; title?: string | null; additions?: number; deletions?: number } | null
   /** The PR's head → base branch. */
@@ -163,7 +163,7 @@ export interface ResultRow { stage: 'review' | 'verify'; status: CheckStatus; ru
 const isMedia = (entry: EvidenceEntry) => Boolean(entry.captureId) && (entry.kind === 'screenshot' || entry.kind === 'video')
 
 /** The latest check of a stage on the current candidate (checks come in attempt order). */
-export function latestCheck(checks: readonly AcceptanceCheck[], stage: 'review' | 'verify', candidateId: string | null) {
+function latestCheck(checks: readonly AcceptanceCheck[], stage: 'review' | 'verify', candidateId: string | null) {
   return checks.filter(check => check.stage === stage && (candidateId === null || check.candidateId === candidateId)).at(-1)
 }
 

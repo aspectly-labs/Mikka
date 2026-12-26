@@ -26,7 +26,7 @@ const CHAT_FONT_STACKS: Record<(typeof CHAT_FONTS)[number], string | null> = {
 export const DIFF_VIEWS = ['unified', 'split'] as const
 export const DIFF_COLORS = ['redGreen', 'blue'] as const
 export const HIDDEN_FILES = ['generated', 'none', 'all'] as const
-export const BACKGROUNDS = ['none', 'color'] as const
+const BACKGROUNDS = ['none', 'color'] as const
 export const BACKGROUND_EFFECTS = ['none', 'colorful'] as const
 
 export const UI_THEMES = [
@@ -51,9 +51,9 @@ export const UI_THEME_IDS = UI_THEMES.map(theme => theme.id) as [UiThemeId, ...U
 export const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
 const HEX = z.string().regex(HEX_COLOR_PATTERN)
 
-export const UI_LOCAL_STORAGE_KEY = 'mikka:ui-local'
+const UI_LOCAL_STORAGE_KEY = 'mikka:ui-local'
 
-export interface CustomTheme { id: string; name: string; accent: string; fill: string; foreground: string }
+interface CustomTheme { id: string; name: string; accent: string; fill: string; foreground: string }
 
 export interface UiPreferences {
   /** null shows every rail page. An empty array shows none. */
@@ -116,7 +116,7 @@ export const DEFAULT_UI: UiPreferences = {
   hiddenFiles: 'generated',
 }
 
-export const uiPreferencesSchema = z.object({
+const uiPreferencesSchema = z.object({
   sidebarLayout: z.enum(SIDEBAR_LAYOUTS),
   pinPages: z.boolean(),
   openInDesktop: z.boolean(),
@@ -168,7 +168,7 @@ const localUiSchema = z.object({
 export type LocalUiPreferences = z.infer<typeof localUiSchema>
 
 /** Canonical SETTINGS_REGISTRY keys owned by personal appearance and interface settings. */
-export const APPEARANCE_REGISTRY_KEYS = [
+const APPEARANCE_REGISTRY_KEYS = [
   'appearanceSync',
   'appearanceColorScheme',
   'appearanceTheme',
@@ -181,7 +181,7 @@ export const APPEARANCE_REGISTRY_KEYS = [
   'hiddenFiles',
 ] as const
 
-export const INTERFACE_REGISTRY_KEYS = [
+const INTERFACE_REGISTRY_KEYS = [
   'sidebarPages',
   'sidebarLayout',
   'pinPages',

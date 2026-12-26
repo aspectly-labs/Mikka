@@ -3,7 +3,6 @@ import type { EnterprisePrincipal } from './enterprise/principal'
 
 // Who caused an issue_versions row. Always decided on the server from the
 // verified session, MCP token or job that is running; never read from input.
-export { ACTIVITY_ACTOR_TYPES, type ActivityActorType } from './activity-actor-view'
 import type { ActivityActorType } from './activity-actor-view'
 export type ActivityActor = { actorType: ActivityActorType; actorId: string | null; sourceRunId?: string }
 

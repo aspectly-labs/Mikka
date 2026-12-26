@@ -1,5 +1,5 @@
 /** The "send back for changes" note (Figma F5/F6/M2). Pure so every transition is testable. */
-export type RejectPhase = 'closed' | 'editing' | 'submitting' | 'failed'
+type RejectPhase = 'closed' | 'editing' | 'submitting' | 'failed'
 export type RejectFlow = { phase: RejectPhase; note: string }
 export type RejectEvent =
   | { type: 'open' }

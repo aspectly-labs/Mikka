@@ -2,7 +2,7 @@ import { CloudServiceError } from './errors'
 import { isLoopbackHost } from '@/lib/env/hosts'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
-export const DEFAULT_CLOUD_URL = 'https://app.aspectlylabs.com/mikka/cloud'
+const DEFAULT_CLOUD_URL = 'https://app.aspectlylabs.com/mikka/cloud'
 /** Configuration is operator-owned; requests cannot supply a cloud endpoint. */
 export function cloudServiceUrl(env: EnvMap = runtimeEnv()): string {
   try {

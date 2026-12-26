@@ -8,7 +8,7 @@
 import { z } from 'zod'
 import { envTrimmed, envValue, runtimeEnv, type EnvMap } from './runtime.mjs'
 
-export { envTrimmed, envValue, runtimeEnv, type EnvMap }
+export { runtimeEnv, type EnvMap }
 
 const optionalNonEmpty = z.preprocess(
   value => (typeof value === 'string' && value.trim() ? value.trim() : undefined),
@@ -20,7 +20,7 @@ const optionalHttpUrl = z.preprocess(
   z.url({ protocol: /^https?$/ }).optional(),
 )
 
-export const serverEnvSchema = z.object({
+const serverEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).optional(),
   MIKKA_EDITION: z.preprocess(
     value => (typeof value === 'string' && value.trim() ? value.trim() : undefined),

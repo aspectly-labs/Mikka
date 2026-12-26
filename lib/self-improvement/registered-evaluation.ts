@@ -14,7 +14,7 @@ interface Dependencies {
   modelEvaluationEnabled?:boolean
 }
 const hash=(value:string)=>createHash('sha256').update(value).digest('hex')
-export interface RegisteredEvaluationProposal {id:string;issueId:string;evaluationId?:string}
+interface RegisteredEvaluationProposal {id:string;issueId:string;evaluationId?:string}
 export interface RegisteredAssessment extends SkillEffectAssessment {
   registeredBinding?:{evaluationId:string;instanceId:string;proposalId:string;issueId:string;candidateVersionId:string;sourceCommit:string}
 }

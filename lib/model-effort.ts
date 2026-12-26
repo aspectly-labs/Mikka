@@ -10,7 +10,7 @@ function familyOf(modelId: string): 'claude_code' | 'codex' {
 }
 
 /** The provider options that carry a reasoning effort: OpenAI's and an OpenAI-compatible route's `reasoningEffort`, Anthropic's `effort`. */
-export function effortProviderOptions(effort: ModelRoutingEffort): NonNullable<CallOptions['providerOptions']> {
+function effortProviderOptions(effort: ModelRoutingEffort): NonNullable<CallOptions['providerOptions']> {
   return { openai: { reasoningEffort: effort }, openaiCompatible: { reasoningEffort: effort }, anthropic: { effort } }
 }
 

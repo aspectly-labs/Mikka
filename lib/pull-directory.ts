@@ -3,13 +3,7 @@ import { withBasePath } from "./base-path";
 import type { IssuePullRequest } from "./issue-metadata";
 import { githubPullRequestKey } from "./issue-metadata";
 import type { ConversationDirectoryPage } from "./conversation-directory-input";
-import type { PullViewedFile } from "./pull-directory-detail-types";
-import {
-  pullFileViewedInput,
-  pullPageInput,
-  pullReviewInput,
-  pullThreadResolveInput,
-} from "./pull-directory-mutations";
+import { pullPageInput } from "./pull-directory-mutations";
 
 export type {
   PullAutoMergeRequest,
@@ -61,8 +55,6 @@ export {
   type PullThreadResolveResult,
 } from "./pull-directory-mutations";
 
-export type PullViewedFileState = PullViewedFile["state"];
-
 export const pullViews = ["open", "ready", "merged", "all"] as const;
 export const pullGroups = ["state", "repo", "author", "none"] as const;
 /** One vocabulary for the row's verdict, the group a row lands in and the state
@@ -103,19 +95,7 @@ export type PullDirectoryPage = {
   total: number;
 };
 
-/** Safe repository-relative file path (no leading slash, no backslash, no NUL, no traversal segments). */
-export const pullFilePathSchema = pullFileViewedInput.shape.path;
-
-/** GitHub GraphQL global node ID (e.g. PRRT_..., PR_..., IC_...). */
-export const githubNodeIdSchema = pullThreadResolveInput.shape.threadId;
-
-export const pullReviewEvents = ["APPROVE", "REQUEST_CHANGES", "COMMENT"] as const;
-
-/** One inline diff comment inside a submitted multi-comment review (supports GitHub `suggestion` fenced blocks). */
-export const pullReviewInlineCommentInput = pullReviewInput.shape.comments.unwrap().element;
-export type PullReviewInlineCommentInput = z.input<typeof pullReviewInlineCommentInput>;
-
-export const pullLifecycleActions = [
+const pullLifecycleActions = [
   "mark_ready",
   "convert_to_draft",
   "close",
@@ -308,7 +288,7 @@ export type SavedPullView = {
 };
 
 /** What a `pulls` saved view stores; read back leniently, so a field added later falls back to its default. */
-export const savedPullViewFilters = z.object({
+const savedPullViewFilters = z.object({
   filters: z.object({
     view: z.enum(pullViews).catch("open"),
     search: z.string().max(200).catch(""),
@@ -378,7 +358,7 @@ export function filterDirectoryPulls(
 
 /** Groups read in the order Capy shows them: what can ship now, then what is
  *  stuck, then what is simply in flight, then history. */
-export const pullGroupOrder: readonly PullState[] = [
+const pullGroupOrder: readonly PullState[] = [
   "ready",
   "attention",
   "pending",

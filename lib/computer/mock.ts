@@ -1,5 +1,5 @@
 // i18n-ignore-file: Sample data for the mock backend, standing in for what the real API returns.
-import type { ComputerEvent, ComputerState, SetupStep, SetupStepState, ViewerGrant, ViewerMode } from './types'
+import type { ComputerEvent, ComputerState, ViewerGrant, ViewerMode } from './types'
 
 /**
  * A stand-in for the cloud computer backend (#172) while it is being built,
@@ -68,14 +68,4 @@ export const mockComputer = {
     listeners.add(listener)
     return () => { listeners.delete(listener) }
   },
-}
-
-/** Plays the five setup steps the SSH install streams, one every ~1.2s. */
-export async function mockSetup(onStep: (step: SetupStep, state: SetupStepState) => void, signal: AbortSignal) {
-  for (const step of ['login', 'check', 'install', 'start', 'connect'] as const) {
-    onStep(step, 'active')
-    await pause(step === 'install' ? 2400 : 1200)
-    if (signal.aborted) return
-    onStep(step, 'done')
-  }
 }

@@ -13,6 +13,7 @@ import { stopRunsForPolicyChange } from '@/lib/run-policy-stop'
 import type { WorkVisibility } from '@mikka/protocol/work-visibility'
 import { DEFAULT_BOT_SHAPE } from '@/lib/bot-shapes'
 import { ActionFailureError } from '@/lib/action-error'
+import { causeFields } from '@mikka/protocol/coded-error'
 
 export class ComputerError extends Error {
   constructor(public status: number, message: string, options?: ErrorOptions) { super(message, options) }
@@ -121,8 +122,8 @@ export class ComputerStore {
         try {
           const tasks = await this.pool.query<{ id: string }>(`SELECT id FROM bot_subagents WHERE "workspaceId"=$1 AND status IN ('queued','running','needs_you')`, [workspaceId])
           for (const { id } of tasks.rows) wakeWorkflowSoon(wakeTokens.subagent(id))
-        } catch {
-          // boundary-fallback: post-commit subagent wake dispatch is advisory; their 2-minute re-check still enforces the committed denial
+        } catch (error) {
+          console.warn('[computer-policy] post-commit subagent wake dispatch failed', { causes: causeFields(error) })
         }
       }
       return { permission }

@@ -24,7 +24,6 @@ export const pollingRoots = [
   "deploy/",
 ];
 
-const web = "hooks/use-live-key.tsx";
 const daemon = "lib/device-gateway-notify.ts";
 const server = "lib/live/notify.ts";
 const db = (replaceWith, reason, hits) => ({
@@ -297,8 +296,6 @@ export const pollingAllowlist = {
     "自托管 cron 调度器替代 Cloudflare cron，不是数据轮询；复用已有 due-timer 和 15 分钟 safety sweep",
     1,
   ),
-  // Web: SWR polling that reads our database.
-  "lib/working-status.ts": db(web, "WORKING_POLL_MS backs the strip above: the account-wide activity feed cannot be driven by this group's live channel alone, so it polls only while someone works (0 when the feed is empty)", 1),
   // Server: loops that re-query our database.
   "lib/coordinator/group-turns.ts": db(
     server,

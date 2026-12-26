@@ -17,7 +17,7 @@ import type { DecisionAnswer, DecisionQuestion } from '@/lib/coordinator/decisio
 import { notificationSourceKind } from './provenance'
 
 /** Most facts one notification may add. */
-export const FACTS_PER_ITEM = 3
+const FACTS_PER_ITEM = 3
 /** A fact seen once is never more certain than this; repeats raise it. */
 export const FIRST_SIGHT_MAX = 0.6
 const CONFIDENCE_MAX = 0.95
@@ -25,17 +25,17 @@ const CONFIDENCE_MAX = 0.95
 const REPEAT_GAIN = 0.3
 /** Evidence and purchases kept per fact; older references drop off. */
 export const EVIDENCE_MAX = 20
-export const PURCHASES_MAX = 12
+const PURCHASES_MAX = 12
 const SUBJECT_MAX = 80
 const EXCERPT_MAX = 1500
 
 /** A fact not seen for this long is put to the Decision API: keep, lower or expire. */
-export const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+const STALE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 /** A "lower" answer multiplies the fact's confidence by this. */
-export const DECAY = 0.95
+const DECAY = 0.95
 /** Questions in one Decision API call, and calls per person per night; the rest wait for the next night. */
 export const CONSOLIDATION_QUESTIONS_PER_CALL = 40
-export const CONSOLIDATION_CALLS_MAX = 3
+const CONSOLIDATION_CALLS_MAX = 3
 
 /** Folds a subject for dedupe: NFKC, lower case, single spaces, no edge punctuation. */
 export function subjectKey(subject: string): string {
@@ -103,7 +103,7 @@ const factSchema = z.object({
   purchase: purchaseSchema.optional().catch(undefined),
 })
 
-export interface Purchase { merchant: string; items: string[]; amount: number | null; currency: string | null; date: string | null }
+interface Purchase { merchant: string; items: string[]; amount: number | null; currency: string | null; date: string | null }
 export type ExtractedFact = z.infer<typeof factSchema>
 
 /** The facts the model named, up to FACTS_PER_ITEM; anything unusable is left out. */
@@ -207,7 +207,7 @@ export interface StoredFact {
   userEdited: boolean
 }
 
-export interface FactUpdate {
+interface FactUpdate {
   id: string
   confidence?: number
   state?: UserFactState
@@ -224,7 +224,7 @@ export interface Consolidation {
 
 export interface ConsolidationOptions { now: Date; timeZone: string; locale: 'zh-CN' | 'en' }
 
-export type DecisionAnswers = ReadonlyMap<string, DecisionAnswer>
+type DecisionAnswers = ReadonlyMap<string, DecisionAnswer>
 /** One Decision API call for one person. Null when there is no usable answer; never throws. */
 export type ConsolidationDecider = (input: string, questions: DecisionQuestion[]) => Promise<DecisionAnswers | null>
 
@@ -393,7 +393,7 @@ export function consolidationInput(items: readonly ConsolidationItem[], now: Dat
 }
 
 /** What the answers change. An item without a valid answer changes nothing tonight. */
-export function applyConsolidationAnswers(items: readonly ConsolidationItem[], answers: DecisionAnswers | null): Consolidation {
+function applyConsolidationAnswers(items: readonly ConsolidationItem[], answers: DecisionAnswers | null): Consolidation {
   const updates: FactUpdate[] = []
   const patterns: FactInput[] = []
   for (const item of items) {

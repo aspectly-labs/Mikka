@@ -110,14 +110,13 @@ export async function checkBaseUrl(raw: string, env: Env = runtimeEnv(), resolve
     && url.protocol === 'http:' && isLoopbackHost(host)
   if (loopbackTest) return url.href.replace(/\/+$/, '')
   if (url.protocol !== 'https:') throw new WorkspaceError('apiKeyBaseUrlInvalid')
-  const addresses = isIP(host) ? [host] : await resolve(host)
+  let addresses: string[]
+  try { addresses = isIP(host) ? [host] : await resolve(host) }
+  catch (error) { throw new WorkspaceError('apiKeyBaseUrlInvalid', { cause: error }) }
   if (!addresses.length || addresses.some(isPrivateAddress)) throw new WorkspaceError('apiKeyBaseUrlInvalid')
   return url.href.replace(/\/+$/, '')
 }
-const defaultResolve = (host: string) => lookup(host, { all: true }).then(
-  rows => rows.map(row => row.address),
-  () => /* boundary-fallback: DNS resolution errors fail closed as no public addresses for checkBaseUrl SSRF guard */ [],
-)
+const defaultResolve = (host: string) => lookup(host, { all: true }).then(rows => rows.map(row => row.address))
 
 function discardResponseBody(response: Response): void {
   void response.body?.cancel().catch(() => { /* boundary-fallback: cancelling an unread HTTP response body is best-effort socket cleanup */ })
@@ -438,27 +437,24 @@ export async function updateApiKey(query: Query, ownerInput: string | ApiKeyOwne
   }
   if (endpointChanged) await stopRunsUsingApiKeys(query, { keyId: id })
   const customHeadersJson = nextCustomHeaders ? JSON.stringify(nextCustomHeaders) : null
+  let saved: Row | undefined
   if (parsed.apiKey !== undefined) {
     const sealed = sealApiKeySecret(parsed.apiKey, keyAad(id, row), env)
-    const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys
+    saved = (await query.query<Row>(`UPDATE model_api_keys
       SET name=$3,"baseUrl"=$4,protocol=$5,ciphertext=$6,iv=$7,"keyVersion"=$8,last4=$9,models=$10::jsonb,"modelsError"=$11,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$12')},"customHeaders"=$13::jsonb,daybreak=NULL,"updatedAt"=now()
       WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-    [id, where.value, nextName, nextBaseUrl, nextProtocol, sealed.ciphertext, sealed.iv, sealed.keyVersion, parsed.apiKey.slice(-4), JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])
-    if (!saved) throw new WorkspaceError('apiKeyNotFound')
-    return view(saved)
-  }
-  if (needsVerify) {
-    const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys
+    [id, where.value, nextName, nextBaseUrl, nextProtocol, sealed.ciphertext, sealed.iv, sealed.keyVersion, parsed.apiKey.slice(-4), JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])).rows[0]
+  } else if (needsVerify) {
+    saved = (await query.query<Row>(`UPDATE model_api_keys
       SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$8')},"customHeaders"=$9::jsonb,"updatedAt"=now()
       WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-    [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])
-    if (!saved) throw new WorkspaceError('apiKeyNotFound')
-    return view(saved)
+    [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, speedJson, customHeadersJson])).rows[0]
+  } else {
+    saved = (await query.query<Row>(`UPDATE model_api_keys
+      SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"customHeaders"=$8::jsonb,"updatedAt"=now()
+      WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
+    [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, customHeadersJson])).rows[0]
   }
-  const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys
-    SET name=$3,"baseUrl"=$4,protocol=$5,models=$6::jsonb,"modelsError"=$7,"customHeaders"=$8::jsonb,"updatedAt"=now()
-    WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-  [id, where.value, nextName, nextBaseUrl, nextProtocol, JSON.stringify(nextModels), nextModelsError, customHeadersJson])
   if (!saved) throw new WorkspaceError('apiKeyNotFound')
   return view(saved)
 }
@@ -478,23 +474,21 @@ export async function refreshApiKeyModels(query: Query, ownerInput: string | Api
   const env = options.env ?? runtimeEnv()
   const { row, apiKey } = await openKey(query, id, env)
   // A custom provider's host is checked again on every refetch: its name may now point at a private address (DNS rebinding).
-  const reachable = row.provider !== 'custom' || await checkBaseUrl(row.baseUrl!, env, options.resolve).then(
-    () => true,
-    // boundary-fallback: SSRF/DNS-rebinding check rejection records modelsError='unavailable' without contacting host
-    () => false,
-  )
-  const result: ApiKeyVerifyResult = reachable ? await verifyApiKey(modelsTarget(row), apiKey, options.fetch) : { ok: false, code: 'unavailable' }
+  let result: ApiKeyVerifyResult
+  try {
+    if (row.provider === 'custom') await checkBaseUrl(row.baseUrl!, env, options.resolve)
+    result = await verifyApiKey(modelsTarget(row), apiKey, options.fetch)
+  } catch (error) {
+    if (!(error instanceof WorkspaceError && error.code === 'apiKeyBaseUrlInvalid')) throw error
+    result = { ok: false, code: 'unavailable' }
+  }
   const models = result.ok ? (result.models.length || row.provider !== 'custom' ? result.models : row.models) : row.models
   const responsesApi = result.ok ? true : row.responsesApi
-  if (result.ok) {
-    const speedJson = speedModesJson(result.speedModes)
-    const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=NULL,"responsesApi"=$4,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$5')},"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-      [id, where.value, JSON.stringify(models), responsesApi, speedJson])
-    if (!saved) throw new WorkspaceError('apiKeyNotFound')
-    return view(saved)
-  }
-  const { rows: [saved] } = await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=$4,"responsesApi"=$5,"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
-    [id, where.value, JSON.stringify(models), result.code, responsesApi])
+  const { rows: [saved] } = result.ok
+    ? await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=NULL,"responsesApi"=$4,"modelSettings"=${SURGICAL_SPEED_MODES_SQL('$5')},"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
+      [id, where.value, JSON.stringify(models), responsesApi, speedModesJson(result.speedModes)])
+    : await query.query<Row>(`UPDATE model_api_keys SET models=$3::jsonb,"modelsError"=$4,"responsesApi"=$5,"updatedAt"=now() WHERE id=$1 AND ${where.column}=$2 RETURNING ${COLUMNS},${EXTRA_COLUMNS}`,
+      [id, where.value, JSON.stringify(models), result.code, responsesApi])
   if (!saved) throw new WorkspaceError('apiKeyNotFound')
   return view(saved)
 }

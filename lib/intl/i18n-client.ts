@@ -21,5 +21,5 @@ export {
   useTranslations,
 } from 'use-intl/react'
 
-export { createFormatter, createTranslator, hasLocale } from 'use-intl/core'
-export type { AppConfig, DateTimeFormatOptions, Messages, NamespaceKeys, NestedKeyOf } from 'use-intl/core'
+export { createFormatter } from 'use-intl/core'
+export type { DateTimeFormatOptions, Messages } from 'use-intl/core'

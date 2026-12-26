@@ -48,12 +48,6 @@ test('a nested handler answer throws a marker the dispatcher turns into HTTP', (
     'redirect is a 307 with its location',
   )
   assert.throws(
-    () => navigation.permanentRedirect('/moved'),
-    (error: unknown) => error instanceof navigation.NavigationResponse
-      && error.status === 308 && error.location === '/moved',
-    'permanentRedirect is a 308 with its location',
-  )
-  assert.throws(
     () => navigation.notFound(),
     (error: unknown) => error instanceof navigation.NavigationResponse
       && error.status === 404 && error.location === undefined,

@@ -6,12 +6,12 @@ import { labelSchema } from './issue-metadata'
 
 /** Who the new task is assigned to (Capy's Assignee): a workspace member, or one of the person's Bots. A Bot is
  * stored as the task's delegate (lib/issue-metadata.ts) and is woken with the assignment (lib/task-create-properties.ts, issueAssignedEvent in lib/coordinator-events.ts). */
-export const createAssigneeSchema = z.strictObject({ kind: z.enum(['user', 'bot']), id: z.string().min(1).max(128) })
+const createAssigneeSchema = z.strictObject({ kind: z.enum(['user', 'bot']), id: z.string().min(1).max(128) })
 export type CreateAssignee = z.infer<typeof createAssigneeSchema>
 
 /** Access (Capy's Everyone at <workspace> / Only specific people). `members` keeps the task private to its owner and
  * grants the listed active members content access through resource_access_grants. */
-export const createAccessSchema = z.discriminatedUnion('kind', [
+const createAccessSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('workspace') }),
   z.strictObject({ kind: z.literal('members'), memberIds: z.array(z.string().min(1).max(128)).max(200) }),
 ])

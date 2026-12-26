@@ -3,7 +3,7 @@ import { isDeviceOnline } from '@mikka/protocol/device';
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit';
 
 /** Why a Factory run cannot start on its assigned device. Frontend (#453) keys copy on these codes. */
-export const FACTORY_DISPATCH_FAILURE_REASONS = ['deviceOffline', 'deviceDisabled', 'harnessUnavailable', 'e2bKeyNotConfigured'] as const;
+const FACTORY_DISPATCH_FAILURE_REASONS = ['deviceOffline', 'deviceDisabled', 'harnessUnavailable', 'e2bKeyNotConfigured'] as const;
 export type FactoryDispatchFailureReason = (typeof FACTORY_DISPATCH_FAILURE_REASONS)[number];
 
 export interface FactoryDispatchDevice { id: string; name: string; enabled: boolean; lastSeenAt: Date | null; sessionOpenedAt: Date | null; sessionClosedAt: Date | null; harnesses: unknown; online?: boolean }
@@ -26,7 +26,7 @@ export function factoryDispatchFailureReason(device: FactoryDispatchDevice, harn
 }
 
 /** #453 clarification option: value 1-80, label 1-200, description <=300, action only for the cloud key link. */
-export interface FactoryClarificationOption { value: 'wait' | 'cloud'; label: string; description: string; action?: 'cloudKeySettings' }
+interface FactoryClarificationOption { value: 'wait' | 'cloud'; label: string; description: string; action?: 'cloudKeySettings' }
 export interface FactoryClarification { id: string; title: string; options: FactoryClarificationOption[]; multiple: false; allowCustom: false; task: string }
 
 /** Structured "wait or cloud" choice for a dispatch failure, in #453's question format. */
@@ -64,7 +64,7 @@ export interface FactoryDispatchStatus {
 /** The person's BYO E2B key presence. Never reads the platform key or the key value. */
 export type CloudKeyConfigured = (tx: PoolClient, userId: string) => Promise<boolean>;
 /** main has no BYO key store yet (#436/#438 unmerged), so nothing is configured. */
-export const noByoCloudKey: CloudKeyConfigured = async () => false;
+const noByoCloudKey: CloudKeyConfigured = async () => false;
 
 const taskRunSql = `SELECT t.id AS "taskId", t."botId", t."issueId", a."runId", r.status AS "runStatus", r."deviceId", ag.harness,
     d.id AS "dId", d.name, d.enabled, d."lastSeenAt", d."sessionOpenedAt", d."sessionClosedAt", d.harnesses

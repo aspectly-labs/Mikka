@@ -1,7 +1,7 @@
 /** Words a section answers to beyond its title, in any locale: what lives on
  * its page. Model subscriptions (ChatGPT / Claude and their quota) are on
  * Integrations for now; translated words come from `Settings.sections.<id>.keywords`. */
-export const SETTINGS_SECTION_KEYWORDS: Partial<Record<string, readonly string[]>> = {
+const SETTINGS_SECTION_KEYWORDS: Partial<Record<string, readonly string[]>> = {
   models: ['model subscriptions', 'subscription', 'quota', 'usage', 'ChatGPT', 'OpenAI', 'Codex', 'Claude', 'Anthropic'],
   connections: ['plugins', 'integrations', 'apps', 'MCP Servers', 'Custom MCP', 'MCP'],
 }

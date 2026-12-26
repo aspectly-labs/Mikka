@@ -30,10 +30,7 @@ export function cloudStartupDiagnosticCandidate(scope: Scope,
   if (!raw || raw.length > 4096) return false
   let parsed: unknown
   try { parsed = JSON.parse(raw) }
-  catch {
-    // boundary-fallback: malformed JSON in MIKKA_CLOUD_DIAGNOSTIC_WINDOW env var disables optional diagnostics
-    return false
-  }
+  catch (error) { if (error instanceof SyntaxError) return false; throw error }
   const selected = diagnosticWindow.safeParse(parsed)
   if (!selected.success) return false
   const window = selected.data, expiresAt = Date.parse(window.expiresAt), definition = scope.run.agentDefinition

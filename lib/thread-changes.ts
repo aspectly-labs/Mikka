@@ -4,12 +4,12 @@
  * `runCheckpoints`); this turns its text into files the tab draws in order.
  */
 
-export type DiffLineKind = 'context' | 'added' | 'removed'
+type DiffLineKind = 'context' | 'added' | 'removed'
 
-export interface DiffLine { kind: DiffLineKind; old: number | null; new: number | null; text: string }
+interface DiffLine { kind: DiffLineKind; old: number | null; new: number | null; text: string }
 
 /** A line, or a run of lines the diff left out between hunks, drawn as one 「N 行未修改」 row. */
-export type DiffBlock = { kind: 'line'; line: DiffLine } | { kind: 'unchanged'; count: number }
+type DiffBlock = { kind: 'line'; line: DiffLine } | { kind: 'unchanged'; count: number }
 
 export interface ChangedFile {
   path: string

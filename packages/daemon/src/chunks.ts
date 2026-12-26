@@ -5,13 +5,13 @@ import type { RepositoryGitTiming } from './repository-git-timing'
 import type { RunPublish, RunState, StopReason } from "@mikka/protocol"
 import type { PlanSection } from "@mikka/protocol/plan"
 import type { AvailableCommandsChunkData, SystemEventData } from "@mikka/protocol/slash-commands"
-import type { UIMessage, UIMessageChunk } from "ai"
+import type { UIMessageChunk } from "ai"
 import type { DaemonPreparationTiming, DaemonStartupTiming } from "./tracing"
 
 /** The stages a run goes through before its agent works, in order. */
 export type RunStage = "repository" | "worktree" | "agent_start"
 
-export type MikkaDataTypes = {
+type MikkaDataTypes = {
   /** A file the agent changed, path relative to the worktree root. */
   "file-change": { path: string; change: "added" | "modified" | "deleted" }
   /** Usage as reported by the harness; `source` says where it came from. */
@@ -76,7 +76,7 @@ export type RunChunk = UIMessageChunk<unknown, MikkaDataTypes> & {
 }
 
 /** How much of a tool's output the adapters keep: its end, where a command's result and errors are. */
-export const TOOL_OUTPUT_TAIL_CHARS = 4000
+const TOOL_OUTPUT_TAIL_CHARS = 4000
 
 /** A tool's output as the adapters store it: the end of the text, marked when the start was cut. */
 export function toolOutputTail(text: string): { text: string; truncated: boolean } {
@@ -91,7 +91,6 @@ export function runStageChunk(stage: RunStage, ms: number, ok: boolean, startupT
     ...(stage === "agent_start" && preparationTiming ? { preparationTiming } : {}),
     ...(stage === "repository" && repositoryTiming ? { repositoryTiming } : {}) } }
 }
-export type RunMessage = UIMessage<unknown, MikkaDataTypes>
 
 export function runStateChunk(
   state: RunState,

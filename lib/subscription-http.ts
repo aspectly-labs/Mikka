@@ -34,7 +34,7 @@ export interface SubscriptionHTTPDependencies {
 /** The refusal code a client may see. Worker codes are a fixed snake_case set
  * (packages/subscription-worker/errors.go); anything else stays generic. */
 
-export function refusalCode(error: unknown) {
+function refusalCode(error: unknown) {
   if (error instanceof SubscriptionRefusal) return error.code
   if (error instanceof WorkerRefusal && /^[a-z_]{1,64}$/.test(error.code)) return error.code
   return 'subscription_unavailable'
@@ -48,7 +48,9 @@ async function discardUnstarted(service: SubscriptionService, userId: string, co
     if (row.state === 'pending' || row.state === 'publication_pending' || row.state === 'connected') return
     await worker.call('disconnect', { revision: Number(row.epoch) })
     await service.repository.remove(userId, connectionId)
-  } catch { /* boundary-fallback: best-effort cleanup of failed oauthStart must not mask the primary refusal error */ }
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_discard_unstarted_failed', code: refusalCode(error) }))
+  }
 }
 export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
   return async (request: Request): Promise<Response> => {
@@ -158,11 +160,13 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
       if (watched && await moved()) await ownerSettingsChanged(watched.pool, watched.userId)
       const code = refusalCode(error)
       // Never the message, URL, state or body: those can carry provider or secret data.
-      try { (deps.log ?? console.warn)(JSON.stringify({ level: 'warn', msg: 'subscription_refused', action: refused.action ?? null, provider: refused.provider ?? null, code, error: error instanceof Error ? error.name : 'unknown' })) } catch { /* boundary-fallback: injected log sink or stdout failure must not replace the 409 refusal response */ }
+      ;(deps.log ?? console.warn)(JSON.stringify({ level: 'warn', msg: 'subscription_refused', action: refused.action ?? null, provider: refused.provider ?? null, code, error: error instanceof Error ? error.name : 'unknown' }))
       return Response.json({ error: code }, { status: 409, headers })
     }
   }
 }
+
+const EXPECTED_LIST_RESUME_CODES = new Set(['stale_operation', 'credential_busy', 'unsupported_operation'])
 
 export async function subscriptionList(request: Request, deps: SubscriptionHTTPDependencies) {
   const session = await deps.session(request)
@@ -181,12 +185,16 @@ export async function subscriptionList(request: Request, deps: SubscriptionHTTPD
     const rows = all.filter(row => !row.providerSubject || (subjects.has(`${row.provider}:${row.providerSubject}`) ? false : (subjects.add(`${row.provider}:${row.providerSubject}`), true)))
     // Current saved chat selections here, not historical bindings or active runs.
     // This optional projection never exposes another workspace or member's bots.
-    // boundary-fallback: optional bot-usage projection degrades to empty list so connection management stays available
-    const bots = await service.repository.connectionBots(session.userId, workspaceId).catch(() => [])
+    const bots = await service.repository.connectionBots(session.userId, workspaceId).catch(error => {
+      console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_connection_bots_failed', code: refusalCode(error) }))
+      return []
+    })
     // Listing needs custody only; sign-in needs the full runtime (connect). Offer
     // 连接 only when that runtime exists, or every click fails the same way.
     let signIn: SubscriptionService | null = null
-    try { signIn = deps.service(false) } catch { /* boundary-fallback: custody-only deployment omits OAuth runtime so list and remove still work */ }
+    try { signIn = deps.service(false) } catch (error) {
+      if (!(error instanceof SubscriptionRefusal && error.code === 'backend_unavailable')) throw error
+    }
     const connections = await Promise.all(rows.map(async row => {
       let activeAttempt: Record<string, unknown> | null = null
       if (row.state === 'pending' && (!session.tokenWorkspaceId || session.tokenWorkspaceId === row.workspaceId)) {
@@ -197,7 +205,11 @@ export async function subscriptionList(request: Request, deps: SubscriptionHTTPD
           // A concurrent start/reconnect can advance the row after this list
           // snapshot. Never mix its new ceremony into the previous revision.
           if (resumed.revision === Number(row.epoch)) activeAttempt = { ...resumed, connectionId: row.id }
-        } catch { /* boundary-fallback: oauthResume rejects for another session, unstarted, or expired attempt; leave activeAttempt null for explicit restart */ }
+        } catch (error) {
+          if (!(error instanceof WorkerRefusal && EXPECTED_LIST_RESUME_CODES.has(error.code))) {
+            console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_list_resume_failed', code: refusalCode(error) }))
+          }
+        }
       }
       return { id: row.id, provider: row.provider, state: row.state, revision: Number(row.epoch), account: accountLabel(row.accountLabel), paused: row.paused === true, lastErrorCode: row.lastErrorCode ?? null, activeAttempt, bots: bots.filter(bot => bot.connectionId === row.id && bot.workspaceId === workspaceId).map(({ id, name, color, shape, workspaceId }) => ({ id, name, color, shape, workspaceId })) }
     }))

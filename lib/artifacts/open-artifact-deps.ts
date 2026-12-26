@@ -27,7 +27,7 @@ export interface IndexedOpenArtifactRow {
   latestVersion: number
 }
 
-export interface LiveArtifactShareRow {
+interface LiveArtifactShareRow {
   id: string
   createdBy: string
   visibility: 'private' | 'workspace' | 'link'

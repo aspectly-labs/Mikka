@@ -21,22 +21,23 @@ import { captureE2BTaskWorkspace, portableTaskArchiveEnabled } from './e2b-task-
 import { prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
 import type { Actor } from './subagents'
 import {
-  isBoundThreadMachine, isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
+  cancelQuietly, isBoundThreadMachine, isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
   type BoundThreadMachine, type ParkThreadMachineResult, type ThreadMachineRecord,
 } from './machine-types'
 import {
+  COMPUTE_SECONDS_SQL,
   e2bSandboxOptions,
   releaseOwnedCloudflareTaskMachine,
+  revokeDeviceTokens,
+  THREAD_MACHINE_SQL,
   threadMachineArchiveProvider,
   type ThreadMachineFence,
-  type ThreadMachineSql,
-} from './thread-machine-shared'
+} from './thread-machines'
 import { reconcileCreatingSnapshot, takeThreadSnapshot } from './thread-machine-snapshots'
 
 type LockedParkRow = BoundThreadMachine & { workspaceReady: boolean; requiresNativeExit: boolean; reviewHeldUntil?: never }
 type LockedParkState = { reviewHeldUntil: number } | LockedParkRow | null
 type ParkIntent = { sandboxId: string; epoch: number; failures: number }
-type ParkQueries = Pick<ThreadMachineSql, 'lockParkRun' | 'activeReviewHold'>
 
 async function reservePortableArchive(client: PoolClient, actor: Actor, runId: string, machine: BoundThreadMachine & { workspaceReady: boolean }): Promise<{ scope: TaskWorkspaceArchiveScope; attemptId: string } | null> {
   if (!machine.workspaceReady || machine.lifecycle?.portableWorkspaceRestorePending
@@ -60,8 +61,7 @@ async function capturePortableArchive(pool: Pool, actor: Actor, runId: string, m
     : await captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, machine.sandboxId), runId, mask, signal)
   try { return await prepareTaskWorkspaceArchive(pool, scope, manifest, stream, signal) }
   finally {
-    // boundary-fallback: stream may already be consumed/errored during archive teardown
-    void stream.cancel().catch(() => undefined)
+    void cancelQuietly(stream)
     await dispose()
   }
 }
@@ -91,10 +91,9 @@ async function lockMachineForPark(
   actor: Actor,
   runId: string,
   expectedFence: ThreadMachineFence | undefined,
-  queries: ParkQueries,
   fenceOverride?: { epoch: number; sandboxId: string; operationId?: string },
 ): Promise<LockedParkState> {
-  const run = (await client.query(queries.lockParkRun, [runId, actor.userId])).rows[0]
+  const run = (await client.query(THREAD_MACHINE_SQL.lockParkRun, [runId, actor.userId])).rows[0]
   const machine = (await client.query<ThreadMachineRecord>(`SELECT "sandboxId","snapshotId","operationId","deviceId","issueId","repoId","computeSeconds","runningSince",state,epoch,"workerLeaseUntil",lifecycle,"snapshotState","snapshotOperationId","filesystemSnapshotId" FROM thread_machines
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
   const fence = fenceOverride ?? expectedFence
@@ -109,7 +108,7 @@ async function lockMachineForPark(
     .fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
   else if ((run?.status === 'succeeded' || run?.status === 'failed') && !run.stopRequestedAt && run.stopReason !== 'device_lost'
     && run.report?.safePoint?.session === 'exited') {
-    const held = (await client.query<{ until: Date | null }>(queries.activeReviewHold,
+    const held = (await client.query<{ until: Date | null }>(THREAD_MACHINE_SQL.activeReviewHold,
       [runId, actor.userId, actor.workspaceId, machine.sandboxId, machine.epoch, machine.operationId])).rows[0]?.until
     if (held) return { reviewHeldUntil: held.getTime() }
   }
@@ -148,15 +147,14 @@ async function recordParkFailure(client: PoolClient, runId: string, intent: Park
 async function commitParkedRow(client: PoolClient, runId: string, machine: LockedParkRow, intent: ParkIntent, existing: PoolClient | undefined) {
   // An already paused provider/row still needs token revocation after a lost
   // response. Both the run and machine stay locked through this commit.
-  const parked = await client.query(`UPDATE thread_machines SET state='paused',"lastActiveAt"=now(),
-    "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
+  const parked = await client.query(`UPDATE thread_machines SET state='paused',"lastActiveAt"=now(),${COMPUTE_SECONDS_SQL},
     "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
     lifecycle=lifecycle||jsonb_build_object('phase','paused','owner','run-recovery','failures',0,'pausedAt',COALESCE(lifecycle->'pausedAt',to_jsonb(floor(extract(epoch FROM clock_timestamp())*1000)::bigint)))
       ||CASE WHEN $4::boolean THEN '{"requiresNativeExit":true}'::jsonb ELSE '{}'::jsonb END,
     "lifecycleAt"=COALESCE(to_timestamp((${jsonbSafeDoubleSql('lifecycle', 'pausedAt')})/1000),now())+interval '7 days'
     WHERE "runId"=$1 AND "sandboxId"=$2 AND epoch=$3 AND state<>'ended' RETURNING "computeSeconds","lifecycleAt"`, [runId, intent.sandboxId, intent.epoch, machine.requiresNativeExit])
   if (parked.rowCount) taskActivityChanged(client, runId)
-  await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1', [machine.deviceId])
+  await revokeDeviceTokens(client, machine.deviceId)
   await runChanged(client, runId)
   armDueTimerAfterCommit(client, 'run-recovery')
   const reportPause = () => {
@@ -177,11 +175,10 @@ async function commitParkedRow(client: PoolClient, runId: string, machine: Locke
  * a resume mints new ones. A refused pause (503, the sandbox keeps running)
  * throws, and the lifecycle tries again on its next tick.
  */
-export async function parkThreadMachineImpl(
+export async function parkThreadMachine(
   pool: Pool,
   actor: Actor,
   runId: string,
-  queries: ParkQueries,
   pause: (sandboxId: string) => Promise<unknown> = sandboxId => withE2BErrors(actor.userId, false, async () => Sandbox.pause(sandboxId, { ...await e2bSandboxOptions(actor.userId, sandboxId), requestTimeoutMs: 15_000 })),
   // Connecting solely to fetch logs can resume an already paused machine.
   // Keep the uploaded run/checkpoint evidence and any previously saved tail.
@@ -194,7 +191,7 @@ export async function parkThreadMachineImpl(
   let archiveAttemptId: string | undefined
   let intent: ParkIntent | undefined
   const relockOrExit = async (fenceOverride?: { epoch: number; sandboxId: string; operationId?: string }): Promise<{ done: true; value: ParkThreadMachineResult } | { done: false; machine: LockedParkRow }> => {
-    const state = await lockMachineForPark(client, actor, runId, expectedFence, queries, fenceOverride)
+    const state = await lockMachineForPark(client, actor, runId, expectedFence, fenceOverride)
     if (!state) { if (!existing) await client.query('COMMIT'); return { done: true, value: undefined } }
     if ('reviewHeldUntil' in state && state.reviewHeldUntil !== undefined) {
       if (!existing) await client.query('COMMIT')
@@ -228,7 +225,7 @@ export async function parkThreadMachineImpl(
         // The image must never capture a live worker credential. Revoke this
         // stage's token before the snapshot exists; a resumed machine mints a
         // new one during registration. The parked write repeats it idempotently.
-        await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1', [machine.deviceId])
+        await revokeDeviceTokens(client, machine.deviceId)
         // Commit the intent before provider I/O, then recheck the same owner.
         // A crash after E2B pauses is reconciled by the durable timer.
         await client.query('COMMIT')

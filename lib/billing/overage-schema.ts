@@ -6,4 +6,3 @@ export const overageInputSchema = z.object({
   expectedRevision: z.number().int().nonnegative(),
 }).strict()
 
-export type OverageInput = z.infer<typeof overageInputSchema>

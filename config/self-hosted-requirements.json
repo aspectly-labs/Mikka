@@ -2105,13 +2105,6 @@
     "test": "lib/github/publication-webhook.db.test.ts",
     "suite": "test:run-publication-db"
   },
-  "lib/github/comment-mention.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Recognizes mentions on GitHub pull requests and returns delivery identities without retaining comment text. The caller may supply its configured GitHub App slug.",
-    "test": "lib/github/comment-mention.test.ts",
-    "suite": "test:github"
-  },
   "lib/github/publication-webhook.ts": {
     "mode": "operator-configured",
     "environment": [],
@@ -3246,7 +3239,7 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Adds the nullable chosen credits model to bot_model_choices; existing rows read as no choice.",
-    "test": "tests/main-thread-model.db.test.ts",
+    "test": "tests/bot-settings.db.test.ts",
     "suite": "test:bot-threads-db"
   },
   "drizzle/20261115204738_model_gateway_tokens.sql": {
@@ -3290,13 +3283,6 @@
     "behavior": "Agent profiles hold content only (instructions and skills), read from the installation database.",
     "test": "lib/factory/agent-profile.test.ts",
     "suite": "test:factory"
-  },
-  "lib/main-thread-model.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads a chat's runnable model from the installation database; dispatch never inherits it (every dispatch names its Agent).",
-    "test": "tests/main-thread-model.db.test.ts",
-    "suite": "test:bot-threads-db"
   },
   "lib/model-api-keys.ts": {
     "mode": "built-in",
@@ -4203,13 +4189,6 @@
     "behavior": "Pure Agent Profile mark glyphs, colours and thread-status-to-ProfileMarkState mapping; no network or credentials.",
     "test": "lib/factory/agent-profile.test.ts",
     "suite": "test:factory"
-  },
-  "lib/api-key-models-view.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Pure projection partitioning an API key’s discovered models into recognized and unrecognized entries with select-all state; no network or credentials.",
-    "test": "lib/api-key-models-view.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/computer/preview-transport.ts": {
     "mode": "operator-configured",

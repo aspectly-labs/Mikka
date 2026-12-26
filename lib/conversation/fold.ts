@@ -35,14 +35,14 @@ const time = (at: ChunkRow['at']) => typeof at === 'number' ? at : new Date(at).
  * The run a stored chunk belongs to: the row's own, else the run its id was scoped to. Rows from `chainChunks` carry
  * a scoped id on every chunk (lib/issue-run-conversation.ts), data and error chunks included.
  */
-export function chunkRun(row: ChunkRow): string | undefined {
+function chunkRun(row: ChunkRow): string | undefined {
   if (row.runId) return row.runId
   const id = row.chunk.toolCallId ?? row.chunk.id
   return typeof id === 'string' ? splitRunScoped(id)?.runId : undefined
 }
 
 /** The message id of a run's output. */
-export const runMessageId = (runId: string) => `run:${runId}`
+const runMessageId = (runId: string) => `run:${runId}`
 
 function normalize(runId: string, rows: readonly ChunkRow[]): Normalized {
   const scope = (id: unknown) => runId === '' ? String(id) : runScoped(runId, String(id))

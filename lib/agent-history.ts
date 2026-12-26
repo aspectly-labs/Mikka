@@ -90,7 +90,7 @@ export function chatPreview(text: string): string | null {
   return null
 }
 
-export type SavedAgentTurn = { id: string; prompt: string; completion: string; status: 'pending' | 'complete' | 'failed' | 'stopped'; error: string | null }
+type SavedAgentTurn = { id: string; prompt: string; completion: string; status: 'pending' | 'complete' | 'failed' | 'stopped'; error: string | null }
 /** Optional while clients and servers roll forward independently. The current GET
  * returns the selected owner's title even when it is outside the recent list. */
 export type AgentHistory = { sessions: SavedAgentSession[]; sessionId: string | null; selectedSession?: { id: string; title: string } | null; turns: SavedAgentTurn[] }

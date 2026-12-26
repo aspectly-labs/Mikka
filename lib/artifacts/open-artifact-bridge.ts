@@ -17,7 +17,6 @@ import {
   defaultOpenArtifactBridgeDeps,
   safeBridgeErrorCode,
   type IndexedOpenArtifactRow,
-  type LiveArtifactShareRow,
   type OpenArtifactBridgeDeps,
 } from './open-artifact-deps'
 import {
@@ -40,7 +39,6 @@ export {
   verifyOpenArtifactBridgeHttpRequest,
   verifyOpenArtifactBridgeSignature,
   type IndexedOpenArtifactRow,
-  type LiveArtifactShareRow,
   type OpenArtifactBridgeDeps,
   type VerifiedOpenArtifactBridgeRequest,
 }
@@ -49,7 +47,7 @@ export function syncOpenArtifactCatalog(input: Extract<OpenArtifactBridgeRequest
   return runOpenArtifactCatalogSync(input, artifactChanged)
 }
 
-export const OPEN_ARTIFACT_WAKE_TEXT_MAX = 4000
+const OPEN_ARTIFACT_WAKE_TEXT_MAX = 4000
 
 const SHARE_PREFIX = 'mks_'
 const PAT_BEARER_PATTERN = /^Bearer\s+mkp_/i
@@ -90,7 +88,7 @@ export function classifyOpenArtifactWake(
   return 'fenced_notice'
 }
 
-export function sanitizeArtifactWakeText(raw: string): string {
+function sanitizeArtifactWakeText(raw: string): string {
   return raw
     .replace(/<\/?artifact_comment\b[^>]*>/gi, '[removed tag]')
     .trim()

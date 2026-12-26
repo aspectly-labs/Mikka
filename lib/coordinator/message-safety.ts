@@ -20,7 +20,7 @@ export interface EventSource {
 /** 订阅额度用完后，自动改用 API Key: what the chat's notice line names (see quotaSwitchMessage). */
 export interface QuotaSwitchNotice { kind: 'quotaSwitch'; subscription: 'claude' | 'codex'; plan: string | null; keyProvider: string; keyName: string | null }
 /** 点数不足时改用: Mikka 默认 had no points, so this turn runs on `model` (see pointsSwitchMessage). */
-export interface PointsSwitchNotice { kind: 'pointsSwitch'; model: string }
+interface PointsSwitchNotice { kind: 'pointsSwitch'; model: string }
 export type SwitchNotice = QuotaSwitchNotice | PointsSwitchNotice
 interface EventProvenance { packet: string; eventKind: string; observedState: string | null; notice?: SwitchNotice }
 export type SourcedMessage = ModelMessage & { mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string; taskAgent?: TaskAgent } }
@@ -161,7 +161,7 @@ export function rescopeSummary(text: string, from: SummaryTrust, to: SummaryTrus
   if (!readSummary(text, from)) return null
   return JSON.stringify({ format: 'host_summary_v2', payload: JSON.parse(text).payload, signature: signature(JSON.parse(text).payload, to) })
 }
-export const SUMMARY_SOURCE_LIMIT = 32
+const SUMMARY_SOURCE_LIMIT = 32
 export function summaryMessage(summary: string, trust?: SummaryTrust): ModelMessage {
   // The complete ledger remains in the existing stored summary, while the
   // prompt projection is bounded. Omission is explicit, never completion.

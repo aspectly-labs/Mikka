@@ -7,7 +7,7 @@
  * when no bucket is configured.
  */
 export const AVATAR_MAX_BYTES = 200 * 1024
-export const AVATAR_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
+const AVATAR_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
 export type AvatarContentType = (typeof AVATAR_CONTENT_TYPES)[number]
 
 export function isAvatarContentType(value: string): value is AvatarContentType {

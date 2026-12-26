@@ -1,7 +1,7 @@
 import { withBasePath } from '../base-path'
-import { driveFileLinkUrl, driveVolumeUrl as url, type DriveLocation } from './location'
-export { driveFileLinkUrl, type DriveLocation } from './location'
-import { DRIVE_MAX_CHANGES, DRIVE_MAX_FILE_BYTES, isDrivePath, type DriveFileLinkDetails, type DriveFileLinkVisibility, type DriveManifestEntry, type DriveSkillCursor, type DriveSkillPage } from './contract'
+import { driveVolumeUrl as url, type DriveLocation } from './location'
+export { type DriveLocation } from './location'
+import { DRIVE_MAX_CHANGES, DRIVE_MAX_FILE_BYTES, isDrivePath, type DriveManifestEntry, type DriveSkillCursor, type DriveSkillPage } from './contract'
 import type { OrganizationDriveScopePage, OrganizationDriveVolume } from './organization-volumes'
 import type { DriveVolumeSummary } from './volumes'
 import type { DriveVersionSummary } from './store'
@@ -9,9 +9,9 @@ import type { DriveVersionSummary } from './store'
 export type DriveVolume = Omit<DriveVolumeSummary, 'createdAt' | 'updatedAt'> & { createdAt: string; updatedAt: string }
 export type DriveVersion = Omit<DriveVersionSummary, 'createdAt'> & { createdAt: string }
 export type DriveVolumePage = { volumes: DriveVolume[]; nextCursor: string | null }
-export type DriveHistoryPage = { versions: DriveVersion[]; nextCursor: string | null }
-export type DriveHead = { volume: DriveVolume; head: { headVersionId: string; headDigest: string; entries: DriveManifestEntry[] } }
-export type DriveVersionRead = { version: DriveVersion & { manifest: DriveManifestEntry[]; parentDigest?: string | null } }
+type DriveHistoryPage = { versions: DriveVersion[]; nextCursor: string | null }
+type DriveHead = { volume: DriveVolume; head: { headVersionId: string; headDigest: string; entries: DriveManifestEntry[] } }
+type DriveVersionRead = { version: DriveVersion & { manifest: DriveManifestEntry[]; parentDigest?: string | null } }
 export class DriveRequestError extends Error {
   readonly code: string
   readonly status?: number
@@ -49,24 +49,6 @@ async function request<T>(target: string, init: RequestInit = {}, send: typeof f
   }
   if (!body || typeof body !== 'object') throw new DriveRequestError('drive_unavailable', response.status)
   return body as T
-}
-
-export function readOwnDriveFileLink(location: DriveLocation, volumeId: string, path: string, send?: typeof fetch) {
-  return request<{ link: DriveFileLinkDetails | null }>(url(location, `/${encodeURIComponent(volumeId)}/shares`, { path }), {}, send)
-}
-
-export function createDriveFileLink(location: DriveLocation, volumeId: string, path: string, send?: typeof fetch) {
-  return request<{ link: DriveFileLinkDetails }>(url(location, `/${encodeURIComponent(volumeId)}/shares`),
-    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) }, send)
-}
-
-export function updateDriveFileLink(location: DriveLocation, volumeId: string, linkId: string, visibility: DriveFileLinkVisibility, send?: typeof fetch) {
-  return request<{ link: DriveFileLinkDetails }>(driveFileLinkUrl(location, volumeId, linkId),
-    { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ visibility }) }, send)
-}
-
-export function revokeDriveFileLink(location: DriveLocation, volumeId: string, linkId: string, send?: typeof fetch) {
-  return request<{ revoked: true }>(driveFileLinkUrl(location, volumeId, linkId), { method: 'DELETE' }, send)
 }
 
 export function readDriveSkills(location: DriveLocation, after?: DriveSkillCursor, send?: typeof fetch) {

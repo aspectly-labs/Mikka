@@ -13,7 +13,7 @@ const emailHeaders = new Set([
   "电子邮件", // i18n-ignore CSV header value
 ]);
 
-export type InvitationCsvErrorCode =
+type InvitationCsvErrorCode =
   | "emailRequired"
   | "tooManyEmails"
   | "invalidEmails"
@@ -24,7 +24,7 @@ export type InvitationCsvErrorCode =
   | "csvHeaderOnly"
   | "csvInvalidRows";
 
-export interface InvitationCsvErrorParams {
+interface InvitationCsvErrorParams {
   max?: number;
   count?: number;
   line?: number;

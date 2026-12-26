@@ -28,7 +28,7 @@ export type AccessLink = {
  * Membership is an input because the caller has already proved the tenant; a
  * shared link's "everyone" is exactly that tenant's active members.
  */
-export function readableAccounts(chain: readonly AccessLink[], members: readonly string[]): Set<string> {
+function readableAccounts(chain: readonly AccessLink[], members: readonly string[]): Set<string> {
   // Each link admits a bounded set, so their intersection lives inside the union.
   const universe = new Set<string>(members)
   for (const link of chain) {

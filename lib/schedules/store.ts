@@ -14,9 +14,9 @@ import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit'
 import { scheduleChatMessage } from './chat-result'
 import {
   AUTHORITY_LOST, COUNTED, MAX_ATTEMPTS, nextScheduleDue, SCHEDULE_DUE_SQL, SCHEDULE_LEASE_MS,
-  scheduledInbox, scheduleOperationId, UUID,
+  scheduledInbox, UUID,
   type AutomationSeams, type DispatchInput, type DispatchResult, type DispatchRun, type IssueReader,
-  type MessageGuard, type Occurrence, type RunNotice, type RunWhenInput,
+  type MessageGuard, type Occurrence, type RunNotice,
   type Schedule, type StoreHost, type WorkspaceAccess, type WorkspaceGuard,
 } from './store-types'
 import { listSchedules, scheduleHistory, scheduleUsage } from './store-queries'
@@ -28,9 +28,9 @@ import {
 } from './store-commands'
 
 export {
-  nextScheduleDue, SCHEDULE_DUE_SQL, SCHEDULE_LEASE_MS, scheduledInbox, scheduleOperationId,
-  type AutomationSeams, type DispatchInput, type DispatchResult, type DispatchRun, type IssueReader,
-  type MessageGuard, type Occurrence, type RunNotice, type RunWhenInput,
+  nextScheduleDue, SCHEDULE_DUE_SQL, SCHEDULE_LEASE_MS, scheduledInbox,
+  type AutomationSeams, type DispatchInput, type DispatchRun, type IssueReader,
+  type MessageGuard, type Occurrence, type RunNotice,
   type Schedule, type WorkspaceAccess, type WorkspaceGuard,
 }
 

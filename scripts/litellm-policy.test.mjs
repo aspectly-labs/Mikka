@@ -21,7 +21,7 @@ test('permits only the designated client, ordinary gateway methods, and account 
   assert.deepEqual(auditLiteLlmSource('lib/model-gateway/litellm-client.ts', `createOpenAI({ baseURL: url })`), [])
   assert.deepEqual(auditLiteLlmSource('lib/model-call.ts', `modelAdmission.gateway(scope, model)`), [])
   assert.deepEqual(auditLiteLlmSource('lib/model-call.ts', `import { GatewayError } from '@ai-sdk/gateway'`), [])
-  assert.deepEqual(auditLiteLlmSource('packages/daemon/src/quota/claude.ts', `const url = 'https://api.anthropic.com/api/oauth/usage'`), [])
+  assert.ok(auditLiteLlmSource('packages/daemon/src/quota/claude.ts', `const url = 'https://api.anthropic.com/api/oauth/usage'`).length)
   assert.ok(auditLiteLlmSource('packages/daemon/src/quota/claude.ts', `createAnthropic({})`).length)
 })
 

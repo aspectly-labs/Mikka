@@ -10,9 +10,9 @@ import { jsonbSafeUuidExprSql } from './primitives/jsonb-predicates'
  * with owner-only personal tasks, active workspace membership and no 100-row cap.
  * Pagination retains PostgreSQL microseconds; no hidden result scan window. */
 export const RELATION_DEPTH_LIMIT = 20
-export const SEARCH_LIMIT_DEFAULT = 20
-export const SEARCH_LIMIT_MAX = 50
-export const RELATION_KINDS = ['parent', 'child', 'related', 'blockedBy', 'blocks', 'duplicate'] as const
+const SEARCH_LIMIT_DEFAULT = 20
+const SEARCH_LIMIT_MAX = 50
+const RELATION_KINDS = ['parent', 'child', 'related', 'blockedBy', 'blocks', 'duplicate'] as const
 export type RelationKind = typeof RELATION_KINDS[number]
 
 /** A drizzle database or transaction; the DB tests pass a transaction they roll back. */
@@ -136,7 +136,7 @@ export function relationClosureQuery(id: string, ownerId: string, direction: 'de
     select id, max(depth)::int as depth from walk where depth > 0 group by id`
 }
 
-export async function relationClosure(db: Db, id: string, ownerId: string, direction: 'descendants' | 'ancestors', visibility: SQL = sql`false`) {
+async function relationClosure(db: Db, id: string, ownerId: string, direction: 'descendants' | 'ancestors', visibility: SQL = sql`false`) {
   const result = await db.execute<{ id: string; depth: number }>(relationClosureQuery(id, ownerId, direction, visibility))
   const rows = result.rows
   return { ids: rows.filter(row => row.depth <= RELATION_DEPTH_LIMIT).map(row => row.id), truncated: rows.some(row => row.depth > RELATION_DEPTH_LIMIT) }
@@ -163,7 +163,7 @@ export function escapeLike(text: string) {
   return text.replace(/[\\%_]/g, match => '\\' + match)
 }
 
-export function searchCondition(query: SearchQuery): SQL | undefined {
+function searchCondition(query: SearchQuery): SQL | undefined {
   // Number and substring lookups have dedicated expression / pg_trgm indexes.
   if (query.kind === 'number') return sql`(${meta}->>'number') = ${String(query.number)}`
   if (query.kind === 'identifier') return sql`(${issues.issuedIdentifier}=${query.identifier} OR EXISTS (
@@ -181,7 +181,7 @@ export type SearchRow = { id: string; ownerId: string; ownerName: string | null;
 type SearchTransportRow = [string, string, string | null, 'personal' | 'workspace', string, string, string, number, string, Metadata | null, string | null]
 
 /** One page of already-authorized rows; visibility is part of SQL before LIMIT. */
-export async function fetchCandidates(db: Db, input: { userId: string; visibility: SQL; excludedIds: string[]; query: SearchQuery; cursor: { updatedAt: string; id: string } | null; limit: number; visibilityExcludesDeleted?: boolean }) {
+async function fetchCandidates(db: Db, input: { userId: string; visibility: SQL; excludedIds: string[]; query: SearchQuery; cursor: { updatedAt: string; id: string } | null; limit: number; visibilityExcludesDeleted?: boolean }) {
   // A single transport row avoids repeating the row/column protocol overhead.
   // Authorization and the full-precision ordering still happen before LIMIT.
   // The UTC microsecond cursor also carries the public timestamp; send it once.

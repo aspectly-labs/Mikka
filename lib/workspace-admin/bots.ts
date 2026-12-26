@@ -121,7 +121,7 @@ export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotVi
   }))
 }
 
-export interface BotThreadView {
+interface BotThreadView {
   /** Opaque row/cursor key (`t_` + 32 hex, see botThreadPublicId). Never contains an issue or user id. */
   threadId: string
   /** Who started the thread (first run's user). Shown to any workspace member, even when title is null. */

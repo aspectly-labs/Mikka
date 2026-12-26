@@ -33,7 +33,6 @@ import { runDiagnosticsEnabled, runRuntimeTimings } from './run-runtime-timing'
 import { startCliTimingCollector } from './official-cli-timing'
 import { hostedBinaries } from './hosted-binaries'
 import { stopGroup } from './process-group'
-export { hostedBinaries } from './hosted-binaries'
 
 const computerProxy = fileURLToPath(new URL('./computer/proxy.mjs', import.meta.url))
 type Detail = UserErrorDetail<'subscription_hosted_runtime_unavailable'>

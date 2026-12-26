@@ -2743,51 +2743,6 @@
       "sourceHash": "1d105a1bb862cf3715a95bfabcfe985b6f4ad638478945097d5b6ecf9cb427b0"
     },
     {
-      "path": "/mikka/api/projects/[projectId]/map",
-      "template": "/api/projects/[projectId]/map",
-      "source": "app/api/projects/[projectId]/map/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "7cc09382b0b7bb9388e91e48386143f2df6c66d02a19c95a0736bf1414c9b928"
-    },
-    {
-      "path": "/mikka/api/projects/[projectId]/map/nodes/[nodeId]",
-      "template": "/api/projects/[projectId]/map/nodes/[nodeId]",
-      "source": "app/api/projects/[projectId]/map/nodes/[nodeId]/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "74e72b922c22f4cbe78ed0ef233610633145c1e1a3af866d28cc8e50cab287dc"
-    },
-    {
-      "path": "/mikka/api/projects/[projectId]/map/overview",
-      "template": "/api/projects/[projectId]/map/overview",
-      "source": "app/api/projects/[projectId]/map/overview/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "f81d42cf17ac64f46611ad6dd6bc41743d218fd84c357dc0b767de148fe21490"
-    },
-    {
-      "path": "/mikka/api/projects/[projectId]/map/path",
-      "template": "/api/projects/[projectId]/map/path",
-      "source": "app/api/projects/[projectId]/map/path/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "825063351b4bdf16af35600a1fa1c574b294a1d47aab458484f5214afd772f50"
-    },
-    {
-      "path": "/mikka/api/projects/[projectId]/map/sources/[sourceRef]",
-      "template": "/api/projects/[projectId]/map/sources/[sourceRef]",
-      "source": "app/api/projects/[projectId]/map/sources/[sourceRef]/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "80f8e4f45c7bdc21a3fa951c102b312fe35cbe03d34a75c7e25647facdd9fe45"
-    },
-    {
       "path": "/mikka/api/rpc",
       "template": "/api/rpc",
       "source": "apps/api/routes/browser-rpc.ts",

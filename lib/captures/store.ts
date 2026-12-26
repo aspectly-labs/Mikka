@@ -84,20 +84,18 @@ async function writableSaveCapture(owner: CaptureOwner, input: { bytes: Uint8Arr
 
 // --- Daemon uploads -----------------------------------------------------------
 
+async function deleteCaptureObject(key: string, context: string, signal?: AbortSignal) {
+  try { await deleteArtifactObject(key, signal) }
+  catch (error) { console.warn(`[capture ${context}] object cleanup failed`, { causes: causeFields(error) }) }
+}
+
 /** Drops the run's announced uploads that never completed, and their objects. */
 async function dropStaleUploads(owner: CaptureOwner) {
   const stale = await db.update(runCaptures).set({ status: 'failed', error: 'Upload not completed in time', inlineContent: null, updatedAt: new Date() })
     .where(and(eq(runCaptures.runId, owner.runId), eq(runCaptures.userId, owner.userId), eq(runCaptures.status, 'uploading'), lt(runCaptures.expiresAt, new Date())))
     .returning({ storageKey: runCaptures.storageKey })
   if (artifactStorage() === 'r2') {
-    for (const row of stale) {
-      if (row.storageKey) {
-        await deleteArtifactObject(row.storageKey).catch(() => {
-          // boundary-fallback: best-effort R2 delete of expired staging object; bucket lifecycle handles retries
-          return undefined
-        })
-      }
-    }
+    for (const row of stale) if (row.storageKey) await deleteCaptureObject(row.storageKey, 'stale upload')
   }
 }
 
@@ -211,12 +209,7 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   const failUpload = async (problem: string): Promise<CaptureView | CaptureError> => {
     const failed = await db.update(runCaptures).set({ status: 'failed', error: problem, inlineContent: null, updatedAt: new Date() })
       .where(and(eq(runCaptures.id, row.id), eq(runCaptures.status, 'uploading'))).returning({ id: runCaptures.id })
-    if (storage === 'r2' && failed.length) {
-      await deleteArtifactObject(stagingKey).catch(() => {
-        // boundary-fallback: best-effort R2 delete of rejected staging object; bucket lifecycle handles retries
-        return undefined
-      })
-    }
+    if (storage === 'r2' && failed.length) await deleteCaptureObject(stagingKey, 'rejected upload')
     if (!failed.length) {
       const winner = await readyUpload()
       if (winner) return captureView(winner)
@@ -264,10 +257,7 @@ async function writableCompleteUpload(owner: CaptureOwner, captureId: string): P
   if (storage === 'r2') {
     // The upload URL may still recreate its staging object until it expires.
     // Its eventual cleanup requires an object-storage lifecycle rule.
-    await deleteArtifactObject(ready ? stagingKey : verifiedKey).catch(() => {
-      // boundary-fallback: best-effort R2 staging or loser cleanup after commit; bucket lifecycle handles retries
-      return undefined
-    })
+    await deleteCaptureObject(ready ? stagingKey : verifiedKey, 'committed upload')
   }
   if (ready) { taskActivityChanged(db, owner.runId); return captureView(ready) }
   const winner = await readyUpload()
@@ -318,16 +308,11 @@ async function writableFinishRecording(row: Row, input: FinishedRecording, signa
   if (problem) { await failRecording(row.id, problem); return { error: 'invalid', message: problem } }
   // Concurrent finalizers cannot overwrite the winner's immutable file.
   const fileId = crypto.randomUUID()
-  const cleanup = async () => {
-    // An interrupted PUT may already have stored this unique object. Cleanup
-    // gets its own short budget so failure can still commit before DB expiry.
-    if (artifactStorage() === 'r2') {
-      await deleteArtifactObject(storageKey(row, fileId, 'video/mp4'), AbortSignal.timeout(5_000)).catch(() => {
-        // boundary-fallback: best-effort R2 orphan cleanup on failed recording must not mask original error
-        return undefined
-      })
-    }
-  }
+  // An interrupted PUT may already have stored this unique object. Cleanup
+  // gets its own short budget so failure can still commit before DB expiry.
+  const cleanup = () => artifactStorage() === 'r2'
+    ? deleteCaptureObject(storageKey(row, fileId, 'video/mp4'), 'recording orphan', AbortSignal.timeout(5_000))
+    : Promise.resolve()
   let ready: Row | null
   try {
     const file = await place(row, fileId, input.bytes, 'video/mp4', signal)
