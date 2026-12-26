@@ -54,7 +54,7 @@ export function providerCompletion(run: Run, completion: RunCompleteRequest): Ru
   if (!run.stopRequestedAt && parsed.success && completion.stopReason === 'provider_failure') return completion
   // New preference-aware subscription runs use the same ordered fallback for
   // quota exhaustion. Historical runs retain their existing quota behavior.
-  if (!run.stopRequestedAt && completion.stopReason === 'quota_exhausted' && run.agentDefinition?.modelDispatch && run.agentDefinition.subscription)
+  if (run.issueId && !run.stopRequestedAt && completion.stopReason === 'quota_exhausted' && run.agentDefinition?.modelDispatch && run.agentDefinition.subscription)
     return { ...completion, stopReason: 'provider_failure', report: { ...(completion.report ?? emptyRunReport()),
       providerFailure: { kind: 'balance', retryable: false, code: 'insufficient_quota' } } }
   const report = completion.report ? { ...completion.report } : undefined

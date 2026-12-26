@@ -1,7 +1,6 @@
 import type { PoolClient } from 'pg'
-import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
-import { liveGatewayConfig, type LiveScope } from './scope'
+import { publishLiveTargets } from './publish'
+import type { LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
 
@@ -23,14 +22,9 @@ export async function coordinatorSessionScope(database: Database, workspaceDatab
 /** Register on the actual outer transaction, including Drizzle savepoints.
  * No scope read or network request extends the business transaction. */
 export async function coordinatorSessionChanged(executor: object, ownerId: string, botId: string | null) {
-  if (!botId || !liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterDatabaseCommit(executor, `coordinator_session:${ownerId}:${botId}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const scope = await coordinatorSessionScope(pool, workspacePool, ownerId, botId)
-      if (scope) await sendLiveInvalidations(scope, [{ kind: 'coordinator_session', id: botId }])
-    })
-  }))
+  if (!botId) return
+  return publishLiveTargets(executor, `coordinator_session:${ownerId}:${botId}`, async (database, workspace) => {
+    const scope = await coordinatorSessionScope(database, workspace, ownerId, botId)
+    return scope ? [{ scope, events: [{ kind: 'coordinator_session', id: botId }] }] : []
+  })
 }

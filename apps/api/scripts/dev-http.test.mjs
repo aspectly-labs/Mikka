@@ -41,7 +41,7 @@ test('the real Vite base middleware preserves the bare application mount and its
             })
           },
         },
-        developmentPages({ root, origin: 'http://127.0.0.1' }),
+        developmentPages({ origin: 'http://127.0.0.1' }),
       ],
     })
     await server.listen()

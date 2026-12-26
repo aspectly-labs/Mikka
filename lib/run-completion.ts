@@ -17,6 +17,7 @@ import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged, threadChanged } from './live/panels'
 import { issueRelationsChanged } from './live/issue-detail'
 import { hasGoalCompletionReceipt } from './thread-goal-completion'
+import { standaloneRunBound } from './tenant-data/thread-bindings'
 
 const LIVE_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
 type Issue = typeof issues.$inferSelect
@@ -75,7 +76,8 @@ async function completeRunTransaction(userId: string, hint: { id: string; issueI
       const { stopReason, report } = input
       if (!await hasGoalCompletionReceipt(tx, run.run, stopReason)) return null
       let status: RunStatus = runStateForStop(stopReason)
-      if (stopReason === 'submitted' && report?.verify.status !== 'passed' && run.run.kind !== 'plan') status = report?.verify.status === 'failed' ? 'failed' : 'stopped'
+      if (stopReason === 'submitted' && report?.verify.status !== 'passed' && run.run.kind !== 'plan' &&
+        !await submittedStandalone(client, run.run, report)) status = report?.verify.status === 'failed' ? 'failed' : 'stopped'
       const [ended] = await tx.update(agentRuns).set({ status, pauseReason: null, resumeStatus: null, stopReason, report: report ?? null,
         failureDetails: completionFailureDetails(input, hint.id, { status, stopRequested: Boolean(run.run.stopRequestedAt), sensitiveText: [run.run.prompt, run.run.agentDefinition?.instructions ?? ''] }), finishedAt: new Date(), updatedAt: new Date() })
         .where(and(eq(agentRuns.id, hint.id), inArray(agentRuns.status, [...LIVE_STATUSES]), isNull(agentRuns.deletedAt))).returning({ id: agentRuns.id })
@@ -100,6 +102,13 @@ async function completeRunTransaction(userId: string, hint: { id: string; issueI
       return { userId: run.run.userId, review: review ? { id: review.id, scopeVersion: review.scopeVersion } : null }
     }))
   } finally { client.release() }
+}
+
+/** A standalone worker can submit without a Task build. A detached Task,
+ * missing report or failed verification never qualifies. */
+export async function submittedStandalone(client: Parameters<typeof standaloneRunBound>[0], run: typeof agentRuns.$inferSelect, report: RunCompleteRequest['report']) {
+  return !run.issueId && !!run.threadId && !!run.workspaceId && report?.verify.status === 'not_run' &&
+    await standaloneRunBound(client, run.userId, run.workspaceId, run.id) === run.threadId
 }
 
 /** Scheduling is guarded after commit as well: retirement may happen between

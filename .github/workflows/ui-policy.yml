@@ -250,7 +250,7 @@ jobs:
         if: always()
       - run: pnpm --filter @mikka/protocol typecheck
 
-      - name: Audit business UI composition
+      - name: Audit entity contracts, client actions, polling and error causes
         run: pnpm --silent lint:ui --json > ui-audit.json
       - name: Show audit summary
         if: always()
@@ -259,7 +259,7 @@ jobs:
             import fs from "node:fs";
             if (fs.existsSync("ui-audit.json")) {
               const audit = JSON.parse(fs.readFileSync("ui-audit.json", "utf8"));
-              const summary = `## Strict UI policy\n\n${audit.files} business files style-scanned; ${audit.interactionFiles} files interaction-scanned (including business blocks); ${audit.errors} errors. ${audit.libraryFiles} component-library files excluded from style checks only. No upstream source verification.\n\n` + Object.entries(audit.counts).map(([rule, count]) => `- ${rule}: ${count}`).join("\n") + "\n";
+              const summary = `## Strict UI policy\n\nChecked ${audit.files} files for entity ownership and ${audit.clientInteractionFiles} client files for action bindings. Total errors including polling and error causes: ${audit.errors}.\n\n` + Object.entries(audit.counts).map(([rule, count]) => `- ${rule}: ${count}`).join("\n") + "\n";
               console.log(summary);
               fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
             }

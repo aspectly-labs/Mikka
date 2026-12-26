@@ -8,7 +8,7 @@ import { officialUiSkip } from '../../../scripts/official-ui-requirement.mjs'
 import { applicationPlugin, repository } from './application-plugin.mjs'
 
 /** The official UI checkout this test process builds with (MIKKA_UI_OVERLAY_DIR), or none. A test that needs the real
- * interface skips without it; mikka-hosted-ui's CI runs these tests with its checkout mounted (scripts/core-ui.test.mjs). */
+ * interface skips without it; paired CI runs with the pinned Mikka-frontend checkout. */
 export const officialUi = uiOverlay(repository)
 export const needsOfficialUi = officialUiSkip(officialUi.dir, 'MIKKA_UI_OVERLAY_DIR')
 
@@ -19,7 +19,7 @@ export async function uiFixture(files = {}) {
   await mkdir(join(repository, '.cache/fixtures'), { recursive: true })
   const dir = await mkdtemp(join(repository, '.cache/fixtures/ui-checkout-'))
   const defaults = Object.fromEntries(Object.values(OVERLAY_APPLICATION).map(path => [path, path.endsWith('.css') ? '' : 'export {}']))
-  for (const [path, source] of Object.entries({ ...defaults, 'core/renderer/installed-startup.ts': 'export {}', ...files })) {
+  for (const [path, source] of Object.entries({ ...defaults, ...files })) {
     if (source === null) continue
     await mkdir(dirname(join(dir, path)), { recursive: true })
     await writeFile(join(dir, path), source)
@@ -38,7 +38,7 @@ export async function compileApplication(source, target = 'web', external = [], 
       configFile: false, root: repository, publicDir: false, envDir: false, envPrefix: [], logLevel: 'silent',
       plugins: [plugin],
       define: { 'process.env.NODE_ENV': '"production"', 'process.env.MIKKA_BASE_PATH': '"/mikka"', 'process.env': '{}' },
-      build: { write: false, minify: false, target: 'es2023', rolldownOptions: { input: entry, external, preserveEntrySignatures: 'strict' } },
+      build: { write: false, minify: false, target: 'es2023', rolldownOptions: { input: entry, external, preserveEntrySignatures: 'strict', output: { codeSplitting: false } } },
     })
     const entryChunk = output.output.find(chunk => chunk.type === 'chunk' && chunk.isEntry)
     assert.ok(entryChunk)

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { publishedActions } from '@mikka/protocol/renderer-actions'
 import { chromium } from '@playwright/test'
 import { acquireTestAccounts, auditEvidence } from '../../../scripts/test-accounts/session.mjs'
 import { loadEnvironment } from '../../../scripts/test-accounts/environment.mjs'
@@ -13,16 +14,15 @@ import { createParityFixtures } from './parity-fixtures.mjs'
 import { compareImages, screenshot } from './parity-images.mjs'
 import { createCaptureClock, installCaptureClock } from './parity-clock.mjs'
 import { launchElectron } from './electron-launch.mjs'
-import { waitForBundledSession } from './bundled-session.mjs'
+import { seedHostedAccount, signInBundledAccount } from './bundled-sign-in.mjs'
 import { closeElectron, stopLocalDaemons } from './native-cleanup.mjs'
 import { captureNativeResources } from './native-resources.mjs'
 import { captureGeneratedWorkspaceName } from './generated-workspace-name.mjs'
 import { assertNativeViewport, assertViewportPng, setNativeViewport } from './native-viewport.mjs'
 import { authDiagnosticRoute, nativeDiagnosticFailure, readNativeAuthDiagnostics, startNativeAuthDiagnostics, stopNativeAuthDiagnostics } from './native-auth-diagnostics.mjs'
-import { observeReads, pageReadRequirements, pageReady, readActionIds, selectParityWorkspace } from './parity-page-ready.mjs'
-import { settingsReadRequirements, settingsReady } from './parity-settings-ready.mjs'
+import { observeReads, offlineReady, pageReadRequirements, pageReady, selectParityWorkspace } from './parity-page-ready.mjs'
+import { isolatedCatalogScenario, settingsReadRequirements, settingsReady, settingsSections } from './parity-settings-ready.mjs'
 import { waitForNativeDevice } from './native-device-ready.mjs'
-import { continueInSystemBrowser } from './browser-handoff.mjs'
 
 // A real production backend and one leased dataset serve both modes. These
 // screenshots exercise application routes, components and RPCs; there are no
@@ -31,21 +31,30 @@ const root = fileURLToPath(new URL('../../..', import.meta.url))
 const environment = await loadEnvironment()
 const mode = process.env.MIKKA_DESKTOP_PARITY_MODE ?? 'desktop'
 assert.ok(['desktop', 'web-capture'].includes(mode), 'Unknown parity mode')
-const output = resolve(process.env.MIKKA_DESKTOP_EVIDENCE ?? '.cache/desktop-evidence', 'parity')
+const isolatedCatalog = isolatedCatalogScenario(process.argv.slice(2), environment, mode, process.env)
+const output = resolve(process.env.MIKKA_DESKTOP_EVIDENCE ?? '.cache/desktop-evidence',
+  isolatedCatalog ? 'parity-isolated-no-skills-identity' : 'parity')
 const started = Date.now()
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
-const messages = JSON.parse(await readFile(join(root, 'messages/en.json'), 'utf8'))
-const initialWorkspaceMenuNames = [messages.Nav.workspaceMenu, JSON.parse(await readFile(join(root, 'messages/zh-CN.json'), 'utf8')).Nav.workspaceMenu]
-const actionIds = await readActionIds(resolve(process.env.MIKKA_TEST_APP_DIR ?? process.cwd()))
+const manifest = resolve(process.env.MIKKA_TEST_APP_DIR ?? process.cwd(), '.output/public/mikka/renderer-manifest.json')
+const actions = publishedActions(JSON.parse(await readFile(manifest, 'utf8')))
+const harness = createHash('sha256')
+for (const file of [
+  'parity', 'parity-fixtures', 'generated-workspace-name', 'parity-images', 'parity-clock',
+  'native-viewport', 'native-auth-diagnostics', 'parity-reader-defaults', 'parity-reads', 'parity-page-ready',
+  'parity-settings-ready', 'native-device-ready', 'native-document', 'bundled-sign-in', 'bundled-session',
+  'browser-handoff', '../../../scripts/acceptance/read-action-transport',
+]) harness.update(await readFile(new URL(file + '.mjs', import.meta.url)))
 const report = {
+  ...(isolatedCatalog && { scenario: 'isolated-no-skills-identity' }),
   version: 1, mode, appRevision: environment.deploymentSha, harnessRevision: revision,
-  harnessSha256: createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).update(await readFile(new URL('./parity-fixtures.mjs', import.meta.url))).update(await readFile(new URL('./generated-workspace-name.mjs', import.meta.url))).update(await readFile(new URL('./parity-images.mjs', import.meta.url))).update(await readFile(new URL('./parity-clock.mjs', import.meta.url))).update(await readFile(new URL('./native-viewport.mjs', import.meta.url))).update(await readFile(new URL('./native-auth-diagnostics.mjs', import.meta.url))).update(await readFile(new URL('./parity-reader-defaults.mjs', import.meta.url))).update(await readFile(new URL('./parity-page-ready.mjs', import.meta.url))).update(await readFile(new URL('./parity-settings-ready.mjs', import.meta.url))).update(await readFile(new URL('./native-device-ready.mjs', import.meta.url))).update(await readFile(new URL('./native-document.mjs', import.meta.url))).update(await readFile(new URL('../../../scripts/acceptance/read-action-transport.mjs', import.meta.url))).digest('hex'),
+  harnessSha256: harness.digest('hex'),
   environmentId: environment.id, database: environment.database.name, origin: environment.origin,
   viewport: { width: 1440, height: 900 }, colorThreshold: 0, maximumChangedRatio: 0.001,
   timeZone: 'UTC',
   captureClock: createCaptureClock(started, process.env.MIKKA_DESKTOP_CAPTURE_TIME),
   nativeViewports: [],
-  themes: ['light', 'dark'], masksAllowed: ['avatars', 'timestamps'], excludedDesktopOnly: ['data-desktop-only: server row, Settings › 服务器'], startedAt: new Date(started).toISOString(), screens: [],
+  themes: ['light', 'dark'], masksAllowed: ['timestamps'], excludedDesktopOnly: [], startedAt: new Date(started).toISOString(), screens: [],
 }
 await mkdir(output, { recursive: true })
 let scope
@@ -87,8 +96,7 @@ async function launch(mode) {
   // Initial hosted navigation may still be redirecting to sign-in after the
   // first DOMContentLoaded. Wait for the real anonymous or signed-in surface
   // before reading its viewport; keep all dimension assertions unchanged.
-  let initialSurface = page.locator('input[type="email"]')
-  for (const name of initialWorkspaceMenuNames) initialSurface = initialSurface.or(page.getByRole('button', { name, exact: true }))
+  const initialSurface = page.locator('input[type="email"]').or(page.getByRole('button', { name: '切换工作区', exact: true }))
   await initialSurface.first().waitFor()
   const base = mode === 'bundled' ? 'mikka://app/mikka' : `${environment.origin}${environment.basePath}`
   const fingerprint = await page.evaluate(async url => (await import(url)).rendererBuild, `${base}/renderer-build.js`)
@@ -124,17 +132,12 @@ async function closeTarget(target) {
 
 async function go(target, suffix = '/') {
   await scope?.assertActive()
-  const href = `${target.base}/en${suffix === '/' ? '' : suffix}`
+  const href = target.base + suffix
   await target.page.goto(href, { waitUntil: 'domcontentloaded', timeout: 60_000 })
-  // The artifact opens a real modal, which correctly hides the background
-  // workspace control from the accessibility tree. Wait for that surface.
-  const url = new URL(href)
-  if (url.searchParams.has('artifact')) {
-    await target.page.getByRole('dialog').waitFor()
-  } else if (/^\/settings(?:[/?]|$)/.test(suffix)) {
-    await target.page.getByRole('button', { name: messages.HostedSettings.back, exact: true }).first().waitFor()
+  if (suffix.startsWith('/settings?')) {
+    await target.page.getByLabel('搜索设置').waitFor()
   } else {
-    await target.page.getByRole('button', { name: messages.Nav.workspaceMenu, exact: true }).first().waitFor()
+    await target.page.getByRole('button', { name: '切换工作区', exact: true }).waitFor()
   }
 }
 
@@ -144,12 +147,12 @@ async function theme(target, value) {
   // partition. A hosted auth redirect can replace its document after native
   // readiness: Playwright retries this idempotent predicate in the new context.
   await target.page.waitForFunction(value => {
-    localStorage.setItem('theme', value)
-    return localStorage.getItem('theme') === value
+    localStorage.setItem('mikka:appearance', value)
+    return localStorage.getItem('mikka:appearance') === value
   }, value)
   await target.page.emulateMedia({ colorScheme: value, reducedMotion: 'reduce' })
   await target.page.reload({ waitUntil: 'domcontentloaded' })
-  await target.page.waitForFunction(value => document.documentElement.classList.contains(value), value)
+  await target.page.waitForFunction(value => getComputedStyle(document.documentElement).colorScheme === value, value)
 }
 
 async function pair(name, appearance, targets, open, check) {
@@ -158,6 +161,7 @@ async function pair(name, appearance, targets, open, check) {
   for (const target of targets) {
     stage = `capture-${target.mode}-${name}`
     await open(target)
+    if (name !== 'offline') assert.equal(await target.page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), appearance)
     assert.ok(!images.has(target.mode), 'Each native mode is captured once per screen')
     await assertNativeViewport(target.page, report.viewport)
     assert.equal(await target.page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone), report.timeZone)
@@ -203,8 +207,7 @@ async function offlinePairs(targets) {
           if (target.mode !== 'hosted' || !/ERR_(?:PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/.test(error.message)) throw error
         })
         if (target.mode === 'hosted') await target.page.waitForURL('file:**/offline.html?**')
-        else await target.page.locator('.desktop-offline').waitFor()
-        await target.page.getByRole('status').waitFor()
+        await offlineReady(target.page)
         assert.equal(new URL(target.page.url()).protocol, target.mode === 'hosted' ? 'file:' : 'mikka:')
       })
     } finally {
@@ -214,69 +217,26 @@ async function offlinePairs(targets) {
   }
 }
 
-async function authenticateHosted(hosted) {
-  const state = JSON.parse(await readFile(scope.owner.storageStatePath, 'utf8'))
-  // Hosted fallback remains a normal web session. Bundled receives no cookies;
-  // its session goes through the actual browser/loopback/PKCE implementation.
-  await hosted.application.evaluate(async ({ BrowserWindow }, { cookies, origin }) => {
-    // Electron uses its explicitly named window session, which need not be
-    // Playwright's default browser context. Seed only the hosted window.
-    const partition = BrowserWindow.getAllWindows()[0].webContents.session
-    for (const cookie of cookies) await partition.cookies.set({
-      url: `${origin}${cookie.path}`, name: cookie.name, value: cookie.value,
-      domain: cookie.domain, path: cookie.path, secure: cookie.secure, httpOnly: cookie.httpOnly,
-      sameSite: cookie.sameSite === 'None' ? 'no_restriction' : cookie.sameSite?.toLowerCase(),
-      ...(cookie.expires > 0 ? { expirationDate: cookie.expires } : {}),
-    })
-    await partition.cookies.set({ url: origin, name: 'mikka-locale', value: 'en', path: '/' })
-    await partition.cookies.flushStore()
-  }, { cookies: state.cookies, origin: environment.origin })
-  await selectFixtureWorkspace(hosted)
-}
-
 async function authenticateBundled(bundled) {
   stage = 'bundled-auth-browser'
   systemBrowser = await chromium.launch({ headless: true })
-  const context = await systemBrowser.newContext({ storageState: scope.owner.storageStatePath })
-  const page = await context.newPage()
   const browserResponses = []
   const observeResponse = response => {
     if (browserResponses.length < 200) browserResponses.push({ at: Date.now(), route: authDiagnosticRoute(response.url()), status: response.status() })
   }
   await startNativeAuthDiagnostics(bundled.application, { profile: profiles[0], ownerId: scope.owner.userId, serverUrl: environment.origin + environment.basePath })
-  page.on('response', observeResponse)
   try {
-    await bundled.application.evaluate(({ shell }) => {
-      globalThis.__mikkaParityExternal = null
-      shell.openExternal = async url => { globalThis.__mikkaParityExternal = url }
+    const identity = await signInBundledAccount({
+      application: bundled.application, page: bundled.page, browser: systemBrowser,
+      account: scope.owner, scope, origin: environment.origin, observeResponse,
+      mark: phase => { stage = 'bundled-' + phase },
     })
-    stage = 'bundled-auth-open'
-    const handoff = bundled.page.evaluate(() => window.mikka.bundled.signIn({ provider: 'google', next: '/', locale: 'en' }))
-    let handoffError
-    handoff.catch(error => { handoffError = error })
-    let external
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if (handoffError) throw new Error('Desktop browser handoff failed', { cause: handoffError })
-      external = await bundled.application.evaluate(() => globalThis.__mikkaParityExternal)
-      if (external) break
-      await new Promise(resolve => setTimeout(resolve, 100))
-    }
-    assert.ok(external, 'Main must open the real sign-in continuation')
-    assert.equal(new URL(external).origin, environment.origin)
-    stage = 'bundled-auth-handoff'
-    await continueInSystemBrowser(page, external)
-    await handoff
-    stage = 'bundled-auth-session'
-    const identity = await waitForBundledSession(bundled.page, scope.owner.userId)
-    assert.equal(identity.user.id, scope.owner.userId)
     assert.deepEqual(Object.keys(identity.session), ['id'])
-    await scope.recordResource({ type: 'session', id: identity.session.id, ownerId: scope.owner.userId })
   } catch (error) {
     report.authFailure = { stage, error: nativeDiagnosticFailure(error), browserResponses,
       main: await readNativeAuthDiagnostics(bundled.application).catch(() => ({ available: false })) }
     throw error
   } finally {
-    page.off('response', observeResponse)
     await stopNativeAuthDiagnostics(bundled.application)
   }
   await systemBrowser.close(); systemBrowser = undefined
@@ -286,169 +246,80 @@ async function authenticateBundled(bundled) {
 
 async function selectFixtureWorkspace(target) {
   await go(target)
-  await selectParityWorkspace(target.page, { menuName: messages.Nav.workspaceMenu, workspaceName: fixtures.fixture.workspaceName, basePath: environment.basePath })
+  await selectParityWorkspace(target.page, fixtures.fixture, scope.owner.userId)
   await coordinatorReady(target.page)
 }
 
 async function coordinatorReady(page) {
-  await page.getByRole('log', { name: messages.Nav.coordinator, exact: true }).getByText('Review the desktop workspace, including conversations, tasks, artifacts and settings.', { exact: true }).waitFor()
+  await page.getByRole('region', { name: '聊天消息', exact: true }).getByText('Review the desktop workspace, including conversations, tasks, artifacts and settings.', { exact: true }).waitFor()
 }
 
 function screens(fixture) {
   const route = (name, path, ready) => ({ name, open: async target => { await go(target, path); if (ready) await ready(target.page) } })
-  const text = value => page => page.getByText(value, { exact: true }).first().waitFor()
-  const overview = page => page.getByRole('tabpanel', { name: messages.Shell.panel.overview, exact: true })
-  const panelHeading = (page, bot) => bot
-    ? overview(page).getByRole('heading', { level: 2 }).filter({ has: page.getByText(fixture.botName, { exact: true }) })
-    : overview(page).getByRole('heading', { name: messages.Nav.coordinator, exact: true })
-  const panelLabel = tab => messages.Shell.panel[tab === 'threads' ? 'tasks' : tab]
-  const panel = (bot, tab) => ({
-    name: `${bot ? 'bot' : 'coordinator'}-${tab}`,
-    open: async target => {
-      await go(target, bot ? `/?bot=${fixture.bot}` : '/')
-      const page = target.page
-      const name = bot ? fixture.botName : messages.Nav.coordinator
-      const response = bot ? 'The review is complete. The task and its artifacts are ready for you.'
-        : 'Review the desktop workspace, including conversations, tasks, artifacts and settings.'
-      await page.getByRole('log', { name, exact: true }).getByText(response, { exact: true }).waitFor()
-      const opener = page.getByRole('button', { name: 'Open artifacts', exact: true })
-      if (await opener.getAttribute('tabindex') === '0') await opener.click()
-      const area = page.getByRole('complementary', { name: 'Artifacts', exact: true }).and(page.locator('aside:not([inert])'))
-      const tabs = area.getByRole('tablist', { name: 'Artifacts', exact: true })
-      await tabs.waitFor()
-      const overviewTab = tabs.getByRole('tab', { name: messages.Shell.panel.overview, exact: true })
-      if (await overviewTab.count()) await overviewTab.click()
-      else {
-        const newTab = tabs.getByRole('tab', { name: 'New tab', exact: true })
-        if (await newTab.count()) await newTab.click()
-        else await area.getByRole('button', { name: 'New tab', exact: true }).click()
-        await area.getByRole('region', { name: 'Tools', exact: true })
-          .getByRole('button', { name: messages.Shell.panel.overview, exact: true }).click()
-      }
-      const content = overview(page)
-      await panelHeading(page, bot).waitFor()
-      await content.getByRole('tab', { name: panelLabel(tab), exact: true }).click()
-      await content.getByRole('tabpanel', { name: panelLabel(tab), exact: true }).waitFor()
-    },
-    check: async target => {
-      const content = overview(target.page)
-      assert.equal(await panelHeading(target.page, bot).isVisible(), true, 'Capture must show the requested conversation')
-      assert.equal(await content.getByRole('tab', { name: panelLabel(tab), exact: true, selected: true }).isVisible(), true, 'Capture must show the requested panel')
-    },
-  })
-  const taskView = view => ({
-    name: view,
-    open: async target => {
-      await go(target, '/?section=all-issues')
-      const layout = target.page.getByRole('radiogroup', { name: messages.Shell.board.viewLabel, exact: true })
-      const saved = await target.page.evaluate(() => {
-        try { return JSON.parse(localStorage.getItem('mikka:board-v2') ?? 'null')?.view ?? null }
-        catch { return null }
-      })
-      assert.ok(saved === null || saved === 'board' || saved === 'list', 'Board preference must name a supported layout')
-      const label = value => value === 'list' ? 'List' : messages.Nav.board
-      await layout.getByRole('radio', { name: label(saved), checked: true, exact: true }).waitFor()
-      await layout.getByRole('radio', { name: label(view), exact: true }).click()
-      await layout.getByRole('radio', { name: label(view), checked: true, exact: true }).waitFor()
-      await target.page.getByText(fixture.issueTitle, { exact: true }).first().waitFor()
-    },
-    check: async target => assert.equal(await target.page.getByRole('radiogroup', { name: messages.Shell.board.viewLabel, exact: true })
-      .getByRole('radio', { name: view === 'board' ? messages.Nav.board : 'List', checked: true, exact: true }).isVisible(), true),
-  })
   const matrix = [
     { name: 'workspace-link', open: async target => {
-      // The web's slug entry is intentionally outside its locale segment.
       await target.page.goto(`${target.base}/w/${fixture.workspaceSlug}`, { waitUntil: 'domcontentloaded' })
-      await target.page.waitForURL(url => [environment.basePath, `${environment.basePath}/`, `${environment.basePath}/en`, `${environment.basePath}/en/`].includes(url.pathname))
-      await go(target)
+      await target.page.waitForURL(url => [environment.basePath, environment.basePath + '/'].includes(url.pathname))
+      // The last selected tab persists across themes, including Settings.
+      await target.page.getByRole('navigation', { name: '工作区', exact: true })
+        .getByRole('button', { name: 'Coordinator', exact: true }).click()
       await coordinatorReady(target.page)
     } },
-    ...['details', 'threads', 'prs', 'computer'].map(tab => panel(false, tab)),
-    ...['details', 'threads', 'prs', 'computer'].map(tab => panel(true, tab)),
-    route('group', `/?group=${fixture.group}`, text('The desktop review is ready. Please check the task and its artifacts.')),
-    route('task', `/?issue=${fixture.issue}`, page => page.getByRole('region', { name: fixture.issueTitle, exact: true }).waitFor()),
-    route('task-thread', `/?issue=${fixture.issue}&thread=${fixture.run}`, text('The review is complete. Conversations, task details and artifacts are ready.')),
-    route('all-threads', '/?threads=all'),
-    route('bot-thread-list', `/?bot=${fixture.bot}`, async page => {
-      const nav = page.getByRole('navigation', { name: 'Main menu', exact: true })
-      const toggle = nav.getByRole('button', { name: fixture.botName, exact: true }).and(nav.locator('[aria-expanded]'))
-      await toggle.waitFor()
-      if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
-      await nav.getByRole('button', { name: fixture.botName, exact: true, expanded: true }).waitFor()
-    }),
-    route('thread', `/?bot=${fixture.bot}&thread=${fixture.run}`, text('The review is complete. Conversations, task details and artifacts are ready.')),
-    taskView('board'),
-    taskView('list'),
-    route('projects', '/?section=projects'),
-    route('team-home', `/?team=${fixture.team}`, async page => {
-      await page.getByRole('heading', { name: fixture.teamName, exact: true, level: 1 }).waitFor()
-      // The two leased members and their avatars arrive after the team shell.
-      // Include their actual DOM in the existing semantic mask measurement.
-      await page.getByRole('tab', { name: `${messages.Invite.roles.member} · 2`, exact: true }).waitFor()
-    }),
-    route('team-tasks', `/?section=team-issues&team=${fixture.team}`, text(fixture.issueTitle)),
-    route('team-projects', `/?section=team-projects&team=${fixture.team}`),
-    route('plugins', '/?section=plugins'),
-    route('suggestions', '/?section=suggestions'),
-    route('artifact-library', '/?section=artifacts', async page => {
-      const folder = page.getByRole('button').filter({ hasText: fixture.issueIdentifier }).filter({ hasText: fixture.issueTitle })
-      await folder.click()
-    }),
-    route('artifact-markdown', `/?artifact=${fixture.markdown}`, page => page.getByRole('dialog').getByText('Desktop review', { exact: true }).waitFor()),
-    route('artifact-html', `/?artifact=${fixture.html}`, page => page.getByRole('dialog').locator('iframe').waitFor()),
-    { name: 'new-task', open: async target => {
-      await go(target, '/?section=tasks')
-      const page = target.page
-      await page.getByRole('button', { name: /^New task(?: C)?$/ }).click()
-      const dialog = page.getByRole('dialog', { name: messages.Shell.newTaskDialog.title, exact: true })
-      await dialog.getByRole('combobox', { name: messages.Shell.newTaskDialog.intent, exact: true }).click()
-      await page.getByRole('option', { name: messages.Shell.newTaskDialog.createAndDispatch, exact: true }).click()
-    } },
-    // This parity environment is the cloud edition (desktop.yml). The Mikka
-    // cloud connection page exists only for community server administrators;
-    // its real component states are captured by self-hosting-ui.yml instead.
-    // 组织 (organization) is drawn only by a UI layer; the open-source package
-    // under test has no such page (tests/settings-sections.test.mjs LAYER_ONLY).
-    // 记忆 (memory) is behind the mikka-memory PostHog flag, off by default (lib/feature-flags.ts).
-    ...Object.entries(messages.Settings.sections).filter(([id]) => id !== 'developer' && id !== 'cloud' && id !== 'organization' && id !== 'memory').map(([id, section]) => ({
-      name: `settings-${id}`,
-      open: async target => {
-        if (id === 'audit') {
-          // Exercise the ordinary in-Settings navigation in both builds. The
-          // unmodified web baseline predates the cold infinite-read repair.
-          await go(target, `/settings?workspace=${fixture.workspace}&section=general`)
-          await target.page.getByRole('textbox', { name: messages.Settings.workspaceForm.name, exact: true }).waitFor()
-          await target.page.getByRole('button', { name: section.title, exact: true }).click()
-        } else await go(target, ['members', 'teams'].includes(id) ? `/settings/${id}?workspace=${fixture.workspace}` : `/settings?workspace=${fixture.workspace}&section=${id}`)
-        const heading = ['members', 'teams'].includes(id) ? messages.HostedMembers.title : id === 'connections' ? messages.HostedConnections.appsTitle : section.title
-        await target.page.getByRole('main').last().getByRole('heading', { name: heading, level: 1, exact: true }).waitFor()
-      },
+    ...['task', 'task-thread'].map(name => route(name, '/?view=tasks', async page => {
+      await page.locator('[data-slot="task-row"]').getByRole('button')
+        .filter({ hasText: fixture.issueIdentifier }).filter({ hasText: fixture.issueTitle }).click()
     })),
+    route('all-threads', '/?view=threads'),
+    route('bot-thread-list', `/?view=bot:${fixture.bot}`),
+    ...['thread', 'artifact-library', 'artifact-markdown', 'artifact-html'].map(name => route(name, '/?view=thread:' + fixture.thread)),
+    route('pulls', '/?view=pulls'),
+    route('automations', '/?view=automations'),
+    route('new-thread', '/?view=new'),
+    route('list', '/?view=tasks', page => page.locator('[data-slot="task-row"]')
+      .filter({ hasText: fixture.issueIdentifier }).filter({ hasText: fixture.issueTitle }).waitFor()),
+    route('inbox', '/?view=inbox'),
+    route('suggestions', '/?view=suggestions'),
+    route('new-task', '/?view=tasks', async page => {
+      await page.getByRole('button', { name: '新建任务', exact: true }).click()
+      await page.getByRole('dialog').getByLabel('交给 Bot').click()
+      await page.getByRole('option', { name: fixture.botName, exact: true }).click()
+    }),
+    ...Object.entries(settingsSections).map(([id, section]) =>
+      route('settings-' + id, '/settings?section=' + id, page => section.open?.(page, fixture))),
   ]
   assert.equal(new Set(matrix.map(screen => screen.name)).size, matrix.length, 'Every parity screen needs a unique evidence name')
   return matrix.map(screen => ({ ...screen, open: async target => {
     const section = screen.name.startsWith('settings-') ? screen.name.slice('settings-'.length) : null
-    const requirements = section ? settingsReadRequirements(section, fixture) : pageReadRequirements(screen.name, fixture)
-    const readsFinished = observeReads(target.page, requirements, actionIds, environment.basePath)
+    const requirements = section ? settingsReadRequirements(section, fixture, isolatedCatalog ? target.base : undefined) : pageReadRequirements(screen.name, fixture)
+    for (const { action } of requirements) if (action) assert.ok(actions.has(action), `Renderer did not publish ${action}`)
+    const readsFinished = observeReads(target.page, requirements, environment.basePath)
     await screen.open(target)
-    const observed = await readsFinished()
-    if (section) await settingsReady(target.page, section, fixture, messages, observed)
-    else await pageReady(target.page, screen.name, fixture, messages, observed)
+    if (section) {
+      const status = await readsFinished()
+      await settingsReady(target.page, section, fixture, status)
+      if (status.catalogUnavailable) (report.catalogReads ??= []).push({ mode: target.mode, ...status.catalogUnavailable })
+    } else {
+      await pageReady(target.page, screen.name, fixture)
+      await readsFinished()
+    }
   } }))
 }
 
 function publicScreens(fixture) {
   return [
     { name: 'shared-markdown', token: fixture.markdownToken, ready: async page => {
-      await page.getByRole('heading', { name: fixture.artifactTitle, exact: true }).first().waitFor()
-      await page.getByText('The workspace shares its components with the web application.', { exact: true }).waitFor()
+      await page.getByRole('heading', { level: 1, name: fixture.artifactTitle, exact: true }).waitFor()
+      await page.locator('main article').getByText('The workspace shares its components with the web application.').waitFor()
     } },
-    { name: 'shared-html', token: fixture.htmlToken, ready: page => page.frameLocator('iframe').getByRole('heading', { name: 'Desktop review', exact: true }).waitFor() },
-    { name: 'shared-missing', token: 'mks_missing-desktop-review', ready: page => page.getByText(messages.Artifact.sharedNotFoundHint, { exact: true }).waitFor() },
+    { name: 'shared-html', token: fixture.htmlToken, ready: async page => {
+      await page.getByRole('heading', { level: 1, name: fixture.htmlTitle, exact: true }).waitFor()
+      await page.frameLocator('main iframe').getByRole('heading', { name: 'Desktop review', exact: true }).waitFor()
+    } },
+    { name: 'shared-missing', token: 'mks_missing-desktop-review', ready: page => page.getByRole('alert').filter({ hasText: '分享链接不可用或已过期。' }).waitFor() },
   ].map(({ name, token, ready }) => ({ name, open: async target => {
     // Public capability links are exercised before either app receives a
     // leased session. Tokens are recorded only in the private evidence scanner.
-    try { await target.page.goto(`${target.base}/en/a/${token}`, { waitUntil: 'domcontentloaded' }) }
+    try { await target.page.goto(`${target.base}/a/${token}`, { waitUntil: 'domcontentloaded' }) }
     catch { throw new Error(`Public artifact navigation failed: ${name}`) }
     await ready(target.page)
   } }))
@@ -468,7 +339,7 @@ try {
   if (mode === 'desktop') nativeResources = await captureNativeResources(scope)
   if (mode === 'web-capture') {
     webBrowser = await chromium.launch({ headless: true })
-    const context = await webBrowser.newContext({ viewport: report.viewport, deviceScaleFactor: 1, reducedMotion: 'reduce', timezoneId: 'UTC' })
+    const context = await webBrowser.newContext({ viewport: report.viewport, locale: 'zh-CN', deviceScaleFactor: 1, reducedMotion: 'reduce', timezoneId: 'UTC' })
     const page = await context.newPage()
     await installCaptureClock(page, report.captureClock)
     page.setDefaultTimeout(45_000)
@@ -477,6 +348,7 @@ try {
     async function capture(name, appearance, open, check) {
       stage = `capture-web-${name}`
       await open(target)
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), appearance)
       assert.equal(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone), report.timeZone)
       const filename = `${appearance}-${name}-web.png`
       const result = await screenshot(page, join(output, filename), { identities: fixtures.fixture.dynamicIdentityEmails })
@@ -487,7 +359,7 @@ try {
       console.log(`CAPTURE ${appearance}/${name}`)
     }
     for (const appearance of report.themes) {
-      await page.goto(`${target.base}/en/sign-in`, { waitUntil: 'domcontentloaded' })
+      await page.goto(`${target.base}/sign-in`, { waitUntil: 'domcontentloaded' })
       await theme(target, appearance)
       await capture('sign-in', appearance, async () => { await page.locator('input[type="email"]').waitFor() })
       for (const screen of publicScreens(fixtures.fixture)) await capture(screen.name, appearance, screen.open)
@@ -510,7 +382,7 @@ try {
     report.nativeProfiles = 1
     async function captureAnonymous(target) {
       for (const appearance of report.themes) {
-        await target.page.goto(`${target.base}/en/sign-in`, { waitUntil: 'domcontentloaded' })
+        await target.page.goto(`${target.base}/sign-in`, { waitUntil: 'domcontentloaded' })
         await theme(target, appearance)
         await pair('sign-in', appearance, [target], async () => { await target.page.locator('input[type="email"]').waitFor() })
         for (const screen of publicScreens(fixtures.fixture)) await pair(screen.name, appearance, [target], screen.open)
@@ -536,7 +408,8 @@ try {
     await captureAuthenticated(bundled)
     await closeTarget(bundled)
     const hosted = await launch('hosted')
-    await authenticateHosted(hosted)
+    await seedHostedAccount(hosted.application, scope.owner, environment.origin)
+    await selectFixtureWorkspace(hosted)
     await captureAuthenticated(hosted)
     await closeTarget(hosted)
     assert.deepEqual(errors, [], 'The reused renderer must have no uncaught page errors')

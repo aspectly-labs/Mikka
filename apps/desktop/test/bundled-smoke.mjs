@@ -45,11 +45,9 @@ let failure
 let selfHosted
 let page
 
-/** The renderer drew its page. Without the official UI that is headless.ts's heading and line, which in Chinese
- * (the default locale) is shorter than the 30 characters an application page always has. */
 const rendered = target => target.waitForFunction(() => document.documentElement.dataset.mikkaHeadless === 'true'
   ? Boolean(document.querySelector('h1')?.textContent?.trim() && document.querySelector('p')?.textContent?.trim())
-  : document.body.innerText.trim().length > 30)
+  : Boolean(document.querySelector('#root input[name=email]')))
 
 /** A port nothing listens on, for the unreachable probe. */
 async function unusedPort() {
@@ -87,13 +85,13 @@ try {
   scope = await acquireTestAccounts({ runId: `desktop-${started}`, workerId: 'bundled-smoke', requestId: `desktop-${started}`, ttlMs: 300_000 })
   releaseObserver = await observeAccountRelease(scope)
   generatedWorkspaceName = await captureGeneratedWorkspaceName(scope)
-  nativeResources = await captureNativeResources(scope)
+  nativeResources = await captureNativeResources(scope, { readerDefaults: true })
   const picker = process.env.MIKKA_TEST_X11_DIRECTORY_DIALOG === '1' ? await prepareLinuxRepositoryDialog(profile) : null
   application = await launchElectron({
     ...(process.env.MIKKA_DESKTOP_EXECUTABLE ? { executablePath: process.env.MIKKA_DESKTOP_EXECUTABLE } : {}),
     args: process.env.MIKKA_DESKTOP_EXECUTABLE ? [] : [join(root, 'apps/desktop')],
     cwd: root,
-    env: { ...process.env, ...(picker ? { XDG_CONFIG_HOME: picker.config } : {}), MIKKA_DESKTOP_RENDERER: 'bundled', MIKKA_USER_DATA_DIR: profile },
+    env: { ...process.env, TZ: 'UTC', ...(picker ? { XDG_CONFIG_HOME: picker.config } : {}), MIKKA_DESKTOP_RENDERER: 'bundled', MIKKA_USER_DATA_DIR: profile },
     timeout: 90_000,
   })
   page = await application.firstWindow({ timeout: 90_000 })
@@ -155,7 +153,7 @@ try {
   await selectBundledServer(page, selfHosted.url, selfHosted.url)
   await rendered(page)
   if (headless) {
-    // The read the official sign-in page makes (apps/desktop/src/renderer/bootstrap.ts readPublicConfiguration),
+    // Use the same public configuration endpoint as the shared login page,
     // made here explicitly through the same renderer transport: main must send it to the chosen server.
     const before = selfHosted.configReads()
     const read = await page.evaluate(async () => {
@@ -172,7 +170,7 @@ try {
   await rendered(page)
   check(`server choice: probe states, probed-only selection, the ${headless ? 'renderer transport' : 'signed-out page'} follows the chosen server and returns`)
   browser = await chromium.launch({ headless: true })
-  const context = await browser.newContext({ storageState: scope.owner.storageStatePath })
+  const context = await browser.newContext({ timezoneId: 'UTC', storageState: scope.owner.storageStatePath })
   const systemBrowser = await context.newPage()
 
   // Observe the real system-browser handoff. The browser carries the leased
@@ -230,7 +228,7 @@ try {
   assert.ok(Array.isArray(native.quota.quotas))
   check('native badge, payload validation, device and quota bridge')
 
-  await page.goto('mikka://app/mikka/en/settings?section=computers', { waitUntil: 'domcontentloaded' })
+  await page.goto('mikka://app/mikka/settings?section=computers', { waitUntil: 'domcontentloaded' })
   // A build without the official UI checkout shows the page that says so (apps/frontend/src/headless.ts); the shell
   // around it is what this repository owns, and the devices page is checked where the official UI is built in.
   // Whether this build has the official UI was read once the first page rendered; reading the marker again right after
@@ -240,7 +238,7 @@ try {
     assert.equal(nativeErrors.length, 0, `renderer uncaught errors: ${nativeErrors.join(',')}`)
     check('settings deep link reaches the renderer (no official UI in this build)')
   } else {
-    await page.getByText('Devices', { exact: true }).first().waitFor({ state: 'visible' })
+    await page.getByRole('heading', { name: '设备', exact: true }).waitFor({ state: 'visible' })
     assert.equal(nativeErrors.length, 0, `renderer uncaught errors: ${nativeErrors.join(',')}`)
     check('settings deep link and shared devices page')
   }

@@ -8,6 +8,7 @@ import 'server-only'
  * (`billingActiveOffer`), time bounds, plan alignment, prior-subscription
  * history, and abuse/platform-pause eligibility.
  */
+import { resolveAppOrigin } from '@/lib/auth-config'
 import { runtimeEnv, type EnvMap } from '@/lib/env'
 import {
   ensureRuntimeConfigLoaded,
@@ -39,7 +40,7 @@ import {
 } from './catalog-offers'
 import { pointsToCreditCents } from './hosted-usage'
 import { resourcePrice } from './resource-plan'
-import { configuredResourcePriceIds, stripeConfig, stripeGet, StripeRequestError, type StripeConfig } from './stripe'
+import { configuredResourcePriceIds, pointsCheckoutConfig, stripeConfig, stripeGet, StripeRequestError, type StripeConfig } from './stripe'
 
 export {
   BILLING_CATALOG_PRICE_CACHE_TTL_MS,
@@ -236,7 +237,9 @@ export async function resolveBillingCatalog(
     currency: plans[0]?.currency ?? DEFAULT_CREDIT_CONVERSION.currency,
     configured: Boolean(config),
     plans,
-    creditConversion: DEFAULT_CREDIT_CONVERSION,
+    creditConversion: pointsCheckoutConfig(config, resolveAppOrigin(env))
+      ? DEFAULT_CREDIT_CONVERSION
+      : { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd: [] },
     machineSkus: deriveMachineSkuCatalog(),
     ...(options.includeE2BMachineSkus ? { e2bMachineSkus: deriveE2BMachineSkuCatalog() } : {}),
     activeOffer,

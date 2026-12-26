@@ -3,7 +3,11 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { Sandbox } from 'e2b'
 import { z } from 'zod'
-import type { agentRuns } from '../db/schema'
+import { wakeThreadDelivery } from '../run-completion-effects'
+import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
+import { isCloudEdition } from '@/lib/edition'
+import { e2bCreateAccount } from '@/lib/secrets/e2b-resource'
+import { agentRuns } from '../db/schema'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
 import { cloudStartupSpan, cloudStartupPhases, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
@@ -21,7 +25,7 @@ import { computerTemplate, sizedTaskTemplate, withE2BErrors } from '@/lib/secret
 import { switchOfficialWorkerRelease, runtimeRequestOptions } from '@/lib/computer/official-runtime'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { workerCommand, logRuntimeRefreshFailure } from './thread-worker-logs'
-import { quoteShell, REGISTRATION_WAITING } from '@/lib/computer/registration-command'
+import { fencedPublication, quoteShell, REGISTRATION_WAITING } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import { hostedSnapshot } from './sponsored-task'
 import { portableTaskArchiveEnabled } from './e2b-task-workspace-archive'
@@ -39,9 +43,10 @@ import {
   TaskComputeUnavailable, THREAD_MACHINE_SQL, threadDesktop, threadMachineProvider, threadMachineStartFailure,
 } from './thread-machines'
 import { replaceGoneSandbox } from './thread-machine-snapshots'
-import { adoptTaskMachine, canAcknowledgeQueuedThreadStop } from './thread-machine-actions'
+import { adoptTaskMachine, adoptStandaloneMachine } from './thread-machine-handoff'
+import { canAcknowledgeQueuedThreadStop, admitStandaloneStart, acknowledgeQueuedThreadStop } from './thread-machine-actions'
 import {
-  abortStoppedQueuedRun, lockUnclaimedQuestionRuntimeRecovery,
+  releaseStoppedRegistration, abortStoppedQueuedRun, lockUnclaimedQuestionRuntimeRecovery,
   publishAndRegisterThreadWorker, runWorkerRefreshMaintenance, startThreadDesktop,
   type EnsureThreadMachineProvider, type ProvisionContext,
 } from './thread-machine-bootstrap'
@@ -103,7 +108,15 @@ async function checkExistingRunningMachine(
   return { machine }
 }
 
-async function reserveProvisionLease(st: ProvisionContext, run: any) {
+export type ThreadMachineStartMode = 'standalonePending' | Readonly<{
+  epoch: number
+  sandboxId: string
+  workerLeaseId: string | null
+  reconcileId: string
+  disconnected?: boolean
+}>
+
+async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?: ThreadMachineStartMode) {
   const { client, actor, runId, leaseId } = st
   if (!st.refreshRuntime) {
     st.refreshPhase = st.timings.next('execution_identity')
@@ -124,6 +137,15 @@ async function reserveProvisionLease(st: ProvisionContext, run: any) {
     throw new TaskWorkspaceArchiveUnavailable()
   const freshTemplate = () => repositoryTask ? sizedTaskTemplate(run.runHarness, machineSize, runtimeEnv(), requireVerifiedHardware) : computerTemplate()
   let machine = (await client.query<ThreadMachineRecord>('SELECT * FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [runId])).rows[0]
+  const standalone = run.issueId === null && run.thread_id != null
+  const standaloneSource = standalone && (run.retryOf ?? run.continuesRunId)
+  const reconnectAllocation = startMode ? await admitStandaloneStart(client, actor, run, standalone, machine, startMode) : false
+  st.standalone = standalone
+  st.reconnectAllocation = reconnectAllocation
+  if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
+    machine.botId !== run.runtimeBotId || machine.issueId !== null || run.botId !== null ||
+    (machine.deviceId && (machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId)) ||
+    (!repositoryTask && run.repoPath !== `thread:${run.thread_id}`))) throw new ComputerError(409, 'Thread placement unavailable')
   if (machine?.snapshotId === hostedSnapshot || run.agentDefinition?.taskMachine) throw new ComputerError(409, 'Task machine provider changed')
   if (run.status === 'queued' && run.stopRequestedAt) {
     if (st.exactQuestionMachine) throw new ComputerError(409, 'Thread stopped')
@@ -133,7 +155,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any) {
   if (machine?.sandboxId && (machine.lifecycle?.requiresNativeExit === true || run.stopRequestedAt ||
     (run.stopReason === 'device_lost' && (run.startedAt != null || run.sessionId != null || run.deviceTokenId != null))) && run.report?.safePoint?.session !== 'exited')
     throw new ComputerError(409, 'Task runtime is busy')
-  if (!st.refreshRuntime && !st.exactQuestionMachine && run.issueId && machine?.sandboxId && machine.deviceId &&
+  if (!st.refreshRuntime && !st.exactQuestionMachine && (run.issueId || standalone) && machine?.sandboxId && machine.deviceId &&
     machine.ownerId === actor.userId && machine.workspaceId === actor.workspaceId && machine.issueId === run.issueId &&
     (machine.state === 'paused' || machine.state === 'error' || (machine.state === 'running' && run.status === 'queued'))) st.retainedSandboxId = machine.sandboxId
   if (st.exactQuestionMachine && run.stopRequestedAt) throw new ComputerError(409, 'Thread stopped')
@@ -152,17 +174,23 @@ async function reserveProvisionLease(st: ProvisionContext, run: any) {
     if (isTimestampLive(machine.workerLeaseUntil)) throw new ComputerError(409, 'Thread provisioning in progress')
   }
   if (machine?.state === 'ended') throw new ComputerError(409, 'Thread ended')
-  if (!st.exactQuestionMachine && !st.retainedSandboxId && machine?.state === 'running' && machine.sandboxId) {
+  if (!reconnectAllocation && !st.exactQuestionMachine && !st.retainedSandboxId && machine?.state === 'running' && machine.sandboxId) {
     const checked = await checkExistingRunningMachine(st, machine, freshTemplate)
     if (checked.early) return { early: checked.early }
     machine = checked.machine
   }
   if (isTimestampLive(machine?.workerLeaseUntil) && machine?.state !== 'paused') throw new ComputerError(409, 'Thread provisioning in progress')
-  if (!machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
+  if ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
     || await e2bCanReplaceOperation(client, actor.userId, machine.operationId)))) {
     const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
     const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
-    const adopted = !newThread && !requiresPortableSource && run.issueId && kind ? await adoptTaskMachine(client, actor, runId, run, kind) : null
+    let adopted
+    if (standaloneSource) {
+      if (!kind || newThread) throw new RetainedTaskMachineUnavailable()
+      adopted = await adoptStandaloneMachine(client, actor, runId, run.runtimeBotId, standaloneSource)
+    } else if (!newThread && !requiresPortableSource && run.issueId && kind) {
+      adopted = await adoptTaskMachine(client, actor, runId, run, kind)
+    }
     if (adopted) { machine = adopted; st.retainedSandboxId = adopted.sandboxId }
     else {
       if (run.issueId) await assertTaskMachineAvailable(client, actor, run.issueId, runId)
@@ -182,19 +210,49 @@ async function reserveProvisionLease(st: ProvisionContext, run: any) {
     st.refreshDeadline = Date.now() + 240_000
     st.refreshBudget = budgetUntil(st.refreshDeadline)
   }
-  await client.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
-    lifecycle=(lifecycle-'pausedAt')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0),
-    state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1`, [runId, leaseId, Boolean(st.retainedSandboxId)])
+  // Cloud recovery must know which provider account owns this exact operation
+  // even if the process exits immediately after the provisioning lease commits.
+  if (isCloudEdition() && !machine.sandboxId) await e2bCreateAccount(actor.userId, machine.operationId, undefined, client)
+  // Persist the official template and operation ID before provider requests.
+  const reservation = await client.query<{ epoch: number }>(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '15 minutes',epoch=epoch+1,"lifecycleAt"=now(),
+    lifecycle=(lifecycle-'pausedAt'-'providerMissingAt'-'providerMissingReceipt'-'reconcileId'-'reconcileUntil'-'creationMissingAt')||jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'create_requested' ELSE 'resume_requested' END,'owner','run-recovery','failures',0,'startFailures',CASE WHEN lifecycle->>'phase'='start_failed' THEN COALESCE(${jsonbSafeIntSql('lifecycle','startFailures')},0) ELSE 0 END)
+      ||CASE WHEN "sandboxId" IS NULL AND $4::boolean THEN '{"creationProof":"lease_v1"}'::jsonb ELSE '{}'::jsonb END,
+    state=CASE WHEN $3::boolean AND state='running' THEN 'error' ELSE state END WHERE "runId"=$1 RETURNING epoch`, [runId, leaseId, Boolean(st.retainedSandboxId), isCloudEdition()])
   armDueTimerAfterCommit(client, 'run-recovery')
   await client.query('COMMIT')
   st.reservedStartLease = true
-  return { early: undefined, machine, repositoryTask, priorSource, requiresPortableSource, freshTemplate }
+  st.machine = machine
+  return { early: undefined, epoch: reservation.rows[0].epoch, machine, repositoryTask, priorSource, requiresPortableSource, freshTemplate }
 }
 
-async function handleProvisionFailure(st: ProvisionContext, error: unknown): Promise<never> {
+async function deferFailedStart(st: ProvisionContext, failedSandboxId: string | null) {
+  const { pool, actor, runId, leaseId } = st
+  let observedClosed = false
+  try {
+    if (st.machine?.issueId) {
+      const [{ issueForUser }, { drizzle }] = await Promise.all([import('../issue-access'), import('drizzle-orm/node-postgres')])
+      const issue = await issueForUser(actor.userId, st.machine.issueId, true, drizzle(pool), { withoutBody: true })
+      observedClosed = !issue || ['done', 'canceled', 'duplicate'].includes(issue.status) || Boolean(issue.content?.attrs?.mikka?.deletedAt)
+    }
+  } finally {
+    // Release this exact lease even if reading the task failed.
+    const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
+    const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
+    await pool.query(`UPDATE thread_machines m SET state=CASE WHEN observer.status='queued'
+      AND (observer."leaseExpiresAt" IS NULL OR observer."leaseExpiresAt"<=now()) THEN 'error' ELSE m.state END,
+      "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
+      lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','startFailures',${startFailures},
+        'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(m."issueId" IS NOT NULL AND $6::boolean)),
+      "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
+      FROM agent_runs observer
+      WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
+      [runId,actor.userId,actor.workspaceId,failedSandboxId,leaseId,observedClosed])
+  }
+}
+
+async function handleProvisionFailure(st: ProvisionContext, error: unknown, startMode?: ThreadMachineStartMode): Promise<never> {
   const { pool, client, actor, runId, leaseId } = st
   logRuntimeRefreshFailure(runId, st.parallelFailurePhase ?? st.refreshPhase, error, undefined, st.refreshRuntime || st.upgradeRetainedRuntime ? 'refresh' : 'start')
-  await client.query('ROLLBACK')
   const teardown: Promise<unknown>[] = []
   if (st.preparingEnvironment) {
     teardown.push(
@@ -218,13 +276,12 @@ async function handleProvisionFailure(st: ProvisionContext, error: unknown): Pro
     )
     : st.exactQuestionMachine
       ? pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "workerLeaseId"=$2', [runId, leaseId])
-      : st.retainedSandboxId
-        ? pool.query(THREAD_MACHINE_SQL.retainedFailureCleanup, [runId, actor.userId, actor.workspaceId, st.retainedSandboxId, leaseId])
-        : null
+      : null
   if (leaseCleanup) {
     await leaseCleanup.catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
-  }
-  if (st.retainedSandboxId && !st.refreshRuntime && !st.exactQuestionMachine) {
+  } else if (st.retainedSandboxId || (typeof startMode === 'object' && st.reservedStartLease)) {
+    const failedSandboxId = st.retainedSandboxId ?? (typeof startMode === 'object' ? startMode.sandboxId : null)
+    await deferFailedStart(st, failedSandboxId).catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
     throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
   }
   if (!leaseCleanup && st.reservedStartLease && error && typeof error === 'object') {
@@ -234,8 +291,8 @@ async function handleProvisionFailure(st: ProvisionContext, error: unknown): Pro
 }
 
 async function ensureThreadMachineInternal(
-  pool: Pool, actor: Actor, runId: string, provider: EnsureThreadMachineProvider, desktop: typeof threadDesktop, refreshRuntime: boolean,
-): Promise<ThreadMachineActionResult> {
+  pool: Pool, actor: Actor, runId: string, provider: EnsureThreadMachineProvider, desktop: typeof threadDesktop, refreshRuntime: boolean, startMode?: ThreadMachineStartMode,
+): Promise<ThreadMachineActionResult & { registeredStandalone?: boolean }> {
   const refreshDeadline = refreshRuntime ? Date.now() + 240_000 : undefined
   const client = await connectForCommitEffects(pool)
   const timings = cloudStartupPhases(cloudStartupRunAttributes(runId))
@@ -260,7 +317,7 @@ async function ensureThreadMachineInternal(
     if (!run || !(refreshRuntime ? isTerminalRunStatus(run.status) : isActiveRunStatus(run.status))) throw new ComputerError(404, 'Thread unavailable')
     await assertRunProjectResources(client, { ...run, baseBranch: run.runBaseBranch })
     return await withRunSpan('cloud.thread.provision', { ...cloudStartupRunAttributes(runId), 'mikka.run_id': runId }, async () => {
-      const reserved = await reserveProvisionLease(st, run)
+      const reserved = await reserveProvisionLease(st, run, startMode)
       if (reserved.early) return reserved.early
       const acquired = await acquireAndRecordSandbox(st, run, reserved.machine, reserved.repositoryTask, reserved.priorSource, reserved.requiresPortableSource, reserved.freshTemplate)
       if (acquired.early) return acquired.early
@@ -269,7 +326,9 @@ async function ensureThreadMachineInternal(
       const origin = validateHttpsWorkerOrigin(readEnv('MIKKA_CLOUD_WORKER_URL'))
       if (!origin) throw new Error('Worker unavailable')
       const expectedSha = readEnv('MIKKA_CLOUD_WORKER_SHA')
-      const handoff = `/run/mikka-viewer/thread-${st.leaseId}.json`, directory = '/home/user/.mikka/worker', publish = buildBootstrapPublishCommand(handoff)
+      const handoff = `/run/mikka-viewer/thread-${st.leaseId}.json`, directory = '/home/user/.mikka/worker'
+      const command = buildBootstrapPublishCommand(handoff)
+      const publish = st.standalone ? fencedPublication(command, reserved.epoch) : command
       let phaseOutput = ''
       Object.assign(st, {
         run, machine, sandbox, anonymousFreshMachine, expectedSha, officialKind: threadMachineTemplateKind(machine),
@@ -294,7 +353,7 @@ async function ensureThreadMachineInternal(
           }, { ...runtimeRequestOptions(st.refreshBudget), onStdout: st.onRegistrationOutput }).then(broker => { st.workerBroker = broker; return broker.sourceSha })
           : sandbox.files.read('/opt/mikka/worker-source-sha', { user: 'root', ...runtimeRequestOptions(st.refreshBudget) }).then(value => value.trim())
         ).catch(error => { st.parallelFailurePhase ??= 'read_worker'; throw error }),
-        reserved.repositoryTask ? undefined : installComputerRuntime(sandbox, st.refreshBudget).catch(error => { st.parallelFailurePhase ??= 'install_computer'; throw error }),
+        reserved.repositoryTask || st.standalone ? undefined : installComputerRuntime(sandbox, st.refreshBudget).catch(error => { st.parallelFailurePhase ??= 'install_computer'; throw error }),
       ])
       st.refreshPhase = timings.next('verify_worker')
       st.sourceSha = sourceSha
@@ -303,11 +362,15 @@ async function ensureThreadMachineInternal(
       if (refreshRuntime || st.upgradeRetainedRuntime) await runWorkerRefreshMaintenance(st, upgradeQuestion)
       else if (!expectedSha || sourceSha !== expectedSha) throw new Error('Worker version mismatch')
       st.refreshPhase = timings.next('start_desktop')
-      if (!reserved.repositoryTask) await startThreadDesktop(pool, actor, runId, st.leaseId, sandbox, desktop, st.refreshBudget)
+      if (!reserved.repositoryTask && !st.standalone) await startThreadDesktop(pool, actor, runId, st.leaseId, sandbox, desktop, st.refreshBudget)
       return await publishAndRegisterThreadWorker(st)
     }, run.agentDefinition?.traceContext)
   } catch (error) {
-    return await handleProvisionFailure(st, error)
+    await client.query('ROLLBACK')
+    // A retained-machine stop is already the committed outcome, not a start
+    // failure. Do not overwrite stoppedBeforeClaim or retire the filesystem.
+    if (st.retainedStopAcknowledged) throw error
+    return await handleProvisionFailure(st, error, startMode)
   } finally {
     await cancelQuietly(st.portableTransfer.archive?.stream)
     timings.end()
@@ -324,6 +387,7 @@ export async function ensureThreadMachine(
   provider: EnsureThreadMachineProvider = threadMachineProvider,
   desktop = threadDesktop,
   refreshRuntime = false,
+  startMode?: ThreadMachineStartMode,
 ): Promise<ThreadMachineActionResult> {
   z.uuid().parse(runId)
   const { rows: [run] } = await pool.query<typeof agentRuns.$inferSelect>(THREAD_MACHINE_SQL.ensureLookupRun, [runId, actor.userId, actor.workspaceId])
@@ -340,10 +404,17 @@ export async function ensureThreadMachine(
           if (refreshRuntime) throw new ComputerError(409, 'Cloudflare task images are release-bound')
           return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId)
         }
-        return ensureThreadMachineInternal(pool, actor, runId, provider, desktop, refreshRuntime)
+        const result = await ensureThreadMachineInternal(pool, actor, runId, provider, desktop, refreshRuntime, startMode)
+        // Do this after the bootstrap client is released. A queued reply may
+        // immediately provision a successor on this very machine.
+        if ('registeredStandalone' in result && result.registeredStandalone) await wakeThreadDelivery(actor.userId, runId)
+        return { runId: result.runId, state: result.state }
       })
     } catch (error) {
       resourceRefused = isProjectExecutionRefusal(error)
+      const failedStart = threadMachineStartFailure(error)
+      if (failedStart && !run.issueId && await releaseStoppedRegistration(pool, actor, runId, failedStart.leaseId, false))
+        await acknowledgeQueuedThreadStop(pool, actor, runId, provider)
       if (compute?.sku && !resourceRefused) {
         const { CloudflareTaskProviderError } = await import('../eve/cloudflare-task-bridge')
         const unavailable = compute.provider === 'cloudflare'
@@ -360,7 +431,7 @@ export async function ensureThreadMachine(
     } finally {
       if (!resourceRefused) {
         // boundary-fallback: advisory lifecycleAt nudge in finally must not mask primary outcome; previous durable deadline remains
-        await pool.query(`UPDATE thread_machines SET "lifecycleAt"=now()
+        await pool.query(`UPDATE thread_machines SET "lifecycleAt"=CASE WHEN "lifecycleAt">now() THEN "lifecycleAt" ELSE now() END
           WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
             AND (state<>'ended' OR "sandboxId" IS NOT NULL OR "workerLeaseUntil" IS NOT NULL)`, [runId, actor.userId, actor.workspaceId])
           .catch(() => {})

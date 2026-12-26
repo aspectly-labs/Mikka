@@ -6,6 +6,7 @@ import { Pool, type PoolClient } from 'pg';
 import { orderMigrations } from '../../scripts/migration-order.mjs';
 import { assertE2eTarget, disposableDatabase } from '../../tests/helpers/e2e-target.mjs';
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database';
+import { ownLiveRuntime } from '../../tests/support/live-runtime';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
 import { freezeWorkerDefinition } from '../agent-kit/worker';
@@ -24,6 +25,7 @@ if (required) assert.ok(base && disposableDatabase(), 'isolated E2E_DATABASE_URL
 test('spec Artifact: real PG completion, immutable replay, concurrent writes and owner/run/issue isolation', { skip: !base, timeout: 120_000 }, async t => {
   assert.ok(disposableDatabase(), 'all configured application databases must be disposable');
   const adminUrl = assertE2eTarget(base!);
+  const live = await ownLiveRuntime(t);
   const admin = new Pool({ connectionString: adminUrl.toString(), max: 1 });
   const name = `spec_${randomUUID().replaceAll('-', '')}_e2e`;
   await createTestDatabase(admin, name, 'template0');
@@ -355,6 +357,7 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
       } finally { await pool.query('DELETE FROM account_deletion_guards WHERE "subjectId"=$1', ['spec-owner']); }
     });
   } finally {
+    await live.close();
     await closeWorkspace();
     await dropTestDatabase(admin, name, pool);
     await admin.end();

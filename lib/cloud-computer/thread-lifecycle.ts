@@ -3,10 +3,11 @@ import { allocatedTaskProvider } from './task-compute-provider'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import type { ThreadMachineFence } from './thread-machines'
-import { threadLifecycleProvider } from './thread-lifecycle-provider'
-import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS, e2bCreationRecoveryAt, settleE2BAwakeInterval, voidUnallocatedE2BCompute } from './e2b-compute-billing'
+import { threadLifecycleProvider, threadSnapshotsEnabled } from './thread-lifecycle-provider'
+import { E2B_RENEW_LEAD_MS, E2B_REVIEW_TIMEOUT_MARGIN_MS, e2bCreationRecoveryAt, e2bCreateOperationUnstarted, settleE2BAwakeInterval, voidUnallocatedE2BCompute } from './e2b-compute-billing'
 import { logThreadLifecycle, threadLifecycleErrorKind } from './thread-lifecycle-log'
 import { taskActivityChanged } from '../factory/activity-live'
+import { deviceSessionOpenSql } from '../device-presence'
 import { jsonbSafeBigIntSql, jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
 import {
   isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
@@ -44,54 +45,12 @@ type Dependencies = {
   now: () => number
 }
 
-async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number): Promise<boolean> {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    // Task closure locks issue→run→machine, as retirement does. A reopen cannot
-    // cross this stop commit after the final closed-task guard has succeeded.
-    if (cause === 'task_closed') await client.query(`SELECT i.id FROM issues i JOIN thread_machines m ON m."issueId"=i.id
-      WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m.epoch=$4
-        AND m."sandboxId" IS NOT DISTINCT FROM $5::text AND m.lifecycle->>'reconcileId'=$6 FOR SHARE OF i`,
-    [row.runId, actor.userId, actor.workspaceId, row.epoch, row.sandboxId, claimId])
-    // A renewed run lease or a replacement reconciliation claim must win
-    // before this snapshot can request a stop.
-    await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [row.runId, actor.userId])
-    await client.query(`SELECT "runId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`,
-      [row.runId, actor.userId, actor.workspaceId])
-    const stopped = await client.query(`UPDATE agent_runs r SET "stopRequestedAt"=now(),"updatedAt"=now()
-      FROM thread_machines m LEFT JOIN issues i ON i.id=m."issueId"
-      WHERE r.id=$1 AND r."userId"=$2 AND m."runId"=r.id AND m."ownerId"=$2 AND m."workspaceId"=$3
-        AND m.epoch=$4 AND m."sandboxId" IS NOT DISTINCT FROM $5::text AND m.lifecycle->>'reconcileId'=$6
-        AND r.status NOT IN ('succeeded','failed','stopped','cancelled') AND r."stopRequestedAt" IS NULL
-        AND CASE $7::text
-          WHEN 'execution_lease_lost' THEN r.status<>'queued' AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
-            AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=to_timestamp($8::double precision/1000))
-          WHEN 'task_closed' THEN m."issueId" IS NOT NULL AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate')
-            OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)
-          WHEN 'provider_paused' THEN m.state='paused' AND r.status<>'queued'
-            AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
-          ELSE false END
-      RETURNING r."deviceId"`, [row.runId, actor.userId, actor.workspaceId, row.epoch, row.sandboxId, claimId, cause, now])
-    if (!stopped.rowCount) { await client.query('COMMIT'); return false }
-    const [{ runChanged }, { runListChanged }, { notifyDeviceWork, runControlChanged }] = await Promise.all([
-      import('@/lib/live/panels'), import('@/lib/live/lists'), import('@/lib/device-gateway-notify'),
-    ])
-    await runChanged(client, row.runId)
-    await runListChanged(client, row.runId)
-    runControlChanged(client, { runIds: [row.runId] })
-    await client.query('COMMIT')
-    notifyDeviceWork(stopped.rows[0].deviceId)
-    return true
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
-}
-
 const runtime: Dependencies = {
   provider: threadLifecycleProvider, now: Date.now,
   park: async (pool, actor, runId, fence) => (await import('./thread-machines')).parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, fence),
   end: async (pool, actor, runId, fence) => (await import('./thread-machines')).threadMachineAction(pool, actor, runId, 'end', fence),
   acknowledgeStop: async (pool, actor, runId) => (await import('./thread-machines')).acknowledgeQueuedThreadStop(pool, actor, runId),
-  stop: requestLifecycleStop,
+  stop: async (...args) => (await import('./thread-machine-actions')).requestLifecycleStop(...args),
   recover: async (_pool, actor, _row, now) => (await import('@/lib/run-leases')).reclaimLostRuns(actor.userId, new Date(now)),
   settleAwake: settleE2BAwakeInterval,
 }
@@ -100,7 +59,7 @@ type ReconcileCtx = {
   pool: Pool; actor: Actor; runId: string; row: ThreadLifecycleRow; deps: Dependencies
   now: number; token: string; claimUntil: number
   observed: { owner: string; observedStatus: string; observedStop: boolean; observedClosed: boolean }
-  phase: string; providerOutcome: string; committedTransition?: () => void
+  standalone?: boolean; phase: string; providerOutcome: string; committedTransition?: () => void
   finish: (metadata: Record<string, unknown>, due: number | null, client?: Pick<PoolClient, 'query'>) => Promise<false | number>
 }
 
@@ -177,6 +136,16 @@ async function keepAliveThreadMachine(ctx: ReconcileCtx, due: number, reason: st
   }
 }
 
+async function settleMissing(ctx: ReconcileCtx) {
+  const { row, actor, runId, token, observed, deps } = ctx
+  if (!row.operationId) throw new Error('Missing machine operation')
+  const { failUnclaimedCloudStart } = await import('../run-leases')
+  const ended = await failUnclaimedCloudStart(actor, runId, new Error('Cloud machine unavailable'), {
+    epoch: row.epoch, reconcileId: token, sandboxId: row.sandboxId, operationId: row.operationId,
+  })
+  return ended ? false : ctx.finish(observed, deps.now() + CLAIM_MS)
+}
+
 async function recoverPendingThreadCreation(ctx: ReconcileCtx): Promise<{ done: true; result: false | number } | { done: false; provider: E2bProviderInfo }> {
   const { pool, actor, runId, row, deps, now, token, claimUntil } = ctx
   const recoveryAt = await e2bCreationRecoveryAt(actor.userId, row.operationId!)
@@ -194,8 +163,10 @@ async function recoverPendingThreadCreation(ctx: ReconcileCtx): Promise<{ done: 
     [runId, actor.userId, actor.workspaceId, row.epoch, token, row.operationId, observedAt])
     if (!missing.rowCount) return { done: true, result: now + 1 }
     row.state = missing.rows[0].state
-    if (observedAt >= missingAt + THREAD_MACHINE_STOP_GRACE_MS)
+    if (observedAt >= missingAt + THREAD_MACHINE_STOP_GRACE_MS) {
       await voidUnallocatedE2BCompute(actor.userId, row.operationId!, true)
+      if (ctx.standalone) return { done: true, result: await settleMissing(ctx) }
+    }
     ctx.providerOutcome = 'missing'
     await (await import('@/lib/live/panels')).runChanged(pool, runId)
     return { done: true, result: await ctx.finish({ phase: 'needs_reconciliation', reason: 'creation_cleanup_unconfirmed', creationMissingAt: missingAt },
@@ -228,7 +199,8 @@ async function recoverPendingThreadCreation(ctx: ReconcileCtx): Promise<{ done: 
   logThreadLifecycle(row, { phase: row.lifecycle.phase, reason: 'creation_recovered', provider: created.state, deadline: claimUntil,
     computeSeconds: row.computeSeconds, computeSource: row.lifecycle.computeSource })
   await (await import('@/lib/live/panels')).runChanged(pool, runId)
-  if (created.state === 'paused' && row.state !== 'ended' && canParkObservedPaused(row, now))
+  if (ctx.standalone && row.stopRequestedAt) return { done: true, result: await ctx.finish(ctx.observed, now) }
+  if (!ctx.standalone && created.state === 'paused' && row.state !== 'ended' && canParkObservedPaused(row, now))
     await deps.park(pool, actor, runId, fenceOf(row))
   return { done: false, provider }
 }
@@ -282,9 +254,11 @@ async function applyLifecycleDecision(ctx: ReconcileCtx, provider: E2bProviderIn
       })
       taskActivityChanged(pool, runId)
       await (await import('@/lib/live/panels')).runChanged(pool, runId)
+      if (ctx.standalone && !(row.snapshotState === 'ready' && row.filesystemSnapshotId && threadSnapshotsEnabled()) && decision.at === null) return await settleMissing(ctx)
     }
   }
-  return await ctx.finish({ phase: decision.reason === 'stage_handoff' ? 'handoff' : decision.reason === 'paused_retention' ? 'paused'
+  return await ctx.finish({ phase: ctx.standalone && !row.stopRequestedAt && row.sandboxId && decision.action === 'missing' ? 'resume_requested'
+    : decision.reason === 'stage_handoff' ? 'handoff' : decision.reason === 'paused_retention' ? 'paused'
     : decision.reason === 'provisioning' ? 'provisioning' : decision.reason === 'retirement' && !row.sandboxId ? 'retired' : 'needs_reconciliation', reason: decision.reason, failures: 0,
     ...(decision.action === 'missing' ? { providerMissingAt: row.lifecycle.providerMissingAt ?? now } : {}),
     ...(provider?.state === 'paused' ? { pausedAt: row.lifecycle.pausedAt ?? now } : {}) }, decision.at)
@@ -310,13 +284,16 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId"
     LEFT JOIN issues i ON i.id=m."issueId" LEFT JOIN run_checkpoints c ON c."runId"=r.id AND c."userId"=r."userId"
     WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
-  if (!row) return false
+  if (!row || (row.state === 'ended' && !row.sandboxId && row.lifecycle.phase === 'transferred')) return false
   // A replay of the legacy monitor is not new task demand. Share the stored
   // deadline with recovery so two sequential callbacks cannot both renew a
   // VM, and provider failures respect their persisted backoff.
   const unchanged = row.lifecycle.observedStatus === row.status && row.lifecycle.observedStop === Boolean(row.stopRequestedAt)
     && row.lifecycle.observedClosed === row.taskClosed
-  if (unchanged && !isTimestampLive(row.lifecycle.reconcileUntil, now)) {
+  const stranded = row.status === 'queued' && !row.leaseExpiresAt && !row.issueId && (!row.deviceId || row.sandboxId) && row.operationId &&
+    ['paused', 'error'].includes(row.state) && !isTimestampLive(row.workerLeaseUntil, now) &&
+    (row.lifecycleAt === null || row.lifecycle.reason === 'paused_retention')
+  if (unchanged && !stranded && !isTimestampLive(row.lifecycle.reconcileUntil ?? null, now)) {
     if (row.lifecycleAt === null) return false
     const due = timestampMs(row.lifecycleAt)
     if (due > now) return due
@@ -348,9 +325,20 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
         if (client === pool) emit()
         else ctx.committedTransition = emit
       }
+      // The registering host can disappear before its queue wake. A committed
+      // park has also released the bootstrap lease and can replay the same receipt.
+      if (result.rowCount && client === pool && metadata.phase === 'paused' && !row.issueId &&
+        row.status === 'succeeded' && row.safeExit && !row.stopRequestedAt) {
+        await (await import('../run-completion-effects')).wakeThreadDelivery(actor.userId, runId)
+      }
       return result.rowCount ? due ?? false : now + 1
     },
   }
+  return reconcileClaimedMachine(ctx)
+}
+
+async function reconcileClaimedMachine(ctx: ReconcileCtx): Promise<false | number> {
+  const { pool, actor, runId, row, deps, now, token, observed } = ctx
   try {
     if (allocatedTaskProvider(row) === 'cloudflare') {
       ctx.phase = 'sponsored_reconcile_failed'
@@ -361,15 +349,72 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     const preDecision = threadMachineLifecycleDecision(row, null, now)
     if (preDecision.reason === 'human_review_resume')
       return await ctx.finish({ phase: 'review_resume_requested', reason: 'human_review_resume', failures: 0 }, preDecision.at)
-    if (row.status === 'queued' && row.stopRequestedAt && await deps.acknowledgeStop(pool, actor, runId)) return false
+    if (row.status === 'queued' && row.stopRequestedAt && !row.issueId && row.sandboxId && row.workerLeaseId) {
+      // Registration owns the bootstrap until its failure handler releases it.
+      // Forced suspension would wait for a native exit from an unclaimed run.
+      if (isTimestampLive(row.workerLeaseUntil, now)) return await ctx.finish(observed, timestampMs(row.workerLeaseUntil) + 1)
+      const { releaseStoppedRegistration } = await import('./thread-machines')
+      await releaseStoppedRegistration(pool, actor, runId, row.workerLeaseId, true)
+    }
+    if (row.status === 'queued' && row.stopRequestedAt && await deps.acknowledgeStop(pool, actor, runId)) {
+      // The host ended this attempt. A retained Thread machine is due for
+      // parking under its new terminal state.
+      return false
+    }
+    const standalone = row.status === 'queued' && !row.issueId && !row.leaseExpiresAt && row.state !== 'ended' &&
+      await (await import('../tenant-data/thread-bindings')).standaloneRunBound(pool, actor.userId, actor.workspaceId, runId)
+    ctx.standalone = Boolean(standalone)
+    if (standalone && isTimestampLive(row.workerLeaseUntil, now)) return await ctx.finish(observed, timestampMs(row.workerLeaseUntil) + 1)
+    // The host may have committed the queue receipt and exited before wake.
+    // Only the untouched pending binding can start through this path.
+    if (standalone && !row.stopRequestedAt && row.state === 'starting' &&
+      row.snapshotId === 'pending' && !row.deviceId && !row.sandboxId && !row.workerLeaseId && !row.workerLeaseUntil) {
+      const { startThreadMachine } = await import('../run-leases')
+      await startThreadMachine(actor, runId, false, 'standalonePending')
+      return ctx.finish(observed, deps.now() + CLAIM_MS)
+    }
     let provider: E2bProviderInfo | null = null
     if (!row.sandboxId && !isTimestampLive(row.workerLeaseUntil, now) && pendingCreation(row) && row.operationId && deps.provider.findCreated) {
+      // A create interrupted before its first external request must not wait
+      // for provider-discovery grace or rotate identity. Reuse the original
+      // operation ID; a competing reservation fences this callback off.
+      if (standalone && !row.stopRequestedAt && await e2bCreateOperationUnstarted(actor.userId, actor.workspaceId, row.operationId)) {
+        const { startThreadMachine } = await import('../run-leases')
+        await startThreadMachine(actor, runId, false)
+        return ctx.finish({ phase: 'create_requested', reason: 'creation_unstarted_retry' }, deps.now() + CLAIM_MS)
+      }
       const recovered = await recoverPendingThreadCreation(ctx)
       if (recovered.done) return recovered.result
       provider = recovered.provider
     }
+    if (standalone && row.lifecycle.phase === 'resume_requested') ctx.phase = 'resume_requested'
     provider ??= row.sandboxId ? await deps.provider.info(row.sandboxId, actor.userId) : null
     ctx.providerOutcome = provider?.state ?? 'not_observed'
+    // Discovery, interrupted registration and transfer all converge here.
+    // A missing VM gets the same grace period as a lost create response.
+    const restore = row.snapshotState === 'ready' && row.filesystemSnapshotId && threadSnapshotsEnabled()
+    if (standalone && !row.stopRequestedAt && row.sandboxId && (provider?.state !== 'missing' || restore)) {
+      // A successful registration releases the worker lease before claim.
+      // A paused VM or a closed device session still needs a new wake.
+      const interrupted = !row.deviceId || row.workerLeaseId || row.lifecycle.phase === 'resume_requested'
+      const disconnected = !interrupted && provider?.state === 'running' &&
+        (await pool.query(`SELECT 1 FROM devices d WHERE d.id=$1 AND d."ownerId"=$2 AND NOT ${deviceSessionOpenSql()}`,
+          [row.deviceId, actor.userId])).rowCount === 1
+      if (interrupted || disconnected || provider?.state === 'paused' || provider?.state === 'missing') {
+        const { startThreadMachine } = await import('../run-leases')
+        await startThreadMachine(actor, runId, false, {
+          epoch: row.epoch, sandboxId: row.sandboxId, workerLeaseId: row.workerLeaseId ?? null, reconcileId: token,
+          disconnected,
+        })
+        return ctx.finish(observed, deps.now() + CLAIM_MS)
+      }
+    }
+    if (provider?.state === 'paused' && row.state === 'paused' && !row.issueId && isTerminalRunStatus(row.status) &&
+      row.workerLeaseId && !isTimestampLive(row.workerLeaseUntil, now)) {
+      // A previous observation committed paused but lost its park before
+      // revoking the bootstrap token. Retry under the original lease fence.
+      await deps.park(pool, actor, runId, { ...fenceOf(row), workerLeaseId: row.workerLeaseId })
+    }
     if (provider && provider.state !== 'missing' && !isTimestampLive(row.workerLeaseUntil, now) && row.state !== 'ended' && row.state !== provider.state) {
       // Resume/pause may have succeeded before the response or DB commit was
       // lost. Observe control-plane state without connect or identity changes.

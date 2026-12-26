@@ -1,11 +1,10 @@
 import 'server-only'
-import type { Pool } from 'pg'
 import { CodingWorkspaceError, type WorkspaceReadRequest } from '@mikka/protocol/coding-workspace'
 import {
-  WORKSPACE_GIT_OPERATION_TTL_MS, WORKSPACE_GIT_UNDO_TTL_MS, WorkspaceGitError,
-  type GitRevertApplied, type GitRevertFile, type GitRevertPreviewInternal, type GitRevertTarget, type GitUndone,
+  WORKSPACE_GIT_OPERATION_TTL_MS, WorkspaceGitError,
+  type GitRevertApplied, type GitRevertFile, type GitRevertPreviewInternal, type GitRevertTarget, type GitUndone, type WorkspaceGitRevertApplyRequest,
 } from '@mikka/protocol/coding-workspace-git'
-import type { DiffFileMetadata, DiffRevision } from '@mikka/protocol/coding-workspace-review'
+import type { DiffFileMetadata } from '@mikka/protocol/coding-workspace-review'
 import { secretMaskerFor } from '../../secrets/runtime'
 import { runChanged } from '../../live/panels'
 import { requestWorkspaceRead } from '../requests'
@@ -13,14 +12,13 @@ import { resolveReviewScope, withReviewTransaction, type ReviewActor } from '../
 import { readDiffSnapshot, readSnapshotFileMetadata } from '../diff/store'
 import { gitDigest } from './evidence'
 import {
-  claimOperation, claimUndo, finishOperation, finishUndo, insertPreview, latestUndoable, releaseOperation,
+  claimUndo, finishUndo, insertPreview, latestUndoable,
   releaseUndoClaim, type GitOperationRow,
 } from './ops'
+import { applyGitPreview, type GitDependencies } from './service'
 import { undoCaptureFile } from './undo'
 
-export type GitDependencies = { database: Pool; membership: Pool }
-const retryable = (error: unknown) => error instanceof CodingWorkspaceError
-  && ['workspace_machine_unavailable', 'workspace_checkout_unavailable', 'workspace_request_expired'].includes(error.code)
+export type { GitDependencies } from './service'
 
 function requestFile(file: DiffFileMetadata): GitRevertFile | null {
   if (file.previousPath !== null || !['added', 'modified', 'deleted'].includes(file.status) || file.github
@@ -64,53 +62,17 @@ export async function previewRevert(dependencies: GitDependencies, actor: Review
   return preview
 }
 
-async function finished(row: GitOperationRow) {
-  const receipt = row.receipt
-  if (!receipt || typeof receipt !== 'object') throw new WorkspaceGitError('workspace_git_operation_conflict')
-  return { ...(receipt as GitRevertApplied), undoAvailable: row.undoAvailable }
-}
-
 /** The device re-derives HEAD and every content fence. A changed worktree or
  * HEAD returns 409 and the Agent/User bytes stay untouched. */
 export async function applyRevert(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
   input: { operationId: string }, signal?: AbortSignal): Promise<GitRevertApplied> {
-  const claimed = await withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId,
-    async client => claimOperation(client, actor.userId, input.operationId), { historical: true, signal })
-  if (claimed.kind === 'finished') {
-    if (claimed.row.kind !== 'revert' || claimed.row.state !== 'applied')
-      throw new WorkspaceGitError('workspace_git_operation_conflict')
-    return finished(claimed.row)
-  }
-  const row = claimed.row
-  const payload = row.payload as { revision: DiffRevision; file: GitRevertFile; target: GitRevertTarget
-    expected: GitRevertPreviewInternal['before']; after: GitRevertPreviewInternal['after']; contentBase64: string | null } | null
-  if (row.kind !== 'revert' || !payload || !row.previewVersion) {
-    await releaseOperation(dependencies.database, actor.userId, input.operationId, false)
-    throw new WorkspaceGitError('workspace_git_operation_conflict')
-  }
-  const request: WorkspaceReadRequest = { kind: 'git_revert_apply', operationId: input.operationId,
-    previewVersion: row.previewVersion, revision: payload.revision as never, file: payload.file, target: payload.target,
-    expected: payload.expected, after: payload.after, ...(payload.contentBase64 ? { contentBase64: payload.contentBase64 } : {}) }
-  let applied: GitRevertApplied
-  try {
-    const result = await requestWorkspaceRead(dependencies.database, dependencies.membership, actor, runId, repoId, request, signal,
-      { ttlMs: 60_000 })
-    if (!result.ok) throw new CodingWorkspaceError(result.code)
-    applied = result as GitRevertApplied
-  } catch (error) {
-    // Nothing was written: the preview stays reusable when the device was
-    // merely unreachable, and is retired when the device refused.
-    await releaseOperation(dependencies.database, actor.userId, input.operationId, retryable(error))
-    throw error
-  }
-  // The device already wrote. If recording the result fails, the row stays
-  // `delivering` so the stale reclaim can retry and observe the device's
-  // idempotent "already applied" answer instead of forgetting the write.
-  return withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId, async client => {
-    const saved = await finishOperation(client, actor.userId, input.operationId, applied, new Date(Date.now() + WORKSPACE_GIT_UNDO_TTL_MS))
-    await runChanged(client, runId)
-    return { ...applied, undoAvailable: saved.undoAvailable }
-  }, { historical: true, signal })
+  return applyGitPreview(dependencies, actor, runId, repoId, input.operationId, 'revert', signal, async (row, previewVersion) => {
+    const payload = row.payload as Pick<WorkspaceGitRevertApplyRequest, 'revision' | 'file' | 'target' | 'expected' | 'after'>
+      & { contentBase64: string | null }
+    return { kind: 'git_revert_apply', operationId: input.operationId, previewVersion,
+      revision: payload.revision, file: payload.file, target: payload.target, expected: payload.expected, after: payload.after,
+      ...(payload.contentBase64 ? { contentBase64: payload.contentBase64 } : {}) }
+  })
 }
 
 /** At most the most recent applied operation is undoable, for 24 hours, and
