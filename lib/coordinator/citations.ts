@@ -1,7 +1,7 @@
 // Coordinator replies cite issues and runs as [[issue:<id>]] or [[run:<id>]].
 // Bare ids in historical replies can name either a task or a thread.
 import { splitCitations } from './citation-parts'
-export { splitCitations, type CitationPart, type CitationKind } from './citation-parts'
+export { splitCitations, type CitationKind } from './citation-parts'
 
 export interface IssueSource {
   kind: 'issue'
