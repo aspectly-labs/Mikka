@@ -8,7 +8,7 @@ import { WorkspaceError } from '@/lib/workspace-error'
 import { db } from '@/lib/db'
 import { issueListChanged } from '@/lib/live/lists'
 import { reviewTaskChanged } from '@/lib/coding-workspace/review-sessions'
-import { issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
+import { issueDeletionChanged, issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
 import { issues, issueMembers, issueVersions } from '@/lib/db/schema'
 import { requireIssueAccess, requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
@@ -330,11 +330,11 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         if (!latest || (!input.restore && latest.revision !== input.revision)) return { error: 'issueOutdated' }
         const metadata = readIssueMetadata(latest.content)
         if (input.restore && metadata.deletedAt && Date.now() > issueRestoreDeadline(metadata.deletedAt)) return { error: 'issueRestoreWindow' }
+        if (!input.restore || metadata.deletedAt) await issueDeletionChanged(tx, latest, Boolean(input.restore))
         const content = withIssueDeletion(latest.content, input.restore ? null : new Date().toISOString())
         const [saved] = await tx.update(issues).set({ content, revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
         reviewTaskChanged(tx, latest, saved)
         await issueListChanged(tx, saved.id, true)
-        await issueRelationsChanged(tx, [saved.id])
         return { issue: await issueView(saved, tx) }
       }))
       // A deleted task's running work stops now; nothing rechecks it later (decision 2026-11-17-2215).

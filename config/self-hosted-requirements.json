@@ -2299,6 +2299,13 @@
     "test": "lib/live/lists.db.test.ts",
     "suite": "test:live-db"
   },
+  "lib/live/issue-detail.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Task deletion and restoration invalidate only the known task ID for active readers authorized before and after commit. Linked task panels retain their own audiences.",
+    "test": "lib/live/panels.db.test.ts",
+    "suite": "test:live-db"
+  },
   "lib/live/panels.ts": {
     "mode": "built-in",
     "environment": [],
