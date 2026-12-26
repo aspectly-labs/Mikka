@@ -2,7 +2,7 @@
 
 **Current architectural decision (Alex, 2026-11-13): GitHub Actions builds from public Mikka; Cloudflare deploys the verified artifacts.** The repository containing a source file is not necessarily the CI trigger repository, and the CI provider is not the source of truth. This page supersedes conflicting *instructions* in historical notes, but does not rewrite release evidence.
 
-**[Native mobile](../design/mobile.md) is archived.** Its build and OTA workflows remain disabled.
+**[Native mobile](../design/mobile.md) is archived.** Its disabled build and OTA workflows have been removed.
 
 The product Web app at `/mikka/` and the Electron renderer share one interface. Develop both in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). See [shared frontend builds](../ui-overlay.md) for the checkout layout and local verification. The marketing site and documentation live separately in `mikka-web`.
 
@@ -357,7 +357,7 @@ and promotion remain with #2897/#1954.
 
 ## Production promotion switch
 
-**Paused: production promotion, Desktop publication, the production mobile OTA
+**Paused: production promotion, Desktop publication
 and npm `latest` need an explicit promoter (Alex, 2026-11-27).** Staging still
 deploys every merge to `main`, and the daemon still publishes to npm `next`.
 Promotion is gated on evidence, not on who triggers it: the owner and agents may
@@ -380,7 +380,7 @@ One reviewed file, private `mikka-cloud`
 | Field | Meaning |
 | --- | --- |
 | `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
-| `mobileProduction` | Historical OTA promotion setting. The archived workflow remains disabled regardless of this value. |
+| `mobileProduction` | Historical OTA promotion setting. The native publication workflow has been removed. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
@@ -500,7 +500,7 @@ every listed Desktop check runs. A product commit without that package script
 cannot be released. Desktop never starts by itself from a deployment dispatch
 (`gateway-observe`, `pipeline-promote`).
 
-The retained iOS publishing procedure is under [Archived mobile OTA](#archived-mobile-ota).
+The historical iOS publishing procedure is under [Archived mobile OTA](#archived-mobile-ota).
 
 npm daemon (`publish-daemon.yml`): a main push publishes to the `next` dist-tag
 only. A promoter dispatch with `staged_run` publishes current main to `latest`
