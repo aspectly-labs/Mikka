@@ -1,8 +1,8 @@
 import 'server-only'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { TerminalError, terminalInputSchema, terminalResizeSchema, TERMINAL_INPUT_BYTES } from '@mikka/protocol/coding-terminal'
+import { TerminalError } from '@mikka/protocol/coding-terminal'
 import { getApiSession, apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { ReviewAuthorityError, credentialOf, lockCredential, type TaskReviewAuthority, type ReviewAuthorityExpectation } from '@/lib/coding-workspace/review-authority'
@@ -146,21 +146,7 @@ export function threadTerminalHandlers(deps: Dependencies): {
   const control = async (request: Request, runId: string, operation: 'input' | 'resize') => {
     try {
       origin(request)
-      const raw = await body(request)
-      let value: unknown
-      let requestId: string | undefined
-      if (operation === 'input') {
-        if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string'
-          && Buffer.byteLength(raw.data) > TERMINAL_INPUT_BYTES) throw new TerminalError('terminal_input_too_large')
-        const parsed = terminalInputSchema.safeParse(raw)
-        if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-        requestId = parsed.data.requestId ?? randomUUID()
-        value = { ...parsed.data, requestId }
-      } else {
-        const parsed = terminalResizeSchema.safeParse(raw)
-        if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-        value = parsed.data
-      }
+      const { value, requestId } = await body(request, operation)
       const scope = await deps.authority(request, runId)
       const name = nameOf(request)
       const prepared = await deps.existing(scope, request.signal)

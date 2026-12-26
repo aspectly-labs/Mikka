@@ -1,118 +1,79 @@
 import assert from 'node:assert/strict'
-import { build } from 'esbuild'
-import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
 import test from 'node:test'
-import { frontendRuntimeSource } from '@mikka/frontend/scripts/frontend-runtime'
-import { needsOfficialUi, officialRenderer, officialUi, officialUiResolution } from './official-ui.mjs'
+import { installedClient, needsOfficialUi } from './official-ui.mjs'
 
-const repository = fileURLToPath(new URL('../../..', import.meta.url))
-let sequence = 0
-const names = ['window', 'fetch', '__earlyWorkspaceImports', '__earlyWorkspaceRenders', '__earlyAppStarts', '__earlyAppGate', '__earlyStartupApi']
-const deferred = () => { let resolve, reject; const promise = new Promise((done, fail) => { resolve = done; reject = fail }); return { promise, resolve, reject } }
-
-async function runtimeFixture(t, { url = 'mikka://app/mikka/en', identity } = {}) {
-  const saved = new Map(names.map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]))
-  const window = { location: new URL(url) }
-  let calls = 0, requests = 0
-  window.mikka = { bundled: { session: () => { calls++; return identity ?? Promise.resolve(null) } } }
-  const gate = deferred()
-  Object.assign(globalThis, {
-    window, __earlyWorkspaceImports: 0, __earlyWorkspaceRenders: 0, __earlyAppStarts: 0, __earlyAppGate: gate.promise,
-    fetch: async () => { requests++; throw new Error('LOCAL_PRELOAD_MUST_NOT_FETCH_DATA') },
-  })
-  const runtime = frontendRuntimeSource('desktop', { frontend: join(repository, 'apps/frontend'), overlay: officialUi.dir })
-  const result = await build({
-    absWorkingDir: repository, entryPoints: [join(repository, 'apps/frontend/src/index.ts')],
-    write: false, bundle: true, format: 'esm', platform: 'browser', target: 'es2023',
-    tsconfig: join(repository, 'apps/desktop/tsconfig.renderer.json'),
-    define: { 'process.env.NODE_ENV': '"production"', 'process.env.MIKKA_BASE_PATH': '"/mikka"', 'process.env': '{}' },
-    plugins: [{ name: 'installed-startup-order-fixture', setup(builder) {
-      builder.onResolve({ filter: /^mikka:frontend-runtime$/ }, () => ({ path: 'runtime', namespace: 'startup-runtime' }))
-      builder.onLoad({ filter: /.*/, namespace: 'startup-runtime' }, () => ({ contents: runtime, resolveDir: repository, loader: 'js' }))
-      builder.onResolve({ filter: /^mikka:application$/ }, () => ({ path: 'app', namespace: 'startup-app' }))
-      builder.onLoad({ filter: /.*/, namespace: 'startup-app' }, () => ({
-        contents: `import * as api from ${JSON.stringify(join(officialRenderer, 'workspace-loader.ts'))};
-          globalThis.__earlyStartupApi = api;
-          globalThis.__earlyAppStarts++;
-          await globalThis.__earlyAppGate;`, resolveDir: repository, loader: 'js',
-      }))
-      builder.onResolve({ filter: /^(?:@hosted\/(?:slots|routes|features\/workspace)\/workspace-entry|\.\/workspace-entry)$/ }, args => args.importer.endsWith('workspace-loader.ts') ? { path: 'workspace', namespace: 'startup-workspace' } : undefined)
-      builder.onLoad({ filter: /.*/, namespace: 'startup-workspace' }, () => ({
-        contents: 'globalThis.__earlyWorkspaceImports++; export function Workspace() { globalThis.__earlyWorkspaceRenders++; return null }', loader: 'js',
-      }))
-    } }, officialUiResolution],
-  })
-  const entry = import(`data:text/javascript;base64,${Buffer.from(result.outputFiles[0].text).toString('base64')}#early-startup-${++sequence}`)
-  t.after(async () => {
-    gate.resolve()
-    await entry
-    for (const [name, descriptor] of saved) if (descriptor) Object.defineProperty(globalThis, name, descriptor); else delete globalThis[name]
-  })
-  const until = async predicate => {
-    const end = performance.now() + 1000
-    while (!predicate()) { assert.ok(performance.now() < end, 'STARTUP_FIXTURE_DEADLINE'); await delay(1) }
-  }
-  await until(() => globalThis.__earlyAppStarts === 1)
-  return { entry, gate, until, calls: () => calls, requests: () => requests }
+const owner = crypto.randomUUID()
+const workspace = { id: crypto.randomUUID(), name: 'Desktop', kind: 'team' }
+const account = {
+  currentAccountId: owner, workspace,
+  accounts: [{ id: owner, email: 'owner@example.test', choices: [workspace] }],
 }
 
-test('the real desktop runtime starts one retained-session code hint before the application graph finishes', { skip: needsOfficialUi }, async t => {
-  const identity = deferred()
-  const run = await runtimeFixture(t, { identity: identity.promise })
-  assert.equal(run.calls(), 1, 'main identity hint begins before the application module can finish')
-  assert.equal(globalThis.__earlyWorkspaceImports, 0, 'the identity hint is still pending')
-  const first = globalThis.__earlyStartupApi.preloadWorkspace()
-  assert.equal(globalThis.__earlyStartupApi.preloadWorkspace(), first, 'later React effects join the same optional preload')
-  assert.equal(run.calls(), 1, 'entry and React effect do not issue duplicate session IPC')
-  identity.resolve({ user: { id: 'owner' }, session: { id: 'public-session-id' } })
-  await first
-  assert.equal(globalThis.__earlyWorkspaceImports, 1)
-  assert.equal(globalThis.__earlyWorkspaceRenders, 0, 'installed code does not mount an authenticated application')
-  assert.equal(run.requests(), 0, 'only installed code and the existing private main identity hint are used')
-  const loading = globalThis.__earlyStartupApi.loadWorkspace()
-  assert.equal(globalThis.__earlyStartupApi.loadWorkspace(), loading)
-  await loading
-  assert.equal(globalThis.__earlyWorkspaceImports, 1, 'React.lazy reuses the warmed module')
-  run.gate.resolve()
-  await run.entry
-})
-
-test('the early desktop entry keeps signed-out and public/auth documents lazy and excludes foreign/web origins', { skip: needsOfficialUi }, async t => {
-  for (const url of [
-    'mikka://app/mikka', 'mikka://app/mikka/en/sign-in', 'mikka://app/mikka/en/a/shared-fixture',
-    'mikka://app/mikka/en/device', 'mikka://other/mikka/en', 'https://app.example/mikka/en',
-  ]) await t.test(url, async t => {
-    const run = await runtimeFixture(t, { url })
-    await globalThis.__earlyStartupApi.preloadWorkspace()
-    assert.equal(run.calls(), url === 'mikka://app/mikka' ? 1 : 0)
-    assert.equal(globalThis.__earlyWorkspaceImports, 0)
-    assert.equal(globalThis.__earlyWorkspaceRenders, 0)
-    assert.equal(run.requests(), 0)
-  })
-})
-
-test('the web runtime remains its existing production/development instrumentation entry without the desktop warm-up', () => {
-  const overlay = join(repository, '.hosted-ui')
-  for (const development of [false, true]) {
-    const original = `import ${JSON.stringify(join(repository, 'apps/frontend/src/web/runtime.ts'))};\n`
-    assert.equal(frontendRuntimeSource('web', { development, frontend: join(repository, 'apps/frontend'), overlay }), original)
+test('desktop waits for native identity before reading account data and rejects a different owner', { skip: needsOfficialUi }, async t => {
+  const pending = Promise.withResolvers()
+  const session = t.mock.fn(() => pending.promise)
+  const { api } = await installedClient(t, { session })
+  const reading = api.account()
+  assert.equal(session.mock.callCount(), 1)
+  assert.equal(fetch.mock.callCount(), 0)
+  const requests = []
+  globalThis.fetch = async (path, init) => {
+    requests.push({ path, init })
+    return Response.json(account)
   }
-  assert.throws(() => frontendRuntimeSource('web', { frontend: join(repository, 'apps/frontend') }), /FRONTEND_RUNTIME_REQUIRES_UI/)
+  pending.resolve({ user: { id: owner } })
+  assert.deepEqual(await reading, account)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].path, '/mikka/api/workspace/switcher')
+  assert.equal(requests[0].init.credentials, 'omit')
+  assert.deepEqual(requests[0].init.headers, { 'X-Mikka-Api-Version': '1' })
+  session.mock.mockImplementation(async () => ({ user: { id: crypto.randomUUID() } }))
+  await assert.rejects(api.account(), { status: 409 })
 })
 
-test('a failed early identity hint cannot prevent the normal application or authenticated lazy path', { skip: needsOfficialUi }, async t => {
-  const identity = deferred()
-  const run = await runtimeFixture(t, { identity: identity.promise })
-  const cause = new Error('fixture identity IPC failure')
-  identity.reject(cause)
-  await assert.rejects(globalThis.__earlyStartupApi.preloadWorkspace(), error => error === cause)
-  assert.equal(globalThis.__earlyWorkspaceImports, 0)
-  assert.equal(run.requests(), 0)
-  run.gate.resolve()
-  await run.entry
-  assert.equal(typeof (await globalThis.__earlyStartupApi.loadWorkspace()).default, 'function')
-  assert.equal(globalThis.__earlyWorkspaceImports, 1)
-  assert.equal(globalThis.__earlyWorkspaceRenders, 0)
+test('signed-out, failed and missing preload sessions never fall back to a browser request', { skip: needsOfficialUi }, async t => {
+  const host = { session: async () => null }
+  const { api } = await installedClient(t, host)
+  assert.equal(await api.account(), null)
+  host.session = async () => { throw new Error('native session unavailable') }
+  await assert.rejects(api.account(), /native session unavailable/)
+  window.mikka = undefined
+  await assert.rejects(api.account(), { status: 503 })
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('foreign documents cannot activate the bundled bridge and web uses same-origin cookies', { skip: needsOfficialUi }, async t => {
+  const session = t.mock.fn()
+  const { api } = await installedClient(t, { session }, 'mikka://other/mikka/')
+  await assert.rejects(api.account(), { status: 503 })
+  assert.equal(fetch.mock.callCount(), 0)
+  globalThis.location = new URL('https://example.test/mikka/')
+  globalThis.fetch = t.mock.fn(async () => Response.json(account))
+  assert.deepEqual(await api.account(), account)
+  assert.equal(fetch.mock.calls[0].arguments[1].credentials, 'same-origin')
+  assert.equal(session.mock.callCount(), 0)
+})
+
+test('sign-in, registration and logout stay on the native bridge', { skip: needsOfficialUi }, async t => {
+  const unsubscribe = t.mock.fn()
+  const host = {
+    session: async () => ({ user: { id: owner } }),
+    onSessionChanged: t.mock.fn(() => unsubscribe),
+    signInEmail: t.mock.fn(async () => null),
+    signIn: t.mock.fn(async () => {}),
+    signOut: t.mock.fn(async () => {}),
+  }
+  const { api, browserSignIn, onSessionChanged } = await installedClient(t, host)
+  const listener = t.mock.fn()
+  const stop = onSessionChanged(listener)
+  assert.deepEqual(host.onSessionChanged.mock.calls[0].arguments, [listener])
+  stop()
+  assert.equal(unsubscribe.mock.callCount(), 1)
+  assert.equal(await api.authenticate('owner@example.test', 'fixture'), owner)
+  assert.deepEqual(host.signInEmail.mock.calls[0].arguments, [{ email: 'owner@example.test', password: 'fixture' }])
+  await browserSignIn('sign-up', true)
+  assert.deepEqual(host.signIn.mock.calls[0].arguments, [{ mode: 'sign-up', next: '/', addAccount: true }])
+  await api.signOut()
+  assert.equal(host.signOut.mock.callCount(), 1)
+  assert.equal(fetch.mock.callCount(), 0)
 })

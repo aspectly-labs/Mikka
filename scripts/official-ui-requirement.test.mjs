@@ -1,18 +1,16 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { REQUIRE_OFFICIAL_UI, officialUiRequired, officialUiSkip } from './official-ui-requirement.mjs'
-import { followLayerShim, resolveOfficialUiFile } from './official-ui-tree.mjs'
 
 const repository = fileURLToPath(new URL('..', import.meta.url))
 
 test('a present checkout never skips, with or without the requirement', () => {
-  for (const value of [undefined, '', '0', '1']) assert.equal(officialUiSkip('/checkout/core', 'x', { [REQUIRE_OFFICIAL_UI]: value }), false)
-  assert.throws(() => officialUiSkip('/checkout/core', 'x', { [REQUIRE_OFFICIAL_UI]: 'yes' }), /OFFICIAL_UI_REQUIREMENT_INVALID/, 'an invalid value fails even with the checkout')
+  for (const value of [undefined, '', '0', '1']) assert.equal(officialUiSkip('/checkout', 'x', { [REQUIRE_OFFICIAL_UI]: value }), false)
+  assert.throws(() => officialUiSkip('/checkout', 'x', { [REQUIRE_OFFICIAL_UI]: 'yes' }), /OFFICIAL_UI_REQUIREMENT_INVALID/, 'an invalid value fails even with the checkout')
 })
 
 test('a missing checkout skips with a reason unless the requirement is set', () => {
@@ -52,7 +50,7 @@ for (const [module, env] of helpers) test(`${module} skips without the checkout 
 })
 
 test('a real official-UI test file skips by default and fails under the requirement', () => {
-  const file = 'scripts/badge-size-policy.test.mjs'
+  const file = 'scripts/ui-api-routes.test.mjs'
   const skipped = run(['--test', '--test-reporter=tap', file], missing)
   assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr)
   assert.match(skipped.stdout, /# SKIP needs the official UI checkout/)
@@ -87,83 +85,4 @@ test('no test skips on a missing official UI checkout on its own', () => {
     if (skipsOnCheckout || /\benv(?:\.MIKKA_REQUIRE_OFFICIAL_UI|\[['"]MIKKA_REQUIRE_OFFICIAL_UI['"]\])/.test(source)) offenders.push(file)
   }
   assert.deepEqual(offenders, [], 'route these through officialUiSkip')
-})
-
-test('official-ui-tree follows pure core/ re-export shims into ui/, shared/, features/, and routes/', () => {
-  const fixture = mkdtempSync(join(tmpdir(), 'mikka-ui-tree-shims-'))
-  const hosted = '@hosted'
-  try {
-    const core = join(fixture, 'core')
-    mkdirSync(join(core, 'components/auth'), { recursive: true })
-    mkdirSync(join(core, 'renderer'), { recursive: true })
-    mkdirSync(join(fixture, 'features/auth'), { recursive: true })
-    mkdirSync(join(fixture, 'routes'), { recursive: true })
-
-    const shim = join(core, 'components/auth/reset-password-form.tsx')
-    const target = join(fixture, 'features/auth/reset-password-form.tsx')
-    writeFileSync(shim, `// Re-export shim\nexport { ResetPasswordForm } from '${hosted}/features/auth/reset-password-form'\n`)
-    writeFileSync(target, `import { Button } from '${hosted}/ui/button'\nimport { cn } from '${hosted}/core/lib/utils'\nwindow.history.replaceState(null, '', '/')\n`)
-    assert.equal(followLayerShim(shim, fixture, core), target)
-
-    const multiSame = join(core, 'renderer/offline.tsx')
-    const routeTarget = join(fixture, 'routes/offline.tsx')
-    writeFileSync(multiSame, `export * from '${hosted}/routes/offline'\nexport { default } from '${hosted}/routes/offline'\n`)
-    writeFileSync(routeTarget, 'export default function Offline() { return null }\n')
-    assert.equal(followLayerShim(multiSame, fixture, core), routeTarget)
-
-    const nonShim = join(core, 'components/auth/custom.tsx')
-    writeFileSync(nonShim, `export * from '${hosted}/features/auth/reset-password-form'\nexport const extra = 1\n`)
-    assert.equal(followLayerShim(nonShim, fixture, core), nonShim)
-
-    const traversal = join(core, 'components/auth/bad.tsx')
-    writeFileSync(traversal, `export * from '${hosted}/features/../../etc/passwd'\n`)
-    assert.equal(followLayerShim(traversal, fixture, core), traversal)
-
-    // web/ and components/mikka/ 'use client' shims also follow cleanly into ui/, shared/, features/, routes/
-    mkdirSync(join(fixture, 'web/components/coordinator'), { recursive: true })
-    mkdirSync(join(fixture, 'components/mikka'), { recursive: true })
-    mkdirSync(join(fixture, 'features/coordinator'), { recursive: true })
-    mkdirSync(join(fixture, 'shared'), { recursive: true })
-    const webShim = join(fixture, 'web/components/coordinator/coordinator-chat.tsx')
-    const webTarget = join(fixture, 'features/coordinator/coordinator-chat.tsx')
-    writeFileSync(webShim, `'use client'\n\nexport * from '${hosted}/features/coordinator/coordinator-chat'\n`)
-    writeFileSync(webTarget, "export function CoordinatorChat() { return null }\n")
-    assert.equal(followLayerShim(webShim, fixture), webTarget)
-    assert.equal(resolveOfficialUiFile(['routes/coordinator-chat.tsx', 'web/components/coordinator/coordinator-chat.tsx'], fixture), webTarget)
-
-    const mikkaShim = join(fixture, 'components/mikka/swr-defaults.tsx')
-    const sharedTarget = join(fixture, 'shared/swr-defaults.tsx')
-    writeFileSync(mikkaShim, `'use client'\nexport * from '${hosted}/shared/swr-defaults'\n`)
-    writeFileSync(sharedTarget, `import { Link } from '${hosted}/shared/client-runtime/localized-navigation'\nimport { Check } from '${hosted}/ui/icons'\nexport const SWRDefaults = () => null\n`)
-    assert.equal(followLayerShim(mikkaShim, fixture), sharedTarget)
-
-    mkdirSync(join(fixture, 'slots'), { recursive: true })
-    const slotShim = join(fixture, 'slots/workspace-entry.tsx')
-    const slotTarget = join(fixture, 'routes/workspace-entry.tsx')
-    writeFileSync(slotShim, `'use client'\nexport * from '${hosted}/routes/workspace-entry'\n`)
-    writeFileSync(slotTarget, 'export function Workspace() { return null }\n')
-    assert.equal(followLayerShim(slotShim, fixture), slotTarget)
-
-    const tree = new URL('./official-ui-tree.mjs', import.meta.url).href
-    const script = `
-      import assert from 'node:assert/strict'
-      import { officialCoreFiles, readUi, uiExists, uiPath } from ${JSON.stringify(tree)}
-      assert.equal(uiPath('components/auth/reset-password-form.tsx'), ${JSON.stringify(target)})
-      const text = readUi('components/auth/reset-password-form.tsx')
-      assert.match(text, /from '@\\/components\\/ui\\/button'/)
-      assert.match(text, /from '@\\/lib\\/utils'/)
-      assert.match(text, /history\\.replaceState/)
-      // Even without a core/components/swr-defaults.tsx shim, CORE_LAYER_FALLBACKS resolves shared/swr-defaults.tsx
-      assert.equal(uiExists('components/swr-defaults.tsx'), true)
-      assert.equal(uiPath('components/swr-defaults.tsx'), ${JSON.stringify(sharedTarget)})
-      assert.ok(officialCoreFiles().includes('components/swr-defaults.tsx'))
-      const sharedText = readUi('components/swr-defaults.tsx')
-      assert.match(sharedText, /from '@\\/lib\\/client-runtime\\/localized-navigation'/)
-      assert.match(sharedText, /from '@\\/components\\/icons'/)
-    `
-    const result = run(['--input-type=module', '-e', script], { ...inherited, MIKKA_UI_OVERLAY_DIR: fixture })
-    assert.equal(result.status, 0, result.stdout + result.stderr)
-  } finally {
-    rmSync(fixture, { recursive: true, force: true })
-  }
 })

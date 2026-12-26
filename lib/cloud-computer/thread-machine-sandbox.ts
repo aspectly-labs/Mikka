@@ -1,15 +1,16 @@
 import 'server-only'
+import { killSandboxWithRetry } from './sandbox-kill-custody'
 import { Sandbox } from 'e2b'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
 import { agentRuns } from '../db/schema'
 import { previousTaskComputeSource, taskWorkspaceArchiveSource } from './task-compute-provider'
-import { settleE2BAwakeInterval, e2bSnapshotFallbackSafe } from './e2b-compute-billing'
+import { e2bSnapshotFallbackSafe } from './e2b-compute-billing'
 import { botWorkspacePath, initializeBotWorkspace } from '@/lib/computer/bot-workspace'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { cloudTemplateOrigin, threadMachineTemplateKind } from '@/lib/cloud-template-models'
 import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
-import { runtimeRequestOptions } from '@/lib/computer/official-runtime'
+import { runtimeRequestOptions, bootstrapOfficialInstance, isOfficialE2BTemplate } from '@/lib/computer/official-runtime'
 import { threadLifecycleProvider, threadSnapshotsEnabled } from './thread-lifecycle-provider'
 import { hostedSnapshot } from './sponsored-task'
 import { portableTaskArchiveEnabled, stageE2BTaskWorkspace } from './e2b-task-workspace-archive'
@@ -22,6 +23,31 @@ import {
 } from './thread-machines'
 import { replaceGoneSandbox, restoreThreadMachineFromSnapshot } from './thread-machine-snapshots'
 import { abortStoppedQueuedRun, lockPolicyAndQuestions, type ProvisionContext } from './thread-machine-bootstrap'
+
+// A late allocation can be a cancelled creation, a superseded operation,
+// or the current operation observed by a different worker. Only the first
+// two may be retired. The retry queue retains any unsettled provider bill.
+async function retireUnclaimedSandbox(st: ProvisionContext, machine: ThreadMachineRecord, sandboxId: string) {
+  const { pool, actor, runId, provider } = st
+  const { operationId } = machine
+  const cancelled = !machine.sandboxId && await recordCancelledSandbox(pool, runId, sandboxId, operationId)
+  if (!cancelled) {
+    const current = (await pool.query<{ operationId: string }>(`SELECT "operationId" FROM thread_machines
+      WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
+    if (current?.operationId === operationId) return
+  }
+  const killed = await killSandboxWithRetry(pool, actor.userId, sandboxId, async (ownerId, id) => {
+    const keyId = await provider.kill(id, ownerId, cancelled ? undefined : { teardown: true })
+    return typeof keyId === 'string' ? keyId : undefined
+  })
+  if (!cancelled || !killed.acknowledged) return
+  await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId, operationId })
+  if (st.standalone) await pool.query(`UPDATE thread_machines SET "sandboxId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=NULL,
+    lifecycle=(COALESCE(lifecycle,'{}'::jsonb)-'reconcileId'-'reconcileUntil')||'{"phase":"retired"}'::jsonb
+    WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "operationId"=$4 AND "sandboxId"=$5
+      AND state='ended' AND "workerLeaseId" IS NULL AND lifecycle->>'phase' IN ('retired','retire_requested')`,
+  [runId, actor.userId, actor.workspaceId, operationId, sandboxId])
+}
 
 async function createFromEnvironmentOrTemplate(
   st: ProvisionContext,
@@ -103,6 +129,8 @@ export async function acquireAndRecordSandbox(
     if (sandboxGone(error)) return null
     throw error
   }) : null
+  if (st.reconnectAllocation && connected?.sandboxId !== machine.sandboxId)
+    throw new ComputerError(409, 'Original thread machine unavailable')
   if (st.exactQuestionMachine && (!connected || connected.sandboxId !== machine.sandboxId)) throw new ComputerError(409, 'Original question machine unavailable')
   if (st.refreshRuntime && !connected) throw new ComputerError(409, 'Original task machine unavailable')
   if (connected && !st.refreshRuntime && !st.exactQuestionMachine && machine.snapshotState === 'ready')
@@ -154,12 +182,8 @@ export async function acquireAndRecordSandbox(
   }
   const anonymousFreshMachine = fresh && !machine.environmentSnapshotId && ['claude', 'codex'].includes(cloudTemplateOrigin(machine.snapshotId)?.kind ?? '')
   st.refreshPhase = st.timings.next('record_sandbox')
-  if (!await recordThreadSandbox(pool, runId, sandbox.sandboxId, leaseId, Boolean(portableWorkspace))) {
-    if (!machine.sandboxId && await recordCancelledSandbox(pool, runId, sandbox.sandboxId, machine.operationId)) {
-      await provider.kill(sandbox.sandboxId, actor.userId)
-      await settleE2BAwakeInterval(actor.userId, sandbox.sandboxId)
-      await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId: sandbox.sandboxId, operationId: machine.operationId })
-    }
+  if (!await recordThreadSandbox(pool, runId, sandbox.sandboxId, leaseId, machine.operationId, Boolean(portableWorkspace))) {
+    await retireUnclaimedSandbox(st, machine, sandbox.sandboxId)
     throw new ComputerError(409, 'Thread provisioning cancelled')
   }
   if (restored) {
@@ -173,9 +197,16 @@ export async function acquireAndRecordSandbox(
   await lockPolicyAndQuestions(st, { recovery: Boolean(st.unclaimedQuestionRecovery) })
   const again = (await client.query(THREAD_MACHINE_SQL.postConnectRun, [runId, actor.userId])).rows[0]
   if (st.exactQuestionMachine && again?.stopRequestedAt) throw new ComputerError(409, 'Thread stopped')
-  if (st.retainedSandboxId && !st.refreshRuntime && (again?.status !== 'queued' || again.stopRequestedAt)) throw new ComputerError(409, 'Retained task runtime is no longer queued')
   if (again?.status === 'queued' && again.stopRequestedAt) await abortStoppedQueuedRun(st, machine.operationId)
+  if (st.retainedSandboxId && !st.refreshRuntime && again?.status !== 'queued') throw new ComputerError(409, 'Retained task runtime is no longer queued')
   await client.query('COMMIT')
+  // A fresh bare official image recovered before registration may never have
+  // received its worker. Re-run the receipt-verified installer only for that
+  // narrow unbound allocation; additive images already carry a pinned worker.
+  if (st.reconnectAllocation && !machine.environmentSnapshotId && isOfficialE2BTemplate(machine.snapshotId)) {
+    st.refreshPhase = st.timings.next('bootstrap_worker')
+    await bootstrapOfficialInstance(sandbox, machine.snapshotId)
+  }
   if (portableWorkspace) {
     const receipt = await stageE2BTaskWorkspace(sandbox, runId, portableWorkspace, AbortSignal.timeout(120_000))
     const staged = await client.query(`UPDATE thread_machines SET lifecycle=(lifecycle-'portableWorkspaceRestorePending')||jsonb_build_object('portableWorkspaceRestore',$5::jsonb)
@@ -183,7 +214,7 @@ export async function acquireAndRecordSandbox(
     [runId, leaseId, machine.operationId, sandbox.sandboxId, JSON.stringify(receipt)])
     if (!staged.rowCount) throw new ComputerError(409, 'Portable task workspace provisioning changed')
   }
-  if (!machine.sandboxId && !repositoryTask && threadMachineTemplateKind(machine) && run.repoPath === botWorkspacePath(run.runtimeBotId))
+  if (!st.standalone && !machine.sandboxId && !repositoryTask && threadMachineTemplateKind(machine) && run.repoPath === botWorkspacePath(run.runtimeBotId))
     await initializeBotWorkspace(sandbox, run.runtimeBotId)
   return { early: undefined, sandbox, machine, anonymousFreshMachine }
 }

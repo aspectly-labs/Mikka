@@ -186,6 +186,17 @@ export function effectiveAgentHarness(
   return entries.some(entry => entry.harness === preferred) ? preferred : entries[0]?.harness ?? preferred
 }
 
+type ModelOffer = Pick<OrderCandidate, 'harness' | 'model'>
+
+/** An explicitly selected model may be available outside the saved order. */
+export function threadModelHarness(order: { entries: readonly ModelOffer[]; preferredHarness: OrderHarness },
+  model?: string, candidates: readonly ModelOffer[] = []) {
+  if (!model) return effectiveAgentHarness(order.entries, order.preferredHarness)
+  const selected = order.entries.filter(entry => entry.model === model)
+  return effectiveAgentHarness(selected.length ? selected : candidates.filter(entry => entry.model === model),
+    order.preferredHarness)
+}
+
 export function planDispatch(input: {
   entries: readonly OrderEntry[]
   /** Required Agent scope when dispatching a single-Agent list (decision 2026-11-17-1800). */

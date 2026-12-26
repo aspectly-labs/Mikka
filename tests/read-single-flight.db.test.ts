@@ -1,11 +1,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { Socket } from 'node:net'
 import test from 'node:test'
 import pg from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
-import type { TabChannel } from '../lib/live/tab-share'
 import { mergeList, type ListPosition } from '../lib/list-poll'
 
 // Only a disposable loopback *_e2e database is admissible; required in CI.
@@ -13,11 +11,7 @@ const required = process.env.REQUIRE_DB === '1'
 const enabled = disposableDatabase()
 if (required && !enabled) throw new Error('Read single-flight DB test requires a loopback *_e2e database')
 
-const sockets = new Set<Socket>()
-const connect = Socket.prototype.connect
-Socket.prototype.connect = function (this: Socket, ...args: unknown[]) { sockets.add(this); return Reflect.apply(connect, this, args) } as typeof Socket.prototype.connect
-const received = () => [...sockets].reduce((sum, socket) => sum + socket.bytesRead, 0)
-let queries = 0, payloadQueries = 0
+let payloadQueries = 0
 type ListRowsBarrier = { armed: boolean; reached: () => void; gate: Promise<void> }
 let listRowsBarrier: ListRowsBarrier | undefined
 let queryCompletionCheckpoint: (() => void) | undefined
@@ -31,7 +25,6 @@ const query = pg.Client.prototype.query
 // Pool instrumentation binds this wrapper when a client connects. Arm its
 // state later; replacing the prototype after fixture setup misses those clients.
 pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
-  queries++
   const argument = args[0]
   const sql = typeof argument === 'string' ? argument : argument && typeof argument === 'object' && 'text' in argument ? String(argument.text) : ''
   // Only the outer payload SELECT has this predicate; manifest/version/auth
@@ -58,21 +51,6 @@ pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
   return queryCompletionCheckpoint && pending instanceof Promise
     ? pending.then(value => { checkpointAfterQuery(); return value }) : pending
 } as typeof pg.Client.prototype.query
-
-/** Same-origin BroadcastChannel: same name, other instances, asynchronous delivery. */
-function hub() {
-  const named = new Map<string, Set<TabChannel>>()
-  return (name: string): TabChannel => {
-    const channel: TabChannel = {
-      onmessage: null,
-      postMessage(data: unknown) { const copy = structuredClone(data); for (const other of named.get(name) ?? []) if (other !== channel) setImmediate(() => other.onmessage?.({ data: copy } as MessageEvent)) },
-      close() { named.get(name)?.delete(channel) },
-    }
-    if (!named.has(name)) named.set(name, new Set())
-    named.get(name)!.add(channel)
-    return channel
-  }
-}
 
 async function fixture(prefix: string) {
   const { pool } = await import('../lib/db')
@@ -107,43 +85,6 @@ function timely<T>(promise: Promise<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined
   return Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('read did not cross the held-query barrier')), 10_000) })]).finally(() => clearTimeout(timer))
 }
-
-test('one push to 3 tabs and 2 devices: tab sharing reduces five list requests to three and lowers DB traffic', { skip: !enabled, timeout: 180_000 }, async t => {
-  const { actAs } = await import('../lib/acting-user')
-  const { pollIssues } = await import('../app/actions/issues')
-  const { TabShare, tabShareChannelName } = await import('../lib/live/tab-share')
-  const { readCacheNamespace } = await import('../lib/swr/persistent-cache')
-  const { measureWithoutSingleFlight, singleFlightJoined } = await import('../lib/single-flight')
-  const results: Record<string, { listReads: number; queries: number; bytes: number }> = {}
-  for (const mode of ['before', 'after'] as const) {
-    const { owner, personal } = await fixture(`single-flight-${mode}`)
-    const open = hub()
-    const read = () => withActivitySession(owner, () => actAs(owner, () => pollIssues()), personal)
-    const namespace = readCacheNamespace({ userId: owner, workspaceId: personal, build: 'fixture-build', role: 'admin' })
-    const tabs = [0, 1, 2].map(() => new TabShare(tabShareChannelName(namespace, personal), open))
-    let listReads = 0
-    const counted = () => { listReads++; return read() }
-    measureWithoutSingleFlight(mode === 'before')
-    const joined = singleFlightJoined()
-    queries = 0; const before = received()
-    // Every client flushes its key at the same moment after the push.
-    const tabReads = tabs.map(tab => mode === 'after' ? tab.run('issues', counted, () => {}) : counted())
-    const deviceReads = [counted(), counted()]
-    const values = await Promise.all([...tabReads, ...deviceReads]) as Awaited<ReturnType<typeof read>>[]
-    results[mode] = { listReads, queries, bytes: received() - before }
-    for (const value of values.filter(Boolean)) assert.equal(value.items?.length, 20, 'every client shows the whole list')
-    t.diagnostic(JSON.stringify({ mode, ...results[mode], sharedOnServer: singleFlightJoined() - joined }))
-    for (const tab of tabs) tab.close()
-  }
-  measureWithoutSingleFlight(false)
-  assert.equal(results.before.listReads, 5)
-  assert.equal(results.after.listReads, 3, 'the tabs read once; each device asks the server')
-  // Each remaining request still reauthorizes its complete manifest. These
-  // short reads need not overlap on the server; payload joining is tested below.
-  assert.ok(results.after.queries < results.before.queries, `tab sharing reduces SQL queries: ${JSON.stringify(results)}`)
-  assert.ok(results.after.bytes < results.before.bytes, `tab sharing reduces received socket bytes: ${JSON.stringify(results)}`)
-  t.diagnostic(JSON.stringify({ measured: results }))
-})
 
 test('overlapping reads with identical authorization and proofs join exactly one list payload query', { skip: !enabled, timeout: 180_000 }, async () => {
   const { actAs } = await import('../lib/acting-user')

@@ -1,6 +1,7 @@
 import 'server-only'
 import { ActionFailureError } from '@/lib/action-error'
 import type { ApiSession } from '@/lib/api-auth'
+import { pool } from '@/lib/db'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { getOrganizationWorkspaceIds, requireOrganizationAdmin } from '@/lib/governance/organizations'
 import { withTaskWorkspace } from '@/lib/task-workspace'
@@ -23,6 +24,10 @@ export async function withBudgetLabelScope<T>(reader: ApiSession['user'], scope:
   try {
     return await withTaskWorkspace(reader, workspaceId, async (_workspace, tx) => {
       await requireBudgetScope(tx, reader, scope, workspaceId)
+      const { rows: [metadata] } = await pool.query<{ available: boolean }>(
+        "select to_regclass('resource_access_policies') is not null available",
+      )
+      if (!metadata?.available) return []
       return read(tx)
     })
   } catch (error) {

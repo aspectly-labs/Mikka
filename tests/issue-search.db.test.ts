@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test, { mock } from 'node:test'
+import { db, pool } from '../lib/db'
+import { workspacePool } from '../lib/workspace-db'
+import { ownLiveRuntime } from './support/live-runtime'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { measured, readMetrics } from './helpers/read-metrics'
 
@@ -10,9 +13,15 @@ const authorized = disposableDatabase()
 if (url && !authorized) throw new Error('Search DB tests require a loopback *_e2e database')
 if (process.env.REQUIRE_DB === '1' && !authorized) throw new Error('Search DB tests cannot skip in required CI')
 
+if (authorized) {
+  await ownLiveRuntime(test)
+  test.after(async () => {
+    await Promise.all([pool.end(), workspacePool.end()])
+  })
+}
+
 test('relation search requires current steering on both same-author Tasks', { skip: !authorized }, async () => {
   const { Pool } = await import('pg')
-  const { db } = await import('../lib/db')
   const { parseSearchParams, searchIssues } = await import('../lib/issue-search')
   const { seedIssue, seedUser } = await import('./support/workspace-admin-db')
   const { seedFixtureWorkspace } = await import('./helpers/task-workspace')
@@ -52,7 +61,6 @@ test('relation search requires current steering on both same-author Tasks', { sk
 test('indexed workspace-isolated relation search beyond 101 tasks, paging and graph visibility', {skip: !authorized}, async () => {
   const {Pool} = await import('pg')
   const pool = new Pool({connectionString: url,max:2})
-  const {db} = await import('../lib/db')
   const {parseSearchParams,searchIssues} = await import('../lib/issue-search')
   const {promoteExistingIssueForUser} = await import('../lib/team-issue-promotion')
   const {actAs} = await import('../lib/acting-user')
@@ -154,8 +162,6 @@ test('indexed workspace-isolated relation search beyond 101 tasks, paging and gr
 })
 
 test('Telegram command reads retain issued numbers, personal binding and exact historical Team checks', { skip: !authorized }, async t => {
-  const { pool } = await import('../lib/db')
-  const { workspacePool } = await import('../lib/workspace-db')
   const { seedPersonalWorkspace } = await import('./support/workspace-admin-db')
   const { createTranslator } = await import('use-intl/core')
   const messages = JSON.parse(await readFile(new URL('../messages/en.json', import.meta.url), 'utf8'))
@@ -240,8 +246,6 @@ test('Telegram command reads retain issued numbers, personal binding and exact h
 })
 
 test('identifier reads reuse immutable authorized rows across mixed workspace batches', { skip: !authorized }, async t => {
-  const { db, pool } = await import('../lib/db')
-  const { workspacePool } = await import('../lib/workspace-db')
   const { issues } = await import('../lib/db/schema')
   const { inArray, sql } = await import('drizzle-orm')
   const { taskIdentifiers, personalPrefixes } = await import('../lib/task-identifier-server')

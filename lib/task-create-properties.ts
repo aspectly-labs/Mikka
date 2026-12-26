@@ -1,8 +1,7 @@
 import 'server-only'
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db } from './db'
 import { bots, issues, users } from './db/schema'
-import { workspaceMembers } from './db/workspace-schema'
 import { ActionFailureError } from './action-error'
 import { readIssueMetadata, type IssueMetadata } from './issue-metadata'
 import { persistIssueMetadata } from './issue-metadata-store'
@@ -10,11 +9,11 @@ import { issueAssignedEvent } from './coordinator-events'
 import { recordCoordinatorEvent } from './coordinator-event-store'
 import type { ActivityActor } from './activity-actor'
 import type { CreateAccess, CreateAssignee, CreateOnlyCommand } from './task-create-command'
-import type { WorkspaceTransaction } from './task-workspace'
+import { allActiveMembers, type WorkspaceTransaction } from './task-workspace'
 import { resolveTaskLabelIds, resolveTaskLabelNames } from './task-labels/references'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
-type Membership = Pick<WorkspaceTransaction, 'select'>
+type Membership = Pick<WorkspaceTransaction, '$count'>
 
 /** The create window's properties beyond title, text, status and priority. */
 export type CreateProperties = Pick<CreateOnlyCommand, 'assignee' | 'dueDate' | 'labels' | 'labelIds' | 'access'>
@@ -64,9 +63,7 @@ async function resolveAssignee(tx: Transaction, membership: Membership, userId: 
     if (!bot) throw new ActionFailureError('agentNotFound')
     return { assignee: null, delegate: { ...bot, kind: 'bot' as const, image: null } }
   }
-  const [active] = await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, assignee.id), eq(workspaceMembers.status, 'active')))
-  if (!active) throw new ActionFailureError('memberNotJoined')
+  if (!await allActiveMembers(membership, workspaceId, [assignee.id])) throw new ActionFailureError('memberNotJoined')
   const [member] = await tx.select({ id: users.id, name: users.name, image: users.image }).from(users).where(eq(users.id, assignee.id)).for('share')
   if (!member) throw new ActionFailureError('memberNotFound')
   return { assignee: { ...member, kind: 'member' as const }, delegate: null }
@@ -80,9 +77,7 @@ async function resolveAssignee(tx: Transaction, membership: Membership, userId: 
 async function setTaskVisibility(tx: Pick<Transaction, 'execute'>, membership: Membership, input: { taskId: string; workspaceId: string; ownerId: string; access: CreateAccess }) {
   if (input.access.kind !== 'members') return
   const subjects = [...new Set(input.access.memberIds)].filter(id => id !== input.ownerId)
-  const active = subjects.length ? await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, input.workspaceId), eq(workspaceMembers.status, 'active'), inArray(workspaceMembers.userId, subjects))) : []
-  if (active.length !== subjects.length) throw new ActionFailureError('workspaceAccessDenied')
+  if (!await allActiveMembers(membership, input.workspaceId, subjects)) throw new ActionFailureError('workspaceAccessDenied')
   await tx.execute(sql`select set_config('mikka.acl_actor',${input.ownerId},true),set_config('mikka.acl_source','owner_access_change',true)`)
   const updated = await tx.execute(sql`update resource_access_policies set visibility='private'
     where kind='task' and id=${input.taskId}::uuid and "workspaceId"=${input.workspaceId}::uuid and "ownerId"=${input.ownerId}`)

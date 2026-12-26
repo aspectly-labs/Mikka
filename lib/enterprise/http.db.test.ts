@@ -368,6 +368,13 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       headers: { origin, cookie: jar.header(), 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual' })
     jar.take(response); return response
   }
+  function startSamlLogout(cookie: string, callbackURL: string, origin: string | null = appOrigin, logoutProvider = samlProviderId) {
+    const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded', cookie })
+    if (origin !== null) headers.set('origin', origin)
+    return fetch(`${appOrigin}/api/auth/sso/saml2/logout/${logoutProvider}`, {
+      method: 'POST', headers, body: new URLSearchParams({ callbackURL }), redirect: 'manual',
+    })
+  }
   async function pendingLogout() {
     const login = await oidcLogin(), active = await session(login.jar); assert.ok(active)
     const started = await startOidcLogout(login.jar)
@@ -961,20 +968,13 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
   await t.test('native SAML logout form preserves origin and callback fences and completes signed one-use SLO', async () => {
     const login = await samlLogin(), signedIn = await session(login.jar)
     assert.ok(signedIn)
-    const startForm = (origin: string | null = appOrigin, callbackURL = `${appOrigin}/signed-out`, logoutProvider = samlProviderId) => {
-      const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded', cookie: login.jar.header() })
-      if (origin !== null) headers.set('origin', origin)
-      return fetch(`${appOrigin}/api/auth/sso/saml2/logout/${logoutProvider}`, {
-        method: 'POST', headers, body: new URLSearchParams({ callbackURL }), redirect: 'manual',
-      })
-    }
     for (const [origin, callbackURL, logoutProvider] of [
       ['https://foreign.example.invalid', `${appOrigin}/signed-out`, samlProviderId],
       [appOrigin, 'https://foreign.example.invalid/signed-out', samlProviderId],
       [null, `${appOrigin}/signed-out`, samlProviderId],
       [appOrigin, `${appOrigin}/signed-out`, otherProviderId],
     ] as const) {
-      const denied = await startForm(origin, callbackURL, logoutProvider)
+      const denied = await startSamlLogout(login.jar.header(), callbackURL, origin, logoutProvider)
       assert.equal(denied.status, 403, await denied.clone().text())
       if (origin === null) assert.equal((await denied.clone().json()).code, 'MISSING_OR_NULL_ORIGIN')
       if (logoutProvider === otherProviderId) assert.equal((await denied.clone().json()).code, 'ENTERPRISE_LOGOUT_SESSION_MISMATCH')
@@ -982,7 +982,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal((await session(login.jar))?.session.id, signedIn.session.id, 'a rejected form cannot revoke or clear the current session')
     }
     const originalCookie = login.jar.header()
-    const start = await startForm()
+    const start = await startSamlLogout(originalCookie, `${appOrigin}/signed-out`)
     assert.equal(start.status, 302, await start.clone().text())
     login.jar.take(start)
     assert.equal(await session(login.jar), null, 'the accepted native form revokes its initiating session before navigation')
@@ -1008,28 +1008,20 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     assert.equal((await pool.query('select count(*) from session where id=$1', [signedIn.session.id])).rows[0].count, '0')
     assert.equal((await session(oidcCookies))?.user.id, userId, 'the independent OIDC session is untouched')
   })
-  await t.test('the account-menu sign-out client follows OIDC RP logout and the native SAML form (#1669)', async () => {
-    const { readLogoutTarget, enterpriseSignOutStep } = await import('./logout-client')
-    // A browser on the app origin: its cookie jar, Origin on writes, redirects left to the page (never read as JSON).
-    const browser = (jar: Cookies) => async (path: string, init?: RequestInit) => {
-      const headers = new Headers(init?.headers); headers.set('cookie', jar.header())
-      if ((init?.method ?? 'GET') !== 'GET') headers.set('origin', appOrigin)
-      const response = await fetch(new URL(path, appOrigin), { ...init, headers, redirect: 'manual' }); jar.take(response); return response
-    }
-    // This fixture serves the app's own routes with the application's cookie (the auth fixture signs its own); in the product they are one cookie.
-    const applicationBrowser = async (sessionId: string) => {
+  await t.test('the account-menu logout target matches OIDC RP logout and the native SAML form (#1669)', async () => {
+    // The fixture's identity provider and the application sign separate cookies for the same session.
+    const targetFor = async (sessionId: string) => {
       const token = (await pool.query('select token from session where id=$1', [sessionId])).rows[0].token as string
-      const cookie = await applicationCookie(token)
-      return (path: string, init?: RequestInit) => fetch(new URL(path, appOrigin), { ...init, headers: { ...init?.headers as Record<string, string>, cookie }, redirect: 'manual' })
+      return logoutTarget({ cookie: await applicationCookie(token) })
     }
     const oidc = await oidcLogin()
     const oidcSession = await session(oidc.jar)
     assert.ok(oidcSession)
-    const oidcTarget = await readLogoutTarget(await applicationBrowser(oidcSession.session.id))
-    assert.deepEqual(oidcTarget, { providerId, protocol: 'oidc' })
-    const step = await enterpriseSignOutStep(oidcTarget!, { origin: appOrigin, fetch: browser(oidc.jar) })
-    assert.equal(step.kind, 'navigate')
-    if (step.kind !== 'navigate') return
+    await assertLogoutTarget(await targetFor(oidcSession.session.id), { providerId, protocol: 'oidc' })
+    const response = await startOidcLogout(oidc.jar)
+    assert.equal(response.status, 200)
+    const step = await response.json()
+    assert.equal(step.localSessionRevoked, true)
     assert.equal(step.upstream, 'requested')
     assert.equal(new URL(step.url).searchParams.get('post_logout_redirect_uri'), `${appOrigin}/api/auth/sso/oidc/logout/callback/${providerId}`)
     assert.equal(await session(oidc.jar), null, 'the local session is revoked before the browser leaves for the IdP')
@@ -1037,71 +1029,66 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     const saml = await samlLogin()
     const samlSession = await session(saml.jar)
     assert.ok(samlSession)
-    const samlTarget = await readLogoutTarget(await applicationBrowser(samlSession.session.id))
-    assert.deepEqual(samlTarget, { providerId: samlProviderId, protocol: 'saml' })
-    const form = await enterpriseSignOutStep(samlTarget!, { origin: appOrigin })
-    assert.equal(form.kind, 'form')
-    if (form.kind !== 'form') return
-    // Exactly what the page's form submission sends: urlencoded fields, its Origin and the cookie.
-    const submit = (fields: Record<string, string>, options: { origin?: string; cookie?: string; action?: string } = {}) => fetch(new URL(options.action ?? form.action, appOrigin), {
-      method: 'POST', redirect: 'manual', body: new URLSearchParams(fields),
-      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: options.origin ?? appOrigin, ...(options.cookie === '' ? {} : { cookie: options.cookie ?? saml.jar.header() }) },
-    })
+    await assertLogoutTarget(await targetFor(samlSession.session.id), { providerId: samlProviderId, protocol: 'saml' })
+    const callbackURL = `${appOrigin}/sign-in?login=1`
+    const cookie = saml.jar.header()
     for (const [why, response] of [
-      ['a foreign Origin', await submit(form.fields, { origin: 'https://foreign.example.invalid' })],
-      ['a foreign return URL', await submit({ callbackURL: 'https://foreign.example.invalid/sign-in' })],
-      ['no session', await submit(form.fields, { cookie: '' })],
-      ['another provider', await submit(form.fields, { action: `/api/auth/sso/saml2/logout/${otherProviderId}` })],
+      ['a foreign Origin', await startSamlLogout(cookie, callbackURL, 'https://foreign.example.invalid')],
+      ['a foreign return URL', await startSamlLogout(cookie, 'https://foreign.example.invalid/sign-in')],
+      ['no session', await startSamlLogout('', callbackURL)],
+      ['another provider', await startSamlLogout(cookie, callbackURL, appOrigin, otherProviderId)],
     ] as const) {
       assert.ok(response.status >= 400 && response.status < 500, `${why}: ${response.status} ${await response.clone().text()}`)
       saml.jar.take(response)
       assert.equal((await session(saml.jar))?.session.id, samlSession.session.id, `${why} revokes nothing`)
     }
-    // #1747 landed as #1750: the native form is accepted, revokes the local session
-    // before the browser leaves for the IdP, and answers with the redirect the page follows.
-    const submitted = await submit(form.fields)
+    const submitted = await startSamlLogout(saml.jar.header(), callbackURL)
     assert.equal(submitted.status, 302, await submitted.clone().text())
     saml.jar.take(submitted)
     assert.equal(await session(saml.jar), null, 'the form revokes the local SAML session before the IdP round trip')
     assert.equal((await session(oidcCookies))?.user.id, userId, 'neither sign-out touches the independent OIDC session')
   })
-  await t.test('the 组织 page client adds a second Org admin, who can export audit until revoked, then is refused (#1669)', async adminTest => {
-    const { organizationApi } = await import('../organization-client')
-    const { GovernanceRequestError } = await import('../organization-client')
+  await t.test('organization HTTP grants a second admin audit access only until revoked (#1669)', async adminTest => {
     const { auth: applicationAuth } = await import('../auth')
     const native = await applicationAuth.$context
     const secondAdmin = `org-second-admin-${randomUUID()}`
     await pool.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values ($1,\'Second admin\',$2,true,now(),now())', [secondAdmin, `${secondAdmin}@fixture.example.invalid`])
     const ownerSession = await native.internalAdapter.createSession(adminId), adminSession = await native.internalAdapter.createSession(secondAdmin)
     assert.ok(ownerSession); assert.ok(adminSession)
-    const original = globalThis.fetch
-    // The page's own client, exactly as it runs in the browser: same-origin relative URLs with that person's cookie.
-    const as = async <T>(token: string, work: () => Promise<T>) => {
-      const cookie = await applicationCookie(token)
-      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, appOrigin)
-        if (url.origin !== appOrigin) return original(input, init)
-        const headers = new Headers(init?.headers); headers.set('cookie', cookie)
-        if ((init?.method ?? 'GET') !== 'GET') headers.set('origin', appOrigin)
-        return original(url, { ...init, headers, redirect: 'manual' })
-      }) as typeof fetch
-      try { return await work() } finally { globalThis.fetch = original }
+    const members = `${organizationId}/members`
+    const audit = `${organizationId}/audit-log`
+    const request = (cookie: string, path: string, method = 'GET', body?: unknown) =>
+      fetch(`${appOrigin}/api/organizations/${path}`, {
+        method, redirect: 'manual',
+        headers: method === 'GET' ? { cookie } : { cookie, origin: appOrigin, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+    const success = async (pending: Promise<Response>) => {
+      const response = await pending
+      assert.equal(response.status, 200)
+      return response.json()
     }
-    const refused = (status: number) => (error: unknown) => error instanceof GovernanceRequestError && error.status === status
+    const refused = async (pending: Promise<Response>, status: 400 | 403, why?: string) => {
+      const response = await pending
+      assert.equal(response.status, status, why)
+      assert.deepEqual(await response.json(), { error: { code: 'governance_denied', detail: status === 403 ? 'access_denied' : 'invalid_request' } })
+    }
     try {
-      await assert.rejects(as(adminSession.token, () => organizationApi.createAuditExport(organizationId, {})), refused(403), 'not yet an Org member: no audit export')
-      const added = await as(ownerSession.token, () => organizationApi.addMember(organizationId, secondAdmin, 'admin'))
+      const owner = await applicationCookie(ownerSession.token)
+      const admin = await applicationCookie(adminSession.token)
+      await refused(request(admin, audit, 'POST', {}), 403, 'not yet an Org member: no audit export')
+      const added = await success(request(owner, members, 'POST', { userId: secondAdmin, role: 'admin' }))
       assert.equal(added.member.role, 'admin')
-      await assert.rejects(as(adminSession.token, () => organizationApi.addMember(organizationId, randomUUID(), 'owner')), refused(403), 'an admin cannot mint an owner')
+      await refused(request(admin, members, 'POST', { userId: randomUUID(), role: 'owner' }), 403, 'an admin cannot mint an owner')
       await adminTest.test('live organization audit pages keep microsecond ties and filter the selected organization without an export', async () => {
         const ids = [randomUUID(), randomUUID(), randomUUID()].sort()
         const instant = '2025-01-01T03:04:05.123456Z'
         for (const id of ids) await pool.query(`insert into mikka_organization_audit_events
           (id,"organizationId","actorId",action,result,"correlationId","targetId",metadata,"createdAt")
           values ($1,$2,$3,'organization.member_changed','success',$1,$4,'{}'::jsonb,$5)`, [id, organizationId, adminId, secondAdmin, instant])
-        const filters = { from: instant, to: instant, family: 'organization', userId: secondAdmin, actor: adminId, q: 'MEMBER_CHANGED', limit: 2 }
-        const read = (extra: Parameters<typeof organizationApi.listAuditEvents>[1] = {}) =>
-          as(adminSession.token, () => organizationApi.listAuditEvents(organizationId, { ...filters, ...extra }))
+        const filters = { view: 'events', from: instant, to: instant, family: 'organization', userId: secondAdmin, actor: adminId, q: 'MEMBER_CHANGED', limit: '2' }
+        const list = (extra: Record<string, string>) => request(admin, `${audit}?${new URLSearchParams({ ...filters, ...extra })}`)
+        const read = (extra: Record<string, string>): Promise<{ events: { id: string }[]; nextCursor: string | null }> => success(list(extra))
         const before = await pool.query('select count(*) from mikka_organization_audit_exports where "organizationId"=$1', [organizationId])
         for (const order of ['asc', 'desc'] as const) {
           const expected = order === 'asc' ? ids : [...ids].reverse()
@@ -1115,23 +1102,22 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
         assert.deepEqual((await read({ q: '%' })).events, [])
         assert.deepEqual((await read({ family: 'sso' })).events, [])
         assert.deepEqual((await read({ userId: randomUUID() })).events, [])
-        await assert.rejects(as(adminSession.token, () => organizationApi.listAuditEvents(randomUUID())), refused(403))
-        await assert.rejects(read({ cursor: 'invalid' }), refused(400))
+        await refused(request(admin, `${randomUUID()}/audit-log?view=events`), 403)
+        await refused(list({ cursor: 'invalid' }), 400)
         const after = await pool.query('select count(*) from mikka_organization_audit_exports where "organizationId"=$1', [organizationId])
         assert.deepEqual(before.rows, after.rows)
       })
-      const exported = await as(adminSession.token, () => organizationApi.createAuditExport(organizationId, {}))
+      const exported = await success(request(admin, audit, 'POST', {}))
       assert.equal(exported.manifest.organizationId, organizationId)
-      assert.ok(exported.events.some(event => event.action === 'organization.member_changed' && event.targetId === secondAdmin), 'the grant is in the audit the new admin downloads')
-      const page = await as(adminSession.token, () => organizationApi.readAuditExport(organizationId, exported.manifest.id, 0, 10))
-      assert.equal(page.manifest.id, exported.manifest.id)
-      assert.deepEqual(await as(ownerSession.token, () => organizationApi.removeMember(organizationId, secondAdmin)), { removed: true })
-      await assert.rejects(as(adminSession.token, () => organizationApi.listAuditEvents(organizationId)), refused(403), 'revoked administrator loses the live list')
-      await assert.rejects(as(adminSession.token, () => organizationApi.readAuditExport(organizationId, exported.manifest.id, 0, 10)), refused(403), 'a revoked admin cannot keep reading a frozen export')
-      await assert.rejects(as(adminSession.token, () => organizationApi.createAuditExport(organizationId, {})), refused(403), 'or start a new one')
-      await assert.rejects(as(ownerSession.token, () => organizationApi.createAuditExport(randomUUID(), {})), refused(403), 'an unknown Organization is refused, not created')
+      assert.ok(exported.events.some((event: { action: string; targetId: string }) => event.action === 'organization.member_changed' && event.targetId === secondAdmin), 'the grant is in the audit the new admin downloads')
+      const page = `${audit}?exportId=${encodeURIComponent(exported.manifest.id)}&offset=0&limit=10`
+      assert.equal((await success(request(admin, page))).manifest.id, exported.manifest.id)
+      assert.deepEqual(await success(request(owner, members, 'DELETE', { userId: secondAdmin })), { removed: true })
+      await refused(request(admin, `${audit}?view=events`), 403, 'revoked administrator loses the live list')
+      await refused(request(admin, page), 403, 'a revoked admin cannot keep reading a frozen export')
+      await refused(request(admin, audit, 'POST', {}), 403, 'or start a new one')
+      await refused(request(owner, `${randomUUID()}/audit-log`, 'POST', {}), 403, 'an unknown Organization is refused, not created')
     } finally {
-      globalThis.fetch = original
       await pool.query('delete from session where id=any($1::text[])', [[ownerSession.id, adminSession.id]])
     }
   })

@@ -10,11 +10,15 @@ const defaults = {
   user_time_zones: { userId: 'owner', timeZone: 'UTC', source: 'auto', detectedTimeZone: 'UTC', updatedAt: at },
   briefings: { userId: 'owner', localDate: '2026-11-05', kind: 'daily', timeZone: 'UTC', highlights: [], counts: {}, total: 0, createdAt: at },
 }
-function fixture() {
+function fixture({ peer = false } = {}) {
   const state = { rows: new Map(Object.keys(defaults).map(table => [table, []])), now: start, deletes: [] }
   const client = { query: async (sql, args) => {
     if (sql === 'SELECT clock_timestamp() AS now') return { rows: [{ now: state.now }] }
-    assert.equal(args[0], 'owner', 'every read and delete retains the exact leased owner')
+    if (peer && args[0] === 'peer') {
+      assert.match(sql, /public\."user_time_zones"/)
+      if (sql.startsWith('SELECT')) return { rows: state.peerZone ? [{ value: state.peerZone }] : [] }
+      assert.deepEqual(JSON.parse(args[1]), state.peerZone)
+    } else assert.equal(args[0], 'owner', 'every read and delete retains the exact leased owner')
     const table = /public\."([a-z_]+)"/.exec(sql)?.[1]
     assert.ok(state.rows.has(table))
     if (sql.startsWith('SELECT')) return { rows: state.rows.get(table).map(value => ({ value })) }
@@ -56,5 +60,28 @@ test('foreign, old, modified and meaningful rows fail before any deletion', asyn
     for (const [name, row] of Object.entries(defaults)) state.rows.set(name, [{ ...row, ...(name === table ? patch : {}) }])
     await assert.rejects(cleanup(client), /PARITY_DEFAULT_OWNERSHIP_UNPROVEN/)
     assert.equal(state.deletes.length, 0)
+  }
+})
+
+test('the lifecycle peer permits only a newly detected UTC zone, checked before either reader is cleaned', async () => {
+  for (const variant of ['existing', 'auto', 'manual', 'foreign']) {
+    const { state, client } = fixture({ peer: true })
+    const zone = { ...defaults.user_time_zones, userId: 'peer' }
+    if (variant === 'existing') {
+      state.peerZone = zone
+      await assert.rejects(captureParityReaderDefaults(client, 'owner', 'peer'), /PARITY_DEFAULT_BASELINE_PRESENT/)
+      continue
+    }
+    const cleanup = await captureParityReaderDefaults(client, 'owner', 'peer')
+    state.now = end
+    state.rows.set('user_time_zones', [defaults.user_time_zones])
+    state.peerZone = { ...zone, source: variant === 'manual' ? 'manual' : 'auto', userId: variant === 'foreign' ? 'owner' : 'peer' }
+    if (variant === 'auto') {
+      await cleanup(client)
+      assert.deepEqual(state.deletes.map(item => item.row), [defaults.user_time_zones, zone])
+    } else {
+      await assert.rejects(cleanup(client), /PARITY_DEFAULT_OWNERSHIP_UNPROVEN/)
+      assert.deepEqual(state.deletes, [])
+    }
   }
 })

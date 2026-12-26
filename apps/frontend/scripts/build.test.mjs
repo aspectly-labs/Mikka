@@ -11,7 +11,7 @@ import { join, relative, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import test from 'node:test'
 import { buildFrontend } from './build.mjs'
-import { needsOfficialUi } from './application-test-build.mjs'
+import { needsOfficialUi, officialUi } from './application-test-build.mjs'
 import { frontendConfig } from '../vite.config.mjs'
 import { publishedReadActions, rendererActionContract } from '@mikka/protocol/renderer-actions'
 
@@ -68,10 +68,11 @@ test('real frontend builds retain incremental files without fingerprinting them 
       `unreferenced old files cannot change the current application identity; drift: ${drifted.length ? drifted.join('; ') : 'none'}`)
     assert.deepEqual(incremental.usedActions, clean.usedActions)
     assert.deepEqual(clean.serverModules, [])
-    for (const path of ['favicon.ico', 'apple-icon.png', 'brand/mikka-app-icon-48.png', 'brand/mikka-app-icon-96.png', 'brand/mikka-app-icon-192.png']) {
-      assert.deepEqual(await readFile(join(directory, path)), await readFile(new URL(`../../../public/${path}`, import.meta.url)))
+    for (const path of ['LICENSE.shadcn.md', 'LICENSE.tailwindcss.txt']) {
+      assert.deepEqual(await readFile(join(directory, path)), await readFile(join(officialUi.dir, 'packages/ui/notices', path)))
     }
-    await assert.rejects(readFile(join(directory, 'icon.svg')), { code: 'ENOENT' })
+    assert.match(await readFile(join(directory, 'index.html'), 'utf8'), /data-base="\/mikka\/"/)
+    assert.ok(clean.inputs.includes('apps/frontend/src/web/runtime.ts'))
   } finally {
     if (previous === undefined) delete process.env.MIKKA_DEPLOYMENT_ID
     else process.env.MIKKA_DEPLOYMENT_ID = previous
@@ -89,9 +90,12 @@ test('without the official UI the public build ships only the headless page', { 
     const manifest = JSON.parse(await readFile(join(directory, 'renderer-manifest.json'), 'utf8'))
     assert.deepEqual(manifest, result)
     assert.equal(manifest.headless, true)
-    assert.deepEqual(manifest.inputs, ['apps/frontend/src/headless.ts', 'apps/frontend/src/index.ts'])
+    assert.deepEqual(manifest.inputs, ['apps/frontend/index.html', 'apps/frontend/src/headless.ts'])
     assert.deepEqual(manifest.usedActions, [])
     const html = await readFile(join(directory, 'index.html'), 'utf8')
+    for (const path of ['favicon.ico', 'apple-icon.png', 'brand/mikka-app-icon-48.png', 'brand/mikka-app-icon-96.png', 'brand/mikka-app-icon-192.png']) {
+      assert.deepEqual(await readFile(join(directory, path)), await readFile(new URL(`../../../public/${path}`, import.meta.url)))
+    }
     assert.match(html, /<div id="root"><\/div>/)
   } finally {
     for (const [key, value] of [['MIKKA_UI_OVERLAY_DIR', saved.dir], ['MIKKA_UI_OVERLAY_SHA', saved.sha]]) {

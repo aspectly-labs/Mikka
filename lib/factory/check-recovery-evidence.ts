@@ -2,7 +2,6 @@ import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverab
 import { questionExecutionContinuation } from './questions/execution-continuation';
 import type { PoolClient } from "pg";
 import { isDeepStrictEqual } from "node:util";
-import { createHash } from "node:crypto";
 import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { FactoryError } from "./contract";
 import { factoryEventId } from "./event-id";
@@ -102,23 +101,6 @@ export async function readFactoryCheckFailure(
     fail("factoryCheckBindingMismatch");
 
   return { task, attempt, run, candidate };
-}
-export function factoryCheckObservationDigest(
-  state: Awaited<ReturnType<typeof readFactoryCheckFailure>>,
-) {
-  function canonical(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(canonical);
-    if (value && typeof value === "object" && !(value instanceof Date))
-      return Object.fromEntries(
-        Object.entries(value)
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([key, item]) => [key, canonical(item)]),
-      );
-    return value;
-  }
-  return createHash("sha256")
-    .update(JSON.stringify(canonical(state)))
-    .digest("hex");
 }
 export async function checkFactoryRecoveryBudget(
   tx: PoolClient,

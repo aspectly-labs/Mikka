@@ -7,6 +7,7 @@ function created(index: number): OrganizationInvitationOutcome {
   return {
     email: 'member' + index + '@example.invalid',
     created: true,
+    expiresAt: '2026-11-14T12:00:00.000Z',
     id: '00000000-0000-4000-8000-' + String(index).padStart(12, '0'),
     path: '/organization-invite/' + index.toString(16).padStart(64, '0'),
   }

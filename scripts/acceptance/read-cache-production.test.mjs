@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { readRpcActions } from '@mikka/protocol/renderer-actions'
+import { cacheReadActions, readRpcActions } from '@mikka/protocol/renderer-actions'
 import { READ_ACTIONS } from './read-cache.mjs'
 import { rpcReadRequest } from './read-action-transport.mjs'
 import { decode, encode } from '../../lib/desktop-rpc/wire.ts'
@@ -14,7 +14,7 @@ const OWNER = 'synthetic-smoke-owner', WORKSPACE = id(1), BOT = id(2), TASK = id
 const EMAIL = 'fixture+mikka-smoke-owner@example.invalid', PASSWORD = 'SYNTHETIC-PASSWORD-NOT-EVIDENCE'
 const COOKIE = 'SYNTHETIC-COOKIE-NOT-EVIDENCE', PRIVATE = 'PRIVATE-CONTENT-NOT-EVIDENCE'
 const V1 = '1'.repeat(32), V2 = '2'.repeat(32), PREFIX = '3'.repeat(32)
-const refs = readRpcActions
+const refs = cacheReadActions
 const env = () => ({ GITHUB_REPOSITORY: REPOSITORY, GITHUB_SHA: APP, GITHUB_REF: 'refs/heads/main',
   GITHUB_EVENT_NAME: 'workflow_dispatch', GH_TOKEN: 'SYNTHETIC-GH-TOKEN', SMOKE_OWNER_EMAIL: EMAIL, SMOKE_OWNER_PASSWORD: PASSWORD })
 const event = () => ({ repository: { full_name: REPOSITORY }, inputs: { application_sha: APP } })
@@ -93,7 +93,7 @@ function fixture(options = {}) {
     if (url.pathname === '/mikka/api/settings/issue-prefix') return json({ suggested: PRIVATE, teamKeys: [PRIVATE] })
     if (url.pathname === '/mikka/api/rpc' && method === 'POST') {
       const body = JSON.parse(init.body), name = READ_ACTIONS.find(value => refs[value] === body.action)
-      assert.ok(name, 'only a published read action can be invoked')
+      assert.ok(name, 'only a server cache read action can be invoked')
       assert.equal(headers.get('x-mikka-rpc'), '1')
       const args = decode(body.args), read = (counts.get(name) ?? 0) + 1
       counts.set(name, read); actions.push({ name, args, read })
@@ -308,7 +308,7 @@ test('stable production cursors cover four HTTP scenarios with only a normal own
   assert.deepEqual(publicFailure(new Error(PASSWORD + COOKIE)), { status: 'fail', code: 'acceptance_failed' })
 })
 
-test('after discovery the business reads are pinned to the release that published them', async () => {
+test('after discovery the business reads are pinned to the verified web release', async () => {
   const pin = '370cc898-local-prebuilt-1', f = fixture({ pin }), report = await f.run()
   assert.equal(report.status, 'pass')
   const listed = f.calls.findIndex(call => call.path.startsWith('/mikka/renderer-manifest.json'))
@@ -600,7 +600,7 @@ test('1415 explicitly enables the original real read suite without pretending th
   const run = fixture()
   const report = await run.run({ env: automaticEnv(), event: automaticEvent(), attestation: proof, issueNumber: 1415 })
   assert.equal(report.status, 'pass'); assert.equal(report.issue, 1415); assert.equal(report.sessionClosed, true)
-  assert.ok(run.actions.length > 20, 'the actual original five business read actions execute')
+  assert.ok(run.actions.length > 20, 'the original six cache read actions execute')
   assert.deepEqual([...new Set(run.actions.map(action => action.name))].sort(), [...READ_ACTIONS].sort())
   assert.equal(report.businessMutationRequests, 0)
 })

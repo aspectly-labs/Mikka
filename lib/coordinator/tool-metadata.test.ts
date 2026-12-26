@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { ModelMessage } from 'ai'
 import { chatItems, type ChatTool } from './context'
-import { toolSummary } from './tool-activity'
+import { enrichMobileChatTool } from './mobile-tool-projection'
 
 type Metadata = { target?: string; displayName?: string; errorCode?: string; errorDetail?: string }
 const at = new Date('2026-11-05T12:00:00Z')
@@ -24,8 +24,7 @@ test('a full tool result keeps its failure code after the visible output has bee
   assert.equal(tool.target, 'ALEX-45')
   assert.equal(tool.displayName, 'Get factory task')
   assert.equal(tool.output!.includes('factoryNotFound'), false, 'the failure does not depend on the cut preview')
-  assert.deepEqual(toolSummary([tool]), { parts: [], failed: 1, failedNames: ['get_factory_task'] })
-
+  assert.equal(enrichMobileChatTool(tool).status, 'failed')
 })
 
 test('explicit failure receipts retain code and detail without treating listed item failures as the call failure', async () => {

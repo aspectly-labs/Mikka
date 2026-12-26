@@ -165,10 +165,10 @@ function hasActionAttr(opening) {
   return opening.attributes.some((attr) => ACTION_ATTRS.has(attrName(attr)))
 }
 
-/** Allowlist keys are paths under `renderer/`, whatever ESLint's filename is. */
+/** Allowlist keys are paths under `packages/patterns/src/`, whatever ESLint's filename is. */
 function rendererRelative(filename) {
   const normalized = String(filename).replaceAll("\\", "/")
-  const marker = "apps/desktop/src/renderer/"
+  const marker = "packages/patterns/src/"
   const at = normalized.lastIndexOf(marker)
   if (at >= 0) return normalized.slice(at + marker.length)
   return normalized

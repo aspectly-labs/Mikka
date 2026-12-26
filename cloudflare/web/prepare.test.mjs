@@ -30,12 +30,15 @@ test('release config requires the official compiled shell, matching pins and pri
   await put(inventory)
   await writeFile(join(assets, 'index.html'), '<script src="/mikka/assets/main.js?dpl=abcdef0-1-1"></script>')
   await assert.rejects(prepareRelease(input, parent), /OFFICIAL_UI_REQUIRED/)
-  await put({ ...inventory, inputs: ['.hosted-ui/slots/auth-sso.tsx'] })
+  const entry = '.hosted-ui/apps/web/src/main.tsx'
+  const transport = '.hosted-ui/packages/client/src/transport.ts'
+  for (const inputs of [[entry], [transport], ['.hosted-ui/routes/workspace-entry.tsx']]) {
+    await put({ ...inventory, inputs })
+    await assert.rejects(prepareRelease(input, parent), /OFFICIAL_UI_REQUIRED/)
+  }
+  await put({ ...inventory, inputs: [entry, transport], headless: true })
   await assert.rejects(prepareRelease(input, parent), /OFFICIAL_UI_REQUIRED/)
-  await put({ ...inventory, inputs: ['.hosted-ui/routes/workspace-entry.tsx'] })
-  const readyFromRoutes = await prepareRelease(input, parent)
-  assert.equal(readyFromRoutes.vars.OVERLAY_SHA, input.overlaySha)
-  await put({ ...inventory, inputs: ['.hosted-ui/slots/workspace-entry.tsx'] })
+  await put({ ...inventory, inputs: [entry, transport] })
   await assert.rejects(prepareRelease({ ...input, id: 'abcdef0-2-1' }, parent), /PIN_MISMATCH/)
   await mkdir(join(assets, '.vite'))
   await writeFile(join(assets, '.vite', 'manifest.json'), '{}')

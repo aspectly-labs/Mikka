@@ -1,13 +1,9 @@
-import type { Pool, PoolClient } from 'pg'
-import { withDatabaseClient } from '../db/request-scope'
-import { actingContext } from '../activity-actor'
-import { tokenWorkspace } from '../tokens/principal'
-import { runsOutsideToken } from '../tokens/scope'
+import type { PoolClient } from 'pg'
 import { RUN_CHAIN_MAX_DEPTH, runChainSql } from '../threads/history-sql'
-import { maskFactoryNote } from './note-mask'
 import { executionRouteSchema, executionRouteForRun, type ExecutionRoute } from './execution-route'
 import type { FactoryStage } from './contract'
-import type { createFactoryStore, FactoryTask } from './store'
+import type { FactoryTask } from './store'
+import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
 
 /**
  * #3087: the canonical Factory stage-execution envelope — one read shape per
@@ -19,12 +15,6 @@ import type { createFactoryStore, FactoryTask } from './store'
  */
 
 export const FACTORY_EXECUTION_VIEW_VERSION = 1 as const
-
-type Instant = Date | string | null
-const iso = (value: Instant | undefined) => value == null ? null : new Date(value).toISOString()
-const text = (value: string | null, limit = 200) => value == null ? null : maskFactoryNote(value).slice(0, limit)
-const githubPullRequest = (value: unknown): string | null => typeof value === 'string'
-  && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(value) ? value : null
 
 interface FactoryExecutionArtifact {
   /** The evidence artifact reference or the published pull request URL. */
@@ -45,9 +35,11 @@ interface FactoryStageExecution {
    * not the caller's (`runUnavailable` distinguishes the two). */
   runId: string | null
   runUnavailable: boolean
-  /** ThreadId: the run's chain root (run-chain semantics over retryOf,
-   * continuesRunId and question continuations); null when unbound. */
+  /** @deprecated Factory v1's chain root. Retire with v1 after clients
+   * migrate navigation to persistentThreadId (#4072). */
   threadId: string | null
+  /** The Thread addressed by replyToThread and stopThread, when bound. */
+  persistentThreadId: string | null
   /** ExecutorKind/Place/Harness: from the attempt's frozen route receipt, or
    * derived from the run's own device/harness for older rows. */
   route: ExecutionRoute | null
@@ -118,17 +110,7 @@ function evidenceArtifacts(evidence: unknown): FactoryExecutionArtifact[] {
 
 /** One authorized, repeatable-read snapshot; no model, transcript, secret or
  * object-store access, matching the activity read model. */
-export async function readFactoryExecutionView(pool: Pool, store: Pick<ReturnType<typeof createFactoryStore>, 'readTask'>, userId: string, taskId: string): Promise<FactoryExecutionView> {
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-    const task = await store.readTask(tx, userId, taskId)
-    const result = await withDatabaseClient(tx, () => projectFactoryExecution(tx, task))
-    await tx.query('COMMIT')
-    return result
-  } catch (error) { await tx.query('ROLLBACK'); throw error }
-  finally { tx.release() }
-}
+export const readFactoryExecutionView = factoryTaskReader(projectFactoryExecution)
 
 /** Caller has already applied the canonical owner/Bot/source/issue boundary. */
 export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask): Promise<FactoryExecutionView> {
@@ -149,27 +131,20 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
     LEFT JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
     LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=$2
     WHERE a."taskId"=$1 ORDER BY a.position,a.id`, [task.id, task.userId, task.issueId])
-  // Thread identity: each bound run's chain root, with the canonical run-chain
-  // edges (retryOf, continuesRunId, question continuation) and depth fence.
-  const { rows: roots } = await tx.query<{ runId: string; threadId: string; depthExceeded: boolean }>(
+  // Resolve the v1 root and the validated Thread binding in the same snapshot.
+  const { rows: roots } = await tx.query<{ runId: string; rootRunId: string; persistentThreadId: string | null; depthExceeded: boolean }>(
     `WITH RECURSIVE ${runChainSql('r."issueId"=$2 AND r."userId"=$3', '$4')}
-     SELECT a.id::text AS "runId",a.root::text AS "threadId",a."depthExceeded"
+     SELECT a.id::text AS "runId",a.root::text AS "rootRunId",a.thread_id::text AS "persistentThreadId",a."depthExceeded"
      FROM assigned a JOIN factory_attempts attempt ON attempt."runId"=a.id AND attempt."taskId"=$1`,
     [task.id, task.issueId, task.userId, RUN_CHAIN_MAX_DEPTH])
-  const threadByRun = new Map(roots.map(root => [root.runId, root]))
+  const threadByRun = new Map(roots.filter(root => !root.depthExceeded).map(root => [root.runId, root]))
   const { rows: publications } = await tx.query<{ runId: string; url: string | null }>(
     `SELECT p."runId",p."pullRequest"->>'url' AS url
      FROM run_publications p JOIN factory_attempts a ON a."runId"=p."runId"
      WHERE a."taskId"=$1 AND p."userId"=$2 AND p."issueId"=$3 AND p.status='published' AND p."pullRequest" IS NOT NULL
      ORDER BY p."updatedAt",p."runId"`, [task.id, task.userId, task.issueId])
   const pullByRun = new Map(publications.map(row => [row.runId, githubPullRequest(row.url)]))
-  const actor = actingContext.getStore()
-  const scopedWorkspace = actor?.userId === task.userId ? actor.tokenWorkspaceId : undefined
-  const hiddenRuns = scopedWorkspace ? await runsOutsideToken({ id: task.userId, [tokenWorkspace]: scopedWorkspace },
-    rows.flatMap(row => row.boundRunId ? [row.boundRunId] : [])) : new Set<string>()
-  // A bound run that fails the owner join is not the caller's run: its binding
-  // and every run detail stay private, exactly as the activity model fences it.
-  for (const row of rows) if (row.boundRunId && !row.runId) hiddenRuns.add(row.boundRunId)
+  const { hiddenRuns } = await factoryRunVisibility(task.userId, rows)
   const executions: FactoryStageExecution[] = rows.map(row => {
     const runBound = row.boundRunId !== null && row.runId !== null && !hiddenRuns.has(row.boundRunId)
     const recorded = executionRouteSchema.safeParse(row.recordedRoute)
@@ -194,7 +169,8 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
       candidateId: row.candidateId,
       runId: runBound ? row.runId : null,
       runUnavailable: row.boundRunId !== null && !runBound,
-      threadId: thread && !thread.depthExceeded ? thread.threadId : null,
+      threadId: thread?.rootRunId ?? null,
+      persistentThreadId: thread?.persistentThreadId ?? null,
       route,
       routeSource,
       executor: route?.executor ?? null,

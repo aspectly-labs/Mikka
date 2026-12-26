@@ -159,10 +159,11 @@ export async function settleE2BAwakeInterval(
   endedAt?: Date,
   existingTx?: Pick<PoolClient, 'query'>,
   fence?: E2BAwakeSettleFence,
+  database: Pick<Pool, 'connect'> = pool,
 ): Promise<{ settled: boolean; refundedMicroUsd: number }> {
   if (!isCloudEdition() || !sandboxId) return { settled: false, refundedMicroUsd: 0 }
   if (existingTx) return settleE2BAwakeIntervalInTx(existingTx, ownerId, sandboxId, endedAt, fence)
-  return withPoolTransaction(pool, client => settleE2BAwakeIntervalInTx(client, ownerId, sandboxId, endedAt, fence))
+  return withPoolTransaction(database, client => settleE2BAwakeIntervalInTx(client, ownerId, sandboxId, endedAt, fence))
 }
 
 /** A terminal provider refusal or a killed, unexposed mismatch used no task compute. */

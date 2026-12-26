@@ -84,7 +84,10 @@ export async function sendThreadMessage(
     const receipt = await readQueuedReplyReceipt(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
     if (receipt) return receipt
     assertPlanSelection(planSelection)
-    if (active && !planSelection?.enabled) return queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
+    if (active && !planSelection?.enabled) {
+      const queued = await queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
+      if (queued) return queued
+    }
   }
   if (effectiveDelivery && !requestId) throw new ActionFailureError('validationGeneric')
   if (parsed.data.requestId) {
@@ -98,6 +101,7 @@ export async function sendThreadMessage(
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
       requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery: effectiveDelivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan, systemEvent, codexGoal,
+      queueControl: effectiveDelivery === 'queue' ? control : undefined,
       mode: !systemEvent && active ? 'message' : 'continuation', orchestrated },
     sourceEventId => {
       assertThreadSubmissionEligibility({
@@ -204,25 +208,15 @@ async function threadDeleted(rootRunId: string) {
 }
 
 async function attachMessageControl(userId: string, runId: string, eventId: string, control: ThreadMessageControl) {
-  const { rows: [run] } = await pool.query<{ issueId: string | null; botId: string | null }>(
-    `SELECT "issueId", "botId" FROM agent_runs WHERE id=$1 AND "userId"=$2`,
-    [runId, userId],
-  )
-  const payload = JSON.stringify({ threadSubmission: { control } })
-  const updated = await pool.query(
-    `UPDATE coordinator_events
-     SET payload = jsonb_set(coalesce(payload, '{}'::jsonb), '{threadSubmission,control}', $3::jsonb, true)
-     WHERE id=$1 AND "userId"=$2`,
-    [eventId, userId, JSON.stringify(control)],
-  )
-  if (!updated.rowCount) {
-    await pool.query(
-      `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
-       VALUES ($1, $2, $3, $4, 'user_message', $5, $6::jsonb, 'background', now())
-       ON CONFLICT (id) DO UPDATE SET payload = jsonb_set(coalesce(coordinator_events.payload, '{}'::jsonb), '{threadSubmission,control}', $7::jsonb, true)`,
-      [eventId, userId, run?.botId ?? null, run?.issueId ?? null, `thread-control:${eventId}`, payload, JSON.stringify(control)],
-    )
-  }
+  const attached = await db.execute(sql`
+    INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
+    SELECT ${eventId}, r."userId", r."botId", r."issueId", 'user_message', ${`thread-control:${eventId}`},
+      ${JSON.stringify({ threadSubmission: { control } })}::jsonb, 'background', now()
+    FROM ${agentRuns} r WHERE r.id=${runId} AND r."userId"=${userId}
+    ON CONFLICT (id) DO UPDATE SET payload = jsonb_set(coalesce(coordinator_events.payload, '{}'::jsonb),
+      '{threadSubmission}', coalesce(coordinator_events.payload->'threadSubmission', '{}'::jsonb) || (excluded.payload->'threadSubmission'))
+    WHERE coordinator_events."userId"=excluded."userId"`)
+  if (!attached.rowCount) throw new ActionFailureError('runNotFound')
 }
 
 async function sendActiveThreadMessage(
@@ -255,12 +249,7 @@ async function sendActiveThreadMessage(
       WHERE r.id=$1 AND r."userId"=$2 AND r.status='running' AND device.harnesses @> '[{"harness":"codex","installed":true,"activeTurnSteer":true}]'::jsonb
       AND r."stopRequestedAt" IS NULL`, [latestRunId, userId])
     if (run?.harness !== 'codex') throw new ActionFailureError('threadDeliveryUnavailable')
-    const messageId = sourceEventId ?? (control ? crypto.randomUUID() : undefined)
-    if (control && messageId) await attachMessageControl(userId, latestRunId, messageId, control)
-    await addRunMessage(userId, { runId: latestRunId, text }, messageSource, messageId)
-    return { runId: latestRunId, continued: false }
-  }
-  if (!control && isOwnerSource(source)) {
+  } else if (!control && isOwnerSource(source)) {
     if (await (await import('@/lib/factory/request-epoch')).continueActiveFactoryRequest(pool, userId, latestRunId, text, sourceEventId, sourceEventId ? { recordOwnerMessage: true, interrupt: delivery === 'interrupt' } : undefined))
       return { runId: latestRunId, continued: false }
   }
@@ -295,7 +284,7 @@ async function continueThread(
   if (peerAdmission) throw new ActionFailureError('runNotActive')
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
-  if ((systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
+  if (((delivery === 'queue' || delivery === 'afterRun') && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
     (automatic && run.agentDefinition?.codexGoal && !run.agentDefinition.codexGoalClearedAt))
     throw new ActionFailureError('threadDeliveryUnavailable')
   // An ended run that asked a Factory question is answered there, as before.
@@ -311,7 +300,15 @@ async function continueThread(
   }
   assertPlanSelection(planSelection)
   if (run.status === 'failed' && run.questionContinuation?.requireSessionResume === true) throw new ActionFailureError('threadCannotContinue')
-  if (!run.issueId || !run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.issueId) {
+    if (systemEvent || codexGoal || modelChoice || planSelection?.enabled || delivery === 'version' ||
+      (control && control.kind !== 'client_composed') || !isOwnerSource(source))
+      throw new ActionFailureError('threadCannotContinue')
+    const { continueStandaloneThread } = await import('@/lib/threads/standalone')
+    const message = await withReferenceNote(userId, run.workspaceId, text, text, isOwnerSource(source))
+    return continueStandaloneThread(run, text, message ?? text, sourceEventId, delivery === 'afterRun')
+  }
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
   const isSideThread = run.threadRelation === 'side'

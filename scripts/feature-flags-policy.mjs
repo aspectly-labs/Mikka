@@ -7,7 +7,7 @@
 //    it docs:check prints a warning so the owner acts first.
 // 2. Every flag key a flag read names, as a string literal or a same-file string
 //    constant, is declared as a flag in a registry (FLAG_REGISTRIES). This is a
-//    backstop: Mikka's typed wrappers (postHogFlag, serverFlagEnabled,
+//    backstop: Mikka's typed wrappers (serverFlagEnabled,
 //    productionFlagDefault, the official UI's hooks) take only `FlagKey`
 //    (lib/feature-flags.ts), so `pnpm typecheck` catches keys this scan cannot
 //    see in them: keys built in template strings with substitutions, and
@@ -57,7 +57,6 @@ export const DIRECT_FLAG_METHODS = new Set([
 
 /** Where the SDK's flag methods may be called, and why. */
 export const DIRECT_FLAG_OWNERS = {
-  'lib/analytics/posthog.ts': 'the browser wrapper; postHogFlag takes a FlagKey',
   'lib/posthog-server.ts': 'the server wrapper; serverFlagEnabled takes a FlagKey',
   'packages/protocol/src/analytics-client.ts': 'reads only FeatureFlag (packages/protocol/src/flags.ts), its own closed list',
 }
@@ -323,7 +322,7 @@ export function flagBypasses(file, source) {
   const found = []
   const line = node => tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1
   const owner = Object.hasOwn(DIRECT_FLAG_OWNERS, file)
-  const bypass = (node, name, how) => found.push(`${file}:${line(node)}: ${how} ${name} takes any string and bypasses FlagKey; read flags through postHogFlag (lib/analytics/posthog.ts) or serverFlagEnabled (lib/posthog-server.ts)`)
+  const bypass = (node, name, how) => found.push(`${file}:${line(node)}: ${how} ${name} takes any string and bypasses FlagKey; read flags through the protocol analytics client or serverFlagEnabled (lib/posthog-server.ts)`)
   const fromPosthog = node => {
     const declaration = ts.isImportSpecifier(node) ? node.parent.parent.parent : node.parent.parent
     const module = declaration?.moduleSpecifier

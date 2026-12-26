@@ -41,7 +41,7 @@ test('requires a real Web source and matching overlay, with no credentials on th
   await assert.rejects(productionOverlay({ ...options, expectedOverlay: OTHER }), /productionOverlayMismatch/)
   for (const overlaySha of [null, '', 'main', '../source']) await assert.rejects(productionOverlay({ fetchImpl: async () => Response.json({ build: OTHER, overlaySha }) }), /overlayShaRequired/)
 })
-test('desktop overlay evidence records the exact pinned private UI revision', async t => {
+test('desktop overlay evidence records the exact pinned frontend revision', async t => {
   const path = await directory(t)
   await desktopOverlayEvidence(path, SHA)
   assert.deepEqual(JSON.parse(await readFile(join(path, 'mikka-ui-overlay.json'))), { overlaySha: SHA })
@@ -54,8 +54,8 @@ test('official jobs keep private code out of public artifacts and pin desktop to
   assert.equal(uploaders.length, 1)
   assert.equal(uploaders[0].if, 'inputs.skip_notarization != true')
   assert.equal(uploaders[0].with.path, '${{ runner.temp }}/mikka-desktop-release-candidate/*')
-  const install = desktop.jobs.macos.steps.find(step => step.name === 'Install private UI runtime dependencies without license scripts')
-  assert.match(install?.run ?? '', /--ignore-workspace --prod --ignore-scripts --frozen-lockfile/)
+  const install = desktop.jobs.macos.steps.find(step => step.name === 'Install frontend workspace dependencies without scripts')
+  assert.match(install?.run ?? '', /--frozen-lockfile --ignore-scripts --ignore-pnpmfile/)
   for (const job of [desktop.jobs.preflight, desktop.jobs.macos]) {
     assert.ok(!job.steps.some(step => /web-deploy\.mjs|hosted-ui\.mjs production/.test(step.run ?? '')))
     assert.equal(job.permissions.issues, 'read')
@@ -127,7 +127,13 @@ test('official jobs keep private code out of public artifacts and pin desktop to
   const checkout = desktop.jobs.macos.steps.find(step => step.with?.path === '.hosted-ui')
   assert.equal(checkout.with.ref, '${{ needs.preflight.outputs.overlay-sha }}')
   assert.equal(checkout.with['persist-credentials'], false)
-  assert.equal(checkout.with['ssh-key'], '${{ env.HOSTED_UI_READ_KEY }}')
+  assert.equal(checkout.with.repository, 'aspectly-labs/Mikka-frontend')
+  assert.equal(checkout.with['ssh-key'], undefined)
+  assert.equal(checkout.with['fetch-depth'], 0)
+  const verifyFrontend = signing.findIndex(step => step.run?.includes('hosted-ui.mjs record .hosted-ui'))
+  assert.ok(signing.indexOf(checkout) < verifyFrontend && verifyFrontend < signing.indexOf(install))
+  assert.match(signing[verifyFrontend].run, /merge-base --is-ancestor "\$MIKKA_UI_OVERLAY_SHA" refs\/remotes\/origin\/main/)
+  assert.doesNotMatch(JSON.stringify(signing), /HOSTED_UI_READ_KEY|\.hosted-ui\/scripts\//)
   assert.equal(checkout.with.token, undefined)
   assert.ok(desktop.jobs.macos.steps.some(step => step.run?.includes('audit "$RUNNER_TEMP/official-packaged-app"')))
   // Verify the sparse-checked-out verifier tree imports cleanly outside the repo workspace.
@@ -168,7 +174,7 @@ test('native release admission requires a coherent official identity before cred
   }
 })
 test('native private UI selection rejects unknown owners before reading credentials', async () => {
-  for (const [file, job] of [['desktop-release', 'macos'], ['mobile-next-ios', 'ios'], ['mobile-next-update', 'update']]) {
+  for (const [file, job] of [['mobile-next-ios', 'ios'], ['mobile-next-update', 'update']]) {
     const workflow = yaml.load(await readFile(new URL(`../../.github/workflows/${file}.yml`, import.meta.url), 'utf8'))
     const steps = workflow.jobs[job].steps
     const check = steps.find(step => step.name === 'Validate the selected private UI owner before credential access')
@@ -247,6 +253,11 @@ test('source App routing validates owner and secret path before reads and reject
         run()
         assert.equal(await readFile(output, 'utf8'), `owner=${owner}\nsecret-path=${owner === 'alexj11324' ? '/github' : path}\napp-id=${expected}\n`)
         for (const token of tokens) {
+          if (token.id === 'overlay-token') {
+            assert.equal(token.with.owner, 'aspectly-labs')
+            assert.equal(token.with.repositories, 'Mikka-frontend')
+            continue
+          }
           const ownerExpression = token.with.owner.slice(3, -3).replace('steps.website-owner', "steps['website-owner']")
           const actual = new Function('vars', 'steps', `return ${ownerExpression}`)({ MIKKA_PRIVATE_GITHUB_OWNER: marketing ? 'alexj11324' : owner }, { 'website-owner': { outputs: { owner } } })
           assert.equal(actual, owner)

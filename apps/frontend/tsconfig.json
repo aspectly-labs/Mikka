@@ -10,6 +10,6 @@
       "@/*": ["../../*"]
     }
   },
-  "include": ["src", "../desktop/src/renderer", "../../types", "../../lib/platform/window.d.ts", "../../i18n/global.ts"],
+  "include": ["src", "../../types", "../../lib/platform/window.d.ts"],
   "exclude": ["node_modules", "../../node_modules"]
 }
