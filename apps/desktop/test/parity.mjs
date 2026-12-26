@@ -283,9 +283,8 @@ function screens(fixture) {
       await page.getByRole('dialog').getByLabel('交给 Bot').click()
       await page.getByRole('option', { name: fixture.botName, exact: true }).click()
     }),
-    ...Object.keys(settingsSections).map(id => route('settings-' + id, '/settings?section=' + id, async page => {
-      if (id === 'bots') await page.locator('.settings-shell').getByRole('button', { name: '配置 ' + fixture.botName, exact: true }).click()
-    })),
+    ...Object.entries(settingsSections).map(([id, section]) =>
+      route('settings-' + id, '/settings?section=' + id, page => section.open?.(page, fixture))),
   ]
   assert.equal(new Set(matrix.map(screen => screen.name)).size, matrix.length, 'Every parity screen needs a unique evidence name')
   return matrix.map(screen => ({ ...screen, open: async target => {

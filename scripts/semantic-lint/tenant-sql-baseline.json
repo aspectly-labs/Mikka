@@ -2677,6 +2677,11 @@
       "faa75af7841b0513810df0e2": 1
     }
   },
+  "lib/ui-preferences.ts": {
+    "fingerprints": {
+      "0f50505ce224077f07404b3e": 1
+    }
+  },
   "lib/usage/read.ts": {
     "fingerprints": {
       "fc333ea620da34e9ca3c2a99": 1

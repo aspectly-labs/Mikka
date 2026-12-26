@@ -2,10 +2,36 @@ import assert from 'node:assert/strict'
 import { expect } from '@playwright/test'
 
 export const settingsSections = {
-  preferences: '通用', appearance: '外观', account: '账号资料', shortcuts: '快捷键',
-  models: '模型与订阅', integrations: '外部集成', billing: '账单与用量',
-  environments: '云端环境', computers: '设备', bots: 'Bot 管理', 'skills-mcp': '技能与 MCP',
-  threads: '线程', general: '工作区常规', members: '成员与角色',
+  preferences: { title: '通用', reads: () => [{ action: 'preferences.getTimeZoneSetting' }] },
+  appearance: { title: '外观' }, account: { title: '账号资料' }, shortcuts: { title: '快捷键' },
+  models: { title: '模型与订阅', reads: () => [{ action: 'model-order.getModelOrder' }, { path: '/api/subscriptions' }] },
+  integrations: { title: '外部集成', reads: () => [
+    { path: '/api/integrations/github' }, { path: '/api/integrations/slack' }, { path: '/api/integrations/linear/status' },
+  ] },
+  billing: { title: '账单与用量', reads: () => [
+    { action: 'billing.getBilling' }, { action: 'billing.getCreditBilling' }, { action: 'usage.getUsage' },
+  ] },
+  environments: { title: '云端环境', reads: () => [{ action: 'bots.listBotEnvironments' }] },
+  computers: { title: '设备', reads: () => [{ action: 'agents.listDevices' }, { action: 'agents.listAgents' }] },
+  bots: {
+    title: 'Bot 管理',
+    async open(page, fixture) {
+      const body = page.locator('.settings-shell')
+      const configure = name => body.getByRole('button', { name: '配置 ' + name, exact: true })
+      await configure(fixture.botName).click()
+      await configure('Coordinator').waitFor()
+      await expect(body.locator('input[name="publicRole"]')).toHaveValue('Reviews application changes and reports results.')
+    },
+    reads: ({ id, fixture }) => [
+      { action: 'bots.listArchivedOwnBots' }, { path: '/api/' + id + '/' + fixture.bot }, { path: '/api/factory/agent-profiles' },
+    ],
+  },
+  'skills-mcp': { title: '技能与 MCP', reads: ({ fixture, isolatedCatalogBase }) => [
+    { path: '/api/skills' }, { path: '/api/skills/search', isolatedCatalogBase }, { path: '/api/integrations/mcp' },
+    { path: '/api/integrations/mcp/search' }, { path: '/api/workspaces/' + fixture.workspace + '/mcp-servers' },
+  ] },
+  threads: { title: '线程' }, general: { title: '工作区常规' },
+  members: { title: '成员与角色', reads: () => [{ path: '/api/workspace' }] },
 }
 
 // Only after loadEnvironment has validated the local descriptor and deployment.
@@ -24,33 +50,15 @@ export function isolatedCatalogScenario(args, environment, mode, env) {
 export function settingsReadRequirements(id, fixture, isolatedCatalogBase) {
   if (!Object.hasOwn(settingsSections, id)) throw new Error('PARITY_SETTINGS_SECTION_UNKNOWN')
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(fixture.workspace)) throw new Error('PARITY_SETTINGS_WORKSPACE_INVALID')
-  switch (id) {
-    case 'preferences': return [{ action: 'preferences.getTimeZoneSetting' }]
-    case 'environments': return [{ action: 'bots.listBotEnvironments' }]
-    case 'members': return [{ path: '/api/workspace' }]
-    case 'models': return [{ action: 'model-order.getModelOrder' }, { path: '/api/subscriptions' }]
-    case 'computers': return [{ action: 'agents.listDevices' }, { action: 'agents.listAgents' }]
-    case 'billing': return [{ action: 'billing.getBilling' }, { action: 'billing.getCreditBilling' }, { action: 'usage.getUsage' }]
-    case 'integrations': return [
-      { path: '/api/integrations/github' }, { path: '/api/integrations/slack' }, { path: '/api/integrations/linear/status' },
-    ]
-    case 'bots': return [
-      { action: 'bots.listArchivedOwnBots' }, { path: '/api/bots/' + fixture.bot }, { path: '/api/factory/agent-profiles' },
-    ]
-    case 'skills-mcp': return [
-      { path: '/api/skills' }, { path: '/api/skills/search', isolatedCatalogBase }, { path: '/api/integrations/mcp' },
-      { path: '/api/integrations/mcp/search' }, { path: '/api/workspaces/' + fixture.workspace + '/mcp-servers' },
-    ]
-    default: return [{ path: '/api/settings/personal' }]
-  }
+  return settingsSections[id].reads?.({ id, fixture, isolatedCatalogBase }) ?? [{ path: '/api/settings/personal' }]
 }
 
 export async function settingsReady(page, id, fixture, { linearUnavailable, catalogUnavailable }) {
   const body = page.locator('.settings-shell')
   const text = value => body.getByText(value, { exact: true }).waitFor()
   const button = name => body.getByRole('button', { name, exact: true })
-  await body.getByRole('heading', { level: 1, name: settingsSections[id], exact: true }).waitFor()
-  await expect(button(settingsSections[id])).toHaveAttribute('aria-current', 'page')
+  await body.getByRole('heading', { level: 1, name: settingsSections[id].title, exact: true }).waitFor()
+  await expect(button(settingsSections[id].title)).toHaveAttribute('aria-current', 'page')
   switch (id) {
     case 'environments':
       await text('暂无环境')
@@ -93,10 +101,6 @@ export async function settingsReady(page, id, fixture, { linearUnavailable, cata
       await text('模型路由')
       await body.getByRole('heading', { name: /^候选模型 · \d+$/ }).waitFor()
       break
-    case 'bots':
-      await button('配置 Coordinator').waitFor()
-      await expect(body.locator('input[name="publicRole"]')).toHaveValue('Reviews application changes and reports results.')
-      break
     case 'skills-mcp':
       await text('技能目录')
       await expect(body.getByLabel('搜索技能目录')).toBeEditable()
@@ -105,7 +109,7 @@ export async function settingsReady(page, id, fixture, { linearUnavailable, cata
         const alert = body.getByRole('alert')
         await expect(alert.getByText('技能目录未配置访问凭证', { exact: true })).toBeVisible()
         await alert.getByRole('button', { name: '重试', exact: true }).click({ trial: true })
-        await button(settingsSections.preferences).click({ trial: true })
+        await button(settingsSections.preferences.title).click({ trial: true })
       }
       await text('暂无 MCP 服务器')
       await expect(body.locator('input[name="botInstructions"]')).toBeEditable()

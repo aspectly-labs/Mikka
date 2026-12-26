@@ -7,23 +7,11 @@ import { archiveIdleDays } from '@/lib/conversation-directory-input'
 import { DEFAULT_DND_SCHEDULE, DND_DAYS, DND_TIME_PATTERN, NOTIFICATION_SOUNDS } from '@/lib/push-allowed'
 import { DEFAULT_TITLE_TRIGGERS, THREAD_TITLE_TRIGGERS, TITLE_INSTRUCTIONS_MAX } from '@/lib/thread-title'
 import { pullRequestBranchPrefix, pullRequestTitlePrefix, reviewIgnoredPaths, reviewModel, REVIEW_OUTPUTS, REVIEW_SEVERITIES } from '@/lib/code-review/settings-contract'
+import {
+  BACKGROUND_EFFECTS, CHAT_FONTS, CODE_SIZES, COLOR_SCHEMES, DIFF_COLORS, DIFF_VIEWS, HEX_COLOR_PATTERN,
+  HIDDEN_FILES, RAIL_PAGE_IDS, RUN_KEY_ACTIONS, SIDEBAR_LAYOUTS, UI_THEME_IDS,
+} from '@/lib/ui-preferences'
 import { settingMetadata } from './metadata'
-
-const RAIL_PAGE_IDS = ['chats', 'pulls', 'automations', 'suggestions', 'board', 'plugins', 'artifacts'] as const
-const RUN_KEY_ACTIONS = ['steer', 'interrupt', 'queue'] as const
-const SIDEBAR_LAYOUTS = ['hybrid', 'columns'] as const
-const COLOR_SCHEMES = ['light', 'dark', 'system'] as const
-const CODE_SIZES = ['default', 'small', 'large'] as const
-const CHAT_FONTS = ['default', 'sans', 'system', 'readable'] as const
-const DIFF_VIEWS = ['unified', 'split'] as const
-const DIFF_COLORS = ['redGreen', 'blue'] as const
-const HIDDEN_FILES = ['generated', 'none', 'all'] as const
-const BACKGROUND_EFFECTS = ['none', 'colorful'] as const
-const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
-const UI_THEME_IDS = [
-  'mikka', 'sakura', 'oled', 'softPurple', 'terminal', 'deepSea', 'forest',
-  'warm', 'codeCyan', 'contrast', 'slate', 'lilac', 'bright', 'midnight',
-] as const
 
 export type ReviewSettingMirror =
   | { table: 'pull-request'; column: 'titlePrefix' | 'branchPrefix' | 'autoMerge' | 'draft' }

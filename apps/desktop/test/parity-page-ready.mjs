@@ -143,11 +143,11 @@ export async function pageReady(page, name, fixture) {
     await text('今天暂无建议')
     await expect(page.getByRole('button', { name: '刷新建议', exact: true })).toBeEnabled()
   } else if (name === 'thread' || name.startsWith('artifact-')) {
-    await page.getByRole('region', { name: '线程消息' }).getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
+    await page.getByRole('region', { name: '线程消息' }).getByText(fixture.finalReply, { exact: true }).waitFor()
     if (name === 'thread') return
     const panel = page.locator('[data-slot="context-panel"]')
     await panel.getByRole('tablist', { name: '线程检查器' }).getByRole('tab', { name: /文件/ }).click()
-    const cards = panel.locator('[data-slot="thread-artifacts-list"] button')
+    const cards = panel.locator('ul > li > button')
     const markdown = cards.getByText(fixture.artifactTitle, { exact: true })
     const html = cards.getByText(fixture.htmlTitle, { exact: true })
     await markdown.waitFor()
@@ -177,7 +177,7 @@ export async function pageReady(page, name, fixture) {
     if (name === 'task-thread') {
       await linked.click()
       await page.waitForURL(url => url.searchParams.get('view') === 'thread:' + fixture.thread)
-      await page.getByRole('region', { name: '线程消息' }).getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
+      await page.getByRole('region', { name: '线程消息' }).getByText(fixture.finalReply, { exact: true }).waitFor()
     }
   } else if (name === 'new-task') {
     const dialog = page.getByRole('dialog', { name: '新建任务', exact: true })

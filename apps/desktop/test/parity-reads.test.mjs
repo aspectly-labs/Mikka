@@ -210,8 +210,8 @@ test('only the exact successful Linear unavailable payload enables its existing 
   }
 })
 
-const artifactFixture = { artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview' }
 const finalReply = 'The review is complete. Conversations, task details and artifacts are ready.'
+const artifactFixture = { artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview', finalReply }
 
 // Offline DOM locators: changes explicitly release visibility waits. No browser,
 // application request, sleep or screenshot is involved in this readiness check.
@@ -219,11 +219,11 @@ function artifactPage(t, { reply = true, frameReady = true } = {}) {
   const window = new Window()
   const document = window.document
   const pending = new Set()
-  const card = title => `<button data-slot="artifact-card"><span>${title}</span><span>Document · v1</span></button>`
+  const card = title => `<li data-slot="artifact-card"><button><span>${title}</span><span>Document · v1</span></button></li>`
   document.body.innerHTML = `<div id="background">${finalReply}${card(artifactFixture.artifactTitle)}${card(artifactFixture.htmlTitle)}</div>
     <div role="region" aria-label="线程消息"><p id="reply">${reply ? finalReply : ''}</p></div>
     <aside data-slot="context-panel"><div role="tablist" aria-label="线程检查器"><button role="tab">文件</button></div>
-    <div data-slot="thread-artifacts-list"></div></aside>
+    <ul data-slot="thread-artifacts-list"></ul></aside>
     <main data-slot="artifact-detail" hidden><h2>Desktop review</h2><iframe></iframe>
     <div data-slot="artifact-markdown-preview"><p>The workspace shares its components with the web application.</p></div>
     <div id="other-cards">${card(artifactFixture.artifactTitle)}${card(artifactFixture.htmlTitle)}</div></main>`
@@ -429,7 +429,7 @@ test('artifact HTML still requires the rendered iframe document', { timeout: 100
   assert.equal(state.completed, true)
 })
 
-const taskFixture = { issueTitle: 'Review the desktop workspace', issueIdentifier: 'DEV-1', thread: 'thread' }
+const taskFixture = { finalReply, issueTitle: 'Review the desktop workspace', issueIdentifier: 'DEV-1', thread: 'thread' }
 
 function taskReadiness(pending) {
   const waiting = Promise.withResolvers()

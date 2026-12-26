@@ -21,7 +21,7 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
   const fixture = {
     ...ids, epoch, workspaceName: 'Desktop acceptance', teamName: 'Application', botName: 'Ada',
     issueTitle: 'Review the desktop workspace', issueIdentifier: null, artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview',
-    workspaceSlug: 'desktop-review',
+    workspaceSlug: 'desktop-review', finalReply: 'The review is complete. Conversations, task details and artifacts are ready.',
     markdownToken: `mks_${randomBytes(24).toString('base64url')}`, htmlToken: `mks_${randomBytes(24).toString('base64url')}`,
   }
   const resources = [
@@ -133,8 +133,8 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
       await insert(client, 'devices', { id: ids.device, ownerId: owner, name: 'Review laptop', hostname: 'review-laptop', kind: 'local', deviceType: 'laptop', platform: 'darwin', arch: 'arm64', harnesses: '[]', enabled: false, nameLocked: true, lastSeenAt: AT, createdAt: AT, updatedAt: AT })
       await insert(client, 'agents', { id: ids.agent, userId: owner, harness: 'codex', name: 'Desktop reviewer', description: 'Review fixture', deviceId: ids.device, createdAt: AT, updatedAt: AT })
       await insert(client, 'threads', { id: ids.thread, workspace_id: ids.workspace, owner_id: owner, issue_id: ids.issue, title: fixture.issueTitle, kind: 'work', created_at: AT, updated_at: AT })
-      await insert(client, 'agent_runs', { id: ids.run, thread_id: ids.thread, title: fixture.issueTitle, titleSource: 'manual', userId: owner, workspaceId: ids.workspace, issueId: ids.issue, agentId: ids.agent, botId: ids.bot, deviceId: ids.device, status: 'succeeded', kind: 'implement', prompt: 'Review the desktop workspace', lastReply: 'The review is complete. Conversations, task details and artifacts are ready.', lastReplyPart: 'review-answer', lastReplyAt: AT, outcome: 'done', outcomeDecidedBy: 'decision', outcomeAt: AT, startedAt: AT, finishedAt: AT, createdAt: AT, updatedAt: AT })
-      await insert(client, 'run_chunks', { id: ids.chunk, runId: ids.run, seq: 1, chunk: JSON.stringify({ type: 'text-delta', id: 'review-answer', delta: 'The review is complete. Conversations, task details and artifacts are ready.' }), createdAt: AT })
+      await insert(client, 'agent_runs', { id: ids.run, thread_id: ids.thread, title: fixture.issueTitle, titleSource: 'manual', userId: owner, workspaceId: ids.workspace, issueId: ids.issue, agentId: ids.agent, botId: ids.bot, deviceId: ids.device, status: 'succeeded', kind: 'implement', prompt: 'Review the desktop workspace', lastReply: fixture.finalReply, lastReplyPart: 'review-answer', lastReplyAt: AT, outcome: 'done', outcomeDecidedBy: 'decision', outcomeAt: AT, startedAt: AT, finishedAt: AT, createdAt: AT, updatedAt: AT })
+      await insert(client, 'run_chunks', { id: ids.chunk, runId: ids.run, seq: 1, chunk: JSON.stringify({ type: 'text-delta', id: 'review-answer', delta: fixture.finalReply }), createdAt: AT })
       for (const [id, version, title, kind, text] of [[ids.markdown, ids.markdownVersion, fixture.artifactTitle, 'markdown', markdown], [ids.html, ids.htmlVersion, fixture.htmlTitle, 'html', html]]) {
         await insert(client, 'artifacts', { id, userId: owner, workspaceId: ids.workspace, kind, title, runId: ids.run, issueId: ids.issue, latestVersion: 1, createdAt: AT, updatedAt: AT })
         await insert(client, 'artifact_versions', { id: version, artifactId: id, version: 1, storageKey: `desktop-parity/${id}/1`, inlineContent: text, sha256: createHash('sha256').update(text).digest('hex'), size: Buffer.byteLength(text), authorName: fixture.botName, createdAt: AT })

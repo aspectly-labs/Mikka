@@ -28,7 +28,7 @@ import { waitForNativeDevice } from './native-device-ready.mjs'
 import { seedHostedAccount, signInBundledAccount } from './bundled-sign-in.mjs'
 import { nativeLifecycleFailure, observeNativeNavigation, waitForBundledDocument } from './native-document.mjs'
 import { createLifecycleQueryCounter, queryCountDelta } from './lifecycle-query-counts.mjs'
-import { observeReads, offlineReady, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
+import { observeReads, offlineReady, pageReady, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
 import { observeComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
@@ -404,9 +404,7 @@ try {
   await run.app.evaluate(() => { if (!globalThis.__mikkaLifecycleNotification) throw new Error('NATIVE_NOTIFICATION_NOT_CREATED'); globalThis.__mikkaLifecycleNotification.emit('click') })
   await run.page.waitForURL(url => url.searchParams.get('view') === view)
   await threadLoaded()
-  const completedThread = page => page.getByRole('region', { name: '线程消息' })
-    .getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
-  await completedThread(run.page)
+  await pageReady(run.page, 'thread', fixtures.fixture)
   check('native notification click follows the preload bridge to the requested persistent thread and task')
 
   mark('native-repository-picker')
@@ -440,7 +438,7 @@ try {
   await recovered
   // The notification selected a thread. Relaunch restores that tab, then the
   // Coordinator tab must still open the original chat and its live composer.
-  await completedThread(run.page)
+  await pageReady(run.page, 'thread', fixtures.fixture)
   await run.page.locator('[data-slot="workspace-tab-bar"]').getByRole('button', { name: 'Coordinator', exact: true }).click()
   await usable(run.page)
   assert.equal(await run.page.evaluate(() => performance.timeOrigin), started, 'account recovery keeps the same document')
