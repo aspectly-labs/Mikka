@@ -81,7 +81,6 @@ export const MODULE_MOCK_TEST_FILES = [
   'lib/mcp/reply-live.test.ts',
   'lib/captures/evidence-origin-route.test.ts',
   'lib/dispatch-target.test.ts',
-  'lib/thread-outline.test.ts',
   'lib/action-error-confirm.test.ts',
   'lib/batch-outcome.test.ts',
   'lib/issue-member-role.test.ts',
@@ -134,7 +133,6 @@ const EXCLUDED_PREEXISTING_UNOWNED = new Set([
   'lib/live/lists.targets.test.ts',
   'lib/postgres-text.test.ts',
   'lib/rich-text/comments-model.test.ts',
-  'lib/team-skill-client.test.ts',
   'lib/thread-commands.test.ts',
   'lib/workspace-navigation.test.ts',
 ])

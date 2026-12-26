@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2455,
-    "totalProductionLines": 235262
+    "filesScanned": 2433,
+    "totalProductionLines": 234292
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -210,7 +210,6 @@
     "lib/composio-flow.ts": 1,
     "lib/conversation-reads-store.ts": 1,
     "lib/conversation-reads.ts": 2,
-    "lib/credentials/login-flow.ts": 1,
     "lib/credentials/runtime.ts": 2,
     "lib/daemon-release.ts": 1,
     "lib/db/device-scope.ts": 2,
@@ -332,7 +331,6 @@
     "lib/swr/persistent-cache.ts": 8,
     "lib/swr/read-observer.ts": 1,
     "lib/task-status-run-start.ts": 1,
-    "lib/team-skill-client.ts": 1,
     "lib/tenant-data/export-readers.ts": 1,
     "lib/thread-dispatch.ts": 1,
     "lib/thread-model-choice.ts": 1,

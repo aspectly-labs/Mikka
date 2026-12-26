@@ -1,5 +1,3 @@
-import { eveStreamId } from '@/lib/eve/stream-id'
-
 /**
  * One message id from the moment it shows (LobeHub's client-minted ids, re-implemented): nothing is re-keyed when an
  * optimistic message is stored, when a streamed reply commits, or when a thread runs a second time.
@@ -8,8 +6,6 @@ import { eveStreamId } from '@/lib/eve/stream-id'
  *   submission id, so the stored row and the unsent bubble are the same message.
  * - An Agent run's parts: every chunk id is prefixed with its run (`runScoped`), from the first run on, so a second
  *   run never renames the first one's ids. Stored chunks without the prefix get it when they are read.
- * - A Bot's live reply: the stored row's stream id, `eve:<session>:<turn>` (`eveTurnMessageId`), as soon as the turn
- *   id is known; a turn that eve splits because the person wrote mid-turn adds the segment index, `…:<n>`.
  */
 
 const RUN_PREFIX = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i
@@ -24,12 +20,6 @@ export function runScoped(runId: string, id: string | number) {
 export function splitRunScoped(id: string): { runId: string; local: string } | null {
   const match = RUN_PREFIX.exec(id)
   return match ? { runId: match[1], local: match[2] } : null
-}
-
-/** A Bot's reply to one eve turn: the stored row's stream id; a later segment of a split turn adds its index. */
-export function eveTurnMessageId(sessionId: string, turnId: string, segment = 0) {
-  const id = eveStreamId(sessionId, turnId)
-  return segment > 0 ? `${id}:${segment}` : id
 }
 
 /**

@@ -1325,26 +1325,12 @@
     "test": "lib/auth-error.test.ts",
     "suite": "test:auth-composio"
   },
-  "lib/board-filters.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Resolve saved board project names to the installation's visible project IDs and retain UUID filters across renames.",
-    "test": "lib/board-filters.test.ts",
-    "suite": "test:issues"
-  },
   "lib/bot-model-menu-view.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Render the selected model while the installation saves the selection and reconcile the acknowledged choice.",
     "test": "lib/bot-model-menu-view.test.ts",
     "suite": "test:issues"
-  },
-  "lib/bot-model-optimistic.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Preview only an existing authorized chat-model option while its write is pending; the server still owns validation, persistence, and rollback in both cloud and self-hosted editions.",
-    "test": "lib/bot-model-optimistic.test.ts",
-    "suite": "test:execution-rules"
   },
   "lib/browser-rpc/session.ts": {
     "mode": "built-in",
@@ -2605,13 +2591,6 @@
     "behavior": "Attachment metadata is scoped to the task in PostgreSQL. File bytes use the local database fallback or the configured object store.",
     "test": "tests/team-issue-create.db.test.ts",
     "suite": "test:scope-detachment-db"
-  },
-  "lib/task-collection.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The client groups the authorized task presentations and keeps waiting tasks associated with their actual Bot.",
-    "test": "lib/task-collection.test.ts",
-    "suite": "test:issues"
   },
   "lib/task-create-command.ts": {
     "mode": "built-in",
