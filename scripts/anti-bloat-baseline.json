@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2384,
-    "totalProductionLines": 226171
+    "filesScanned": 2383,
+    "totalProductionLines": 225971
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -264,7 +264,6 @@
     "lib/operations/write-transaction.ts": 2,
     "lib/ops/egress-fallback.ts": 2,
     "lib/ops/monitor.ts": 3,
-    "lib/organization-client.ts": 2,
     "lib/plugins/app-detail.ts": 1,
     "lib/plugins/catalog.ts": 1,
     "lib/plugins/mcp.ts": 2,

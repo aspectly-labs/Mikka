@@ -1065,43 +1065,47 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     assert.equal(await session(saml.jar), null, 'the form revokes the local SAML session before the IdP round trip')
     assert.equal((await session(oidcCookies))?.user.id, userId, 'neither sign-out touches the independent OIDC session')
   })
-  await t.test('the 组织 page client adds a second Org admin, who can export audit until revoked, then is refused (#1669)', async adminTest => {
-    const { organizationApi } = await import('../organization-client')
-    const { GovernanceRequestError } = await import('../organization-client')
+  await t.test('organization HTTP grants a second admin audit access only until revoked (#1669)', async adminTest => {
     const { auth: applicationAuth } = await import('../auth')
     const native = await applicationAuth.$context
     const secondAdmin = `org-second-admin-${randomUUID()}`
     await pool.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values ($1,\'Second admin\',$2,true,now(),now())', [secondAdmin, `${secondAdmin}@fixture.example.invalid`])
     const ownerSession = await native.internalAdapter.createSession(adminId), adminSession = await native.internalAdapter.createSession(secondAdmin)
     assert.ok(ownerSession); assert.ok(adminSession)
-    const original = globalThis.fetch
-    // The page's own client, exactly as it runs in the browser: same-origin relative URLs with that person's cookie.
-    const as = async <T>(token: string, work: () => Promise<T>) => {
-      const cookie = await applicationCookie(token)
-      globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
-        const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, appOrigin)
-        if (url.origin !== appOrigin) return original(input, init)
-        const headers = new Headers(init?.headers); headers.set('cookie', cookie)
-        if ((init?.method ?? 'GET') !== 'GET') headers.set('origin', appOrigin)
-        return original(url, { ...init, headers, redirect: 'manual' })
-      }) as typeof fetch
-      try { return await work() } finally { globalThis.fetch = original }
+    const members = `${organizationId}/members`
+    const audit = `${organizationId}/audit-log`
+    const request = (cookie: string, path: string, method = 'GET', body?: unknown) =>
+      fetch(`${appOrigin}/api/organizations/${path}`, {
+        method, redirect: 'manual',
+        headers: method === 'GET' ? { cookie } : { cookie, origin: appOrigin, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+    const success = async (pending: Promise<Response>) => {
+      const response = await pending
+      assert.equal(response.status, 200)
+      return response.json()
     }
-    const refused = (status: number) => (error: unknown) => error instanceof GovernanceRequestError && error.status === status
+    const refused = async (pending: Promise<Response>, status: 400 | 403, why?: string) => {
+      const response = await pending
+      assert.equal(response.status, status, why)
+      assert.deepEqual(await response.json(), { error: { code: 'governance_denied', detail: status === 403 ? 'access_denied' : 'invalid_request' } })
+    }
     try {
-      await assert.rejects(as(adminSession.token, () => organizationApi.createAuditExport(organizationId, {})), refused(403), 'not yet an Org member: no audit export')
-      const added = await as(ownerSession.token, () => organizationApi.addMember(organizationId, secondAdmin, 'admin'))
+      const owner = await applicationCookie(ownerSession.token)
+      const admin = await applicationCookie(adminSession.token)
+      await refused(request(admin, audit, 'POST', {}), 403, 'not yet an Org member: no audit export')
+      const added = await success(request(owner, members, 'POST', { userId: secondAdmin, role: 'admin' }))
       assert.equal(added.member.role, 'admin')
-      await assert.rejects(as(adminSession.token, () => organizationApi.addMember(organizationId, randomUUID(), 'owner')), refused(403), 'an admin cannot mint an owner')
+      await refused(request(admin, members, 'POST', { userId: randomUUID(), role: 'owner' }), 403, 'an admin cannot mint an owner')
       await adminTest.test('live organization audit pages keep microsecond ties and filter the selected organization without an export', async () => {
         const ids = [randomUUID(), randomUUID(), randomUUID()].sort()
         const instant = '2025-01-01T03:04:05.123456Z'
         for (const id of ids) await pool.query(`insert into mikka_organization_audit_events
           (id,"organizationId","actorId",action,result,"correlationId","targetId",metadata,"createdAt")
           values ($1,$2,$3,'organization.member_changed','success',$1,$4,'{}'::jsonb,$5)`, [id, organizationId, adminId, secondAdmin, instant])
-        const filters = { from: instant, to: instant, family: 'organization', userId: secondAdmin, actor: adminId, q: 'MEMBER_CHANGED', limit: 2 }
-        const read = (extra: Parameters<typeof organizationApi.listAuditEvents>[1] = {}) =>
-          as(adminSession.token, () => organizationApi.listAuditEvents(organizationId, { ...filters, ...extra }))
+        const filters = { view: 'events', from: instant, to: instant, family: 'organization', userId: secondAdmin, actor: adminId, q: 'MEMBER_CHANGED', limit: '2' }
+        const list = (extra: Record<string, string>) => request(admin, `${audit}?${new URLSearchParams({ ...filters, ...extra })}`)
+        const read = (extra: Record<string, string>): Promise<{ events: { id: string }[]; nextCursor: string | null }> => success(list(extra))
         const before = await pool.query('select count(*) from mikka_organization_audit_exports where "organizationId"=$1', [organizationId])
         for (const order of ['asc', 'desc'] as const) {
           const expected = order === 'asc' ? ids : [...ids].reverse()
@@ -1115,23 +1119,22 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
         assert.deepEqual((await read({ q: '%' })).events, [])
         assert.deepEqual((await read({ family: 'sso' })).events, [])
         assert.deepEqual((await read({ userId: randomUUID() })).events, [])
-        await assert.rejects(as(adminSession.token, () => organizationApi.listAuditEvents(randomUUID())), refused(403))
-        await assert.rejects(read({ cursor: 'invalid' }), refused(400))
+        await refused(request(admin, `${randomUUID()}/audit-log?view=events`), 403)
+        await refused(list({ cursor: 'invalid' }), 400)
         const after = await pool.query('select count(*) from mikka_organization_audit_exports where "organizationId"=$1', [organizationId])
         assert.deepEqual(before.rows, after.rows)
       })
-      const exported = await as(adminSession.token, () => organizationApi.createAuditExport(organizationId, {}))
+      const exported = await success(request(admin, audit, 'POST', {}))
       assert.equal(exported.manifest.organizationId, organizationId)
-      assert.ok(exported.events.some(event => event.action === 'organization.member_changed' && event.targetId === secondAdmin), 'the grant is in the audit the new admin downloads')
-      const page = await as(adminSession.token, () => organizationApi.readAuditExport(organizationId, exported.manifest.id, 0, 10))
-      assert.equal(page.manifest.id, exported.manifest.id)
-      assert.deepEqual(await as(ownerSession.token, () => organizationApi.removeMember(organizationId, secondAdmin)), { removed: true })
-      await assert.rejects(as(adminSession.token, () => organizationApi.listAuditEvents(organizationId)), refused(403), 'revoked administrator loses the live list')
-      await assert.rejects(as(adminSession.token, () => organizationApi.readAuditExport(organizationId, exported.manifest.id, 0, 10)), refused(403), 'a revoked admin cannot keep reading a frozen export')
-      await assert.rejects(as(adminSession.token, () => organizationApi.createAuditExport(organizationId, {})), refused(403), 'or start a new one')
-      await assert.rejects(as(ownerSession.token, () => organizationApi.createAuditExport(randomUUID(), {})), refused(403), 'an unknown Organization is refused, not created')
+      assert.ok(exported.events.some((event: { action: string; targetId: string }) => event.action === 'organization.member_changed' && event.targetId === secondAdmin), 'the grant is in the audit the new admin downloads')
+      const page = `${audit}?exportId=${encodeURIComponent(exported.manifest.id)}&offset=0&limit=10`
+      assert.equal((await success(request(admin, page))).manifest.id, exported.manifest.id)
+      assert.deepEqual(await success(request(owner, members, 'DELETE', { userId: secondAdmin })), { removed: true })
+      await refused(request(admin, `${audit}?view=events`), 403, 'revoked administrator loses the live list')
+      await refused(request(admin, page), 403, 'a revoked admin cannot keep reading a frozen export')
+      await refused(request(admin, audit, 'POST', {}), 403, 'or start a new one')
+      await refused(request(owner, `${randomUUID()}/audit-log`, 'POST', {}), 403, 'an unknown Organization is refused, not created')
     } finally {
-      globalThis.fetch = original
       await pool.query('delete from session where id=any($1::text[])', [[ownerSession.id, adminSession.id]])
     }
   })
