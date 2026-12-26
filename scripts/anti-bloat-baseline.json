@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2371,
-    "totalProductionLines": 223398
+    "filesScanned": 2370,
+    "totalProductionLines": 223264
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -281,7 +281,6 @@
     "lib/secrets/e2b-runtime.ts": 1,
     "lib/server-info.ts": 2,
     "lib/short-title.ts": 1,
-    "lib/site-search.ts": 1,
     "lib/slack/automation-notice.ts": 1,
     "lib/slack/eve-channel.ts": 1,
     "lib/slack/installation-store.ts": 1,

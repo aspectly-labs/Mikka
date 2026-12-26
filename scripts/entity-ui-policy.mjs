@@ -5,7 +5,7 @@ export const entityContracts = [
   { entity: 'Task', sources: [['app/actions/issues.ts', 'pollIssue', 'saveIssue'], ['lib/task-presentation-read.ts', 'readTaskPresentations']] },
   { entity: 'Thread', sources: [['app/actions/agents.ts', 'getIssueThread', 'sendIssueThreadReply', 'stopRun']] },
   { entity: 'Review diff', sources: [['app/actions/agents.ts', 'getThreadChanges'], ['lib/thread-changes.ts', 'parseUnifiedDiff']] },
-  { entity: 'Search', sources: [['lib/site-search.ts', 'siteSearchQuery', 'fetchSiteSearchPage']] },
+  { entity: 'Search', sources: [['app/api/search/route.ts', 'GET'], ['lib/federated-search/input.ts', 'parseInput'], ['lib/federated-search/store.ts', 'readSearchPage']] },
   { entity: 'Project', sources: [['app/actions/projects.ts', 'listProjectEvents', 'updateProjectProperties']] },
   { entity: 'Artifact', sources: [['app/actions/artifacts.ts', 'getArtifact', 'getArtifactText', 'shareArtifact', 'stopSharingArtifact', 'saveArtifactVersion']] },
   { entity: 'Group conversation', sources: [['app/api/conversations/[id]/messages/route.ts', 'GET', 'POST']] },
