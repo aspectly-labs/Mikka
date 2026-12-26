@@ -3159,7 +3159,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "7ab4eb003006971fce12a3219156b057fbd7201c871b05ebc129514d6e332bed"
+      "sourceHash": "41973fbbb8d0ce7a920690b68456e1fabf5e0119494145d2045d4d6a716adfbc"
     },
     {
       "path": "/mikka/api/subscriptions/callback",
@@ -3211,7 +3211,7 @@
         "GET"
       ],
       "maxDuration": 30,
-      "sourceHash": "78c070531234ff33bc1fb9929f2beb790df8b4b4ca983172c34543a8175b6953"
+      "sourceHash": "0b301dfcbc0983e59426cd88a85c2ecce7f17fd65ea2e4164376f549882a498e"
     },
     {
       "path": "/mikka/api/suggestions",
