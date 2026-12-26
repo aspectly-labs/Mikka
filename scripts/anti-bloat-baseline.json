@@ -7,12 +7,12 @@
   },
   "summary": {
     "filesScanned": 2505,
-    "totalProductionLines": 233185
+    "totalProductionLines": 233163
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
     "lib/db/schema.ts": 1841,
-    "lib/factory/approval.ts": 1030,
+    "lib/factory/approval.ts": 1008,
     "lib/factory/checks.ts": 796,
     "lib/factory/monitor-probe.ts": 552,
     "lib/factory/monitor.ts": 578,
@@ -45,7 +45,7 @@
     "lib/eve/channel.ts::mikkaEveChannel": 183,
     "lib/eve/submission.ts::acceptEveMessage": 138,
     "lib/factory/activity.ts::projectFactoryActivity": 129,
-    "lib/factory/approval.ts::createFactoryApprovals": 697,
+    "lib/factory/approval.ts::createFactoryApprovals": 655,
     "lib/factory/approval.ts::createFactoryApprovals.publish": 144,
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 210,
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 208,

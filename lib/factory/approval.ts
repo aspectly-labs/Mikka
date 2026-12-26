@@ -46,6 +46,26 @@ const requestDigest = (request: any) => digest({
   binding: revisionBindingSchema.parse(request.binding),
 });
 
+type ControlRequest = z.infer<typeof approvalControl> | (z.infer<typeof rejectRequest> & { operation: "reject" });
+
+async function priorControl(tx: PoolClient, taskId: string, actor: FactoryActor, req: ControlRequest) {
+  const { rows: [prior] } = await tx.query(
+    'SELECT request,result,"principalId" FROM factory_approval_controls WHERE "taskId"=$1 AND "eventId"=$2',
+    [taskId, req.eventId],
+  );
+  if (prior && (requestDigest(prior.request) !== requestDigest(req) || prior.principalId !== principalId(actor)))
+    fail("factoryReplayMismatch");
+  return prior;
+}
+
+async function recordControl<T>(tx: PoolClient, taskId: string, actor: FactoryActor, req: ControlRequest, result: T) {
+  await tx.query(
+    'INSERT INTO factory_approval_controls ("taskId","eventId","userId","principalId",request,result) VALUES ($1,$2,$3,$4,$5,$6)',
+    [taskId, req.eventId, actor.userId, principalId(actor), JSON.stringify(req), JSON.stringify(result)],
+  );
+  return result;
+}
+
 function providerInput(
   task: FactoryTask,
   a: any,
@@ -658,18 +678,8 @@ export function createFactoryApprovals(
       const req = { operation: "reject" as const, ...data };
       return transaction(async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
-        const {
-          rows: [prior],
-        } = await tx.query(
-          'SELECT request,result,"principalId" FROM factory_approval_controls WHERE "taskId"=$1 AND "eventId"=$2',
-          [task.id, req.eventId],
-        );
+        const prior = await priorControl(tx, task.id, actor, req);
         if (prior) {
-          if (
-            requestDigest(prior.request) !== requestDigest(req) ||
-            prior.principalId !== principalId(actor)
-          )
-            fail("factoryReplayMismatch");
           return prior.result as {
             rejectionId: string;
             binding: FactoryBinding;
@@ -741,18 +751,7 @@ export function createFactoryApprovals(
           binding: bindingOf(result.task),
           ...(exhausted ? { repairBudgetExhausted: true } : {}),
         };
-        await tx.query(
-          'INSERT INTO factory_approval_controls ("taskId","eventId","userId","principalId",request,result) VALUES ($1,$2,$3,$4,$5,$6)',
-          [
-            task.id,
-            req.eventId,
-            actor.userId,
-            principalId(actor),
-            JSON.stringify(req),
-            JSON.stringify(response),
-          ],
-        );
-        return response;
+        return recordControl(tx, task.id, actor, req, response);
       });
     },
     async revoke(actor: FactoryActor, input: unknown) {
@@ -762,18 +761,8 @@ export function createFactoryApprovals(
       return transaction(async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
         fence(task, req.binding);
-        const {
-          rows: [prior],
-        } = await tx.query(
-          'SELECT request,result,"principalId" FROM factory_approval_controls WHERE "taskId"=$1 AND "eventId"=$2',
-          [task.id, req.eventId],
-        );
+        const prior = await priorControl(tx, task.id, actor, req);
         if (prior) {
-          if (
-            requestDigest(prior.request) !== requestDigest(req) ||
-            prior.principalId !== principalId(actor)
-          )
-            fail("factoryReplayMismatch");
           return prior.result as { approvalId: string; revoked: boolean };
         }
         // Approval already starts publication. Cancellation belongs to the
@@ -787,18 +776,7 @@ export function createFactoryApprovals(
         if (!rowCount) fail("factoryApprovalInvalid");
         await factoryChanged(tx, task);
         const result = { approvalId: req.approvalId, revoked: true };
-        await tx.query(
-          'INSERT INTO factory_approval_controls ("taskId","eventId","userId","principalId",request,result) VALUES ($1,$2,$3,$4,$5,$6)',
-          [
-            task.id,
-            req.eventId,
-            actor.userId,
-            principalId(actor),
-            JSON.stringify(req),
-            JSON.stringify(result),
-          ],
-        );
-        return result;
+        return recordControl(tx, task.id, actor, req, result);
       });
     },
     async publish(actor: FactoryActor, input: unknown) {
