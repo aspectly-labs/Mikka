@@ -70,7 +70,7 @@ async function projectsInContext(workspaceId?: string) {
     for (let offset = 0; offset < taskIds.length; offset += batchSize) {
       const visible = await db.select({ id: issues.id, status: issues.status }).from(issues)
         .where(and(inArray(issues.id, taskIds.slice(offset, offset + batchSize)),
-          issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] })))
+          issueVisibilityPredicate(context.user.id, [context.workspaceId])))
       for (const task of visible) statuses.set(task.id, task.status)
     }
     return rows.map(project => {
@@ -204,7 +204,7 @@ export async function moveIssueToProject(input: { issueId: string; revision: num
           ...projectReferences.map(reference => ({ reference: reference!, action: 'canSteer' as const })),
           { reference: { kind: 'task' as const, id: parsed.data.issueId, workspaceId: context.workspaceId }, action: 'canSteer' as const },
         ], true)
-        const [task] = await application.select().from(issues).where(and(eq(issues.id, parsed.data.issueId), issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] }))).for('update')
+        const [task] = await application.select().from(issues).where(and(eq(issues.id, parsed.data.issueId), issueVisibilityPredicate(context.user.id, [context.workspaceId]))).for('update')
         if (!task) throw new ActionFailureError('issueNotFound')
         if (task.revision !== parsed.data.revision) throw new ActionFailureError('issueOutdated')
         if ((previous?.projectId ?? null) === parsed.data.projectId) return task

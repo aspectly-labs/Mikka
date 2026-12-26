@@ -69,7 +69,7 @@ export async function readMemoryView(reader: MemoryReader, workspaceId: string, 
     const ids = visible.filter(row => row.state === 'active').map(row => row.id)
     // A global fact does not grant access to another workspace's usage targets.
     // Counts and recent targets describe only this currently authorized scope.
-    const taskVisibility = issueVisibilityPredicate(userId, { allowedIds: [], workspaceIds: [workspaceId] })
+    const taskVisibility = issueVisibilityPredicate(userId, [workspaceId])
     const uses = ids.length ? await db.execute(sql`
       with ranked as (
         select "factId", "targetKind", "targetId", "targetUrl", "usedAt",

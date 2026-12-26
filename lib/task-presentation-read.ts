@@ -44,7 +44,7 @@ export function scopedTaskPresentationReader(reader: Reader, workspaceId: string
  * is held by the caller, so its existing authorization path borrows that lease. */
 async function taskRows(reader: Reader, workspaceId: string, ids: readonly string[]) {
   if (!ids.length) return []
-  const visibility = await issueVisibility(reader, false, workspaceId, db, { onlyIssueIds: ids, withTeamLinks: false })
+  const visibility = await issueVisibility(reader, false, workspaceId)
   const rows = await db.select({ id: issues.id, userId: issues.userId, workspaceId: issues.workspaceId,
     ownershipState: issues.ownershipState, scope: issues.scope, scopeVersion: issues.scopeVersion,
     status: issues.status, identifier: issues.issuedIdentifier, content: issueAttrsContent,

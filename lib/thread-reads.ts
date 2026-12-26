@@ -85,7 +85,7 @@ async function writeRunRead(reader: IssueReader, workspaceId: string, change: Ex
   const { db, pool } = await import('@/lib/db')
   const userId = typeof reader === 'string' ? reader : reader.id
   const { issueVisibility } = await import('@/lib/issue-visibility')
-  const visibility = await issueVisibility(reader, false, workspaceId, db, { withTeamLinks: false })
+  const visibility = await issueVisibility(reader, false, workspaceId)
   if (!visibility.workspaceIds.includes(workspaceId)) return false
   const visible = db.select({ key: threadReadKey.as('key'), activity: threadReadActivity.as('activity') })
     .from(agentRuns).leftJoin(issues, eq(issues.id, agentRuns.issueId))
