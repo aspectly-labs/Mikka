@@ -54,6 +54,18 @@ async function lockDeviceCapacity(tx: PoolClient, deviceId: string) {
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('device-capacity:' || $1::uuid::text,0))", [deviceId])
 }
 
+async function commitRunClaim(client: PoolClient, runId: string, leaseExpiresAt: Date, afterClaim?: (tx: PoolClient) => Promise<void>) {
+  await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
+  advanceTaskAfterRunStart(client, runId)
+  // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
+  armDueTimerAfterCommit(client, 'run-recovery')
+  await runListChanged(client, runId)
+  await runChanged(client, runId)
+  taskActivityChanged(client, runId)
+  if (afterClaim) await afterClaim(client)
+  await client.query('COMMIT')
+}
+
 /** The existing local daemon cannot operate a Bot's cloud desktop. Keep its
  * claim serialized with Bot binding and fail closed until a cloud worker with
  * the computer tool can claim the run. */
@@ -76,15 +88,7 @@ export async function claimLocalRun(pool: Pool, runId: string, deviceId: string,
     if (await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return 'unavailable' }
     await assertRunProfileClaim(client, runId)
     if(await prepareLocalClaimBinding(client,runId,subscriptionBindingId)==='cloud-required'){await client.query('COMMIT');return 'cloud-required'}
-    await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
-    advanceTaskAfterRunStart(client, runId)
-    // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
-    armDueTimerAfterCommit(client, 'run-recovery')
-    await runListChanged(client, runId)
-    await runChanged(client, runId)
-    taskActivityChanged(client, runId)
-    if (afterClaim) await afterClaim(client)
-    await client.query('COMMIT')
+    await commitRunClaim(client, runId, leaseExpiresAt, afterClaim)
     return 'claimed'
   } catch (error) {
     await client.query('ROLLBACK')
@@ -146,15 +150,7 @@ export async function claimCloudRun(pool: Pool, actor: { userId: string; workspa
         : (await client.query('SELECT 1 FROM model_api_key_runs WHERE "runId"=$1', [runId])).rowCount
       if (!credential) { await client.query('COMMIT'); return null }
     }
-    await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
-    advanceTaskAfterRunStart(client, runId)
-    // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
-    armDueTimerAfterCommit(client, 'run-recovery')
-    await runListChanged(client, runId)
-    await runChanged(client, runId)
-    taskActivityChanged(client, runId)
-    if (afterClaim) await afterClaim(client)
-    await client.query('COMMIT')
+    await commitRunClaim(client, runId, leaseExpiresAt, afterClaim)
     return { botId: binding.botId, ownerId: actor.userId, display: `:${binding.display}`, policyVersion: policy?.version ?? 0, permission }
   } catch (error) { await client.query('ROLLBACK'); if (error instanceof ExecutionIdentityError) return null; throw error } finally { client.release() }
   })
