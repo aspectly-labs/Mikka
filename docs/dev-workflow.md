@@ -313,6 +313,16 @@ follow the [current build and release contract](operations/build-source-of-truth
 
 ## 6. Rule IDs and migrations
 
+For development, start with a disposable local PostgreSQL database. Apply the current
+schema, seed only the cases under test and verify the client against the server. A
+development cutover ends at a verified merge. Leave hosted databases, manual deployment
+workflows and release pins alone unless the owner requests a release.
+
+The owner confirmed that Mikka's old pre-launch fixtures can be discarded. Replace them
+instead of building readers or backfills just to preserve them. Keep fixture cleanup
+out of shipped migrations. For real or unclassified data, supported self-hosted installs
+and released client contracts, follow the upgrade procedure below.
+
 The coordinator assigns rule IDs (`R-xx`) when it writes the issue. Migration
 IDs are generated automatically, following the
 [Rails-style migration decision](design/decisions/2026-11-11-1151-automatic-migration-ids.md).
