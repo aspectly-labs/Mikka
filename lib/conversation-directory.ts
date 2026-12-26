@@ -7,8 +7,7 @@ import { linkedTasksForChats } from './group-task-links'
 import { directoryInput, type DirectoryInput, type DirectoryState, type DirectoryTaskLink, type ConversationDirectoryPage } from './conversation-directory-input'
 import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-read-query'
-import { runBotId } from './run-bot-name'
-import { runChainSql, RUN_CHAIN_MAX_DEPTH } from './threads/history-sql'
+import { latestThreadRunsSql } from './threads/history-sql'
 import type { ThreadQueryable } from './threads/read'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { threadName } from './issue-threads'
@@ -30,15 +29,13 @@ type Row = {
 const dialect = new PgDialect()
 const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline`)
 const unread = dialect.sqlToQuery(threadUnread)
-const attribution = dialect.sqlToQuery(sql`SELECT ${runBotId} AS id`)
 
 /** `groups`: the thread directory also lists the group chats the person is a member of (owner 2026-11-25: group chats
  * are threads with more members, resolved-pages.md); the Bot sidebar and the organization reads keep named chats only. */
 function conversationQuery(groups = false, references?: string) {
   const owner = '$' + (facts.params.length + 1), workspace = '$' + (facts.params.length + 2)
-  const depth = '$' + (facts.params.length + 3)
   const tenant = `r."userId"=${owner} AND r."workspaceId"=${workspace}`
-  // Keep the entire history of each matching task, including partially backfilled chains.
+  // Keep the entire history of each matching task, including all persisted attempts.
   const scope = references ? `${tenant} AND EXISTS (
     SELECT 1 FROM agent_runs target WHERE target."userId"=${owner} AND target."workspaceId"=${workspace}
       AND (target.id=ANY(${references}::uuid[]) OR target.thread_id=ANY(${references}::uuid[]))
@@ -47,16 +44,10 @@ function conversationQuery(groups = false, references?: string) {
   return `WITH RECURSIVE thread_settings AS (
     SELECT ${resolvedSettingSql('archiveIdleAfterDays', owner, workspace)} AS days,
       ${resolvedSettingSql('keepPinnedThreadsActive', owner, workspace)} AS "keepPins"
-  ), ${runChainSql(scope,depth)}, ambiguous_links AS (
+  ), ${latestThreadRunsSql(scope)}, ambiguous_links AS (
     SELECT link.id FROM assigned a
     CROSS JOIN LATERAL (VALUES (a.id),(a.thread_id)) link(id)
     WHERE link.id IS NOT NULL GROUP BY link.id HAVING count(DISTINCT a.root)>1
-  ), latest AS (
-    SELECT DISTINCT ON (a.root) a.root,a.thread_id,r.id,bool_or(a."depthExceeded") OVER history AS "depthExceeded",
-      max(greatest(r."lastReplyAt",r."updatedAt",r."createdAt")) OVER history AS touched
-    FROM assigned a JOIN agent_runs r ON r.id=a.id
-    WINDOW history AS (PARTITION BY a.root)
-    ORDER BY a.root,(a.id=a.root),r."createdAt" DESC,r.id DESC
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text
@@ -67,7 +58,7 @@ function conversationQuery(groups = false, references?: string) {
       root."conversationRestoredAt" AS restored,latest.touched,root.source,root.folder,root.tags,
       CASE WHEN root."promptTaskStart">=0 AND root."promptTaskLength" BETWEEN 0 AND length(root.prompt)-root."promptTaskStart"::bigint
         THEN left(substr(root.prompt,root."promptTaskStart"+1,root."promptTaskLength"),400) ELSE '' END AS asked,
-      t.id AS "threadId", CASE WHEN t.id IS NULL THEN bot.id ELSE attached.id END AS "botId", settings.days,settings."keepPins",
+      t.id AS "threadId", attached.id AS "botId", settings.days,settings."keepPins",
       CASE WHEN agent_runs."threadReplacedBy" IS NOT NULL THEN 'idle'
         WHEN f.offline OR agent_runs."stopReason" IN ('device_lost','quota_exhausted') OR agent_runs.status IN ('waiting_input','paused')
           OR agent_runs."failureDetails"->>'category' IN ('quota','subscription','api_key','access_denied')
@@ -77,7 +68,7 @@ function conversationQuery(groups = false, references?: string) {
         WHEN agent_runs.status='failed' OR agent_runs.outcome='failed' THEN 'failed'
         ELSE 'idle' END AS state
     FROM latest JOIN agent_runs root ON root.id=latest.root JOIN agent_runs ON agent_runs.id=latest.id
-    LEFT JOIN threads t ON t.id=latest.thread_id AND t.workspace_id=${workspace} AND t.owner_id=${owner}
+    JOIN threads t ON t.id=latest.thread_id AND t.workspace_id=${workspace} AND t.owner_id=${owner}
     LEFT JOIN bots attached ON attached.id=t.bot_id AND attached."workspaceId"=${workspace} AND attached."ownerId"=${owner}
     JOIN agents ON agents.id=root."agentId"
     LEFT JOIN issues i ON i.id=root."issueId" AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound'
@@ -85,10 +76,6 @@ function conversationQuery(groups = false, references?: string) {
       AND mikka_resource_acl_allowed('account',${owner},i."workspaceId",'task',i.id,'canReadContent')
     CROSS JOIN thread_settings settings
     CROSS JOIN LATERAL (${facts.sql}) f
-    LEFT JOIN LATERAL (SELECT matched.id FROM agent_runs JOIN agents ON agents.id=agent_runs."agentId"
-      CROSS JOIN LATERAL (${attribution.sql}) resolved JOIN bots matched ON matched.id=resolved.id
-        AND matched."workspaceId"=${workspace} AND matched."ownerId"=${owner}
-      WHERE agent_runs.id=root.id LIMIT 1) bot ON true
       CROSS JOIN LATERAL (
         SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
           'url',pr->'url','title',pr->'title','state',pr->'state','additions',pr->'additions','deletions',pr->'deletions',
@@ -105,8 +92,7 @@ function conversationQuery(groups = false, references?: string) {
         ) by_url
       ) delivered
     WHERE root."deletedAt" IS NULL AND root."threadRelation" IS DISTINCT FROM 'subagent' AND (root."issueId" IS NULL OR i.id IS NOT NULL)
-      AND NOT latest."depthExceeded" AND (latest.thread_id IS NULL OR t.id IS NOT NULL)
-      AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=coalesce(t.id,root.id))
+      AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=t.id)
   ), visible AS (
     SELECT *,to_char(touched AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
       (manual IS NOT NULL OR (days>0 AND NOT (pinned AND "keepPins") AND state='idle'
@@ -139,7 +125,7 @@ function conversationQuery(groups = false, references?: string) {
 }
 
 function threadReferenceQuery(userId: string, workspaceId: string, ids: string[], details: boolean) {
-  const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH, ids]
+  const values = [...facts.params, userId, workspaceId, ids]
   const references = '$' + values.length
   const statement = conversationQuery(false, references) + `
       SELECT DISTINCT link.id AS reference,latest.id AS "runId"${details ? ',roots.title,roots.asked,roots."taskTitle",roots."agentName",roots."runStatus"' : ''}
@@ -178,7 +164,7 @@ export async function directoryThreadReferences(database: ThreadQueryable, reade
 export async function activeThreadsOnOwnedDevice(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, deviceId: string, after?: string) {
   const { userId } = taskReaderScope(reader)
   return withConversationWorkspace(reader, workspaceId, async () => {
-    const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH]
+    const values = [...facts.params, userId, workspaceId]
     const device = '$' + values.push(deviceId)
     const statuses = '$' + values.push([...UNFINISHED_RUN_STATUSES])
     const cursor = '$' + values.push(after ?? null)
@@ -204,8 +190,8 @@ export async function effectiveConversationOrganization(
   requireTaskWorkspaceLease(owner, workspace)
   const source = kind === 'run' ? 'visible' : 'named_chats'
   const { rows: [row] } = await database.query(
-    conversationQuery() + ` SELECT archived,pinned FROM ${source} WHERE id=$${facts.params.length + 4}`,
-    [...facts.params, owner, workspace, RUN_CHAIN_MAX_DEPTH, id],
+    conversationQuery() + ` SELECT archived,pinned FROM ${source} WHERE id=$${facts.params.length + 3}`,
+    [...facts.params, owner, workspace, id],
   )
   return row ? { archived: Boolean(row.archived), pinned: Boolean(row.pinned) } : null
 }
@@ -248,7 +234,7 @@ async function directoryPage(database: ThreadQueryable, userId: string, workspac
   const input = directoryInput.parse(raw)
   if (input.projectId && !scope?.projectIssueIds) throw new Error('conversationDirectoryProjectUnresolved')
   const param = (i: number) => '$' + (facts.params.length + i)
-  const [archived,bot,search,state,id,pinned,at,pullState,kind,project,since,automation] = Array.from({length:12}, (_,i) => param(4+i))
+  const [archived,bot,search,state,id,pinned,at,pullState,kind,project,since,automation] = Array.from({length:12}, (_,i) => param(3+i))
   const statement = conversationQuery(true) + `, candidates AS (
     SELECT kind,pulls,unread,id,title,"agentName",harness,"issueId",identifier,"taskTitle",status,pinned,touched,folder,tags,asked,state,at,archived,"botId","threadId" FROM visible
     UNION ALL
@@ -264,7 +250,7 @@ async function directoryPage(database: ThreadQueryable, userId: string, workspac
     AND (${search}='' OR strpos(lower(coalesce(title,nullif(trim(asked),''),"taskTitle","agentName")),lower(${search}))>0 OR strpos(lower(coalesce(identifier,'')),lower(${search}))>0)
     AND (${id}::uuid IS NULL OR (pinned,touched,candidates.id,kind)<(${pinned}::boolean,${at}::timestamptz,${id}::uuid,coalesce(${kind}::text,'')))
     ORDER BY pinned DESC,touched DESC,candidates.id DESC,kind DESC LIMIT 101`
-  const rows = (await database.query(statement,[...facts.params,userId,workspaceId,RUN_CHAIN_MAX_DEPTH,input.archived === 'any' ? null : input.archived,input.botId ?? null,
+  const rows = (await database.query(statement,[...facts.params,userId,workspaceId,input.archived === 'any' ? null : input.archived,input.botId ?? null,
     input.search,input.state,input.cursor?.id ?? null,input.cursor?.pinned ?? null,input.cursor?.at ?? null,input.pullState,input.cursor?.kind ?? null,
     scope?.projectIssueIds ?? null,input.since ?? null,input.automationId ?? null])).rows as Row[]
   const page = rows.slice(0,100), last = page.at(-1)
@@ -281,7 +267,7 @@ export async function conversationSidebar(database: ThreadQueryable, reader: Con
 }
 
 async function sidebarRows(database: ThreadQueryable, userId: string, workspaceId: string, botId?: string, nestChecks?: boolean) {
-  const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH]
+  const values = [...facts.params, userId, workspaceId]
   const botFilter = botId ? `AND "botId"=$${values.push(botId)}::uuid` : ''
   const parentFilter = nestChecks ? `WHERE v."issueId" IS NULL OR v."runKind" IN ('implement','plan') OR NOT EXISTS (
       SELECT 1 FROM visible parent WHERE parent."issueId"=v."issueId" AND parent."botId"=v."botId"

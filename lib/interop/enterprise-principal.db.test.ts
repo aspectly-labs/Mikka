@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedBot, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedBot, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 import { enterprisePrincipal } from '../enterprise/principal'
 
@@ -26,6 +26,7 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
         await pool.query('DELETE FROM coordinator_events WHERE "userId"=ANY($1)', [users])
         await pool.query('DELETE FROM drive_volumes WHERE "workspaceId"=$1', [teamId])
         await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [users])
+        await pool.query('DELETE FROM threads WHERE owner_id=ANY($1)', [users])
         await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [users])
         await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [users])
       }
@@ -61,9 +62,9 @@ test('v1 PAT Enterprise principal survives threads, bots, Drive and grant manage
   teamId = team.id
   const other = await seedWorkspace(pool, subject, [{ userId: subject, role: 'admin' }])
   const bot = await seedBot(pool, team.id, subject)
-  const agent = randomUUID(), thread = randomUUID()
+  const agent = randomUUID()
   await pool.query('INSERT INTO agents(id,"userId",harness,name) VALUES($1,$2,\'codex\',\'G03 agent\')', [agent, subject])
-  await pool.query('INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status) VALUES($1,$2,$3,$4,\'running\')', [thread, subject, agent, team.id])
+  const thread = await seedWorkRun(pool, { userId: subject, agentId: agent, workspaceId: team.id, status: 'running' })
   await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES(gen_random_uuid(),$1,1,$2)', [thread, JSON.stringify({ type: 'text-delta', delta: 'Enterprise thread.' })])
 
   await pool.query('INSERT INTO mikka_organizations(id,name,"createdBy") VALUES($1,$2,$3)', [organizationId, `G03 org ${organizationId.slice(0, 8)}`, owner])

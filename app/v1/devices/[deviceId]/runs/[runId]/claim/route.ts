@@ -30,7 +30,7 @@ import { assertLiteLLMModelTransport, assertUnmanagedModelTransport, assertSubsc
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { liteLLMBaseUrl } from '@/lib/model-gateway/litellm-client'
 import { db, pool } from '@/lib/db'
-import { readRunChain } from '@/lib/threads/read'
+import { readThreadRootRunId } from '@/lib/threads/read'
 import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { McpValidationError, PluginError, type McpAuthority } from '@/lib/plugins/contracts'
 import { runChanged } from '@/lib/live/panels'
@@ -257,7 +257,8 @@ async function admitTaskAndRetryRecovery(request: Request, caller: ClaimCaller, 
   timings.next('admission')
   const claimIssue = issueId ? await issueForUser(caller.userId, issueId) : null
   if (issueId && !claimIssue) return { ok: false as const, response: await rejectPublication(caller, runId, new PublicationError('issue_unavailable')) }
-  if (!run.workspaceId || (claimIssue && (claimIssue.ownershipState !== 'bound' || claimIssue.workspaceId !== run.workspaceId))
+  const threadScopeRunId = run.threadId && await readThreadRootRunId(pool, caller.userId, runId)
+  if (!threadScopeRunId || !run.workspaceId || (claimIssue && (claimIssue.ownershipState !== 'bound' || claimIssue.workspaceId !== run.workspaceId))
     || caller.scopeWorkspaceId && caller.scopeWorkspaceId !== run.workspaceId
     || run.agentDefinition?.executionIdentity !== undefined && run.agentDefinition.executionIdentity?.workspaceId !== run.workspaceId)
     return { ok: false as const, response: RouteResponse.json({ error: 'Run ownership unavailable.' }, { status: 409 }) }
@@ -274,7 +275,7 @@ async function admitTaskAndRetryRecovery(request: Request, caller: ClaimCaller, 
     afterJob('after:coordinator-wake', async () => { const { wakeCoordinator } = await import('@/lib/coordinator/wake'); await wakeCoordinator(caller.userId) })
     return { ok: false as const, response: RouteResponse.json({ error: recoveryError, code: 'checkpointRecoveryUnavailable' }, { status: 409 }) }
   }
-  return { ok: true as const, ...retry, requireWorktreeContinuation }
+  return { ok: true as const, ...retry, requireWorktreeContinuation, threadScopeRunId }
 }
 
 async function resolveSubscriptionAndPolicy(request: Request, caller: ClaimCaller, device: ClaimDevice, deviceId: string, run: ClaimRunRow, agent: ClaimAgentRow, repo: ClaimRepoRow, harness: string, isolated: boolean) {
@@ -647,7 +648,7 @@ async function verifyClaimFence(current: ClaimCurrent, tx: ClaimFenceTx, refuse:
   if (currentClaudeGoal !== claudeGoal || (claudeGoal && (!currentClaudeGoal || currentControl.name !== frozenSlash?.name || currentControl.args !== frozenSlash?.args
     || current.continuesRunId !== run.continuesRunId || current.retryOf || current.questionContinuation || !matchesClaudeGoalModel(earlier?.agentDefinition, current.agentDefinition)
     || current.agentDefinition?.pinnedDeviceId !== deviceId || current.agentDefinition?.readOnly || current.kind !== run.kind || current.sessionId && current.sessionId !== resumeSessionId))) return refuse('requeue')
-  if (!run.issueId && (current.threadId !== run.threadId || current.continuesRunId !== run.continuesRunId ||
+  if (current.threadId !== run.threadId || !run.issueId && (current.continuesRunId !== run.continuesRunId ||
       current.retryOf !== run.retryOf || current.agentDefinition?.projectExecution?.repositoryKey !== (repo.remoteUrl ? repo.repoPath : null)))
       return refuse('revoked')
   const currentEnvironment = current.agentDefinition?.projectExecution?.environment, workspaceId = current.workspaceId
@@ -717,8 +718,7 @@ async function claimAuthorizedProject(ctx: ClaimProjectContext) {
     || !(policy.subscription ? policy.subscription.workspaceId === caller.scopeWorkspaceId : run.agentDefinition?.apiKey || run.agentDefinition?.credits)
     || !cloudDesktop && !repo.remoteUrl && !admitted.isolated || taskWorkspaceId !== caller.scopeWorkspaceId))
     return RouteResponse.json({ error: 'Cloud computer worker unavailable.' }, { status: 409 })
-  const threadScopeRunId = (await readRunChain(pool, run.userId, run.id))?.rootRunId ?? run.id
-  const secretsAndMcp = await resolveTaskSecretsAndMcp(request, caller, deviceId, run, harness, taskWorkspaceId, taskRepository, resume.projectEnvironment, threadScopeRunId, mcpToolFilters)
+  const secretsAndMcp = await resolveTaskSecretsAndMcp(request, caller, deviceId, run, harness, taskWorkspaceId, taskRepository, resume.projectEnvironment, recovery.threadScopeRunId, mcpToolFilters)
   if (!secretsAndMcp.ok) return secretsAndMcp.response
   timings.next('acquire_lease')
   const leaseExpiresAt = new Date(Date.now() + SESSION_LEASE_MS).toISOString()
@@ -776,7 +776,7 @@ async function claimAuthorizedProject(ctx: ClaimProjectContext) {
   }), async (current, tx) => {
     refusal = undefined
     return verifyClaimFence(current, tx, refuse, {
-      caller, deviceId, run, repo, taskWorkspaceId, taskRepository, threadScopeRunId, goal, claudeGoal, frozenControl, earlier: resume.earlier,
+      caller, deviceId, run, repo, taskWorkspaceId, taskRepository, threadScopeRunId: recovery.threadScopeRunId, goal, claudeGoal, frozenControl, earlier: resume.earlier,
       resumeSessionId: resume.resumeSessionId, projectEnvironment: resume.projectEnvironment, mcpAuthority: secretsAndMcp.mcpAuthority, mcp, mcpToolFilters, taskInjection: secretsAndMcp.taskInjection,
     })
   }, kind => { refusal = kind }).catch((error: unknown) => {

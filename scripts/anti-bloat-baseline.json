@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2361,
-    "totalProductionLines": 219216
+    "filesScanned": 2359,
+    "totalProductionLines": 218427
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -46,8 +46,8 @@
     "lib/factory/activity.ts::projectFactoryActivity": 123,
     "lib/factory/approval.ts::createFactoryApprovals": 641,
     "lib/factory/approval.ts::createFactoryApprovals.publish": 144,
-    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 210,
-    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 208,
+    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 207,
+    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 205,
     "lib/factory/check-independence.ts::factoryCheckIndependent": 213,
     "lib/factory/evidence.ts::approvalEvidence": 142,
     "lib/factory/lifecycle.db-cases.ts::lifecycleCases": 293,
@@ -58,7 +58,7 @@
     "lib/factory/questions/store.ts::createFactoryQuestions.answer.<callback:transaction>": 231,
     "lib/factory/questions/store.ts::createFactoryQuestions.record": 145,
     "lib/factory/questions/store.ts::createFactoryQuestions.record.<callback:transaction>": 143,
-    "lib/factory/reconcile-check.ts::reconcileFactoryCheck": 233,
+    "lib/factory/reconcile-check.ts::reconcileFactoryCheck": 225,
     "lib/factory/store.ts::createFactoryStore": 815,
     "lib/factory/vercel-monitor.ts::createVercelMonitorProbe": 297,
     "lib/factory/vercel-monitor.ts::createVercelMonitorProbe.execute": 267,
@@ -78,8 +78,8 @@
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute.run": 238,
     "lib/primitives/error-contract.ts::classifyKnownCode": 220,
     "lib/primitives/error-contract.ts::normalizeLegacyRefusalInternal": 137,
-    "lib/run-admission-store.ts::acceptLocalRun": 261,
-    "lib/run-admission-store.ts::acceptLocalRun.<callback:withDatabaseClient>": 200,
+    "lib/run-admission-store.ts::acceptLocalRun": 248,
+    "lib/run-admission-store.ts::acceptLocalRun.<callback:withDatabaseClient>": 193,
     "lib/run-repository-retry.ts::readmitLostLocalRun": 142,
     "lib/run-repository-retry.ts::readmitLostLocalRun.<callback:withRunWorkspace>": 138,
     "lib/run-repository-retry.ts::readmitLostLocalRun.<callback:withRunWorkspace>.<callback:withProjectResourceLease>": 138,
@@ -280,7 +280,6 @@
     "lib/slack/eve-channel.ts": 1,
     "lib/slack/installation-store.ts": 1,
     "lib/slack/installed-routing.ts": 1,
-    "lib/subagents/login-needs.ts": 1,
     "lib/subscription-access-ready.ts": 1,
     "lib/subscription-chat-bridge.ts": 1,
     "lib/subscription-chat-ticket.ts": 1,

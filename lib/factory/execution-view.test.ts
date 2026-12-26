@@ -17,6 +17,7 @@ const baseRow = {
   attemptId, stage: 'execute', stageStatus: 'running', position: 1,
   attemptCreatedAt: new Date('2026-11-21T00:00:00Z'), attemptFinishedAt: null,
   candidateId: null, boundRunId: runId, recordedRoute: null, evidence: [],
+  rootRunId: null, persistentThreadId: null,
   runId, runStatus: 'running', runCreatedAt: new Date('2026-11-21T00:01:00Z'), runStartedAt: new Date('2026-11-21T00:02:00Z'), runFinishedAt: null,
   agentId, agentName: 'Codex agent', harness: 'codex', model: 'gpt-5.6',
   deviceId, deviceName: 'Build server', deviceKind: 'local',
@@ -68,7 +69,7 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
 })
 
 test('older attempts derive their route from the persisted run when no receipt exists', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5, rootRunId: runId, persistentThreadId: null, depthExceeded: false }])
+  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.routeSource, 'derived')
   assert.equal(execution.route?.routeId, 'cloud.claude_code')
@@ -77,7 +78,7 @@ test('older attempts derive their route from the persisted run when no receipt e
 })
 
 test('unmatched persisted combinations surface as an explicit null route, never a guess', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock', rootRunId: runId, persistentThreadId: null, depthExceeded: false }])
+  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.route, null)
   assert.equal(execution.routeSource, null)
@@ -104,8 +105,8 @@ test('an unbound or other-owner run is hidden and cost is marked unavailable', a
   assert.deepEqual(view.executions[1].cost, { source: 'unavailable', computeSeconds: null })
 })
 
-test('depth-exceeded chains mark threadId unavailable instead of guessing a root', async () => {
-  const { tx } = fakeTx([{ ...baseRow, rootRunId, persistentThreadId: randomUUID(), depthExceeded: true }])
+test('a run without an assigned thread keeps its execution ID without guessing a root', async () => {
+  const { tx } = fakeTx([baseRow])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.threadId, null)
   assert.equal(execution.persistentThreadId, null)

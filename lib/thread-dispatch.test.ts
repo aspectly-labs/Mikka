@@ -14,9 +14,10 @@ let locked = false
 let rollbackFails = false
 /** The task's latest run, as latestTaskRun reads it; null when the task has no thread. */
 let latest: Record<string, unknown> | null = null
+let chain: { threadId: string; rootRunId: string } | null
 const messages: { runId: string; text: string }[] = []
 const stops: string[] = []
-const executed: string[] = []
+const executed: unknown[][] = []
 const releases: boolean[] = []
 const writer = { async query(sql: string) {
   assert.match(sql, /^\s*UPDATE agent_runs\s/)
@@ -26,8 +27,9 @@ observeCommitEffects(writer)
 const dialect = new PgDialect()
 // The application write autocommits independently of the task-lock checkout.
 const database = { session: { client: writer }, async execute(statement: SQL) {
-  executed.push(JSON.stringify(statement.queryChunks ?? statement).includes('threadReplacedBy') ? 'replaced' : 'continues')
   const query = dialect.sqlToQuery(statement)
+  assert.match(query.sql, /threadReplacedBy/)
+  executed.push(query.params)
   return writer.query(query.sql, query.params)
 } }
 const client = {
@@ -55,12 +57,16 @@ before(async () => {
   } } })
   mock.module(new URL('./agent-run-statuses.ts', import.meta.url).href, { namedExports: { UNFINISHED_RUN_STATUSES: ['queued', 'running'] } })
   mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { db: database, pool: { connect: async () => client, query: async () => ({ rows: latest ? [latest] : [] }) } } })
-  mock.module(new URL('./threads/read.ts', import.meta.url).href, { namedExports: { readRunChain: async () => null } })
+  mock.module(new URL('./threads/read.ts', import.meta.url).href, { namedExports: { readRunChain: async () => chain } })
   mock.module(new URL('./run-control.ts', import.meta.url).href, { namedExports: { sendOwnedRunMessage: async (_db: unknown, _user: string, message: { runId: string; text: string }) => { messages.push(message) } } })
   mock.module(new URL('./agent-runs.ts', import.meta.url).href, { namedExports: { requestRunStop: async (_user: string, runId: string) => { stops.push(runId) } } })
   ;({ dispatchToTask } = await import('./thread-dispatch'))
 })
-beforeEach(() => { transaction = false; locked = false; rollbackFails = false; releases.length = 0; latest = null; messages.length = 0; stops.length = 0; executed.length = 0; scheduledAfter.length = 0 })
+beforeEach(() => {
+  chain = { threadId: 'persisted', rootRunId: 'root' }
+  starts.length = 0
+  transaction = false; locked = false; rollbackFails = false; releases.length = 0; latest = null; messages.length = 0; stops.length = 0; executed.length = 0; scheduledAfter.length = 0
+})
 
 test('an unavailable machine releases the task lock so the same task can be retried', async () => {
   assert.deepEqual(await dispatchToTask('owner', 'task', { start: async () => {
@@ -70,8 +76,9 @@ test('an unavailable machine releases the task lock so the same task can be retr
   assert.equal(locked, false)
   assert.deepEqual(await dispatchToTask('owner', 'task', { start: async () => {
     assert.ok(transaction && locked)
+    latest = { threadId: 'created' }
     return { runId: 'run' }
-  } }), { runId: 'run', thread: 'new', threadId: 'run' })
+  } }), { runId: 'run', thread: 'new', threadId: 'created' })
   assert.equal(locked, false)
   assert.deepEqual(releases, [false, false])
 })
@@ -91,54 +98,77 @@ test('a failed rollback discards the connection without hiding the dispatch erro
 })
 
 // Ordinary follow-ups use the primary thread.
-const run = (status: string) => ({ id: 'thread-1', status, stopRequestedAt: null, agentId: 'agent', deviceRepoId: null, botId: null, stopReason: null, error: null, summary: 'Added the README', lastReply: null, remoteUrl: 'https://github.com/alexj11324/Mikka_test', harness: 'claude_code', readOnly: false, cloudWorkspaceId: null, cloudBotId: null })
+const run = (status: string) => ({ id: 'run-1', threadId: 'persisted', status, stopRequestedAt: null, agentId: 'agent', deviceRepoId: null, botId: null, stopReason: null, error: null, summary: 'Added the README', lastReply: null, remoteUrl: 'https://github.com/alexj11324/Mikka_test', harness: 'claude_code', readOnly: false, cloudWorkspaceId: null, cloudBotId: null })
 const starts: unknown[] = []
-const start = async (previous: unknown) => { starts.push(previous); return { runId: 'run-2' } }
+const start = async (previous: unknown) => { starts.push(previous); latest = { threadId: 'new-thread' }; return { runId: 'run-2' } }
 
-test('dispatch returns the persisted thread while steering the active execution by run ID', async () => {
-  latest = { ...run('running'), threadId: 'persisted' }
-  const result = await dispatchToTask('owner', 'task', { note: 'follow up', start })
-  assert.deepEqual(result, { thread: 'message', runId: 'thread-1', threadId: 'persisted', status: 'messageSent' })
-  assert.deepEqual(messages, [{ runId: 'thread-1', text: 'follow up' }])
+test('a missing binding never turns a Run ID into a thread or starts a second dispatch', async () => {
+  const creation = { eventId: 'event', workspaceId: 'workspace', botId: 'bot' }
+  latest = run('done')
+  assert.deepEqual(await dispatchToTask('owner', 'task', { creation, start }), { thread: 'existing', runId: 'run-1', threadId: 'persisted' })
+  latest = { ...run('running'), threadId: null }
+  await assert.rejects(dispatchToTask('owner', 'task', { creation, start }), { code: 'runNotFound' })
+  await assert.rejects(dispatchToTask('owner', 'task', { note: 'follow up', start }), { code: 'threadCannotContinue' })
+  latest = { ...run('done'), threadId: null }
+  await assert.rejects(dispatchToTask('owner', 'task', { start }), { code: 'threadCannotContinue' })
+  assert.deepEqual([messages, starts], [[], []])
+  latest = null
+  await assert.rejects(dispatchToTask('owner', 'task', { start: async () => ({ runId: 'missing' }) }), { code: 'runNotFound' })
+})
+
+test('a missing or mismatched root aborts replacement before stopping or starting work', async () => {
+  latest = run('running')
+  for (chain of [null, { threadId: 'other', rootRunId: 'elsewhere' }]) {
+    await assert.rejects(dispatchToTask('owner', 'task', { newThread: true, explicit: async () => true, start }), { code: 'threadCannotContinue' })
+  }
+  assert.deepEqual([stops, starts, executed], [[], [], []])
+})
+
+test('an unbound replacement cannot mark the previous thread as replaced', async () => {
+  latest = run('done')
+  await assert.rejects(dispatchToTask('owner', 'task', { newThread: true, explicit: async () => true,
+    start: async () => { latest = null; return { runId: 'missing' } },
+  }), { code: 'runNotFound' })
+  assert.deepEqual(executed, [])
 })
 
 test('a follow-up on a working thread goes to it as a message; no new thread starts', async () => {
-  latest = run('running'); starts.length = 0
+  latest = run('running')
   const result = await dispatchToTask('owner', 'task', { note: '再加一节安装说明', start })
-  assert.deepEqual(result, { thread: 'message', runId: 'thread-1', threadId: 'thread-1', status: 'messageSent' })
-  assert.deepEqual(messages, [{ runId: 'thread-1', text: '再加一节安装说明' }])
+  assert.deepEqual(result, { thread: 'message', runId: 'run-1', threadId: 'persisted', status: 'messageSent' })
+  assert.deepEqual(messages, [{ runId: 'run-1', text: '再加一节安装说明' }])
   assert.deepEqual(starts, [], 'nothing queued')
 })
 
 test('a follow-up on an ended thread runs the same thread again', async () => {
-  latest = run('done'); starts.length = 0
+  latest = run('done')
   const result = await dispatchToTask('owner', 'task', { note: '再加一节安装说明', start })
   assert.ok('thread' in result)
   assert.equal(result.thread, 'continued')
-  assert.deepEqual([(result as { continuesRunId: string }).continuesRunId, (result as { threadId: string }).threadId], ['thread-1', 'thread-1'])
-  assert.equal((starts[0] as { id: string }).id, 'thread-1', 'started as the next run of that thread')
-  assert.deepEqual(executed, ['continues'])
-  assert.ok(scheduledAfter.length > 0, 'the autocommitted continuation registers live response work')
+  assert.deepEqual([(result as { continuesRunId: string }).continuesRunId, (result as { threadId: string }).threadId], ['run-1', 'persisted'])
+  assert.equal((starts[0] as { id: string }).id, 'run-1', 'started as the next run of that thread')
+  assert.deepEqual(executed, [], 'a dispatch must not relink an admitted or replayed run')
+  assert.equal(scheduledAfter.length, 0, 'dispatch must not repeat the admission notification')
 })
 
 test('asking for a new thread is honoured only when the person said so; otherwise the thread is kept', async () => {
-  latest = run('running'); starts.length = 0
+  latest = run('running')
   const kept = await dispatchToTask('owner', 'task', { note: '再加一节安装说明', newThread: true, explicit: async () => false, start })
   assert.ok('thread' in kept)
   assert.equal(kept.thread, 'message', 'the model asked, the person did not')
   assert.deepEqual(stops, [])
   const fresh = await dispatchToTask('owner', 'task', { note: '另开一个线程重新做', newThread: true, explicit: async () => true, start })
-  assert.deepEqual(fresh, { runId: 'run-2', thread: 'new', threadId: 'run-2', replacedThreadId: 'thread-1' })
-  assert.deepEqual(stops, ['thread-1'], 'the old thread stops: one thread works on a task at a time')
-  assert.deepEqual(executed, ['replaced'])
+  assert.deepEqual(fresh, { runId: 'run-2', thread: 'new', threadId: 'new-thread', replacedThreadId: 'persisted' })
+  assert.deepEqual(stops, ['run-1'], 'the old thread stops: one thread works on a task at a time')
+  assert.deepEqual(executed, [['run-2', 'root', 'owner']])
   assert.ok(scheduledAfter.length > 0, 'the autocommitted replacement registers live response work')
 })
 
 test('an explicit replacement finishes the old stop even when an epoch already set the stop flag', async () => {
-  latest = { ...run('queued'), stopRequestedAt: new Date() }; starts.length = 0
+  latest = { ...run('queued'), stopRequestedAt: new Date() }
   const result = await dispatchToTask('owner', 'task', { newThread: true, explicit: async () => true, start })
-  assert.deepEqual(result, { runId: 'run-2', thread: 'new', threadId: 'run-2', replacedThreadId: 'thread-1' })
-  assert.deepEqual(stops, ['thread-1'])
+  assert.deepEqual(result, { runId: 'run-2', thread: 'new', threadId: 'new-thread', replacedThreadId: 'persisted' })
+  assert.deepEqual(stops, ['run-1'])
   assert.ok(scheduledAfter.length > 0, 'the autocommitted replacement registers live response work')
 })
 
@@ -161,29 +191,17 @@ test('a follow-up refresh keeps the checkout pinned without an Environment, incl
   assert.equal(continuationCheckout({ ...target, sourceExecution: null }, true).baseBranch, 'main')
 })
 
-test('resolveContinuationEnvironment pins existing threads to their immutable Environment (#4073)', async () => {
-  const { resolveContinuationEnvironment } = await import('./project-resources/continuation-environment')
-  // Thread admitted with env-a stays pinned to env-a and refreshes in-place revisions when refreshTaskEnvironment is true.
-  assert.deepEqual(resolveContinuationEnvironment({
-    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
-  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: false })
-  // Explicitly chosen env-a also refreshes in-place revisions when refreshTaskEnvironment is true while staying pinned.
-  assert.deepEqual(resolveContinuationEnvironment({
-    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: true, refreshTaskEnvironment: true,
-  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: false })
-  // Without refreshTaskEnvironment, bound env-a retains its frozen snapshot.
-  assert.deepEqual(resolveContinuationEnvironment({
-    sourceEnvironmentId: 'env-a', sourceHasExecution: true, sourceEnvironmentChosen: true, refreshTaskEnvironment: false,
-  }), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: true })
-  // Thread admitted without an Environment explicitly pins null so a later Task Environment never breaks continuation.
-  assert.deepEqual(resolveContinuationEnvironment({
-    sourceEnvironmentId: null, sourceHasExecution: true, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
-  }), { pinnedEnvironmentId: null, retainSourceSnapshot: true })
-  // Legacy run with no projectExecution snapshot keeps prior refresh behavior for both flags.
-  assert.deepEqual(resolveContinuationEnvironment({
-    sourceEnvironmentId: null, sourceHasExecution: false, sourceEnvironmentChosen: false, refreshTaskEnvironment: false,
-  }), { pinnedEnvironmentId: undefined, retainSourceSnapshot: true })
-  assert.deepEqual(resolveContinuationEnvironment({
-    sourceEnvironmentId: null, sourceHasExecution: false, sourceEnvironmentChosen: false, refreshTaskEnvironment: true,
-  }), { pinnedEnvironmentId: undefined, retainSourceSnapshot: false })
+test('continuations refresh only the revision of the original Environment (#4073)', async () => {
+  const { resolveContinuationEnvironment, continuationCheckout } = await import('./project-resources/continuation-environment')
+  const environment = { id: 'env-a' }
+  const source = { environment, baseBranch: 'feature' }
+  const target = { baseBranch: 'main', sourceBranch: null }
+  assert.deepEqual(continuationCheckout({ ...target, sourceExecution: source }, true),
+    { environmentId: 'env-a', preserveChosen: false, frozenCheckout: false, baseBranch: 'main' })
+  assert.deepEqual(continuationCheckout({ ...target, sourceExecution: { ...source, environment: { ...environment, chosen: true } } }, true),
+    { environmentId: 'env-a', preserveChosen: true, frozenCheckout: false, baseBranch: 'feature' })
+  assert.deepEqual(resolveContinuationEnvironment(source), { pinnedEnvironmentId: 'env-a', retainSourceSnapshot: true })
+  assert.deepEqual(resolveContinuationEnvironment({ environment: null }, true), { pinnedEnvironmentId: null, retainSourceSnapshot: true })
+  assert.deepEqual(resolveContinuationEnvironment(null), { pinnedEnvironmentId: undefined, retainSourceSnapshot: true })
+  assert.deepEqual(resolveContinuationEnvironment(null, true), { pinnedEnvironmentId: undefined, retainSourceSnapshot: false })
 })

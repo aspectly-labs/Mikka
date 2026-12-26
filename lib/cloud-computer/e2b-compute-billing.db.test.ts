@@ -6,7 +6,7 @@ import { Sandbox } from 'e2b'
 import { Pool, type PoolClient } from 'pg'
 import { startExternalServices } from '../../tests/fakes/external-services.mjs'
 import { LOCAL_E2B_KEY } from '../../tests/fakes/e2b.mjs'
-import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedWorkRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 
 test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUrl }, async t => {
   const fixture = new Pool({ connectionString: dbUrl })
@@ -14,7 +14,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
   const ownerId = await seedUser(fixture, 'e2b-billing')
   const { id: workspaceId } = await seedWorkspace(fixture, ownerId, [{ userId: ownerId, role: 'admin' }])
   const agentId = await seedAgent(fixture, ownerId)
-  const runId = await seedRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
+  const runId = await seedWorkRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
 
   const workerSha = 'a'.repeat(40)
   const templates = {
@@ -141,7 +141,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
   await assert.rejects(resume(), { code: 'e2b_limit_reached' })
   assert.deepEqual(await receipts(), [expected(0, runId), expected(1, runId)])
 
-  const successorId = await seedRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
+  const successorId = await seedWorkRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
   await fixture.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [runId])
   await fixture.query('UPDATE thread_machines SET "runId"=$2 WHERE "runId"=$1', [runId, successorId])
   await fixture.query(`UPDATE e2b_compute_leases SET "paidUntil"=now()+interval '30 seconds',
@@ -433,7 +433,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     [operationId, ownerId])
   assert.equal(await canReplaceLegacyBotOperation(fixture, ownerId, operationId), false, 'never rotate an operation carrying a prepaid receipt')
 
-  const legacyRun = await seedRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
+  const legacyRun = await seedWorkRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
   const legacyOperation = randomUUID()
   await fixture.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","snapshotId","operationId",state)
     VALUES ($1,$2,$3,$4,$5,'starting')`, [legacyRun, workspaceId, ownerId, templates.codex.templateId, legacyOperation])
@@ -456,7 +456,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
   }
 
   const rotatedSnapshot = 'rotated-template-snapshot'
-  const rotatedRun = await seedRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
+  const rotatedRun = await seedWorkRun(fixture, { userId: ownerId, agentId, workspaceId, status: 'queued' })
   const restoreOperation = randomUUID()
   await fixture.query(`INSERT INTO e2b_resource_accounts (kind,id,"ownerId",scope) VALUES ('snapshot',$1,$2,'team:fixture')`,
     [rotatedSnapshot, ownerId])
@@ -604,7 +604,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     const awakeOwnerId = await seedUser(fixture, 'e2b-awake-sec')
     const { id: awakeWorkspaceId } = await seedWorkspace(fixture, awakeOwnerId, [{ userId: awakeOwnerId, role: 'admin' }])
     const awakeAgentId = await seedAgent(fixture, awakeOwnerId)
-    const awakeRunId = await seedRun(fixture, { userId: awakeOwnerId, agentId: awakeAgentId, workspaceId: awakeWorkspaceId, status: 'running' })
+    const awakeRunId = await seedWorkRun(fixture, { userId: awakeOwnerId, agentId: awakeAgentId, workspaceId: awakeWorkspaceId, status: 'running' })
     await fixture.query(
       `INSERT INTO workspace_credit_grants (id,"workspaceId",points,bucket,reason,"externalId") VALUES ($1,$2,10,'purchased','test',$3)`,
       [randomUUID(), awakeWorkspaceId, randomUUID()],
@@ -811,7 +811,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     const owner = await seedUser(fixture, 'e2b-kill-settlement')
     const { id: settlementWorkspaceId } = await seedWorkspace(fixture, owner, [{ userId: owner, role: 'admin' }])
     const agent = await seedAgent(fixture, owner)
-    const settlementRunId = await seedRun(fixture, { userId: owner, agentId: agent, workspaceId: settlementWorkspaceId, status: 'running' })
+    const settlementRunId = await seedWorkRun(fixture, { userId: owner, agentId: agent, workspaceId: settlementWorkspaceId, status: 'running' })
     await fixture.query(
       `INSERT INTO workspace_credit_grants (id,"workspaceId",points,bucket,reason,"externalId") VALUES ($1,$2,10,'purchased','test',$3)`,
       [randomUUID(), settlementWorkspaceId, randomUUID()],

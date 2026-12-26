@@ -95,40 +95,26 @@ export async function documentLiveWorkspace(database: Database, workspaceDatabas
 }
 
 export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, kind: 'run' | 'thread') {
-  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",r."issueId",r."retryOf",
-      r."continuesRunId",r."questionContinuation"->>'originRunId' AS origin,r."parentRunId",t.id AS "threadId"
+  // Only the unique dispatcher of a child thread may cross tasks.
+  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",t.id AS "threadId",
+      ARRAY(SELECT p.id FROM ${agentRuns} p
+        WHERE ${kind === 'run'} AND coalesce(r."retryOf",r."continuesRunId",q.origin,r."parentRunId") IS NOT NULL
+          AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId" AND p.id<>r.id AND (
+            (p.id IN (r."retryOf",r."continuesRunId",q.origin) AND p."issueId" IS NOT DISTINCT FROM r."issueId")
+            OR (p.thread_id<>t.id AND p.id=(
+              SELECT any_value(c."parentRunId") FROM ${agentRuns} c
+              WHERE c.thread_id=t.id AND c."userId"=r."userId" AND c."workspaceId"=r."workspaceId"
+                AND c."issueId" IS NOT DISTINCT FROM r."issueId" AND c."parentRunId" IS NOT NULL
+              HAVING count(DISTINCT c."parentRunId")=1)))) AS parents
     FROM ${agentRuns} r LEFT JOIN ${threads} t
       ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
+    CROSS JOIN LATERAL (SELECT substring(r."questionContinuation"->>'originRunId' FROM ${'(?i)' + LIVE_ID.source})::uuid AS origin) q
     WHERE r.id=${runId}`)
-  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; retryOf: string | null; continuesRunId: string | null; origin: string | null; parentRunId: string | null; threadId: string | null }>(
+  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; threadId: string | null; parents: string[] }>(
     source.sql, source.params,
   )
   if (!run) return []
-  const ids = [runId]
-  if (kind === 'run') {
-    const parents = [run.retryOf, run.continuesRunId, run.parentRunId, run.origin].filter((id): id is string => typeof id === 'string' && LIVE_ID.test(id))
-    if (parents.length) {
-      // A sub-agent may run on another task in the same workspace; its parent
-      // link follows ownership, not issueId. The other parents stay task-bound.
-      const { rows } = await database.query<{ id: string }>(
-        'SELECT id FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND ("issueId" IS NOT DISTINCT FROM $3::uuid OR id=$4::uuid)',
-        [parents, run.userId, run.issueId, run.parentRunId ?? '00000000-0000-0000-0000-000000000000'])
-      ids.push(...rows.map(row => row.id))
-    }
-    // A sub-agent's change also wakes the thread that dispatched it (#2939): its card there shows the new state. The
-    // parent may belong to another task; the edge itself is fenced to one owner and Workspace.
-    // A continuation of the sub-agent's thread finds the parent through the run it goes on from.
-    if (run.workspaceId && (run.parentRunId || run.retryOf || run.continuesRunId)) {
-      const { rows } = await database.query<{ id: string }>(`WITH RECURSIVE up AS (
-          SELECT id,"parentRunId","retryOf","continuesRunId",0 AS depth FROM agent_runs WHERE id=$1
-          UNION ALL SELECT r.id,r."parentRunId",r."retryOf",r."continuesRunId",up.depth+1 FROM up JOIN agent_runs r
-            ON r.id=coalesce(up."continuesRunId",up."retryOf") AND r."userId"=$2 AND r."workspaceId"=$3
-            WHERE up."parentRunId" IS NULL AND up.depth<64)
-        SELECT p.id FROM up JOIN agent_runs p ON p.id=up."parentRunId" AND p."userId"=$2 AND p."workspaceId"=$3 LIMIT 1`, [runId, run.userId, run.workspaceId])
-      ids.push(...rows.map(row => row.id))
-    }
-  }
-  const references = await threadLiveReferences(database, workspaceDatabase, [...new Set(ids)], run.userId)
+  const references = await threadLiveReferences(database, workspaceDatabase, [runId, ...run.parents], run.userId)
   const targets = new Map<string, { scope: LiveScope; events: LiveInvalidation[] }>()
   for (const reference of references) {
     if (!reference.workspaceId) continue

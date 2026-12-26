@@ -19,16 +19,13 @@ type Actor = { ownerId: string; workspaceId: string; runId: string }
 
 export type OwnedThread = RunChain & { threadId: string }
 
-/** Receipts belong to an exact execution. A Thread UUID alone cannot identify
- * a charge. Resolve historical chains only when that execution is unbound. */
+/** A charge needs an exact execution bound to a work thread. */
 export async function readExecutionThreadId(q: ThreadQueryable, actor: Actor): Promise<string | null> {
   const run = await executionBinding(q, actor, actor.runId)
-  if (!run) return null
-  if (typeof run.thread_id === 'string') return run.thread_id
-  return (await readOwnedThread(q, actor))?.threadId ?? null
+  return typeof run?.thread_id === 'string' ? run.thread_id : null
 }
 
-/** Resolve a persisted Thread or a historical execution link for owner-scoped operations.
+/** Resolve a persisted Thread or an execution ID for owner-scoped operations.
  * Keep run-specific commands (e.g. forking from a particular turn) on exact run IDs. */
 export async function readOwnedThread(q: ThreadQueryable, actor: Actor | { ownerId: string; workspaceId: string; threadId: string }): Promise<OwnedThread | null> {
   const id = 'threadId' in actor ? actor.threadId : actor.runId
@@ -41,9 +38,8 @@ export async function readOwnedThread(q: ThreadQueryable, actor: Actor | { owner
   const ids = chain.attempts.map(attempt => attempt.runId)
   const row = await uniqueThreadBinding(q, actor, ids, reference)
   if (!row) return null
-  // Only legacy execution links can resolve a chain awaiting backfill.
   if (('threadId' in actor || anchor !== reference) && row.id !== reference) return null
-  return { ...chain, threadId: typeof row.id === 'string' ? row.id : chain.rootRunId }
+  return { ...chain, threadId: row.id as string }
 }
 
 export type ThreadDeletion = { threadId: string; deletedAt: Date | null; restorableUntil: Date | null }

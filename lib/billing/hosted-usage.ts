@@ -1,5 +1,5 @@
 // Mikka 额度 usage and the points balance (card verification is history only, decision 2026-11-15-1900),
-// as the backend reports them (#531, #558, #559), and the UI's helpers for them.
+// as the backend reports them (#531, #558, #559).
 import { toMikkaErrorContract, type MikkaErrorContract } from '../primitives/error-contract'
 import { MICRO_USD_PER_POINT } from './points'
 
@@ -42,40 +42,11 @@ export function hostedRefusal(message: string | null | undefined): HostedRefusal
   return match ? match[1] as HostedRefusal : null
 }
 
-/**
- * What the refusal card offers, from the person's real state (`usage`, null
- * until read). Out of Mikka 额度 (decision 2026-11-15-1900): 充值 and 选择套餐
- * in a personal workspace; 打开计费 in a team, where admins pay and members
- * ask them. 改用我的订阅 when one is connected. No card verification: there is
- * no trial any more.
- */
-export function refusalOffer(code: HostedRefusal, usage: HostedUsage | null) {
-  const busy = code === 'usage_in_progress' || code === 'usage_concurrency_limit' || code === 'usage_cost_unavailable'
-  // A team with no points of its own: retrying never helps, even with a subscription connected. Its 计费 page buys points or turns on a member's shared credits.
-  const restricted = code === 'usage_budget_exhausted' || code === 'billing_authorization_revoked'
-  const billing = restricted || (!busy && usage?.personal === false && (code === 'verification_required' || code === 'free_allowance_used' || code === 'points_exhausted'))
-  // Out of Mikka 额度 is never a moment's outage, even with a subscription connected: 改用我的订阅 is offered beside 充值.
-  const transient = busy
-  return {
-    transient,
-    billing,
-    card: false,
-    connect: !transient && !restricted && usage?.subscribed === false,
-    // A personal workspace with a verified card that ran out: 充值 right there (decision 2026-11-02-1450).
-    topUp: !transient && Boolean(usage?.personal) && (code === 'verification_required' || code === 'free_allowance_used' || code === 'points_exhausted'),
-  }
-}
-
 /** Allowance and purchased points as one balance, rounded down so the screen never shows more than is left. */
 export function balancePoints(balance: HostedBalance): number {
   return Math.floor(Math.max(0, balance.free + (balance.plan ?? 0) + balance.purchased) / MICRO_USD_PER_POINT)
 }
 
-/**
- * Additive canonical single-CTA error contract for a hosted refusal.
- * Keeps `refusalOffer()` intact for existing callers while giving new UI
- * surfaces strictly one primary recovery CTA matching Codex / Claude Code.
- */
 export function hostedRefusalErrorContract(
   code: HostedRefusal,
   usage: HostedUsage | null = null,

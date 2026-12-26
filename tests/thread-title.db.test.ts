@@ -1,3 +1,4 @@
+import { seedBoundBot } from './support/workspace-admin-db'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -48,11 +49,22 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     const issueId = randomUUID()
     await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,'owner',$2,'修复登录后的工作区前缀和查询参数丢失问题并补充回归测试','{"type":"doc"}','doing','normal')`, [issueId, workspaceId])
     const asked = '排查登录回调里丢失的 workspace 前缀\n补上回归测试'
-    const run = async (extra: { id?: string; continues?: string; prompt?: string; finished?: boolean } = {}) => {
+    const { drizzle } = await import('drizzle-orm/node-postgres')
+    const { admitWorkThread } = await import('../lib/threads/store')
+    const db = drizzle(pool)
+    const run = async (extra: {
+      id?: string; continues?: string; prompt?: string; finished?: boolean
+      standalone?: boolean; botId?: string; kind?: 'acceptance' | 'group_chat'
+    } = {}) => {
       const id = extra.id ?? randomUUID(), prompt = extra.prompt ?? asked
-      await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength","continuesRunId",report,"finishedAt")
-        VALUES ($1,'owner',$2,$3,$4,$5,$6,0,$7,$8,$9,$10)`, [id, workspaceId, issueId, agentId, extra.finished ? 'succeeded' : 'running', prompt, prompt.length, extra.continues ?? null,
-        extra.finished ? JSON.stringify({ summary: 'Restored the workspace prefix in the callback' }) : null, extra.finished ? new Date() : null])
+      const task = extra.standalone || extra.kind === 'group_chat' ? null : issueId
+      const threadId = extra.kind === 'group_chat' ? null : extra.continues
+        ? (await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [extra.continues])).rows[0].thread_id
+        : await admitWorkThread(db, { workspaceId, ownerId: 'owner', issueId: task, botId: extra.botId ?? null, environmentId: null })
+      await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength","continuesRunId",report,"finishedAt",thread_id,"botId",kind)
+        VALUES ($1,'owner',$2,$3,$4,$5,$6,0,$7,$8,$9,$10,$11,$12,$13)`, [id, workspaceId, task, agentId, extra.finished ? 'succeeded' : 'running', prompt, prompt.length, extra.continues ?? null,
+        extra.finished ? JSON.stringify({ summary: 'Restored the workspace prefix in the callback' }) : null, extra.finished ? new Date() : null,
+        threadId, extra.botId ?? null, extra.kind ?? 'implement'])
       return id
     }
     const stored = async (id: string) => (await pool.query<{ title: string | null; titleSource: string | null }>('SELECT title, "titleSource" FROM agent_runs WHERE id=$1', [id])).rows[0]
@@ -154,13 +166,15 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.deepEqual(await organize(third, 'archived', false), { archived: false, pinned: true })
     assert.deepEqual(await organize(second, 'pinned', false), { archived: false, pinned: false })
 
-    const unlinked = await run({ prompt: 'Needle question' })
-    await pool.query(`UPDATE agent_runs SET "issueId"=NULL, "createdAt"=now()-interval '60 days' WHERE id=$1`, [unlinked])
-    const botId=randomUUID(), directoryOtherBot=randomUUID()
-    for (const id of [botId,directoryOtherBot]) await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1::uuid,'owner',$2,$3)`,[id,workspaceId,'QA '+id])
+    const unlinked = await run({ prompt: 'Needle question', standalone: true })
+    await pool.query(`UPDATE agent_runs SET "createdAt"=now()-interval '60 days' WHERE id=$1`, [unlinked])
+    const botId = await seedBoundBot(pool, workspaceId, 'owner')
+    const directoryOtherBot = await seedBoundBot(pool, workspaceId, 'owner')
     const historical=Array.from({length:50},()=>randomUUID())
-    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId",status,prompt,"createdAt","updatedAt")
-      SELECT id,'owner',$2,$3,$4,CASE n WHEN 3 THEN 'waiting_input' WHEN 4 THEN 'running' ELSE 'succeeded' END,
+    await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,bot_id,environment_id)
+      SELECT input.id,$2,'owner',b.id,b."environmentId" FROM unnest($1::uuid[]) input(id) JOIN bots b ON b.id=$3`, [historical, workspaceId, botId])
+    await pool.query(`INSERT INTO agent_runs(thread_id,id,"userId","workspaceId","agentId","botId",status,prompt,"createdAt","updatedAt")
+      SELECT id,id,'owner',$2,$3,$4,CASE n WHEN 3 THEN 'waiting_input' WHEN 4 THEN 'running' ELSE 'succeeded' END,
         'sidebar '||n,now()-n*interval '1 day',now()-n*interval '1 day'
       FROM unnest($1::uuid[]) WITH ORDINALITY input(id,n)`,[historical,workspaceId,agentId,botId])
     // The old pin, an explicit question and a live Run outrank newer idle rows.
@@ -192,12 +206,10 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     await pool.query('DELETE FROM user_schedules WHERE id=$1',[automation])
     assert.equal((await pool.query('SELECT source_schedule_id FROM issues WHERE id=$1',[issueId])).rows[0].source_schedule_id,null,'a deleted automation leaves its task unlinked')
     assert.deepEqual(await conversationSidebar(pool,'other',workspaceId),{})
-    const check = await run({ finished: true })
-    await pool.query(`UPDATE agent_runs SET "botId"=$2, kind='acceptance' WHERE id=$1`, [check, directoryOtherBot])
+    const check = await run({ finished: true, botId: directoryOtherBot, kind: 'acceptance' })
     const nested = async () => (await conversationSidebar(pool, 'owner', workspaceId, directoryOtherBot, { nestChecks: true }))[directoryOtherBot].items.map(row => row.id)
     assert.deepEqual(await nested(), [check])
-    const main = await run()
-    await pool.query(`UPDATE agent_runs SET "botId"=$2 WHERE id=$1`, [main, directoryOtherBot])
+    const main = await run({ botId: directoryOtherBot })
     assert.deepEqual(await nested(), [main])
     assert.ok((await conversationSidebar(pool, 'owner', workspaceId, directoryOtherBot))[directoryOtherBot].items.some(row => row.id === check))
     await savePreferences('owner', { archiveIdleAfterDays: 3 })
@@ -262,8 +274,7 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.deepEqual((history.body as { messages: { body: string }[] }).messages.map(row => row.body), ['Keep this first message'])
     assert.equal((await groupApi({ id, method: 'GET', resource: 'messages', userId: 'other' })).status, 404)
     assert.equal((await pool.query(`SELECT count(*)::int AS count FROM group_turns WHERE "conversationId"=$1 AND status='queued'`, [id])).rows[0].count, 1)
-    const active = await run({ prompt: 'Named independent chat' })
-    await pool.query(`UPDATE agent_runs SET kind='group_chat', "issueId"=NULL WHERE id=$1`, [active])
+    const active = await run({ prompt: 'Named independent chat', kind: 'group_chat' })
     await pool.query('UPDATE group_turns SET "activeRunId"=$1 WHERE "conversationId"=$2', [active, id])
     const named = { search: 'independent chat' }
     const namedPage = await conversationDirectory(pool, 'owner', workspaceId, named)

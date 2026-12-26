@@ -5,6 +5,7 @@ import { readFile, readdir } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import test from 'node:test'
 import { Client, Pool } from 'pg'
+import { seedWorkRun } from './support/workspace-admin-db'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { orderMigrations } from '../scripts/migration-order.mjs'
@@ -141,7 +142,8 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       const { renameStandalone, standaloneOrganization, regenerateStandalone } = await import('../lib/standalone-chat-controls')
       const { renameThreadTitle } = await import('../lib/thread-title-server')
       const { conversationOrganization } = await import('../lib/conversation-organization')
-      const chat = randomUUID(), issue = await makeTask(), run = await makeRun(issue)
+      const chat = randomUUID(), issue = await makeTask()
+      const run = await seedWorkRun(application, { userId: owner, workspaceId: shared, agentId: agents.get(owner)!, issueId: issue })
       await application.query(`INSERT INTO conversations(id,"workspaceId",kind,title,"createdBy","creationPurpose")
         VALUES ($1,$2,'group','Split directory',$3,'conversation')`, [chat, shared, owner])
       await application.query(`INSERT INTO conversation_members("conversationId","memberType","memberId",role)

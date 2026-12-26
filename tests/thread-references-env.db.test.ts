@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBot, seedIssue, seedWorkRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('thread references + thread env vars', { skip: !dbUrl }, async t => {
   const savedKey = process.env.WORKSPACE_SECRETS_KEY
@@ -27,7 +27,7 @@ test('thread references + thread env vars', { skip: !dbUrl }, async t => {
   const agent = await seedAgent(pool, owner)
   const issue = await seedIssue(pool, owner, workspace.id)
   const foreignIssue = await seedIssue(pool, other, otherWorkspace.id)
-  const runId = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
+  const runId = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
   const bot = await seedBot(pool, workspace.id, owner)
 
   const resolved = await resolveThreadReferences(pool, owner, workspace.id, [
@@ -67,7 +67,7 @@ test('thread references + thread env vars', { skip: !dbUrl }, async t => {
   const list = await listWorkspaceSecrets(owner, workspace.id)
   assert.equal(list.find(r => r.scopeType === 'thread'), undefined, 'thread vars stay out of the workspace secrets list')
   // A different run id must not see the var.
-  const otherRun = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
+  const otherRun = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
   const otherRuntime = await loadTaskRuntimeSecrets(workspace.id, null, process.env, owner, otherRun)
   assert.equal(otherRuntime.find(r => r.name === 'THREAD_TOKEN'), undefined)
   await deleteThreadScopeSecret(owner, workspace.id, runId, 'THREAD_TOKEN')

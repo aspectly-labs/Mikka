@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { db, pool, withDatabaseClient } from '@/lib/db'
 import { agentRuns, agents, bots, deviceRepos, devices } from './db/schema'
-import { threadHistorySql } from './threads/history-sql'
+import { rootMembersSql } from './threads/history-sql'
 import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
@@ -13,11 +13,7 @@ import { rebindExecutionDevice, ExecutionIdentityError } from '@/lib/execution-i
 
 type Run = Record<string, any>
 
-const chainCte = (rootId: string) => sql`WITH chain AS (
-  SELECT members.id FROM ${agentRuns} root
-  CROSS JOIN LATERAL (${sql.raw(threadHistorySql)} SELECT DISTINCT id FROM history) members
-  WHERE root.id=${rootId}
-)`
+const chainCte = (rootId: string) => sql`WITH chain AS (${sql.raw(rootMembersSql)} WHERE root.id=${rootId})`
 
 async function resolveMoveTarget(
   client: PoolClient,
