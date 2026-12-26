@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { importAgentHistoryForUser, parseAgentHistoryImport } from '@/lib/agent-history-import'
 
@@ -9,22 +10,8 @@ async function readLimitedBody(request: Request): Promise<{ status: 'ok'; text: 
     const text = await request.text()
     return text.length <= MAX_BODY ? { status: 'ok', text } : { status: 'too_large' }
   }
-  const reader = request.body.getReader()
-  const decoder = new TextDecoder()
-  const parts: string[] = []
-  let bytes = 0
-  for (;;) {
-    const { done, value } = await reader.read()
-    if (done) break
-    bytes += value.byteLength
-    if (bytes > MAX_BODY) {
-      await reader.cancel().catch(() => undefined)
-      return { status: 'too_large' }
-    }
-    parts.push(decoder.decode(value, { stream: true }))
-  }
-  parts.push(decoder.decode())
-  return { status: 'ok', text: parts.join('') }
+  const bytes = await boundedBytes(request.body, MAX_BODY)
+  return bytes ? { status: 'ok', text: new TextDecoder().decode(bytes) } : { status: 'too_large' }
 }
 
 export const POST = defineRoute(
