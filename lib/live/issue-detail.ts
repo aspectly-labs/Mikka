@@ -1,11 +1,10 @@
 import type { PoolClient } from 'pg'
-import { liveIdKey, publishLiveTargets } from './publish'
+import { liveIdKey, publishLiveTargets, type Target } from './publish'
+import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 import { readIssueMetadata } from '../issue-metadata'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
-import type { LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
-type Target = { scope: LiveScope; events: LiveInvalidation[] }
 
 /** Connection lists are bounded by what one edit can touch; beyond this, panels catch up on their next read. */
 const MAX_CONNECTED = 50
@@ -53,8 +52,9 @@ async function readableTargets(database: Database, targets: Target[]): Promise<T
     `SELECT scope, jsonb_agg(event ORDER BY position) AS events
      FROM jsonb_to_recordset($1::jsonb) AS t(scope jsonb, events jsonb)
      CROSS JOIN LATERAL jsonb_array_elements(t.events) WITH ORDINALITY AS e(event, position)
-     WHERE mikka_resource_acl_allowed('account',scope->>'ownerId',(scope->>'workspaceId')::uuid,
-                                      'task',(event->>'id')::uuid,'canReadContent')
+     WHERE mikka_resource_acl_allowed(
+       'account', scope->>'ownerId', ${jsonbSafeUuidSql('scope', 'workspaceId')},
+       'task', ${jsonbSafeUuidSql('event', 'id')}, 'canReadContent')
      GROUP BY scope`, [JSON.stringify(targets)])
   return rows
 }
