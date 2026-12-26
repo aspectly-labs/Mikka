@@ -8,6 +8,7 @@ import { uiOverlay } from '../../../lib/ui-overlay.mjs'
 export const frontend = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 export const repository = resolve(frontend, '../..')
 const slash = value => value.split(sep).join('/')
+const byCodeUnit = (a, b) => a === b ? 0 : a < b ? -1 : 1
 const builtins = new Set(builtinModules.flatMap(name => [name, `node:${name}`]))
 export function serverSpecifier(source) {
   // The framework specifiers are gone from the source, but a browser bundle
@@ -124,7 +125,7 @@ export async function applicationPlugin(target, { overlay = uiOverlay(repository
           for (const name of calls.get(id) ?? []) used.add(name)
         }
       }
-      const usedActions = [...used].sort()
+      const usedActions = [...used].sort(byCodeUnit)
       const missing = usedActions.filter(name => !allowed.has(name))
       if (missing.length) throw new Error(`FRONTEND_ACTION_NOT_ALLOWED: ${missing.join(', ')}`)
       const modules = {}
@@ -135,7 +136,7 @@ export async function applicationPlugin(target, { overlay = uiOverlay(repository
       inventory = {
         version: 1, target, modules, exports: usedActions.length,
         ...(!overlay.dir && { headless: true }),
-        usedActions, inputs: [...inputs].sort(), serverModules: [],
+        usedActions, inputs: [...inputs].sort(byCodeUnit), serverModules: [],
       }
     },
   }

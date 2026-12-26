@@ -8,6 +8,8 @@ import { liveGatewayConfig, type LiveScope } from './scope'
 type Database = Pick<PoolClient, 'query'>
 type Target = { scope: LiveScope; events: LiveInvalidation[] }
 
+export const liveIdKey = (ids: readonly string[]) => [...new Set(ids)].sort((a, b) => a.localeCompare(b, 'en')).join(',')
+
 /** Retain the writer's database context. scheduleLive detaches both transaction
  * clients before looking up current membership or sending any invalidations. */
 export async function afterLiveCommit(executor: object, key: string, work: (database: Database, workspace: Database) => Promise<void>) {

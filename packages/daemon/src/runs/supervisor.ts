@@ -118,7 +118,7 @@ import { daemonTracer, runIdHash, type DaemonStartupTiming, type SpanHandle } fr
 import { runDiagnosticsEnabled, runRuntimeTimings, type RunRuntimeObservation, type RunRuntimeTiming } from '../run-runtime-timing'
 
 import { baseReport, finishRun, fixedCandidateCheck, verifyAndPublish, type PublicationDeps } from './publication'
-import { WorkspaceWaitCancelled, type WorkspaceControl } from './workspace-control'
+import { WorkspaceWaitCancelledError, type WorkspaceControl } from './workspace-control'
 import { EnvironmentCheckoutCancelled } from '../environment-repositories'
 
 export interface SupervisorDeps extends PublicationDeps {
@@ -1278,7 +1278,7 @@ export class RunSupervisor {
           run.abort.abort()
         })
       } catch (error) {
-        if (run.prelaunch && signal.aborted && error instanceof WorkspaceWaitCancelled) run.prelaunch = 'absent'
+        if (run.prelaunch && signal.aborted && error instanceof WorkspaceWaitCancelledError) run.prelaunch = 'absent'
         throw error
       }
       if (!run.workspaceControl) throw new CodedError('terminal_control_unavailable')
