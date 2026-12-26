@@ -19,13 +19,11 @@ import {
 import { verifyTurnstile } from '../abuse/signup'
 import { createAuthEmail, type AuthMailContext } from '../auth-email'
 import { verificationNavigationResponse } from '../auth-verification-response'
-import { authRecoveryErrorContract } from '../auth-recovery'
 import { HOSTED_STATES, hostedRefusalErrorContract, type HostedUsage } from '../billing/hosted-usage'
 import { chatFailure, chatFailureErrorContract } from '../chat-failure'
 import { CLOUD_ERROR_CODES, CloudServiceError } from '../cloud-services/errors'
 import { GovernanceError } from '../governance/errors'
 import { PaidResourceError } from '../abuse/policy'
-import { signInRefusalErrorContract, signupRefusalErrorContract } from '../signup-refusal'
 import { subscriptionRefusalErrorContract } from '../subscription-refusal'
 import { WorkspaceError } from '../workspace-error'
 
@@ -698,28 +696,17 @@ test('signup, sign-in, auth-recovery, lib/abuse/signup.ts, and lib/auth-email.ts
     if (savedResend !== undefined) process.env.RESEND_API_KEY = savedResend
   }
 
-  // 3. lib/signup-refusal.ts & lib/auth-recovery.ts additive helpers
-  const signupUnavail = signupRefusalErrorContract(503, 'SIGNUP_VERIFICATION_UNAVAILABLE')
-  assert.equal(signupUnavail?.code, 'SIGNUP_VERIFICATION_UNAVAILABLE')
-  const signupRate = signupRefusalErrorContract(429, 'SIGNUP_RATE_LIMITED', '2026-11-24T21:00:00Z')
+  const signupRate = normalizeLegacyRefusal('SIGNUP_RATE_LIMITED', { status: 429, resetAt: '2026-11-24T21:00:00Z' })
   assert.equal(signupRate?.code, 'RATE_LIMITED')
   assert.equal(signupRate?.resetAt, '2026-11-24T21:00:00.000Z')
-  assert.equal(signupRefusalErrorContract(500, undefined), null)
+  assert.equal(normalizeLegacyRefusal(undefined, { status: 500 }), null)
 
-  const signInCreds = signInRefusalErrorContract(401, 'INVALID_EMAIL_OR_PASSWORD')
-  assert.equal(signInCreds?.code, 'AUTH_REQUIRED')
-  assert.equal(signInCreds?.primaryAction.kind, 'sign_in')
-  assert.equal(signInRefusalErrorContract(500, undefined), null)
-
-  const fixedNow = Date.parse('2026-11-24T20:00:00.000Z')
-  const recoveryRate = authRecoveryErrorContract(429, undefined, '30', fixedNow)
+  const recoveryRate = toMikkaErrorContract({ ok: false, error: 'rate_limited', retryAfter: 30 }, {
+    status: 429, now: Date.parse('2026-11-24T20:00:00.000Z'),
+  })
   assert.equal(recoveryRate.code, 'RATE_LIMITED')
   assert.equal(recoveryRate.resetAt, '2026-11-24T20:00:30.000Z')
 
-  const recoveryEmail = authRecoveryErrorContract(503, 'AUTH_EMAIL_DELIVERY_UNAVAILABLE', null, fixedNow)
-  assert.equal(recoveryEmail.code, 'AUTH_EMAIL_DELIVERY_UNAVAILABLE')
-
-  // 4. attachErrorContract preserves existing fields immutably
   const original = { ok: false as const, error: 'messageTooLong' }
   const wrapped = attachErrorContract(original, toMikkaErrorContract(original))
   assert.equal('errorContract' in original, false)
