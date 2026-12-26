@@ -27,7 +27,6 @@ export {
   releaseInterruptedE2BCreation,
   settleE2BAwakeInterval,
   voidUnallocatedE2BCompute,
-  type E2BAwakeSettleFence,
 } from './e2b-compute-settlement'
 
 export const E2B_RENEW_LEAD_MS = 45_000

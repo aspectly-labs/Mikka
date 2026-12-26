@@ -29,7 +29,7 @@ export type RunNotice = {
   /** Post with the run-as person's name and picture; quiet is one plain line. `ownerId` is that person. */
   postAsRunner?: true; quiet?: true
 }
-export type RunWhenInput = { ownerId: string; workspaceId: string; condition: string; event: string }
+type RunWhenInput = { ownerId: string; workspaceId: string; condition: string; event: string }
 /**
  * dispatch_task's two host seams. `check` re-authorizes the creator's request at create, update, resume and every run
  * (403 when it no longer holds: the run fails and says so). `dispatch` creates and hands over the task through the
