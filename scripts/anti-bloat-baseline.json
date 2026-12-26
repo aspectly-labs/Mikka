@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2413,
-    "totalProductionLines": 230506
+    "filesScanned": 2407,
+    "totalProductionLines": 230067
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -161,7 +161,6 @@
     "lib/auth-cookies.ts": 1,
     "lib/auth-github-profile.ts": 1,
     "lib/auth-mobile-refresh.ts": 3,
-    "lib/auth-recovery.ts": 1,
     "lib/auth-verification-response.ts": 1,
     "lib/auth.ts": 1,
     "lib/background.ts": 2,
