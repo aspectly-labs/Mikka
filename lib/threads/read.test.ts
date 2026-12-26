@@ -13,12 +13,8 @@ test('readThreadRunIds uses direct indexed thread_id query with issueId parity f
   const db: ThreadQueryable = {
     async query(text, values) {
       queries.push({ text, values })
-      if (queries.length === 1) {
-        assert.deepEqual(values, [CHILD_ID, 'owner-1'])
-        return { rows: [{ id: CHILD_ID, threadId: THREAD_ID, workspaceId: WORKSPACE_ID, issueId: ISSUE_ID }] }
-      }
-      assert.deepEqual(values, [THREAD_ID, 'owner-1', WORKSPACE_ID, ISSUE_ID])
-      return { rows: [{ id: ROOT_ID }, { id: CHILD_ID }] }
+      assert.deepEqual(values, [CHILD_ID, 'owner-1'])
+      return { rows: [{ ids: [ROOT_ID, CHILD_ID], threadId: THREAD_ID, workspaceId: WORKSPACE_ID, issueId: ISSUE_ID }] }
     },
   }
 
@@ -28,22 +24,22 @@ test('readThreadRunIds uses direct indexed thread_id query with issueId parity f
     runIds: [ROOT_ID, CHILD_ID],
     threadId: THREAD_ID,
   })
-  assert.equal(queries.length, 2)
-  assert.doesNotMatch(queries[1]!.text, /WITH RECURSIVE/i, 'persisted thread_id path must never run a recursive CTE')
-  assert.match(queries[1]!.text, /WHERE thread_id=\$1/)
-  assert.match(queries[1]!.text, /"issueId" IS NOT DISTINCT FROM \$4::uuid/)
-  assert.match(queries[1]!.text, /ORDER BY \("retryOf" IS NULL AND "continuesRunId" IS NULL AND \("questionContinuation"->>'originRunId'\) IS NULL\) DESC/)
+  assert.equal(queries.length, 1)
+  const { text } = queries[0]!
+  assert.doesNotMatch(text, /WITH RECURSIVE/i, 'persisted thread_id path must never run a recursive CTE')
+  assert.match(text, /WHERE r.thread_id=a.thread_id/)
+  assert.match(text, /r."userId"=a."userId" AND r."workspaceId"=a."workspaceId"/)
+  assert.match(text, /r."issueId" IS NOT DISTINCT FROM a."issueId"/)
+  assert.match(text, /ORDER BY \(r."retryOf" IS NULL AND r."continuesRunId" IS NULL AND \(r."questionContinuation"->>'originRunId'\) IS NULL\) DESC, r."createdAt", r.id/)
 })
 
 test('readThreadRunIds normalizes uppercase UUIDs (e.g. iOS Swift UUID().uuidString) across direct and fallback paths', async () => {
   const UPPER_CHILD = 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE'
   const lowerChild = UPPER_CHILD.toLowerCase()
   const db: ThreadQueryable = {
-    async query(text) {
-      if (text.includes('thread_id::text')) {
-        return { rows: [{ id: lowerChild, threadId: THREAD_ID, workspaceId: WORKSPACE_ID, issueId: null }] }
-      }
-      return { rows: [{ id: ROOT_ID }, { id: lowerChild }] }
+    async query(_text, values) {
+      assert.deepEqual(values, [lowerChild, 'owner-1'])
+      return { rows: [{ ids: [ROOT_ID, lowerChild], threadId: THREAD_ID, workspaceId: WORKSPACE_ID, issueId: null }] }
     },
   }
 
@@ -79,7 +75,7 @@ test('readThreadRunIds falls back cleanly for legacy pre-migration rows with nul
 
   const deepDb: ThreadQueryable = {
     async query(text) {
-      if (text.includes('thread_id::text')) {
+      if (!text.includes('WITH RECURSIVE')) {
         return { rows: [{ id: CHILD_ID, threadId: null, workspaceId: WORKSPACE_ID, issueId: null }] }
       }
       return { rows: [{ id: CHILD_ID, root: ROOT_ID, depthExceeded: true }] }
