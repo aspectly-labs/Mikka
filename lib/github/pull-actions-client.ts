@@ -416,23 +416,14 @@ async function setFileViewedRemote(budget: RequestBudget, token: string, pullReq
 
 export function createPullActionsClient(budget: RequestBudget) {
   return {
-    verifyThread: (token: string, repo: string, number: number, threadId: string) =>
-      verifyThreadRemote(budget, token, repo, number, threadId),
-    pullRequestNodeId: (token: string, repo: string, number: number) =>
-      pullRequestNodeIdRemote(budget, token, repo, number),
-    replyThread: (token: string, threadId: string, body: string) =>
-      replyThreadRemote(budget, token, threadId, body),
-    resolveThread: (token: string, threadId: string, resolved: boolean) =>
-      resolveThreadRemote(budget, token, threadId, resolved),
-    createIssueComment: (token: string, repo: string, number: number, body: string) =>
-      createIssueCommentRemote(budget, token, repo, number, body),
-    setDraft: (token: string, pullRequestId: string, draft: boolean) =>
-      setDraftRemote(budget, token, pullRequestId, draft),
-    setState: (token: string, repo: string, number: number, state: "open" | "closed") =>
-      setStateRemote(budget, token, repo, number, state),
-    updateBranch: (token: string, repo: string, number: number, expectedHeadSha: string | null) =>
-      updateBranchRemote(budget, token, repo, number, expectedHeadSha),
-    setFileViewed: (token: string, pullRequestId: string, path: string, viewed: boolean) =>
-      setFileViewedRemote(budget, token, pullRequestId, path, viewed),
+    verifyThread: verifyThreadRemote.bind(null, budget),
+    pullRequestNodeId: pullRequestNodeIdRemote.bind(null, budget),
+    replyThread: replyThreadRemote.bind(null, budget),
+    resolveThread: resolveThreadRemote.bind(null, budget),
+    createIssueComment: createIssueCommentRemote.bind(null, budget),
+    setDraft: setDraftRemote.bind(null, budget),
+    setState: setStateRemote.bind(null, budget),
+    updateBranch: updateBranchRemote.bind(null, budget),
+    setFileViewed: setFileViewedRemote.bind(null, budget),
   };
 }

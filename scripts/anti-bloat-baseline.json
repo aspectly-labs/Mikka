@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2506,
-    "totalProductionLines": 235218
+    "totalProductionLines": 234669
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -21,7 +21,7 @@
     "lib/model-api-keys.ts": 845,
     "lib/primitives/conversation-protocol.ts": 2160,
     "lib/primitives/define-route.ts": 1101,
-    "lib/primitives/error-contract.ts": 2305,
+    "lib/primitives/error-contract.ts": 1929,
     "lib/run-provider-fallback.ts": 496,
     "lib/subscription-service.ts": 527
   },
@@ -80,7 +80,6 @@
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute": 277,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute": 248,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute.run": 238,
-    "lib/primitives/error-contract.ts::classifyCanonicalCode": 276,
     "lib/primitives/error-contract.ts::classifyKnownCode": 525,
     "lib/primitives/error-contract.ts::normalizeLegacyRefusalInternal": 137,
     "lib/run-admission-store.ts::acceptLocalRun": 264,
