@@ -124,3 +124,16 @@ test('authentication returns remain server documents without a workspace session
   }
   assert.equal(serverPageKind(new URL('https://self.example/mikka/invite/invalid')), null)
 })
+
+test('desktop sign-in returns accept current settings and legacy section names', () => {
+  for (const id of ['preferences', 'security', 'mcp', 'skills-mcp', 'developer', 'members', 'teams', 'billing', 'cloud', 'profile', 'devices', 'workspace', 'bots']) {
+    const path = '/settings?section=' + id
+    assert.equal(safeAuthReturn(path), path, id)
+  }
+})
+
+test('withheld, retired and unknown section names cannot be used for sign-in returns', () => {
+  for (const id of ['review-repositories', 'review-config', 'referrals', 'experiments', 'cloud-credentials', 'bot-permissions', 'unknown', 'constructor']) {
+    assert.equal(safeAuthReturn('/settings?section=' + id), '/', id)
+  }
+})

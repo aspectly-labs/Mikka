@@ -42,12 +42,3 @@ export const SETTINGS_SECTIONS = {
   experiments: { group: 'personal', title: 'Experiments', withheld: true },
   'cloud-credentials': { group: 'personal', title: 'Cloud credentials', withheld: true },
 }
-
-const known = new Set([
-  ...Object.entries(SETTINGS_SECTIONS).filter(([, value]) => !('withheld' in value)).map(([id]) => id),
-  'profile', 'devices', 'workspace',
-])
-
-export function isSettingsSectionParam(section: string): boolean {
-  return known.has(section)
-}

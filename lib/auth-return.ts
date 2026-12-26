@@ -1,10 +1,14 @@
 import { isInvitationPath, siteLinkKind } from './server-pages'
-import { isSettingsSectionParam } from './settings-sections'
+import { SETTINGS_SECTIONS } from './settings-sections'
 import { isSlackSettingsSection } from './slack/browser-return'
 import { extractWorkspaceSlug, isValidWorkspaceSlug } from './workspace-slug'
 
 export const COMPOSIO_AUTH_CALLBACK_PATH = '/api/integrations/composio/callback'
 
+const settingsSections = new Set([
+  ...Object.entries(SETTINGS_SECTIONS).filter(([, value]) => !('withheld' in value)).map(([id]) => id),
+  'profile', 'devices', 'workspace',
+])
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const internalOrigin = 'https://mikka.invalid'
 /**
@@ -85,7 +89,7 @@ export function safeAuthReturn(value?: string) {
     const app = url.searchParams.get('app')
     const appOk = app === null || ((section === 'connections' || section === 'integrations') && isPluginApp(app))
     return hasOnlyQueryKeys(url, ['section', 'workspace', 'app']) &&
-      (section === null || isSettingsSectionParam(section)) && appOk &&
+      (section === null || settingsSections.has(section)) && appOk &&
       optionalUuid(url, 'workspace') ? `${url.pathname}${url.search}` : '/'
   }
 
