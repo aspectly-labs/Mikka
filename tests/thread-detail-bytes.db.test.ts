@@ -59,6 +59,24 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     assert.deepEqual(first.value.context?.composerModel, { selected: 'selected-fixture', served: 'observed-fixture' })
     assert.ok(first.bytes < prompt.length + JSON.stringify(report).length / 4, `the report's other fields stay in the database: ${first.bytes} B`)
 
+    await t.test('group turn status is not a work thread, even after historical backfill', async () => {
+      const { findThreadIssue, stopThread } = await import('../app/actions/agents')
+      const status = randomUUID()
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",kind,status)
+        SELECT $1,"userId","agentId","workspaceId",'group_chat','running' FROM agent_runs WHERE id=$2`, [status, run])
+      try {
+        await assert.rejects(as(() => getIssueThread(null, status)), { code: 'runNotFound' })
+        await pool.query(`INSERT INTO threads(id,workspace_id,owner_id) SELECT id,"workspaceId","userId" FROM agent_runs WHERE id=$1`, [status])
+        await pool.query('UPDATE agent_runs SET thread_id=id WHERE id=$1', [status])
+        await assert.rejects(as(() => stopThread({ threadId: status, expectedLatestRunId: status })), { code: 'runNotFound' })
+        assert.equal(await as(() => findThreadIssue(status)), null)
+        await assert.rejects(as(() => getIssueThread(null, status, { kind: 'history' })), { code: 'runNotFound' })
+      } finally {
+        await pool.query('DELETE FROM agent_runs WHERE id=$1', [status])
+        await pool.query('DELETE FROM threads WHERE id=$1', [status])
+      }
+    })
+
     await t.test('a persisted Thread link opens the same history with or without a Task hint', async () => {
       const threadId = randomUUID()
       const { findThreadIssue, listThreadPulls, setThreadPullMergeWhenReady, stopThread, syncThreadPullMerges } = await import('../app/actions/agents')

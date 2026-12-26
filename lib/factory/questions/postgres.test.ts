@@ -132,6 +132,7 @@ test(
           authorize,
           store,
           dispatch,
+          undefined,
           withSkills
             ? {
                 lockOrigin: assignments.lockQuestion,
@@ -313,10 +314,10 @@ test(
             if(result)return result;
             fallbackCalls++;throw new Error('Cloud question used local fallback');
           });
-          const service=bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool,authorize,store,cloudDispatch,withSkills ? {lockOrigin:async (...args:Parameters<typeof assignments.lockQuestion>)=>{
+          const service=bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool,authorize,store,cloudDispatch,undefined,withSkills ? {lockOrigin:async (...args:Parameters<typeof assignments.lockQuestion>)=>{
             try { await assignments.lockQuestion(...args); }
             catch(error) { if(error instanceof ImprovementError) throw new FactoryError('factoryQuestionContinuationUnavailable'); throw error; }
-          },continueQuestion:assignments.continueQuestion} : undefined,undefined,afterContinuation,beforeRecovery),null);
+          },continueQuestion:assignments.continueQuestion} : undefined,afterContinuation,beforeRecovery),null);
           return {...f,workspaceId,botId,childDevice,childRepo,connectionId,credentialId,definition,sandboxId,service,fallbackCalls:()=>fallbackCalls};
         };
         const failedContinuation = async (beforeRecovery?: Parameters<typeof createFactoryQuestions>[7], afterContinuation?: (owner:string,result:{continuationRunId:string})=>Promise<void>, target?: CloudQuestionTarget) => {

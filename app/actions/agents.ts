@@ -42,7 +42,7 @@ import {
   executeSendIssueThreadMessage, executeSetThreadCodexPlan, type OriginalSessionQuestion,
 } from './_internal/agents-thread-write'
 import {
-  closeThreadBrowserImpl, closeThreadTerminalImpl, deleteThreadEnvVarImpl, getReferencePreviewImpl,
+  closeThreadReviewSession, deleteThreadEnvVarImpl, getReferencePreviewImpl,
   getThreadCommandsImpl, getThreadContinuationModelsImpl, getThreadGitHistoryImpl, getThreadGitStatusImpl,
   getThreadGitTurnDiffImpl, getThreadGitTurnsImpl, getThreadNameImpl, getThreadReplyVersionsImpl,
   listThreadEnvVarsImpl, listThreadGitCheckpointsImpl, listThreadReviewSessionsImpl, openThreadBrowserImpl,
@@ -118,7 +118,7 @@ async function readOwnerChainRunIds(issueId: string | null, runId: string) {
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   if (row.userId !== user.id) return null
   const chain = await readRunChain(pool, row.userId, row.id)
-  return { row, user, runIds: chain ? chain.attempts.map(attempt => attempt.runId) : [row.id] }
+  return { row, user, chain, runIds: chain?.attempts.map(attempt => attempt.runId) ?? [row.id] }
 }
 
 async function readIssueThreads(issueId: string) {
@@ -246,10 +246,9 @@ export async function sendIssueThreadMessage(input: SendIssueThreadMessageInput)
 export async function getReferencePreview(input: { issueId: string | null; runId: string; references: import('@/lib/thread-references-server').ThreadReference[] }) { return getReferencePreviewImpl(input) }
 export async function btwIssueThreadMessage(input: { issueId: string | null; runId: string; text: string; fromMessageId?: string | null }) { return executeBtwThreadMessage(assertHumanWritableThread, readChain, input) }
 export async function getThreadContextStats(input: { issueId: string | null; runId: string }) {
-  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
-  const chain = await readRunChain(pool, user.id, row.id)
-  return { usage: await readContextUsage(chain?.attempts.map(a => a.runId) ?? [row.id], chain?.rootRunId ?? row.id, chain?.latestRunId ?? row.id) }
+  const owned = await readOwnerChainRunIds(input.issueId, input.runId)
+  if (!owned) throw new ActionFailureError('runNotFound')
+  return { usage: await readContextUsage(owned.runIds, owned.chain?.rootRunId ?? owned.row.id, owned.chain?.latestRunId ?? owned.row.id) }
 }
 export async function compactThread(input: { issueId: string | null; runId: string; instructions?: string }) { return executeCompactThread(assertHumanWritableThread, input) }
 export async function getThreadCommands(input: { issueId: string | null; runId: string }) { return getThreadCommandsImpl(input) }
@@ -326,9 +325,9 @@ export async function getThreadName(runId: string): Promise<string | null> { ret
 
 export async function listThreadReviewSessions(issueId: string | null, runId: string) { return withDatabaseOperation('/actions/threads/review-sessions', () => listThreadReviewSessionsImpl(issueId, runId)) }
 export async function openThreadTerminal(issueId: string | null, runId: string, input?: { name?: string }) { return withDatabaseOperation('/actions/threads/terminal/open', () => openThreadTerminalImpl(issueId, runId, input)) }
-export async function closeThreadTerminal(issueId: string | null, runId: string, input: { id: string; name?: string }) { return withDatabaseOperation('/actions/threads/terminal/close', () => closeThreadTerminalImpl(issueId, runId, input)) }
+export async function closeThreadTerminal(issueId: string | null, runId: string, input: { id: string; name?: string }) { return withDatabaseOperation('/actions/threads/terminal/close', () => closeThreadReviewSession(issueId, runId, 'terminal', input)) }
 export async function openThreadBrowser(issueId: string | null, runId: string, input?: { port?: number }) { return withDatabaseOperation('/actions/threads/browser/open', () => openThreadBrowserImpl(issueId, runId, input)) }
-export async function closeThreadBrowser(issueId: string | null, runId: string, input: { id: string }) { return withDatabaseOperation('/actions/threads/browser/close', () => closeThreadBrowserImpl(issueId, runId, input)) }
+export async function closeThreadBrowser(issueId: string | null, runId: string, input: { id: string }) { return withDatabaseOperation('/actions/threads/browser/close', () => closeThreadReviewSession(issueId, runId, 'preview', input)) }
 
 export async function listThreadUploads(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/uploads', async () => { const owned = await readOwnerChainRunIds(issueId, runId); return owned ? (await import('@/lib/thread-workspace')).listThreadUploads(pool, owned.user.id, owned.runIds.slice(-THREAD_PULL_PAGE_SIZE)) : null })
