@@ -48,7 +48,7 @@ export class WebServerDirectory {
   private snapshot: { version: number; account: WebServerAccount | null; expiredServer: string | null } = { version: 0, account: null, expiredServer: null }
   readonly app: URL
 
-  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; now?: () => number; onChange?: () => Promise<void> | void }) {
+  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; startOnSite?: boolean; now?: () => number; onChange?: () => Promise<void> | void }) {
     const app = canonicalWebServer(options.appUrl)
     if (!app) throw new WebConnectionError('web_connection_app_invalid')
     this.app = new URL(app)
@@ -70,12 +70,18 @@ export class WebServerDirectory {
         if (!this.validCredential(credential) || this.conflicts(credential.server, credential.user.id)) continue
         this.credentials.set(this.key(credential.server, credential.user.id), credential)
       }
-      if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
+      // Select the site before any request. Keep accounts, preferences and
+      // drafts intact: this new document has no previous view to retire.
+      if (this.options.startOnSite && (sessions?.active || sessions?.expiredServer)) this.persistSession()
+      else if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
       else if (sessions?.version === 1 && this.servers.has(sessions.expiredServer)) this.expiredServer = sessions.expiredServer
     } catch { /* A malformed directory cannot select an origin or invent authority. */ }
   }
   private persist() {
     try { this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()], cloudUsers: [...this.cloudUsers] })) } catch { /* Memory remains usable when storage is unavailable. */ }
+    this.persistSession()
+  }
+  private persistSession() {
     try {
       if (this.credentials.size || this.expiredServer) this.options.sessionStorage?.setItem(sessionKey, JSON.stringify({ version: 1, credentials: [...this.credentials.values()], active: this.activeId, expiredServer: this.expiredServer }))
       else this.options.sessionStorage?.removeItem(sessionKey)
@@ -241,15 +247,22 @@ export class WebServerDirectory {
       for (const name of ['authorization', 'cookie', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
       return this.options.fetch(new Request(source, { headers, credentials: 'omit', redirect: 'error' }))
     }
-    if (!account) {
+    // Share tokens belong to the link origin. Restricted artifacts additionally
+    // need this site's viewer cookie, never the selected server's bearer.
+    const siteShare = localApi && (init?.method ?? (input instanceof Request ? input.method : 'GET')) === 'GET'
+      && /^\/api\/(?:artifacts\/shared\/mks_[\w-]{1,124}(?:\/frame)?|threads\/shared\/mkt_[\w-]{32})$/.test(url.pathname.slice(localBase.length))
+    if (!account || siteShare) {
       if (!localApi || url.pathname.startsWith(`${localBase}/api/auth/`)) return this.options.fetch(input, init)
-      if (this.expiredServer) {
+      if (this.expiredServer && !siteShare) {
         const refusal = Response.json({ error: 'web_auth_session_expired' }, { status: 401, headers: { 'cache-control': 'no-store' } })
         this.responseVersions.set(refusal, { account: this.generation, workspace: this.workspaceGeneration })
         return refusal
       }
       const source = new Request(input instanceof Request ? input : url, init), version = this.generation, workspace = this.workspaceGeneration
-      const response = await this.options.fetch(new Request(source, { signal: AbortSignal.any([source.signal, this.requests.signal]) }))
+      const response = await this.options.fetch(new Request(source, {
+        signal: AbortSignal.any([source.signal, this.requests.signal]),
+        ...(siteShare && { credentials: 'same-origin', redirect: 'error' }),
+      }))
       if (version !== this.generation) { await response.body?.cancel(); throw new WebConnectionError('web_connection_session_changed') }
       this.responseVersions.set(response, { account: version, workspace })
       return response
