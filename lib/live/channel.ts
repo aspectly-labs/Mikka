@@ -40,7 +40,7 @@ export type LiveSubscriptionOptions = {
 }
 export type LiveSubscription = (() => void) & { update(options: LiveSubscriptionOptions): void }
 /** Shared reads cover every known revision; only fully versioned pushes may reuse a completed result. */
-export type LiveRefresh = (key: string, requiredRevisions?: Readonly<LiveRevisions>, reuseCompleted?: boolean, after?: number) => unknown
+type LiveRefresh = (key: string, requiredRevisions?: Readonly<LiveRevisions>, reuseCompleted?: boolean, after?: number) => unknown
 type Subscription = { kind: LiveKind; id: string; keys: readonly string[]; refresh: LiveRefresh; minIntervalMs: number; deadlineAt: number | null; deadlineKey: string | null; deadlineObservation: number | null; timer: string; revisions: Map<string, number>; presence: PresenceProof | null | undefined }
 type PresenceWatch = { id: string; proof: PresenceProof; coveredUntil: number | null; unavailable: boolean }
 /** An unversioned event always reads, while retaining any known revisions merged into that read. */

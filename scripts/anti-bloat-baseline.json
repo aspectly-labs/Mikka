@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2407,
-    "totalProductionLines": 230067
+    "filesScanned": 2400,
+    "totalProductionLines": 229184
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -180,7 +180,7 @@
     "lib/cloud-services/store.ts": 1,
     "lib/cloud-services/transport.ts": 1,
     "lib/cloud-template-models.ts": 2,
-    "lib/code-review/client.ts": 4,
+    "lib/code-review/client.ts": 1,
     "lib/coding-workspace/diff/github-api.ts": 2,
     "lib/coding-workspace/diff/github-write.ts": 2,
     "lib/coding-workspace/diff/patch.ts": 1,
@@ -239,7 +239,6 @@
     "lib/github/fixtures/github-credentials-0.0.310.mjs": 2,
     "lib/governance/resource-policy.ts": 1,
     "lib/governance/service-identity-client.ts": 1,
-    "lib/inbox/client.ts": 1,
     "lib/infisical-auth-diagnostics.ts": 1,
     "lib/infisical-workload.ts": 2,
     "lib/interop/http.ts": 2,
@@ -416,7 +415,6 @@
     "lib/live/channel.ts": 4,
     "lib/live/home-scope-proof.ts": 1,
     "lib/live/notify.ts": 3,
-    "lib/live/tab-share.ts": 2,
     "lib/live/telemetry.ts": 1,
     "lib/model-api-keys.ts": 1,
     "lib/model-order-candidates.ts": 1,
