@@ -2,7 +2,7 @@ import 'server-only'
 import type { PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
-import { auditDatabases, connectAuditDatabases, requireAuditAdmin } from './database'
+import { auditDatabases, withAuditDatabases, requireAuditAdmin } from './database'
 import { recordAudit } from './record'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { AUDIT_RETENTION_DUE_WORKSPACES_SQL } from '@/lib/audit-retention-due'
@@ -23,20 +23,19 @@ export async function readAuditRetention(actorId: string, workspaceId: string, d
 /** An explicit admin choice, never a default retention policy. Configuration and its audit share the main transaction. */
 export async function configureAuditRetention(actorId: string, workspaceId: string, input: AuditRetentionInput, database = auditDatabases()): Promise<Policy> {
   const value = auditRetentionInput.parse(input)
-  const { ws, app } = await connectAuditDatabases(database)
-  try {
-    await ws.query('BEGIN'); const actor = await requireAuditAdmin(ws, actorId, workspaceId)
+  const policy = await withAuditDatabases(database, async (ws, app) => {
+    const actor = await requireAuditAdmin(ws, actorId, workspaceId)
     await app.query('BEGIN')
     const policy = (await app.query<Policy>(`INSERT INTO workspace_audit_retention("workspaceId","retentionDays","legalHold","configuredBy") VALUES($1,$2,$3,$4)
       ON CONFLICT("workspaceId") DO UPDATE SET "retentionDays"=excluded."retentionDays","legalHold"=excluded."legalHold","configuredBy"=excluded."configuredBy",revision=workspace_audit_retention.revision+1,"updatedAt"=now()
       RETURNING "retentionDays","legalHold",revision,"updatedAt"`, [workspaceId, value.retentionDays, value.legalHold, actorId])).rows[0]
     await recordAudit(drizzle(app), { workspaceId, actor: { type: 'user', id: actorId, name: actor.name }, action: 'audit.retention_changed', metadata: value })
-    await app.query('COMMIT'); await ws.query('COMMIT')
-    // A new period can make events due now (#1371).
-    armDueTimerSoon('audit-retention')
+    await app.query('COMMIT')
     return policy
-  } catch (error) { await Promise.allSettled([app.query('ROLLBACK'), ws.query('ROLLBACK')]); throw error }
-  finally { app.release(); ws.release() }
+  })
+  // A new period can make events due now (#1371).
+  armDueTimerSoon('audit-retention')
+  return policy
 }
 
 /**
@@ -51,9 +50,7 @@ const DELETED_WORKSPACE_RETENTION_DAYS = 90
 
 /** Explicitly configured event expiry, and a deleted workspace's expiry. Active export receipts and a legal hold block deletion. */
 export async function applyAuditRetention(workspaceId: string, now = new Date(), database = auditDatabases()) {
-  const { ws, app } = await connectAuditDatabases(database)
-  try {
-    await ws.query('BEGIN')
+  return withAuditDatabases(database, async (ws, app) => {
     // Export creation holds the shared version of this lock until its separate receipt commits.
     await ws.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`mikka-audit-retention:${workspaceId}`])
     await app.query('BEGIN')
@@ -61,18 +58,17 @@ export async function applyAuditRetention(workspaceId: string, now = new Date(),
     const deletion = (await app.query<{ deletedAt: Date }>('SELECT "deletedAt" FROM workspace_deletions WHERE id=$1 FOR UPDATE', [workspaceId])).rows[0]
     if (deletion) {
       const result = await expireDeletedWorkspace(app, ws, workspaceId, policy ?? retained, deletion.deletedAt, now)
-      await app.query('COMMIT'); await ws.query('COMMIT'); return result
+      await app.query('COMMIT'); return result
     }
     let skipped: 'retain' | 'legal_hold' | 'active_export' | null = !policy || policy.retentionDays === null ? 'retain' : policy.legalHold ? 'legal_hold' : null
     if (!skipped && (await ws.query('SELECT 1 FROM workspace_audit_exports WHERE "workspaceId"=$1 AND "expiresAt">$2 LIMIT 1', [workspaceId, now])).rowCount) skipped = 'active_export'
-    if (skipped) { await app.query('COMMIT'); await ws.query('COMMIT'); return { deleted: 0, skipped } }
+    if (skipped) { await app.query('COMMIT'); return { deleted: 0, skipped } }
     const cutoff = new Date(now.getTime() - policy.retentionDays! * 86_400_000)
     const removed = await app.query('DELETE FROM workspace_audit_events WHERE "workspaceId"=$1 AND "createdAt"<$2', [workspaceId, cutoff])
     const deleted = removed.rowCount ?? 0
     if (deleted) await recordAudit(drizzle(app), { workspaceId, actor: { type: 'system' }, action: 'audit.retention_applied', metadata: { retentionDays: policy.retentionDays!, count: deleted } })
-    await app.query('COMMIT'); await ws.query('COMMIT'); return { deleted, skipped: null }
-  } catch (error) { await Promise.allSettled([app.query('ROLLBACK'), ws.query('ROLLBACK')]); throw error }
-  finally { app.release(); ws.release() }
+    await app.query('COMMIT'); return { deleted, skipped: null }
+  })
 }
 /** In applyAuditRetention's transactions. Nothing is logged into a deleted workspace: nobody can read it. Its policy and deletion record go with its last event. */
 async function expireDeletedWorkspace(app: PoolClient, ws: PoolClient, workspaceId: string, policy: Policy, deletedAt: Date, now: Date) {
