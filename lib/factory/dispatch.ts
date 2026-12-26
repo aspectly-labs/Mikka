@@ -23,6 +23,7 @@ export type FactoryQueueContext = {
   readOnly?: boolean
   allowGitHubWrite?: boolean
   factoryExecution?: FactoryExecutionEnvelope
+  previousRunId?: string
   questionOriginRunId?: string
   questionHistoryRunId?: string
   /** Locked source binding only. A repository switch needs a fresh checkout snapshot. */
@@ -44,6 +45,7 @@ function taskExecutionAuthority(task: FactoryTask) {
 }
 /** Installed by the owning consumer; no model may select a callback or gate. */
 export interface FactoryDispatchAdapters {
+  previousRunId?: string;
   lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput) => Promise<void>;
   configure: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void | { preservePrompt?: true; reviewConfig?: CodeReviewConfiguration }>>>;
   replay?: Partial<Record<FactoryStage, (tx: PoolClient, task: FactoryTask, runId: string) => Promise<void>>>;
@@ -126,7 +128,7 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       const configure = adapters.configure[task.stage];
       if (!configure) fail('factoryDispatchAdapterRequired');
       const authority = taskExecutionAuthority(task);
-      const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,outcome:authority.outcome,readOnly:authority.readOnly,allowGitHubWrite:authority.allowGitHubWrite,...(authority.envelope ? {factoryExecution:authority.envelope} : {}),...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
+      const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,outcome:authority.outcome,readOnly:authority.readOnly,allowGitHubWrite:authority.allowGitHubWrite,...(authority.envelope ? {factoryExecution:authority.envelope} : {}),...(adapters.previousRunId ? {previousRunId:adapters.previousRunId} : {}),...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
       await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify({ requestEpoch: task.sourceEventId })]);
       const configured = await configure(tx,task,queued.runId);
       const handoff = await persistFactoryHandoff(tx, task);

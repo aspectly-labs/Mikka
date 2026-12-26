@@ -15,6 +15,7 @@ import { FactoryError } from './contract'
 import { EXECUTION_ROUTE_VERSION } from './execution-route'
 import { readFactoryExecutionView } from './execution-view'
 import { handleFactoryTaskView } from './http'
+import { measured } from '../../tests/helpers/read-metrics'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { isE2eTarget, E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
@@ -88,7 +89,13 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     const workspaceId = (await pool.query('SELECT "workspaceId" FROM issues WHERE id=$1', [task.issueId])).rows[0].workspaceId
     const thread = await createThread(drizzle(pool), { workspaceId, ownerId: 'owner', issueId: task.issueId })
     await pool.query('UPDATE agent_runs SET "workspaceId"=$2,thread_id=$3 WHERE id=$1', [result.runId, workspaceId, thread.id])
-    const [bound] = (await readFactoryExecutionView(pool, store, 'owner', task.id)).executions
+    const pullUrl = 'https://github.com/o/r/pull/7'
+    await pool.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
+      VALUES ($1,'owner',$2,'https://github.com/o/r','o/r','published',$3)`, [result.runId, task.issueId, { url: pullUrl }])
+    const projection = await measured(() => readFactoryExecutionView(pool, store, 'owner', task.id))
+    const [bound] = projection.value.executions
+    assert.equal(projection.statements, 7, 'authorized snapshot with one attempt projection')
+    assert.deepEqual(bound.artifacts, [{ kind: 'pull_request', ref: pullUrl }])
     assert.equal(bound.threadId, result.runId)
     assert.equal(bound.persistentThreadId, thread.id)
     assert.equal(execution.routeSource, 'recorded')
