@@ -1,0 +1,37 @@
+Sat Dec 26 11:23:57 UTC 2026
+dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac
+a7ccaddb93fe4081e2ea1f3b29485545165bc94a
+a40b36977ccb7a92cc0feeddd56e6f82155a1066fe7e322a200a6afe69b70a8c  evidence.mjs
+af357ebb71230aba2cdcc6c8bd74632d72045586ce0ac383d4cc0cd4a6afd00b  run-evidence.mjs
+PG17 isolated, mail disabled
+pre-confirmation task reads and workspace switches 0 0
+HTTP POST workspace.switchWorkspace 200
+HTTP GET inbox 200
+task result issue doc 1 object
+task and confirmed reads, switches 94fc21b3-d4f9-4847-ba2c-ea621f2dbd0a 1 1
+member confirms correct workspace before first task read
+same target via list and server link, close clears selection
+task result issue doc 1 object
+HTTP GET inbox 200
+run, persistent thread, mapping and history count b1f2a919-4448-4d75-9a99-49bb35dc2dc3 786f37e2-a40e-476d-a4b7-43f3ab19baf4 1 1
+linked run resolved to persistent thread; one mapping, one history
+HTTP GET inbox 200
+file 1063e739-86a8-4d4e-b040-436a79139745
+linked file title and real markdown content opened and closed
+initial balance {"verified":false,"free":0,"plan":0,"purchased":0}
+HTTP GET inbox 200
+cancelled return balance {"verified":false,"free":0,"plan":0,"purchased":0}
+bot chat after hosted cancellation
+HTTP GET inbox 200
+hosted return with success status also points to issuing bot
+success return balance {"verified":false,"free":0,"plan":0,"purchased":0}
+The active browser workspace matches the confirmed workspace.
+existing peer workspace, unchanged prior workspace, new reads and switches [workspace] [workspace] 0 0
+non-member link cannot switch or read
+PASS
+remaining fixture users, workspaces and issues 0
+model fixture requests 1
+status 0
+dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac
+a7ccaddb93fe4081e2ea1f3b29485545165bc94a
+Sat Dec 26 11:24:13 UTC 2026

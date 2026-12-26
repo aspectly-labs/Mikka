@@ -1,0 +1,35 @@
+Sat Dec 26 11:30:30 UTC 2026
+dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac
+a7ccaddb93fe4081e2ea1f3b29485545165bc94a
+55aab3b99b349facce44f6b2495b55bd2b72c1e1
+392bb3f0b896d2acb60bace2441e451adc52153d9afa8561d773394385c52f5c  team-workspace.mjs
+d88570addfaadad3129e965d8bf520a9de50dd77a4096cb6c48058e8c4a6e051  service-verify-c.mjs
+2026-12-26T11:30:31.291Z checkout dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac a7ccaddb93fe4081e2ea1f3b29485545165bc94a PG 170011 w10_pair8_e2e env a9a9ac0f-f7e1-4ba4-8218-9957dd7050ae run paired-web-810a4f89-e8a6-430a-b632-33ce5ec309a9
+2026-12-26T11:30:43.391Z lease 5b720ea7-23d1-4962-b241-f9951fca41bd generation 1 roles owner peer
+2026-12-26T11:30:43.470Z peer /mikka/api/workspace 200 trace 8c62bfa9aa739138b42cb78d6d3b1cc8
+2026-12-26T11:30:43.552Z owner /mikka/api/workspace 200 trace 2f73cc4e2b30f36ad3e5aae015fa27b3
+2026-12-26T11:30:43.593Z owner /mikka/api/workspace 200 trace 57c5697d55e610ee1c382239abd9b70f
+2026-12-26T11:30:43.672Z owner workspace.createWorkspace 200 trace 9f659cf27cb4d405a13637f75ad79a50
+2026-12-26T11:30:43.885Z owner workspace.switchWorkspace 200 trace de701feaec0648e1068122b962f1755c
+2026-12-26T11:30:43.983Z owner /mikka/api/workspace 200 trace 2d3dfbdb41c12c43628a61af5605ab33
+2026-12-26T11:30:44.025Z owner /mikka/api/auth/get-session 200 trace 80b567a20755c761896f23de1ffe4cc3
+2026-12-26T11:30:44.057Z owner /mikka/api/workspace 200 trace 2fb069f72754d98f4724567fff109b5a
+2026-12-26T11:30:44.057Z team selected via normal API [temporary team]
+2026-12-26T11:30:44.171Z owner issues.getIssue 200 trace 5cc2b0269468247a9a0b3b8f80269f46
+2026-12-26T11:30:44.291Z owner issues.saveIssue 200 trace 78a74c5cddb2d0de4b84abdfb3ead10a
+2026-12-26T11:30:44.404Z owner issues.getIssue 200 trace b9e73fe709f68ac048a344bb5320b77c
+2026-12-26T11:30:44.405Z reserved task, revisions before and after save at owner HTTP + PG readback 56739d83-9f34-488d-9756-021537a65b59 1 2
+2026-12-26T11:30:44.448Z peer workspace.switchWorkspace 200 trace 23f222426fa0bd7ee9ded18223fce7a9
+2026-12-26T11:30:44.509Z peer /mikka/api/workspace 200 trace 99309250b10dc3bf690a7b36d7e63692
+2026-12-26T11:30:44.923Z owner issues.getIssue 200 trace 5d79055d0d4ca376e86fb07593494636
+2026-12-26T11:30:44.924Z peer refusal workspaceAccessDenied prior and current workspace IDs match, owner task unchanged
+2026-12-26T11:30:45.106Z owner workspace.switchWorkspace 200 trace d25ca0f9f8a07785fdaafc0a48f634a1
+2026-12-26T11:30:46.882Z owner workspace-settings.deleteWorkspace 200 trace f35e9342d06bdb3f6f0de2be57f3f5a9
+2026-12-26T11:30:46.972Z owner /mikka/api/workspace 200 trace 212adf60d8ba5a069dd1b821f9bbea79
+2026-12-26T11:30:46.974Z team and task remaining 0
+2026-12-26T11:30:46.988Z pool recorded retained task audit
+2026-12-26T11:30:55.191Z lease state released
+2026-12-26T11:30:55.191Z PASS
+status 0
+55aab3b99b349facce44f6b2495b55bd2b72c1e1
+Sat Dec 26 11:30:55 UTC 2026

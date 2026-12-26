@@ -1,0 +1,144 @@
+{
+  "smoke": {
+    "revision": "dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac",
+    "environmentId": "local-01e16e40-65f2-4e51-92f6-4ac0d68ee006",
+    "startedAt": "2026-12-26T11:24:31.763Z",
+    "finishedAt": "2026-12-26T11:25:17.960Z",
+    "result": "passed",
+    "checks": [
+      {
+        "name": "packaged local origin and isolated renderer",
+        "result": "passed"
+      },
+      {
+        "name": "local document CSP blocks external renderer fetches",
+        "result": "passed"
+      },
+      {
+        "name": "server choice: probe states, probed-only selection, the signed-out page follows the chosen server and returns",
+        "result": "passed"
+      },
+      {
+        "name": "system browser shows the signed-in account, then loopback and single-use PKCE session handoff",
+        "result": "passed"
+      },
+      {
+        "name": "the callback page opens the Dev build's own app link",
+        "result": "passed"
+      },
+      {
+        "name": "no browser session credential in renderer-accessible state",
+        "result": "passed"
+      },
+      {
+        "name": "native badge, payload validation, device and quota bridge",
+        "result": "passed"
+      },
+      {
+        "name": "settings deep link and shared devices page",
+        "result": "passed"
+      },
+      {
+        "name": "sign-out clears the main-owned session",
+        "result": "passed"
+      }
+    ],
+    "cleanupStages": [
+      {
+        "stage": "browser-close",
+        "result": "passed"
+      },
+      {
+        "stage": "electron-close",
+        "result": "passed"
+      },
+      {
+        "stage": "daemon-drain",
+        "result": "passed"
+      },
+      {
+        "stage": "native-resources",
+        "result": "passed"
+      },
+      {
+        "stage": "workspace-generated-name",
+        "result": "passed"
+      },
+      {
+        "stage": "lease-release",
+        "result": "passed"
+      }
+    ],
+    "leaseState": "released",
+    "exitCode": 0
+  },
+  "lifecycle": {
+    "revision": "dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac",
+    "environmentId": "local-01e16e40-65f2-4e51-92f6-4ac0d68ee006",
+    "startedAt": "2026-12-26T11:25:30.671Z",
+    "finishedAt": "2026-12-26T11:28:01.230Z",
+    "result": "passed",
+    "checks": [
+      {
+        "name": "one leased account, ordinary native PKCE and hosted cookie profiles select the same real workspace",
+        "result": "passed"
+      },
+      {
+        "name": "at least five paired fresh-process launches reach the same usable seeded chat",
+        "result": "passed"
+      },
+      {
+        "name": "two leased browser identities remain private in main and the real account/workspace menu switches back to the retained owner",
+        "result": "passed"
+      },
+      {
+        "name": "real sandboxed frame has no IPC/Node or parent access, and its API request never reaches the main bearer transport",
+        "result": "passed"
+      },
+      {
+        "name": "actual main HTTP transport outage preserves the loaded conversation and unsent draft; online notification recovers",
+        "result": "passed"
+      },
+      {
+        "name": "native notification click follows the preload bridge to the requested persistent thread and task",
+        "result": "passed"
+      },
+      {
+        "name": "native dialog result traverses real IPC and main validates the selected Git repository and cancellation",
+        "result": "passed"
+      },
+      {
+        "name": "fresh-process offline launch serves installed assets and a meaningful local offline screen, then recovers without a reload",
+        "result": "passed"
+      }
+    ],
+    "cleanupStages": [
+      {
+        "stage": "browser-close",
+        "result": "passed"
+      },
+      {
+        "stage": "daemon-drain",
+        "result": "passed"
+      },
+      {
+        "stage": "native-resources",
+        "result": "passed"
+      },
+      {
+        "stage": "fixtures",
+        "result": "passed"
+      },
+      {
+        "stage": "workspace-generated-name",
+        "result": "passed"
+      },
+      {
+        "stage": "lease-release",
+        "result": "passed"
+      }
+    ],
+    "leaseState": "released",
+    "exitCode": 0
+  }
+}

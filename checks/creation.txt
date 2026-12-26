@@ -1,0 +1,18 @@
+Sat Dec 26 11:30:29 UTC 2026
+dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac
+a7ccaddb93fe4081e2ea1f3b29485545165bc94a
+7453cbe21bf1a95e00f170e0079d38610e434378bc8ca72e7a4688deff07412d  create9.mjs
+758dbc88c03132e1b7619a202f7d873717b61c422520f6389a75c3f9bd0ca95b  run-create9.mjs
+PG17 isolated, mail disabled
+issues.createTaskOnly HTTP 200 trace 1085e790e4fb4b3dae0578f612d04aec
+issues.createTaskOnly HTTP 200 trace a6876a7f05104fe48aa229d616bf5109
+task result issue doc 1 object
+issues.getIssue HTTP 200 trace e140b4e7d10f49f9b32a25529edf122f
+owner isolated workspace, request, created task, replay, matching HTTP + PG revision, runs and matching rows [temporary team] b6cb9f1f-8cda-4d0a-88fa-23e4a920e3a4 314db2fd-6082-4fce-a6ea-f40437bc60ad 314db2fd-6082-4fce-a6ea-f40437bc60ad 1 0 1
+PASS
+remaining fixture users, workspaces and issues 0
+model fixture requests 0
+status 0
+dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac
+a7ccaddb93fe4081e2ea1f3b29485545165bc94a
+Sat Dec 26 11:31:08 UTC 2026

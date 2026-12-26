@@ -1,0 +1,26 @@
+{
+  "revision": "dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac",
+  "overlaySha": "a7ccaddb93fe4081e2ea1f3b29485545165bc94a",
+  "electron": {
+    "overlaySha": "a7ccaddb93fe4081e2ea1f3b29485545165bc94a"
+  },
+  "served": [
+    {
+      "port": 3130,
+      "build": "dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac",
+      "pin": "a7ccaddb93fe4081e2ea1f3b29485545165bc94a"
+    },
+    {
+      "port": 3131,
+      "build": "dfcdb560bd20f9afa7bd8c36232c02fd1e7683ac",
+      "pin": "a7ccaddb93fe4081e2ea1f3b29485545165bc94a"
+    }
+  ],
+  "buildExit": 0,
+  "smoke": {
+    "result": "passed",
+    "startedAt": "2026-12-26T11:24:31.763Z",
+    "finishedAt": "2026-12-26T11:25:17.960Z",
+    "exit_code": 0
+  }
+}
