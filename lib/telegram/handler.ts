@@ -21,9 +21,8 @@ import { userActor } from '@/lib/activity-actor'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
 import { resolveTaskIdentifierAlias } from '@/lib/task-identity-store'
-import { numberedIssueTeamScope } from '@/lib/issue-team-access'
+import { permittedTeamIssueIds } from '@/lib/issue-team-access'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
-import { isIssueTeamAccessAllowed } from '@/lib/issue-team-access-policy'
 import { parseTelegramCommand } from './commands'
 import { isPostgresUniqueViolation } from './unique-violation'
 
@@ -137,14 +136,6 @@ const issueColumns = { id: issues.id, userId: issues.userId, scope: issues.scope
 // Match readIssueMetadata's legacy fallback even when the newer JSON key is
 // explicitly null. This predicate also guards the atomic /link write below.
 const liveMetadata = sql`coalesce(nullif(${issues.content}->'attrs'->'mikka', 'null'::jsonb), ${issues.content}->'attrs'->'orvilo')->>'deletedAt' is null`
-
-async function permittedTeamIssueIds(userId: string, issueIds: string[]) {
-  const scope = await numberedIssueTeamScope(userId, issueIds, { withWorkspaceMembership: true })
-  const linked = new Set(scope.links.map(link => link.issueId))
-  // This explicit mode preserves issueTeamAccess's workspace membership rule.
-  const allowed = scope.workspaceMemberAllowed!
-  return new Set(issueIds.filter(id => isIssueTeamAccessAllowed({ linked: linked.has(id), allowed: allowed.has(id) })))
-}
 
 async function findAccessibleIssues(tx: Transaction, userId: string, workspaceId: string, match?: { id: string }) {
   const rows = await tx.select(issueColumns).from(issues)

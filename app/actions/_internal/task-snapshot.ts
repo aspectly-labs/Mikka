@@ -75,8 +75,7 @@ async function resolveFilterPredicates(args: {
   if (teamId) {
     const team = teams.find(team => team.id === teamId && team.workspaceId === workspaceId)
     if (!team) throw new ActionFailureError('teamNotFound')
-    const links = await issueTeamScope(userId, [], { teams: [team] })
-    inTeam = inArray(issues.id, links.map(link => link.issueId))
+    inTeam = inArray(issues.id, await issueTeamScope(team))
   }
   // A relation belongs to the originator's tree. A retained parent UUID does
   // not grant access after the parent is deleted, moved or made private.

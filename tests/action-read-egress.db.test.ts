@@ -300,12 +300,12 @@ test('task thread lists retain exact titles, summaries and privacy while details
 
 test('team link reads page through all authorized pairs and retain explicit-id scope checks', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
-  const { issueTeamScope } = await import('../lib/issue-team-access')
+  const { issueTeamScope, issueTeamAccess } = await import('../lib/issue-team-access')
+  const { accessibleTeamScopes } = await import('../lib/team-access')
   const owner = 'action-links-' + randomUUID()
   const workspace = randomUUID(), otherWorkspace = randomUUID(), team = randomUUID(), foreignTeam = randomUUID()
   const ids = Array.from({ length: 260 }, () => randomUUID()).sort()
   const wrongPair = randomUUID(), foreign = randomUUID()
-  const allowed = [{ id: team, workspaceId: workspace }]
   try {
     await pool.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$2,true,now(),now())', [owner, owner + '@example.invalid'])
     await pool.query('INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$3,\'Read scope\'),($2,$3,\'Other scope\')', [workspace, otherWorkspace, owner])
@@ -317,24 +317,21 @@ test('team link reads page through all authorized pairs and retain explicit-id s
     // boundary. Keep the foreign but internally consistent link for explicit
     // token-scope reads; do not disable the production guard to seed corruption.
     await assert.rejects(pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [wrongPair, team, otherWorkspace, owner]), { code: '23514', message: 'workspaceAccessDenied' })
-    const sampleIds = ids.slice(0, 110)
-    const baseline = await measured(() => pool.query({ text: 'SELECT "issueId","teamId","workspaceId" FROM mikka_team_issues WHERE "issueId"=ANY($1::uuid[]) ORDER BY "issueId"', values: [sampleIds], rowMode: 'array' }))
-    const sample = await measured(() => issueTeamScope(owner, [], { onlyIssueIds: sampleIds, teams: allowed }))
-    assert.equal(sample.value.length, 110)
-    t.diagnostic(JSON.stringify({ read: 'team-links-110', beforeResultBytes: baseline.reads[0].bytes, afterResultBytes: sample.reads.reduce((sum, read) => sum + read.bytes, 0) }))
-    const all = await measured(() => issueTeamScope(owner))
-    assert.deepEqual(all.value.map(row => row.issueId).sort(), ids)
-    assert.ok(all.value.every(row => row.teamId === team && row.workspaceId === workspace))
+    const allowed = await accessibleTeamScopes(owner)
+    assert.deepEqual(allowed, [{ id: team, workspaceId: workspace }])
+    const all = await measured(() => issueTeamScope(allowed[0]))
+    assert.deepEqual(all.value, ids)
     const pages = all.reads.filter(read => read.fields.includes('issueId'))
     t.diagnostic(JSON.stringify({ read: 'team-links-paged', pages: pages.map(page => ({ rows: page.rows, bytes: page.bytes, fields: page.fields })) }))
     assert.ok(pages.length >= 3 && pages.every(page => page.rows <= 128), 'every page is bounded and later pages are not lost')
-    assert.ok(pages.every(page => !page.fields.includes('workspaceId')), 'authorized workspace is reconstructed from the same-operation pair')
-    assert.deepEqual(await issueTeamScope(owner, [], { onlyIssueIds: [], teams: allowed }), [])
-    const explicit = await issueTeamScope(owner, [foreign, wrongPair], { onlyIssueIds: [foreign, wrongPair], teams: allowed })
-    assert.equal(explicit.find(row => row.issueId === foreign)?.workspaceId, otherWorkspace, 'explicit IDs preserve other-workspace links for token checks')
-    assert.equal(explicit.find(row => row.issueId === wrongPair), undefined, 'a rejected malformed relation is never materialized by an explicit-id read')
+    assert.ok(pages.every(page => page.fields.length === 1), 'only task IDs cross the wire')
+    assert.deepEqual(await issueTeamScope({ id: team, workspaceId: otherWorkspace }), [])
+    const explicit = await issueTeamAccess(foreign, owner)
+    assert.equal(explicit.workspaceId, otherWorkspace, 'explicit IDs preserve other-workspace links for token checks')
+    assert.equal(explicit.allowed, false)
+    assert.equal((await issueTeamAccess(wrongPair, owner)).linked, false, 'a rejected malformed relation is never materialized by an explicit-id read')
     await pool.query('UPDATE mikka_workspace_members SET status=\'removed\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspace, owner])
-    assert.deepEqual(await issueTeamScope(owner), [], 'membership is re-read on the next operation')
+    assert.deepEqual(await accessibleTeamScopes(owner), [], 'membership is re-read on the next operation')
   } finally {
     await pool.query('DELETE FROM mikka_team_issues WHERE "teamId"=ANY($1::uuid[])', [[team, foreignTeam]])
     await pool.query('DELETE FROM mikka_teams WHERE id=ANY($1::uuid[])', [[team, foreignTeam]])
@@ -646,9 +643,10 @@ test('task-run visibility skips unused team metadata without weakening fresh wor
 
     await t.test('the visibility predicate does not depend on two pages of team metadata', async () => {
       const { issueTeamScope } = await import('../lib/issue-team-access')
+      const { accessibleTeamScopes } = await import('../lib/team-access')
       const { issueVisibilityPredicate } = await import('../lib/issue-visibility-policy')
       const before = await measured(() => asSelected(selected, async () => ({
-        links: await issueTeamScope(owner), workspaceIds: [selected], predicate: issueVisibilityPredicate(owner, [selected]),
+        links: await issueTeamScope((await accessibleTeamScopes(owner))[0]), workspaceIds: [selected], predicate: issueVisibilityPredicate(owner, [selected]),
       })))
       const after = await measured(() => asSelected(selected, () => issueVisibility({ id: owner }, false, selected)))
       assert.equal(before.value.links.length, 129)
