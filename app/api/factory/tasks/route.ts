@@ -1,7 +1,6 @@
 import { factoryWorkspaceReader } from '@/lib/factory/workspace-reader';
 import { taskReaderScope } from '@/lib/task-workspace';
-import { factoryMembershipResponse, factoryWorkspaceResponse } from '@/lib/factory/workspace-http';
-import { actAs } from "@/lib/acting-user";
+import { factoryHumanMembershipResponse, factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
 import { RouteResponse } from "@/lib/server-runtime/server";
 import { z } from "zod";
 import { issueForUser } from "@/lib/issue-access";
@@ -16,14 +15,14 @@ import { defineRoute } from '@/lib/primitives/define-route'
 
 /** GET /api/factory/tasks?issueId=...: session-owned task discovery, no writes. */
 async function unguardedGET(request: Request, session: ApiSession) {
-  const scoped = () => factoryMembershipResponse(session?.user?.id, async () => {
+  return factoryHumanMembershipResponse(session.user, async () => {
     const issueId = new URL(request.url).searchParams.get("issueId");
-    const userId = session?.user?.id ?? null;
+    const userId = session.user.id;
     // The list holds only this user's own tasks of this issue. Each request checks
     // its own access to the issue, then identical concurrent requests share one read.
-    const reader = userId ? await factoryWorkspaceReader(userId) : null;
-    const workspaceId = reader ? taskReaderScope(reader).workspaceId : undefined;
-    const readable = reader && workspaceId && issueId && z.uuid().safeParse(issueId).success && Boolean(await issueForUser(reader, issueId, false));
+    const reader = await factoryWorkspaceReader(userId);
+    const workspaceId = taskReaderScope(reader).workspaceId;
+    const readable = workspaceId && issueId && z.uuid().safeParse(issueId).success && Boolean(await issueForUser(reader, issueId, false));
     const list = () => handleFactoryList(factoryHumanStore, { userId, issueId });
     const result = readable ? await singleFlight(["/api/factory/tasks", userId, workspaceId, issueId], list) : await list();
     // A successful store read reauthorized the bound issue inside this exact
@@ -34,7 +33,6 @@ async function unguardedGET(request: Request, session: ApiSession) {
       headers: { "Cache-Control": "private, no-store" },
     });
   });
-  return session?.user ? actAs(session.user, scoped) : scoped();
 }
 /**
  * POST /api/factory/tasks: dispatch the current attempt of a routed task
@@ -43,7 +41,7 @@ async function unguardedGET(request: Request, session: ApiSession) {
  * same binding + different body/note -> 409 factoryReplayMismatch).
  */
 async function unguardedPOST(request: Request, session: ApiSession) {
-  const scoped = () => factoryWorkspaceResponse(session?.user?.id, async () => {
+  return factoryHumanWorkspaceResponse(session.user, async () => {
     const result = await handleFactoryDispatch(
       async () => {
         const { factoryLifecycleEnabled, factoryRuntimeForBot } = await import("@/lib/factory/runtime");
@@ -56,7 +54,7 @@ async function unguardedPOST(request: Request, session: ApiSession) {
         };
       },
       {
-        userId: session?.user?.id ?? null,
+        userId: session.user.id,
         origin: request.headers.get("origin"),
         url: request.url,
         body: await request.json().catch(() => null),
@@ -68,7 +66,6 @@ async function unguardedPOST(request: Request, session: ApiSession) {
       headers: { "Cache-Control": "private, no-store" },
     });
   });
-  return session?.user ? actAs(session.user, scoped) : scoped();
 }
 export const GET = defineRoute(
   {

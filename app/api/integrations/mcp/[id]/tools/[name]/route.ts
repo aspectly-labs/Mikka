@@ -13,8 +13,8 @@ export const PATCH = defineRoute<'session','none',{ id: string; name: string }>(
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => pluginResponse(async () => {
-    const userId = await pluginActor(request, { humanOnly: true })
+  ({ request, params, session }) => pluginResponse(async () => {
+    const userId = await pluginActor(request, { humanOnly: true }, session)
     const name = mcpToolName.safeParse(params.name)
     if (!name.success) throw new PluginError('invalidPluginInput', 400)
     const { enabled, ...options } = await pluginBody(request, mcpToolSetting)

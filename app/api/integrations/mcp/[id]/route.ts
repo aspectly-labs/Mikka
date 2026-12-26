@@ -12,8 +12,8 @@ export const GET = defineRoute<'session','pat-scoped',{ id: string }>(
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => pluginResponse(async () => {
-    const userId = await pluginActor(request)
+  ({ request, params, session }) => pluginResponse(async () => {
+    const userId = await pluginActor(request, {}, session)
     const workspaceId = new URL(request.url).searchParams.get('workspaceId') ?? undefined
     if (workspaceId && !z.uuid().safeParse(workspaceId).success) throw new PluginError('invalidPluginInput', 400)
     return mcpConnections.detail(userId, pluginUuidParam(params, 'id'), workspaceId)

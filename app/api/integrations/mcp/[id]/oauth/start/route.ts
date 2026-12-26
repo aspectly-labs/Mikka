@@ -12,8 +12,8 @@ export const POST = defineRoute<'session','none',{ id: string }>(
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => pluginResponse(async () => {
-    const userId = await pluginActor(request, { humanOnly: true })
+  ({ request, params, session }) => pluginResponse(async () => {
+    const userId = await pluginActor(request, { humanOnly: true }, session)
     await pluginBody(request, mcpOAuthStart)
     const id = pluginUuidParam(params, 'id')
     const result = await mcpConnections.oauth.start(userId, id)

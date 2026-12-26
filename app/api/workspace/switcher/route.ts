@@ -1,4 +1,3 @@
-import { withRequestLog } from '@/lib/request-log'
 import { getTranslations } from '@/lib/intl/i18n-server'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { getApiSession } from '@/lib/api-auth'
@@ -32,13 +31,12 @@ async function handleGET(request: Request) {
   }
 }
 
-const GETBody = withRequestLog('/api/workspace/switcher', handleGET)
-
 export const GET = defineRoute<'public', 'none'>(
   {
+    route: '/api/workspace/switcher',
     auth: 'public',
     origin: 'any',
     workspace: 'none',
   },
-  ({ request }) => GETBody(request),
+  ({ request }) => handleGET(request),
 )

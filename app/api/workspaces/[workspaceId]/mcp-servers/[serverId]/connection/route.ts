@@ -10,8 +10,8 @@ const route = '/api/workspaces/[workspaceId]/mcp-servers/[serverId]/connection'
 // Capy's Connect: signs in the workspace's one account ("shared") or the caller's own ("member").
 export const POST = defineRoute<'session','none',Params>(
   { route, auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', freshSession: true },
-  ({ request, params }) => pluginResponse(async () => {
-    const userId = await pluginActor(request, { humanOnly: true })
+  ({ request, params, session }) => pluginResponse(async () => {
+    const userId = await pluginActor(request, { humanOnly: true }, session)
     await pluginBody(request, mcpOAuthStart)
     return workspaceMcpServers.connect(userId, pluginUuidParam(params, 'workspaceId'), pluginUuidParam(params, 'serverId'))
   }),
@@ -19,8 +19,8 @@ export const POST = defineRoute<'session','none',Params>(
 // Disconnect: the caller's own account ("member"), or the workspace's ("shared").
 export const DELETE = defineRoute<'session','none',Params>(
   { route, auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', freshSession: true },
-  ({ request, params }) => pluginResponse(async () => {
-    const userId = await pluginActor(request, { humanOnly: true })
+  ({ request, params, session }) => pluginResponse(async () => {
+    const userId = await pluginActor(request, { humanOnly: true }, session)
     return workspaceMcpServers.disconnect(userId, pluginUuidParam(params, 'workspaceId'), pluginUuidParam(params, 'serverId'))
   }),
 )

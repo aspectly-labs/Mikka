@@ -12,8 +12,8 @@ export const POST = defineRoute<'session','none',{ id: string }>(
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => pluginResponse(async () => {
-    const userId = await pluginActor(request, { humanOnly: true })
+  ({ request, params, session }) => pluginResponse(async () => {
+    const userId = await pluginActor(request, { humanOnly: true }, session)
     const id = pluginUuidParam(params, 'id')
     const input = request.body ? await pluginBody(request, z.object({ deviceId: z.uuid().optional() }).strict()) : {}
     if (input.deviceId) {
