@@ -48,7 +48,7 @@ export class WebServerDirectory {
   private snapshot: { version: number; account: WebServerAccount | null; expiredServer: string | null } = { version: 0, account: null, expiredServer: null }
   readonly app: URL
 
-  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; now?: () => number; onChange?: () => Promise<void> | void }) {
+  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; startOnSite?: boolean; now?: () => number; onChange?: () => Promise<void> | void }) {
     const app = canonicalWebServer(options.appUrl)
     if (!app) throw new WebConnectionError('web_connection_app_invalid')
     this.app = new URL(app)
@@ -70,12 +70,18 @@ export class WebServerDirectory {
         if (!this.validCredential(credential) || this.conflicts(credential.server, credential.user.id)) continue
         this.credentials.set(this.key(credential.server, credential.user.id), credential)
       }
-      if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
+      // Select the site before any request. Keep accounts, preferences and
+      // drafts intact: this new document has no previous view to retire.
+      if (this.options.startOnSite && (sessions?.active || sessions?.expiredServer)) this.persistSession()
+      else if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
       else if (sessions?.version === 1 && this.servers.has(sessions.expiredServer)) this.expiredServer = sessions.expiredServer
     } catch { /* A malformed directory cannot select an origin or invent authority. */ }
   }
   private persist() {
     try { this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()], cloudUsers: [...this.cloudUsers] })) } catch { /* Memory remains usable when storage is unavailable. */ }
+    this.persistSession()
+  }
+  private persistSession() {
     try {
       if (this.credentials.size || this.expiredServer) this.options.sessionStorage?.setItem(sessionKey, JSON.stringify({ version: 1, credentials: [...this.credentials.values()], active: this.activeId, expiredServer: this.expiredServer }))
       else this.options.sessionStorage?.removeItem(sessionKey)

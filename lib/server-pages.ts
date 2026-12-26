@@ -9,12 +9,21 @@ export function isInvitationPath(path: string): boolean {
   return /^\/(?:invite|organization-invite)\/[a-f0-9]{64}$/.test(path)
 }
 
+function serverPath(pathname: string) {
+  return pathname.replace(/^\/mikka(?=\/|$)/, '').replace(/^\/(?:en|zh-CN)(?=\/|$)/, '') || '/'
+}
+
 export function serverPageKind(url: URL): ServerPageKind | null {
-  const path = url.pathname.replace(/^\/mikka(?=\/|$)/, '').replace(/^\/(?:en|zh-CN)(?=\/|$)/, '') || '/'
+  const path = serverPath(url.pathname)
   if (['/sign-in', '/sign-up', '/forgot-password', '/reset-password', '/verify-email', '/device', '/oauth/consent', '/workspaces/new'].includes(path)
-    || isInvitationPath(path) || /^\/a\/[^/]+$/.test(path)
-    || /^\/threads\/shared\/[^/]+$/.test(path)
-    || /^\/w\/[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(path)
+    || /^\/a\/[^/]+$/.test(path) || /^\/threads\/shared\/[^/]+$/.test(path)) return 'authentication'
+  return siteLinkKind(url)
+}
+
+/** These links require the issuing site's session for Workspace or integration actions. */
+export function siteLinkKind(url: URL): ServerPageKind | null {
+  const path = serverPath(url.pathname)
+  if (isInvitationPath(path) || /^\/w\/[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(path)
     || extractWorkspaceSlug(path) !== null) return 'authentication'
   if (path !== '/' || url.searchParams.get('section') !== 'plugins' || url.searchParams.get('app') !== 'github') return null
   const keys = [...url.searchParams.keys()]

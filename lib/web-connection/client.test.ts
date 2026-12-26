@@ -541,3 +541,63 @@ test('installed asset actions read only the chosen account and retire stale fram
   assert.equal(transport.getSnapshot().expiredServer, 'https://a.test/mikka')
   await assert.rejects(transport.readConnectedFrame(frame), /web_connection_session_changed/)
 })
+
+test('invitation and Workspace documents choose their site before reads or acceptance and keep remote accounts', async () => {
+  const token = 'a'.repeat(64)
+  for (const link of ['/invite/' + token, '/en/organization-invite/' + token, '/w/acme', '/zh-CN/acme']) {
+    const f = fixture()
+    await f.signIn()
+    f.respond(() => selected(workspaceA))
+    await f.directory.fetch('/mikka/api/rpc', switching(workspaceA))
+    const sessions = () => JSON.parse(f.sessionStorage.getItem('mikka.web.sessions.v1')!)
+    const { credentials } = sessions()
+    assert.equal(credentials[0].workspaceId, workspaceA)
+    const location = new URL('/mikka' + link, f.directory.app)
+    const target = { location, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+    installWebServerTransport(target)
+    const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+    assert.equal(transport.getSnapshot().account, null)
+    assert.equal(transport.getServers()[0].accounts[0].user.id, 'a')
+    assert.deepEqual(sessions().credentials, credentials)
+    f.respond(() => Response.json({}))
+    const organization = link.includes('organization-invite')
+    const before = f.calls.length
+    if (link.includes('invite')) {
+      await target.fetch(BASE_PATH + '/api/' + (organization ? 'organization-invitations/' : 'invitations/') + token)
+    }
+    const action = link.includes('invite') ? 'workspace.acceptWorkspaceInvitation' : 'desktop.workspaceLink'
+    const response = await target.fetch(BASE_PATH + (organization ? '/api/organization-invitations/accept' : '/api/rpc'), {
+      method: 'POST', body: JSON.stringify(organization ? { token } : { action, args: [link.includes('invite') ? token : 'acme'] }),
+    })
+    assert.equal(transport(response), true)
+    for (const request of f.calls.slice(before)) {
+      assert.equal(new URL(request.url).origin, location.origin)
+      assert.equal(request.credentials, 'same-origin')
+      assert.equal(request.headers.has('authorization'), false)
+      assert.equal(request.headers.has(WORKSPACE_SELECTION_HEADER), false)
+    }
+    const restored = new WebServerDirectory({ appUrl: f.directory.app.href, fetch: f.fetch, storage: f.storage, sessionStorage: f.sessionStorage })
+    assert.equal(restored.getSnapshot().account, null)
+  }
+})
+
+test('ordinary pages retain remote sign-in or pinned expiry, while a site link clears only the pin', async () => {
+  const f = fixture()
+  await f.signIn()
+  const open = (path: string) => {
+    const target = { location: new URL('/mikka' + path, f.directory.app), fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+    installWebServerTransport(target)
+    return Reflect.get(target, Symbol.for('mikka.web.server-transport')).getSnapshot()
+  }
+  const github = '/?section=plugins&app=github&intent=ghi_' + 'g'.repeat(43)
+  for (const path of ['/', '/settings', '/sign-in?web=1', '/invite/invalid', '/w/x', '/a/mks_share', '/unknown/path',
+    github + '&app=github', github + '&unknown=1', github + 'x', github + '&reason=other']) {
+    assert.equal(open(path).account.user.id, 'a', path)
+  }
+  f.respond(() => new Response(null, { status: 401 }))
+  await f.directory.fetch('/mikka/api/workspace')
+  assert.equal(open('/settings').expiredServer, 'https://a.test/mikka')
+  assert.equal(open(github).expiredServer, null)
+  assert.equal(open('/invite/' + 'b'.repeat(64)).expiredServer, null)
+  assert.equal(open('/').expiredServer, null)
+})

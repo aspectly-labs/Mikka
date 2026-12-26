@@ -1,4 +1,5 @@
 import { withBasePath } from '../base-path'
+import { siteLinkKind } from '../server-pages'
 import { clearChatDrafts } from '../chat-drafts'
 import { clearPersistentReadCaches } from '../swr/persistent-cache'
 import { canonicalWebServer } from './policy'
@@ -18,15 +19,19 @@ export function installWebServerTransport(target: Window) {
   const original = target.fetch.bind(target)
   let storage: Storage | undefined, sessionStorage: Storage | undefined
   try { storage = target.localStorage; sessionStorage = target.sessionStorage } catch { /* Browser storage can be denied. */ }
-  const directory = new WebServerDirectory({ appUrl, fetch: original, storage, sessionStorage, onChange: async () => {
-    clearWebServerAssets()
-    clearChatDrafts()
-    await clearPersistentReadCaches()
-  } })
+  const directory = new WebServerDirectory({ appUrl, fetch: original, storage, sessionStorage,
+    startOnSite: siteLinkKind(new URL(target.location.href)) !== null,
+    onChange: async () => {
+      clearWebServerAssets()
+      clearChatDrafts()
+      await clearPersistentReadCaches()
+    },
+  })
   installWebSelection(directory.getSnapshot, () => directory.getConfirmedWorkspaceId())
   // Keep the response ownership check callable. Only publish the directory's
   // public projections and actions, never the directory or pending handoffs.
   state[installed] = Object.assign(directory.isCurrentResponse.bind(directory), {
+    siteLinkKind,
     openConnectedAsset: openConnectedAsset.bind(null, directory),
     readConnectedFrame: readConnectedFrame.bind(null, directory),
     getSnapshot: directory.getSnapshot, subscribe: directory.subscribe,
