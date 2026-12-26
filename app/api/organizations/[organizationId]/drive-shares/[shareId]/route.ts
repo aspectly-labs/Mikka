@@ -1,13 +1,9 @@
 import { driveResponse } from '@/lib/drive/server'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { governanceResponse } from '@/lib/governance/http'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, type RouteContext } from '@/lib/primitives/define-route'
 
-
-type Context = { params: Promise<{ organizationId: string; shareId: string }> }
-
-const manage = freshSessionRoute(async (request: Request, context: Context) =>
-  governanceResponse(async () => driveResponse(request, 'shareView', await context.params)))
+const manage = ({ request, params }: RouteContext<'public', 'none', { organizationId: string; shareId: string }>) =>
+  governanceResponse(() => driveResponse(request, 'shareView', params))
 
 export const PATCH = defineRoute<'public', 'none', { organizationId: string; shareId: string }>(
   {
@@ -17,7 +13,7 @@ export const PATCH = defineRoute<'public', 'none', { organizationId: string; sha
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => manage(request, { params: Promise.resolve(params) }),
+  manage,
 )
 
 export const DELETE = defineRoute<'public', 'none', { organizationId: string; shareId: string }>(
@@ -28,5 +24,5 @@ export const DELETE = defineRoute<'public', 'none', { organizationId: string; sh
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => manage(request, { params: Promise.resolve(params) }),
+  manage,
 )
