@@ -4813,5 +4813,19 @@
     "behavior": "Use existing routing and lifecycle switches and require same-origin Factory writes.",
     "test": "lib/factory/dispatch-http.test.ts",
     "suite": "test:factory-routing"
+  },
+  "lib/coding-workspace/git/service.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use operation receipts for both restore and revert after checking workspace access and command preconditions.",
+    "test": "lib/coding-workspace/git/operations.db.test.ts",
+    "suite": "test:coding-workspace-review-db"
+  },
+  "lib/factory/resumed-command-observations.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Read command observations for the same task and attempt, respecting the answer time when inheriting a prior command.",
+    "test": "lib/factory/inherited-command-observations.db.test.ts",
+    "suite": "test:factory-checks-db"
   }
 }
