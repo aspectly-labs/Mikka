@@ -80,7 +80,7 @@ export async function resolveProjectScope(reader: IssueReader, projectId: string
     throw new ProjectMapError('PROJECT_NOT_FOUND', 404)
   if (authorizedIssueIds) return { reader: scopedReader, userId, workspaceId, projectId, project,
     issueIds: project.issueIds.filter(id => authorizedIssueIds.includes(id)) }
-  const predicate = issueVisibilityPredicate(userId, { allowedIds: [], workspaceIds: [workspaceId] })
+  const predicate = issueVisibilityPredicate(userId, [workspaceId])
   const visible = project.issueIds.length ? await db.select({ id: issues.id }).from(issues)
     .where(and(inArray(issues.id, project.issueIds), predicate)) : []
   return { reader: scopedReader, userId, workspaceId, projectId, project,

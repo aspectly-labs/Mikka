@@ -27,7 +27,7 @@ export async function countTaskListViews(workspaceId: string): Promise<Record<Ta
       return predicate ? sql<number>`count(*) filter (where ${predicate})::int` : sql<number>`count(*)::int`
     }
     const [row] = await db.select(Object.fromEntries(TASK_LIST_VIEWS.map(view => [view, count(view)])) as Record<TaskListView, ReturnType<typeof count>>)
-      .from(issues).where(and(issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [workspaceId] }), live))
+      .from(issues).where(and(issueVisibilityPredicate(user.id, [workspaceId]), live))
     return row
   })
 }
@@ -41,7 +41,7 @@ export async function listUnreadTaskIds(workspaceId: string): Promise<string[]> 
     const rows = await db.select({ id: issues.id }).from(taskReads)
       .innerJoin(issues, eq(issues.id, taskReads.issueId))
       .where(and(eq(taskReads.userId, user.id), eq(taskReads.workspaceId, workspaceId), eq(taskReads.unread, true),
-        issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [workspaceId] }), live))
+        issueVisibilityPredicate(user.id, [workspaceId]), live))
     return rows.map(row => row.id)
   })
 }

@@ -14,7 +14,7 @@ const dialect = new PgDialect()
 /** The caller holds the Workspace lease. A binding never grants access to its Task or Chat. */
 function authorizedBindings(owner: string, workspace: string, chatIds: string[], namedOnly: boolean) {
   requireTaskWorkspaceLease(owner, workspace)
-  const visibility = issueVisibilityPredicate(owner, { allowedIds: [], workspaceIds: [workspace] })
+  const visibility = issueVisibilityPredicate(owner, [workspace])
   return sql`FROM group_task_bindings b JOIN conversations c ON c.id=b."conversationId"
     JOIN conversation_members m ON m."conversationId"=c.id AND m."memberType"='user' AND m."memberId"=${owner} AND m."leftAt" IS NULL
     JOIN ${issues} ON ${issues.id}=b."issueId"

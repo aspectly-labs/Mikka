@@ -20,7 +20,7 @@ export async function readBudgetThreadLabels(reader: ApiSession['user'], scope: 
       "select to_regclass('resource_access_policies') is not null available",
     )
     if (!metadata?.available) return []
-    const visibility = await issueVisibility(reader, false, workspaceId, db, { withTeamLinks: false })
+    const visibility = await issueVisibility(reader, false, workspaceId)
     if (!visibility.workspaceIds.includes(workspaceId)) return []
     const rows = await db.select({ id: thread.id, name: thread.title }).from(thread)
       .leftJoin(issues, eq(issues.id, thread.issueId))

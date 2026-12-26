@@ -19,7 +19,7 @@ export async function readBudgetRunLabels(reader: ApiSession['user'], scope: Bil
       "select to_regclass('resource_access_policies') is not null available",
     )
     if (!metadata?.available) return []
-    const visibility = await issueVisibility(reader, false, workspaceId, db, { withTeamLinks: false })
+    const visibility = await issueVisibility(reader, false, workspaceId)
     if (!visibility.workspaceIds.includes(workspaceId)) return []
     const rows = await db.select({ id: run.id, name: run.title, createdAt: run.createdAt }).from(run)
       .leftJoin(issues, eq(issues.id, run.issueId))

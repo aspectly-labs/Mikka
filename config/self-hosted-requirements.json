@@ -2308,6 +2308,13 @@
     "test": "lib/issue-run-conversation.test.ts",
     "suite": "test:issues"
   },
+  "lib/issue-team-access.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check current membership in the linked workspace for Telegram tasks, independently of the team used to group tasks.",
+    "test": "tests/issue-search.db.test.ts",
+    "suite": "test:issue-search-db"
+  },
   "lib/issue-threads.ts": {
     "mode": "built-in",
     "environment": [],
