@@ -1,6 +1,6 @@
 // Browser history and hand-built workspace URLs are restricted to their named owners.
-import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { gitFiles } from './architecture-boundaries.mjs'
 import { officialRendererFiles } from './official-ui-tree.mjs'
 
 /** file → rule → { count, reason } */
@@ -45,9 +45,7 @@ export function auditNavigation(file, source) {
 }
 
 export function navigationPolicyFiles() {
-  return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-    .split('\0')
-    .filter(file => /^(?:app|components|hooks|lib)\//.test(file))
+  return gitFiles(process.cwd(), ['app', 'components', 'hooks', 'lib'])
     .concat(officialRendererFiles)
     .filter(file => /\.[cm]?[jt]sx?$/.test(file) && !/\.(?:test|spec|fixture)\./.test(file) && !file.endsWith('.d.ts') && existsSync(file))
 }
