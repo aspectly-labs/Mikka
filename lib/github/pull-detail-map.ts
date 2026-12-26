@@ -1,3 +1,4 @@
+import type { PullSummary } from "../pull-directory-detail-types";
 import type {
   PullAutoMergeRequest,
   PullCheck,
@@ -23,6 +24,7 @@ import {
   safeGitHubUrl,
   type GitHubCommitActor,
   type GitHubComment,
+  type GitHubPullSummary,
   type GitHubIssueComment,
   type GitHubThreadComment,
   type PullDetailRepository,
@@ -355,6 +357,30 @@ function mapMergePolicy(repository: PullDetailRepository, row: PullDetailRow) {
   return { mergeQueue, mergeQueueEntry, autoMergeRequest, mergeSettings };
 }
 
+export function mapPullSummary(repo: string, row: GitHubPullSummary, checks: PullSummary["checks"]): PullSummary {
+  return {
+    url: `https://github.com/${repo}/pull/${row.number}`,
+    repo,
+    number: row.number,
+    title: row.title,
+    state: row.state === "MERGED" ? "merged" : row.state === "CLOSED" ? "closed" : row.isDraft ? "draft" : "open",
+    author: row.author?.login ?? null,
+    authorAvatar: safeAvatarUrl(row.author?.avatarUrl),
+    updatedAt: row.updatedAt,
+    createdAt: row.createdAt,
+    body: row.bodyText,
+    head: row.headRefName,
+    base: row.baseRefName,
+    headSha: row.headRefOid,
+    checks,
+    mergeState: row.mergeStateStatus,
+    reviewDecision: row.reviewDecision,
+    additions: row.additions,
+    deletions: row.deletions,
+    labels: row.labels.nodes.map((label) => label.name),
+  };
+}
+
 export function mapPullDetail(
   repository: PullDetailRepository,
   row: PullDetailRow,
@@ -385,27 +411,9 @@ export function mapPullDetail(
 
   return {
     ...(row.id ? { nodeId: row.id } : {}),
-    url: `https://github.com/${repository.nameWithOwner}/pull/${row.number}`,
-    repo: repository.nameWithOwner,
-    number: row.number,
-    title: row.title,
-    state: row.state === "MERGED" ? "merged" : row.state === "CLOSED" ? "closed" : row.isDraft ? "draft" : "open",
+    ...mapPullSummary(repository.nameWithOwner, row, currentRollup?.state ?? null),
     isDraft: row.isDraft,
-    author: row.author?.login ?? null,
-    authorAvatar: safeAvatarUrl(row.author?.avatarUrl),
-    updatedAt: row.updatedAt,
-    createdAt: row.createdAt,
-    body: row.bodyText,
     ...(row.body !== undefined ? { bodyMarkdown: row.body } : {}),
-    head: row.headRefName,
-    base: row.baseRefName,
-    headSha: row.headRefOid,
-    checks: currentRollup?.state ?? null,
-    mergeState: row.mergeStateStatus,
-    reviewDecision: row.reviewDecision,
-    additions: row.additions,
-    deletions: row.deletions,
-    labels: row.labels.nodes.map((label) => label.name),
     labelDetails,
     changedFiles: row.changedFiles,
     mergeable: row.mergeable,
