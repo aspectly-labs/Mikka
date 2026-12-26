@@ -6,23 +6,24 @@ import { workVisibilitySchema } from '@mikka/protocol/work-visibility'
 import { archiveIdleDays } from '@/lib/conversation-directory-input'
 import { DEFAULT_DND_SCHEDULE, DND_DAYS, DND_TIME_PATTERN, NOTIFICATION_SOUNDS } from '@/lib/push-allowed'
 import { DEFAULT_TITLE_TRIGGERS, THREAD_TITLE_TRIGGERS, TITLE_INSTRUCTIONS_MAX } from '@/lib/thread-title'
-import {
-  BACKGROUND_EFFECTS,
-  CODE_SIZES,
-  CHAT_FONTS,
-  COLOR_SCHEMES,
-  DEFAULT_UI,
-  DIFF_COLORS,
-  DIFF_VIEWS,
-  HEX_COLOR_PATTERN,
-  HIDDEN_FILES,
-  RAIL_PAGE_IDS,
-  RUN_KEY_ACTIONS,
-  SIDEBAR_LAYOUTS,
-  UI_THEME_IDS,
-} from '@/lib/ui-preferences'
 import { pullRequestBranchPrefix, pullRequestTitlePrefix, reviewIgnoredPaths, reviewModel, REVIEW_OUTPUTS, REVIEW_SEVERITIES } from '@/lib/code-review/settings-contract'
 import { settingMetadata } from './metadata'
+
+const RAIL_PAGE_IDS = ['chats', 'pulls', 'automations', 'suggestions', 'board', 'plugins', 'artifacts'] as const
+const RUN_KEY_ACTIONS = ['steer', 'interrupt', 'queue'] as const
+const SIDEBAR_LAYOUTS = ['hybrid', 'columns'] as const
+const COLOR_SCHEMES = ['light', 'dark', 'system'] as const
+const CODE_SIZES = ['default', 'small', 'large'] as const
+const CHAT_FONTS = ['default', 'sans', 'system', 'readable'] as const
+const DIFF_VIEWS = ['unified', 'split'] as const
+const DIFF_COLORS = ['redGreen', 'blue'] as const
+const HIDDEN_FILES = ['generated', 'none', 'all'] as const
+const BACKGROUND_EFFECTS = ['none', 'colorful'] as const
+const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
+const UI_THEME_IDS = [
+  'mikka', 'sakura', 'oled', 'softPurple', 'terminal', 'deepSea', 'forest',
+  'warm', 'codeCyan', 'contrast', 'slate', 'lilac', 'bright', 'midnight',
+] as const
 
 export type ReviewSettingMirror =
   | { table: 'pull-request'; column: 'titlePrefix' | 'branchPrefix' | 'autoMerge' | 'draft' }
@@ -78,43 +79,43 @@ const fields = {
   },
   appearanceSync: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.appearanceSync,
+    type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   appearanceColorScheme: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(COLOR_SCHEMES), defaultValue: DEFAULT_UI.colorScheme, options: [...COLOR_SCHEMES],
+    type: 'string', guard: z.enum(COLOR_SCHEMES), defaultValue: 'system', options: [...COLOR_SCHEMES],
   },
   appearanceTheme: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(UI_THEME_IDS), defaultValue: DEFAULT_UI.themeId, options: [...UI_THEME_IDS],
+    type: 'string', guard: z.enum(UI_THEME_IDS), defaultValue: 'mikka', options: [...UI_THEME_IDS],
   },
   appearanceAccentColor: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.string().regex(HEX_COLOR_PATTERN), defaultValue: DEFAULT_UI.accent,
+    type: 'string', guard: z.string().regex(HEX_COLOR_PATTERN), defaultValue: '#2365db',
   },
   appearanceBackgroundEffect: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(BACKGROUND_EFFECTS), defaultValue: DEFAULT_UI.backgroundEffect, options: [...BACKGROUND_EFFECTS],
+    type: 'string', guard: z.enum(BACKGROUND_EFFECTS), defaultValue: 'colorful', options: [...BACKGROUND_EFFECTS],
   },
   codeFontSize: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(CODE_SIZES), defaultValue: DEFAULT_UI.codeSize, options: [...CODE_SIZES],
+    type: 'string', guard: z.enum(CODE_SIZES), defaultValue: 'default', options: [...CODE_SIZES],
   },
   chatFont: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(CHAT_FONTS), defaultValue: DEFAULT_UI.chatFont, options: [...CHAT_FONTS],
+    type: 'string', guard: z.enum(CHAT_FONTS), defaultValue: 'default', options: [...CHAT_FONTS],
   },
   diffView: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(DIFF_VIEWS), defaultValue: DEFAULT_UI.diffView, options: [...DIFF_VIEWS],
+    type: 'string', guard: z.enum(DIFF_VIEWS), defaultValue: 'unified', options: [...DIFF_VIEWS],
   },
   diffColors: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(DIFF_COLORS), defaultValue: DEFAULT_UI.diffColor, options: [...DIFF_COLORS],
+    type: 'string', guard: z.enum(DIFF_COLORS), defaultValue: 'redGreen', options: [...DIFF_COLORS],
   },
   hiddenFiles: {
     ...personalAccount, group: 'appearance', page: 'appearance',
-    type: 'string', guard: z.enum(HIDDEN_FILES), defaultValue: DEFAULT_UI.hiddenFiles, options: [...HIDDEN_FILES],
+    type: 'string', guard: z.enum(HIDDEN_FILES), defaultValue: 'generated', options: [...HIDDEN_FILES],
   },
   sidebarPages: {
     ...personalAccount, group: 'interface', page: 'preferences',
@@ -122,31 +123,31 @@ const fields = {
   },
   sidebarLayout: {
     ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'string', guard: z.enum(SIDEBAR_LAYOUTS), defaultValue: DEFAULT_UI.sidebarLayout, options: [...SIDEBAR_LAYOUTS],
+    type: 'string', guard: z.enum(SIDEBAR_LAYOUTS), defaultValue: 'hybrid', options: [...SIDEBAR_LAYOUTS],
   },
   pinPages: {
     ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.pinPages,
+    type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   openInDesktop: {
     ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.openInDesktop,
+    type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   scrollNewToTop: {
     ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.scrollNewToTop,
+    type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   enterAction: {
     ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: DEFAULT_UI.enterAction, options: [...RUN_KEY_ACTIONS],
+    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'steer', options: [...RUN_KEY_ACTIONS],
   },
   modEnterAction: {
     ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: DEFAULT_UI.modEnterAction, options: [...RUN_KEY_ACTIONS],
+    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'interrupt', options: [...RUN_KEY_ACTIONS],
   },
   altEnterAction: {
     ...personalAccount, group: 'interface', page: 'preferences',
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: DEFAULT_UI.altEnterAction, options: [...RUN_KEY_ACTIONS],
+    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'queue', options: [...RUN_KEY_ACTIONS],
   },
   gitAuthorName: {
     ...inherited, group: 'git', page: 'git',

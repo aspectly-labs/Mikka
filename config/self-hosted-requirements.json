@@ -2360,12 +2360,6 @@
     "test": "lib/auth-return.test.ts",
     "suite": "test:auth-return"
   },
-  "lib/settings-navigation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Keep the departing workspace in browser history when an authenticated user changes workspaces. Preserve the existing task URL and history state.",
-    "test": "tests/settings-navigation.test.mjs"
-  },
   "lib/short-title-server.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2772,13 +2766,6 @@
     ],
     "behavior": "Self-hosted installations build the server and its authentication and status pages from public source. Official Web and Desktop releases require a verified private checkout and its required slot exports.",
     "test": "lib/ui-overlay.test.mjs"
-  },
-  "lib/web-connection/mobile-task-location.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Keep the entity out of the physical official URL and invalidate the in-memory route when the active server or account changes.",
-    "test": "lib/mobile-web-target.test.ts",
-    "suite": "test:mobile"
   },
   "lib/workspace-db.ts": {
     "mode": "built-in",
