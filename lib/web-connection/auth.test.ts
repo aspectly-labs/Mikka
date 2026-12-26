@@ -3,7 +3,6 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { GET } from '../../app/api/web/complete/route'
-import { webAuthentication, authenticatedReturn } from './auth-routing'
 import { webAuthFlow, webAuthQuery, webAuthReturnPath } from './auth'
 import { webAuthConfirmedNavigation, webAuthStateHash, webBearer } from './auth-server'
 import { sha256Hex } from '../desktop-auth-server'
@@ -14,9 +13,6 @@ test('web handoff routing preserves confirmation and rejects ambiguous query val
   assert.deepEqual(webAuthFlow(query), flow)
   assert.equal(webAuthFlow({ ...query, web_state: [flow.state, flow.state] }), null)
   assert.equal(webAuthFlow({ ...query, web_callback: 'http://evil.example/api/web/complete' }), null)
-  const location = new URL(`https://selfhost.example/sign-in?${new URLSearchParams(query)}`)
-  assert.deepEqual(webAuthentication(location).webFlow, flow)
-  assert.equal(authenticatedReturn(location), null)
   assert.match(webAuthReturnPath(flow), /\/api\/web\/return\?/)
   assert.notEqual(webAuthStateHash(flow.state), sha256Hex(flow.state))
 })

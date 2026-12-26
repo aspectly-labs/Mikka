@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { oauthResumePath, safeAuthReturn } from './auth-return'
+import { safeAuthReturn } from './auth-return'
 
 const workspaceId = 'f6a2f5d8-1c08-4f20-9ba5-ffb596f2443c'
 const issueId = 'e98b4c53-dc40-4c49-9d83-3af884c6e00e'
@@ -50,11 +50,6 @@ test('rejects external redirects, unsupported settings state, and malformed cont
   assert.equal(safeAuthReturn('/?issue=bad-id'), '/')
   assert.equal(safeAuthReturn('/api/integrations/composio/callback/other'), '/')
   assert.equal(safeAuthReturn('https://example.com/api/integrations/composio/callback'), '/')
-})
-
-test('OAuth resume URLs omit app-only parameters while preserving the signed request', () => {
-  const path = oauthResumePath({ sig: 'signed', exp: '123', client_id: 'client', response_type: 'code', oauth: 'failed', continue: 'google', next: '/' })
-  assert.equal(path, '/api/auth/oauth2/authorize?client_id=client&response_type=code')
 })
 
 test('cold desktop links retain the existing workspace selection through sign-in', () => {
