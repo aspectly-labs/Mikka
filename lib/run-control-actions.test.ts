@@ -168,9 +168,10 @@ before(async () => {
     if (sql.includes('AS "canSteer"')) {
       const live = current.continuation ?? current.run
       assert.equal(viewer, current.run.userId)
-      assert.deepEqual(params, [live.id, current.run.userId])
-      assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2/)
-      assert.match(sql, /d\.id=r\."deviceId" AND d\."ownerId"=r\."userId"/)
+      assert.deepEqual(params, [live.id, current.run.userId, live.id, current.run.userId])
+      assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."workspaceId"=target\."workspaceId"/)
+      assert.match(sql, /target\.id=\$3 AND target\."userId"=\$4/)
+      assert.match(sql, /d\.id=target\."deviceId" AND d\."ownerId"=target\."userId"/)
       return { rows: [{ workspaceId, issueId: live.issueId, status: live.status, stopRequestedAt: live.stopRequestedAt,
         harness: live.harness, canSteer: false, continuable: Boolean(live.deviceRepoId), interrupt: false }] }
     }
