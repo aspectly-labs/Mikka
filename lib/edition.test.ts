@@ -3,7 +3,7 @@ import test from 'node:test'
 import type { Pool } from 'pg'
 import { getEdition, isCloudEdition } from './edition'
 import { HostedUsageStore } from './abuse/store'
-import { githubAppInstallUrl } from './github/install-url'
+import { githubAppInstallUrlFromSlug, githubAppSlug } from './github/install-url'
 
 test('edition defaults to community and rejects misspelled deployment configuration', () => {
   assert.equal(getEdition({}), 'community')
@@ -31,8 +31,8 @@ test('community own-provider usage never touches hosted billing, including beyon
 })
 
 test('the GitHub install target is the configured app', () => {
-  assert.equal(githubAppInstallUrl({}), null)
-  assert.equal(githubAppInstallUrl({ GITHUB_APP_SLUG: 'acme-mikka' }), 'https://github.com/apps/acme-mikka/installations/new')
-  assert.equal(githubAppInstallUrl({ MIKKA_EDITION: 'cloud' }), 'https://github.com/apps/mikka-github/installations/new')
-  for (const slug of ['../mikka-github', 'other/app', 'app?redirect=evil']) assert.equal(githubAppInstallUrl({ GITHUB_APP_SLUG: slug }), null)
+  assert.equal(githubAppInstallUrlFromSlug(githubAppSlug({})), null)
+  assert.equal(githubAppInstallUrlFromSlug(githubAppSlug({ GITHUB_APP_SLUG: 'acme-mikka' })), 'https://github.com/apps/acme-mikka/installations/new')
+  assert.equal(githubAppInstallUrlFromSlug(githubAppSlug({ MIKKA_EDITION: 'cloud' })), 'https://github.com/apps/mikka-github/installations/new')
+  for (const slug of ['../mikka-github', 'other/app', 'app?redirect=evil']) assert.equal(githubAppInstallUrlFromSlug(githubAppSlug({ GITHUB_APP_SLUG: slug })), null)
 })

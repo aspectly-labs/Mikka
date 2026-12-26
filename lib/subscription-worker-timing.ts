@@ -10,7 +10,7 @@ const GO_DURATIONS = ['configToServeMs', 'dbInitMs', 'rpcBodyMs', 'authorizeMs',
 const GO_COUNTS = ['migrationCalls', 'refreshCalls', 'readCalls', 'createCalls', 'deleteCalls'] as const
 type GoDuration = typeof GO_DURATIONS[number]
 type GoCount = typeof GO_COUNTS[number]
-export type WorkerGoTiming = { version: 1; accessReadBackend?: 'vault' | 'snapshot' | 'unobserved' } & Partial<Record<GoDuration | GoCount, number | null>>
+type WorkerGoTiming = { version: 1; accessReadBackend?: 'vault' | 'snapshot' | 'unobserved' } & Partial<Record<GoDuration | GoCount, number | null>>
 const GO_KEYS = new Set<string>(['version', 'accessReadBackend', ...GO_DURATIONS, ...GO_COUNTS])
 
 /** Unknown/malformed diagnostics never replace the original RPC result. */

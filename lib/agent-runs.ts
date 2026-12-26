@@ -335,7 +335,7 @@ export async function visibleRuns(reader: IssueReader, input: RunListFilter & { 
 }
 
 export const RUN_MESSAGES_LIMIT = 1_000
-export const RUN_CHUNKS_LIMIT = 5_000
+const RUN_CHUNKS_LIMIT = 5_000
 
 export async function readRun(
   userId: string,

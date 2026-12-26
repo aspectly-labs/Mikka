@@ -76,7 +76,7 @@ export function taskActivityThreads(threads: readonly ThreadRecord[], stageComme
   })
 }
 
-export type TaskDiscussionEvent = {
+type TaskDiscussionEvent = {
   actor?: 'bot'
   kind: 'comment' | 'reply'
   id: string

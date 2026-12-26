@@ -42,8 +42,6 @@ export async function codePushBody(locale: ActionLocale): Promise<string> {
   return (await MESSAGES[locale]()).default.MobilePush.verificationCode
 }
 
-export { pushAllowed }
-
 /**
  * The push text: the reply's first lines, without citation tokens or Markdown
  * marks. Historical OpenUI replies are read as their words: text, question and

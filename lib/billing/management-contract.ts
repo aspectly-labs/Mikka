@@ -3,7 +3,7 @@ import type { BillingView, CreditBillingView, ResourceBudgetView, BudgetPeriod, 
 import type { CategorizedUsageSummary } from './usage-categories'
 
 export type BillingScope = { kind: 'workspace' | 'organization'; id: string }
-export type BillingBudgetInput = { scope: BudgetScope; scopeId: string; period: BudgetPeriod; limitPoints: number | null; warningPercent: number }
+type BillingBudgetInput = { scope: BudgetScope; scopeId: string; period: BudgetPeriod; limitPoints: number | null; warningPercent: number }
 export type BillingManagementView = {
   scope: BillingScope & { name: string }
   account: { workspaceId: string; name: string } | null

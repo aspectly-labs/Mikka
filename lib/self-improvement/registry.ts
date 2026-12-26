@@ -9,7 +9,6 @@ import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { digest, ImprovementError } from './contract'
 import { SKILL_PATH } from './regression'
 import { canonicalSkill, githubRepository, readCommittedSkill, type SkillSourceReader } from './source'
-export { canonicalSkill } from './source'
 
 type Authorize = (userId: string, issueId: string, tx: PoolClient) => Promise<boolean>
 export interface SkillCandidateMetadata {

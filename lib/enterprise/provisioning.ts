@@ -7,7 +7,7 @@ import { GovernanceError } from '@/lib/governance/errors'
 import { resolveEntitlements, type DeploymentMode, type PlanGrant } from '@/lib/governance/policy'
 
 /** Operator-only input. Organization members cannot grant their own Enterprise license. */
-export const organizationPlanInput = z.object({
+const organizationPlanInput = z.object({
   organizationId: z.uuid(), expectedPlan: z.enum(['free', 'pro', 'enterprise']),
   plan: z.enum(['free', 'enterprise']), source: z.enum(['cloud', 'license']),
   seatLimit: z.number().int().min(1).max(100_000).nullable().default(null),

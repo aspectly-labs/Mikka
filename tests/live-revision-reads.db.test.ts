@@ -26,7 +26,7 @@ pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) { que
 
 test('five issue-list snapshots: v2 proves the writer and repeated delivery are already covered', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pollIssues } = await import('../app/actions/issues')
-  const { heldRevision } = await import('../lib/live/revisions')
+  const { liveRevisionKey } = await import('../lib/live/revisions')
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { actAs } = await import('../lib/acting-user')
@@ -77,7 +77,7 @@ test('five issue-list snapshots: v2 proves the writer and repeated delivery are 
       const reads = snapshots.map(() => 0)
       for (const delivery of [1, 2]) {
         const uncovered = snapshots.flatMap((snapshot, index) => {
-          const held = heldRevision(snapshot, key.kind, key.id)
+          const held = snapshot.live?.revisions?.[liveRevisionKey(key.kind, key.id.toLowerCase())]
           return key.rev && held && held >= key.rev ? [] : [index]
         })
         assert.deepEqual(uncovered, version === 1 ? [0, 1, 2, 3, 4] : delivery === 1 ? [1, 2, 3, 4] : [])

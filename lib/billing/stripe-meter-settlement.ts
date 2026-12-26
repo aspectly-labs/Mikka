@@ -46,7 +46,7 @@ export interface StripeMeterSettlementFailure {
   readonly errorCode: string
 }
 
-export interface StripeMeterSettlerDeps {
+interface StripeMeterSettlerDeps {
   readonly resolveStripeConfig: () => StripeConfig | null
   readonly lookupCustomerId: (workspaceId: string) => Promise<string | null>
   readonly emitEvent?: typeof emitStripeMeterEvent
@@ -54,7 +54,7 @@ export interface StripeMeterSettlerDeps {
   readonly onFailure?: (failure: StripeMeterSettlementFailure) => void
 }
 
-export interface StripeMeterSettler {
+interface StripeMeterSettler {
   /** Awaited emission path for deterministic tests and reconciliation callers. */
   reportSettledUsage(receipt: SettledUsageReceipt): Promise<StripeMeterSettlementResult>
   /** Non-blocking post-COMMIT hook wired into `HostedUsageStore`. */

@@ -16,7 +16,7 @@ import {
 import { mapPullDetail } from "./pull-detail-map";
 
 /** GitHub's check vocabulary in the page's four words. */
-export function pullCheckState(
+function pullCheckState(
   run: z.infer<typeof pullCheckContextSchema>,
 ): PullCheck["state"] {
   if (run.__typename === "StatusContext")

@@ -6,7 +6,7 @@ export type SavedViewScope = (typeof savedViewScopes)[number];
 /** Per person, per workspace, per list. */
 export const MAX_SAVED_VIEWS = 50;
 
-export const savedViewName = z.string().trim().min(1).max(80);
+const savedViewName = z.string().trim().min(1).max(80);
 /** A list's filters as stored: a small object whose shape the list itself checks on read. */
 const savedViewFilters = z
   .record(z.string().max(64), z.unknown())

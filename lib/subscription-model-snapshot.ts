@@ -5,7 +5,7 @@ import { agentModelSourceSchema } from './agent-model'
 import { resolveAgentExecutionModel } from './agent-execution-model'
 import type { SubscriptionService } from './subscription-service'
 
-export { hostedSubscriptionSnapshotSchema, hostedApiKeySnapshotSchema, hostedModelSelectionSchema, selectionScope } from './hosted-model-selection'
+export { hostedApiKeySnapshotSchema, hostedModelSelectionSchema, selectionScope } from './hosted-model-selection'
 export type { HostedSubscriptionSnapshot, HostedApiKeySnapshot, HostedModelSelection, HostedRuntimeSnapshot, HostedModelScope } from './hosted-model-selection'
 import { hostedSubscriptionSnapshotSchema, hostedApiKeySnapshotSchema, selectionScope, type HostedSubscriptionSnapshot, type HostedRuntimeSnapshot, type HostedModelScope } from './hosted-model-selection'
 

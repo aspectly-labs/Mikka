@@ -1,14 +1,8 @@
 import { threadGroup, type GroupIssue, type ThreadGroup } from './thread-groups'
-import { attemptStateOf, taskStateOf, type AttemptState, type TaskGroup, type TaskStateContext, type TaskStateRun } from './task-state'
+import { attemptStateOf, type AttemptState, type TaskStateRun } from './task-state'
 
-export type MobileTaskGroup = TaskGroup
 export type MobileTaskBot = { id: string; name: string; color: string; shape: string }
 export type MobileTaskSchedule = { label: string; nextAt: string | null }
-
-/** Compatibility entry point; all grouping is derived from the shared task state. */
-export function mobileTaskGroup(issue: GroupIssue, run?: TaskStateRun | null, context: TaskStateContext = {}): MobileTaskGroup {
-  return taskStateOf(issue, run, context).group
-}
 
 export type MobileTaskAttempt = TaskStateRun & { harness: string; createdAt: Date; threadReplacedBy: string | null; pullRequest?: { url: string } | null }
 export type MobileTaskActivity =

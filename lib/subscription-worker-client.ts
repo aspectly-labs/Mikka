@@ -40,7 +40,6 @@ export interface WorkerConfiguration {
   redirectUri?: string
 }
 export interface WorkerMetadata { id: string; provider: string; state: string; revision: number; credentialVersion: number; cleanup?: { pending: number; failed: number; providerRevocation: 'not_implemented'; uncertainCreates: number } }
-export interface NativeLease { accessToken: string; accountId?: string; chatgptAccountId?: string; chatgptPlanType?: string; expiresAt?: string }
 
 export class WorkerRefusal extends Error {
   constructor(readonly code: string = "subscription_worker_unavailable", readonly failureDetails?: RunFailure) { super(code); this.name = "WorkerRefusal" }

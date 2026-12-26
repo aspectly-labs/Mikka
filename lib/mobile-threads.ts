@@ -20,7 +20,6 @@ import type { ListLiveRead } from '@/lib/live/list-read'
 import type { PresenceDevice } from '@mikka/protocol/live-presence'
 import { runtimeEnv } from '@/lib/env/server'
 
-export { mobileThreadStatus, type MobileThreadStatus } from '@/lib/mobile-thread-status'
 import { mobileThreadStatus, type MobileThreadStatus } from '@/lib/mobile-thread-status'
 
 /** A machine as the app draws it: an icon, never its name as a status (mobile.md). */

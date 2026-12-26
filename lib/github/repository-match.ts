@@ -13,22 +13,6 @@ const plain = (name: string) => name.trim().replace(/\.git$/i, '').toLowerCase()
 /** Case, `-`, `_`, `.` and spaces are not told apart: "Mikka_test", "mikka-test" and "MIKKA.TEST" are one name. */
 const loose = (name: string) => plain(name).replace(/[-_. ]+/g, '')
 
-export type RepositoryMatch<T extends { fullName: string }> =
-  | { kind: 'one'; repository: T }
-  | { kind: 'several'; candidates: T[] }
-  | { kind: 'none' }
-
-/** Matches the repository part of each owner/repo. A case-insensitive exact name wins over a loose one. */
-export function matchRepositoryName<T extends { fullName: string }>(name: string, repositories: readonly T[]): RepositoryMatch<T> {
-  const repoPart = (repository: T) => repository.fullName.slice(repository.fullName.indexOf('/') + 1)
-  const wanted = plain(name)
-  const exact = repositories.filter(repository => plain(repoPart(repository)) === wanted)
-  const found = exact.length ? exact : loose(name) ? repositories.filter(repository => loose(repoPart(repository)) === loose(name)) : []
-  if (found.length === 1) return { kind: 'one', repository: found[0]! }
-  return found.length ? { kind: 'several', candidates: found } : { kind: 'none' }
-}
-
-
 /**
  * Every repository a person could mean by `name`: those whose own name contains it ("mikka" → alexj11324/Mikka,
  * mikka-web, mikka-enterprise); when none does, those containing its first word ("Mikka site" → mikka*).

@@ -10,13 +10,13 @@ import {
   type BillingActiveOfferPayload,
 } from '@/lib/runtime-config'
 import {
-  BILLING_CATALOG_PRICE_CACHE_TTL_MS,
-  checkWorkspaceOfferEligibility,
   clearBillingCatalogCache,
   prepareCheckoutOfferCandidate,
   resolveBillingCatalog,
   resolveEligibleCheckoutOffer,
 } from './catalog'
+import { checkWorkspaceOfferEligibility } from './catalog-offer-eligibility'
+import { BILLING_CATALOG_PRICE_CACHE_TTL_MS } from './catalog-offers'
 import {
   billingCatalogViewSchema,
   DEFAULT_CREDIT_CONVERSION,

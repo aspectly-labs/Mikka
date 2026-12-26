@@ -143,7 +143,7 @@ async function relationClosure(db: Db, id: string, ownerId: string, direction: '
 }
 
 type Metadata = { number?: number; parentId?: string | null; blockedByIds?: string[]; relatedIds?: string[]; duplicateOfId?: string | null }
-export type CurrentIssue = { id: string; ownerId: string; metadata: Metadata }
+type CurrentIssue = { id: string; ownerId: string; metadata: Metadata }
 
 /** The relation `row` already has with `current`, preferring `preferred` when several hold. */
 export function existingRelation(current: CurrentIssue, row: { id: string; metadata: Metadata }, preferred: RelationKind | null = null): RelationKind | null {
@@ -176,7 +176,7 @@ function searchCondition(query: SearchQuery): SQL | undefined {
   return undefined
 }
 
-export type SearchRow = { id: string; ownerId: string; ownerName: string | null; scope: 'personal' | 'workspace'; title: string; status: string; priority: string; revision: number; updatedAt: Date; cursorKey: string; metadata: Metadata; issuedIdentifier: string | null }
+type SearchRow = { id: string; ownerId: string; ownerName: string | null; scope: 'personal' | 'workspace'; title: string; status: string; priority: string; revision: number; updatedAt: Date; cursorKey: string; metadata: Metadata; issuedIdentifier: string | null }
 
 type SearchTransportRow = [string, string, string | null, 'personal' | 'workspace', string, string, string, number, string, Metadata | null, string | null]
 

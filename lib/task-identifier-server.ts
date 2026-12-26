@@ -4,27 +4,12 @@ import type { JSONContent } from '@tiptap/core'
 import { db } from '@/lib/db'
 import { linearIssueLinks, users } from '@/lib/db/schema'
 import { issueWithMetadata, type IssueMetadata } from '@/lib/issue-metadata'
-import { resolvePersonalPrefix, type TaskScope } from '@/lib/task-identifier'
+import type { TaskScope } from '@/lib/task-identifier'
 import { ensureTaskIdentifiers } from '@/lib/task-identity-store'
 import { projectViewsForTasks } from '@/lib/project-access'
 
 type Executor = Pick<typeof db, 'select' | 'execute'>
 type TaskRef = { id: string; ownerId: string; scope: TaskScope; number?: number | null; issuedIdentifier?: string | null }
-
-/** Each owner's resolved personal prefix. One query: the owner's email, saved prefix and Linear team keys. */
-export async function personalPrefixes(ownerIds: string[], executor: Executor = db) {
-  const ids = [...new Set(ownerIds)]
-  const result = new Map<string, string>()
-  if (!ids.length) return result
-  const owners = await executor.select({
-    id: users.id, email: users.email,
-    // Explicit aliases: inside a selected field drizzle drops table names from column references.
-    saved: sql<string | null>`(select p.prefix from issue_prefixes p where p."userId" = "user".id)`,
-    keys: sql<string[] | null>`(select array_agg(l."linearTeamKey") from linear_team_syncs l where l."ownerId" = "user".id)`,
-  }).from(users).where(inArray(users.id, ids))
-  for (const owner of owners) result.set(owner.id, resolvePersonalPrefix({ saved: owner.saved, email: owner.email, linearTeamKeys: owner.keys ?? [] }))
-  return result
-}
 
 /**
  * Mirror the workspace's saved task prefix into the APP counter row. The

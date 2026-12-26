@@ -19,7 +19,7 @@ import { byokWebSearchUsage, type WebSearchUsageDay } from '../search/usage'
  * last month and ran on adds time with no new thread.
  */
 export interface UsageRow { id: string; name: string; threads: number; seconds: number; /** The bots of someone who deleted their account: 「待接管」, no name. */ awaitingTakeover?: true }
-export interface BotUsageRow extends UsageRow { color: string; shape: string; ownerId: string | null }
+interface BotUsageRow extends UsageRow { color: string; shape: string; ownerId: string | null }
 export interface WorkspaceUsage {
   month: string
   /** Only the requester sees their own model/runtime account references, including on a shared Bot. */

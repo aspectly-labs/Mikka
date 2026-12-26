@@ -9,17 +9,10 @@ import {
 
 interface RenderOptions {
   omitCharts: boolean
-  rawChipIds: boolean
-  markdownBlocks: boolean
 }
 
 const CHARTS = new Set(['BarChart', 'LineChart', 'AreaChart', 'DonutChart', 'RadialChart'])
 const IGNORED_COMPONENTS = new Set(['Action', 'Buttons', '$action', 'Separator'])
-const OMITTED_KEYS = new Set([
-  'action', 'prompt', 'context', 'variant', 'className', 'size', 'botId', 'runId', 'id',
-  'precision', 'query', 'icon', 'direction', 'gap', 'align', 'justify', 'wrap', 'multiple',
-  'allowCustom', 'defaultOpen', 'orientation', 'horizontal', 'highlightLines', 'mode', 'status', 'name',
-])
 
 const PROP_WALK_ORDER = new Map<string, readonly string[]>([
   ['Stack', ['children']],
@@ -52,39 +45,28 @@ const PROP_WALK_ORDER = new Map<string, readonly string[]>([
   ['AgentIcon', ['label']],
 ])
 
-const fence = (code: string) =>
-  '`'.repeat(Math.max(3, ...[...code.matchAll(/`+/g)].map(match => match[0].length + 1)))
-
-function inlineMarkdown(value: LegacyValue | undefined, rawChipIds: boolean): string {
+function inlineMarkdown(value: LegacyValue | undefined): string {
   if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.map(item => inlineMarkdown(item, rawChipIds)).join('')
+  if (Array.isArray(value)) return value.map(inlineMarkdown).join('')
   if (!isComponent(value)) return ''
   if (value.name === 'TaskChip') {
     const id = str(value.props.id)
-    return id ? (rawChipIds ? id : `[[issue:${id}]]`) : ''
+    return id ? `[[issue:${id}]]` : ''
   }
   if (value.name === 'RunChip') {
     const id = str(value.props.id)
-    return id ? (rawChipIds ? id : `[[run:${id}]]`) : ''
+    return id ? `[[run:${id}]]` : ''
   }
   if (value.name === 'SourceChip') {
     const url = str(value.props.url)
     return url ? `[${str(value.props.label) || url}](${url})` : ''
   }
-  if (value.name === 'InlineText') return inlineMarkdown(value.props.parts, rawChipIds)
+  if (value.name === 'InlineText') return inlineMarkdown(value.props.parts)
   return ''
-}
-
-function formatMarkdownTable(headers: LegacyValue[], rows: LegacyValue[][], options: RenderOptions): string {
-  const cellText = (cell: LegacyValue) => renderNode(cell, options).join(' ').replace(/\|/g, '\\|').replace(/\n/g, ' ')
-  const rowLine = (cells: LegacyValue[]) => `| ${cells.map(cellText).join(' | ')} |`
-  return [rowLine(headers), rowLine(headers.map(() => '---')), ...rows.map(rowLine)].join('\n')
 }
 
 function renderEditableTable(
   node: LegacyComponent,
-  options: RenderOptions,
-  lines: string[],
   push: (text: string) => void,
   walk: (value: LegacyValue | undefined) => void,
 ) {
@@ -111,12 +93,8 @@ function renderEditableTable(
   const rowArrays = rawRows
     .map(row => (Array.isArray(row) ? row : arr(obj(row).values)).map(mapCell))
     .filter(row => row.length > 0)
-  if (options.markdownBlocks && headers.length) {
-    lines.push(formatMarkdownTable(headers, rowArrays, options))
-  } else {
-    headers.forEach(push)
-    rowArrays.forEach(walk)
-  }
+  headers.forEach(push)
+  rowArrays.forEach(walk)
 }
 
 function renderListComponent(
@@ -202,12 +180,12 @@ function renderComponent(
 
   switch (node.name) {
     case 'InlineText':
-      push(inlineMarkdown(node.props.parts, options.rawChipIds))
+      push(inlineMarkdown(node.props.parts))
       return
     case 'TaskChip':
     case 'RunChip':
     case 'SourceChip':
-      push(inlineMarkdown(node, options.rawChipIds))
+      push(inlineMarkdown(node))
       return
     case 'BeStat': {
       const label = str(node.props.label)
@@ -222,39 +200,21 @@ function renderComponent(
       const title = str(node.props.title)
       const code = str(node.props.code)
       if (title) push(title)
-      if (!code) return
-      if (options.markdownBlocks) {
-        const lang = str(node.props.language)
-        const marker = fence(code)
-        lines.push(`${marker}${lang}\n${code}\n${marker}`)
-      } else {
-        push(code.split('\n').find(line => line.trim()) ?? '')
-      }
+      if (code) push(code.split('\n').find(line => line.trim()) ?? '')
       return
     }
     case 'EditableTable':
-      renderEditableTable(node, options, lines, push, walk)
+      renderEditableTable(node, push, walk)
       return
     case 'BeFileDiff': {
       const path = str(node.props.path)
-      const diff = str(node.props.diff)
       if (path) push(path)
-      if (diff && options.markdownBlocks) {
-        const marker = fence(diff)
-        lines.push(`${marker}diff\n${diff}\n${marker}`)
-      }
       return
     }
     case 'BeTable':
     case 'ShadcnTable': {
-      const cols = arr(node.props.columns)
-      const rows = arr(node.props.rows)
-      if (options.markdownBlocks && cols.length) {
-        lines.push(formatMarkdownTable(cols, rows.filter(Array.isArray), options))
-      } else {
-        cols.forEach(walk)
-        rows.forEach(walk)
-      }
+      arr(node.props.columns).forEach(walk)
+      arr(node.props.rows).forEach(walk)
       return
     }
     default:
@@ -271,19 +231,12 @@ export function renderNode(value: LegacyValue | undefined, options: RenderOption
 
   const walk = (node: LegacyValue | undefined) => {
     if (typeof node === 'string') { push(node); return }
-    if (typeof node === 'number') { if (options.markdownBlocks) push(String(node)); return }
+    if (typeof node === 'number') return
     if (Array.isArray(node)) { node.forEach(walk); return }
     if (node === null || node === undefined || typeof node !== 'object') return
 
     if (!isComponent(node)) {
-      if (options.markdownBlocks) {
-        for (const [key, item] of Object.entries(node)) {
-          if (OMITTED_KEYS.has(key) || /^on[A-Z]/.test(key)) continue
-          walk(item)
-        }
-      } else {
-        for (const key of ['title', 'label', 'text', 'content', 'detail', 'details', 'description', 'children']) walk(obj(node)[key])
-      }
+      for (const key of ['title', 'label', 'text', 'content', 'detail', 'details', 'description', 'children']) walk(obj(node)[key])
       return
     }
 

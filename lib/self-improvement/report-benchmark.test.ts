@@ -8,20 +8,14 @@ import { join } from "node:path";
 import {
   REPORT_BENCHMARK,
   buildTask,
-  compareOutcomes,
   evaluateTask,
   freezeBenchmarkInstance,
-  type ReportBenchmarkRun,
 } from "./report-benchmark";
 
 const instance = freezeBenchmarkInstance("f".repeat(64));
 const evaluate = (caseId: string, output: unknown) =>
   evaluateTask(caseId, output, instance);
 const task = (caseId: string) => buildTask(caseId, instance);
-const compare = (
-  baseline: ReportBenchmarkRun[],
-  candidate: ReportBenchmarkRun[],
-) => compareOutcomes(baseline, candidate, instance);
 
 function correct(caseId: string): string {
   const expected = instance.cases.find((item) => item.id === caseId)!.expected;
@@ -31,37 +25,6 @@ function correct(caseId: string): string {
       .filter(([, value]) => value === null || value === "unknown")
       .map(([key]) => key),
   });
-}
-
-function runs(side: string): ReportBenchmarkRun[] {
-  return REPORT_BENCHMARK.evaluationCaseIds.map((caseId) => ({
-    caseId,
-    benchmarkVersion: REPORT_BENCHMARK.version,
-    benchmarkDigest: instance.digest,
-    status: "completed",
-    actualOutput: correct(caseId),
-    harness: "codex-cli",
-    model: "frozen-model",
-    policyDigest: "1".repeat(64),
-    fixtureDigest: "2".repeat(64),
-    verifyCommand: REPORT_BENCHMARK.verifyCommand,
-    provenance: {
-      runId: `${side}/${caseId}`,
-      sessionId: `${side}/session/${caseId}`,
-      mountReceiptId: `${side}/mount/${caseId}`,
-      artifactDigest: (side === "baseline" ? "3" : "4").repeat(64),
-      sourceCommit: (side === "baseline" ? "a" : "b").repeat(40),
-    },
-  }));
-}
-
-function improvedPair() {
-  const baseline = runs("baseline");
-  baseline[0].actualOutput = JSON.stringify({
-    ...JSON.parse(baseline[0].actualOutput),
-    environment: "production",
-  });
-  return { baseline, candidate: runs("candidate") };
 }
 
 test("definition is deeply frozen, versioned and reproducible before generation", () => {
@@ -241,95 +204,6 @@ test("held-out wrong facts cannot be replaced by training answers or untrusted n
   );
 });
 
-test("requires all candidate reports to pass and strictly improve without regression", () => {
-  const pair = improvedPair();
-  assert.equal(compare(pair.baseline, pair.candidate).passed, true);
-  assert.equal(compare(runs("baseline"), runs("candidate")).passed, false);
-  pair.candidate[1].actualOutput = JSON.stringify({
-    ...JSON.parse(pair.candidate[1].actualOutput),
-    exitCode: 0,
-  });
-  const regressed = compare(pair.baseline, pair.candidate);
-  assert.equal(regressed.passed, false);
-  assert.ok(regressed.errors.some((error) => error.includes("regression")));
-});
-
-test("rejects omitted, duplicated, extra, mismatched and absent runs", () => {
-  for (const mutate of [
-    (rows: ReportBenchmarkRun[]) => rows.pop(),
-    (rows: ReportBenchmarkRun[]) => rows.push(rows[0]),
-    (rows: ReportBenchmarkRun[]) => {
-      rows[0] = rows[1];
-    },
-    (rows: ReportBenchmarkRun[]) => {
-      rows[0].caseId = "train-report-pass-v1";
-    },
-    (rows: ReportBenchmarkRun[]) => {
-      rows[0].benchmarkVersion = "other";
-    },
-    (rows: ReportBenchmarkRun[]) => {
-      rows[0].benchmarkDigest = "0".repeat(64);
-    },
-    (rows: ReportBenchmarkRun[]) => {
-      rows[0].status = "cancelled";
-    },
-    (rows: ReportBenchmarkRun[]) => {
-      rows[0].status = "failed";
-    },
-  ]) {
-    const pair = improvedPair();
-    mutate(pair.candidate);
-    assert.equal(compare(pair.baseline, pair.candidate).passed, false);
-  }
-  assert.equal(compare([], []).passed, false);
-});
-
-test("rejects missing/reused provenance and unequal harness/model/policy/fixture/verification", () => {
-  const mutations: ((run: ReportBenchmarkRun) => void)[] = [
-    (run) => {
-      run.provenance.sessionId = "";
-    },
-    (run) => {
-      run.provenance.mountReceiptId = "";
-    },
-    (run) => {
-      run.provenance.runId = "";
-    },
-    (run) => {
-      run.provenance.artifactDigest = "";
-    },
-    (run) => {
-      run.provenance.sourceCommit = "";
-    },
-    (run) => {
-      run.harness = "other";
-    },
-    (run) => {
-      run.model = "other";
-    },
-    (run) => {
-      run.policyDigest = "9".repeat(64);
-    },
-    (run) => {
-      run.fixtureDigest = "8".repeat(64);
-    },
-    (run) => {
-      run.verifyCommand = "true";
-    },
-    (run) => {
-      run.provenance.artifactDigest = "7".repeat(64);
-    },
-  ];
-  for (const mutate of mutations) {
-    const pair = improvedPair();
-    mutate(pair.candidate[0]);
-    assert.equal(compare(pair.baseline, pair.candidate).passed, false);
-  }
-  const pair = improvedPair();
-  pair.candidate[0].provenance = { ...pair.baseline[0].provenance };
-  assert.equal(compare(pair.baseline, pair.candidate).passed, false);
-});
-
 test("private instance is deterministic, distinct across seeds, and mandatory", () => {
   assert.deepEqual(freezeBenchmarkInstance("f".repeat(64)), instance);
   const other = freezeBenchmarkInstance("e".repeat(64));
@@ -343,10 +217,6 @@ test("private instance is deterministic, distinct across seeds, and mandatory", 
       digest: other.digest,
     }),
   );
-  assert.throws(() => compareOutcomes([], [], { ...instance }));
-  const pair = improvedPair();
-  pair.candidate[0].benchmarkDigest = other.digest;
-  assert.equal(compare(pair.baseline, pair.candidate).passed, false);
 });
 
 test("one instance supplies 25 distinct varied training tasks without changing held-out cases", () => {

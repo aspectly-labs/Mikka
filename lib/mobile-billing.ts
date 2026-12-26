@@ -20,7 +20,7 @@ export interface MobileBillingReadResult {
  * same PAT workspace fence and enterprise organization gate as
  * `lib/billing/management-http.ts`.
  */
-export async function resolveMobileBillingScope(
+async function resolveMobileBillingScope(
   session: ApiSession,
   explicitScope: BillingScope | null,
 ): Promise<BillingScope | null> {

@@ -176,7 +176,7 @@ export function issueAssignedEvent(task: { id: string; ownerId: string; identifi
 }
 
 /** Longest comment text a wake carries; the Bot reads the task itself for the rest. */
-export const ISSUE_ACTIVITY_TEXT_MAX = 2000
+const ISSUE_ACTIVITY_TEXT_MAX = 2000
 
 /**
  * Someone commented on a task a Bot is assigned to, or @-mentioned a Bot in a task's comment or description (as Capy

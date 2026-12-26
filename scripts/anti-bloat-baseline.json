@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2359,
-    "totalProductionLines": 218428
+    "totalProductionLines": 217297
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -18,9 +18,9 @@
     "lib/factory/monitor.ts": 570,
     "lib/factory/questions/store.ts": 1069,
     "lib/factory/store.ts": 1474,
-    "lib/model-api-keys.ts": 845,
+    "lib/model-api-keys.ts": 843,
     "lib/primitives/define-route.ts": 1073,
-    "lib/primitives/error-contract.ts": 1466,
+    "lib/primitives/error-contract.ts": 1454,
     "lib/run-provider-fallback.ts": 496,
     "lib/subscription-service.ts": 527
   },
@@ -195,7 +195,7 @@
     "lib/db/egress-sample.ts": 2,
     "lib/db/listen.ts": 1,
     "lib/db/transport-sample.ts": 3,
-    "lib/deployment-switches.ts": 2,
+    "lib/deployment-switches.ts": 1,
     "lib/desktop-auth.ts": 1,
     "lib/desktop-web-target.ts": 1,
     "lib/device-gateway-notify.ts": 1,
@@ -268,7 +268,7 @@
     "lib/run-message-prompt.ts": 1,
     "lib/run-outcome-judge.ts": 2,
     "lib/run-test-fixture.ts": 1,
-    "lib/runtime-config/adapters.ts": 2,
+    "lib/runtime-config/adapters.ts": 1,
     "lib/runtime-config/index.ts": 3,
     "lib/search/firecrawl.ts": 2,
     "lib/secrets/delivery-http.ts": 1,

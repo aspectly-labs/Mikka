@@ -5,11 +5,12 @@ import {
   DRIVE_MAX_FILE_BYTES, DRIVE_MAX_CHANGES, DRIVE_SCOPES,
   applyDriveChanges, conflictedDrivePaths, driveManifestProblem, drivePathProblem,
   driveScopeProblem, driveWriteProblem, isDrivePath, isDriveScope, isVolumeId, isVolumeVersionId,
-  MANIFEST_FIELD_SEPARATOR, manifestCanonicalText, manifestDigest,
+  MANIFEST_FIELD_SEPARATOR, manifestCanonicalText,
   type DriveChange, type DriveManifestEntry,
 } from './contract.ts'
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+const manifestDigest = (entries: readonly DriveManifestEntry[], hash: (text: string) => string) => hash(manifestCanonicalText(entries))
 const hex = (character: string) => character.repeat(64)
 const entry = (path: string, over: Partial<DriveManifestEntry> = {}): DriveManifestEntry =>
   ({ path, mode: 0o644, sizeBytes: 3, sha256: hex('a'), ...over })

@@ -21,7 +21,7 @@ import { decisionFailureScope, type DecisionBillingFailureCode, type ObservedDec
 // deliveries again (./github-redelivery).
 
 /** How far back the backfill looks. Longer than its interval, so one missed run is still covered. */
-export const RECONCILE_WINDOW_MS = 26 * 60 * 60 * 1000
+const RECONCILE_WINDOW_MS = 26 * 60 * 60 * 1000
 /** A person is re-reconciled well inside the window, so a sweep running late still reaches edits its previous pass already missed. */
 const RECONCILE_DUE_MS = RECONCILE_WINDOW_MS - 2 * 60 * 60 * 1000
 /** Notion pages per sweep are capped in case a workspace accumulates edits faster than the backfill can page. */

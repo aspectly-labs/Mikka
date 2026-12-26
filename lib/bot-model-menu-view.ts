@@ -61,7 +61,7 @@ export interface BotModelMenuOption {
  * byos_connections id; `byok` is a model_api_keys id, the person's own or the workspace's key.
  * `label` names the connection as the person knows it (account label, key name and masked suffix); empty for credits.
  */
-export interface BotModelRoute {
+interface BotModelRoute {
   kind?: 'credits' | 'plan' | 'key'
   source: 'credits' | 'subscription' | 'byok'
   connectionId: string | null

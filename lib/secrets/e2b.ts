@@ -11,8 +11,8 @@ import { e2bKeyAad, openSecret, sealSecret, SecretsKeyMissingError, userE2bKeyAa
 import { e2bKeyInput } from './format'
 import { guardSecretsDb, logSecretFailure, noAudit, requireSecretPermission, type SecretAuditHook } from './store'
 
-import { byoE2BKeyEnabled, E2BKeyError, type E2BKeyErrorCode } from './flag'
-export { byoE2BKeyEnabled, E2BKeyError, type E2BKeyErrorCode }
+import { byoE2BKeyEnabled, E2BKeyError } from './flag'
+export { byoE2BKeyEnabled, E2BKeyError }
 
 /** Design update (#436): no last4, verifiedAt or updatedAt in responses (still stored). */
 export interface E2BKeyStatus { configured: boolean; byoEnabled: boolean; lastErrorCode: string | null; lastErrorAt: string | null }
@@ -148,14 +148,6 @@ export async function openUserE2BKey(userId: string, env: Readonly<Record<string
     // error-cause: the raw crypto error is never surfaced past the seal boundary
     throw new E2BKeyError('e2b_unavailable', 'decrypt failed')
   }
-}
-
-/** Maps an E2B HTTP status to the user-facing code (plan 1.3.1 错误处理). */
-export function e2bErrorCode(status: number): E2BKeyErrorCode {
-  if (status === 401 || status === 403) return 'e2b_key_invalid'
-  if (status === 429) return 'e2b_limit_reached'
-  if (status === 404) return 'e2b_template_unavailable'
-  return 'e2b_unavailable'
 }
 
 /**

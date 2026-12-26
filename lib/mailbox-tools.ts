@@ -1,4 +1,3 @@
-export { MAILBOX_INSTRUCTIONS, personalMailboxInstructions } from './personal-mailbox-instructions'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 export { mailboxSend, mailboxAck } from '@mikka/protocol/mailbox'

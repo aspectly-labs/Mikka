@@ -40,7 +40,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
 /** Longest the personal instructions may be, in characters (code points). */
 export const PERSONAL_INSTRUCTIONS_MAX = 2000
 
-export const personalInstructionsSchema = z.string().transform(text => text.trim())
+const personalInstructionsSchema = z.string().transform(text => text.trim())
   .refine(text => [...text].length <= PERSONAL_INSTRUCTIONS_MAX, { message: 'personalInstructionsTooLong' })
 
 export const preferencesPatch = z.object({

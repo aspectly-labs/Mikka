@@ -3,7 +3,6 @@ import test from 'node:test'
 import type { Pool } from 'pg'
 import { HostedUsageStore } from '../abuse/store'
 import type { StripeConfig } from './stripe'
-import { meterEventIdempotencyKey } from './stripe-meters'
 import {
   createStripeMeterSettler,
   HOSTED_USAGE_STRIPE_METER_EVENT,
@@ -71,16 +70,15 @@ test('createStripeMeterSettler emits authorizedChargedMicroUsd with deterministi
   const receipt = makeReceipt()
   const result = await settler.reportSettledUsage(receipt)
 
-  const expectedKey = meterEventIdempotencyKey(receipt.usageId)
   assert.equal(result.status, 'emitted')
-  assert.equal(result.identifier, expectedKey)
+  assert.match(result.identifier ?? '', /^mikka_meter_[a-f0-9]{32}$/)
   assert.equal(calls.length, 1)
   assert.equal(calls[0]?.url, 'https://api.stripe.com/v1/billing/meter_events')
-  assert.equal(calls[0]?.headers.get('idempotency-key'), expectedKey)
+  assert.equal(calls[0]?.headers.get('idempotency-key'), result.identifier)
 
   const params = new URLSearchParams(calls[0]?.body)
   assert.equal(params.get('event_name'), HOSTED_USAGE_STRIPE_METER_EVENT)
-  assert.equal(params.get('identifier'), expectedKey)
+  assert.equal(params.get('identifier'), result.identifier)
   assert.equal(params.get('payload[stripe_customer_id]'), 'cus_TestWorkspace01')
   // Strictly emits authorizedChargedMicroUsd (250_000), NEVER platformMicroUsd (100_000)
   assert.equal(params.get('payload[value]'), '250000')

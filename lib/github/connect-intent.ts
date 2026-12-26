@@ -20,8 +20,6 @@ export const isIntentToken = (value: unknown): value is string => typeof value =
 
 const s256 = (value: string) => createHash('sha256').update(value).digest('base64url')
 
-export { loopbackReturn }
-
 /**
  * A desktop app that can take the return on its loopback: where to return, the
  * state its listener expects, and S256 of a verifier only the app holds.

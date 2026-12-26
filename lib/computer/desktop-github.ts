@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
  * is in argv, the environment of git, or any file but that cache.
  */
 const DESKTOP_GITHUB_DIR = '/home/user/.mikka/github'
-export const DESKTOP_GITHUB_HELPER = `${DESKTOP_GITHUB_DIR}/credential.mjs`
+const DESKTOP_GITHUB_HELPER = `${DESKTOP_GITHUB_DIR}/credential.mjs`
 const DESKTOP_WORKER_DEVICE_FILE = '/home/user/.mikka/worker/device.json'
 const NODE = '/usr/local/bin/node'
 const REAL_GH = '/usr/bin/gh'

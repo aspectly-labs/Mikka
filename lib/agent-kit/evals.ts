@@ -25,12 +25,12 @@ export interface SemanticJudgeInput {
   hostInstructions: string; suiteDigest: string
 }
 export interface SemanticVerdict { decision: 'pass' | 'fail'; execution: DecisionExecution }
-export interface SemanticEvidence extends SemanticVerdict {
+interface SemanticEvidence extends SemanticVerdict {
   judgeVersion: typeof SEMANTIC_JUDGE_VERSION
   caseId: string; caseDigest: string; traceDigest: string; definitionDigest: string; hostInstructionsDigest: string; suiteDigest: string
   bindingDigest: string
 }
-export interface EvalResult { caseId: string; passed: boolean; failures: string[]; semantic?: SemanticEvidence }
+interface EvalResult { caseId: string; passed: boolean; failures: string[]; semantic?: SemanticEvidence }
 const hashPattern = /^[a-f0-9]{64}$/
 const validExecution = (execution: DecisionExecution | undefined) => Boolean(execution &&
   /^[a-f0-9-]{36}$/.test(execution.executionId) && isDecisionReceiptModel(execution.modelId) &&

@@ -10,7 +10,7 @@ export const TASK_COMMENT_FEATURES = { version: 1, edit: true, delete: true, rea
 type TaskCommentFeatures = typeof TASK_COMMENT_FEATURES
 
 /** Existing discussions can contain historical Linear comments of this length. */
-export const TASK_COMMENT_BODY_MAX = 2000
+const TASK_COMMENT_BODY_MAX = 2000
 /** Files one comment can carry, as GitHub's and Linear's composers allow several. */
 const TASK_COMMENT_ATTACHMENTS_MAX = 10
 

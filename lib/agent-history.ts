@@ -1,7 +1,5 @@
 import { extractLegacyOpenUIText } from './legacy-chat-content'
 
-export type SavedAgentSession = { id: string; title: string; updatedAt: string; preview?: string }
-
 /** Markdown's own punctuation, moved out of the way of the syntax passes and back afterwards (escapes, code, addresses). */
 const shield = (text: string) => text.replace(/[!-/:-@[-`{-~]/g, char => String.fromCharCode(0xE000 + char.charCodeAt(0)))
 const unshield = (text: string) => text.replace(/[\uE021-\uE07E]/g, char => String.fromCharCode(char.charCodeAt(0) - 0xE000))
@@ -78,8 +76,3 @@ export function chatPreview(text: string): string | null {
   }
   return null
 }
-
-type SavedAgentTurn = { id: string; prompt: string; completion: string; status: 'pending' | 'complete' | 'failed' | 'stopped'; error: string | null }
-/** Optional while clients and servers roll forward independently. The current GET
- * returns the selected owner's title even when it is outside the recent list. */
-export type AgentHistory = { sessions: SavedAgentSession[]; sessionId: string | null; selectedSession?: { id: string; title: string } | null; turns: SavedAgentTurn[] }

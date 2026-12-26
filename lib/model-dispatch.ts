@@ -12,7 +12,6 @@ import { modelRouteRejection, type ModelRouteRejection } from './model-route-rej
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
 import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
-export { workerModelDispatchFromTarget } from './agent-kit/worker'
 
 /**
  * Where a new run goes and on which model (decision 2026-11-02-1400): the

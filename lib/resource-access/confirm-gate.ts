@@ -10,7 +10,7 @@ import type { AudienceChange } from './audience'
  * the audience reads, and its caller supplies the write.
  */
 
-export type AccessChangeSummary = { tasks: number; readers: number }
+type AccessChangeSummary = { tasks: number; readers: number }
 
 /**
  * A refusal when the edit changes an audience and the caller has not confirmed,

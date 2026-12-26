@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import test from 'node:test'
-import { API_SCOPES, audienceAllows, bearerToken, checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hasApiScope, hashPersonalAccessToken, LEGACY_SCOPE, legacyTokenInput, PAT_SHAPE, publicTokenScopes, READ_ONLY_API_SCOPES, revokeTokenInput, rotateTokenInput } from './format'
+import { API_SCOPES, audienceAllows, bearerToken, checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, LEGACY_SCOPE, legacyTokenInput, PAT_SHAPE, publicTokenScopes, READ_ONLY_API_SCOPES, revokeTokenInput, rotateTokenInput } from './format'
 
 test('generated tokens: mkp_ shape, sha256 hash, 4-char hint, all distinct', () => {
   const seen = new Set<string>()
@@ -43,9 +43,7 @@ test('scopes: public-only input, unique and non-empty; legacy and v1 audiences n
   assert.equal(audienceAllows(DEFAULT_API_SCOPES, 'v1'), true)
   assert.equal(audienceAllows(DEFAULT_API_SCOPES, 'legacy'), false)
   assert.equal(audienceAllows([], 'v1'), false)
-  assert.equal(hasApiScope(['tasks:read'], 'tasks:read'), true)
-  assert.equal(hasApiScope(['tasks:read'], 'tasks:write'), false)
-  assert.equal(hasApiScope(DEFAULT_API_SCOPES, READ_ONLY_API_SCOPES), true)
+  assert.ok(READ_ONLY_API_SCOPES.every(scope => DEFAULT_API_SCOPES.includes(scope)))
 })
 
 test('expiry: none, future within 366 days; past or too far rejected', () => {

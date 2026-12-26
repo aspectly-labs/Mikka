@@ -14,7 +14,6 @@ import { modelDisplayName } from "./model-display-name";
 import { modelEnabled, type ModelSettings } from "./enabled-models-policy";
 import { modelRouteRejection, ModelRouteUnavailable, type ModelRouteHealth } from "./model-route-rejection";
 
-export { quotaExhausted } from "./subscription-quota";
 import {
   pickerRouteKey, groupModelOptions, orderedRouteGroups, apiKeyOptionId,
   creditsOptionId,

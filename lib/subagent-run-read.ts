@@ -12,11 +12,11 @@ import type { SubagentFacts } from './subagent-card'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** The most children one parent thread lists; a crew larger than this is not drawn in one reply. */
-export const SUBAGENT_LIST_LIMIT = 50
-export const SUBAGENT_BRIEF_MAX = 280
+const SUBAGENT_LIST_LIMIT = 50
+const SUBAGENT_BRIEF_MAX = 280
 
 /** One line: whitespace folded, bounded to the column. Empty is none. */
-export function normalizeBrief(text: string | null | undefined): string | null {
+function normalizeBrief(text: string | null | undefined): string | null {
   const line = text?.replace(/\s+/g, ' ').trim() ?? ''
   return line ? [...line].slice(0, SUBAGENT_BRIEF_MAX).join('') : null
 }

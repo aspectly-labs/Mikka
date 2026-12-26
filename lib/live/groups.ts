@@ -30,7 +30,7 @@ export async function botGroups(database: Database, botId: string) {
  * workspace (the same channel their group_list arrives on). A member who left
  * gets nothing: their page reads 404 at its next read. No message crosses.
  */
-export async function groupChatTargets(database: Database, workspaceDatabase: Database, conversationId: string): Promise<Target[]> {
+async function groupChatTargets(database: Database, workspaceDatabase: Database, conversationId: string): Promise<Target[]> {
   const group = await groupParticipants(database, conversationId)
   if (!group) return []
   const { rows } = await workspaceDatabase.query<LiveScope>(
@@ -41,7 +41,7 @@ export async function groupChatTargets(database: Database, workspaceDatabase: Da
 }
 
 /** A Bot's name or look changed: each group chat it is in re-reads its members, for its current human members only. */
-export async function botGroupChatTargets(database: Database, workspaceDatabase: Database, botId: string): Promise<Target[]> {
+async function botGroupChatTargets(database: Database, workspaceDatabase: Database, botId: string): Promise<Target[]> {
   const groups = await botGroups(database, botId)
   return (await Promise.all(groups.map(id => groupChatTargets(database, workspaceDatabase, id)))).flat()
 }

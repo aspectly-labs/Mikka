@@ -78,7 +78,7 @@ const KEPT_FACTORY_TABLES = ['factory_evidence_reads', 'factory_approvals', 'fac
 
 /** Kept tenant history is independent of a Bot or a former membership.
  * These ids retain data only; every credential and execution lease still goes. */
-export interface KeptThreads { bots: string[]; runs: string[]; agents: string[]; artifacts: string[]; factoryTasks: string[]; events: string[]; mailboxes: string[] }
+interface KeptThreads { bots: string[]; runs: string[]; agents: string[]; artifacts: string[]; factoryTasks: string[]; events: string[]; mailboxes: string[] }
 type TaskRetention = Pick<Plan, 'solo' | 'shared' | 'keptIssueIds'>
 
 async function keptThreads(client: Pick<PoolClient, 'query'>, userId: string, plan: TaskRetention): Promise<KeptThreads> {

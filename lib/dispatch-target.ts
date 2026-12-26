@@ -14,7 +14,7 @@ import type { HarnessInfo } from '@mikka/protocol/harness'
 export type DispatchTarget = 'cloud' | { deviceId: string }
 
 /** Where a run actually runs, as the dispatch result reports it. */
-export type RunPlacement = { kind: 'device'; deviceId: string; name: string } | { kind: 'cloud' }
+type RunPlacement = { kind: 'device'; deviceId: string; name: string } | { kind: 'cloud' }
 
 type Query = Pick<Pool, 'query'>
 

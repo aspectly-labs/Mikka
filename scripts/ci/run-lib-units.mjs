@@ -10,7 +10,6 @@ import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 export const REACT_TEST_FILES = [
-  'lib/subagent-card.test.ts',
   'lib/devices/dispatchable.test.ts',
   'lib/issue-states.test.ts',
   'lib/bot-models.test.ts',

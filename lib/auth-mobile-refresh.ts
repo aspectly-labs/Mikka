@@ -27,16 +27,16 @@ import { z } from 'zod'
  */
 
 /** A distinct prefix: never a Better Auth session token, a PAT (`mkp_`) or an OAuth token (`mka_`/`mkr_`). */
-export const MOBILE_REFRESH_TOKEN_PREFIX = 'mkmr_'
+const MOBILE_REFRESH_TOKEN_PREFIX = 'mkmr_'
 const TOKEN = /^mkmr_[A-Za-z0-9_-]{43}$/
 /** A rotated access session. Short, so a stolen cookie is worth an hour at most. */
-export const MOBILE_ACCESS_SECONDS = 60 * 60
+const MOBILE_ACCESS_SECONDS = 60 * 60
 /** A refresh token unused this long expires; each rotation starts a new one. */
-export const MOBILE_REFRESH_SECONDS = 60 * 24 * 60 * 60
+const MOBILE_REFRESH_SECONDS = 60 * 24 * 60 * 60
 /** No rotation keeps a family past this; then the person signs in again. */
-export const MOBILE_REFRESH_FAMILY_SECONDS = 180 * 24 * 60 * 60
+const MOBILE_REFRESH_FAMILY_SECONDS = 180 * 24 * 60 * 60
 /** A used token presented again this soon, while its child is still unused, is a lost response, not a replay. */
-export const MOBILE_REFRESH_GRACE_SECONDS = 60
+const MOBILE_REFRESH_GRACE_SECONDS = 60
 /** The client-visible refusal: only this one means the refresh credential is gone. */
 export const REFRESH_REJECTED = 'refreshRejected'
 export const REFRESH_UNAVAILABLE = 'refreshUnavailable'

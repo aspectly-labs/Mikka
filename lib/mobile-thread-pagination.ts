@@ -11,7 +11,7 @@ const cursorSchema = z
   })
   .strict()
 
-export type ThreadHistoryCursor = z.infer<typeof cursorSchema>
+type ThreadHistoryCursor = z.infer<typeof cursorSchema>
 
 export type ThreadPageRequest =
   | { paged: false }

@@ -10,7 +10,7 @@ export const TASK_SCOPES = ['workspace', 'personal'] as const satisfies readonly
 const PERSONAL_PREFIX_LENGTH = 4
 const PREFIX_PATTERN = /^[A-Z]{4}$/
 
-export type TaskIdentifierInput = {
+type TaskIdentifierInput = {
   scope: TaskScope
   /** The issued identifier is immutable. Team names and owner prefixes are aliases. */
   issuedIdentifier?: string | null

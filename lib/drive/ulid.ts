@@ -84,15 +84,3 @@ export function createUlidFactory(clock: () => number = Date.now, randomBytes?: 
     return previous
   }
 }
-
-/** The millisecond a ULID body was made at, for a `since`/`until` query. */
-export function ulidTime(id: string): number | null {
-  if (id.length !== TIME_LENGTH + RANDOM_LENGTH) return null
-  let value = 0
-  for (const character of id.slice(0, TIME_LENGTH)) {
-    const position = ALPHABET.indexOf(character)
-    if (position < 0) return null
-    value = value * 32 + position
-  }
-  return value
-}

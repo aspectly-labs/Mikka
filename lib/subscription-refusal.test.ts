@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { subscriptionRecovery, subscriptionRefusal } from './subscription-refusal'
+import { subscriptionRefusal } from './subscription-refusal'
 
 test('a subscription refusal maps to its notice, never the raw step error', () => {
   assert.equal(subscriptionRefusal('binding_required'), 'selectionChanged')
@@ -22,12 +22,6 @@ test('a subscription refusal maps to its notice, never the raw step error', () =
   assert.equal(subscriptionRefusal('subscription_model_unavailable'), 'modelRequired')
   assert.equal(subscriptionRefusal('Hook "turn.started" failed: subscription_model_unavailable'), 'modelRequired')
   assert.equal(subscriptionRefusal('Hook "turn.started" failed: executionModelUnknown'), 'modelRequired')
-})
-
-test('recovery follows the cause rather than retrying a disconnected account', () => {
-  for (const notice of ['retry', 'rateLimited', 'quotaChecking'] as const) assert.equal(subscriptionRecovery(notice), 'retry')
-  for (const notice of ['reconnect', 'unavailable', 'modelNotReported', 'modelRequired'] as const) assert.equal(subscriptionRecovery(notice), 'settings')
-  for (const notice of ['selectionChanged', 'runtimeUnavailable', 'accessDenied', 'modelRejected'] as const) assert.equal(subscriptionRecovery(notice), 'model')
 })
 
 test('other failures keep their own message', () => {

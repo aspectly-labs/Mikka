@@ -28,7 +28,7 @@ const headers = {
 }
 const BODY_LIMIT = 6 * 1024 * 1024
 
-export const json = (body: unknown, status = 200) => Response.json(body, { status, headers })
+const json = (body: unknown, status = 200) => Response.json(body, { status, headers })
 
 function failure(error: unknown): Response {
   const body = interopFailure(error)

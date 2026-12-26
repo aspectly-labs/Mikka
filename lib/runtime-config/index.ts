@@ -85,7 +85,7 @@ function isProductionOrDeploymentEnv(env: EnvMap): boolean {
   }
 }
 
-export interface EvaluateRuntimeConfigOptions {
+interface EvaluateRuntimeConfigOptions {
   now?: number
   environment?: RuntimeConfigEnvironment | null
   env?: EnvMap

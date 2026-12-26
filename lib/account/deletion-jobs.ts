@@ -374,7 +374,7 @@ export async function cancelAccountDeletion(userId: string, id: string, options:
 }
 
 type ManifestJob = Omit<AccountDeletionJob, 'requestedAt' | 'storageNotBefore' | 'completedAt' | 'retentionUntil' | 'updatedAt'> & { requestedAt: string; storageNotBefore: string | null; completedAt: string | null; retentionUntil: string | null; updatedAt: string }
-export interface AccountDeletionManifest {
+interface AccountDeletionManifest {
   format: 'mikka-account-deletions'; version: 1; createdAt: string; jobs: ManifestJob[]; digest: string
 }
 /** Store this outside account backups. Its digest needs an independent protected anchor. It is not a signature. */

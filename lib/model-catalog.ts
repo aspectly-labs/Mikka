@@ -29,9 +29,6 @@ export interface CatalogModel {
   speedModes?: readonly ModelSpeedMode[]
 }
 
-/** Which CLI a thread runs a model with: Codex for OpenAI's models, Claude Code for every other one. */
-export type CatalogHarness = 'codex' | 'claude_code'
-
 /** The curated list a picker shows before a search; the rest of the catalogue is reachable by search. */
 export const FEATURED_MODELS = [
   'anthropic/claude-fable-5.2', 'anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5',
@@ -59,11 +56,6 @@ export const isCatalogId = (id: string) => id.length <= 128 && CATALOG_ID.test(i
 /** Who makes a model, for its mark: the catalogue's own vendor prefix first, then the name. */
 export function vendorOf(id: string): ModelVendor {
   return modelVendor(id)
-}
-
-/** The CLI a thread runs this model with (decision 2026-11-15-1630: the harness follows the model). */
-export function harnessFor(id: string): CatalogHarness {
-  return vendorOf(id) === 'openai' ? 'codex' : 'claude_code'
 }
 
 const ANTHROPIC = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$/

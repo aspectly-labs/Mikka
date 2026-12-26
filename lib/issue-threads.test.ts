@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { latestConversationRun, canReadThread, projectIssueThreads, taskFreeThreadMembers, threadName, threadQuestionRunId, threadQuestionView, withRunChain } from './issue-threads'
+import { latestConversationRun, canReadThread, projectIssueThreads, threadName, threadQuestionRunId, threadQuestionView, withRunChain } from './issue-threads'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import type { RunChain } from './threads/read'
 
@@ -169,20 +169,6 @@ test('a continuation without its origin in view never shows raw markdown as its 
   const [orphan] = projectIssueThreads([{ ...make('next', 'viewer'), prompt: '# Thread question abc' }], 'issue', 'viewer', new Set(['viewer']))
   assert.equal(orphan.detail?.name, 'Thread question abc')
   assert.equal(threadName('## **Ship** it', 'x'), 'Ship it')
-})
-
-test('a thread with no task: its owner reads it while an active member of its bot\'s workspace; nobody else does', () => {
-  const bot = (members: string[] | null) => ({ workspaceMemberIds: members })
-  // Owner, still an active member of the workspace of the bot that dispatched it.
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', bot(['owner', 'teammate']))), true)
-  // A teammate in the same workspace sees no one else's thread (canReadThread, unchanged).
-  assert.equal(canReadThread('owner', 'teammate', taskFreeThreadMembers('owner', bot(['owner', 'teammate']))), false)
-  // The owner left the bot's workspace, or the workspace is gone: no one reads it.
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', bot(['teammate']))), false)
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', bot(null))), false)
-  // No bot dispatched it: its owner alone.
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', null)), true)
-  assert.equal(canReadThread('owner', 'stranger', taskFreeThreadMembers('owner', null)), false)
 })
 
 test('a thread with no task projects as itself, and never into a task\'s list', () => {

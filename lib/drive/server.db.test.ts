@@ -132,7 +132,7 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
     }
     const { workspaceDeletionStatements } = await import('../workspace-rows')
     const { accountStorageKeys } = await import('../account/delete')
-    const { driveStorageKey } = await import('./blobs')
+    const { driveStorageKey } = await import('./blob-key')
     const tx = await fixture.connect()
     try {
       await tx.query('BEGIN')
@@ -244,7 +244,7 @@ test('private Drive HTTP lifecycle uses real PAT, tenant admission, CAS and vers
     assert.equal(blobOwners.rows.filter(row => row.projectId === projectId && row.workspaceId === team.id && row.ownerId !== owner && row.ownerId !== peer).length, 1)
     const storageOwner = blobOwners.rows.find(row => row.projectId === projectId)!.ownerId
     // Use the real workspace sweep predicate and a synthetic bucket key. No bucket is contacted.
-    const { driveStorageKey } = await import('./blobs')
+    const { driveStorageKey } = await import('./blob-key')
     const key = driveStorageKey(storageOwner, ownBlob.sha256)
     const { workspaceDeletionStatements } = await import('../workspace-rows')
     const outcome = await fixture.connect()

@@ -34,4 +34,3 @@ function ref(kind: 'eve' | 'group' | 'run', ...parts: string[]): UsageTurnRef | 
 export const eveTurnRef = (sessionId: string, turnId: string) => ref('eve', sessionId, turnId)
 export const groupTurnRef = (messageId: string, replyId?: string) =>
   replyId ? ref('group', messageId, replyId) : ref('group', messageId)
-export const runTurnRef = (runId: string, turnId: string) => ref('run', runId, turnId)

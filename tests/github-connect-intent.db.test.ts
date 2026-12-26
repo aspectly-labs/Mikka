@@ -185,8 +185,9 @@ test('Link GitHub from the desktop links the app\'s account, never the browser\'
     assert.equal(start.location.origin, 'https://github.com', 'a browser signed in to nothing goes on too')
     const back = await callback({ error: 'access_denied', state: start.location.searchParams.get('state')! })
     assert.equal(back!.searchParams.get('result'), 'cancelled')
+    const { loopbackReturn } = await import('../lib/loopback')
     for (const returnTo of ['http://localhost:1/return', 'https://127.0.0.1:1/return', 'http://127.0.0.1/return', 'http://127.0.0.1:1/return?x=1', 'http://127.0.0.1:1/other', 'http://evil.example:1/return']) {
-      assert.equal(intents.loopbackReturn(returnTo), null, returnTo)
+      assert.equal(loopbackReturn(returnTo), null, returnTo)
     }
     assert.equal(intents.loopbackStart({ returnTo: 'http://127.0.0.1:1/return', returnState: 'short', challenge: s256('x') }), null)
   })

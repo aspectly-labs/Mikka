@@ -25,7 +25,7 @@ export const RUNTIME_CONFIG_FLAG_PATTERN = /^mikka-config-[a-z0-9-]+$/
 const isoDatetimeSchema = z.iso.datetime({ offset: true })
 const httpUrlSchema = z.url({ protocol: /^https?$/ })
 
-export const announcementBannerPayloadSchema = z.object({
+const announcementBannerPayloadSchema = z.object({
   enabled: z.boolean(),
   id: z.string().min(1),
   message: z.string(),
@@ -34,8 +34,6 @@ export const announcementBannerPayloadSchema = z.object({
   startAt: isoDatetimeSchema.optional(),
   endAt: isoDatetimeSchema.optional(),
 }).strict()
-
-export type AnnouncementBannerPayload = z.infer<typeof announcementBannerPayloadSchema>
 
 export const billingActiveOfferPayloadSchema = z.object({
   id: z.string().trim().min(1).max(120),
@@ -61,9 +59,7 @@ export const operationalCapsPayloadSchema = z.object({
   endAt: isoDatetimeSchema.optional(),
 }).strict()
 
-export type OperationalCapsPayload = z.infer<typeof operationalCapsPayloadSchema>
-
-export const planEntitlementOverridesPayloadSchema = z.object({
+const planEntitlementOverridesPayloadSchema = z.object({
   approvalTemplateLimit: z.object({
     free: z.number().int().nonnegative().optional(),
     pro: z.number().int().nonnegative().optional(),

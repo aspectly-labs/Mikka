@@ -38,7 +38,7 @@ async function botTarget(principal: InteropPrincipal, botId: string): Promise<Bo
 }
 
 /** Visible text of one AI SDK model message; tool calls and their payloads are omitted. */
-export function modelMessageText(message: Record<string, unknown>): string {
+function modelMessageText(message: Record<string, unknown>): string {
   const content = message.content
   if (typeof content === 'string') return content.slice(0, PART_LIMIT)
   if (!Array.isArray(content)) return ''

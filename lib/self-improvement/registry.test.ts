@@ -3,7 +3,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { Pool, PoolClient } from 'pg'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN, BASELINE_SKILL } from './builtin-skill'
-import { canonicalSkill, currentSkillEligibility, createSkillRegistry, resolveSkillVersion } from './registry'
+import { currentSkillEligibility, createSkillRegistry, resolveSkillVersion } from './registry'
+import { canonicalSkill } from './source'
 import { SKILL_PATH } from './regression'
 
 test('canonical single Skill preserves baseline identity and rejects noncanonical or extra frontmatter', () => {

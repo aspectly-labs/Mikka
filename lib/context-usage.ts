@@ -28,9 +28,9 @@
  * knows one product's breakdown reads the other's the same way.
  */
 export const CONTEXT_SEGMENT_KEYS = ['system', 'tools', 'rules', 'skills', 'mcp', 'environment', 'conversation'] as const
-export type ContextSegmentKey = typeof CONTEXT_SEGMENT_KEYS[number]
+type ContextSegmentKey = typeof CONTEXT_SEGMENT_KEYS[number]
 
-export type ContextSegment = { key: ContextSegmentKey; tokens: number }
+type ContextSegment = { key: ContextSegmentKey; tokens: number }
 
 export interface ContextUsage {
   /** Always true: a character heuristic, not the provider's tokenizer. */
@@ -56,13 +56,13 @@ export interface ContextUsage {
 }
 
 /** The enforced cap on a run's brief, in characters (lib/run-prompt.ts `runPromptParts`). */
-export const PROMPT_MAX_CHARS = 100_000
+const PROMPT_MAX_CHARS = 100_000
 
 /** Characters a token is assumed to cover when ASCII; any other character counts as one. */
 const ASCII_CHARS_PER_TOKEN = 4
 
 /** Character counts a text adds up to, the only input the estimator needs. */
-export interface CharCounts {
+interface CharCounts {
   /** Characters below U+0080. */
   ascii: number
   /** Characters at or above U+0080. */
@@ -75,12 +75,12 @@ export interface CharCounts {
  * Coordinator's compaction estimate (lib/coordinator/context.ts
  * `estimateTokens`) uses this same rule, so a person sees one heuristic.
  */
-export function estimateTokensFromCounts({ ascii, other }: CharCounts): number {
+function estimateTokensFromCounts({ ascii, other }: CharCounts): number {
   return Math.ceil(Math.max(0, ascii) / ASCII_CHARS_PER_TOKEN) + Math.max(0, other)
 }
 
 /** Counts of one text, in the same terms the SQL side counts rows. */
-export function countChars(text: string): CharCounts {
+function countChars(text: string): CharCounts {
   let ascii = 0
   let other = 0
   for (const char of text) {
@@ -90,25 +90,8 @@ export function countChars(text: string): CharCounts {
   return { ascii, other }
 }
 
-/** `estimateTokensFromCounts` for one text. */
-export function estimateTextTokens(text: string): number {
-  return text ? estimateTokensFromCounts(countChars(text)) : 0
-}
-
 /** The brief's estimated cap, in the same unit as `promptBudget`. */
 export const PROMPT_BUDGET_TOKENS = Math.ceil(PROMPT_MAX_CHARS / ASCII_CHARS_PER_TOKEN)
-
-/**
- * The stored-chunk types whose payload is the text the agent or a tool wrote.
- * Frames that carry no text the model reads back (start/finish, a usage
- * receipt, a run state) are not conversation.
- *
- * A tool's structured *input* is not counted: JSON re-serialised in SQL and in
- * JS differs in whitespace, and a breakdown whose parts disagree by formatting
- * is worse than one that names what it leaves out. Tool output is, and is
- * usually the larger half anyway.
- */
-export const CONVERSATION_CHUNK_KEYS = ['delta', 'output', 'errorText'] as const
 
 export const threadModelProjection = `left(latest."agentDefinition"->>'model',200) AS "selectedModel",
     coalesce(latest."observedModel", CASE WHEN jsonb_typeof(latest.report#>'{runtime,observedModel}')='string'
@@ -240,7 +223,7 @@ function sumCounts(values: readonly CharCounts[]): CharCounts {
 }
 
 /** The text one stored chunk adds to the conversation, or '' for a frame carrying none. */
-export function chunkText(chunk: Record<string, unknown>): string {
+function chunkText(chunk: Record<string, unknown>): string {
   switch (chunk.type) {
     case 'text-delta':
     case 'reasoning-delta':

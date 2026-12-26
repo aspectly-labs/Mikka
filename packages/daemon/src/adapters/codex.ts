@@ -216,7 +216,7 @@ export function codexProviderFailure(error: unknown): ProviderFailure | undefine
 }
 
 /** Turn errors are a trusted CLI boundary; arbitrary messages elsewhere are not. */
-export function captureCodexRunFailure(error: unknown, context: RunFailureContext): RunFailure {
+function captureCodexRunFailure(error: unknown, context: RunFailureContext): RunFailure {
   if (failureFrom(error)) return captureRunFailure(error, context)
   if (!error || typeof error !== "object") return captureRunFailure(error, context)
   const outer = error as Record<string, unknown>
@@ -416,7 +416,7 @@ export function rewriteCodexSkillSlash(
  * in the tool's own shape (`plan: { step, status }[]`, `in_progress`), answered at once with the tool's own reply, so
  * the thread reads each revision like Claude Code's TodoWrite. `seq` keeps each revision's call id apart.
  */
-export function codexPlanChunks(update: TurnPlanUpdatedNotification, seq: number): RunChunk[] {
+function codexPlanChunks(update: TurnPlanUpdatedNotification, seq: number): RunChunk[] {
   const toolCallId = `plan-${update.turnId}-${seq}`
   const plan = update.plan.map(({ step, status }) => ({ step, status: status === "inProgress" ? "in_progress" : status }))
   return [

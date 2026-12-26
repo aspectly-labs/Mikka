@@ -27,7 +27,7 @@ export const createThreadInputSchema = z.strictObject({
 })
 export type CreateThreadInput = z.infer<typeof createThreadInputSchema>
 
-export const createThreadResultSchema = z.strictObject({
+const createThreadResultSchema = z.strictObject({
   eventId: z.uuid(),
   botId: z.uuid(),
   workspaceId: z.uuid(),

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { createSkillComparisonCollector } from './comparison-collector'
 import { createConfiguredSkillEvaluator, createRegisteredSkillEvaluator } from './registered-evaluation'
-import { createSkillCandidate,BASELINE } from './regression'
+import { BASELINE } from './regression'
 import { digest } from './contract'
 import { REPORT_BENCHMARK } from './report-benchmark'
 import { registeredComparisonFixture } from './testing/registered-comparison-fixture'
@@ -76,7 +76,7 @@ test('server-shaped loadComparison is actually consumed while live model evaluat
   assert.ok(result.evidenceDigest);assert.equal(result.artifactBaselineSha256,f.context.baselineVersion.artifact.sha256)
   assert.equal(result.artifactCandidateSha256,f.context.candidateVersion.artifact.sha256);assert.equal(modelCalls,0)
   assert.equal(result.baselineDigest,digest(BASELINE));assert.notEqual(result.baselineDigest,result.artifactBaselineSha256)
-  assert.notEqual(result.candidateDigest,createSkillCandidate().candidateDigest,'Different frozen candidate bytes cannot satisfy the legacy bridge identity')
+  assert.notEqual(result.candidateDigest,digest(`${BASELINE}\n## Evidence\n`),'Different frozen candidate bytes cannot satisfy the legacy bridge identity')
 })
 
 test('injected semantic judgment uses the unchanged real case definitions, preserves no-image meaning, and revalidates after the await',async()=>{

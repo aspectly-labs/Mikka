@@ -6,7 +6,7 @@ import { BASELINE_ARTIFACT } from "./builtin-skill";
 import { digest } from "./contract";
 import { syntheticModelResult } from "./testing/evaluation-result-fixture";
 import { SKILL_PATH } from "./regression";
-import { canonicalSkill } from "./registry";
+import { canonicalSkill } from "./source";
 import {
   monitorProbePassed,
   monitorProbeFailed,

@@ -291,13 +291,13 @@ export async function releaseAttention(userId: string, now = new Date(), call: A
   })
 }
 
-export type AttentionDecision =
+type AttentionDecision =
   | { matterId: string; decision: 'notify'; reason?: string }
   | { matterId: string; decision: 'quiet'; reason: string }
   | { matterId: string; decision: 'snooze'; reason: string; runAt: Date; personAsked?: boolean }
   | { matterId: string; decision: 'handled'; reason?: string }
 
-export type DecisionResult = { ok: true; state: AttentionMatterState } | { error: string; nextAt?: string }
+type DecisionResult = { ok: true; state: AttentionMatterState } | { error: string; nextAt?: string }
 
 /**
  * Records the Coordinator's decision on one matter. Before `notify`, the

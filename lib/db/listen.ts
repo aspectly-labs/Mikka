@@ -48,26 +48,6 @@ export async function listenOn(client: PoolClient, channel: Channel) {
 }
 export type Listener = Awaited<ReturnType<typeof listenOn>>
 
-/** One short-lived direct session that only listens. Close it when done. */
-export async function openListener(database: { options: PoolConfig }, channel: Channel) {
-  const sessions = new Pool({ ...directPoolOptions(database.options), max: 1, connectionTimeoutMillis: 5_000, application_name: 'mikka-listen' })
-  sessions.on('error', () => {})
-  const client = await sessions.connect().catch(async error => { await sessions.end(); throw error })
-  client.on('error', () => {})
-  const close = async () => { client.release(true); await sessions.end() }
-  try { return { ...await listenOn(client, channel), close } }
-  catch (error) { await close(); throw error }
-}
-
-/** Resolves on the next notification for `payload`, or after `ms`. */
-export function nextNotification(listener: Pick<Listener, 'on'> | null, payload: string, ms: number) {
-  return new Promise<void>(resolve => {
-    const timer = setTimeout(done, Math.max(0, ms))
-    const off = listener?.on(payload, done) ?? (() => {})
-    function done() { clearTimeout(timer); off(); resolve() }
-  })
-}
-
 /** Keep a shared session this long after its last waiter, so back-to-back long polls reuse it. */
 const SHARED_IDLE_MS = 10_000
 

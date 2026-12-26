@@ -7,7 +7,7 @@ export * from './types'
 const CACHE_TTL_MS = 60 * 60 * 1000
 const CACHE_MAX = 200
 const USER_MAX = 2000
-export type AuthorizeSearch = (ctx: SearchContext) => boolean | Promise<boolean>
+type AuthorizeSearch = (ctx: SearchContext) => boolean | Promise<boolean>
 const allowAllSearch: AuthorizeSearch = () => true
 
 type ConsumeWebRate = (userId: string, now: number, signal: AbortSignal) => Promise<boolean>

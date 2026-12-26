@@ -56,20 +56,12 @@ test('anything else is the home page', () => {
   }
 })
 
-test('the native Task rendezvous accepts only bounded HTTPS handoffs and task destinations', async () => {
-  const { mobileTaskLaunch, mobileTaskTarget } = await import('./mobile-task-handoff')
-  const ref = 'A'.repeat(43)
-  const origin = 'https://official.example/mikka'
-  const launch = new URL(origin)
-  launch.hash = new URLSearchParams({ mobileTask: ref, server: 'https://self.example/mikka' }).toString()
-  assert.deepEqual(mobileTaskLaunch(launch), { ref, server: 'https://self.example/mikka' })
+test('the native Task rendezvous accepts only bounded task references and destinations', async () => {
+  const { isTaskReference, mobileTaskTarget } = await import('./mobile-task-handoff')
+  assert.equal(isTaskReference('A'.repeat(43)), true)
+  assert.equal(isTaskReference('short'), false)
   assert.equal(mobileTaskTarget('/?issue=' + BOT), '/?issue=' + BOT)
   for (const other of ['/', '/settings', '/?section=coordinator', '/?section=plugins']) assert.equal(mobileTaskTarget(other), null)
   assert.equal(mobileTaskTarget('https://wrong.example/?issue=' + BOT), null)
   assert.equal(mobileTaskTarget('/?issue=' + BOT + '&token=outside'), null)
-  for (const fragment of [
-    new URLSearchParams({ mobileTask: 'short', server: 'https://self.example' }),
-    new URLSearchParams({ mobileTask: ref, server: 'http://self.example' }),
-    new URLSearchParams({ mobileTask: ref, server: 'https://self.example', issue: BOT }),
-  ]) assert.equal(mobileTaskLaunch(new URL(origin + '#' + fragment)), null)
 })

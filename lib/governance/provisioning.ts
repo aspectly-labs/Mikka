@@ -8,7 +8,7 @@ import { GovernanceError } from './errors'
 import { resolveEntitlements, type DeploymentMode, type PlanGrant } from './policy'
 
 /** Operator input only. No route or server action exposes this capability. */
-export const workspacePlanInput = z.object({
+const workspacePlanInput = z.object({
   workspaceId: z.uuid(), expectedPlan: z.enum(['free', 'pro', 'enterprise']),
   plan: z.enum(['free', 'pro']), source: z.enum(['cloud', 'license']),
   seatLimit: z.number().int().min(1).max(100_000).nullable().default(null),

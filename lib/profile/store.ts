@@ -154,7 +154,7 @@ export async function recordFacts(userId: string, facts: readonly FactInput[], {
 }
 
 const shownColumns = { id: userFacts.id, kind: userFacts.kind, subject: userFacts.subject, repository: userFacts.repository, value: userFacts.value, confidence: userFacts.confidence, lastSeenAt: userFacts.lastSeenAt, expiresAt: userFacts.expiresAt, userEdited: userFacts.userEdited }
-export type ShownFact = { id: string; kind: UserFactKind; subject: string; repository: string | null; value: Record<string, unknown>; confidence: number; lastSeenAt: Date; expiresAt: Date | null; userEdited: boolean }
+type ShownFact = { id: string; kind: UserFactKind; subject: string; repository: string | null; value: Record<string, unknown>; confidence: number; lastSeenAt: Date; expiresAt: Date | null; userEdited: boolean }
 
 /**
  * The person's active facts for 记忆, most certain first within each kind.
@@ -230,7 +230,7 @@ export async function correctFact(userId: string, id: string, subjectText: strin
 }
 
 /** The real Decision API for one person's nightly merge, billed to their execution workspace. */
-export function consolidationDecider(userId: string): ConsolidationDecider {
+function consolidationDecider(userId: string): ConsolidationDecider {
   return async (input, questions) => {
     try {
       const [{ hostedBillingScope }, { executionWorkspace }, { decide }] = await Promise.all([
@@ -270,7 +270,7 @@ export async function consolidateFacts(userId: string, timeZone: string, now = n
 }
 
 /** The nightly merge runs from this local hour, before the 05:00 research run and the 08:00 briefing. */
-export const CONSOLIDATION_HOUR = 4
+const CONSOLIDATION_HOUR = 4
 /** How many people the cron merges at once. */
 const CONSOLIDATION_CONCURRENCY = 8
 

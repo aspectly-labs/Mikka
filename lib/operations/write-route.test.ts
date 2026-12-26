@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { GET, POST } from '../../app/api/approved-writes/route'
-import { createPersonalWriteRoute, PERSONAL_WRITES_ENABLED } from './write-route'
+import { createPersonalWriteRoute } from './write-route'
+import { PERSONAL_WRITES_ENABLED } from './write-feature'
 import { personalWritesEnabled } from './write-feature'
 import { overrideDeploymentSwitch } from '../deployment-switches'
 

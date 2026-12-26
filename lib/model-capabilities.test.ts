@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { effortFor, resolveModelCapabilities, speedFor } from './model-capabilities'
+import { resolveModelCapabilities } from './model-capabilities'
 
 test('a provider-listed catalogue decides the levels, lowest first, and keeps levels a run cannot carry apart', () => {
   const codex = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', provider: 'codex',
@@ -31,14 +31,6 @@ test('without a provider catalogue the built-in list answers, by the CLI\'s own 
   const unknown = resolveModelCapabilities({ modelId: 'deepseek/deepseek-v4-pro' })
   assert.deepEqual(unknown.efforts, [])
   assert.equal(unknown.effortSource, 'none')
-})
-
-test('a saved level or speed applies only when the model supports it', () => {
-  const caps = resolveModelCapabilities({ modelId: 'gpt-5.5', advertisedEfforts: ['low', 'medium'], speedModes: ['fast'] })
-  assert.equal(effortFor(caps, 'medium'), 'medium')
-  assert.equal(effortFor(caps, 'max'), null)
-  assert.equal(speedFor(caps, 'fast'), 'fast')
-  assert.equal(speedFor(caps, 'ultrafast'), null)
 })
 
 test('route grouping normalizes provider ids and keeps custom endpoints under their own label', async () => {

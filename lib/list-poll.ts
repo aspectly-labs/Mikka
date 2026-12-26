@@ -1,9 +1,9 @@
 /** Fingerprints of the rows actually held by this reader, in server order.
  * These are read cursors, not live-channel versions or authorization grants. */
 export type ListPosition = { id: string; version: string }
-export type ListSnapshot<T> = { version: string; items: T[]; positions?: ListPosition[] }
+type ListSnapshot<T> = { version: string; items: T[]; positions?: ListPosition[] }
 export type UnchangedList = { version: string; unchanged: true; items?: never; positions?: never; delta?: never }
-export type ListPoll<T> = ListSnapshot<T> | { version: string; items: T[]; positions: ListPosition[]; delta: true } | UnchangedList
+type ListPoll<T> = ListSnapshot<T> | { version: string; items: T[]; positions: ListPosition[]; delta: true } | UnchangedList
 
 /** The unchanged wire result has no rows or row proofs. Declaring their
  * absence keeps the full/delta row type in consumers of a poll's union. */

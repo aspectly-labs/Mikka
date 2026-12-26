@@ -1,5 +1,4 @@
 import { approvedWriteHandler } from './write-http'
-export { PERSONAL_WRITES_ENABLED } from './write-feature'
 
 type WriteAuth = Parameters<typeof approvedWriteHandler>[0]
 type WriteOperations = Parameters<typeof approvedWriteHandler>[1]

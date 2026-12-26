@@ -248,7 +248,7 @@ test('Telegram command reads retain issued numbers, personal binding and exact h
 test('identifier reads reuse immutable authorized rows across mixed workspace batches', { skip: !authorized }, async t => {
   const { issues } = await import('../lib/db/schema')
   const { inArray, sql } = await import('drizzle-orm')
-  const { taskIdentifiers, personalPrefixes } = await import('../lib/task-identifier-server')
+  const { taskIdentifiers } = await import('../lib/task-identifier-server')
   const { seedPersonalWorkspace } = await import('./support/workspace-admin-db')
   const { parseSearchParams, searchIssues } = await import('../lib/issue-search')
   const owner = `identifier-read-owner-${randomUUID()}`, other = `identifier-read-other-${randomUUID()}`
@@ -348,9 +348,6 @@ test('identifier reads reuse immutable authorized rows across mixed workspace ba
     assert.equal(reused.value[theirsLinked], identity(theirsLinked))
     assert.equal(reused.statements, control.statements - 1, 'the same-operation issued fields avoid one repeated APP identity read')
     assert.ok(reused.resultBytes <= control.resultBytes, JSON.stringify({ reused: readMetrics(reused), control: readMetrics(control) }))
-    // Legacy personal prefix inputs remain correlated to their actual owner;
-    // they no longer rename any already-issued Shared or Personal Task.
-    assert.deepEqual(await personalPrefixes([owner, other]), new Map([[owner, 'AAAA'], [other, 'BBBB']]))
     const mixed = await measured(() => search(owner))
     assert.deepEqual(new Set(mixed.value.items.map(row => row.id)), new Set([mine, mineLinked, theirsLinked]))
     assert.equal(mixed.value.items.find(row => row.id === mine)?.identifier, identity(mine))

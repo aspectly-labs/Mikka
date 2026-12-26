@@ -10,7 +10,7 @@ import { DEFAULT_POSTHOG_API_HOST } from '@/lib/env'
 import type { RuntimeConfigEnvironment } from './schema'
 
 export const RUNTIME_CONFIG_DISTINCT_ID = 'mikka-deployment'
-export const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 2_000
+const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 2_000
 
 export interface RuntimeConfigAdapter {
   readonly name: string
@@ -27,11 +27,6 @@ export interface PostHogRuntimeConfigAdapterOptions {
   distinctId?: string
   fetcher?: typeof fetch
   timeoutMs?: number
-}
-
-export interface KeyValueRuntimeConfigAdapterOptions {
-  name?: string
-  read: (keys: readonly string[]) => Promise<Record<string, unknown> | null>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -128,70 +123,6 @@ export function createPostHogRuntimeConfigAdapter(
       }
 
       return payloads
-    },
-  }
-}
-
-/**
- * Pluggable key-value adapter backed by a database table, Cloudflare KV, or
- * custom async reader. JSON string values are parsed safely.
- */
-export function createKeyValueRuntimeConfigAdapter(
-  options: KeyValueRuntimeConfigAdapterOptions,
-): RuntimeConfigAdapter {
-  const name = options.name?.trim() || 'key-value'
-  return {
-    name,
-    async fetchPayloads({ flags }) {
-      if (flags.length === 0) return {}
-      let raw: Record<string, unknown> | null
-      try {
-        raw = await options.read(flags)
-      } catch {
-        return null
-      }
-      if (!isRecord(raw)) return null
-
-      const payloads: Record<string, unknown> = {}
-      for (const flag of flags) {
-        if (!Object.hasOwn(raw, flag) || raw[flag] === undefined) continue
-        const decoded = parseRuntimeConfigJson(raw[flag])
-        if (decoded.ok) payloads[flag] = decoded.value
-      }
-      return payloads
-    },
-  }
-}
-
-/**
- * Merges multiple adapters in precedence order: earlier adapters win per key,
- * falling through when an earlier adapter fails (`null`), omits a key, or
- * returns `null` for that key. Returns `null` when every adapter fails.
- */
-export function createCompositeRuntimeConfigAdapter(
-  adapters: readonly RuntimeConfigAdapter[],
-): RuntimeConfigAdapter {
-  const name = adapters.length > 0
-    ? `composite(${adapters.map(adapter => adapter.name).join(',')})`
-    : 'composite'
-
-  return {
-    name,
-    async fetchPayloads(input) {
-      if (adapters.length === 0) return null
-      if (input.flags.length === 0) return {}
-
-      const results = await Promise.allSettled(adapters.map(async adapter => adapter.fetchPayloads(input)))
-      let merged: Record<string, unknown> | null = null
-      for (const result of results) {
-        if (result.status === 'rejected' || !isRecord(result.value)) continue
-        merged ??= {}
-        for (const flag of input.flags) {
-          if (!Object.hasOwn(result.value, flag) || result.value[flag] === undefined) continue
-          if (!Object.hasOwn(merged, flag) || merged[flag] === null) merged[flag] = result.value[flag]
-        }
-      }
-      return merged
     },
   }
 }

@@ -4,8 +4,8 @@ import { isIP } from 'node:net'
 import { z } from 'zod'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
-import { AUDIT_CATEGORIES, type AuditCategory } from './categories'
-export { AUDIT_CATEGORIES, type AuditCategory }
+import type { AuditCategory } from './categories'
+export type { AuditCategory }
 
 const AUDIT_ACTOR_TYPES = ['user', 'bot', 'token', 'system'] as const
 export type AuditActorType = (typeof AUDIT_ACTOR_TYPES)[number]

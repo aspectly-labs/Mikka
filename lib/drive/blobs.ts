@@ -8,8 +8,6 @@ import { DRIVE_MAX_FILE_BYTES } from './contract'
 import { DriveError } from './store'
 import { driveStorageKey } from './blob-key'
 
-export { driveStorageKey } from './blob-key'
-
 /**
  * Drive's blobs: the same object storage and the same sha256 convention the
  * artifacts already use, widened from one file per version to a tree of files

@@ -69,7 +69,7 @@ test('mobile bot page', { skip: !dbUrl }, async t => {
   })
 
   await t.test('reactions: one per person per message, only on messages they can see', async () => {
-    const { reactionsFor, setReaction, visibleGroupMessages } = await import('../lib/reactions')
+    const { reactionsFor, setReaction, visibleReactableMessages } = await import('../lib/reactions')
     const chatMessage = randomUUID()
     await pool.query(`insert into coordinator_messages (id,"userId","botId",position,message) values ($1,$2,$3,1,'{"role":"assistant","content":"hi"}')`, [chatMessage, owner, bot])
     const group = randomUUID(), groupMessage = randomUUID()
@@ -90,8 +90,8 @@ test('mobile bot page', { skip: !dbUrl }, async t => {
 
     await pool.query(`update conversation_members set "leftAt"=now() where "conversationId"=$1 and "memberId"=$2`, [group, other])
     assert.equal(await setReaction(other, groupMessage, '👍'), false, 'a person who left the group')
-    assert.deepEqual(await visibleGroupMessages(other, [groupMessage]), [])
-    assert.deepEqual(await visibleGroupMessages(owner, [groupMessage, chatMessage]), [groupMessage])
+    assert.deepEqual(await visibleReactableMessages(other, [groupMessage, chatMessage]), [])
+    assert.deepEqual((await visibleReactableMessages(owner, [groupMessage, chatMessage])).sort(), [groupMessage, chatMessage].sort())
   })
 
   await t.test("置顶 and 通知 per chat, only for the person's own bots; 资料库 from the bot's threads", async () => {

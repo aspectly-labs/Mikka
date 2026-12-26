@@ -1,7 +1,7 @@
 import type { QuotaWindow } from '@mikka/protocol'
 import { codexPlanLabel, decodeClaudeUsage, decodeCodexUsage } from '@mikka/protocol/quota-decode'
 
-export interface UsageWindow { kind: 'five_hour' | 'weekly'; remaining: number; resetsAt: string | null; model?: string }
+interface UsageWindow { kind: 'five_hour' | 'weekly'; remaining: number; resetsAt: string | null; model?: string }
 
 /** One connected subscription as its owner's Settings row shows it. Numbers,
  * a plan label and the sign-in email only; never a token or account id.
@@ -62,7 +62,7 @@ export function parseSubscriptionUsage(id: string, provider: 'codex' | 'claude',
 
 /** How long a read is kept: a refused sign-in 10 minutes (so Settings does not
  * keep asking a provider that said no), a temporary failure not at all. */
-export const USAGE_TTL_MS: Record<SubscriptionUsage['status'], number> = { ok: 60_000, reauth: 600_000, unavailable: 0 }
+const USAGE_TTL_MS: Record<SubscriptionUsage['status'], number> = { ok: 60_000, reauth: 600_000, unavailable: 0 }
 /** 重试 may skip a kept read, at most once a minute per connection. */
 export const USAGE_FORCE_MS = 60_000
 

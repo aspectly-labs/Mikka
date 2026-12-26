@@ -58,9 +58,9 @@ export const LEGACY_PROJECT_API_DEPRECATION = Object.freeze({
 export const DEFAULT_MAX_BODY_BYTES = 262_144
 
 type SessionAuthMode = 'session' | 'mobile-or-session' | 'human-session-only'
-export type RouteAuthMode = (typeof ROUTE_AUTH_MODES)[number]
+type RouteAuthMode = (typeof ROUTE_AUTH_MODES)[number]
 type RouteOriginPolicy = (typeof ROUTE_ORIGIN_POLICIES)[number]
-export type RouteWorkspacePolicy = (typeof ROUTE_WORKSPACE_POLICIES)[number]
+type RouteWorkspacePolicy = (typeof ROUTE_WORKSPACE_POLICIES)[number]
 type RouteIdempotencyPolicy = (typeof ROUTE_IDEMPOTENCY_POLICIES)[number]
 type RouteDeprecationPolicy = Readonly<{ id: string; sunset: string }>
 
@@ -75,11 +75,11 @@ type RouteAuthFailureReason = 'unauthenticated' | 'patNotAllowed' | 'humanSessio
 type RouteHandlerContext<P extends RouteHandlerParams = RouteHandlerParams> = {
   params: Promise<P>
 }
-export type RouteHandler<P extends RouteHandlerParams = Record<string, string>> = (
+type RouteHandler<P extends RouteHandlerParams = Record<string, string>> = (
   request: Request,
   context?: RouteHandlerContext<P>,
 ) => Promise<Response>
-export type PublicRouteHandler<P extends RouteHandlerParams = Record<string, string>> = (
+type PublicRouteHandler<P extends RouteHandlerParams = Record<string, string>> = (
   request?: Request,
   context?: RouteHandlerContext<P>,
 ) => Promise<Response>
@@ -159,7 +159,7 @@ type RouteSpecBase<
   onWorkspaceError?: (error: WorkspaceError) => Response
 }
 
-export type RouteSpec<
+type RouteSpec<
   Auth extends RouteAuthMode = RouteAuthMode,
   Workspace extends RouteWorkspacePolicy = RouteWorkspacePolicy,
   P extends RouteHandlerParams = Record<string, string>,

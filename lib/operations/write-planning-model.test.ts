@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { runtimeForWritePlanning, supportsWritePlanning } from './write-planning-model'
+import { supportsWritePlanning } from './write-planning-model'
 
 test('write planning uses only the managed image and tool capable planner',()=>{
  assert.equal(supportsWritePlanning({harness:'ai_sdk',model:'mikka-planning'}),true)
@@ -13,14 +13,6 @@ test('a synthetic prebuilt image message retains its image part in prompt projec
  const message={ role:'user' as const, content:[{type:'text' as const,text:'Please use this image'}, {type:'image' as const,image:new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64'))}], mikkaUserEvent:{id:'fixture',sentAt:null} }
  const prompt=promptMessages(null,[{position:1,message}])
  assert.deepEqual(prompt[0].content,message.content)
-})
-
-test('new write-enabled hosted runs select the documented planner without replacing subscriptions or unrelated runs',()=>{
- const base={harness:'ai_sdk',model:'nvidia/nemotron-3.5-lightning-free'}
- assert.equal(runtimeForWritePlanning(base,['append_notion_paragraph'],true,false).model,'mikka-planning')
- assert.equal(runtimeForWritePlanning(base,['append_notion_paragraph'],false,false),base)
- assert.equal(runtimeForWritePlanning(base,['append_notion_paragraph'],true,true),base)
- assert.equal(runtimeForWritePlanning(base,['web_search'],true,false),base)
 })
 
 // Exercises the real current text ingress. Image ingestion is separately owned
