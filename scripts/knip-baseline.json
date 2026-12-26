@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 245,
+  "count": 243,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -15,8 +15,6 @@
     "devDep::package.json::tailwindcss",
     "export::lib/account/delete.ts::OWNER_COLUMNS",
     "export::lib/billing/auto-recharge.ts::autoRechargeInputSchema",
-    "export::lib/billing/management-client.ts::BillingManagementError",
-    "export::lib/billing/management-client.ts::billingManagementPath",
     "export::lib/bot-model-menu-view.ts::isCurrent",
     "export::lib/bot-shapes.ts::BOT_COLORS",
     "export::lib/code-review/summary-text.ts::REVIEW_SUMMARY_SEPARATOR",

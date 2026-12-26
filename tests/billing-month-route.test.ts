@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { billingManagementPath } from '../lib/billing/management-path'
-import { billingManagementRequest } from '../lib/billing/management-client'
 import { currentMonth, usageMonth } from '../lib/usage/month'
 
 const WORKSPACE_A = '11111111-1111-4111-8111-111111111111'
@@ -135,27 +133,14 @@ test('the budget Run label view forwards only the verified reader and exact sele
   assert.equal(viewCalls.length, ordinaryReads)
 })
 
-test('billingManagementPath and billingManagementRequest forward optional ?month=YYYY-MM', async t => {
-  const scope = { kind: 'workspace' as const, id: WORKSPACE_A }
-  assert.equal(billingManagementPath(scope), `/api/workspaces/${WORKSPACE_A}/billing`)
-  assert.equal(
-    billingManagementPath(scope, null, null, '2026-08'),
-    `/api/workspaces/${WORKSPACE_A}/billing?month=2026-08`,
-  )
-  assert.equal(
-    billingManagementPath(scope, WORKSPACE_B, 'member-1', '2026-08'),
-    `/api/workspaces/${WORKSPACE_A}/billing?budgetWorkspace=${WORKSPACE_B}&usageMember=member-1&month=2026-08`,
-  )
-
-  const seenUrls: string[] = []
-  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
-    seenUrls.push(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
-    return Response.json({ usage: { month: '2026-08' } })
-  })
-  const result = await billingManagementRequest<{ usage: { month: string } }>(scope, undefined, null, { month: '2026-08' })
-  assert.deepEqual(result, { usage: { month: '2026-08' } })
-  assert.equal(seenUrls.length, 1)
-  assert.ok(seenUrls[0].endsWith(`/api/workspaces/${WORKSPACE_A}/billing?month=2026-08`), seenUrls[0])
+test('the billing route forwards month, member and budget scope together on one read', async () => {
+  actor = { id: 'owner-1' }
+  viewCalls.length = 0
+  const request = new Request(`https://mikka.test/api/workspaces/${WORKSPACE_A}/billing?budgetWorkspace=${WORKSPACE_B}&usageMember=member-1&month=2026-08`)
+  const response = await billingRoute.GET(request, { params: Promise.resolve({ workspaceId: WORKSPACE_A }) })
+  assert.equal(response.status, 200)
+  assert.equal((await response.json()).usage.month, '2026-08')
+  assert.deepEqual(viewCalls, [[actor.id, { kind: 'workspace', id: WORKSPACE_A }, WORKSPACE_B, { kind: 'session', sessionId: 'billing-unit-session' }, 'member-1', '2026-08']])
 })
 
 test('GET /api/workspaces/[workspaceId]/billing forwards ?month=YYYY-MM and rejects invalid months with 400', async () => {
