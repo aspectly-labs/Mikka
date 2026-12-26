@@ -43,6 +43,7 @@
     "personal-policy.getSharePolicy",
     "preferences.getPreferences",
     "preferences.getTimeZoneSetting",
+    "preferences.reportTimeZone",
     "preferences.setTimeZone",
     "project-resources.listProjectResources",
     "projects.listWorkspaceProjects",

@@ -209,7 +209,7 @@ export async function todaysBriefing(userId: string, timeZoneName: string | null
  * updates detectedTimeZone, which 自动 switches back to.
  */
 export async function recordTimeZone(userId: string, timeZoneName: string | null, { replace = true } = {}) {
-  if (!timeZoneName || safeTimeZone(timeZoneName) !== timeZoneName) return
+  if (!timeZoneName || safeTimeZone(timeZoneName) !== timeZoneName) return false
   const now = new Date()
   const insert = db.insert(userTimeZones).values({ userId, timeZone: timeZoneName, source: 'auto', detectedTimeZone: timeZoneName, updatedAt: now })
   const manual = eq(userTimeZones.source, 'manual')
@@ -221,6 +221,7 @@ export async function recordTimeZone(userId: string, timeZoneName: string | null
     })
     // An IP guess still fills a manual row's missing detected zone, so 自动 has something to go back to.
     : insert.onConflictDoUpdate({ target: userTimeZones.userId, set: { detectedTimeZone: timeZoneName }, setWhere: and(manual, isNull(userTimeZones.detectedTimeZone)) }))
+  return true
 }
 
 /** How many briefings the cron writes at once. */
