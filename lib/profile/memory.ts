@@ -40,7 +40,7 @@ export const MEMORY_UNDO_MS = 2 * 60_000
 // Membership and projects live in DATABASE_URL; facts and uses in MIKKA_DATABASE_URL.
 export type MemoryReader = Parameters<typeof withTaskWorkspace>[0]
 
-const memberWorkspace = (reader: MemoryReader, workspaceId: string) => requireTaskWorkspace(reader, workspaceId)
+const factScope = { id: userFacts.id, scopeKind: userFacts.scopeKind, scopeIds: userFacts.scopeIds }
 
 /** A legacy personal project has no team link; a team project must be linked to this exact workspace. */
 async function projectsInWorkspace(userId: string, workspaceId: string, kind: 'personal' | 'team') {
@@ -61,18 +61,19 @@ export async function readMemoryView(reader: MemoryReader, workspaceId: string, 
     const [projectOptions, all, undo] = await Promise.all([
       projectsInWorkspace(userId, workspaceId, workspace.kind),
       db.select().from(userFacts).where(eq(userFacts.userId, userId)).orderBy(desc(userFacts.updatedAt)),
-      db.select().from(userFactUndo).where(and(eq(userFactUndo.userId, userId), sql`${userFactUndo.expiresAt} > now()`)),
+      db.select({ factId: userFactUndo.factId, expiresAt: userFactUndo.expiresAt }).from(userFactUndo).where(and(eq(userFactUndo.userId, userId), sql`${userFactUndo.expiresAt} > now()`)),
     ])
     const projectIds = new Set(projectOptions.map(item => item.id))
     const visible = all.filter(row => factScopeApplies(row, workspaceId, projectIds))
     const undoById = new Map(undo.map(row => [row.factId, row]))
-    const ids = visible.filter(row => row.state === 'active').map(row => row.id)
+    const live = visible.filter(row => row.state === 'active')
+    const ids = live.map(row => row.id)
     // A global fact does not grant access to another workspace's usage targets.
     // Counts and recent targets describe only this currently authorized scope.
     const taskVisibility = issueVisibilityPredicate(userId, [workspaceId])
-    const uses = ids.length ? await db.execute(sql`
+    const uses = ids.length ? await db.execute<{ factId: string; targetKind: 'thread' | 'task'; targetId: string; usedAt: Date; usedCount: number }>(sql`
       with ranked as (
-        select "factId", "targetKind", "targetId", "targetUrl", "usedAt",
+        select "factId", "targetKind", "targetId", "usedAt",
           count(*) over (partition by "factId")::integer as "usedCount",
           row_number() over (partition by "factId" order by "usedAt" desc, "eventId" desc) as rn
         from user_fact_uses where "userId" = ${userId} and ${inArray(userFactUses.factId, ids)}
@@ -83,12 +84,11 @@ export async function readMemoryView(reader: MemoryReader, workspaceId: string, 
               where ${issues.id} = user_fact_uses."targetId" and ${taskVisibility}))
           )
       )
-      select "factId", "targetKind", "targetId", "targetUrl", "usedAt", "usedCount"
+      select "factId", "targetKind", "targetId", "usedAt", "usedCount"
       from ranked where rn <= 5
     `) : { rows: [] }
     const useById = new Map<string, { count: number; recent: MemoryUse[] }>()
-    for (const untyped of uses.rows) {
-      const row = untyped as { factId: string; targetKind: 'thread' | 'task'; targetId: string; targetUrl: string | null; usedAt: Date; usedCount: number }
+    for (const row of uses.rows) {
       const item = useById.get(row.factId) ?? { count: Number(row.usedCount), recent: [] }
       item.recent.push({ kind: row.targetKind, id: row.targetId, url: memoryTargetUrl(row.targetKind, row.targetId), usedAt: new Date(row.usedAt).toISOString() })
       useById.set(row.factId, item)
@@ -140,14 +140,14 @@ export async function readMemoryView(reader: MemoryReader, workspaceId: string, 
         actions, undoUntil: undone ? tombstone.expiresAt.toISOString() : null,
       }
     }
-    const live = visible.filter(row => row.state === 'active')
+    const approved = live.filter(row => row.reviewStatus === 'approved')
     const allowedIds = (await activeTaskWorkspaces(reader)).map(item => item.id)
     const membershipOptions = choices ? choices.filter(item => allowedIds.includes(item.id))
       : allowedIds.length ? await workspaceDb.select({ id: workspaces.id, name: workspaces.name }).from(workspaces)
         .where(inArray(workspaces.id, allowedIds)) : []
     return {
-      total: live.filter(row => row.reviewStatus === 'approved').length,
-      facts: live.filter(row => row.reviewStatus === 'approved').slice(0, 500).map(view),
+      total: approved.length,
+      facts: approved.slice(0, 500).map(view),
       pending: live.filter(row => row.reviewStatus === 'pending').slice(0, 500).map(view),
       undoable: visible.filter(row => row.state === 'deleted' && undoById.has(row.id)).slice(0, 50).map(view),
       scopeOptions: { workspaces: membershipOptions, projects: projectOptions },
@@ -180,10 +180,12 @@ async function validatedScope(reader: MemoryReader, input: MemoryScope): Promise
 
 async function accessibleFact(reader: MemoryReader, workspaceId: string, id: string) {
   const { userId } = taskReaderScope(reader)
-  const ws = await memberWorkspace(reader, workspaceId)
-  const [fact] = await db.select().from(userFacts).where(and(eq(userFacts.id, id), eq(userFacts.userId, userId))).limit(1)
-  const projectIds = new Set((await projectsInWorkspace(userId, workspaceId, ws.kind)).map(project => project.id))
-  return fact && factScopeApplies(fact, workspaceId, projectIds) ? fact : null
+  const ws = await requireTaskWorkspace(reader, workspaceId)
+  const [fact] = await db.select({ ...factScope, state: userFacts.state, kind: userFacts.kind }).from(userFacts)
+    .where(and(eq(userFacts.id, id), eq(userFacts.userId, userId))).limit(1)
+  if (!fact) return null
+  const projects = fact.scopeKind === 'projects' ? await projectsInWorkspace(userId, workspaceId, ws.kind) : []
+  return factScopeApplies(fact, workspaceId, new Set(projects.map(project => project.id))) ? fact : null
 }
 
 /** User-authored facts are approved immediately. requestId is a persistent idempotency key. */
@@ -221,22 +223,19 @@ export async function addMemoryFact(reader: MemoryReader, workspaceId: string, i
 export async function removeMemoryFact(reader: MemoryReader, workspaceId: string, id: string, pendingOnly = false) {
   const { userId } = taskReaderScope(reader)
   return withTaskWorkspace(reader, workspaceId, async () => {
-    const visible = await accessibleFact(reader, workspaceId, id)
-    if (!visible) return false
+    if (!await accessibleFact(reader, workspaceId, id)) return false
     return db.transaction(async tx => {
       const [row] = await tx.select().from(userFacts).where(and(eq(userFacts.id, id), eq(userFacts.userId, userId))).for('update').limit(1)
       if (!row) return false
       if (row.state === 'deleted') return true
       if (row.state !== 'active' || pendingOnly && row.reviewStatus !== 'pending') return false
       const expiresAt = new Date(Date.now() + MEMORY_UNDO_MS)
-      await tx.insert(userFactUndo).values({
-        factId: id, userId, expiresAt,
-        snapshot: { value: row.value, evidence: row.evidence, reviewStatus: row.reviewStatus, sourceKind: row.sourceKind,
-          sourceId: row.sourceId, sourceUrl: row.sourceUrl },
-      }).onConflictDoUpdate({ target: userFactUndo.factId, set: { snapshot: {
+      const snapshot = {
         value: row.value, evidence: row.evidence, reviewStatus: row.reviewStatus,
         sourceKind: row.sourceKind, sourceId: row.sourceId, sourceUrl: row.sourceUrl,
-      }, expiresAt } })
+      }
+      await tx.insert(userFactUndo).values({ factId: id, userId, expiresAt, snapshot })
+        .onConflictDoUpdate({ target: userFactUndo.factId, set: { snapshot, expiresAt } })
       await tx.update(userFacts).set({ state: 'deleted', value: {}, evidence: [], sourceKind: null, sourceId: null, sourceUrl: null, updatedAt: new Date() })
         .where(and(eq(userFacts.id, id), eq(userFacts.userId, userId)))
       return true
@@ -247,8 +246,7 @@ export async function removeMemoryFact(reader: MemoryReader, workspaceId: string
 export async function undoMemoryFact(reader: MemoryReader, workspaceId: string, id: string) {
   const { userId } = taskReaderScope(reader)
   return withTaskWorkspace(reader, workspaceId, async () => {
-    const visible = await accessibleFact(reader, workspaceId, id)
-    if (!visible) return false
+    if (!await accessibleFact(reader, workspaceId, id)) return false
     return db.transaction(async tx => {
       const [fact] = await tx.select({ state: userFacts.state }).from(userFacts)
         .where(and(eq(userFacts.id, id), eq(userFacts.userId, userId))).for('update').limit(1)
@@ -287,7 +285,7 @@ export async function setMemoryFactScope(reader: MemoryReader, workspaceId: stri
   const { userId } = taskReaderScope(reader)
   return withTaskWorkspace(reader, workspaceId, async () => {
     const scope = await validatedScope(reader, input)
-    const [owned] = await db.select().from(userFacts).where(and(eq(userFacts.id, id), eq(userFacts.userId, userId))).limit(1)
+    const [owned] = await db.select({ ...factScope, state: userFacts.state }).from(userFacts).where(and(eq(userFacts.id, id), eq(userFacts.userId, userId))).limit(1)
     if (!owned || owned.state !== 'active') return false
     if (!await accessibleFact(reader, workspaceId, id)) return false
     if (owned.scopeKind === scope.kind && JSON.stringify([...owned.scopeIds].sort()) === JSON.stringify(scope.ids)) return true
@@ -333,9 +331,10 @@ export async function recordMemoryFactUsage(reader: MemoryReader, workspaceId: s
       ? new Set((await projectDb.select({ id: projects.id }).from(projects)
         .where(sql`${projects.issueIds} @> ${JSON.stringify([event.targetId])}::jsonb`)).map(p => p.id))
       : new Set<string>()
-    const allowedProjects = new Set((await projectsInWorkspace(userId, workspaceId, workspace.kind))
-      .map(p => p.id).filter(id => targetProjects.has(id)))
-    const rows = await db.select().from(userFacts).where(and(
+    const allowedProjects = targetProjects.size
+      ? new Set((await projectsInWorkspace(userId, workspaceId, workspace.kind)).map(p => p.id).filter(id => targetProjects.has(id)))
+      : targetProjects
+    const rows = await db.select(factScope).from(userFacts).where(and(
       eq(userFacts.userId, userId), eq(userFacts.state, 'active'), eq(userFacts.reviewStatus, 'approved'),
       inArray(userFacts.id, [...new Set(factIds)]),
     ))
@@ -360,7 +359,7 @@ export async function purgeExpiredMemoryUndo() {
 async function readScopedApprovedPromptFacts(userId: string, workspaceId: string, botId: string | null) {
   const { usedRepositoriesForBot } = await import('@/lib/coordinator/github-context')
   const [facts, repositories] = await Promise.all([
-    db.select({ id: userFacts.id, subject: userFacts.subject, repository: userFacts.repository, scopeKind: userFacts.scopeKind, scopeIds: userFacts.scopeIds })
+    db.select({ ...factScope, subject: userFacts.subject, repository: userFacts.repository })
       .from(userFacts).where(and(eq(userFacts.userId, userId), eq(userFacts.state, 'active'), eq(userFacts.reviewStatus, 'approved')))
       .orderBy(desc(userFacts.lastSeenAt)).limit(500),
     botId ? usedRepositoriesForBot(userId, botId) : Promise.resolve<readonly string[]>([]),
