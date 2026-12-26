@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url'
 import { publishedReadActions, rendererActionContract } from '@mikka/protocol/renderer-actions'
 
 export const SHA40 = /^[0-9a-f]{40}$/
-export const REQUIRED_UI_POLICY_CHECKS = new Set(['Cloudflare UI Policy', 'UI policy'])
+export const REQUIRED_UI_POLICY_CHECKS = new Set(['frontend-required'])
 export const ALLOWED_PROBE_ENV_KEYS = Object.freeze([
   'PATH',
   'LANG',
@@ -215,13 +215,13 @@ export function selectPairingCandidates({
 }
 
 /**
- * Determines whether a set of GitHub check runs on the private UI PR satisfies
+ * Determines whether a set of GitHub check runs on the frontend PR satisfies
  * the UI policy requirement (completed + success on a recognized UI policy check).
  */
 export function hasPassingUiPolicyCheck(checkRuns) {
   if (!Array.isArray(checkRuns)) return false
   return checkRuns.some(
-    run => REQUIRED_UI_POLICY_CHECKS.has(run?.name) && run?.status === 'completed' && run?.conclusion === 'success',
+    run => run?.app?.slug === 'github-actions' && REQUIRED_UI_POLICY_CHECKS.has(run.name) && run?.status === 'completed' && run?.conclusion === 'success',
   )
 }
 
@@ -448,9 +448,7 @@ export function verifyPairingInWorkspace({
     try {
       const manifest = JSON.parse(readContainedRegularFile(absIntegration, 'apps/frontend/dist/web/renderer-manifest.json'))
       assert.notEqual(manifest.headless, true)
-      const contract = rendererActionContract(manifest)
-      assert.ok(contract.usedActions.length > 0)
-      publishedReadActions(manifest)
+      publishedReadActions(rendererActionContract(manifest))
       actionContractOk = true
     } catch {
       actionContractOk = false
@@ -461,13 +459,16 @@ export function verifyPairingInWorkspace({
   }
 
   // 2. Zero-regression overlay TypeScript contract check against separate read-only main checkout.
-  const intTsrs = resolve(absIntegration, 'node_modules/.bin/tsrs')
-  const intTsc = existsSync(intTsrs) ? intTsrs : resolve(absIntegration, 'node_modules/.bin/tsc')
-  const integrationTypecheck = runOnIntegration(
-    intTsc,
-    ['--noEmit', '--incremental', 'false', '-p', resolve(overlayDir, 'tsconfig.json')],
-    180_000,
-  )
+  // The frontend root project only checks tests. Also check the application and its
+  // workspace dependencies with the pinned compiler, without invoking package scripts.
+  const checkProjects = directory => ['-c', [
+    'status=0',
+    'for project in apps/web packages/client packages/ui packages/patterns .; do',
+    '  "$1/node_modules/.bin/tsc" --noEmit --incremental false -p "$1/$project/tsconfig.json" || status=1',
+    'done',
+    'exit "$status"',
+  ].join('\n'), 'frontend-check', directory]
+  const integrationTypecheck = runOnIntegration('sh', checkProjects(overlayDir), 180_000)
 
   let newTypeErrorCount = 0
   let newErrorCodes = []
@@ -476,9 +477,6 @@ export function verifyPairingInWorkspace({
     newTypeErrorCount = -1
   } else if (integrationErrors.size > 0) {
     const mainOverlayMountTarget = resolve(absMain, '.hosted-ui')
-    const mainTsrs = resolve(absMain, 'node_modules/.bin/tsrs')
-    const mainTsc = existsSync(mainTsrs) ? mainTsrs : resolve(absMain, 'node_modules/.bin/tsc')
-
     let mainTypecheck
     if (dockerImage) {
       // Ensure mountpoint exists inside absMain before mounting absMain read-only.
@@ -497,7 +495,7 @@ export function verifyPairingInWorkspace({
           { source: overlayDir, target: mainOverlayMountTarget, readOnly: true },
         ],
         envVars: mainProbeVars,
-        cmd: [mainTsc, '--noEmit', '--incremental', 'false', '-p', resolve(mainOverlayMountTarget, 'tsconfig.json')],
+        cmd: ['sh', ...checkProjects(mainOverlayMountTarget)],
       })
       mainTypecheck = runQuiet('docker', dockerArgs, { cwd: absMain, env: hostMinimalEnv, timeoutMs: 180_000 })
     } else {
@@ -505,8 +503,7 @@ export function verifyPairingInWorkspace({
         ? mainOverlayMountTarget
         : overlayDir
       mainTypecheck = runQuiet(
-        mainTsc,
-        ['--noEmit', '--incremental', 'false', '-p', resolve(mainOverlayPath, 'tsconfig.json')],
+        'sh', checkProjects(mainOverlayPath),
         { cwd: absMain, env: buildMinimalProbeEnv(env, { HOME: '/tmp', TMPDIR: '/tmp' }), timeoutMs: 180_000 },
       )
     }
@@ -555,6 +552,10 @@ export function main(argv = process.argv.slice(2)) {
   if (command === 'plan-auto-sync') {
     const input = JSON.parse(readFileSync(0, 'utf8'))
     process.stdout.write(`${JSON.stringify(evaluateAutoSyncPlan(input))}\n`)
+    return
+  }
+  if (command === 'check-frontend') {
+    process.stdout.write(String(hasPassingUiPolicyCheck(JSON.parse(readFileSync(0, 'utf8')))))
     return
   }
   if (command === 'select-candidates') {

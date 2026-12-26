@@ -63,7 +63,6 @@ permissions:
   contents: read
 env:
   MIKKA_PRIVATE_GITHUB_OWNER: ${{ vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324' }}
-  MIKKA_HOSTED_UI_GITHUB_OWNER: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER }}
 jobs:
   # Manual phases need a promoter (config/release-promoters.json). Owner-only: the break-glass phases that
   # write production without pipeline-promote evidence (production-*, service-production,
@@ -358,8 +357,8 @@ jobs:
         with:
           app-id: ${{ env.GITHUB_APP_ID }}
           private-key: ${{ env.GITHUB_APP_PRIVATE_KEY }}
-          owner: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || (vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'alexj11324' && 'alexj11324' || (vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324')) }}
-          repositories: mikka-hosted-ui
+          owner: aspectly-labs
+          repositories: Mikka-frontend
           permission-contents: read
           permission-actions: read
           permission-checks: read
@@ -376,6 +375,9 @@ jobs:
           INPUT_RELEASE_RUN: ${{ inputs.release_run }}
           INPUT_PIPELINE_RUN: ${{ inputs.pipeline_run }}
         run: node scripts/release/pipeline-inputs.mjs
+      - name: Verify the selected frontend revision without rebuilding
+        if: steps.select.outputs.status == 'selected' && inputs.phase != 'pipeline-rollback'
+        run: node scripts/cloudflare-ci.mjs verify-frontend
       - name: Check out the pinned operations source
         if: steps.select.outputs.status == 'selected'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -629,8 +631,8 @@ jobs:
         with:
           app-id: ${{ env.GITHUB_APP_ID }}
           private-key: ${{ env.GITHUB_APP_PRIVATE_KEY }}
-          owner: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || (vars.MIKKA_HOSTED_UI_GITHUB_OWNER == 'alexj11324' && 'alexj11324' || (vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324')) }}
-          repositories: mikka-hosted-ui
+          owner: aspectly-labs
+          repositories: Mikka-frontend
           permission-contents: read
           permission-actions: read
           permission-checks: read
@@ -651,6 +653,9 @@ jobs:
           INPUT_PROMOTE_SOURCE: ${{ inputs.promote_source }}
           INPUT_CLOUD_SOURCE: ${{ inputs.cloud_source_sha }}
         run: node scripts/release/pipeline-inputs.mjs promote
+      - name: Verify the selected frontend revision without rebuilding
+        if: steps.select.outputs.status == 'selected' && inputs.phase != 'pipeline-recover-production'
+        run: node scripts/cloudflare-ci.mjs verify-frontend
       - name: Check out the pinned operations source
         if: steps.select.outputs.status == 'selected'
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262

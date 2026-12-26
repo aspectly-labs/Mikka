@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process'
 import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildEnvironment, command, releaseId, verifyOverlayMain } from '../cloudflare-native-oci.mjs'
-import { childEnvironment, withOverlayKey } from '../cloudflare-ci.mjs'
+import { buildEnvironment, command, releaseId } from '../cloudflare-native-oci.mjs'
+import { checkoutFrontend, childEnvironment, frontendInstall } from '../cloudflare-ci.mjs'
 import { assertInputCoverage, buildContexts, registryImage, releaseManifest, serviceDigest, serviceNames, validateServiceManifest } from './service-builds.mjs'
-import { actionsMikkaRepository, officialMikkaRepository, privateMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
+import { actionsMikkaRepository, officialMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
 import { uiOverlay } from '../../lib/ui-overlay.mjs'
 import { isRebuildDispatcher, rebuildDispatchers, trustedRebuildRun } from './rebuild-provenance.mjs'
 
@@ -259,20 +259,13 @@ async function plan(directory) {
 }
 
 async function install(service, context, directory = root) {
-  if (['api', 'web'].includes(service)) {
-    assert.match(context.overlayCommit ?? '', /^[a-f0-9]{40}$/)
-    await withOverlayKey(process.env, async env => {
-      const overlay = join(root, '.hosted-ui')
-      command('git', ['init', '--quiet', overlay], { env, stage: 'OVERLAY_INIT' })
-      command('git', ['fetch', '--quiet', '--no-tags', 'git@github.com:' + privateMikkaRepository('mikka-hosted-ui') + '.git', context.overlayCommit], { cwd: overlay, env, stage: 'OVERLAY_FETCH' })
-      command('git', ['checkout', '--quiet', '--detach', 'FETCH_HEAD'], { cwd: overlay, env, stage: 'OVERLAY_CHECKOUT' })
-      verifyOverlayMain(overlay, context.overlayCommit, env)
-      verifyServiceOverlay(root, context.overlayCommit)
-    })
-  }
   const env = childEnvironment(process.env, context.sourceCommit, context.overlayCommit)
+  if (['api', 'web'].includes(service)) {
+    await checkoutFrontend(env)
+    verifyServiceOverlay(root, context.overlayCommit)
+  }
   command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...(['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : [])], { cwd: directory, env, stage: 'SERVICE_INSTALL' })
-  if (['api', 'web'].includes(service)) command('corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile'], { env, stage: 'OVERLAY_INSTALL' })
+  if (['api', 'web'].includes(service)) command('corepack', frontendInstall, { env, stage: 'OVERLAY_INSTALL' })
   const local = { api: 'cloudflare/api/ingress', web: 'cloudflare/web', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
   if (local) command('npm', ['ci', '--ignore-scripts', '--prefix', local], { env, stage: 'WORKER_INSTALL' })
 }

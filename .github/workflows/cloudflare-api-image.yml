@@ -25,7 +25,6 @@ permissions:
   contents: read
 env:
   MIKKA_PRIVATE_GITHUB_OWNER: ${{ vars.MIKKA_PRIVATE_GITHUB_OWNER == 'aspectly-labs' && 'aspectly-labs' || 'alexj11324' }}
-  MIKKA_HOSTED_UI_GITHUB_OWNER: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER }}
 jobs:
   source:
     if: github.event_name == 'pull_request' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.overlay_sha == '')
@@ -67,16 +66,10 @@ jobs:
           node-version: 24
       - uses: ./.github/actions/zero-install-protocol
       - name: Check out the source-bound official UI and install dependencies
-        env:
-          HOSTED_UI_READ_KEY: ${{ secrets.HOSTED_UI_READ_KEY }}
-          # Read-only (contents: read); only api.github.com/meta sees it, never the build's child processes.
-          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/cloudflare-ci.mjs build
       - name: Compile and verify the API image offline
         env:
           API_PUBLIC_BUILD_SETTINGS: ${{ secrets.API_PUBLIC_BUILD_SETTINGS }}
-          HOSTED_UI_READ_KEY: ${{ secrets.HOSTED_UI_READ_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/cloudflare-native-oci.mjs prepare
       - name: Issue a short-lived Registry publication credential
         id: registry
@@ -85,7 +78,6 @@ jobs:
           mode: publish
       - name: Verify the source checkout and publish the API image
         env:
-          HOSTED_UI_READ_KEY: ${{ secrets.HOSTED_UI_READ_KEY }}
           CF_RUNTIME_REGISTRY_USERNAME: ${{ steps.registry.outputs.username }}
           CF_RUNTIME_REGISTRY_PASSWORD: ${{ steps.registry.outputs.password }}
         run: |
@@ -279,10 +271,8 @@ jobs:
           path: ${{ runner.temp }}/service-build-plan
       - name: Build and verify service
         env:
-          HOSTED_UI_READ_KEY: ${{ (matrix.service == 'api' || matrix.service == 'web') && secrets.HOSTED_UI_READ_KEY || '' }}
           API_PUBLIC_BUILD_SETTINGS: ${{ secrets.API_PUBLIC_BUILD_SETTINGS }}
           BUILD_SERVICE: ${{ matrix.service }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/release/service-build-ci.mjs build "$BUILD_SERVICE" "$RUNNER_TEMP/service-build-plan/build-plan.json" "$RUNNER_TEMP/service-output"
       - name: Issue a short-lived Registry publication credential
         if: matrix.service != 'web' && matrix.service != 'world'

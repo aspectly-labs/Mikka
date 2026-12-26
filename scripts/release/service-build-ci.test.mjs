@@ -136,7 +136,7 @@ async function selectionFixture(t) {
 
 test('automatic builds select an independent compatible UI pin while preserving the serving staging request', async t => {
   const { directory, staging, stagingBytes, select } = await selectionFixture(t)
-  // The older pin predates the client application in core/renderer/ (lib/ui-overlay.mjs OVERLAY_APPLICATION).
+  // The older pin predates the client application in apps/web/ (lib/ui-overlay.mjs OVERLAY_APPLICATION).
   const requiredAdditions = new Set([OVERLAY_APPLICATION.entry])
   for (const pin of [revision, merge]) {
     for (const path of Object.values(OVERLAY_APPLICATION)) {
