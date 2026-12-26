@@ -1,7 +1,15 @@
 {
   "lib/billing/stripe.ts": {
     "mode": "optional-cloud",
-    "environment": ["MIKKA_EDITION", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_TEAM_PRICE_ID", "STRIPE_TEAM_RESOURCE_PRICE_ID", "STRIPE_PRO_RESOURCE_PRICE_ID", "STRIPE_ENTERPRISE_RESOURCE_PRICE_ID"],
+    "environment": [
+      "MIKKA_EDITION",
+      "STRIPE_SECRET_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+      "STRIPE_TEAM_PRICE_ID",
+      "STRIPE_TEAM_RESOURCE_PRICE_ID",
+      "STRIPE_PRO_RESOURCE_PRICE_ID",
+      "STRIPE_ENTERPRISE_RESOURCE_PRICE_ID"
+    ],
     "behavior": "Community installations keep credit conversion metadata without offering Stripe top-ups. Cloud top-ups require payment fulfillment and a return origin, independently of subscription prices.",
     "test": "lib/billing/catalog.test.ts",
     "suite": "test:settings-backend"
@@ -4771,33 +4779,12 @@
     "test": "tests/factory-runtime-freeze.db.test.ts",
     "suite": "test:factory-all-dispatch-db"
   },
-  "lib/group-conversations-directory.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Check the request origin and lock the current group membership until decision feedback or replay commits or rolls back.",
-    "test": "lib/coordinator/group-decision-quality.db.test.ts",
-    "suite": "test:group-turns"
-  },
   "lib/issue-team-access.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Check current membership in the linked workspace for Telegram tasks, independently of the team used to group tasks.",
     "test": "tests/issue-search.db.test.ts",
     "suite": "test:issue-search-db"
-  },
-  "lib/github/pull-detail-map.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Project GitHub thread comments consistently for detail reads and replies on the connected installation.",
-    "test": "lib/github/pull-actions.test.ts",
-    "suite": "test:github-pulls"
-  },
-  "lib/github/pull-detail-schema.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Parse comment fields using the same wire contract for GitHub detail reads and replies.",
-    "test": "lib/github/pull-actions.test.ts",
-    "suite": "test:github-pulls"
   },
   "app/api/integrations/github/repositories/request.ts": {
     "mode": "built-in",
@@ -4861,5 +4848,19 @@
     "behavior": "Classify blocked check attempts under task and run locks and verify queued replacements against the original check.",
     "test": "lib/factory/profile-dispatch.db.test.ts",
     "suite": "test:factory-checks-db"
+  },
+  "lib/api-auth.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the installation's session store for fresh human workspace reads and keep delegated tokens scoped to their own workspace.",
+    "test": "tests/personal-access-token-api.db.test.ts",
+    "suite": "test:pat-api-db"
+  },
+  "lib/http-security.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The GitHub link and loopback confirmation require a human session and same-origin browser writes on this installation.",
+    "test": "tests/github-connect-intent.db.test.ts",
+    "suite": "test:github-connections-db"
   }
 }

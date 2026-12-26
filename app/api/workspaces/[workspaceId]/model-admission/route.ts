@@ -1,17 +1,11 @@
-import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
+import { humanWorkspacePrincipal } from '@/lib/api-auth'
 import { modelAdmission } from '@/lib/model-admission/runtime'
 import { createModelAdmissionHandler } from '@/lib/model-admission/http'
-import { humanSessionHeaders } from '@/lib/desktop-rpc/handler'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 const handle = createModelAdmissionHandler({
   store: modelAdmission,
-  async principal(request, workspaceId) {
-    const sessionHeaders = humanSessionHeaders(request)
-    if (!sessionHeaders) return null
-    const session = await auth.api.getSession({ headers: sessionHeaders, query: { disableCookieCache: true } })
-    return session?.user && apiWorkspaceAllowed(session, workspaceId) ? session.user.id : null
-  },
+  principal: humanWorkspacePrincipal,
 })
 
 export const GET = defineRoute<'public', 'none', { workspaceId: string }>(

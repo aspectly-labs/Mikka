@@ -1,4 +1,4 @@
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, type RouteContext } from '@/lib/primitives/define-route'
 import {
   deleteDeviceRepository,
   listDeviceRepositories,
@@ -30,24 +30,24 @@ const mutation = {
   onOriginFailure: workspaceAccessDeniedResponse,
 } as const
 
+type DeviceRequest = RouteContext<'session', 'none', { deviceId: string }>
+
+function writeRepository({ request, params, session }: DeviceRequest, save: typeof upsertDeviceRepository) {
+  return wsGJsonResponse(async () => {
+    assertCookieMutationOrigin(request, session.tokenId)
+    const body = await readRequiredJsonBody(request)
+    return save({ userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId }, params.deviceId, body)
+  })
+}
+
 export const PUT = defineRoute<'session', 'none', { deviceId: string }>(
   mutation,
-  async ({ request, params, session }) =>
-    wsGJsonResponse(async () => {
-      assertCookieMutationOrigin(request, session.tokenId)
-      const body = await readRequiredJsonBody(request)
-      return upsertDeviceRepository({ userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId }, params.deviceId, body)
-    }),
+  ctx => writeRepository(ctx, upsertDeviceRepository),
 )
 
 export const PATCH = defineRoute<'session', 'none', { deviceId: string }>(
   mutation,
-  async ({ request, params, session }) =>
-    wsGJsonResponse(async () => {
-      assertCookieMutationOrigin(request, session.tokenId)
-      const body = await readRequiredJsonBody(request)
-      return patchDeviceRepository({ userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId }, params.deviceId, body)
-    }),
+  ctx => writeRepository(ctx, patchDeviceRepository),
 )
 
 export const DELETE = defineRoute<'session', 'none', { deviceId: string }>(
