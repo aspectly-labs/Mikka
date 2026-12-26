@@ -136,7 +136,7 @@ export async function readCoordinatorMessages(userId: string, input: { after?: n
 
 export async function listIssues(userId: string, input: { status?: string }) {
   if (!taskReaderScope(userId).workspaceId) throw new ActionFailureError('workspaceAccessDenied')
-  const visibility = await issueVisibility(userId, false, undefined, db, { withTeamLinks: false })
+  const visibility = await issueVisibility(userId)
   const rows = await db.select({ id: issues.id, ownerId: issues.userId, scope: issues.scope, issuedIdentifier: issues.issuedIdentifier,
     title: issues.title, status: issues.status, priority: issues.priority, content: issueAttrsContent, updatedAt: issues.updatedAt })
     .from(issues)
@@ -159,7 +159,7 @@ export async function getIssue(userId: string, issueId: string) {
   const direct = [metadata.parentId, metadata.duplicateOfId, ...metadata.blockedByIds, ...metadata.relatedIds]
     .filter((id): id is string => id !== null)
   const attrs = sql`coalesce(nullif(${issues.content}->'attrs'->'mikka', 'null'::jsonb), ${issues.content}->'attrs'->'orvilo')`
-  const visibility = await issueVisibility(userId, false, issue.workspaceId!, db, { withTeamLinks: false })
+  const visibility = await issueVisibility(userId, false, issue.workspaceId!)
   const candidates = await db.select({ id: issues.id, title: issues.title, status: issues.status, content: issueAttrsContent }).from(issues)
     .where(and(eq(issues.userId, issue.userId), visibility.predicate, or(
       inArray(issues.id, direct),

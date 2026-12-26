@@ -60,7 +60,7 @@ export async function acceptLocalRun(input: {
 }, existing?: PoolClient, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string; status?: typeof agentRuns.$inferSelect.status; replayed?: boolean }> {
   if (!projectExecution) {
     const sourceId = input.frozenSourceRunId ?? input.sourceRunId ?? input.profileSourceRunId
-    const { predicate } = await issueVisibility(input.userId, false, undefined, db, { onlyIssueIds: [input.issueId], withTeamLinks: false })
+    const { predicate } = await issueVisibility(input.userId)
     const [target] = await drizzle(existing ?? pool).select({ workspaceId: issues.workspaceId, ...runCheckoutColumns })
       .from(issues)
       .innerJoin(deviceRepos, and(eq(deviceRepos.id, input.deviceRepoId), eq(deviceRepos.userId, input.userId)))

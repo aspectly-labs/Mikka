@@ -334,21 +334,23 @@ test('workspace task polls keep permission reads bounded and recheck the next re
     assert.ok(!('unchanged' in corrected), 'a concurrent relation edit is not acknowledged unseen')
     assert.equal(corrected.items?.find(row => row.id === firstWorkspace[2])?.teamId, teams[1])
 
-    // Identifier metadata keeps the same ACL and ordered page boundary even
-    // when a workspace has more than one 128-link page.
-    const { issueTeamScope, numberedIssueTeamScope } = await import('../lib/issue-team-access')
+    // Grouping reads preserve all authorized links and the persisted aliases.
+    const { issueTeamScope } = await import('../lib/issue-team-access')
+    const { accessibleTeamScopes } = await import('../lib/team-access')
     const extraIds = Array.from({ length: 70 }, () => randomUUID())
     ids.push(...extraIds)
     await pool.query('insert into issues(id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") select id,$2,$3,$4,$5,$6,$7,$8,\'bound\' from unnest($1::uuid[]) id',
       [extraIds, owner, 'Paging fixture', content, 'todo', 'normal', 'workspace', workspaces[0]])
     await pool.query('insert into mikka_team_issues("issueId","teamId","workspaceId","userId") select id,$2,$3,$4 from unnest($1::uuid[]) id',
       [extraIds, teams[0], workspaces[0], owner])
-    const plainLinks = await issueTeamScope(peer)
-    const numberedLinks = (await numberedIssueTeamScope(peer, ids)).allowed.sort((a, b) => a.issueId.localeCompare(b.issueId))
-    assert.equal(numberedLinks.length, 150)
-    assert.deepEqual(numberedLinks.map(({ key: _key, number: _number, ...link }) => link), plainLinks,
-      'number metadata preserves every authorized link and its ordering across pages')
-    assert.ok(numberedLinks.every(link => /^EG[012]$/.test(link.key ?? '') && Number.isSafeInteger(link.number) && link.number! > 0))
+    const scopes = (await accessibleTeamScopes(peer)).filter(scope => teams.slice(0, 4).includes(scope.id))
+    assert.deepEqual(scopes.map(scope => scope.id).sort(), teams.slice(0, 3).sort())
+    const aliases = (await pool.query('select l."issueId", l."teamId", t.identifier, l.number from mikka_team_issues l join mikka_teams t on t.id=l."teamId" where l."teamId"=any($1::uuid[]) order by l."issueId"', [teams.slice(0, 3)])).rows
+    assert.equal(aliases.length, 150)
+    assert.ok(aliases.every(link => /^EG[012]$/.test(link.identifier) && Number.isSafeInteger(Number(link.number)) && Number(link.number) > 0))
+    for (const scope of scopes) {
+      assert.deepEqual(await issueTeamScope(scope), aliases.filter(link => link.teamId === scope.id).map(link => link.issueId))
+    }
     await pool.query('delete from mikka_team_issues where "issueId"=any($1::uuid[])', [extraIds])
     await pool.query('delete from issues where id=any($1::uuid[])', [extraIds])
 
