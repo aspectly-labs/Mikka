@@ -586,7 +586,7 @@ test('saved-account switching uses that account bearer, safely projects choices 
 test('live hands renderer only owner-bound handles and refuses cross-window use or arbitrary messages', async () => {
   const live = new BundledLive({ session: () => identity, request: async () => Response.json({ url: `wss://gateway.test/v1/live/${'a'.repeat(64)}/socket`, protocol: 'private-ticket', expiresAt: Date.now() + 60_000 }) }, () => {})
   const prepared = await live.prepare(1, identity.user.id)
-  assert.ok(prepared)
+  assert.ok(prepared && 'id' in prepared)
   assert.deepEqual(Object.keys(prepared).sort(), ['expiresAt', 'id'])
   assert.equal(JSON.stringify(prepared).includes('private-ticket'), false)
   assert.throws(() => live.connect(2, prepared.id), /Untrusted live owner/)

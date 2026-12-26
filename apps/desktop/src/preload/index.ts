@@ -127,7 +127,9 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     },
     tray: trayBridge(windowKindFromArgv(process.argv), state => ipcRenderer.invoke(IPC.trayUpdate, state)),
   }
-  const bundledBridge: BundledBridge = {
+  const bundledBridge: Omit<BundledBridge, 'live'> & {
+    live: Omit<BundledBridge['live'], 'prepare'> & { prepare(workspaceId: string): Promise<{ id: string; expiresAt: number } | { status: 401 | 403 } | null> }
+  } = {
     session: () => ipcRenderer.invoke(BUNDLED_IPC.session),
     signIn: input => ipcRenderer.invoke(BUNDLED_IPC.signIn, input),
     signInEmail: input => ipcRenderer.invoke(BUNDLED_IPC.signInEmail, input),
