@@ -65,3 +65,48 @@ test('a refused operation keeps a live session while confirmed expiry clears it'
     assert.equal(client.getQueryData(['draft']), active ? 'private' : undefined)
   }
 })
+
+test('a native write is never replayed or signed out on a refused operation', { skip: needsOfficialUi }, async t => {
+  const { api, client } = await sessionFixture(t)
+  client.setQueryData(['account'], account)
+  client.setQueryData(['draft'], 'private')
+  for (const [status, code] of [[403, 'workspaceAccessDenied'], [404, 'not_found'], [401, 'desktop_session_expired']]) {
+    globalThis.fetch = t.mock.fn(async () => Response.json({ error: { code } }, {
+      status, headers: status === 401 ? { 'x-mikka-session-active': '1' } : {},
+    }))
+    const write = client.getMutationCache().build(client, { mutationFn: () => api.switchWorkspace(workspace, owner) })
+    await assert.rejects(write.execute(), { code, status, sessionActive: status === 401 })
+    assert.equal(fetch.mock.callCount(), 1)
+    assert.deepEqual(client.getQueryData(['account']), account)
+    assert.equal(client.getQueryData(['draft']), 'private')
+  }
+})
+
+test('cookie-bound web RPCs reject a stale response only after its body arrives', { skip: needsOfficialUi }, async t => {
+  const { api } = await installedClient(t, undefined, 'https://site.test/mikka')
+  const reading = Promise.withResolvers(), body = Promise.withResolvers()
+  const old = new Response()
+  old.text = () => { reading.resolve(); return body.promise }
+  const key = Symbol.for('mikka.web.server-transport')
+  globalThis[key] = () => true
+  t.after(() => { delete globalThis[key] })
+  globalThis.fetch = t.mock.fn(async (path, init) => {
+    assert.equal(path, '/mikka/api/rpc')
+    assert.equal(init.credentials, 'same-origin')
+    assert.equal(new Headers(init.headers).get('x-mikka-rpc'), '1')
+    assert.equal(new Headers(init.headers).has('authorization'), false)
+    const { action, args } = JSON.parse(init.body)
+    if (action === 'bots.listBotsForWorkspace') return old
+    assert.equal(action, 'workspace.switchWorkspace')
+    return Response.json({ version: 1, ok: true, result: { ok: true, data: { workspaceId: args[0] } } })
+  })
+  await api.switchWorkspace(workspace)
+  const stale = assert.rejects(api.bots(workspace), { status: 409, code: 'web_connection_session_changed' })
+  await reading.promise
+  globalThis[key] = response => response !== old
+  const next = crypto.randomUUID()
+  assert.deepEqual(await api.switchWorkspace(next), { ok: true, data: { workspaceId: next } })
+  body.resolve(JSON.stringify({ version: 1, ok: true, result: [] }))
+  await stale
+  assert.equal(fetch.mock.callCount(), 3)
+})

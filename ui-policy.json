@@ -12,12 +12,6 @@
     "components/agents/",
     "components/ai-elements/"
   ],
-  "frameworkShims": {
-    "$comment": "Link, Script and dynamic are the browser leaf this repository owns after retiring Next.js. A framework shim must call the JSX factory and create DOM elements itself, which is what components/no-element-factory and components/no-custom-implementation forbid in business code. Files under these paths drop only those two rules; style, typography, motion, control-size, interaction and icon rules still apply. See docs/design/decisions/2026-11-18-1500-retire-next-dependency.md.",
-    "paths": [
-      "lib/client-runtime/"
-    ]
-  },
   "asShipped": {
     "$comment": "From mikka-hosted-ui/docs/design/decisions/2026-11-09-0050-paid-blocks-as-shipped.md, superseded by mikka-hosted-ui/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md (paid blocks are raw material edited to match the top-product reference). Files under these paths skip style/semantic-colors and typography/preset-only; every other rule applies. Empty: paid source is not allowed in this repository; the hosted paid-source list is in its AGENTS.md.",
     "public": []

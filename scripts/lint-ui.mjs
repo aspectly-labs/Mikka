@@ -1,6 +1,6 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { auditSource, auditCss, isComponentLibrarySource, exemptAsShipped, exemptFrameworkShims } from './ui-policy.mjs'
+import { auditSource, auditCss, isComponentLibrarySource, exemptAsShipped } from './ui-policy.mjs'
 import { asyncPressBaseline, auditActionBindings, auditInteractions } from './interaction-policy.mjs'
 import { auditSettingsSurface } from './settings-policy.mjs'
 import { auditIconButtons } from './icon-button-policy.mjs'
@@ -21,7 +21,7 @@ const diagnostics = verifyEntityContracts(file => existsSync(file) ? readFileSyn
 const businessFiles = files.filter(file => !isComponentLibrarySource(file, policy))
 for (const file of businessFiles) {
   const text = readFileSync(file, 'utf8')
-  diagnostics.push(...exemptFrameworkShims(file, exemptAsShipped(file, file.endsWith('.css') ? auditCss(file, text, policy) : auditSource(file, text, policy), policy), policy))
+  diagnostics.push(...exemptAsShipped(file, file.endsWith('.css') ? auditCss(file, text, policy) : auditSource(file, text, policy), policy))
   if (!file.endsWith('.css')) diagnostics.push(...auditBasePath(file, text), ...auditEntityDetail(file, text))
   if (/\.[jt]sx$/.test(file)) diagnostics.push(...auditSettingsSurface(file, text), ...auditSplitPanes(file, text), ...auditControlSizes(file, text), ...auditMotion(file, text))
 }

@@ -133,41 +133,24 @@ test('the newest switch intent wins and older reads or selection responses canno
   assert.equal(f.calls.at(-1)!.headers.get(WORKSPACE_SELECTION_HEADER), workspaceB)
 })
 
-test('RPC accepts its own switch acknowledgement and refuses a previous response whose body finishes later', async () => {
-  const f = fixture(undefined, BASE_PATH); await f.signIn()
-  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window'), previousFetch = globalThis.fetch
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { pathname: '/mikka/en' }, dispatchEvent: () => true } })
-  globalThis.fetch = f.directory.fetch
-  try {
-    const { callRemoteAction } = await import('../client-runtime/rpc')
-    const invoke = (action: string, args: unknown[]) => {
-      const account = f.directory.getVersion(), workspace = f.directory.getWorkspaceVersion()
-      return callRemoteAction(action, args, { endpoint: '/api/rpc', credentials: 'same-origin', header: 'x-mikka-rpc',
-        isCurrent: response => f.directory.getVersion() === account && (response ? f.directory.isCurrentResponse(response) : f.directory.getWorkspaceVersion() === workspace),
-      })
-    }
-    f.respond(() => selected(workspaceA))
-    assert.deepEqual(await invoke('workspace.switchWorkspace', [workspaceA]), { ok: true, data: { workspaceId: workspaceA } })
-    const reading = Promise.withResolvers<void>()
-    let body!: ReadableStreamDefaultController<Uint8Array>
-    f.respond(async request => {
-      const value = await request.json()
-      if (value.action === 'workspace.switchWorkspace') return selected(workspaceB)
-      const response = new Response(new ReadableStream<Uint8Array>({ start(controller) { body = controller } }))
-      const json = response.json.bind(response)
-      response.json = () => { reading.resolve(); return json() }
-      return response
-    })
-    const stale = assert.rejects(invoke('issues.getIssues', []), /desktop_session_changed/)
-    await reading.promise
-    assert.deepEqual(await invoke('workspace.switchWorkspace', [workspaceB]), { ok: true, data: { workspaceId: workspaceB } })
-    body.enqueue(new TextEncoder().encode(JSON.stringify({ version: 1, ok: true, result: { oldWorkspace: workspaceA } }))); body.close()
-    await stale
-  } finally {
-    globalThis.fetch = previousFetch
-    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow)
-    else Reflect.deleteProperty(globalThis, 'window')
-  }
+test('a switch keeps its own acknowledgement current but fences a body still streaming from the previous workspace', async () => {
+  const f = fixture(); await f.signIn()
+  f.respond(() => selected(workspaceA))
+  const first = await f.directory.fetch('/mikka/api/rpc', switching(workspaceA))
+  assert.equal((await first.json()).result.data.workspaceId, workspaceA)
+  assert.equal(f.directory.isCurrentResponse(first), true)
+  let body!: ReadableStreamDefaultController<Uint8Array>
+  f.respond(() => new Response(new ReadableStream<Uint8Array>({ start(controller) { body = controller } })))
+  const stale = await f.directory.fetch('/mikka/api/rpc', { method: 'POST', body: JSON.stringify({ action: 'issues.listIssues', args: [] }) })
+  const pending = stale.json()
+  assert.equal(f.directory.isCurrentResponse(stale), true)
+  f.respond(() => selected(workspaceB))
+  const latest = await f.directory.fetch('/mikka/api/rpc', switching(workspaceB))
+  assert.equal((await latest.json()).result.data.workspaceId, workspaceB)
+  body.enqueue(new TextEncoder().encode(JSON.stringify({ oldWorkspace: workspaceA }))); body.close()
+  assert.equal((await pending).oldWorkspace, workspaceA)
+  assert.equal(f.directory.isCurrentResponse(stale), false)
+  assert.equal(f.directory.isCurrentResponse(latest), true)
 })
 
 test('credentials live only in browser session storage, public metadata never contains a token', async () => {
