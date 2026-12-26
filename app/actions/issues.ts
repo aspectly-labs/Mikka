@@ -103,7 +103,8 @@ export async function listWorkspaceTaskPage(input: TaskListPageInput) {
   try {
     const snapshot = await withDatabaseOperation('/actions/issues/page', () => readIssueSnapshotImpl(snapshotProjectDeps, workspaceId, undefined, undefined, after, filters))
     const items = snapshot.items ?? []
-    return { workspaceId, items, next: nextTaskListCursor(items), reset: false }
+    const { revisions } = snapshot.live
+    return { workspaceId, items, next: nextTaskListCursor(items), reset: false, ...(revisions && { live: { revisions } }) }
   } catch (error) {
     if (error instanceof ActionFailureError && error.code === 'issueStale') return { workspaceId, items: [], next: null, reset: true }
     throw error
