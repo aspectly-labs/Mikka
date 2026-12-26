@@ -54,15 +54,8 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
   assert.equal(homeCalled, true)
   assert.equal(home?.id, threadId)
 
-  // 2. Store errors map fail-closed to InteropError while preserving cause
-  await assert.rejects(
-    ensureDirectThreadHome(
-      fakeDb,
-      { workspaceId: wsId, ownerId: 'owner-1', botId },
-      async () => { throw Object.assign(new Error('thread_not_found'), { code: 'thread_not_found' }) },
-    ),
-    (error: unknown) => error instanceof InteropError && error.code === 'interop_not_found' && error.cause instanceof Error,
-  )
+  // A missing or transferred Bot has no Home for this owner.
+  assert.equal(await ensureDirectThreadHome(fakeDb, { workspaceId: wsId, ownerId: 'owner-1', botId }, async () => null), null)
   await assert.rejects(
     ensureDirectThreadHome(
       fakeDb,
@@ -72,7 +65,7 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
     (error: unknown) => error instanceof InteropError && error.code === 'interop_invalid_request' && error.cause instanceof ThreadInvariantError,
   )
 
-  // 3. readThreadMetadataByRunIds short-circuits empty input and maps batched rows by runId
+  // readThreadMetadataByRunIds short-circuits empty input and maps batched rows by runId
   let selectCalls = 0
   const fakeSelectDb = (rows: Array<Record<string, unknown>>) => ({
     select: () => {

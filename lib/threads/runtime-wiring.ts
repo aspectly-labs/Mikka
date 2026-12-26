@@ -17,32 +17,6 @@ export interface ThreadRunMetadata {
   title: string | null
 }
 
-const NOT_FOUND_CODES = new Set(['thread_not_found', 'thread_bot_not_found'])
-const INVALID_REQUEST_CODES = new Set([
-  'thread_issue_workspace_mismatch',
-  'run_thread_workspace_mismatch',
-])
-
-/**
- * Translate domain invariant and store errors into fail-closed `InteropError`s
- * while preserving the underlying cause.
- */
-function mapThreadStoreError(error: unknown): never {
-  if (error instanceof ThreadInvariantError) {
-    throw new InteropError('interop_invalid_request', { cause: error })
-  }
-  const code = typeof error === 'object' && error !== null && 'code' in error
-    ? String((error as { code?: unknown }).code ?? '')
-    : ''
-  if (NOT_FOUND_CODES.has(code)) {
-    throw new InteropError('interop_not_found', { cause: error })
-  }
-  if (INVALID_REQUEST_CODES.has(code)) {
-    throw new InteropError('interop_invalid_request', { cause: error })
-  }
-  throw error
-}
-
 /**
  * Production write path for `POST /api/v1/threads`: ensures the target Bot's
  * canonical `bot_home` first-class Thread exists before waking Eve.
@@ -53,14 +27,10 @@ export async function ensureDirectThreadHome(
   ensureHome = ensureBotHomeThread,
 ): Promise<ThreadRecord | null> {
   try {
-    return await ensureHome(db, {
-      workspaceId: input.workspaceId,
-      ownerId: input.ownerId,
-      botId: input.botId,
-      title: input.title ?? null,
-    })
+    return await ensureHome(db, input)
   } catch (error) {
-    mapThreadStoreError(error)
+    if (error instanceof ThreadInvariantError) throw new InteropError('interop_invalid_request', { cause: error })
+    throw error
   }
 }
 

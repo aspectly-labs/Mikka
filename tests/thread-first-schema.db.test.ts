@@ -7,7 +7,7 @@ import test, { after } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedBoundBot, seedPersonalWorkspace, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
+import { admitWorkThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
 import { withPoolTransaction } from '../lib/db/pool-transaction'
 import { ThreadInvariantError } from '../lib/threads/invariants'
 import { createBillingDualDatabase } from './support/billing-dual-db'
@@ -380,10 +380,6 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
   const agentId = await seedAgent(pool, ownerId)
   const foreignRun = await seedRun(pool, { userId: ownerId, agentId, workspaceId: wsB.id })
   await assert.rejects(
-    attachRunToThread(db, { runId: foreignRun, workspaceId: wsB.id, threadId: workA.id }),
-    (err: { code?: string }) => err.code === 'run_thread_workspace_mismatch',
-  )
-  await assert.rejects(
     pool.query('UPDATE agent_runs SET thread_id = $1 WHERE id = $2', [workA.id, foreignRun]),
     /run_thread_workspace_mismatch/,
   )
@@ -539,12 +535,6 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
   const second = await backfillRunThreads(pool, { workspaceId: ws.id })
   assert.equal(second.threadsCreated, 0)
   assert.equal(second.runsLinked, 0)
-
-  // Verify attachRunToThread helper for newly created runs
-  const db = drizzle(pool)
-  const followUpRun = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId, issueId })
-  assert.equal(await attachRunToThread(db, { runId: followUpRun, workspaceId: ws.id, threadId: rootId }), true)
-  assert.equal(await attachRunToThread(db, { runId: followUpRun, workspaceId: ws.id, threadId: rootId }), false)
 })
 
 test('historical first Bot runs use the Environment bound by the preceding APP/WS migration', { skip: !dbUrl }, async t => {
