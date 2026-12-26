@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 
 // Re-exported for webhook.test.ts; the cron route imports cron-auth directly.
@@ -44,23 +45,10 @@ export async function parseLinearWebhookRequest(request: Request, secret: string
   if (Number.isFinite(declaredSize) && declaredSize > MAX_BODY_BYTES) {
     return { ok: false, status: 413, error: 'Webhook payload is too large' }
   }
-  const reader = request.body?.getReader()
-  if (!reader) return { ok: false, status: 400, error: 'Invalid webhook JSON' }
-  const decoder = new TextDecoder()
-  const chunks: string[] = []
-  let size = 0
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    size += value.byteLength
-    if (size > MAX_BODY_BYTES) {
-      await reader.cancel()
-      return { ok: false, status: 413, error: 'Webhook payload is too large' }
-    }
-    chunks.push(decoder.decode(value, { stream: true }))
-  }
-  chunks.push(decoder.decode())
-  const rawBody = chunks.join('')
+  if (!request.body) return { ok: false, status: 400, error: 'Invalid webhook JSON' }
+  const bytes = await boundedBytes(request.body, MAX_BODY_BYTES)
+  if (!bytes) return { ok: false, status: 413, error: 'Webhook payload is too large' }
+  const rawBody = new TextDecoder().decode(bytes)
   if (!await verifyLinearSignature(rawBody, signature, secret)) {
     return { ok: false, status: 401, error: 'Invalid Linear webhook signature' }
   }

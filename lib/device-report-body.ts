@@ -1,3 +1,5 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
+
 /** Total wire budget of a device report (deviceReportSchema): harnesses,
  * quotas and command receipts, with room to spare. */
 export const DEVICE_REPORT_MAX_BODY_BYTES = 1024 * 1024
@@ -25,32 +27,11 @@ export async function readDeviceReportBody(request: Request): Promise<ReportBody
   }
   if (!request.body) return { ok: true, value: null }
 
-  const reader = request.body.getReader()
-  // Grow a bounded byte buffer instead of retaining an object per tiny chunk.
-  let bytes = new Uint8Array(4096)
-  let size = 0
   try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value.byteLength > DEVICE_REPORT_MAX_BODY_BYTES - size) {
-        // Do not wait for a remote producer's cancellation acknowledgement.
-        void reader.cancel().catch(() => undefined)
-        return { ok: false, status: 413 }
-      }
-      const required = size + value.byteLength
-      if (required > bytes.length) {
-        const grown = new Uint8Array(Math.min(DEVICE_REPORT_MAX_BODY_BYTES, Math.max(required, bytes.length * 2)))
-        grown.set(bytes.subarray(0, size))
-        bytes = grown
-      }
-      bytes.set(value, size)
-      size = required
-    }
-    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes.subarray(0, size))) as unknown }
+    const bytes = await boundedBytes(request.body, DEVICE_REPORT_MAX_BODY_BYTES)
+    if (!bytes) return { ok: false, status: 413 }
+    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) as unknown }
   } catch {
     return { ok: true, value: null }
-  } finally {
-    reader.releaseLock()
   }
 }

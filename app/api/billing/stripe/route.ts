@@ -4,6 +4,7 @@ import { applyStripeEvent } from '@/lib/billing/service'
 import { stripeConfig, verifyStripeSignature } from '@/lib/billing/stripe'
 import {
   defineRoute,
+  readBoundedBodyBytes,
   NO_STORE_PUBLIC_HEADERS,
   REQUEST_ID_HEADER,
   routeError,
@@ -34,47 +35,12 @@ async function readBoundedWebhookText(
   request: Request,
   maxBytes: number,
 ): Promise<{ ok: true; text: string } | { ok: false; reason: 'too_large' | 'invalid' }> {
-  const contentLength = request.headers.get('content-length')
-  if (contentLength !== null) {
-    const parsed = Number(contentLength)
-    if (Number.isFinite(parsed) && parsed > maxBytes) {
-      return { ok: false, reason: 'too_large' }
-    }
-  }
-  if (!request.body) return { ok: true, text: '' }
-  if (request.bodyUsed || request.body.locked) {
-    return { ok: false, reason: 'invalid' }
-  }
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-  const chunks: Uint8Array[] = []
-  let total = 0
+  const raw = await readBoundedBodyBytes(request, maxBytes)
+  if (!raw.ok) return { ok: false, reason: raw.reason === 'too_large' ? 'too_large' : 'invalid' }
   try {
-    reader = request.body.getReader()
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      total += chunk.value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
-        return { ok: false, reason: 'too_large' }
-      }
-      chunks.push(chunk.value)
-    }
-    const merged = new Uint8Array(new ArrayBuffer(total))
-    let offset = 0
-    for (const chunk of chunks) {
-      merged.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-    return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(merged) }
+    return { ok: true, text: new TextDecoder('utf-8', { fatal: true }).decode(raw.bytes ?? undefined) }
   } catch {
     return { ok: false, reason: 'invalid' }
-  } finally {
-    try {
-      reader?.releaseLock()
-    } catch {
-      // Ignore already-released reader locks.
-    }
   }
 }
 
