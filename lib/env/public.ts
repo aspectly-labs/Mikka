@@ -144,14 +144,6 @@ export function getPublicComputerEnabled(env?: Environment): string | undefined 
   return inlinedOrRuntime(process.env.MIKKA_PUBLIC_COMPUTER_ENABLED, 'MIKKA_PUBLIC_COMPUTER_ENABLED', env)
 }
 
-export function getPublicComputerMock(env?: Environment): string | undefined {
-  return inlinedOrRuntime(process.env.MIKKA_PUBLIC_COMPUTER_MOCK, 'MIKKA_PUBLIC_COMPUTER_MOCK', env)
-}
-
-export function getPublicDaemonPackageName(env?: Environment): string {
-  return inlinedOrRuntime(process.env.MIKKA_DAEMON_PACKAGE_NAME, 'MIKKA_DAEMON_PACKAGE_NAME', env) ?? '@aspectlylabs/mikka'
-}
-
 export function getNodeEnv(env?: Environment): string | undefined {
   if (env !== undefined) return env.NODE_ENV
   return process.env.NODE_ENV

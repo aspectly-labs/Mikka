@@ -4251,23 +4251,6 @@
     "test": "lib/app-build.test.ts",
     "suite": "test:platform"
   },
-  "lib/computer/client.ts": {
-    "mode": "built-in",
-    "environment": [
-      "MIKKA_PUBLIC_COMPUTER_MOCK"
-    ],
-    "behavior": "The computer client calls the installation's authenticated computer routes; MIKKA_PUBLIC_COMPUTER_MOCK=1 plays the in-page demo instead. It requires no external service.",
-    "test": "lib/computer/client-deadline.test.ts",
-    "suite": "test:unattended"
-  },
-  "lib/platform/client-config.ts": {
-    "mode": "built-in",
-    "environment": [
-      "MIKKA_DAEMON_PACKAGE_NAME"
-    ],
-    "behavior": "Clients build their daemon install commands with the configured package name, or the official package name when it is unset. It requires no external service.",
-    "test": "apps/desktop/scripts/renderer.test.mjs"
-  },
   "lib/posthog-config.ts": {
     "mode": "operator-configured",
     "environment": [
