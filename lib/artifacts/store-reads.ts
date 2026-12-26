@@ -2,7 +2,7 @@ import 'server-only'
 import { and, asc, desc, eq, inArray, isNull, sql, type SQL } from 'drizzle-orm'
 import { jsonbSafeInt } from '../primitives/jsonb-predicates'
 import { db, pool } from '@/lib/db'
-import { agentRuns, agents, artifactShares, artifactVersions, artifacts, bots, issueMembers, issues, type ArtifactKind } from '@/lib/db/schema'
+import { agentRuns, agents, artifactShares, artifactVersions, artifacts, bots, issues, type ArtifactKind } from '@/lib/db/schema'
 import { runAgentName, runBotArtifactAuthors } from '@/lib/run-bot-name'
 import type { ArtifactDetail, ArtifactListItem, ArtifactMedia, ArtifactSummary } from './types'
 import { taskIdentifiers } from '@/lib/task-identifier-server'
@@ -108,14 +108,13 @@ async function acceptanceReport(artifactId: string): Promise<Pick<ArtifactDetail
 
 /** Rows with their task key: only for tasks the person can still see. */
 async function withIssueKeys(reader: ArtifactReader, rows: (Omit<ArtifactListItem, 'issueKey' | 'updatedAt'> & { updatedAt: Date })[], access?: Awaited<ReturnType<typeof artifactReadAccess>>): Promise<ArtifactListItem[]> {
-  const { userId } = taskReaderScope(reader)
   const issueIds = [...new Set(rows.flatMap(row => row.issueId ? [row.issueId] : []))]
   const current = issueIds.length ? access ?? await artifactReadAccess(reader) : null
   // Reuse this operation's fresh reader gate and the authorized rows' issued
   // identifiers; Team grouping and names cannot change a task's identity.
   const tasks = current ? await db.selectDistinct({ id: issues.id, ownerId: issues.userId, scope: issues.scope, number: issueNumber,
     issuedIdentifier: issues.issuedIdentifier })
-    .from(issues).leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
+    .from(issues)
     .where(and(inArray(issues.id, issueIds), current.taskPredicate)) : []
   const identifiers = await taskIdentifiers(tasks, db)
   const numbers = new Map(tasks.map(task => [task.id, task.number]))
