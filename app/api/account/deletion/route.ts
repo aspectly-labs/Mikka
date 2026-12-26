@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { z } from 'zod'
 import { GovernanceError } from '@/lib/governance/errors'
 import { hasPatAuthorizationHeader, isPatSession } from '@/lib/http-security'
@@ -21,7 +20,7 @@ const authRequired = () => Response.json({ error: 'authRequired' }, { status: 40
 const deletionUnavailable = () => Response.json({ error: 'accountDeletionUnavailable' }, { status: 503, headers })
 
 /** A caller keeps its private request UUID before POST so a lost response can be resumed. No ID appears in a URL. */
-const POSTBody = defineRoute<'session', 'none', Record<string, string>, unknown, AccountDeletionBody, 'optional'>(
+export const POST = defineRoute<'session', 'none', Record<string, string>, unknown, AccountDeletionBody, 'optional'>(
   {
     route: '/api/account/deletion',
     auth: 'session',
@@ -88,7 +87,7 @@ export const GET = defineRoute<'public', 'none'>(
   },
 )
 
-const DELETEBody = defineRoute<'session', 'none'>(
+export const DELETE = defineRoute<'session', 'none'>(
   {
     route: '/api/account/deletion',
     auth: 'session',
@@ -117,7 +116,3 @@ const DELETEBody = defineRoute<'session', 'none'>(
     }
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)
-export const DELETE = freshSessionRoute(DELETEBody)

@@ -206,7 +206,6 @@ before(async () => {
 
   mock.module('@/lib/fresh-session', {
     namedExports: {
-      freshSessionRoute: <T>(handler: T) => handler,
       withFreshSession: <T>(fn: () => T) => fn(),
     },
   })

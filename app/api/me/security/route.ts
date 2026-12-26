@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { organizationAccountSession } from '@/lib/enterprise/http'
 import { governanceResponse } from '@/lib/governance/http'
 import { readPersonalSecurity } from '@/lib/governance/organization-security'
@@ -9,10 +8,10 @@ const governanceDenied = () => Response.json(
   { status: 403, headers: { 'cache-control': 'private, no-store' } },
 )
 
-export const GET = freshSessionRoute(defineRoute(
+export const GET = defineRoute(
   { auth: 'session', origin: 'any', workspace: 'none', freshSession: true, onAuthFailure: governanceDenied },
   async ({ request }) => governanceResponse(async () => {
     const session = await organizationAccountSession(request)
     return readPersonalSecurity(session.user.id, session.session.id)
   }),
-))
+)

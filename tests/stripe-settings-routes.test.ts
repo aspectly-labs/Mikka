@@ -155,7 +155,6 @@ let workspaceMcpDetailRoute: typeof import('../app/api/workspaces/[workspaceId]/
 before(async () => {
   mock.module('@/lib/fresh-session', {
     namedExports: {
-      freshSessionRoute: (handler: unknown) => handler,
       withFreshSession: (fn: () => unknown) => fn(),
     },
   })

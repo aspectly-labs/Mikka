@@ -1,16 +1,12 @@
-import { auth,apiWorkspaceAllowed } from '@/lib/api-auth'
+import { humanWorkspacePrincipal } from '@/lib/api-auth'
 import { teamSkillStore,skillAssignments } from '@/lib/self-improvement/server'
 import { createTeamSkillHandler } from '@/lib/self-improvement/team-skill-http'
-import { humanSessionHeaders } from '@/lib/desktop-rpc/handler'
 import { defineRoute } from '@/lib/primitives/define-route'
 
-const handle=createTeamSkillHandler({store:teamSkillStore,assignments:skillAssignments,
-  async principal(request,workspaceId) {
-    const sessionHeaders=humanSessionHeaders(request)
-    if(!sessionHeaders)return null
-    const session=await auth.api.getSession({headers:sessionHeaders,query:{disableCookieCache:true}})
-    return session?.user&&apiWorkspaceAllowed(session,workspaceId)?session.user.id:null
-  },
+const handle = createTeamSkillHandler({
+  store: teamSkillStore,
+  assignments: skillAssignments,
+  principal: humanWorkspacePrincipal,
 })
 
 export const GET = defineRoute<'public', 'none', { workspaceId: string }>(
