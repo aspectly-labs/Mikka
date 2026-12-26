@@ -3,6 +3,7 @@ import { lockSubagentEvents } from '@mikka/subagent-events/locking'
 import { notifySubagentEvents } from '@/lib/computer/event-log'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { ensureCloudMachine } from '@/lib/computer/provision'
 import { subagentEventSchema, type SubagentEvent } from '@mikka/protocol/subagent'
 import { ComputerError } from '@/lib/computer/store'
@@ -55,19 +56,10 @@ export class SubagentStore {
     if (isTerminalSubagent(row.status)) await wakeQueuedSubagents(client, row.ownerId, row.workspaceId)
     return event
   }
-  private async withTx<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
-    const client = await this.pool.connect()
-    try {
-      await client.query('BEGIN')
-      const result = await work(client)
-      await client.query('COMMIT')
-      return result
-    } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
-  }
   async start(actor: Actor, botId: string, id: string) {
     const leaseId = randomUUID()
     let row!: Subagent
-    const claimed = await this.withTx(async client => {
+    const claimed = await withPoolTransaction(this.pool, async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`subagents:${actor.workspaceId}:${actor.userId}`])
       row = await this.get(actor, botId, id, client)
       if (row.status !== 'queued') return { done: row }
@@ -97,7 +89,7 @@ export class SubagentStore {
       }
       await installSubagentRuntime(sandbox, actor.userId)
       const result = await runtimeRequest(sandbox.sandboxId, row, '/start', {})
-      const changed = await this.withTx(async tx => {
+      const changed = await withPoolTransaction(this.pool, async tx => {
         const next = (await tx.query<Subagent>(`UPDATE bot_subagents SET status='running',"targetId"=$2,step='running',"startLeaseId"=NULL,"startLeaseUntil"=NULL WHERE id=$1 AND status='queued' AND "startLeaseId"=$3 RETURNING *`, [id, result.targetId, leaseId])).rows[0]
         if (next) await this.publish(tx, next)
         return next
@@ -118,7 +110,7 @@ export class SubagentStore {
   async update(actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds: Subagent['needs'] = null) {
     // 4e2 item 4: step / needs come from the visual model and page; bot_subagents keeps them masked.
     const { step, needs } = await maskFor({ workspaceId: actor.workspaceId, ownerId: actor.userId }, { step: rawStep, needs: rawNeeds })
-    const changed = await this.withTx(async client => {
+    const changed = await withPoolTransaction(this.pool, async client => {
       const row = (await client.query<Subagent>(`UPDATE bot_subagents SET status=$5,step=$6,needs=$7,"activeActionId"=CASE WHEN $5 IN ('running','done','failed','stopped') THEN NULL ELSE "activeActionId" END,"endedAt"=CASE WHEN $5 IN ('done','failed','stopped') THEN now() ELSE NULL END
         WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "botId"=$4 AND (status IN ('running','needs_you') OR (status='queued' AND $5 IN ('failed','stopped'))) RETURNING *`, [id, actor.userId, actor.workspaceId, botId, status, step.slice(0, 500), needs ? JSON.stringify(needs) : null])).rows[0]
       if (row) {
@@ -152,7 +144,7 @@ export class SubagentStore {
     const row = await this.get(actor, botId, id)
     if (isTerminalSubagent(row.status)) return row
     if (row.status === 'queued') {
-      const stopped = await this.withTx(async client => {
+      const stopped = await withPoolTransaction(this.pool, async client => {
         const next = (await client.query<Subagent>(`UPDATE bot_subagents SET status='stopped',step='stopped',"endedAt"=now() WHERE id=$1 AND status='queued' RETURNING *`, [id])).rows[0]
         if (next) await this.publish(client, next)
         return next
