@@ -3283,13 +3283,6 @@
     "test": "lib/run-credential-source.test.ts",
     "suite": "test:subscription-usability"
   },
-  "lib/setup-checklist.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Works out the setup checklist from the installation's own data.",
-    "test": "lib/onboarding.db.test.ts",
-    "suite": "test:onboarding-db"
-  },
   "app/api/integrations/github/repositories/pulls/route.ts": {
     "mode": "built-in",
     "environment": [],
