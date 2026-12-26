@@ -1870,13 +1870,6 @@
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
   },
-  "lib/drive/client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the installed same-origin Drive API, scope caches by workspace and account, and upload bytes before publishing the manifest.",
-    "test": "lib/drive/client.test.ts",
-    "suite": "test:drive"
-  },
   "lib/drive/server.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2187,13 +2180,6 @@
     "test": "lib/group-conversations.test.ts",
     "suite": "test:groups"
   },
-  "lib/inbox/client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read the selected workspace Inbox and submit authorized lifecycle commands through the connected installation, preserving the server receipt and opaque pagination cursor.",
-    "test": "lib/inbox/workspace.test.ts",
-    "suite": "test:factory"
-  },
   "lib/inbox/store.ts": {
     "mode": "built-in",
     "environment": [
@@ -2269,13 +2255,6 @@
     "behavior": "Resolve bound, undeleted task IDs in the application database and their active recipients in the workspace database. Personal task notifications reach only the owner.",
     "test": "lib/live/notify-workspace.db.test.ts",
     "suite": "test:live-db"
-  },
-  "lib/live/preparation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Bind live channel preparation and cleanup to the active provider lifetime.",
-    "test": "lib/live/channels.test.ts",
-    "suite": "test:device-gateway"
   },
   "lib/mobile-plugin-connections.ts": {
     "mode": "operator-configured",
@@ -2511,8 +2490,8 @@
   "lib/swr/keys.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "A confirmed Task status change revalidates the current viewer’s mounted Task presentation reads in its workspace.",
-    "test": "lib/coordinator/chat-read-client.test.ts",
+    "behavior": "A bot chat cache key preserves the continuation while excluding private tool targets from persisted reads.",
+    "test": "lib/coordinator/chat-cache.test.ts",
     "suite": "test:read-cache"
   },
   "lib/swr/read-observer.ts": {

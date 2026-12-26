@@ -72,7 +72,7 @@
     "scripts/acceptance/run-read-cache*.mjs",
     "scripts/test-accounts/**",
     "lib/swr/**",
-    "lib/coordinator/chat-read-client*",
+    "lib/coordinator/chat-cache*",
     "lib/settings-read.ts",
     "app/actions/coordinator.ts",
     "app/actions/issues.ts",
