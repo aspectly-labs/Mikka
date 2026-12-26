@@ -18,7 +18,7 @@ if (process.env.REQUIRE_DB === '1' && !connection) throw new Error('Run chain DB
 
 test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { skip: !connection, timeout: 120_000 }, async t => {
   const pool = new Pool({ connectionString: connection, max: 4 })
-  const { listIssueRunChains, readRunChain, resolveStopTargets } = await import('../lib/run-chain')
+  const { listIssueRunChains, readRunChain, resolveStopTargets } = await import('../lib/threads/read')
   const { requestRunStop } = await import('../lib/agent-runs')
   const users: string[] = []
   t.after(async () => {

@@ -94,7 +94,7 @@ test('a resumed question is one thread: its run chain folds the continuation int
   const origin = { ...make('origin', 'viewer'), status: 'succeeded', prompt: 'Speed up the home page', createdAt: new Date('2026-01-01T00:00:00Z') }
   const attempt = (runId: string, n: number, status: string, minute: number) => ({ runId, attempt: n, status, stopRequestedAt: null, createdAt: new Date(`2026-01-01T00:0${minute}:00Z`), finishedAt: null })
   const chain = (status: string): ThreadRunChain => ({ rootRunId: 'origin', latestRunId: 'next', attempts: [attempt('origin', 1, 'succeeded', 0), attempt('next', 2, status, 5)] })
-  // The read path lists chain roots only (lib/run-chain.ts listIssueRunChains); the continuation is an attempt, not a row.
+  // The read path lists chain roots only (lib/threads/read.ts listIssueRunChains); the continuation is an attempt, not a row.
   const threads = projectIssueThreads([origin], 'issue', 'viewer', members).map(thread => withRunChain(thread, chain('queued')))
   assert.deepEqual(threads.map(thread => thread.id), ['origin'])
   assert.equal(threads[0].detail?.name, 'Speed up the home page')

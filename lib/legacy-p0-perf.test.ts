@@ -197,7 +197,7 @@ before(async () => {
       withDatabaseTransaction: async (_t: unknown, fn: () => unknown) => fn(),
     },
   })
-  mock.module('./run-chain.ts', {
+  mock.module('./threads/read.ts', {
     namedExports: {
       readRunChain: async () => ({
         rootRunId: ROOT_RUN,
@@ -205,8 +205,6 @@ before(async () => {
         attempts: [{ runId: ROOT_RUN, attempt: 1, status: 'succeeded', stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() }],
       }),
       resolveStopTargets: async () => [],
-      RUN_CHAIN_MAX_DEPTH: 64,
-      selectedChainSql: () => '',
     },
   })
   mock.module('./tokens/scope.ts', {

@@ -10,7 +10,7 @@ test('workspace usage', { skip: !dbUrl }, async t => {
   const { workspacePool } = await import('../lib/workspace-db')
   const { WorkspaceError } = await import('../lib/workspace-access')
   const { workspaceUsage } = await import('../lib/usage/read')
-  const { listBotRunRoots, listIssueRunChains } = await import('../lib/run-chain')
+  const { listBotRunRoots, listIssueRunChains } = await import('../lib/threads/read')
   t.after(async () => { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) })
 
   const admin = await seedUser(pool, 'admin'), member = await seedUser(pool, 'member'), stranger = await seedUser(pool, 'stranger')

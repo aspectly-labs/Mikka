@@ -5,7 +5,7 @@ import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { githubReviewMutation, reviewBatchRequest, taskReviewSendSubmission, WorkspaceReviewError,
   type DiffSnapshot, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
 import { factoryEventId } from '../../factory/event-id'
-import { readRunChain } from '../../run-chain'
+import { readRunChain } from '../../threads/read'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
 import { assertBatchMaskPolicy, batchReceipt, lockReviewBoard, maskedReviewText, readReviewBatch, requireLegacyReviewBatch, reviewMasks, type ReviewBatchRow } from '../diff/batch-store'
 import { deliverAgentReview, prepareAgentReviewInTransaction } from '../diff/agent-delivery'
