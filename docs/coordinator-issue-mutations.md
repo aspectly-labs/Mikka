@@ -41,9 +41,7 @@ human-assignee field. Unknown MCP fields are rejected instead of silently
 discarded; direct no-tool-ID human-assignee calls fail before any write. The
 human-assignee path is available only through the guarded durable tool.
 
-Deploys apply `drizzle/20261028015330_issue_tool_calls.sql` themselves
-(`pnpm build` runs `scripts/migrate.mjs`, decisions 2026-10-30), so no separate
-enablement step remains.
+The release migration step applies `drizzle/20261028015330_issue_tool_calls.sql`.
 
 The tools intentionally do not expose project moves. Project membership
 lives in the workspace database; these durable issue mutations use one

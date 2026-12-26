@@ -23,7 +23,7 @@
     "test:factory-check-independence": "node --import tsx --test lib/factory/check-independence.test.ts",
     "test:credential-diagnostics": "TSX_DISABLE_CACHE=1 node --import ./scripts/credential-diagnostics-offline.mjs --import ./scripts/server-test.mjs --import tsx --test lib/infisical-workload.test.ts lib/infisical-auth-diagnostics.test.ts",
     "test:computer-db": "node --import ./scripts/server-test.mjs --import tsx --test lib/computer/store.db.test.ts lib/computer/bot-runtime.db.test.ts lib/computer/task-runtime.db.test.ts lib/computer/provision.db.test.ts lib/computer/reconcile.db.test.ts tests/device-computer-migration.test.mjs tests/computer-policy-default-allow-migration.test.mjs lib/computer/preview-transport.test.ts",
-    "build": "node scripts/build-subscription-worker.mjs && pnpm build:installation && pnpm typecheck && node scripts/migrate.mjs",
+    "build": "node scripts/build-subscription-worker.mjs && pnpm build:installation && pnpm typecheck",
     "migrate": "node scripts/migrate.mjs",
     "migration:new": "node scripts/new-migration.mjs",
     "check:migrations": "node scripts/check-migrations.mjs",

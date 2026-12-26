@@ -9,7 +9,7 @@
 
 ## 1. 入口与双数据库顺序
 
-沿用部署的正常 `pnpm build`。它在应用构建及类型检查成功后调用 `scripts/migrate.mjs`。本地隔离数据库的迁移复现使用：
+`pnpm build` 只构建并检查类型。发布流程单独执行 `scripts/migrate.mjs`。本地隔离数据库的迁移复现使用：
 
 ```sh
 MIGRATE=1 pnpm migrate

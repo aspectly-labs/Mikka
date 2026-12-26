@@ -87,7 +87,8 @@ with the isolated database configured. The build
 emits the Vite frontend and Nitro Node server into `.output`. Startup validates
 `.output/mikka-build.json` and serves the compiled application. Node 22 (latest
 22.x) and Node 24 are supported; the manifest records the build runtime. `pnpm build` also builds the subscription worker, generates the Agent
-UI, runs type checks and invokes migrations. The official Web release is built
+UI and runs type checks. Build commands leave databases untouched. Use
+`pnpm migrate` to initialize the isolated local database. The official Web release is built
 by `cloudflare-api-image.yml` and deployed to Cloudflare
 ([build source of truth](operations/build-source-of-truth.md)); Vercel is retired.
 

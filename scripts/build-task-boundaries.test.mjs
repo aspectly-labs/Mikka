@@ -5,7 +5,8 @@ import { BUILD_ENTRYPOINTS, buildBoundaryViolations, checkBuildBoundaries } from
 const cleanSources = Object.fromEntries(BUILD_ENTRYPOINTS.map(path => [path, 'console.log("compile only")']))
 const cleanPackage = {
   scripts: {
-    build: 'node scripts/build-subscription-worker.mjs && pnpm build:installation && pnpm typecheck && node scripts/migrate.mjs',
+    build: 'node scripts/build-subscription-worker.mjs && pnpm build:installation && pnpm typecheck',
+    migrate: 'node scripts/migrate.mjs',
     'build:app': 'node scripts/build-application.mjs',
     'build:server': 'node scripts/build-application.mjs',
     'build:installation': 'node scripts/build-installation.mjs',
@@ -49,7 +50,6 @@ test('static, re-exported, dynamic and required build closure imports are scanne
 
 test('migration package aliases cannot be hidden in pure build commands', () => {
   const pkg = structuredClone(cleanPackage)
-  pkg.scripts.migrate = 'node scripts/migrate.mjs'
   pkg.scripts['build:app'] = 'node scripts/build-application.mjs && pnpm migrate'
   assert.ok(buildBoundaryViolations(pkg, cleanSources).some(v => v.includes('build:app') && v.includes('pnpm migrate')))
 })
@@ -59,14 +59,10 @@ test('database access through the shared environment reader is rejected', () => 
   assert.ok(violations.some(v => v.includes('apps/api/nitro.config.ts')))
 })
 
-test('a build command that loses its explicit migration composition is rejected', () => {
-  const pkg = structuredClone(cleanPackage)
-  pkg.scripts.build = 'pnpm build:installation && pnpm typecheck'
-  assert.ok(buildBoundaryViolations(pkg, cleanSources).some(v => v.includes('migration side effect')))
-})
-
-test('a package-level migration hidden inside build:app is rejected', () => {
-  const pkg = structuredClone(cleanPackage)
-  pkg.scripts['build:app'] = 'node scripts/build-application.mjs && node scripts/migrate.mjs'
-  assert.ok(buildBoundaryViolations(pkg, cleanSources).some(v => v.includes('build:app')))
+test('neither root nor app builds may run the migration entrypoint', () => {
+  for (const name of ['build', 'build:app']) {
+    const pkg = structuredClone(cleanPackage)
+    pkg.scripts[name] += ' && node scripts/migrate.mjs'
+    assert.ok(buildBoundaryViolations(pkg, cleanSources).includes(`${name} must not invoke scripts/migrate.mjs`))
+  }
 })

@@ -198,12 +198,9 @@ match its GitHub App. The cron Worker continues to hold only its original schedu
 
 ## Acceptance boundary
 
-`pnpm build` runs `scripts/migrate.mjs` last, after the subscription worker,
-Agent UI generation, shared frontend/API build and type checks succeed, so the
-production release applies pending migrations through the existing build flow. Do not apply the
-Production SQL by hand. Off production it skips unless `MIGRATE=1` (or every
-target is a loopback database); initialize any other non-production database
-only against its own dedicated database with `MIGRATE=1`. Branches have no automatic preview deployment.
+The release pipeline applies pending migrations separately from `pnpm build`.
+Use the [migration guide](migration-bootstrap.md) for isolated databases.
+Branches have no automatic preview deployment.
 
 GitHub's redelivery API returns 202 when it accepts the request. The receiving
 Mikka webhook also returns 202 before asynchronous suggestion ingestion
