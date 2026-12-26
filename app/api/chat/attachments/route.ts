@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import {
   CHAT_FILE_CHUNK_BYTES,
@@ -90,28 +91,14 @@ async function readBoundedStream(
     if (!Number.isSafeInteger(declared)) return { ok: false, code: 'unreadable' }
     if (declared > maxBytes) return { ok: false, code: 'tooLarge' }
   }
-  const reader = request.body?.getReader()
-  if (!reader) return { ok: false, code: 'unreadable' }
-  const chunks: Uint8Array[] = []
-  let size = 0
+  if (!request.body) return { ok: false, code: 'unreadable' }
   try {
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) break
-      size += next.value.byteLength
-      if (size > maxBytes) {
-        await reader.cancel().catch(() => {})
-        return { ok: false, code: 'tooLarge' }
-      }
-      chunks.push(next.value)
-    }
+    const bytes = await boundedBytes(request.body, maxBytes)
+    if (!bytes) return { ok: false, code: 'tooLarge' }
+    return bytes.length ? { ok: true, bytes } : { ok: false, code: 'unreadable' }
   } catch {
     return { ok: false, code: 'unreadable' }
-  } finally {
-    reader.releaseLock()
   }
-  if (size === 0) return { ok: false, code: 'unreadable' }
-  return { ok: true, bytes: Buffer.concat(chunks, size) }
 }
 
 export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(

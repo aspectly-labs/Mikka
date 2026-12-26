@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { afterJob } from '@/lib/background'
 import { githubCandidateIds } from '@/lib/suggestions/notification'
 import { PULL_REQUEST_REFRESH_ACTIONS, reviewRefreshEvent } from './publication-webhook-actions'
@@ -14,17 +15,8 @@ export async function readGitHubWebhookBody(request: Request, limit = GITHUB_WEB
   const declared = request.headers.get('content-length')
   if (declared && (!/^\d+$/.test(declared) || Number(declared) > limit)) return null
   if (!request.body) return ''
-  const reader = request.body.getReader(), chunks: Uint8Array[] = []
-  let length = 0
-  try {
-    for (;;) {
-      const next = await reader.read(); if (next.done) break
-      length += next.value.byteLength
-      if (length > limit) { await reader.cancel(); return null }
-      chunks.push(next.value)
-    }
-  } finally { reader.releaseLock() }
-  return Buffer.concat(chunks).toString('utf8')
+  const bytes = await boundedBytes(request.body, limit)
+  return bytes && Buffer.from(bytes).toString('utf8')
 }
 
 /** Signature verification is the caller's boundary. Official and self-hosted

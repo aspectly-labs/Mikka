@@ -1,3 +1,4 @@
+import { boundedBytes } from "@mikka/protocol/bounded-json";
 import { z } from "zod";
 import { SubscriptionRefusal } from "@mikka/protocol/subscription";
 import { WorkerRefusal } from "./subscription-worker-client";
@@ -39,30 +40,8 @@ export function subscriptionNativeHTTP(deps: {
       if (!request.headers.get("content-type")?.startsWith("application/json")) {
         outcome = 'error'; return new Response(null, { status: 415, headers });
       }
-      const reader = request.body?.getReader();
-      if (!reader) throw new Error("request refused");
-      const parts: Uint8Array[] = [];
-      let size = 0;
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          size += value.length;
-          if (size > 393216) {
-            await reader.cancel();
-            throw new Error("request refused");
-          }
-          parts.push(value);
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      const bytes = new Uint8Array(size);
-      let offset = 0;
-      for (const part of parts) {
-        bytes.set(part, offset);
-        offset += part.length;
-      }
+      const bytes = request.body && await boundedBytes(request.body, 393216);
+      if (!bytes) throw new Error("request refused");
       const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
       if (value && typeof value === "object" && "action" in value && value.action === "request") {
         operation = "request";

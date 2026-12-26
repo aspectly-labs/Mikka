@@ -172,7 +172,7 @@ export type PullViewedFile = {
   state: "VIEWED" | "UNVIEWED" | "DISMISSED";
 };
 
-export type PullDetail = IssuePullRequest & {
+export type PullSummary = IssuePullRequest & {
   repo: string;
   number: number;
   author: string | null;
@@ -187,6 +187,9 @@ export type PullDetail = IssuePullRequest & {
   mergeState: string | null;
   reviewDecision: string | null;
   labels: string[];
+};
+
+export type PullDetail = PullSummary & {
   /** PR GraphQL global node ID (for GraphQL mutations). */
   nodeId?: string;
   isDraft?: boolean;
