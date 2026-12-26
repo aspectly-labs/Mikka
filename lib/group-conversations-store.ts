@@ -1,3 +1,4 @@
+import { groupOriginAllowed } from './group-conversations-directory'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { isDeepStrictEqual } from 'node:util'
@@ -360,11 +361,7 @@ export async function handleGroup(pool: Pool, directory: Directory, req: GroupRe
   try {
     const userId = req.userId
     if (!userId) return fail(401)
-    if ((req.method !== 'GET' || req.resource === 'read' || req.resource === 'links') && req.origin) {
-      let origin: URL
-      try { origin = new URL(req.origin) } catch { return fail(403) }
-      if (!['https:', 'http:'].includes(origin.protocol) || origin.host !== req.host) return fail(403)
-    }
+    if ((req.method !== 'GET' || req.resource === 'read' || req.resource === 'links') && !groupOriginAllowed(req)) return fail(403)
     if (req.id && !z.uuid().safeParse(req.id).success) return fail(404)
     client = await connectForCommitEffects(pool)
     await client.query('BEGIN')
