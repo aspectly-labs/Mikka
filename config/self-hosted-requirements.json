@@ -1332,6 +1332,13 @@
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
   },
+  "lib/api-auth.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the installation's session store for fresh human workspace reads and keep delegated tokens scoped to their own workspace.",
+    "test": "tests/personal-access-token-api.db.test.ts",
+    "suite": "test:pat-api-db"
+  },
   "lib/auth-error.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2104,6 +2111,13 @@
     "behavior": "Dispatch and reconcile tasks with their stored workspace configuration and existing approval gates.",
     "test": "tests/factory-runtime-freeze.db.test.ts",
     "suite": "test:factory-all-dispatch-db"
+  },
+  "lib/http-security.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The GitHub link and loopback confirmation require a human session and same-origin browser writes on this installation.",
+    "test": "tests/github-connect-intent.db.test.ts",
+    "suite": "test:github-connections-db"
   },
   "lib/github/ci-suite-event.ts": {
     "mode": "operator-configured",
