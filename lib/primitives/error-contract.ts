@@ -153,6 +153,8 @@ interface CodeConstraint {
   readonly statuses: readonly [MikkaErrorHttpStatus, ...MikkaErrorHttpStatus[]]
   readonly actions: readonly [MikkaErrorActionKind, ...MikkaErrorActionKind[]]
   readonly retryable?: boolean
+  readonly sources?: readonly string[]
+  readonly sourcesByStatus?: Partial<Record<MikkaErrorHttpStatus, readonly string[]>>
 }
 
 // The first status and action are the canonical defaults. Other entries
@@ -162,122 +164,231 @@ const CODE_CONSTRAINTS = {
     category: 'quota',
     statuses: [429, 403],
     actions: ['switch_model', 'add_credits', 'open_billing', 'upgrade_plan', 'connect_subscription', 'none'],
+    sources: [
+      'quota_exhausted', 'quotaUsed', 'run_quota_exceeded', 'usageLimitReached', 'usage_limit_reached',
+      'usage_limit_exceeded', 'usageLimitExceeded',
+    ],
   },
   CREDITS_EXHAUSTED: {
     category: 'quota',
     statuses: [429, 403],
     actions: ['add_credits', 'open_billing', 'upgrade_plan', 'switch_model', 'connect_subscription'],
     retryable: false,
+    sources: [
+      'points_exhausted', 'free_allowance_used', 'verification_required', 'usageCreditsExhausted',
+      'cloud_quota_exhausted', 'cloud_machine_unfunded', 'insufficient_quota', 'quota_exceeded',
+      'payment_required', 'billing_not_active', 'billing_error',
+    ],
   },
   USAGE_BUDGET_EXHAUSTED: {
     category: 'quota',
     statuses: [403, 429],
     actions: ['open_billing', 'upgrade_plan', 'none'],
     retryable: false,
+    sources: [
+      'usage_budget_exhausted', 'billing_hard_limit', 'billing_hard_limit_reached', 'sessionBudgetExceeded',
+    ],
   },
   RATE_LIMITED: {
     category: 'rate_limit',
     statuses: [429],
     actions: ['retry', 'upgrade_plan', 'switch_model'],
     retryable: true,
+    sources: [
+      'SIGNUP_RATE_LIMITED', 'signupRateLimited', 'signInRateLimited', 'subscription_rate_limited',
+      'rateLimited', 'run_rate_limited', 'cloud_rate_limited', 'dataExportRateLimited', 'rateLimitExceeded',
+      'rate_limit', 'rate_limit_error', 'rate_limit_exceeded', 'rate_limit_reached', 'too_many_requests',
+      'resource_exhausted', 'rate_limited',
+    ],
   },
   MODEL_UNAVAILABLE: {
     category: 'model',
     statuses: [503, 400, 404],
     actions: ['switch_model', 'connect_subscription', 'retry'],
+    sourcesByStatus: {
+      404: ['modelNotFound', 'model_not_found'],
+      400: [
+        'executionModelUnknown', 'subscription_model_unavailable', 'modelRequired', 'modelRejected',
+        'provider_request_rejected', 'modelProviderMismatch', 'modelProviderPolicyConflict',
+      ],
+      503: [
+        'run_model_unavailable', 'threadModelUnavailable', 'runModelMissing', 'executionHarnessUnavailable',
+        'model_not_available', 'model_unavailable', 'model_deprecated', 'model_retired',
+        'subscription_model_not_reported', 'modelNotReported', 'modelRouteDenied', 'modelPolicyRevoked',
+        'modelRegionUnverified', 'modelPrincipalUnavailable', 'modelPolicyChanged', 'modelPolicyInvalid',
+        'modelTransportActive', 'modelProviderNotConfigured',
+      ],
+    },
   },
   CONTEXT_WINDOW_EXCEEDED: {
     category: 'model',
     statuses: [413, 400],
     actions: ['switch_model', 'none'],
     retryable: false,
+    sources: [
+      'contextWindowExceeded', 'run_context_length_exceeded', 'context_length_exceeded',
+      'context_window_exceeded', 'max_tokens_exceeded', 'prompt_too_long',
+    ],
   },
   SUBSCRIPTION_EXPIRED: {
     category: 'auth',
     statuses: [401],
     actions: ['connect_subscription'],
     retryable: false,
+    sources: [
+      'run_subscription_expired', 'reconnect_required', 'reconnect', 'disconnected', 'pending_auth',
+      'invalid_credential_bundle',
+    ],
   },
   SUBSCRIPTION_REFUSED: {
     category: 'permission',
     statuses: [403],
     actions: ['switch_model', 'connect_subscription', 'none'],
     retryable: false,
+    sources: [
+      'binding_required', 'binding_mismatch', 'stale_binding', 'selectionChanged',
+      'provider_approval_required', 'isolation_required', 'provider_route_unavailable',
+      'runtimeUnavailable', 'provider_access_denied', 'accessDenied',
+      'subscription_local_runtime_unavailable', 'subscription_hosted_runtime_unavailable',
+    ],
   },
   AUTH_REQUIRED: {
     category: 'auth',
     statuses: [401],
     actions: ['sign_in'],
     retryable: false,
+    sources: [
+      'authRequired', 'SESSION_NOT_FRESH', 'unauthorized', 'authentication_error', 'authentication_failed',
+      'invalid_authentication', 'invalidCredentials', 'emailNotVerified', 'EMAIL_NOT_VERIFIED',
+      'INVALID_EMAIL_OR_PASSWORD', 'USER_EMAIL_NOT_FOUND', 'INVALID_PASSWORD',
+      'CREDENTIAL_ACCOUNT_NOT_FOUND', 'desktop_session_expired', 'desktop_session_changed',
+      'web_connection_session_expired', 'web_connection_sign_in_required', 'web_auth_session_expired',
+      'review_auth_required', 'map_auth_required', 'cloud_not_connected', 'cloud_server_revoked',
+      'model_gateway_token_invalid',
+    ],
   },
   SIGNUP_VERIFICATION_UNAVAILABLE: {
     category: 'upstream',
     statuses: [503],
     actions: ['retry'],
     retryable: true,
+    sources: ['turnstileUnavailable', 'turnstile_unavailable'],
   },
   SIGNUP_VERIFICATION_FAILED: {
     category: 'validation',
     statuses: [400],
     actions: ['retry'],
     retryable: true,
+    sources: ['TURNSTILE_REQUIRED', 'TURNSTILE_INVALID', 'turnstileFailed', 'turnstile_failed'],
   },
   AUTH_EMAIL_DELIVERY_UNAVAILABLE: {
     category: 'upstream',
     statuses: [503],
     actions: ['retry'],
     retryable: true,
+    sources: ['emailUnavailable', 'emailDeliveryFailed', 'mail_delivery_unavailable'],
   },
   WORKSPACE_ACCESS_DENIED: {
     category: 'permission',
     statuses: [403],
     actions: ['none', 'open_billing', 'sign_in'],
     retryable: false,
+    sources: [
+      'workspaceAccessDenied', 'run_access_denied', 'cloud_access_denied', 'cloud_scope_missing',
+      'INVALID_ORIGIN', 'permission_error', 'permission_denied', 'access_denied', 'forbidden',
+      'executionAccountUnavailable', 'memberOwnerOnly', 'scheduleAdminRequired',
+      'scheduleWorkspaceAccessDenied', 'teamIssueAccessDenied', 'web_auth_forbidden',
+      'interop_scope_required', 'model_gateway_protocol_mismatch', 'inferenceHookDenied', 'cyberPolicy',
+      'bioPolicy', 'misalignmentPolicyViolation', 'tooManyDenials',
+    ],
   },
   WORKSPACE_SUSPENDED: {
     category: 'permission',
     statuses: [403],
     actions: ['none', 'open_billing'],
     retryable: false,
+    sources: ['workspaceMembershipSuspended'],
   },
   RESOURCE_NOT_FOUND: {
     category: 'validation',
     statuses: [404],
     actions: ['none'],
     retryable: false,
+    sources: [
+      'workspaceNotFound', 'workspace_not_found', 'runNotFound', 'issueNotFound', 'botNotFound',
+      'agentNotFound', 'deviceNotFound', 'projectNotFound', 'teamNotFound', 'not_found', 'not_found_error',
+      'review_not_found', 'map_not_found', 'interop_not_found',
+    ],
   },
   RESOURCE_CONFLICT: {
     category: 'validation',
     statuses: [409],
     actions: ['none', 'retry', 'sign_in'],
+    sources: [
+      'runAlreadyActive', 'runNotActive', 'threadWorking', 'issueStale', 'projectStale',
+      'submissionConflict', 'scheduleVersionConflict', 'activeTurnNotSteerable',
+    ],
   },
   MESSAGE_TOO_LONG: {
     category: 'validation',
     statuses: [413],
     actions: ['none'],
     retryable: false,
+    sources: [
+      'messageTooLong', 'personalInstructionsTooLong', 'deviceNameTooLong', 'botNameTooLong',
+      'avatarTooLarge', 'terminal_input_too_large', 'map_too_large', 'map_source_too_large',
+      'model_gateway_body_too_large', 'request_too_large',
+    ],
   },
   VALIDATION_ERROR: {
     category: 'validation',
     statuses: [400],
     actions: ['none', 'sign_in', 'retry'],
     retryable: false,
+    sources: [
+      'DISPOSABLE_EMAIL', 'disposableEmail', 'PASSWORD_TOO_SHORT', 'PASSWORD_TOO_LONG', 'password_length',
+      'passwordTooShort', 'passwordTooLong', 'passwordIncorrect', 'messageRequired', 'validationGeneric',
+      'badRequest', 'bad_request', 'invalid_request', 'invalid_request_error', 'run_invalid_request',
+      'runInvalid', 'cloud_invalid_request', 'interop_invalid_request', 'model_gateway_body_invalid',
+    ],
   },
   UPSTREAM_UNAVAILABLE: {
     category: 'upstream',
     statuses: [503, 502],
     actions: ['retry', 'connect_subscription', 'switch_model'],
+    sourcesByStatus: {
+      502: [
+        'run_network_error', 'run_provider_error', 'httpConnectionFailed', 'responseStreamConnectionFailed',
+        'responseStreamDisconnected', 'responseTooManyFailedAttempts', 'connection_error', 'network_error',
+        'provider_error', 'api_error', 'ECONNRESET', 'ECONNREFUSED', 'ECONNABORTED', 'ENOTFOUND',
+        'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'EPIPE', 'ETIMEDOUT', 'ESOCKETTIMEDOUT',
+        'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+        'ABORT_ERR',
+      ],
+      503: [
+        'backend_unavailable', 'provider_temporarily_unavailable', 'quota_unknown', 'quotaChecking',
+        'retry', 'usage_concurrency_limit', 'usage_cost_unavailable', 'serverOverloaded', 'overloaded',
+        'overloaded_error', 'flexUnavailable', 'policyCapacityUnavailable', 'cloud_unavailable',
+        'run_timeout', 'run_mcp_unavailable', 'subscription_timeout', 'timeout', 'timeout_error',
+        'request_timeout', 'wake_failed', 'wake_start_unconfirmed', 'coordinatorUnavailable',
+      ],
+    },
   },
   RUN_EXECUTION_FAILED: {
     category: 'internal',
     statuses: [500],
     actions: ['retry', 'switch_model', 'none'],
+    sources: [
+      'run_failed', 'wake_exhausted', 'model_tool_unavailable', 'subscription_generation_failed',
+      'provider_operation_failed', 'sandboxError', 'threadRollbackFailed',
+    ],
   },
   INTERNAL_ERROR: {
     category: 'internal',
     statuses: [500],
     actions: ['none', 'retry'],
     retryable: false,
+    sources: ['internalServerError', 'internal_server_error', 'server_error'],
   },
 } as const satisfies Record<MikkaErrorCode, CodeConstraint>
 
@@ -501,396 +612,15 @@ export function attachErrorContract<T extends Record<string, unknown>>(
 // Only codes from this closed set can ever be echoed in `sourceCode`.
 // ---------------------------------------------------------------------------
 
-// Fixed aliases share their classification with the source-code allowlist.
-// A status override takes precedence over any status supplied by the caller.
-interface ErrorAliases {
-  code: MikkaErrorCode
-  status?: MikkaErrorHttpStatus
-  sources: readonly string[]
-}
-
-const ERROR_ALIASES: ErrorAliases[] = [
-  {
-    code: 'QUOTA_EXHAUSTED',
-    sources: [
-      'quota_exhausted',
-      'quotaUsed',
-      'run_quota_exceeded',
-      'usageLimitReached',
-      'usage_limit_reached',
-      'usage_limit_exceeded',
-      'usageLimitExceeded',
-    ],
-  },
-  {
-    code: 'CREDITS_EXHAUSTED',
-    sources: [
-      'points_exhausted',
-      'free_allowance_used',
-      'verification_required',
-      'usageCreditsExhausted',
-      'cloud_quota_exhausted',
-      'cloud_machine_unfunded',
-      'insufficient_quota',
-      'quota_exceeded',
-      'payment_required',
-      'billing_not_active',
-      'billing_error',
-    ],
-  },
-  {
-    code: 'USAGE_BUDGET_EXHAUSTED',
-    sources: [
-      'usage_budget_exhausted',
-      'billing_hard_limit',
-      'billing_hard_limit_reached',
-      'sessionBudgetExceeded',
-    ],
-  },
-  {
-    code: 'RATE_LIMITED',
-    sources: [
-      'SIGNUP_RATE_LIMITED',
-      'signupRateLimited',
-      'signInRateLimited',
-      'subscription_rate_limited',
-      'rateLimited',
-      'run_rate_limited',
-      'cloud_rate_limited',
-      'dataExportRateLimited',
-      'rateLimitExceeded',
-      'rate_limit',
-      'rate_limit_error',
-      'rate_limit_exceeded',
-      'rate_limit_reached',
-      'too_many_requests',
-      'resource_exhausted',
-      'rate_limited',
-    ],
-  },
-  {
-    code: 'MODEL_UNAVAILABLE',
-    status: 404,
-    sources: [
-      'modelNotFound',
-      'model_not_found',
-    ],
-  },
-  {
-    code: 'MODEL_UNAVAILABLE',
-    status: 400,
-    sources: [
-      'executionModelUnknown',
-      'subscription_model_unavailable',
-      'modelRequired',
-      'modelRejected',
-      'provider_request_rejected',
-      'modelProviderMismatch',
-      'modelProviderPolicyConflict',
-    ],
-  },
-  {
-    code: 'MODEL_UNAVAILABLE',
-    status: 503,
-    sources: [
-      'run_model_unavailable',
-      'threadModelUnavailable',
-      'runModelMissing',
-      'executionHarnessUnavailable',
-      'model_not_available',
-      'model_unavailable',
-      'model_deprecated',
-      'model_retired',
-      'subscription_model_not_reported',
-      'modelNotReported',
-      'modelRouteDenied',
-      'modelPolicyRevoked',
-      'modelRegionUnverified',
-      'modelPrincipalUnavailable',
-      'modelPolicyChanged',
-      'modelPolicyInvalid',
-      'modelTransportActive',
-      'modelProviderNotConfigured',
-    ],
-  },
-  {
-    code: 'CONTEXT_WINDOW_EXCEEDED',
-    sources: [
-      'contextWindowExceeded',
-      'run_context_length_exceeded',
-      'context_length_exceeded',
-      'context_window_exceeded',
-      'max_tokens_exceeded',
-      'prompt_too_long',
-    ],
-  },
-  {
-    code: 'SUBSCRIPTION_EXPIRED',
-    sources: [
-      'run_subscription_expired',
-      'reconnect_required',
-      'reconnect',
-      'disconnected',
-      'pending_auth',
-      'invalid_credential_bundle',
-    ],
-  },
-  {
-    code: 'SUBSCRIPTION_REFUSED',
-    sources: [
-      'binding_required',
-      'binding_mismatch',
-      'stale_binding',
-      'selectionChanged',
-      'provider_approval_required',
-      'isolation_required',
-      'provider_route_unavailable',
-      'runtimeUnavailable',
-      'provider_access_denied',
-      'accessDenied',
-      'subscription_local_runtime_unavailable',
-      'subscription_hosted_runtime_unavailable',
-    ],
-  },
-  {
-    code: 'AUTH_REQUIRED',
-    sources: [
-      'authRequired',
-      'SESSION_NOT_FRESH',
-      'unauthorized',
-      'authentication_error',
-      'authentication_failed',
-      'invalid_authentication',
-      'invalidCredentials',
-      'emailNotVerified',
-      'EMAIL_NOT_VERIFIED',
-      'INVALID_EMAIL_OR_PASSWORD',
-      'USER_EMAIL_NOT_FOUND',
-      'INVALID_PASSWORD',
-      'CREDENTIAL_ACCOUNT_NOT_FOUND',
-      'desktop_session_expired',
-      'desktop_session_changed',
-      'web_connection_session_expired',
-      'web_connection_sign_in_required',
-      'web_auth_session_expired',
-      'review_auth_required',
-      'map_auth_required',
-      'cloud_not_connected',
-      'cloud_server_revoked',
-      'model_gateway_token_invalid',
-    ],
-  },
-  {
-    code: 'SIGNUP_VERIFICATION_UNAVAILABLE',
-    sources: [
-      'turnstileUnavailable',
-      'turnstile_unavailable',
-    ],
-  },
-  {
-    code: 'SIGNUP_VERIFICATION_FAILED',
-    sources: [
-      'TURNSTILE_REQUIRED',
-      'TURNSTILE_INVALID',
-      'turnstileFailed',
-      'turnstile_failed',
-    ],
-  },
-  {
-    code: 'AUTH_EMAIL_DELIVERY_UNAVAILABLE',
-    sources: [
-      'emailUnavailable',
-      'emailDeliveryFailed',
-      'mail_delivery_unavailable',
-    ],
-  },
-  {
-    code: 'WORKSPACE_SUSPENDED',
-    sources: [
-      'workspaceMembershipSuspended',
-    ],
-  },
-  {
-    code: 'WORKSPACE_ACCESS_DENIED',
-    sources: [
-      'workspaceAccessDenied',
-      'run_access_denied',
-      'cloud_access_denied',
-      'cloud_scope_missing',
-      'INVALID_ORIGIN',
-      'permission_error',
-      'permission_denied',
-      'access_denied',
-      'forbidden',
-      'executionAccountUnavailable',
-      'memberOwnerOnly',
-      'scheduleAdminRequired',
-      'scheduleWorkspaceAccessDenied',
-      'teamIssueAccessDenied',
-      'web_auth_forbidden',
-      'interop_scope_required',
-      'model_gateway_protocol_mismatch',
-      'inferenceHookDenied',
-      'cyberPolicy',
-      'bioPolicy',
-      'misalignmentPolicyViolation',
-      'tooManyDenials',
-    ],
-  },
-  {
-    code: 'RESOURCE_NOT_FOUND',
-    sources: [
-      'workspaceNotFound',
-      'workspace_not_found',
-      'runNotFound',
-      'issueNotFound',
-      'botNotFound',
-      'agentNotFound',
-      'deviceNotFound',
-      'projectNotFound',
-      'teamNotFound',
-      'not_found',
-      'not_found_error',
-      'review_not_found',
-      'map_not_found',
-      'interop_not_found',
-    ],
-  },
-  {
-    code: 'RESOURCE_CONFLICT',
-    sources: [
-      'runAlreadyActive',
-      'runNotActive',
-      'threadWorking',
-      'issueStale',
-      'projectStale',
-      'submissionConflict',
-      'scheduleVersionConflict',
-      'activeTurnNotSteerable',
-    ],
-  },
-  {
-    code: 'MESSAGE_TOO_LONG',
-    sources: [
-      'messageTooLong',
-      'personalInstructionsTooLong',
-      'deviceNameTooLong',
-      'botNameTooLong',
-      'avatarTooLarge',
-      'terminal_input_too_large',
-      'map_too_large',
-      'map_source_too_large',
-      'model_gateway_body_too_large',
-      'request_too_large',
-    ],
-  },
-  {
-    code: 'VALIDATION_ERROR',
-    sources: [
-      'DISPOSABLE_EMAIL',
-      'disposableEmail',
-      'PASSWORD_TOO_SHORT',
-      'PASSWORD_TOO_LONG',
-      'password_length',
-      'passwordTooShort',
-      'passwordTooLong',
-      'passwordIncorrect',
-      'messageRequired',
-      'validationGeneric',
-      'badRequest',
-      'bad_request',
-      'invalid_request',
-      'invalid_request_error',
-      'run_invalid_request',
-      'runInvalid',
-      'cloud_invalid_request',
-      'interop_invalid_request',
-      'model_gateway_body_invalid',
-    ],
-  },
-  {
-    code: 'UPSTREAM_UNAVAILABLE',
-    status: 502,
-    sources: [
-      'run_network_error',
-      'run_provider_error',
-      'httpConnectionFailed',
-      'responseStreamConnectionFailed',
-      'responseStreamDisconnected',
-      'responseTooManyFailedAttempts',
-      'connection_error',
-      'network_error',
-      'provider_error',
-      'api_error',
-      'ECONNRESET',
-      'ECONNREFUSED',
-      'ECONNABORTED',
-      'ENOTFOUND',
-      'EAI_AGAIN',
-      'ENETUNREACH',
-      'EHOSTUNREACH',
-      'EPIPE',
-      'ETIMEDOUT',
-      'ESOCKETTIMEDOUT',
-      'UND_ERR_CONNECT_TIMEOUT',
-      'UND_ERR_HEADERS_TIMEOUT',
-      'UND_ERR_BODY_TIMEOUT',
-      'UND_ERR_SOCKET',
-      'ABORT_ERR',
-    ],
-  },
-  {
-    code: 'UPSTREAM_UNAVAILABLE',
-    status: 503,
-    sources: [
-      'backend_unavailable',
-      'provider_temporarily_unavailable',
-      'quota_unknown',
-      'quotaChecking',
-      'retry',
-      'usage_concurrency_limit',
-      'usage_cost_unavailable',
-      'serverOverloaded',
-      'overloaded',
-      'overloaded_error',
-      'flexUnavailable',
-      'policyCapacityUnavailable',
-      'cloud_unavailable',
-      'run_timeout',
-      'run_mcp_unavailable',
-      'subscription_timeout',
-      'timeout',
-      'timeout_error',
-      'request_timeout',
-      'wake_failed',
-      'wake_start_unconfirmed',
-      'coordinatorUnavailable',
-    ],
-  },
-  {
-    code: 'RUN_EXECUTION_FAILED',
-    sources: [
-      'run_failed',
-      'wake_exhausted',
-      'model_tool_unavailable',
-      'subscription_generation_failed',
-      'provider_operation_failed',
-      'sandboxError',
-      'threadRollbackFailed',
-    ],
-  },
-  {
-    code: 'INTERNAL_ERROR',
-    sources: [
-      'internalServerError',
-      'internal_server_error',
-      'server_error',
-    ],
-  },
-]
-const ALIAS_BY_SOURCE = new Map<string, ErrorAliases>()
-for (const group of ERROR_ALIASES) {
-  for (const source of group.sources) ALIAS_BY_SOURCE.set(source, group)
+// Index only the aliases declared by each canonical contract. A source bound
+// to a particular status overrides the HTTP hint supplied by its caller.
+const ALIAS_BY_SOURCE = new Map<string, { code: MikkaErrorCode; status?: MikkaErrorHttpStatus }>()
+for (const code of MIKKA_ERROR_CODES) {
+  const { sources, sourcesByStatus, statuses }: CodeConstraint = CODE_CONSTRAINTS[code]
+  for (const source of sources ?? []) ALIAS_BY_SOURCE.set(source, { code })
+  for (const status of statuses) {
+    for (const source of sourcesByStatus?.[status] ?? []) ALIAS_BY_SOURCE.set(source, { code, status })
+  }
 }
 
 const KNOWN_SAFE_SOURCE_CODES = new Set<string>([
