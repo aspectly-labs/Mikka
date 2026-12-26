@@ -46,31 +46,37 @@ async function relatedIssueIds(database: Database, issueIds: readonly string[]) 
   return [...new Set([...ids, ...rows.flatMap(row => relationIds(row.content)), ...naming.map(row => row.id)])].slice(0, MAX_CONNECTED)
 }
 
+// Related tasks have independent readers. Filter the entire batch on the
+// application connection after the workspace connection resolves membership.
+async function readableTargets(database: Database, targets: Target[]): Promise<Target[]> {
+  if (!targets.length) return []
+  const { rows } = await database.query<Target>(
+    `SELECT scope, jsonb_agg(event ORDER BY position) AS events
+     FROM jsonb_to_recordset($1::jsonb) AS t(scope jsonb, events jsonb)
+     CROSS JOIN LATERAL jsonb_array_elements(t.events) WITH ORDINALITY AS e(event, position)
+     WHERE mikka_resource_acl_allowed('account',scope->>'ownerId',(scope->>'workspaceId')::uuid,
+                                      'task',(event->>'id')::uuid,'canReadContent')
+     GROUP BY scope`, [JSON.stringify(targets)])
+  return rows
+}
+
 // A tombstone is invisible to ordinary document reads. Only prior readers who
 // remain active and authorized after commit may receive the known ID.
 export async function issueDeletionChanged(executor: Database, issue: { id: string; userId: string; scope: string; workspaceId: string | null }, restore: boolean) {
   const { id, workspaceId } = issue
   if (!workspaceId) return
   const { documentScopesBeforeChange, issueAudienceTargets } = await import('./panels')
-  const readers = async (database: Database, scopes: LiveScope[]) => {
-    if (!scopes.length) return []
-    const { rows } = await database.query<{ ownerId: string }>(
-      `SELECT reader AS "ownerId" FROM unnest($1::text[]) reader
-       WHERE mikka_resource_acl_allowed('account',reader,$2::uuid,'task',$3::uuid,'canReadContent')`,
-      [scopes.map(scope => scope.ownerId), workspaceId, id])
-    return rows.map(row => row.ownerId)
-  }
-  const previous = await readers(executor, await documentScopesBeforeChange(issue))
+  const events: LiveInvalidation[] = [{ kind: 'issue_document', id }]
+  const scopes = await documentScopesBeforeChange(issue)
+  const previous = await readableTargets(executor, scopes.map(scope => ({ scope, events })))
+  if (restore) events.push({ kind: 'issue_relations', id })
   return publishLiveTargets(executor, `issue_document:${id}`, async (database, workspace) => {
     const { workspaceScopes, mergeTargets } = await import('./lists')
     const related = (await relatedIssueIds(database, [id])).filter(other => other.toLowerCase() !== id)
     const targets = await issueAudienceTargets(database, workspace, related, 'issue_relations')
-    if (!previous.length) return targets
-    const active = await workspaceScopes(workspace, workspaceId, previous)
-    const events: LiveInvalidation[] = [{ kind: 'issue_document', id }]
-    if (restore) events.push({ kind: 'issue_relations', id })
-    for (const ownerId of await readers(database, active)) targets.push({ scope: { ownerId, workspaceId }, events })
-    return mergeTargets(targets)
+    const active = await workspaceScopes(workspace, workspaceId, previous.map(({ scope }) => scope.ownerId))
+    for (const scope of active) targets.push({ scope, events })
+    return readableTargets(database, mergeTargets(targets))
   })
 }
 
