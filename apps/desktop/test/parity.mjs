@@ -158,6 +158,7 @@ async function pair(name, appearance, targets, open, check) {
   for (const target of targets) {
     stage = `capture-${target.mode}-${name}`
     await open(target)
+    if (name !== 'offline') assert.equal(await target.page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), appearance)
     assert.ok(!images.has(target.mode), 'Each native mode is captured once per screen')
     await assertNativeViewport(target.page, report.viewport)
     assert.equal(await target.page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone), report.timeZone)
@@ -278,6 +279,9 @@ function screens(fixture) {
     { name: 'workspace-link', open: async target => {
       await target.page.goto(`${target.base}/w/${fixture.workspaceSlug}`, { waitUntil: 'domcontentloaded' })
       await target.page.waitForURL(url => [environment.basePath, environment.basePath + '/'].includes(url.pathname))
+      // The last selected tab persists across themes, including Settings.
+      await target.page.getByRole('navigation', { name: '工作区', exact: true })
+        .getByRole('button', { name: 'Coordinator', exact: true }).click()
       await coordinatorReady(target.page)
     } },
     ...['task', 'task-thread'].map(name => route(name, '/?view=tasks', async page => {
@@ -327,7 +331,7 @@ function publicScreens(fixture) {
       await page.getByRole('heading', { level: 1, name: fixture.htmlTitle, exact: true }).waitFor()
       await page.frameLocator('main iframe').getByRole('heading', { name: 'Desktop review', exact: true }).waitFor()
     } },
-    { name: 'shared-missing', token: 'mks_missing-desktop-review', ready: page => page.getByRole('alert').waitFor() },
+    { name: 'shared-missing', token: 'mks_missing-desktop-review', ready: page => page.getByRole('alert').filter({ hasText: '分享链接不可用或已过期。' }).waitFor() },
   ].map(({ name, token, ready }) => ({ name, open: async target => {
     // Public capability links are exercised before either app receives a
     // leased session. Tokens are recorded only in the private evidence scanner.
@@ -360,6 +364,7 @@ try {
     async function capture(name, appearance, open, check) {
       stage = `capture-web-${name}`
       await open(target)
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), appearance)
       assert.equal(await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone), report.timeZone)
       const filename = `${appearance}-${name}-web.png`
       const result = await screenshot(page, join(output, filename), { identities: fixtures.fixture.dynamicIdentityEmails })

@@ -35,16 +35,19 @@ export function observeReads(page, requirements, basePath) {
     }, { timeout: 45_000 }).then(async response => {
       assert.equal(response.ok(), true, `Read must succeed: ${requirement.path ?? requirement.action}`)
       const headers = response.headers()
-      const action = observedAction(response.request(), new URL(response.url()).pathname, basePath)
       assert.ok((headers['content-type'] ?? '').includes('application/json'), 'The observed API/RPC read must return JSON')
       phase = 'body'
       assert.equal(await response.finished(), null, 'Read body must finish before capture')
       phase = 'json'
       const data = await response.json()
       assert.ok(!data?.error && data?.ok !== false, 'Successful transport must contain successful application data')
-      if (requirement.action && action?.kind === 'rpc') {
+      if (requirement.action) {
         const result = rpcReadResult(data)
         assert.ok(!result?.error, 'The required RPC read must contain successful application data')
+        if (requirement.workspace) {
+          assert.deepEqual(response.request().postDataJSON().args, [requirement.slug])
+          assert.equal(result?.workspaceId, requirement.workspace)
+        }
         if (requirement.thread) {
           const { thread, issue, run } = requirement
           assert.ok(response.request().postDataJSON().args[1] === thread, 'The renderer must request the persistent Thread')
@@ -77,6 +80,7 @@ export function pageReadRequirements(name, fixture) {
   if (name === 'thread' || name === 'task-thread' || name.startsWith('artifact-')) return [
     { action: 'agents.getIssueThread', thread: fixture.thread, issue: fixture.issue, run: fixture.run },
   ]
+  if (name === 'workspace-link') return [{ action: 'desktop.workspaceLink', slug: fixture.workspaceSlug, workspace: fixture.workspace }]
   if (name === 'task') return [{ action: 'agents.pollIssueThreads' }]
   if (name === 'new-task') return [{ action: 'bots.listBotsForWorkspace' }]
   if (name === 'new-thread') return [{ action: 'model-order.getModelOrder' }]

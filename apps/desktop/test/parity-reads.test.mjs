@@ -79,9 +79,8 @@ test('foreign messages, changed positions and unproven message owners fail befor
   }
 })
 
-function observedResponse({ fixture, args = [], action = 'agents.listDevices', path, browser = false, status = 200, headers = {}, finished = async () => null, json = async () => ({ version: 1, ok: true, result: [] }) } = {}) {
+function observedResponse({ requirement, args = [], action = 'agents.listDevices', path, browser = false, status = 200, headers = {}, finished = async () => null, json = async () => ({ version: 1, ok: true, result: [] }) } = {}) {
   const calls = { body: 0, json: 0 }
-  const requirement = fixture ? pageReadRequirements('thread', fixture)[0] : path ? { path } : { action }
   const request = { method: () => path ? 'GET' : 'POST', headers: () => browser ? { 'x-mikka-rpc': '1' } : {}, postDataJSON: () => ({ version: 1, action, args }) }
   const response = {
     request: () => request, url: () => `http://localhost:3004/mikka${path ?? (browser ? '/api/rpc' : '/api/desktop/rpc')}`,
@@ -94,7 +93,7 @@ function observedResponse({ fixture, args = [], action = 'agents.listDevices', p
     waitForResponse: async predicate => { assert.equal(predicate(response), true); return response },
     evaluate: async () => undefined,
   }
-  return { calls, finish: observeReads(page, [requirement], '/mikka') }
+  return { calls, finish: observeReads(page, [requirement ?? (path ? { path } : { action })], '/mikka') }
 }
 
 test('thread reads bind the requested Thread, task, owner and latest run on both transports', async () => {
@@ -102,13 +101,25 @@ test('thread reads bind the requested Thread, task, owner and latest run on both
   const thread = { threadId: fixture.thread, issueId: fixture.issue, ownedByCurrentUser: true, latestRunId: fixture.run }
   for (const browser of [false, true]) {
     const read = (id, overrides) => observedResponse({
-      fixture, browser, action: 'agents.getIssueThread', args: [null, id],
+      requirement: pageReadRequirements('thread', fixture)[0], browser, action: 'agents.getIssueThread', args: [null, id],
       json: async () => ({ version: 1, ok: true, result: { thread: { ...thread, ...overrides } } }),
     }).finish()
     await read(fixture.thread)
     await assert.rejects(read(fixture.run), /persistent Thread/)
     for (const key in thread) await assert.rejects(read(fixture.thread, { [key]: null }), /Unexpected Thread/)
   }
+})
+
+test('workspace links must resolve the requested slug to the leased workspace', async () => {
+  const fixture = { workspaceSlug: 'desktop-review', workspace: 'fixture' }
+  const [requirement] = pageReadRequirements('workspace-link', fixture)
+  const read = (slug, workspaceId) => observedResponse({
+    requirement, action: 'desktop.workspaceLink', args: [slug],
+    json: async () => ({ version: 1, ok: true, result: { workspaceId } }),
+  }).finish()
+  await read(fixture.workspaceSlug, fixture.workspace)
+  await assert.rejects(read('other', fixture.workspace), assert.AssertionError)
+  await assert.rejects(read(fixture.workspaceSlug, 'other'), assert.AssertionError)
 })
 
 test('ordinary RPC waits for both the body and parsed JSON', { timeout: 1000 }, async () => {
