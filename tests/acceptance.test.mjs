@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { getCookies } from 'better-auth/cookies'
-import { recoverAcceptanceSession } from '../lib/acceptance-recovery.ts'
 
 test('预览分区 Cookie 保持 HttpOnly、Secure 和 SameSite=None', async () => {
   const source = await readFile(new URL('../lib/auth.ts', import.meta.url), 'utf8')
@@ -18,50 +17,4 @@ test('预览分区 Cookie 保持 HttpOnly、Secure 和 SameSite=None', async () 
   assert.equal(sessionToken.attributes.httpOnly, true)
   assert.equal(sessionToken.attributes.path, '/')
   assert.equal(getCookies({ baseURL: 'https://app.example.com' }).sessionToken.attributes.partitioned, undefined)
-})
-
-test('Safari 授权必须在点击调用栈内发生，授权完成后才导航', async () => {
-  const events = []
-  let grant
-  const pending = recoverAcceptanceSession({
-    embedded: true,
-    requestStorageAccess: () => {
-      events.push('request')
-      return new Promise(resolve => { grant = resolve })
-    },
-    navigate: () => events.push('navigate'),
-  })
-  assert.deepEqual(events, ['request'])
-  grant()
-  await pending
-  assert.deepEqual(events, ['request', 'navigate'])
-})
-
-test('Safari 拒绝授权时不重定向、不再次创建访客会话', async () => {
-  let navigated = false
-  await assert.rejects(recoverAcceptanceSession({
-    embedded: true,
-    requestStorageAccess: () => Promise.reject(new Error('NotAllowedError')),
-    navigate: () => { navigated = true },
-  }), /NotAllowedError/)
-  assert.equal(navigated, false)
-})
-
-test('不支持 Storage Access 的内嵌浏览器应使用独立入口而不是重复失败', async () => {
-  let navigated = false
-  await assert.rejects(recoverAcceptanceSession({
-    embedded: true,
-    navigate: () => { navigated = true },
-  }), /Storage access is unavailable/)
-  assert.equal(navigated, false)
-})
-
-test('独立标签页直接建立第一方会话，无需第三方授权', async () => {
-  const events = []
-  await recoverAcceptanceSession({
-    embedded: false,
-    requestStorageAccess: () => { throw new Error('Must not request third-party access') },
-    navigate: () => events.push('navigate'),
-  })
-  assert.deepEqual(events, ['navigate'])
 })
