@@ -27,16 +27,15 @@ export async function resolveConversationTarget(database: StandaloneQueryable, t
 
 export async function standaloneOrganization(database: StandaloneQueryable, id: string, owner: string, workspace: string, change?: ConversationOrganizationChange) {
   return withConversationWorkspace(owner, workspace, async () => {
-    const keys = [id, owner, workspace]
     if (change) {
       const column = change.field === 'archived' ? '"conversationArchivedAt"' : '"conversationPinnedAt"'
       const restore = change.field === 'archived' && !change.value ? ', "conversationRestoredAt"=now()' : ''
       const update = await database.query('UPDATE conversations c SET ' + column + '=CASE WHEN $4 THEN coalesce(' + column + ',now()) END' + restore +
-        ' WHERE ' + ownerScope + ' RETURNING id', [...keys, change.value])
+        ' WHERE ' + ownerScope + ' RETURNING id', [id, owner, workspace, change.value])
       if (!update.rows.length) return null
     }
-    const { effectiveStandaloneOrganization } = await import('./conversation-directory')
-    return effectiveStandaloneOrganization(database, owner, workspace, id)
+    const { effectiveConversationOrganization } = await import('./conversation-directory')
+    return effectiveConversationOrganization(database, owner, workspace, 'chat', id)
   })
 }
 
