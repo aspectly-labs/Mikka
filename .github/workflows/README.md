@@ -186,7 +186,7 @@ product regression. Main pushes and merge groups continue normal full coverage.
   PRs, broad on merge groups); a main
   push relies on the merge-queue run of the same commit. Production Web is promoted through the
   Cloudflare deployment workflow; Vercel publication was removed on 2026-11-17.
-- `publish-daemon.yml` uses daemon/package-input path filters. A push publishes to the npm `next` dist-tag only; `latest` moves only when a promoter dispatches it with a successful `staged_run` whose daemon inputs match main.
+- A promoter dispatches `publish-daemon.yml` on `main` with `channel=next`, then with `channel=latest` and the successful `next` run ID in `staged_run`. [Daemon promotion](../../docs/operations/build-source-of-truth.md#production-promotion-switch) requires unchanged package inputs.
   `desktop-release.yml` also watches the shared frontend, UI and API inputs.
   On a push it builds nothing and leaves a note in the run summary. The
   installer is built by itself only after an automatic `pipeline-production`

@@ -9,7 +9,7 @@ import {
   publicPolicy, readReleasePolicy, requireCommittedPromoters, requirePromoters,
 } from './release-policy.mjs'
 import { desktopRouteGuard, publicCheckRun, routeGuardSummary, runReleaseChecks } from './release-checks.mjs'
-import { DAEMON_INPUTS, isDaemonInput, verifyDaemonPromotion } from './daemon-promotion.mjs'
+import { isDaemonInput, verifyDaemonPromotion } from './daemon-promotion.mjs'
 
 const yaml = createRequire(import.meta.url)('js-yaml')
 const workflow = name => yaml.load(readFileSync(new URL(`../../.github/workflows/${name}`, import.meta.url), 'utf8'))
@@ -87,10 +87,10 @@ test('every promotion job carries exactly the committed promoter gate before any
   // Break-glass phases keep the owner-only gate, exactly once, on the deploy-application job.
   assert.equal(deploy.jobs['deploy-application'].if.split(breakGlassGateExpression()).length - 1, 1)
   assert.doesNotMatch(deploy.jobs.pipeline.if, /actor_id == '183887963'/)
-  // Where the gate sits: Desktop gates only a hand dispatch, mobile everything but staging, npm only the latest dispatch.
+  // Where the gate sits: Desktop gates only a hand dispatch, mobile everything but staging, npm every dispatch.
   assert.match(workflow('desktop-release.yml').jobs.preflight.if, /\(github\.event_name != 'workflow_dispatch' \|\| \(contains/)
   assert.match(workflow('mobile-next-update.yml').jobs.update.if, /\(inputs\.phase == 'stage' \|\| inputs\.phase == '' \|\| \(contains/)
-  assert.match(workflow('publish-daemon.yml').jobs.publish.if, /\(github\.event_name == 'push' \|\| \(contains/)
+  assert.ok(workflow('publish-daemon.yml').jobs.publish.if.endsWith(`github.event_name == 'workflow_dispatch' && ${gate}`))
 })
 
 test('the policy is read from private main and its Git blob is verified', async () => {
@@ -183,21 +183,25 @@ test('required checks: mandatory ones cannot be dropped, unknown ones fail, chec
     await assert.rejects(publicCheckRun(e2e, sha, read(ok, origin, job)), /checkRunMissing/, JSON.stringify(job))
 })
 
-test('npm latest moves only for a promoter dispatch of a successful staged push run with the same daemon inputs', async () => {
+test('both npm channels require a promoter and latest requires a successful next publication with unchanged daemon inputs', async () => {
   const sha = 'e'.repeat(40), staged = 'f'.repeat(40)
   const env = (patch = {}) => ({ GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_ACTOR_ID: '158243242', GITHUB_ACTOR: 'devin-ai-integration[bot]',
     GITHUB_TRIGGERING_ACTOR: 'devin-ai-integration[bot]', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: 'aspectly-labs/Mikka',
     GITHUB_WORKFLOW_REF: 'aspectly-labs/Mikka/.github/workflows/publish-daemon.yml@refs/heads/main', GITHUB_SHA: sha, GITHUB_WORKFLOW_SHA: sha,
-    STAGED_RUN: '41', ...patch })
+    MIKKA_DAEMON_CHANNEL: 'latest', STAGED_RUN: '41', ...patch })
   const reader = (change = {}) => async path => {
-    if (path === 'actions/runs/41') return { id: 41, run_attempt: 1, path: '.github/workflows/publish-daemon.yml', event: 'push', head_branch: 'main',
+    if (path === 'actions/runs/41') return { id: 41, run_attempt: 1, path: '.github/workflows/publish-daemon.yml', event: 'workflow_dispatch', head_branch: 'main',
       status: 'completed', conclusion: 'success', head_sha: staged, ...change.run }
     if (path === 'actions/runs/41/attempts/1/jobs?per_page=100') return change.jobs ?? { jobs: [{ name: 'publish', conclusion: 'success',
-      steps: [{ name: 'Publish with npm trusted publishing and provenance', conclusion: 'success' }] }] }
+      steps: [{ name: 'Publish npm next with provenance', conclusion: 'success', ...change.step }] }] }
     if (path === `compare/${staged}...${sha}`) return { status: 'ahead', merge_base_commit: { sha: staged }, files: [{ filename: 'apps/web/page.tsx' }], ...change.compare }
     assert.fail('unexpected read ' + path)
   }
   const privatePolicy = (patch = {}) => async () => ({ policy: policy(patch), blob: 'f'.repeat(40) })
+  const next = env({ MIKKA_DAEMON_CHANNEL: 'next', STAGED_RUN: '' })
+  assert.deepEqual(await verifyDaemonPromotion({ env: next, policy: privatePolicy() }), { source: sha })
+  await assert.rejects(verifyDaemonPromotion({ env: next, policy: privatePolicy({ promoters: committed.slice(0, 1) }) }), /promotersDiverged/)
+  await assert.rejects(verifyDaemonPromotion({ env: { ...next, GITHUB_TRIGGERING_ACTOR: 'outsider' }, policy: privatePolicy() }), /dispatchNeedsPromoter/)
   assert.deepEqual(await verifyDaemonPromotion({ env: env(), read: reader(), policy: privatePolicy() }), { stagedRun: '41', stagedSource: staged, source: sha })
   // The authoritative private list is read first: unreadable or diverged from the public gate means no promotion.
   await assert.rejects(verifyDaemonPromotion({ env: env(), read: reader(), policy: privatePolicy({ promoters: committed.slice(0, 1) }) }), /promotersDiverged/)
@@ -211,31 +215,39 @@ test('npm latest moves only for a promoter dispatch of a successful staged push 
     [{ GITHUB_WORKFLOW_REF: 'aspectly-labs/Mikka/.github/workflows/publish-daemon.yml@refs/heads/edit' }, {}, /workflowIdentity/],
     [{ GITHUB_WORKFLOW_SHA: 'd'.repeat(40) }, {}, /workflowIdentity/],
     [{ STAGED_RUN: '' }, {}, /stagedRunRequired/],
-    [{}, { run: { event: 'workflow_dispatch' } }, /stagedRunUnsuccessful/],
+    [{ MIKKA_DAEMON_CHANNEL: 'next' }, {}, /invalidChannelOrStage/],
+    [{ MIKKA_DAEMON_CHANNEL: '' }, {}, /invalidChannelOrStage/],
+    [{}, { run: { event: 'push' } }, /stagedRunUnsuccessful/],
     [{}, { run: { conclusion: 'failure' } }, /stagedRunUnsuccessful/],
-    [{}, { jobs: { jobs: [{ name: 'publish', conclusion: 'success', steps: [{ name: 'Publish with npm trusted publishing and provenance', conclusion: 'skipped' }] }] } }, /stagedRunNotPublished/],
+    [{}, { step: { conclusion: 'skipped' } }, /stagedRunNotPublished/],
+    [{}, { step: { name: 'Publish npm latest with provenance' } }, /stagedRunNotPublished/],
+    [{}, { step: { name: 'Publish npm build-0.0.42 with provenance' } }, /stagedRunNotPublished/],
     [{}, { compare: { status: 'diverged' } }, /stagedRunOffMain/],
     [{}, { compare: { files: [{ filename: 'packages/daemon/src/index.ts' }] } }, /daemonInputsChanged/],
     [{}, { compare: { files: [{ filename: 'other', previous_filename: 'pnpm-lock.yaml' }] } }, /daemonInputsChanged/],
   ]) await assert.rejects(verifyDaemonPromotion({ env: env(patch), read: reader(change), policy: privatePolicy() }), code, JSON.stringify({ patch, change }))
-  // The input list is exactly the workflow's push filter, and the workflow publishes next unless dispatched.
   const daemon = workflow('publish-daemon.yml')
-  assert.deepEqual(daemon.on.push.paths, DAEMON_INPUTS)
+  assert.deepEqual(Object.keys(daemon.on), ['workflow_dispatch'])
+  assert.deepEqual(daemon.on.workflow_dispatch.inputs.channel.options, ['next', 'latest'])
+  assert.equal(daemon.on.workflow_dispatch.inputs.channel.required, true)
   assert.equal(isDaemonInput('packages/daemon/x.ts'), true)
   assert.equal(isDaemonInput('packages/daemonic/x.ts'), false)
-  assert.equal(daemon.jobs.publish.env.MIKKA_DAEMON_CHANNEL, "${{ github.event_name == 'workflow_dispatch' && 'latest' || 'next' }}")
-  const steps = daemon.jobs.publish.steps.map(step => step.name ?? step.run ?? step.uses)
-  assert.ok(steps.indexOf('Verify the staged daemon run before publishing to latest') < steps.indexOf('Publish with npm trusted publishing and provenance'))
-  assert.ok(steps.indexOf('Verify the staged daemon run before publishing to latest') < steps.indexOf('Prepare release version and check registry'))
-  assert.ok(steps.indexOf('Read the reviewed release policy token') < steps.indexOf('Verify the staged daemon run before publishing to latest'))
+  assert.equal(daemon.jobs.publish.env.MIKKA_DAEMON_CHANNEL, '${{ inputs.channel }}')
+  const steps = daemon.jobs.publish.steps
+  const verify = steps.find(step => step.run === 'node scripts/release/daemon-promotion.mjs')
+  const publish = steps.find(step => step.run?.includes('npm publish '))
+  assert.equal(publish.name, 'Publish npm ${{ steps.release.outputs.tag }} with provenance')
+  assert.equal(publish.env.RELEASE_TAG, '${{ steps.release.outputs.tag }}')
+  assert.equal(verify.env.MIKKA_OPERATIONS_READ_TOKEN, '${{ steps.policy-token.outputs.token }}')
+  assert.equal(verify.env.STAGED_RUN, '${{ inputs.staged_run }}')
+  assert.equal(verify.if, undefined)
+  const token = steps.findIndex(step => step.id === 'policy-token')
+  const prepare = steps.findIndex(step => step.id === 'release')
+  assert.ok(token >= 0 && token < steps.indexOf(verify) && steps.indexOf(verify) < prepare && prepare < steps.indexOf(publish))
   // The release self-test runs in the job env, which a promotion sets to latest; it must pass under both.
   const selfTest = daemon.jobs.publish.steps.find(step => step.name === 'Test the release script under both channels')
   for (const channel of ['next', 'latest'])
     assert.match(selfTest.run, new RegExp(`^MIKKA_DAEMON_CHANNEL=${channel} node --test packages/daemon/test/release\\.node-test\\.mjs$`, 'm'))
-  const verify = daemon.jobs.publish.steps.find(step => step.name === 'Verify the staged daemon run before publishing to latest')
-  assert.equal(verify.env.MIKKA_OPERATIONS_READ_TOKEN, '${{ steps.policy-token.outputs.token }}')
-  for (const step of daemon.jobs.publish.steps.filter(step => step.uses?.startsWith('Infisical/') || step.uses?.startsWith('actions/create-github-app-token')))
-    assert.equal(step.if, "github.event_name == 'workflow_dispatch'", 'a push never reads the source App')
 })
 
 test('Desktop reads the policy before release, gates evidence before signing, and runs checks from the trusted verifier', () => {
