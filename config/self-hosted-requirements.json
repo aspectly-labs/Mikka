@@ -77,6 +77,13 @@
     "test": "lib/bot-lifecycle.db.test.ts",
     "suite": "test:bot-chats-db"
   },
+  "app/actions/_internal/agents-auth.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check work thread access in PostgreSQL and keep group reply status out of work history.",
+    "test": "tests/thread-detail-bytes.db.test.ts",
+    "suite": "test:activity-actor-db"
+  },
   "app/actions/_internal/agents-workspace.ts": {
     "mode": "built-in",
     "environment": [],
