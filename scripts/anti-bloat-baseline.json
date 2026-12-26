@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2362,
-    "totalProductionLines": 221472
+    "totalProductionLines": 221352
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -81,8 +81,8 @@
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute.run": 238,
     "lib/primitives/error-contract.ts::classifyKnownCode": 220,
     "lib/primitives/error-contract.ts::normalizeLegacyRefusalInternal": 137,
-    "lib/run-admission-store.ts::acceptLocalRun": 264,
-    "lib/run-admission-store.ts::acceptLocalRun.<callback:withDatabaseClient>": 203,
+    "lib/run-admission-store.ts::acceptLocalRun": 261,
+    "lib/run-admission-store.ts::acceptLocalRun.<callback:withDatabaseClient>": 200,
     "lib/run-repository-retry.ts::readmitLostLocalRun": 142,
     "lib/run-repository-retry.ts::readmitLostLocalRun.<callback:withRunWorkspace>": 138,
     "lib/run-repository-retry.ts::readmitLostLocalRun.<callback:withRunWorkspace>.<callback:withProjectResourceLease>": 138,
