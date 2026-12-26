@@ -519,6 +519,7 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
       writeFileSync(join(dir, 'apps/frontend/scripts/build.mjs'), `
         import { writeFileSync } from 'node:fs'
         if (process.env.GITHUB_STEP_SUMMARY || process.env.GH_TOKEN) process.exit(99)
+        writeFileSync('public-build', process.env.MIKKA_PUBLIC_BUILD ?? '')
         const usedActions = ${JSON.stringify(reads)}
         const modules = {}
         for (const action of usedActions) {
@@ -561,10 +562,11 @@ test('verifyPairingInWorkspace runs end-to-end against separate integration/main
       newErrorCodes: [],
     })
 
-    const release = () => verifyPairingInWorkspace({ integrationDir: intDir, overlaySha: SHA, mode: 'release' })
+    const release = () => verifyPairingInWorkspace({ integrationDir: intDir, sourceCommit: SHA2, overlaySha: SHA, mode: 'release' })
     assert.equal(release().compatible, false, 'a release cannot subtract its own type errors')
     writeFixture(intDir, [])
     assert.equal(release().compatible, true)
+    assert.equal(readFileSync(join(intDir, 'public-build'), 'utf8'), SHA2)
 
     writeFixture(intDir, [], frontendReads.slice(0, -1))
     const incomplete = verifyPairingInWorkspace({ integrationDir: intDir, mainDir, overlaySha: SHA, mode: 'pinned_overlay' })
