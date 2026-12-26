@@ -1,6 +1,6 @@
-# Native iOS development pause
+# Native mobile client (archived)
 
-**Paused for the current phase.** Web and Electron are the active frontends. The native app remains in the roadmap. See the [pause decision](decisions/2026-12-04-1748-archive-native-ios.md) for the retained work and how to resume.
+**Archived on 2026-12-26 by owner decision.** The iOS client, its acceptance criteria and release procedures below are historical. Any future native client starts as a new implementation. Keep the old build and OTA workflows disabled. Web and Electron share the product UI, including phone-width layouts, and still use `/api/mobile`.
 
 ## Retained native implementation
 
