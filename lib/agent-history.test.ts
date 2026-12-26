@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { chatPreview, chatRowPreview } from './agent-history'
+import { chatPreview } from './agent-history'
 
 test('a bot row reads Markdown as its plain text', () => {
   assert.equal(chatPreview('## 结论\n\n**已合并** `#781`，见 [PR](https://github.com/x/y/pull/781)。'), '结论 已合并 #781，见 PR。')
@@ -46,12 +46,4 @@ test('a long row preview ends in an ellipsis, never in half a character', () => 
   assert.equal(Array.from(preview!).length, 120)
   assert.ok(!/[\uD800-\uDBFF]…$/.test(preview!))
   assert.equal(chatPreview('短句'), '短句')
-})
-
-test('a sidebar row names its references, then reads as plain text', () => {
-  const label = (reference: { type: string }) => reference.type === 'task' ? '任务' : '线程'
-  assert.equal(chatRowPreview('## 对照 [[issue:6f1c2c4e-0d7a-4c1b-9a43-2b6c1f3e9a10]] 和 **[[run:6f1c2c4e-0d7a-4c1b-9a43-2b6c1f3e9a12]]**', label, '[卡片]'), '对照 任务 和 线程')
-  assert.equal(chatRowPreview('root = LineChart(["10/25"], [{name: "失败率", values: [0]}], "%")', label, '[卡片]'), '[卡片]')
-  assert.equal(chatRowPreview(null, label, '[卡片]'), null)
-  assert.equal(chatRowPreview('   ', label, '[卡片]'), null)
 })
