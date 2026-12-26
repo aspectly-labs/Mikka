@@ -2,6 +2,15 @@ import { z } from 'zod'
 import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 import { projectInput, projectPatch } from '@/lib/project-input'
 import { createReadBatchSchema, rpcSchemaHelpers as s } from './schema-primitives'
+import { startThreadInput } from '@/lib/threads/standalone-input'
+
+const threadReplyFields = {
+  expectedOwnerId: s.text(256).optional(), expectedWorkspaceId: s.uuid.optional(), expectedCodexPlan: s.bool.optional(),
+  text: s.text(10_000).min(1), requestId: s.uuid.optional(), retryOriginalSession: z.literal(true).optional(),
+  questionWakeGeneration: s.uuid.optional(), modelChoice: s.threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(),
+  references: z.array(s.object({ type: z.enum(['file','task','pr','thread','bot']), id: s.text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(),
+  mentions: s.structuredMentionsSchema.optional(), sendAsText: s.bool.optional(), goal: s.codexGoalRequestSchema.optional(),
+}
 
 /** Explicit transport whitelist. Optional parameters and array lengths are
  * checked here before the original action performs its ownership checks. */
@@ -88,7 +97,10 @@ export const desktopActionSchemas = {
   'agents.getThreadGitTurnDiff': s.tuple(s.uuid.nullable(), s.uuid, s.object({ turnRunId: s.uuid.optional(), live: s.bool.optional(), cursor: s.text(256).optional(), limit: z.number().int().min(1).max(50).optional() })),
   'agents.getThreadTurnChanges': s.tuple(s.uuid.nullable(), s.uuid, s.uuid),
   'agents.getThreadInstructions': s.tuple(s.uuid.nullable(), s.uuid),
-  'agents.sendIssueThreadReply': s.tuple(s.object({ expectedOwnerId: s.text(256).optional(), expectedWorkspaceId: s.uuid.optional(), expectedCodexPlan: s.bool.optional(), issueId: s.uuid.nullable(), runId: s.uuid, text: s.text(10_000).min(1), requestId: s.uuid.optional(), retryOriginalSession: z.literal(true).optional(), questionWakeGeneration: s.uuid.optional(), modelChoice: s.threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(), references: z.array(s.object({ type: z.enum(['file','task','pr','thread','bot']), id: s.text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(), mentions: s.structuredMentionsSchema.optional(), sendAsText: s.bool.optional(), goal: s.codexGoalRequestSchema.optional() })),
+  'agents.replyToThread': s.tuple(s.object({ threadId: s.uuid, ...threadReplyFields })),
+  'agents.sendIssueThreadReply': s.tuple(s.object({ issueId: s.uuid.nullable(), runId: s.uuid, ...threadReplyFields })),
+  'agents.startThread': s.tuple(startThreadInput),
+  'agents.stopThread': s.tuple(s.object({ threadId: s.uuid, expectedLatestRunId: s.uuid })),
   'agents.pauseThreadGoal': s.tuple(s.threadGoalActionTarget),
   'agents.resumeThreadGoal': s.tuple(s.threadGoalActionTarget.extend({ requestId: s.uuid })),
   'agents.clearThreadGoal': s.tuple(s.threadGoalActionTarget),

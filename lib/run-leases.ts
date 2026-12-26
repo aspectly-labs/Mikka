@@ -1,4 +1,5 @@
 import 'server-only'
+import type { ThreadMachineStartMode } from './cloud-computer/thread-machines'
 import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import type { RunCheckpoint } from '@mikka/protocol/device'
@@ -19,12 +20,14 @@ import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { deviceSessionOpen } from '@/lib/device-presence'
 import { resolveRunOrigin } from '@/lib/run-origin'
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
-import { rebindExecutionDevice } from './execution-identity'
+import { ExecutionIdentityError, rebindExecutionDevice, revalidateExecutionIdentity } from './execution-identity'
+import { machineOwnedRetryPredicate, standaloneRunBinding, standaloneRunBound } from './tenant-data/thread-bindings'
 import { runListChanged } from './live/lists'
 import { runChanged, threadChanged } from './live/panels'
 import { assertRunProjectResources, isProjectExecutionRefusal } from './project-resources/run-lease'
 import { serverRunFailure } from './run-failure-details'
 import {
+  announceEnd,
   cloudTarget,
   endResourceRefusedRecovery,
   endRun,
@@ -55,7 +58,7 @@ export async function sweepExpiredRunLeases(now = new Date()): Promise<{ owners:
       isNull(agentRuns.deletedAt),
       or(
         and(inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now)),
-        and(eq(agentRuns.status, 'queued'), isNotNull(agentRuns.retryOf), sql`NOT ${deviceSessionOpen}`),
+        and(eq(agentRuns.status, 'queued'), isNotNull(agentRuns.retryOf), sql`NOT ${deviceSessionOpen} AND NOT ${machineOwnedRetryPredicate}`),
       ),
     ))
     .orderBy(agentRuns.userId).limit(100)
@@ -91,7 +94,7 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId))
     .where(and(
       eq(agentRuns.userId, userId), eq(agentRuns.status, 'queued'), isNotNull(agentRuns.retryOf),
-      isNull(agentRuns.deletedAt), sql`NOT ${deviceSessionOpen}`,
+      isNull(agentRuns.deletedAt), sql`NOT ${deviceSessionOpen} AND NOT ${machineOwnedRetryPredicate}`,
     ))
     .limit(20)
   for (const { run } of stranded) {
@@ -108,7 +111,7 @@ export async function reclaimLostRuns(userId: string, now = new Date()): Promise
     try {
       await withRetryProjectResources(run, async () => {
         // Nothing waits on an offline device (设备离线时 is gone): another device takes it, else the person gets the card.
-        const target = await takeoverTarget(run)
+        const target = run.issueId ? await takeoverTarget(run) : null
         if (target && run.agentDefinition?.repositoryAdmission) {
           await recoverAdmittedRun(run, target, now, true)
           return
@@ -183,7 +186,9 @@ export async function latestCheckpoint(retryOf: string): Promise<RunCheckpoint |
  * the person can do. The move is the `run_retried` event's `movedTo`.
  */
 async function reclaimLostRun(run: LeaseRun, now: Date) {
-  const outcome = lostRunOutcome(run)
+  const standalone = Boolean(!run.issueId && run.workspaceId && run.threadId &&
+    await standaloneRunBound(pool, run.userId, run.workspaceId, run.id) === run.threadId)
+  const outcome = lostRunOutcome(run, standalone)
   if (outcome.kind !== 'retry') {
     const status = outcome.kind === 'stopped' ? 'stopped' : 'failed'
     const ended = await endRun(run.id, LEASED_RUN_STATUSES, { status, error: outcome.kind === 'failed' ? outcome.error : null }, now, true)
@@ -193,18 +198,36 @@ async function reclaimLostRun(run: LeaseRun, now: Date) {
   try {
     await withRetryProjectResources(run, () => reclaimAuthorizedLostRun(run, outcome, now))
   } catch (error) {
+    if (standalone && error instanceof ExecutionIdentityError) {
+      await endResourceRefusedRecovery(run, now, false, 'executionAccountUnavailable')
+      return
+    }
     if (!isProjectExecutionRefusal(error)) throw error
     await endResourceRefusedRecovery(run, now, false, error.code)
   }
 }
+
 
 async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnType<typeof lostRunOutcome>, { kind: 'retry' }>, now: Date) {
   const bound = (await db.execute(sql`select b."workspaceId",m."sandboxId",m."operationId",m."deviceId",m."repoId" from computer_run_bindings b
     left join thread_machines m on m."runId"=b."runId" and m."ownerId"=b."ownerId" and m."workspaceId"=b."workspaceId"
     where b."runId"=${run.id} and b."ownerId"=${run.userId}`)).rows[0] as CloudRecoverySource | undefined
   const cloud = bound ? null : await cloudTarget(run)
-  const target = cloud ? null : await takeoverTarget(run)
-  if (!bound && !cloud && !target) {
+  const target = cloud || !run.issueId ? null : await takeoverTarget(run)
+  // Task-free worktrees and native sessions cannot follow a repository to
+  // another device. Recover only on the original authorized placement.
+  let retained = false
+  if (!run.issueId && run.deviceId) {
+    const [device] = await db.select({ kind: devices.kind, online: deviceSessionOpen }).from(devices).where(and(
+      eq(devices.id, run.deviceId), eq(devices.ownerId, run.userId), eq(devices.enabled, true), isNull(devices.removedAt)))
+    if (bound && device?.kind === 'cloud' && bound.workspaceId === run.workspaceId) {
+      const { canReuseStandaloneMachine } = await import('./cloud-computer/thread-machines')
+      retained = await canReuseStandaloneMachine(pool, { userId: run.userId, workspaceId: bound.workspaceId }, run.id, 'lease_lost')
+    } else if (!bound) {
+      retained = Boolean(device?.kind === 'local' && device.online && run.agentDefinition?.pinnedDeviceId === run.deviceId)
+    }
+  }
+  if (run.issueId ? !bound && !cloud && !target : !retained) {
     const ended = await endRun(run.id, LEASED_RUN_STATUSES, { status: 'failed', error: DEVICE_STAYED_OFFLINE }, now, true, await noMachineCard())
     if (ended) await announceEnd({ ...run, status: 'failed' })
     return
@@ -215,7 +238,7 @@ async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnTy
   }
   if (target) await assertRunProjectResources(pool, { ...run, deviceId: target.deviceId, deviceRepoId: target.deviceRepoId, agentId: target.agentId })
   const retryId = crypto.randomUUID()
-  const where = bound || cloud ? 'moved to the cloud' : 'handed to another device'
+  const where = retained ? 'retrying on the same machine' : bound || cloud ? 'moved to the cloud' : 'handed to another device'
   const recovery = await (await import('@/lib/factory/handoff')).factoryRecoveryHandoff(pool, run, retryPrompt(run, outcome.attempt))
   if (recovery.blocked) {
     const ended = await endRun(run.id, LEASED_RUN_STATUSES, { status: 'failed', error: recovery.blocked }, now, true)
@@ -228,6 +251,7 @@ async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnTy
       .where(and(eq(agentRuns.id, run.id), inArray(agentRuns.status, [...LEASED_RUN_STATUSES]), lt(agentRuns.leaseExpiresAt, now), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
       .returning({ id: agentRuns.id })
     if (!ended) return false
+    if (retained) await revalidateExecutionIdentity(pool, run)
     await runListChanged(tx, run.id)
     await runChanged(tx, run.id)
     if (cloud) return true
@@ -265,10 +289,32 @@ async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnTy
   }
 }
 
+// A workflow enqueue failure after transfer must not destroy the original
+// workspace. For task-free machines, a null task alone proves no relationship.
+function retainedMachine(actor: { userId: string; workspaceId: string }, runId: string) {
+  return sql`SELECT 1 FROM thread_machines m
+    JOIN ${agentRuns} current ON current.id=m."runId" AND current."userId"=m."ownerId"
+      AND current."workspaceId"=m."workspaceId" AND current."issueId" IS NOT DISTINCT FROM m."issueId"
+    WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+      AND m.state<>'ended' AND m."sandboxId" IS NOT NULL
+      AND EXISTS(SELECT 1 FROM thread_machines old JOIN ${agentRuns} previous
+        ON previous.id=old."runId" AND previous."userId"=old."ownerId"
+        WHERE old."runId"<>m."runId" AND old."ownerId"=m."ownerId" AND old."workspaceId"=m."workspaceId"
+          AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId" AND old.state='ended' AND old."sandboxId" IS NULL
+          AND previous.status IN ('succeeded','failed','stopped','cancelled')
+          AND (old."issueId"=m."issueId" OR (
+            m."issueId" IS NULL AND old."issueId" IS NULL AND previous."issueId" IS NULL
+            AND old."botId"=m."botId" AND old.lifecycle->>'phase'='transferred'
+            AND previous."workspaceId"=current."workspaceId" AND previous.thread_id=current.thread_id
+            AND previous.id=COALESCE(current."retryOf",current."continuesRunId")
+            AND current."deviceId"=m."deviceId" AND current."deviceRepoId"=m."repoId"
+          )))`
+}
+
 /** Provisions a queued cloud run; exact native continuation failures retain its original VM. */
-export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true) {
+export async function startThreadMachine(actor: { userId: string; workspaceId: string }, runId: string, startLifecycle = true, admission?: ThreadMachineStartMode) {
   try {
-    await (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, runId)
+    await (await import('@/lib/cloud-computer/thread-machines')).ensureThreadMachine(pool, actor, runId, undefined, undefined, false, admission)
     if (startLifecycle) {
       const { start } = await import('workflow/api')
       const { threadMachineLifecycle } = await import('@/workflows/thread-machine/workflow')
@@ -293,13 +339,7 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
     if (continuation?.question?.requireSessionResume) return { state: 'unavailable' as const }
     // A lifecycle enqueue may fail after provisioning succeeded. Re-read the
     // committed adoption, so even that failure cannot end the task's old VM.
-    const retained = await pool.query(`SELECT 1 FROM thread_machines m
-      JOIN agent_runs current ON current.id=m."runId" AND current."userId"=m."ownerId" AND current."issueId"=m."issueId"
-      WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m.state<>'ended' AND m."sandboxId" IS NOT NULL
-        AND EXISTS(SELECT 1 FROM thread_machines old JOIN agent_runs previous ON previous.id=old."runId" AND previous."userId"=old."ownerId"
-          WHERE old."runId"<>m."runId" AND old."ownerId"=m."ownerId" AND old."workspaceId"=m."workspaceId" AND old."issueId"=m."issueId"
-            AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId" AND old.state='ended' AND old."sandboxId" IS NULL
-            AND previous.status IN ('succeeded','failed','stopped','cancelled'))`, [runId,actor.userId,actor.workspaceId])
+    const retained = await db.execute(retainedMachine(actor, runId))
     if (retained.rowCount) return { state: 'unavailable' as const, reason: 'retained_runtime' as const }
     const settled = await failUnclaimedCloudStart(actor, runId, error)
     const { PaidResourceError } = await import('./abuse/policy')
@@ -318,7 +358,10 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
 
 /** A startup error is an infrastructure failure, never an Owner stop. Commit
  * that distinction before machine cleanup invokes the Factory end hook. */
-export async function failUnclaimedCloudStart(actor: { userId: string; workspaceId: string }, runId: string, error: unknown, discardFork?: true): Promise<boolean> {
+export async function failUnclaimedCloudStart(actor: { userId: string; workspaceId: string }, runId: string, error: unknown,
+  outcome?: true | { epoch: number; reconcileId: string; sandboxId: string | null; operationId: string }): Promise<boolean> {
+  const discardFork = outcome === true
+  const missing = outcome === true ? undefined : outcome
   const { RetainedTaskMachineUnavailable, TaskComputeUnavailable, TaskMachineOccupied, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
   const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')
   if (error instanceof RetainedTaskMachineUnavailable ||
@@ -334,7 +377,7 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
     // A worker claim or an explicit stop owns its outcome. A failed lifecycle
     // enqueue must not turn either one into a new failure or clean its VM.
     const now = new Date()
-    if (!run || run.status !== 'queued' || run.startedAt || run.sessionId || run.stopRequestedAt ||
+    if (!run || run.status !== 'queued' || run.startedAt || run.sessionId || (run.stopRequestedAt && !missing) ||
       (run.leaseExpiresAt && run.leaseExpiresAt > now) || run.questionContinuation?.requireSessionResume) return null
     const { rows: [machine] } = await tx.execute(sql`SELECT "ownerId","workspaceId","workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=${runId} FOR UPDATE`)
     // An error from our own committed provision may settle that lease, but a
@@ -345,14 +388,34 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
       (!provisionFailure && machine.workerLeaseUntil && new Date(String(machine.workerLeaseUntil)) > now))) return null
     // The same retention fence also covers the synchronous Coordinator path
     // and a lifecycle enqueue failure after an old task VM was adopted.
-    const retained = await tx.execute(sql`SELECT 1 FROM thread_machines m
-      WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
-        AND m."issueId"=${run.issueId} AND m.state<>'ended' AND m."sandboxId" IS NOT NULL
-        AND EXISTS(SELECT 1 FROM thread_machines old JOIN agent_runs previous ON previous.id=old."runId" AND previous."userId"=old."ownerId"
-          WHERE old."runId"<>m."runId" AND old."ownerId"=m."ownerId" AND old."workspaceId"=m."workspaceId" AND old."issueId"=m."issueId"
-            AND old."deviceId"=m."deviceId" AND old."repoId"=m."repoId" AND old.state='ended' AND old."sandboxId" IS NULL
-            AND previous.status IN ('succeeded','failed','stopped','cancelled'))`)
-    if (retained.rowCount) return null
+    if (missing) {
+      // A second negative provider observation settles only this unclaimed
+      // operation. Invalidate late registration atomically with the outcome.
+      if (run.deviceTokenId || run.worktreePath || run.leaseExpiresAt || run.questionContinuation) return null
+      // An empty allocation has no cleanup owner after this commit. Publish
+      // retirement with the run so a crash cannot block the next follow-up.
+      const retired = await tx.execute(sql`UPDATE thread_machines m SET state='ended',"endedAt"=now(),
+        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=CASE WHEN "sandboxId" IS NOT NULL THEN now() END,
+        lifecycle=(lifecycle-'reconcileId'-'reconcileUntil'-'creationMissingAt')||
+          jsonb_build_object('phase',CASE WHEN "sandboxId" IS NULL THEN 'retired' ELSE 'retire_requested' END)
+        WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+          AND m.epoch=${missing.epoch} AND m."operationId"=${missing.operationId}
+          AND m."sandboxId" IS NOT DISTINCT FROM ${missing.sandboxId}::text AND m.state='error'
+          AND m.lifecycle->>'reconcileId'=${missing.reconcileId} AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
+          AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()) AND m."issueId" IS NULL
+          AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, runId)})
+          AND NOT EXISTS (SELECT 1 FROM byos_native_runs n WHERE n."runId"=m."runId")
+          AND EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=m."runId"
+            AND b."ownerId"=m."ownerId" AND b."workspaceId"=m."workspaceId" AND b."botId"=m."botId")
+        RETURNING m."runId"`)
+      if (!retired.rowCount) return null
+      if (run.stopRequestedAt) {
+        await tx.update(agentRuns).set({ status: 'stopped', finishedAt: now, updatedAt: now }).where(eq(agentRuns.id, runId))
+        await runListChanged(tx, runId)
+        await runChanged(tx, runId)
+        return run
+      }
+    } else if ((await tx.execute(retainedMachine(actor, runId))).rowCount) return null
     const [ended] = await tx.update(agentRuns).set({ status: 'failed', pauseReason: null, resumeStatus: null,
       // A synchronous Fork refused before any worker claimed it never becomes a usable Thread.
       // Preserve the terminal evidence for cleanup and Factory reconciliation.
@@ -378,39 +441,11 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
   // end() cannot overwrite this already-terminal failure. It still fences
   // provisioning and revokes/cleans only the machine that this run owns.
   // boundary-fallback: best-effort thread-machine teardown after terminal failure has already committed
-  await threadMachineAction(pool, actor, runId, 'end').catch(() => undefined)
+  if (missing?.sandboxId !== null) await threadMachineAction(pool, actor, runId, 'end', missing).catch(() => undefined)
   // Admission may have failed before any machine row existed, so do not rely
   // on cleanup to reconcile the committed failure. This hook is idempotent.
   await afterRunEnded(actor.userId, runId)
   return true
 }
 
-/**
- * A queued run whose device's daemon is too old to claim it ends now, so the Bot
- * says the device needs an update instead of the run waiting for a lease that never comes.
- */
-export async function failRunForDaemonUpgrade(runId: string, deviceId: string, userId: string, now = new Date()): Promise<boolean> {
-  const ended = await db.transaction(async tx => {
-    const [run] = await tx.update(agentRuns)
-      .set({ status: 'failed', pauseReason: null, resumeStatus: null, stopReason: 'error', failureDetails: serverRunFailure(runId, now), error: DAEMON_UPGRADE_REQUIRED, finishedAt: now, updatedAt: now })
-      .where(and(eq(agentRuns.id, runId), eq(agentRuns.deviceId, deviceId), eq(agentRuns.userId, userId), eq(agentRuns.status, 'queued'), isNull(agentRuns.stopRequestedAt), isNull(agentRuns.deletedAt)))
-      .returning()
-    if (!run) return null
-    const event = runFinishedEvent({ ...run, stopReason: 'error', report: null })
-    await recordTerminalEvent(tx, { ...event, payload: { ...event.payload, daemonUpgradeRequired: true } })
-    return run
-  })
-  if (!ended) return false
-  await announceEnd({ ...ended, status: 'failed' })
-  return true
-}
-
-/** The run error a too-old daemon leaves (lib/coordinator/context.ts tells the person to update). */
-export const DAEMON_UPGRADE_REQUIRED = 'Mikka on this device needs an update.'
-
-/** Same as a completion from the daemon: tokens off, and the Coordinator hears it. A failure lands in 等你. */
-async function announceEnd(run: LeaseRun & { status: 'failed' | 'stopped' }) {
-  await revokeRunTokens(run.id)
-  stopRecordingsAfter([run.id])
-  await afterRunEnded(run.userId, run.id)
-}
+export { DAEMON_UPGRADE_REQUIRED, failRunForDaemonUpgrade } from './run-leases-recovery'

@@ -1,4 +1,8 @@
 import 'server-only'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../db/schema'
+import { standaloneRunBinding } from '../tenant-data/thread-bindings'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
@@ -40,7 +44,7 @@ import {
   applyTxBudget, budgetUntil, isUnclaimedNeverStartedRun, isUnclaimedQueuedRun, lockPolicy,
   THREAD_MACHINE_SQL, type threadDesktop, type threadMachineProvider,
 } from './thread-machines'
-import { endStopRequestedRun } from './thread-machine-actions'
+import { endStopRequestedRun, isTransferredStandaloneMachine, unboundAllocation } from './thread-machine-actions'
 
 export type EnsureThreadMachineProvider = typeof threadMachineProvider & {
   selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot
@@ -56,6 +60,7 @@ type UnclaimedQuestionRuntimeRecovery = {
 }
 
 export type ProvisionContext = {
+  standalone?: boolean; reconnectAllocation?: boolean; retainedStopAcknowledged?: boolean
   pool: Pool; client: PoolClient; actor: Actor; runId: string; leaseId: string
   provider: EnsureThreadMachineProvider; desktop: typeof threadDesktop; refreshRuntime: boolean
   timings: ReturnType<typeof cloudStartupPhases>
@@ -76,7 +81,9 @@ export type ProvisionContext = {
 }
 
 export async function abortStoppedQueuedRun(st: ProvisionContext, operationId: string | undefined): Promise<never> {
-  const stale = await endStopRequestedRun(st.client, st.actor, st.runId)
+  const retain = st.standalone && await isTransferredStandaloneMachine(st.client, st.actor, st.runId)
+  const stale = await endStopRequestedRun(st.client, st.actor, st.runId, undefined, retain)
+  st.retainedStopAcknowledged = retain
   await afterRunEnded(st.actor.userId, st.runId)
   if (stale) {
     await st.provider.kill(stale, st.actor.userId)
@@ -179,6 +186,26 @@ export async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, a
     receiptDigest: questionFingerprint(receipt), continuation }
   if (expected && !isDeepStrictEqual(current, expected)) throw new ComputerError(409, 'Original question runtime is no longer current')
   return current
+}
+
+/** Registration rejects a concurrent Stop. Release only the failed worker's
+ * bound allocation, or an expired lease after a lost registration response.
+ * The ordinary Stop path still owns every native-history and provider check. */
+export async function releaseStoppedRegistration(pool: Pool, actor: Actor, runId: string, leaseId: string, expired: boolean) {
+  const statement = new PgDialect().sqlToQuery(sql`
+    UPDATE thread_machines m SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
+    FROM ${agentRuns} r JOIN computer_run_bindings b ON b."runId"=r.id AND b."workspaceId"=r."workspaceId" AND b."ownerId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r."workspaceId"=${actor.workspaceId}
+      AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL AND r.thread_id IS NOT NULL AND r."issueId" IS NULL
+      AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."leaseExpiresAt" IS NULL
+      AND r."worktreePath" IS NULL AND r."questionContinuation" IS NULL AND m."botId"=b."botId"
+      AND NOT EXISTS (SELECT 1 FROM byos_native_runs n WHERE n."runId"=r.id)
+      AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
+      AND m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId" AND m."issueId" IS NULL
+      AND m."sandboxId" IS NOT NULL AND ((m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
+        AND EXISTS (${standaloneRunBinding(actor.userId, actor.workspaceId, runId)})) OR (${unboundAllocation(actor, runId)}))
+      AND m."workerLeaseId"=${leaseId} AND (NOT ${expired} OR m."workerLeaseUntil"<=now()) AND m.state<>'ended'`)
+  return Boolean((await pool.query(statement.sql, statement.params)).rowCount)
 }
 
 async function executeMaintenanceSwitch(
@@ -344,7 +371,7 @@ async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: 
   if (!ready) throw new Error('Thread worker did not register')
 }
 
-export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Promise<ThreadMachineActionResult> {
+export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Promise<ThreadMachineActionResult & { registeredStandalone?: boolean }> {
   const { pool, client, actor, runId, leaseId, run, machine, sandbox } = ctx
   const deviceId = machine!.deviceId ?? randomUUID()
   const repoId = machine!.repoId ?? randomUUID()
@@ -371,6 +398,17 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
   ]
   if (ctx.workerBroker?.active) ctx.workerBroker.assertAwaitingUpload()
   await sandbox!.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })
+  if (ctx.standalone && !ctx.refreshRuntime) {
+    // Upload can outlive the reservation. Check both publication paths
+    // before either one can wake a daemon that has already been replaced.
+    const publication = new PgDialect().sqlToQuery(sql`SELECT 1 FROM thread_machines m
+      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId"
+      WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+        AND m."sandboxId"=${sandbox!.sandboxId} AND m."workerLeaseId"=${leaseId} AND m."workerLeaseUntil">clock_timestamp()
+        AND m.state<>'ended' AND m."deviceId"=${deviceId} AND m."repoId"=r."deviceRepoId" AND r."deviceId"=m."deviceId"
+        AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL`)
+    if (!(await client.query(publication.sql, publication.params)).rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
+  }
   ctx.refreshPhase = ctx.timings.next('start_worker')
   try {
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
@@ -405,5 +443,5 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
   taskActivityChanged(pool, runId)
   await runChanged(pool, runId)
   logThreadLifecycle(finished.rows[0], { phase: finished.rows[0].lifecycle.phase, reason: finished.rows[0].lifecycle.phase, provider: 'running', deadline: Date.now(), computeSeconds: finished.rows[0].computeSeconds })
-  return { runId, state: 'running' }
+  return { runId, state: 'running', registeredStandalone: ctx.standalone && !ctx.refreshRuntime }
 }

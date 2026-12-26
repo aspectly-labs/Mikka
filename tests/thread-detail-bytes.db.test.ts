@@ -62,12 +62,15 @@ test('an open thread\'s later reads leave its prompt and report in the database 
 
     await t.test('a persisted Thread link opens the same history with or without a Task hint', async () => {
       const threadId = randomUUID()
-      const { findThreadIssue, listThreadPulls, setThreadPullMergeWhenReady, syncThreadPullMerges } = await import('../app/actions/agents')
+      const { findThreadIssue, listThreadPulls, setThreadPullMergeWhenReady, stopThread, syncThreadPullMerges } = await import('../app/actions/agents')
+      await assert.rejects(as(() => stopThread({ threadId: run, expectedLatestRunId: run })), { code: 'runNotFound' })
       await pool.query(`insert into threads(id,workspace_id,owner_id,issue_id)
         select $1,"workspaceId","userId","issueId" from agent_runs where id=$2`, [threadId, run])
       try {
         await pool.query('update agent_runs set thread_id=$1 where id=$2', [threadId, run])
         assert.deepEqual(await as(() => findThreadIssue(threadId)), { issueId: issue })
+        await assert.rejects(as(() => stopThread({ threadId, expectedLatestRunId: randomUUID() })), { code: 'threadReplaced' })
+        await assert.rejects(as(() => stopThread({ threadId: run, expectedLatestRunId: run })), { code: 'runNotFound' })
         assert.deepEqual(await as(() => listThreadPulls(null, threadId)), [])
         assert.deepEqual(await as(() => syncThreadPullMerges(null, threadId)), [])
         assert.deepEqual(await as(() => setThreadPullMergeWhenReady(null, threadId, {
