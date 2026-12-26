@@ -289,4 +289,4 @@ export async function failRunForDaemonUpgrade(runId: string, deviceId: string, u
 }
 
 /** The run error a too-old daemon leaves (lib/coordinator/context.ts tells the person to update). */
-export const DAEMON_UPGRADE_REQUIRED = 'Mikka on this device needs an update.'
+const DAEMON_UPGRADE_REQUIRED = 'Mikka on this device needs an update.'

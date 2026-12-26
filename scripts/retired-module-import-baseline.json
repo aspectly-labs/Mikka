@@ -1,7 +1,7 @@
 {
   "version": 1,
   "rule": "mikka/no-retired-module-import",
-  "description": "Shrink-only R6 ratchet baseline for existing legacy callers of retired modules (lib/run-chain, app/actions/projects, lib/db/project-schema, lib/db/projects, lib/db/project-map-schema, lib/project-access, lib/project-lifecycle, lib/project-input, lib/project-map/, lib/resource-access/projects). Zero new callers permitted.",
+  "description": "Shrink-only R6 ratchet baseline for existing legacy callers of retired modules (legacy thread history readers, app/actions/projects, lib/db/project-schema, lib/db/projects, lib/db/project-map-schema, lib/project-access, lib/project-lifecycle, lib/project-input, lib/project-map/, lib/resource-access/projects). Zero new callers permitted.",
   "files": {
     "app/actions/agents.ts": 5,
     "app/actions/environments.ts": 1,
@@ -110,7 +110,7 @@
     "tests/task-secret-access.db.test.ts": 1,
     "tests/thread-continue.db.test.ts": 1,
     "tests/thread-lifecycle-owner.db.test.ts": 1,
-    "tests/thread-lifecycle.db.test.ts": 3,
+    "tests/thread-lifecycle.db.test.ts": 1,
     "tests/thread-plan.db.test.ts": 1,
     "tests/usage.db.test.ts": 1,
     "tests/workspace-service-identities.db.test.ts": 2,

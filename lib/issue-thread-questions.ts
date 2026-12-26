@@ -1,6 +1,6 @@
 /**
  * Raw read behind the issue thread question badge (app/actions/agents.ts). The resumed run is
- * not read here: it is the thread's run chain (lib/run-chain.ts).
+ * not read here: it is the thread's run chain (lib/threads/read.ts).
  */
 export interface ThreadQuestionQueryable {
   query<R extends Record<string, unknown>>(text: string, values: unknown[]): Promise<{ rows: R[] }>

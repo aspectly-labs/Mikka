@@ -27,7 +27,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   observePoolCommits(pool)
   const steps = await import('../workflows/coordinator/steps')
-  const { readRunChain } = await import('../lib/run-chain')
+  const { readRunChain } = await import('../lib/threads/read')
   const { sendThreadMessage } = await import('../lib/thread-continue')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')

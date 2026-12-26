@@ -118,3 +118,14 @@ export const threadHistorySql = `WITH RECURSIVE ${runChainSql(sameScope('root', 
 export function isThreadRootSql(alias: string) {
   return `NOT EXISTS (SELECT 1 FROM agent_runs parent WHERE ${PARENT(alias, 'parent', ORIGIN(alias))})`
 }
+
+/** Shared by chain readers and lifecycle mutations. Uses run ID, owner and depth as $1–$3. */
+export function selectedChainSql() {
+  return `start AS (
+      SELECT "issueId","workspaceId",thread_id FROM agent_runs WHERE id = $1::uuid AND "userId" = $2 AND "workspaceId" IS NOT NULL
+    ), ${runChainSql(`r."userId" = $2 AND EXISTS (SELECT 1 FROM start s WHERE r."issueId" IS NOT DISTINCT FROM s."issueId" AND r."workspaceId"=s."workspaceId")`,
+      '$3', '(SELECT thread_id FROM start)')},
+    selected AS (
+      SELECT * FROM assigned WHERE root = (SELECT root FROM assigned WHERE id = $1::uuid)
+    )`
+}

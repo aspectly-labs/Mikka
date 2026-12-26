@@ -30,7 +30,7 @@ import { assertLiteLLMModelTransport, assertUnmanagedModelTransport, assertSubsc
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { liteLLMBaseUrl } from '@/lib/model-gateway/litellm-client'
 import { db, pool } from '@/lib/db'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain } from '@/lib/threads/read'
 import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { McpValidationError, PluginError, type McpAuthority } from '@/lib/plugins/contracts'
 import { runChanged } from '@/lib/live/panels'

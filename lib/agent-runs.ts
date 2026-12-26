@@ -32,7 +32,7 @@ import { runPromptParts } from '@/lib/run-prompt'
 import { dispatchInput, dispatchRequestKey, type DispatchInput, type DispatchResult } from '@/lib/run-dispatch'
 import { agentProfileReferenceSchema, BUILTIN_AGENT_PROFILE_ID } from '@/lib/factory/agent-profile-reference'
 import { stopOwnedRun } from '@/lib/run-control'
-import { resolveStopTargets } from '@/lib/run-chain'
+import { resolveStopTargets } from '@/lib/threads/read'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { runBotName, threadNameHead } from '@/lib/run-bot-name'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
@@ -369,7 +369,7 @@ export async function requestRunStop(userId: string, runId: string, scope: 'chai
   if (!authorized?.workspaceId) throw new ActionFailureError('runNotFound')
   await requireTaskWorkspace(userId, authorized.workspaceId)
   // BE-18 (Tech Lead): stop acts on the requested run and every later attempt of its chain
-  // (question continuations and retryOf reruns, same owner + issue only; lib/run-chain.ts).
+  // (question continuations and retryOf reruns, same owner + issue only; lib/threads/read.ts).
   const target = await resolveStopTargets(pool, userId, parsed.data)
   if (target.kind === 'notFound') throw new ActionFailureError('runNotFound')
   // A successor may have started since the caller resolved the Thread.

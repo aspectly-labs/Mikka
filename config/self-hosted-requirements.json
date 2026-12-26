@@ -2425,13 +2425,6 @@
     "test": "lib/run-app-mcp.test.ts",
     "suite": "test:integrations"
   },
-  "lib/run-chain.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Search authorized workspace conversations by their own titles, including task-free historical runs. Page by activity after resolving continuation chains in installation PostgreSQL.",
-    "test": "tests/thread-title.db.test.ts",
-    "suite": "test:run-publication-db"
-  },
   "lib/run-completion-effects.ts": {
     "mode": "built-in",
     "environment": [],

@@ -499,16 +499,25 @@ test('no-retired-module-import (R6): blocks new alias and relative imports of re
         "import { projectAccess } from './project-access'",
         'export const x = [readRunChain, listProjects, projectSchema, readDecisions, projectAccess]',
       ].join('\n'),
-      'lib/run-chain.ts': "export function readRunChain() { return null }\n",
-      'lib/clean-caller.ts': "import { ok } from './other'\nexport const y = ok\n",
+      'app/actions/projects.ts': "import { readRunChain } from '@/lib/threads/read'",
+      'lib/aliased.ts': "import { readRunChain as chain } from './threads/read.js'",
+      'lib/re-export.ts': "export { selectedChainSql as history } from '@/lib/threads/history-sql'",
+      'lib/namespace.ts': "import * as readers from '@/lib/threads/read'",
+      'lib/dynamic.ts': "export const readers = import('./threads/read')",
+      'lib/require.ts': "const readers = require('./threads/history-sql')",
+      'lib/all.ts': "export * from './threads/read'",
+      'lib/clean-caller.ts': "import { readThreadRunIds, readThreadRootRunId } from './threads/read'",
     },
     ({ runOxlint }) => {
       const bad = runOxlint('lib/new-caller.ts')
       assert.equal(bad.status, 1)
       assert.equal(bad.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 5)
 
-      const selfFile = runOxlint('lib/run-chain.ts')
-      assert.equal(selfFile.status, 0)
+      assert.equal(runOxlint('app/actions/projects.ts').status, 1)
+      for (const file of ['aliased', 're-export', 'namespace', 'dynamic', 'require', 'all']) {
+        const result = runOxlint(`lib/${file}.ts`)
+        assert.equal(result.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 1, file)
+      }
 
       const clean = runOxlint('lib/clean-caller.ts')
       assert.equal(clean.status, 0)

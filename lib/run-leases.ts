@@ -32,6 +32,7 @@ import {
   endResourceRefusedRecovery,
   endRun,
   failQueuedSubscriptionRuntime,
+  failRunForDaemonUpgrade,
   moveToCloud,
   noMachineCard,
   recordTerminalEvent,
@@ -42,7 +43,7 @@ import {
 } from './run-leases-recovery'
 import type { CloudRecoverySource } from './run-repository-retry'
 
-export { failQueuedSubscriptionRuntime }
+export { failQueuedSubscriptionRuntime, failRunForDaemonUpgrade }
 
 // Run leases on the server (ADR 0012, decision 2026-11-17-2215). A claim's
 // lease lasts as long as the device session that claimed it: `connected`
@@ -447,5 +448,3 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
   await afterRunEnded(actor.userId, runId)
   return true
 }
-
-export { DAEMON_UPGRADE_REQUIRED, failRunForDaemonUpgrade } from './run-leases-recovery'

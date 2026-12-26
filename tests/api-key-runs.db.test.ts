@@ -1712,7 +1712,6 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   await t.test('a released daemon below the minimum: the claim is refused with daemonUpgradeRequired and the run ends, so the Bot says to update Mikka', async () => {
     const p = await person('old-daemon')
     const { MIN_DAEMON_VERSION } = await import('@mikka/protocol/device')
-    const { DAEMON_UPGRADE_REQUIRED } = await import('../lib/run-leases')
     await pool.query('UPDATE devices SET "daemonVersion"=$2 WHERE id=$1', [p.deviceId, '0.0.298'])
     const { runId } = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, p.botId)
     const refused = await claim(p.deviceId, runId, p.token)
@@ -1722,7 +1721,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(body.minVersion, MIN_DAEMON_VERSION)
     assert.equal(body.daemonVersions?.min, MIN_DAEMON_VERSION, 'names the releases so the refused daemon updates to the version this server names')
     const run = (await pool.query('SELECT status, "stopReason", error FROM agent_runs WHERE id=$1', [runId])).rows[0]
-    assert.deepEqual(run, { status: 'failed', stopReason: 'error', error: DAEMON_UPGRADE_REQUIRED })
+    assert.deepEqual(run, { status: 'failed', stopReason: 'error', error: 'Mikka on this device needs an update.' })
     const events = (await pool.query('SELECT kind, payload FROM coordinator_events WHERE "runId"=$1', [runId])).rows
     assert.equal(events.length, 1)
     assert.equal(events[0].kind, 'run_finished')

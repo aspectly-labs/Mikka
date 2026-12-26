@@ -205,7 +205,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       remoteRepositoryRef:()=>null,
     },
     '@/lib/secrets/task-access':{issueTaskSecretAccess},
-    '@/lib/run-chain':{readRunChain:async()=>null},
+    '@/lib/threads/read':{readRunChain:async()=>null},
     '@/lib/execution-identity':{executionMembersActive:async()=>{throw Error('This benchmark fixture has no frozen workspace Secret authority')}},
     '@/lib/personal-mailbox-config':{personalMailboxEnabled:()=>false},
     '@/lib/factory/questions/continuation-delivery-context':questionDeliveryContext,

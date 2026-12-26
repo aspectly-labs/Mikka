@@ -19,7 +19,7 @@ import {
   getArtifactObjectStream, headArtifactObject, ObjectStorageReadError, presignArtifactGet, presignArtifactPut, putArtifactObject,
 } from '@/lib/artifacts/storage'
 import { chatAttachmentStorageEtag } from './storage-version'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain } from '@/lib/threads/read'
 import { boundedChatFileBytes, ChatFileError } from './extract'
 import { buildChatFileContent, chatFileExpired, expireWorkspaceAttachments, fileScope, type FileRow } from './content'
 
