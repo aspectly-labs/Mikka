@@ -45,16 +45,15 @@ export async function modelForSession(ctx: DynamicModelContext) {
     const { assertEveGoalCanExecute } = await import('./goal-store')
     await assertEveGoalCanExecute(scope, { sessionId: ctx.session.id, turnId: ctx.turn.id })
   }
-  const { withModelEffort, withModelServiceTier } = await import('../model-effort')
+  const { withModelOptions } = await import('../model-effort')
   if (!runtime.modelSelection) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
-    let hostedModel = withModelEffort(new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro), runtime.pro ? undefined : runtime.effort)
-    // Hosted Credits speed capability is verified server-side when freezing HostedRuntimeSnapshot.
-    if (runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast') {
-      hostedModel = withModelServiceTier(hostedModel, runtime.serviceTier)
-    }
+    const hostedModel = withModelOptions(new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro), {
+      effort: runtime.pro ? undefined : runtime.effort,
+      serviceTier: runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast' ? runtime.serviceTier : undefined,
+    })
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel
@@ -77,8 +76,8 @@ export async function modelForSession(ctx: DynamicModelContext) {
         ? { codexCyberAccessProgram: runtime.cyberAccessProgram }
         : undefined
   const requestPolicy = basePolicy || daybreakPolicy ? { ...basePolicy, ...daybreakPolicy } : undefined
-  const model = withModelEffort(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), runtime.pro ? undefined : runtime.effort)
-  return runtime.nativeWebSearchBackend && typeof model !== 'string'
+  const model = withModelOptions(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), { effort: runtime.pro ? undefined : runtime.effort })
+  return runtime.nativeWebSearchBackend
     ? Object.assign(model, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
     : model
 }

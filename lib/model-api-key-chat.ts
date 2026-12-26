@@ -5,7 +5,7 @@ import { pool } from './db'
 import { openApiKeyForChat, usableApiKeys } from './model-api-keys'
 import { cyberAccessProgram as wireCyberProgram, daybreakTierFor, type CyberAccessProgram } from './model-capabilities'
 import type { HostedApiKeySnapshot } from './subscription-model-snapshot'
-import { withModelServiceTier } from './model-effort'
+import { withModelOptions } from './model-effort'
 import type { ModelSpeedMode } from './model-routing'
 import { observedModel } from './tracing/ai'
 import { API_KEY_PRESET_ENDPOINTS, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
@@ -46,7 +46,6 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
       ...(customHeaders ? { customHeaders } : {}),
     },
   })
-  if (typeof model === 'string' || model.specificationVersion !== 'v4') throw new Error('subscription_model_unavailable')
   if (!serviceTier) return model
   // Verify server-advertised speed support against the exact authorized key and model before encoding the tier.
   const advertised = modelSpeedModes && Object.hasOwn(modelSpeedModes, frozen.modelId) ? modelSpeedModes[frozen.modelId] : undefined
@@ -61,7 +60,7 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
       }
     }
   }
-  return supported.includes(serviceTier) ? withModelServiceTier(model, serviceTier) : model
+  return supported.includes(serviceTier) ? withModelOptions(model, { serviceTier }) : model
 }
 
 /**
