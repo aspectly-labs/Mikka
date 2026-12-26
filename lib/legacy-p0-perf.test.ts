@@ -273,9 +273,6 @@ before(async () => {
       },
     },
   })
-  mock.module('./coordinator/citations.ts', {
-    namedExports: { runTitle: (source: { title?: string }) => source.title ?? 'Thread' },
-  })
 
   lifecycle = await import('./thread-lifecycle')
   forkRoute = await import('../app/api/threads/[runId]/fork/route')
