@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
-import { readRpcActions, rendererActionName } from '@mikka/protocol/renderer-actions'
-import { decode, DESKTOP_RPC_VERSION, encode } from '../../lib/desktop-rpc/wire.ts'
+import { cacheReadActions, rendererActionName } from '@mikka/protocol/renderer-actions'
+import { decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
+import { RPC_HEADERS, rpcBody } from './rpc-actions.mjs'
 
 export function rpcReadRequest(name, args, environment, refs) {
-  assert.ok(Object.hasOwn(readRpcActions, name) && refs[name] === readRpcActions[name], 'Read was not published by the tested build')
+  assert.ok(Object.hasOwn(cacheReadActions, name) && refs[name] === cacheReadActions[name], 'Read is outside the server cache protocol')
   assert.ok(Array.isArray(args))
   return { path: `${environment.basePath}/api/rpc`, init: {
-    method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json',
-      'x-mikka-rpc': '1', origin: environment.origin },
-    body: JSON.stringify({ version: DESKTOP_RPC_VERSION, action: refs[name], args: encode(args) }),
+    method: 'POST', headers: { 'content-type': 'application/json', ...RPC_HEADERS, origin: environment.origin },
+    body: JSON.stringify(rpcBody(refs[name], args)),
   } }
 }
 
@@ -22,7 +22,7 @@ export function rpcReadAllowed(init, environment, refs) {
     const value = JSON.parse(init.body)
     return value?.version === DESKTOP_RPC_VERSION && Array.isArray(value.args)
       && Object.keys(value).length === 3
-      && Object.entries(readRpcActions).some(([name, action]) => value.action === action && refs[name] === action)
+      && Object.entries(cacheReadActions).some(([name, action]) => value.action === action && refs[name] === action)
   } catch { return false }
 }
 

@@ -1,3 +1,4 @@
+import { captureParityReaderDefaults } from './parity-reader-defaults.mjs'
 import { TestAccountError, TestAccountPool } from '../../../scripts/test-accounts/pool.mjs'
 
 const quote = name => `"${name.replaceAll('"', '""')}"`
@@ -99,7 +100,7 @@ async function rejectUnrelatedReferences(client, delta) {
  * its owner/peer. Call cleanup only after cancelling installers, closing the
  * windows and awaiting stopLocalDaemons(profiles). No product path is mocked.
  */
-export async function captureNativeResources(scope) {
+export async function captureNativeResources(scope, { readerDefaults = false } = {}) {
   if (!(scope?.pool instanceof TestAccountPool)) fail('NATIVE_RESOURCE_SCOPE_REQUIRED')
   const owners = [scope.owner?.userId, scope.peer?.userId]
   if (owners.some(owner => typeof owner !== 'string' || !owner) || owners[0] === owners[1]) fail('NATIVE_RESOURCE_SCOPE_REQUIRED')
@@ -115,9 +116,10 @@ export async function captureNativeResources(scope) {
       return value
     })
   }
-  const { baseline, capturedAt } = await transaction(async client => ({
+  const { baseline, capturedAt, cleanupDefaults } = await transaction(async client => ({
     capturedAt: new Date((await client.query('SELECT clock_timestamp() AS now')).rows[0].now).getTime(),
     baseline: await snapshot(client, owners),
+    cleanupDefaults: readerDefaults && await captureParityReaderDefaults(client, owners[0]),
   }))
   return {
     async cleanup({ drained } = {}) {
@@ -146,6 +148,7 @@ export async function captureNativeResources(scope) {
         }
         const remaining = difference(baseline, await snapshot(client, owners))
         if ([...remaining.values()].some(rows => rows.size)) fail('NATIVE_RESOURCE_CLEANUP_MISMATCH')
+        if (cleanupDefaults) await cleanupDefaults(client)
         return { cleaned: true, counts }
       })
     },

@@ -2,6 +2,7 @@
 /** Production HTTP read-path acceptance. It does not run a browser or create fixtures. */
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { cacheReadActions } from '@mikka/protocol/renderer-actions'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { changedListIds, heldListPositions, mergeList, readListPositions } from '../../lib/list-poll.ts'
 import { mergeChat } from '../../lib/coordinator/chat-poll.ts'
@@ -235,7 +236,7 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     cookies.receive(url, response.headers)
     return response
   }
-  // After discovery every business read goes to the release that published the reads.
+  // After discovery every business read goes to the release whose renderer was verified.
   const request = (path, init = {}) => {
     check(productionRequestAllowed(path, init, refs), 'request_denied')
     const pinned = releaseHeaders(path, release.deploymentId)
@@ -288,7 +289,7 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     let discovered
     try { discovered = await discoverReadActions(request, environment) }
     catch (error) { throw new ProductionReadCacheError('action_discovery_failed', { cause: error }) }
-    Object.assign(refs, discovered.refs)
+    Object.assign(refs, cacheReadActions)
     release.deploymentId = discovered.deploymentId
     report.discovery = { pagesRead: discovered.diagnostics.pagesRead, manifestsRead: discovered.diagnostics.manifestsRead, readActions: discovered.diagnostics.found.length }
     const first = (await action('syncIssueList', [], 'task-list', 'cold')).snapshot
@@ -298,7 +299,7 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     const issueId = held.issues.items[0].id
     report.existingVisibleTasks = held.issues.items.length
     for (const scenario of SCENARIOS) {
-      // Restore the same allowed read models as the browser. A rejected record
+      // Restore the historical cache protocol’s allowed read models. A rejected record
       // has no proof; redacted tool labels request a prefix metadata repair.
       // This still does not exercise IndexedDB, first paint, or a focus event.
       if (scenario === 'reload-restored') held = {

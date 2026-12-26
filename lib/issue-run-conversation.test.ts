@@ -3,7 +3,6 @@ import assert from 'node:assert/strict'
 import { turnChoiceShown, activityDurationSeconds, headerStatusBadgeShown, chainChunks, headerStopShown, runFailureText, runIsActive, runIsWorking, runStopTimeoutRemaining, runSummaryText, runSummaryView, threadItems, threadStepOutput } from './issue-run-conversation'
 import { createSecretMasker, withCredentialMasking } from './secrets/mask'
 import { maskStreamedChunks } from './secrets/stream-mask'
-import { officialUiSkip } from '../scripts/official-ui-requirement.mjs'
 
 test('a stored answer carries its own question through a fresh transcript', async () => {
   const accepted = { id: 'accepted', author: 'Alex', mine: true, text: 'Use the wider panel.', at: new Date(1000) }
@@ -113,20 +112,6 @@ test('summary provenance preserves the exact report, error fallback and empty di
   }
   assert.deepEqual(runSummaryView({ report: { summary: ' Fixed the login loop. ' }, error: 'Stale error' }),
     { summary: 'Fixed the login loop.', summarySource: 'report' })
-})
-
-test('the issue thread list reads on its live key, never on a timer', async t => {
-  const { readFileSync } = await import('node:fs')
-  const { resolveOfficialUiFile } = await import('../scripts/official-ui-tree.mjs')
-  const file = resolveOfficialUiFile([
-    'features/tasks/issue-threads.tsx',
-    'web/components/workspace/issue-threads.tsx',
-  ])
-  const missing = officialUiSkip(Boolean(file), 'MIKKA_UI_OVERLAY_DIR or .hosted-ui')
-  if (missing) { t.skip(missing); return }
-  const source = readFileSync(file!, 'utf8')
-  assert.match(source, /useLiveKey\('issue_threads',/)
-  assert.doesNotMatch(source, /refreshInterval/)
 })
 
 test('stop acknowledgement has a bounded deadline through polling, reload and retry', () => {

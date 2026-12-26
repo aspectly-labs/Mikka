@@ -5,7 +5,8 @@
 // a replaced one must leave the list.
 import { execFileSync } from "node:child_process";
 import ts from "typescript";
-import { officialCoreFiles, readUi, uiExists, unverifiable } from './official-ui-tree.mjs'
+import { existsSync, readFileSync } from 'node:fs'
+import { officialRendererFiles, rendererRoot } from './official-ui-tree.mjs'
 
 export const pollingMessage =
   "不要新增轮询；数据变化用 live push（`hooks/use-live-key.tsx` / `lib/live/*`），见 #1212；确实只是界面计时器或外部 API 才加入 allowlist 并写明原因。";
@@ -49,6 +50,17 @@ const retry = (reason, hits) => ({ kind: "retry", reason, hits });
  * - tracking '#1212': a database poll still waiting to be replaced by push, through `replaceWith`.
  */
 export const pollingAllowlist = {
+  ...(rendererRoot && {
+    [rendererRoot + "/packages/client/src/live.ts"]: {
+      kind: "keepalive",
+      reason: "Workspace WebSocket reconnect backoff and ping scheduling keep push delivery alive.",
+      hits: 3,
+    },
+    [rendererRoot + "/packages/patterns/src/settings/ModelsPanel.tsx"]: external(
+      "Device authorization polls the provider at its specified interval until expiry or completion.",
+      1,
+    ),
+  }),
   "apps/desktop/src/main/index.ts": external(
     "installed desktop checks the external release feed every four hours for C7 background updates",
     1,
@@ -628,7 +640,6 @@ export function pollingPolicyFiles() {
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   )
     .split("\0")
-    .concat(officialCoreFiles())
     .filter(
       (file) =>
         pollingRoots.some((root) => file.startsWith(root)) &&
@@ -640,8 +651,8 @@ export function pollingPolicyFiles() {
         !file.endsWith("_test.go") &&
         !/\.(?:test|spec|fixture)\.py$/.test(file) &&
         !file.endsWith(".d.ts") &&
-        uiExists(file),
-    );
+        existsSync(file),
+    ).concat(officialRendererFiles);
 }
 
 /** Tests are not shipped code: test files by name, and files that import a test runner. */
@@ -652,7 +663,7 @@ export const isTestSource = (source) =>
 
 export function auditRepository() {
   return pollingPolicyFiles().flatMap((file) => {
-    const source = readUi(file);
+    const source = readFileSync(file, 'utf8');
     return isTestSource(source) ? [] : auditPolling(file, source);
   });
 }
@@ -660,12 +671,11 @@ export function auditRepository() {
 /** Allowlist entries that no longer match the code: a replaced poller, or a count to lower. */
 export function staleAllowlistEntries(allowlist = pollingAllowlist) {
   return Object.entries(allowlist).flatMap(([file, entry]) => {
-    if (unverifiable(file)) return [];
-    if (!uiExists(file))
+    if (!existsSync(file))
       return [
         `${file}: file no longer exists; delete its pollingAllowlist entry`,
       ];
-    const hits = findPolling(file, readUi(file)).length;
+    const hits = findPolling(file, readFileSync(file, 'utf8')).length;
     if (hits === 0)
       return [`${file}: no polling left; delete its pollingAllowlist entry`];
     if (hits < entry.hits)

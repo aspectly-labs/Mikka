@@ -13,6 +13,7 @@ export function serverSpecifier(source) {
   // The framework specifiers are gone from the source, but a browser bundle
   // that reaches for one must fail loudly rather than pull in a real package.
   return source.startsWith('@/app/') || source === 'server-only' || source.startsWith('@/lib/intl/i18n-server') || source.startsWith('node:') || builtins.has(source)
+    || source === 'electron' || source.startsWith('electron/')
     || /^next(?:\/|$)/.test(source) || source.startsWith('next-intl')
     || source === 'better-auth' || source === 'pg' || source === 'postgres'
 }
@@ -106,7 +107,7 @@ export async function applicationPlugin(target, { overlay = uiOverlay(repository
       const usedActions = [...used].sort()
       const missing = usedActions.filter(name => !allowed.has(name))
       if (missing.length) throw new Error(`FRONTEND_ACTION_NOT_ALLOWED: ${missing.join(', ')}`)
-      const modules = Object.create(null)
+      const modules = {}
       for (const action of usedActions) {
         const [module, name] = action.split('.')
         ;(modules[module] ??= []).push(name)

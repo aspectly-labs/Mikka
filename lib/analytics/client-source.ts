@@ -1,11 +1,7 @@
 import type { PostHog } from 'posthog-js'
 
-// Where a runtime without the PostHog browser SDK gets its analytics client and flags. The
-// desktop renderer's CSP has no PostHog origin, so it registers a stand-in that
-// hands each capture to the main process (apps/desktop/src/renderer/analytics.ts)
-// and a flag source fed by its bootstrap (client-configuration.ts). This module
-// holds only that registry, so the desktop never bundles that SDK;
-// lib/analytics/posthog.ts reads it.
+// Keep the transport registry independent of the browser SDK. Native
+// transports can supply an owner-scoped feature flag snapshot.
 
 /** The methods callers use on the SDK client, which a stand-in implements. */
 export type AnalyticsTransport = Pick<PostHog, 'capture' | 'identify' | 'reset' | 'register' | 'get_distinct_id' | 'reloadFeatureFlags' | 'onFeatureFlags' | 'getFeatureFlag' | 'has_opted_out_capturing'>

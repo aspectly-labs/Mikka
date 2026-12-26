@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, unlinkSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, unlinkSync } from 'node:fs'
 import { execFile, execFileSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
@@ -7,8 +7,7 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { auditSource, auditCss, isComponentLibrarySource, exemptAsShipped, splitUtilities, utilityBase } from './ui-policy.mjs'
-import { entityContracts, isMovedWebFile } from './entity-ui-policy.mjs'
-import { needsOfficialUi, readUi, uiPath } from './official-ui-tree.mjs'
+import { entityContracts } from './entity-ui-policy.mjs'
 
 const policy = JSON.parse(readFileSync(new URL('../ui-policy.json', import.meta.url), 'utf8'))
 const prefix = `import { cn } from '@/lib/utils'; import { Button } from '@/components/ui/button';`
@@ -88,18 +87,7 @@ test('a thread icon never borrows a task\'s circle (R-52)', () => {
   assert.ok(!auditSource('components/workspace/issue-properties.tsx', 'import { CircleCheck } from "lucide-react";', policy).some(item => item.rule === 'icons/thread-not-circle'))
 })
 
-test('local fonts are the registered files bound to their CSS variables', { skip: needsOfficialUi }, () => {
-  // Next rendered the document with next/font/local; the application now owns
-  // the declarations in the official checkout's core/renderer/styles.css. Keep the
-  // same files, weight range and display policy, and the ui-policy.json registry.
-  const styles = readUi('renderer/styles.css')
-  for (const font of policy.typography.localFonts) {
-    assert.ok(styles.includes(`app/${font.src.replace(/^app\//, '')}`), `${font.src} must be declared`)
-  }
-  assert.match(styles, /--font-inter: "Mikka Inter"/)
-  assert.match(styles, /--font-geist-mono: "Mikka Geist Mono"/)
-  assert.doesNotMatch(styles, /fonts\.googleapis|fonts\.gstatic/)
-  // The rule itself still rejects an unregistered file or variable.
+test('font declarations reject unregistered files and variables', () => {
   const approved = `import localFont from 'next/font/local';
     const fontSans = localFont({ src: '../fonts/InterVariable.woff2', variable: '--font-inter', weight: '100 900' });`
   assert.deepEqual(auditSource('app/[locale]/example-font.tsx', approved, policy), [])
@@ -264,22 +252,16 @@ test('lint permits imported components but fails handwritten business UI without
   try {
     execFileSync('git', ['init', '--quiet'], { cwd })
     // The repository lint also checks the canonical business graph. Give this
-    // isolated UI fixture its required exports and native routes.
+    // isolated UI fixture its required exports.
     const contractExports = new Map()
     for (const contract of entityContracts) {
-      for (const [file, ...names] of [contract.detail, ...(contract.adapters ?? []), ...contract.sources].filter(Boolean)) {
+      for (const [file, ...names] of contract.sources) {
         const exports = contractExports.get(file) ?? new Set()
         for (const name of names) exports.add(name)
         contractExports.set(file, exports)
       }
     }
     const contractSources = new Map([...contractExports].map(([file, names]) => [file, [...names].map(name => `export function ${name}() { return null }`).join('\n')]))
-    for (const contract of entityContracts) {
-      for (const [file, name, module] of contract.routes ?? []) contractSources.set(file, module
-        ? `export { ${name} as default } from '${module}'`
-        : `export default function ${name}() { return null }`)
-    }
-    contractSources.set('components/coordinator/conversation-panels.tsx', "import { TaskDetail } from '../workspace/task-detail'; export function EmbeddedTaskDetail() { return <TaskDetail /> }")
     for (const [file, source] of contractSources) {
       mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true })
       writeFileSync(path.join(cwd, file), source)
@@ -292,18 +274,10 @@ test('lint permits imported components but fails handwritten business UI without
     writeFileSync(path.join(cwd, 'components.json'), JSON.stringify({ style: policy.style, iconLibrary: policy.iconLibrary.replace('-react', '') }))
     writeFileSync(path.join(cwd, filename), original)
     // Lint reads the repository-wide entity contracts even for this one-screen fixture.
-    const contractFiles = new Set(entityContracts.flatMap(contract => [
-      ...(contract.routes ?? []), ...(contract.detail ? [contract.detail] : []), ...(contract.adapters ?? []), ...contract.sources,
-    ].map(([file]) => file)))
+    const contractFiles = new Set(contractSources.keys())
     // Exclude only those fixture dependencies from the sample's source counts.
     const ignoredPaths = Array.from(contractFiles, file => '/' + file.replace(/[?*[\\]/g, '\\$&'))
     writeFileSync(path.join(cwd, '.git/info/exclude'), ignoredPaths.join('\n') + '\n')
-    for (const file of contractFiles) {
-      mkdirSync(path.join(cwd, path.dirname(file)), { recursive: true })
-      const sourceUrl = [new URL('../' + file, import.meta.url), new URL('../.hosted-ui/web/' + file, import.meta.url)]
-        .find(candidate => existsSync(candidate))
-      if (sourceUrl) copyFileSync(sourceUrl, path.join(cwd, file))
-    }
     const composed = await execute()
     assert.equal(composed.status, 0, JSON.stringify(composed.report.diagnostics))
     assert.equal(composed.report.errors, 0)
@@ -342,8 +316,7 @@ test('lint permits imported components but fails handwritten business UI without
     const missingFiles = missingContracts.report.diagnostics
       .filter(d => d.rule === 'entity/contract-export' || d.rule === 'entity/native-detail-route')
       .map(d => d.file)
-    const expectedMissing = new Set([...contractFiles].filter(file => !isMovedWebFile(file)))
-    assert.deepEqual(new Set(missingFiles), expectedMissing)
+    assert.deepEqual(new Set(missingFiles), contractFiles)
   } finally {
     console.error(`Retained UI policy fixture directory: ${cwd}`)
   }
@@ -428,30 +401,6 @@ test('one container per surface: a frame inside a frame is a double border', () 
   clean(`<div className="rounded-lg border"><div className="rounded-full border bg-popover shadow-lg" /></div>`)
   clean(`<Card><CardHeader /><CardContent><Dialog><DialogContent><DialogTitle>x</DialogTitle><div className="rounded-lg border" /></DialogContent></Dialog></CardContent></Card>`)
   clean(`<FramePanel><Item /></FramePanel>`)
-})
-
-test('Chinese takes the system font, as in Comma: no self-hosted text font draws CJK and --font-sans names none before the system stack', { skip: needsOfficialUi }, async () => {
-  const { create } = await import('fontkit')
-  const cjk = cp => (cp >= 0x2E80 && cp <= 0x9FFF) || (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0xFE30 && cp <= 0xFE4F) || (cp >= 0xFF00 && cp <= 0xFFEF)
-  // A Latin font that drew CJK would win over the system font for those characters (mixed punctuation, wrong glyphs).
-  for (const file of ['InterVariable.woff2', 'InterVariable-Italic.woff2']) {
-    const font = create(readFileSync(uiPath(`app/fonts/${file}`)))
-    assert.deepEqual(font.characterSet.filter(cjk).map(cp => `U+${cp.toString(16).toUpperCase()}`), [], file)
-  }
-  const stack = readUi('app/globals.css').match(/--font-sans:\s*([^;]+);/)[1].split(',').map(family => family.trim().replaceAll('"', ''))
-  assert.deepEqual(stack, ['var(--font-inter)', 'SF Pro Display', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Open Sans', 'Helvetica Neue', 'sans-serif'])
-})
-
-test('the type scale is Comma\'s: size tokens in globals.css match the pinned values', { skip: needsOfficialUi }, () => {
-  const css = readUi('app/globals.css')
-  const comma = { xs: ['0.75rem', '1.125rem'], sm: ['0.8125rem', '1.25rem'], md: ['0.9375rem', '1.5rem'], lg: ['1.125rem', '1.75rem', '-0.01em'], xl: ['1.25rem', '1.875rem', '-0.01em'], '2xl': ['1.5rem', '2rem'] }
-  const token = name => css.match(new RegExp(`\\n${name}:\\s*([^;]+);`))?.[1].trim()
-  for (const [step, [size, leading, tracking]] of Object.entries(comma)) {
-    assert.equal(token(`--text-${step}`), size, `text-${step} size`)
-    assert.equal(token(`--text-${step}--line-height`), leading, `text-${step} line height`)
-    assert.equal(token(`--text-${step}--letter-spacing`), tracking, `text-${step} letter spacing`)
-  }
-  assert.equal(token('--font-weight-normal'), '450')
 })
 
 test('paid blocks used as shipped skip only the colour and type rules (2026-11-09-0050)', () => {

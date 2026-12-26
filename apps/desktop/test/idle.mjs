@@ -67,9 +67,9 @@ try {
   scope = await acquireTestAccounts({ runId: `desktop-idle-${Date.now()}`, workerId: 'hour', requestId: `hour-${Date.now()}`, ttlMs: 300_000 })
   releaseObserver = await observeAccountRelease(scope)
   generatedWorkspaceName = await captureGeneratedWorkspaceName(scope)
-  nativeResources = await captureNativeResources(scope)
+  nativeResources = await captureNativeResources(scope, { readerDefaults: true })
   browser = await chromium.launch({ headless: true })
-  const context = await browser.newContext({ storageState: scope.owner.storageStatePath, viewport: { width: 1440, height: 900 } })
+  const context = await browser.newContext({ timezoneId: 'UTC', storageState: scope.owner.storageStatePath, viewport: { width: 1440, height: 900 } })
   const web = await context.newPage()
   const webLive = { ready: 0, pong: 0 }
   web.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
@@ -80,7 +80,7 @@ try {
   application = await launchElectron({
     ...(process.env.MIKKA_DESKTOP_EXECUTABLE ? { executablePath: process.env.MIKKA_DESKTOP_EXECUTABLE } : {}),
     args: process.env.MIKKA_DESKTOP_EXECUTABLE ? [] : [join(root, 'apps/desktop')], cwd: root,
-    env: { ...process.env, MIKKA_DESKTOP_RENDERER: 'bundled', MIKKA_USER_DATA_DIR: profile }, timeout: 90_000,
+    env: { ...process.env, TZ: 'UTC', MIKKA_DESKTOP_RENDERER: 'bundled', MIKKA_USER_DATA_DIR: profile }, timeout: 90_000,
   })
   const page = await application.firstWindow({ timeout: 90_000 })
   report.nativeViewport = await setNativeViewport(application, page, { width: 1440, height: 900 })

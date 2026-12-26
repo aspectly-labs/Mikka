@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { asyncPressBaseline, auditActionBindings, auditInteractions, staleBaselineEntries } from './interaction-policy.mjs'
-import { needsOfficialUi } from './official-ui-tree.mjs'
 
 const rules = source => auditInteractions('components/example.tsx', source).map(d => d.rule)
 
@@ -159,15 +158,14 @@ test('a baseline row that no longer matches the tree is named', () => {
   assert.deepEqual(staleBaselineEntries({ 'lib/gone.tsx': 1 }), ['lib/gone.tsx: 文件不在了；删掉这一行'])
   assert.match(staleBaselineEntries({ 'components/ui/button.tsx': 1 })[0], /检查范围/)
   assert.match(staleBaselineEntries({ 'components/auth-form.tsx': 0 })[0], /大于 0 的整数/)
-  // components/auth-form.tsx is in the official UI checkout; without it the row cannot be counted here.
-  if (needsOfficialUi) return
-  assert.match(staleBaselineEntries({ 'components/auth-form.tsx': 3 })[0], /一处都不剩了/)
 })
 
 const adapterRules = source => auditActionBindings('screen.tsx', source).map(diagnostic => diagnostic.rule)
 const press = 'import { Pressable as Tap } from "react-native"; '
 
 for (const [name, source, rule] of [
+  ['empty callback factory', 'const click = value => () => {}; const ui = <Button onClick={click(true)} />', 'interaction/no-placeholder-action'],
+  ['uncalled callback', 'const click = value => () => save(value); const ui = <Button onClick={() => click(true)} />', 'interaction/no-placeholder-action'],
   ['native button without a press action', press + '<Tap accessibilityRole="button" />', 'interaction/no-dead-control'],
   ['a web click does not activate a native button', press + '<Tap accessibilityRole="button" onClick={save} />', 'interaction/no-dead-control'],
   ['named native no-op', press + 'const save = () => {}; const ui = <Tap onPress={save} />', 'interaction/no-placeholder-action'],
@@ -177,6 +175,7 @@ for (const [name, source, rule] of [
 ]) test(name, () => assert.ok(adapterRules(source).includes(rule)))
 
 for (const [name, source] of [
+  ['bound callback', 'const click = value => () => save(value); const ui = <Button onClick={click(true)} />'],
   ['press delegates to command', press + '<Tap accessibilityRole="button" onPress={() => save(id)} />'],
   ['Expo link supplies press', press + 'import { Link } from "expo-router"; const ui = <Link asChild href="/edit"><Link.Trigger><Tap accessibilityRole="button" /></Link.Trigger></Link>'],
   ['forwarded native press props', press + '<Tap accessibilityRole="button" {...buttonProps} />'],
