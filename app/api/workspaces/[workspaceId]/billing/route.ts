@@ -81,16 +81,6 @@ export const POST = defineRoute<'session', 'pat-scoped', Params, unknown, Billin
     bodySchema: billingMutationBodySchema,
     workspaceId: ({ params }) => params.workspaceId,
   },
-  async ({ request, params, session, body }) => {
-    const headers = new Headers(request.headers)
-    headers.delete('content-length')
-    const forwarded = new Request(request.url, {
-      method: request.method,
-      headers,
-      body: JSON.stringify(body),
-    })
-    return billingManagementResponse(forwarded, { kind: 'workspace', id: params.workspaceId }, session)
-  },
+  ({ request, params, session, body }) =>
+    billingManagementResponse(request, { kind: 'workspace', id: params.workspaceId }, session, JSON.stringify(body)),
 )
-
-
