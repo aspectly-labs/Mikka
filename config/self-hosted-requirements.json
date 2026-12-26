@@ -2686,12 +2686,6 @@
     "test": "lib/task-presentation.test.ts",
     "suite": "test:issues"
   },
-  "lib/task-project-options.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Project choices preserve their authorized record IDs, including when names are duplicated or a project is renamed.",
-    "test": "scripts/issue-metadata.test.mjs"
-  },
   "lib/task-resource-registration.ts": {
     "mode": "built-in",
     "environment": [],
