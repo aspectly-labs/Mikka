@@ -42,7 +42,7 @@ test('the cloud-computer snapshot keeps the exact existing public environment pr
   assert.equal((await desktopFeatures(undefined, { env: { MIKKA_PUBLIC_COMPUTER_MOCK: '1' } })).cloudComputer, true)
 })
 
-test('a remote PostHog flag reaches the desktop renderer through postHogFlag, as on the web', async () => {
+test('a remote PostHog flag reaches the desktop renderer through postHogFlag, as on the web', async t => {
   const { serverFlagEnabled, clearFlagCache } = await import('@/lib/posthog-server')
   // A stubbed flags answer: PostHog has turned this flag on for this one person.
   const asked: string[] = []
@@ -53,10 +53,9 @@ test('a remote PostHog flag reaches the desktop renderer through postHogFlag, as
   clearFlagCache()
   const features = await desktopFeatures('owner', { evaluate: (key, userId) => serverFlagEnabled(key, userId, { posthog }), env: {} })
   assert.ok(asked.includes(`${killSwitches.computerTab}|owner`), 'the server asks PostHog with the web\'s distinct id, the user id')
-  const previous = (globalThis as { window?: unknown }).window
-  ;(globalThis as { window?: unknown }).window = { mikka: { bundled: {} }, location: { origin: 'mikka://app', pathname: '/mikka' } }
   try {
-    const { setClientConfiguration } = await import('@/apps/desktop/src/renderer/client-configuration')
+    const { bundledConfiguration } = await import('@mikka/desktop/test/client-configuration')
+    const setClientConfiguration = await bundledConfiguration(t)
     const { onPostHogFlags, postHogFlag } = await import('@/lib/analytics/posthog')
     assert.equal(postHogFlag(killSwitches.computerTab), undefined, 'not loaded yet: the caller keeps its default')
     let notified = 0
@@ -71,7 +70,6 @@ test('a remote PostHog flag reaches the desktop renderer through postHogFlag, as
     assert.equal(postHogFlag(killSwitches.computerTab), undefined)
     stop()
   } finally {
-    ;(globalThis as { window?: unknown }).window = previous
     clearFlagCache()
   }
 })
