@@ -17,14 +17,14 @@ import {
 } from './hosts'
 import {
   DEFAULT_POSTHOG_API_HOST,
+  getNodeEnv,
   getPublicBasePath,
   getPublicPosthogHost,
   getPublicPosthogKey,
-  getPublicTurnstileSiteKey,
   getPublicUiOverlaySha,
   getTestBuildSha,
   isProductionEnv,
-  readPublicEnv,
+  publicEnv,
 } from './public'
 import {
   envBool,
@@ -110,13 +110,8 @@ test('public env boundary validates public settings and preserves legacy NEXT_PU
     POSTHOG_HOST: 'https://eu.i.posthog.com/',
     NEXT_PUBLIC_TURNSTILE_SITE_KEY: 'turnstile_legacy',
   }
-  const parsed = readPublicEnv(env)
-  assert.equal(parsed.NODE_ENV, 'production')
-  assert.equal(parsed.MIKKA_BASE_PATH, '/mikka')
-  assert.equal(parsed.MIKKA_PUBLIC_POSTHOG_KEY, 'phc_new')
-  assert.equal(parsed.POSTHOG_HOST, 'https://eu.i.posthog.com')
-  assert.equal(parsed.MIKKA_PUBLIC_TURNSTILE_SITE_KEY, 'turnstile_legacy')
-  assert.equal(parsed.MIKKA_DAEMON_PACKAGE_NAME, '@aspectlylabs/mikka')
+  assert.equal(getNodeEnv(env), 'production')
+  assert.equal(publicEnv('MIKKA_DAEMON_PACKAGE_NAME', env, '@aspectlylabs/mikka'), '@aspectlylabs/mikka')
   assert.equal(getPublicBasePath(env), '/mikka')
   assert.equal(getPublicPosthogKey(env), 'phc_new')
   assert.equal(getPublicPosthogHost(env), 'https://eu.i.posthog.com')
@@ -131,7 +126,7 @@ test('public env boundary validates public settings and preserves legacy NEXT_PU
   assert.equal(getPublicPosthogHost({ POSTHOG_HOST: 'ftp://eu.i.posthog.com' }), DEFAULT_POSTHOG_API_HOST)
   assert.equal(getPublicPosthogHost({ POSTHOG_HOST: 'javascript:alert(1)' }), DEFAULT_POSTHOG_API_HOST)
   assert.equal(getPublicPosthogHost({ POSTHOG_HOST: 'not a valid url' }), DEFAULT_POSTHOG_API_HOST)
-  assert.equal(getPublicTurnstileSiteKey(env), 'turnstile_legacy')
+  assert.equal(publicEnv('MIKKA_PUBLIC_TURNSTILE_SITE_KEY', env), 'turnstile_legacy')
   assert.equal(getPublicUiOverlaySha({ MIKKA_UI_OVERLAY_SHA: 'abc1234' }), 'abc1234')
   assert.equal(getPublicUiOverlaySha({}), '')
   assert.equal(getTestBuildSha({ MIKKA_TEST_BUILD_SHA: 'def5678' }), 'def5678')
