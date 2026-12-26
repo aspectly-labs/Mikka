@@ -115,7 +115,6 @@ export class WebServerDirectory {
     return [...this.servers.values()].map(server => ({ ...server, signIn: { ...server.signIn }, active: (this.active()?.server ?? this.expiredServer) === server.url,
       accounts: [...this.credentials.values()].filter(account => account.server === server.url).map(safeSession) }))
   }
-  getActiveAccount(): WebServerAccount | null { return this.snapshot.account }
   getVersion() { return this.generation }
   getWorkspaceVersion() { return this.workspaceGeneration }
   /** The selected server's confirmed Workspace choice (the id its last switch
@@ -126,18 +125,7 @@ export class WebServerDirectory {
     const version = this.responseVersions.get(response)
     return version?.account === this.generation && version.workspace === this.workspaceGeneration
   }
-  async readSession(): Promise<WebServerAccount | null> {
-    const active = this.active()
-    if (!active) return null
-    const response = await this.fetch(`${active.server}/api/desktop/rpc`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-mikka-desktop-protocol': '1' },
-      body: JSON.stringify({ version: 1, action: 'desktop.session', args: [] }) })
-    if (response.status === 401) return this.active() === active ? safeSession(active) : null
-    if (!response.ok) throw new WebConnectionError('web_connection_session_unavailable')
-    const value = await response.json() as { ok?: boolean; result?: DesktopSession }
-    if (!value.ok || value.result?.user.id !== active.user.id || value.result?.session.id !== active.session.id) throw new WebConnectionError('web_connection_session_invalid')
-    return safeSession(active)
-  }
-  /** Called by the original cookie SDK, never from remote response claims. */
+  /** Reserve identities from site cookie sessions, never from remote response claims. */
   async rememberCloudAccounts(userIds: readonly string[]) {
     for (const id of userIds) if (validText(id)) this.cloudUsers.add(id)
     let collision = false
