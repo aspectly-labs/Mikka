@@ -313,6 +313,16 @@ follow the [current build and release contract](operations/build-source-of-truth
 
 ## 6. Rule IDs and migrations
 
+Before designing a backfill, identify who still needs the data. For fixtures the owner
+has confirmed are disposable, clear the named records and their dependent test history,
+then exercise the current schema on fresh data. Check that the new entry point works.
+Keep this cleanup out of migrations distributed to self-hosted installations.
+
+The current pre-launch decision covers the old Mikka test history only. Preserve
+accounts, credentials, billing, audit events and migration ledgers. An environment name
+or a quiet period never establishes that a dataset is disposable. For real or unclassified
+data and supported client contracts, follow the upgrade procedure below.
+
 The coordinator assigns rule IDs (`R-xx`) when it writes the issue. Migration
 IDs are generated automatically, following the
 [Rails-style migration decision](design/decisions/2026-11-11-1151-automatic-migration-ids.md).
