@@ -38,9 +38,14 @@ test('real API dispatch serves the generated route inventory over HTTP without l
     assert.deepEqual(exposed.results.filter((result: { ok: boolean }) => !result.ok), [
       { route: '/mikka/api/internal/subscription/chat', method: 'OPTIONS', status: 204, ok: false, error: 'route_probe_internal_reachable' },
     ])
+    const childRoute = '/mikka/api/threads/[runId]/children'
+    assert.ok(routes.some(route => route.path === childRoute), 'the threads children route inventory row must exist')
     const removed = '/mikka/api/version'
     assert.ok(routes.some(route => route.path === removed))
-    app = createApiHandler(routes.filter(route => route.path !== removed))
+    app = createApiHandler(routes.filter(route => route.path !== removed && route.path !== childRoute))
+    const negativeChild = await runRouteProbe({ baseUrl, manifest: { routes: manifest.routes.filter((route: ApiRoute) => route.path !== childRoute) }, publicEdge: false })
+    assert.equal(negativeChild.status, 'fail')
+    assert.ok(negativeChild.results.some((result: { route: string; status: number; ok: boolean }) => result.route === childRoute && result.status === 404 && !result.ok), 'omitting the threads children route row must trigger negative control failure')
     const negative = await runRouteProbe({ baseUrl, manifest, publicEdge: false })
     assert.equal(negative.status, 'fail')
     assert.equal(negative.failed, 1)
