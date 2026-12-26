@@ -221,7 +221,7 @@ export async function executeScheduleCommand(owner:string,botId:string|null,sour
 export async function failScheduledRead(claim:{id:string;lease_token:string},error:unknown){await schedules().fail(claim,error);armDueTimerSoon('schedules')}
 /** The earliest persisted due time of any schedule work (epoch ms), or null. */
 export function scheduleNextDue(){return nextScheduleDue(pool)}
-export async function sweepSchedules(){await (await import('@/lib/inbox/runtime')).expireInboxSnoozes();const {wakeOwners,...counts}=await schedules().tick(50, eveEventSubscriptionsEnabled() ? deliverClockOccurrence : undefined);await Promise.allSettled(wakeOwners.map(owner=>wakeCoordinator(owner)));return counts}
+export async function sweepSchedules(){await (await import('@/lib/inbox/runtime')).expireInboxSnoozes();const {wakeOwners,...counts}=await schedules().tick(50, eveEventSubscriptionsEnabled() ? deliverClockOccurrence : undefined);await Promise.all(wakeOwners.map(owner=>wakeCoordinator(owner)));return counts}
 /**
  * A verified GitHub delivery reaches the automations that run on it. Called before GitHub is acknowledged, so a
  * failure here is retried by GitHub's redelivery; the delivery key makes that redelivery add nothing.

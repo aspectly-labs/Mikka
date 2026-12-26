@@ -14,7 +14,7 @@ import { RouteAttributesProcessor, pgRequestHook, pgResponseHook } from './spans
 import { RunContextPropagator } from './context'
 import { RetainingSpanProcessor, RunSampler } from './sampling'
 import { createLogProvider, StageLogProcessor } from './logs'
-import { flushTelemetry, registerTelemetryFlush } from './flush'
+import { registerTelemetryFlush, flushTelemetry } from './flush'
 import { HttpClientTracing } from './http-client'
 import type { Logger } from '@opentelemetry/api-logs'
 
@@ -65,7 +65,10 @@ class FlushOnRootEnd implements SpanProcessor {
     if (!this.serverless) return
     // Deferred jobs can outlive an ended local request. Their flush is retained too.
     if (span.parentSpanContext && !span.parentSpanContext.isRemote && !String(span.attributes['mikka.route']).startsWith('after:')) return
-    try { waitUntil(this.flush().catch(() => {})) } catch { /* not in a request */ }
+    try {
+      const pending = flushTelemetry(this.flush).map(task => task.catch(() => {}))
+      waitUntil(Promise.all(pending))
+    } catch { /* not in a request */ }
   }
   forceFlush(): Promise<void> { return Promise.resolve() }
   shutdown(): Promise<void> { return Promise.resolve() }
@@ -87,7 +90,7 @@ export function createTracerProvider({ exporter, sampleRate, environment, versio
     // promotion, so APM and native Logs describe the same sampling decision.
     // The SDK batch flush drains queued spans, but not an export its timer
     // already started. Keep that transport in waitUntil as well.
-    spanProcessors: [...(httpClientTracing ? [new HttpClientTracing()] : []), new RouteAttributesProcessor(), new RetainingSpanProcessor(logger ? new StageLogProcessor(logger, batcher) : batcher), new FlushOnRootEnd(async () => { await Promise.allSettled([batcher.forceFlush().finally(() => exporter.forceFlush?.()), flushTelemetry()]) }, serverless)],
+    spanProcessors: [...(httpClientTracing ? [new HttpClientTracing()] : []), new RouteAttributesProcessor(), new RetainingSpanProcessor(logger ? new StageLogProcessor(logger, batcher) : batcher), new FlushOnRootEnd(() => batcher.forceFlush().finally(() => exporter.forceFlush?.()), serverless)],
   })
 }
 

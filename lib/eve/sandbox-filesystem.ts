@@ -55,7 +55,7 @@ async function capture(fs:InMemoryFs,bash:Bash):Promise<ScratchSnapshot> {
 /** Public Eve connection backed only by JustBash's virtual filesystem. Every
  * operation commits independently; an idle connection owns no database client. */
 export function scratchConnection(mutate:ScratchMutation):SandboxConnection {
-  const processes=new Set<{controller:AbortController;done:Promise<unknown>}>()
+  const processes=new Map<AbortController,Promise<void>>()
   const access=<T>(mode:'read'|'write',work:(fs:InMemoryFs,bash:Bash)=>Promise<T>,signal?:AbortSignal)=>mutate(async snapshot=>{
     signal?.throwIfAborted()
     const {fs,bash}=await restore(snapshot)
@@ -63,7 +63,7 @@ export function scratchConnection(mutate:ScratchMutation):SandboxConnection {
     signal?.throwIfAborted()
     return mode === 'write' ? {snapshot:await capture(fs,bash),value} : {value}
   })
-  const stop=async()=>{for(const p of processes)p.controller.abort();await Promise.allSettled([...processes].map(p=>p.done))}
+  const stop=async()=>{for(const controller of processes.keys())controller.abort();await Promise.all(processes.values())}
   return {
     workspaceRoot:'/workspace',
     async spawn({command,workingDirectory,env,signal,stdin}) {
@@ -72,10 +72,11 @@ export function scratchConnection(mutate:ScratchMutation):SandboxConnection {
       const controller=new AbortController(),abort=()=>controller.abort(signal?.reason)
       signal?.addEventListener('abort',abort,{once:true})
       const done=access('write',async(_fs,bash)=>bash.exec(command,{cwd:workingDirectory,env,signal:controller.signal}),controller.signal)
-      const active={controller,done};processes.add(active)
-      void done.finally(()=>{processes.delete(active);signal?.removeEventListener('abort',abort)}).catch(()=>{})
+      const cleanup=()=>{processes.delete(controller);signal?.removeEventListener('abort',abort)}
+      const stopped=done.then(cleanup,cleanup)
+      processes.set(controller,stopped)
       const stream=(kind:'stdout'|'stderr')=>new ReadableStream<Uint8Array>({start(c){void done.then(result=>{const bytes=kind==='stdout'?Buffer.from(latin1FromBytes(stdoutAsBytes(result)),'latin1'):new TextEncoder().encode(result.stderr);if(bytes.length)c.enqueue(bytes);c.close()},error=>c.error(error))}})
-      return {stdout:stream('stdout'),stderr:stream('stderr'),wait:async()=>({exitCode:(await done).exitCode}),kill:async()=>{controller.abort();await done.catch(()=>{})}}
+      return {stdout:stream('stdout'),stderr:stream('stderr'),wait:async()=>({exitCode:(await done).exitCode}),kill:()=>{controller.abort();return stopped}}
     },
     readFile:({path,signal})=>access('read',async fs=>await fs.exists(path)?fs.readFileBuffer(path):null,signal),
     writeFiles:({files,signal})=>access('write',async fs=>{for(const file of files){await fs.mkdir(posix.dirname(file.path),{recursive:true});await fs.writeFile(file.path,file.content)}},signal),
