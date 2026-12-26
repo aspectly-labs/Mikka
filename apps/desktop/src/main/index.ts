@@ -311,9 +311,19 @@ function openOutside(url: string): void {
   if (target) void shell.openExternal(target)
 }
 
+// Track before loadURL so switching identity also retires in-flight previews.
+const artifactWindows = new Set<BrowserWindow>()
+
+function closeBundledScope(): void {
+  bundledLive?.closeAll()
+  bundledViewer?.closeAll()
+  for (const preview of artifactWindows) preview.destroy()
+}
+
 function openChild(url: string): void {
   if (gate) { bringToFront(); return }
   const trusted = isTrustedFrame(url, PAGE_URL)
+  const artifact = BUNDLED && trusted && url.startsWith(`${RENDERER_URL}/preview/artifacts/`)
   const child = new BrowserWindow({
     width: 1100,
     height: 800,
@@ -328,10 +338,14 @@ function openChild(url: string): void {
       devTools: !app.isPackaged,
       ...(trusted ? {
         preload: join(__dirname, 'preload.cjs'),
-        additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument('child')],
+        additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument(artifact ? 'artifact' : 'child')],
       } : {}),
     },
   })
+  if (artifact) {
+    artifactWindows.add(child)
+    child.once('closed', () => artifactWindows.delete(child))
+  }
   child.webContents.setWindowOpenHandler(details => {
     openWindow(details.url)
     return { action: 'deny' }
@@ -718,12 +732,11 @@ async function start(): Promise<void> {
       targetChanged: url => directory.follow(url),
       describe: url => { const known = directory.info(url); return { url: known.url, cloud: directory.isCloud(url), name: known.name } },
       changed: change => {
-        bundledLive?.closeAll()
-        bundledViewer?.closeAll()
+        closeBundledScope()
         if (reloadForServer()) return
         notifyBundledSessionChange(webContents.getAllWebContents(), mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null, PAGE_URL, change)
       },
-      scopeChanged: () => { bundledLive?.closeAll(); bundledViewer?.closeAll() },
+      scopeChanged: closeBundledScope,
       returned: async next => {
         if (!mainWindow || mainWindow.isDestroyed()) return
         bringToFront()
@@ -860,7 +873,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => { tray?.destroy(); tray = null })
   app.on('before-quit', closeReturnListener)
   app.on('before-quit', () => runActivity?.close())
-  app.on('before-quit', () => { bundledAuth?.dispose(); bundledLive?.closeAll(); bundledViewer?.closeAll(); void telemetry?.flush() })
+  app.on('before-quit', () => { bundledAuth?.dispose(); closeBundledScope(); void telemetry?.flush() })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })
