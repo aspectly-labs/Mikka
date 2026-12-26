@@ -2,11 +2,8 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { pool } from '../lib/db'
-import {
-  bindSlackThread, createThreadShare, revokeThreadShares, deleteThread, listThreadChildren, moveThread,
-  patchThread, restoreThread, sharedThread, spawnThread, ThreadSpawnConflictError,
-} from '../lib/thread-lifecycle.js'
 import { remoteKey } from '@mikka/protocol/repository'
+import { ownLiveRuntime } from './support/live-runtime'
 import { seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db.js'
 import { tokenWorkspace } from '../lib/tokens/principal.js'
 
@@ -31,6 +28,13 @@ async function fixture() {
 test.after(async () => {
   if (kept.length) await pool.query(`UPDATE agent_runs SET "deletedAt"=now() WHERE id = ANY($1::uuid[])`, [kept])
 })
+
+// Register the live scheduler before thread writers import afterJob.
+await ownLiveRuntime(test)
+const {
+  bindSlackThread, createThreadShare, revokeThreadShares, deleteThread, listThreadChildren, moveThread,
+  patchThread, restoreThread, sharedThread, spawnThread, ThreadSpawnConflictError,
+} = await import('../lib/thread-lifecycle.js')
 
 test('fork full replays transcript and anchors to the chain root; side thread anchors to its message', async () => {
   const { rootId } = await fixture()

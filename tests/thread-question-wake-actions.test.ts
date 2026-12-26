@@ -129,7 +129,6 @@ before(async () => {
     setOwnedDeviceEnabled: () => assert.fail('no device scheduling change'),
   })
   stub('../lib/device-management.ts', { enqueueDeviceCommand: () => assert.fail('no device command') })
-  stub('../lib/ssh.ts', { listSshHosts: () => [] })
   stub('../lib/coordinator/store.ts', { citationSources: () => ({}) })
   stub('../lib/agent-runs.ts', { requestRunStop: () => assert.fail('no run stop') })
   stub('../lib/thread-continue.ts', { sendThreadMessage: async (...args: unknown[]) => { ordinary.push(args); return { runId: CHILD, continued: false } } })

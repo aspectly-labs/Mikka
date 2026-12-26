@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { attemptStateOf, taskGroupOf, taskStateOf, type TaskStateRun } from './task-state'
+import { attemptStateOf, taskGroupOf, taskStateOf, threadIndicatorOf, type TaskReason, type TaskState, type TaskStateRun } from './task-state'
 import type { BlockIssue } from './task-blocked'
 
 const task = (status = 'todo', prs: string[] = []): BlockIssue => ({ status, metadata: { pullRequests: prs.map(state => ({ url: 'https://github.com/acme/app/pull/1', state: state as 'open' })) } })
 const run = (status: string, extra: Partial<TaskStateRun> = {}): TaskStateRun => ({ runId: 'run', status, outcome: null, ...extra })
 const failure = (category: 'subscription' | 'api_key' | 'quota' | 'access_denied' | 'timeout'): NonNullable<TaskStateRun['failureDetails']> => ({ schemaVersion: 1, code: 'run_failed', category, runId: 'run', occurredAt: '2026-11-07T00:00:00Z', appVersion: 'test' })
-const expect = (issue: BlockIssue, attempt: TaskStateRun | null, state: string, reason: string | null = null) => assert.deepEqual(taskStateOf(issue, attempt), { state, reason, blockedBy: null, group: taskGroupOf(state as Parameters<typeof taskGroupOf>[0]) })
+const expect = (issue: BlockIssue, attempt: TaskStateRun | null, state: TaskState, reason: TaskReason = null) => assert.deepEqual(taskStateOf(issue, attempt), { state, reason, blockedBy: null, group: taskGroupOf(state) })
 
 test('all task states and groups, with task-owned closure taking precedence over attempts and PRs', () => {
   for (const status of ['done', 'canceled', 'duplicate'] as const) {
@@ -74,4 +74,11 @@ test('every attempt state comes from that attempt, with replacement precedence a
   for (const item of [run('failed'), run('succeeded', { outcome: 'failed' })]) assert.equal(attemptStateOf(item), 'failed')
   for (const item of [run('paused'), run('succeeded', { outcome: 'blocked' }), run('queued', { deviceOffline: true })]) assert.equal(attemptStateOf(item), 'blocked')
   assert.equal(attemptStateOf(run('failed', { threadReplacedBy: 'next' })), 'replaced')
+})
+
+test('standalone threads show their own activity without a Task', () => {
+  assert.equal(threadIndicatorOf(run('running')), 'working')
+  assert.equal(threadIndicatorOf(run('paused')), 'waiting')
+  assert.equal(threadIndicatorOf(run('failed')), 'error')
+  assert.equal(threadIndicatorOf(run('succeeded')), null)
 })
