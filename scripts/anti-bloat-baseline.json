@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2377,
-    "totalProductionLines": 224796
+    "totalProductionLines": 224753
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -44,7 +44,7 @@
     "lib/enterprise/management.ts::manageIdentity": 156,
     "lib/eve/channel.ts::mikkaEveChannel": 183,
     "lib/eve/submission.ts::acceptEveMessage": 138,
-    "lib/factory/activity.ts::projectFactoryActivity": 129,
+    "lib/factory/activity.ts::projectFactoryActivity": 123,
     "lib/factory/approval.ts::createFactoryApprovals": 697,
     "lib/factory/approval.ts::createFactoryApprovals.publish": 144,
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 210,
