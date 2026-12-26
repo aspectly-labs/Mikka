@@ -63,3 +63,14 @@ Final backend tree `5ef65d0ff2a1fd9e85af17bf24f6ec8ace897263` changes only the c
 - Type checks, lint, architecture checks, tenant SQL lint, documentation checks, Knip, anti-bloat and the 14 compatibility checks passed. No workflow change was needed.
 
 These checks used isolated data, loopback services and scripted provider responses. No deployment, data migration, paid model or physical Mac was used.
+
+## Sibling retry isolation, thread_id reads, and 94-suite parity on 26 December 2026
+
+Commit `6e2e75c3e0f2070ba6d6424203557c775e0cb3b7` (branch `refactor/one-work-queue-and-current-questions`, PR `#4617`) was verified locally against isolated PostgreSQL 17.11 (`mikka_4617_e2e`, `REQUIRE_DB=1`) and paired `Mikka-frontend` `main` (`42849a0`):
+
+- Both `origin/main` and PR branch `scripts/run-db-tests.mjs` `inventory()` return exact `94` enrolled DB scripts (`test:run-dispatch` 7/7 + `test:factory-routing-db` 322/322, 0 skips).
+- Rewrote `enrichSideNoteEvents` (`lib/thread-commands.ts`) and `listThreadChildren` (`lib/thread-lifecycle.ts`) onto direct `thread_id` LATERAL joins (zero `WITH RECURSIVE` / `legacy_chain`), clearing stale `'pending'` errors and preserving sibling `retryOf` / `continuesRunId` tracking; verified `tests/thread-lifecycle.db.test.ts` (14/14), `lib/thread-link-and-subagents.test.ts` (8/8), `lib/factory/thread-task-read.test.ts` (6/6), `lib/cloud-computer/thread-machine-task.db.test.ts` (126/126), `lib/live/panels.db.test.ts` (0 fail), `pnpm test:inbox-db` (16/16), `pnpm test:factory` (416/416), `lib/factory/questions/postgres.test.ts` (91/91), and `tests/artifact-delete.db.test.ts` (10/10).
+- Restored `bindFactoryQuestionsWorkspace.settle` workspace resolution so raw existing-transaction callers (`thread-machine-task.db.test.ts`, `live/panels.db.test.ts`) pass without losing tenant isolation on deleted continuations.
+- Static & governance checks passed: `pnpm typecheck`, `@mikka/protocol typecheck`, `pnpm check:anti-bloat` (11/11, delta `-100` LOC, 0 exemptions), `pnpm test:knip` (3/3, 0 new findings), `pnpm lint:code`, `pnpm docs:check`, `scripts/ci/architecture-approval-gate.mjs`, and `rule-as-code-audit`.
+
+Limits: isolated local PG17 and fixtures; no hosted DB, account migration, paid inference, deployment, or macOS host. Full paired Chromium + Linux Electron 45 end-to-end verification follows on merged `main` across `Mikka` and `Mikka-frontend`.
