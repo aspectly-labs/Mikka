@@ -33,9 +33,9 @@ import { createTeamIssueForUser } from '@/lib/team-issue-create'
 import { promoteExistingIssueForUser } from '@/lib/team-issue-promotion'
 import { readIssueSnapshotImpl, type IssueSnapshotProjectDeps } from './_internal/task-snapshot'
 import {
-  issueInputSchema, persistIssue, pollIssueDetail, readEarlierIssueActivity,
+  issueInputSchema, persistIssue, readEarlierIssueActivity,
   readIssue, readIssueActivityPage, readIssueVersionSummaries,
-  type IssueView, type SaveIssueInput,
+  type IssuePoll, type IssueView, type SaveIssueInput,
 } from './_internal/task-mutations'
 
 export type { IssueView }
@@ -117,8 +117,8 @@ export async function getIssue(id: string): Promise<ActionResult<{ issue: IssueV
 
 /** A cached detail still checks its current ACL. Its body hash is computed in
  * Postgres so a warm read returns no document unless the visible view changed. */
-export async function pollIssue(id: string, known?: string): Promise<ActionResult<{ viewerId: string; version: string; issue: IssueView; unchanged?: never } | { viewerId: string; version: string; unchanged: true; issue?: never }>> {
-  return cacheReadAction(() => withDatabaseOperation('/actions/issues/detail', () => pollIssueDetail(id, known)))
+export async function pollIssue(id: string, known?: string): Promise<ActionResult<IssuePoll>> {
+  return cacheReadAction(() => withDatabaseOperation('/actions/issues/detail', () => readIssue(id, { known })))
 }
 
 export async function saveIssue(input: SaveIssueInput) {

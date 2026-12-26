@@ -75,6 +75,8 @@ test('detail and activity revalidate current access while returning only changed
     const cold = await measured(() => read(async () => ({ detail: successful(await pollIssue(id)), history: successful(await pollIssueVersionSummaries(id)) })))
     const detail = cold.value.detail, history = cold.value.history
     assert.ok(detail.issue && history.snapshot && !('unchanged' in history.snapshot))
+    assert.equal(successful(legacy.value.detail).issue.canSteer, true)
+    assert.equal(detail.issue.canSteer, true)
     const snapshot = history.snapshot
     assert.equal(snapshot.items.length, 50)
     assert.ok(snapshot.items.every(version => !version.content.content), 'activity summaries contain no historical document body')
@@ -206,6 +208,7 @@ test('detail and activity revalidate current access while returning only changed
     assert.ok(shared.issue)
     await t.test('an explicit read-only grant invalidates an editable cursor and supplies the persisted discussion without seeding the document', async () => {
       assert.equal(shared.issue?.canSteer, true)
+      assert.equal(successful(await readShared(() => getIssue(sharedId))).issue.canSteer, true)
       const { loadIssueDocument, upsertThreadMessage, encodedIssueDocument } = await import('../lib/task-comments/issue-document')
       const doc = loadIssueDocument(null, createdShared.issue!.content)
       upsertThreadMessage(doc, { threadId: 'discussion-existing', messageId: 'first', author: 'Owner', authorUserId: owner, body: 'Existing discussion', at: new Date().toISOString() })
@@ -217,6 +220,10 @@ test('detail and activity revalidate current access while returning only changed
       try {
         const next = successful(await readShared(() => pollIssue(sharedId, shared.version)))
         assert.equal(next.issue?.canSteer, false)
+        const reader = successful(await readShared(() => getIssue(sharedId))).issue
+        assert.equal(reader.canSteer, false)
+        assert.equal(reader.readOnlyDiscussions, undefined)
+        assert.equal(successful(await withActivitySession(owner, () => getIssue(sharedId), workspaceId)).issue.canSteer, true)
         assert.equal(next.issue?.readOnlyDiscussions?.[0].messages[0].body, 'Existing discussion')
         assert.equal(successful(await readShared(() => pollIssue(sharedId, next.version))).unchanged, true)
         assert.ok((await readShared(() => saveIssue({ id: sharedId, revision: next.issue!.revision, title: 'Not allowed', status: 'todo', priority: 'normal', content }))).error)
@@ -239,12 +246,14 @@ test('detail and activity revalidate current access while returning only changed
     const continuation = { ...previousChat.continuation!, sourceIds: [sharedId], artifactIds: [] }
     // Removing a citation source refreshes metadata even when no chat message changes.
     await pool.query('update issues set content=jsonb_set(content,\'{attrs}\',$2::jsonb) where id=$1', [sharedId, JSON.stringify({ mikka: { deletedAt: new Date().toISOString() } })])
+    assert.equal((await readShared(() => getIssue(sharedId))).error, 'issueNotFound')
     const deletedChat = successful(await readChat(botId, previousChat.version, continuation))
     assert.ok(deletedChat.chat && 'unchanged' in deletedChat.chat)
     assert.deepEqual(deletedChat.chat.metadata?.sources, {})
     assert.deepEqual(mergeChat(previousChat, deletedChat.chat)?.sources, {})
     await pool.query('update issues set content=$2 where id=$1', [sharedId, JSON.stringify(createdShared.issue.content)])
     await pool.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [workspaceId, stranger])
+    assert.equal((await readShared(() => getIssue(sharedId))).error, 'issueNotFound')
     assert.equal((await readShared(() => pollIssue(sharedId, shared.version))).error, 'issueNotFound')
     assert.equal((await readShared(() => pollIssueVersionSummaries(sharedId, sharedSnapshot.version, sharedSnapshot.positions))).error, 'issueNotFound')
     assert.equal((await readShared(() => pollIssueActivityPage(sharedId))).error, 'issueNotFound')
