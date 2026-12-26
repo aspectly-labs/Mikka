@@ -21,6 +21,8 @@ import {
 } from '../public-env.mjs'
 import { runtimeEnv } from './runtime.mjs'
 
+declare const process: { env: Environment }
+
 export {
   LEGACY_PUBLIC_ENV,
   publicEnv,
