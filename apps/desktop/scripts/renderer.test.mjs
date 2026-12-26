@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { browserModule } from '@mikka/frontend/scripts/test-module'
 import { compileApplication, needsOfficialUi, officialUi } from '@mikka/frontend/scripts/application-test-build'
 import { Window } from 'happy-dom'
 import { join } from 'node:path'
@@ -27,34 +26,6 @@ async function browser(callback) {
   }
 }
 
-test('local routing preserves workspace history state, locale, query and fragment without treating opaque origins as equal', () => browser(async window => {
-  const navigation = await browserModule("export * from './lib/client-runtime/location'")
-  const external = []
-  window.mikka = { app: { openExternal: async url => { external.push(url) } } }
-  navigation.installNavigation()
-  window.history.replaceState({ mikkaEntry: { index: 3, task: { start: 1, doc: 'document', list: true } }, untouched: 'retained' }, '', '/mikka')
-  const state = window.history.state
-  navigation.navigate({ pathname: '/settings', query: { section: 'models', workspace: 'own' }, hash: 'preferred' }, false, { scroll: false, locale: 'en' }, true)
-  assert.equal(window.location.href, 'mikka://app/mikka/settings?section=models&workspace=own#preferred')
-  assert.equal(navigation.localeOf(), 'en')
-  assert.deepEqual(window.history.state, state)
-  assert.equal(navigation.withoutLocale('/mikka/en/settings'), '/settings')
-  assert.equal(navigation.localeOf('/mikka/en/settings'), 'en')
-  assert.equal(navigation.localeHref('/mikka/en/?bot=one', 'zh-CN'), '/?bot=one')
-  assert.equal(navigation.isClientRoute(new URL('mikka://app/mikka')), true)
-  assert.equal(navigation.isClientRoute(new URL('mikka://other/mikka')), false)
-  for (const path of ['/mikka/api/desktop/return?state=fixture', '/mikka/api/rpc', '/mikka/v1/devices', '/mikka/.well-known/oauth-authorization-server']) {
-    assert.equal(navigation.isClientRoute(new URL(path, window.location.href)), false)
-  }
-  for (const path of ['/mikka/settings?section=models', '/mikka/a/shared-fixture', '/mikka/w/fixture-workspace', '/mikka/fixture-workspace']) {
-    assert.equal(navigation.isClientRoute(new URL(path, window.location.href)), true)
-  }
-  const before = window.location.href
-  navigation.navigate('https://example.test/help')
-  assert.equal(window.location.href, before)
-  assert.deepEqual(external, ['https://example.test/help'])
-}))
-
 test('a late successful switch cannot clear the mandatory upgrade screen', { skip: needsOfficialUi, timeout: 30000 }, () => browser(async window => {
   const ready = Promise.withResolvers()
   window.mikka = { bundled: { session: () => new Promise(() => {}), onSessionChanged: () => { ready.resolve() } } }
@@ -68,6 +39,7 @@ test('a late successful switch cannot clear the mandatory upgrade screen', { ski
     export { api, isUpgradeRequired } from ${dependency('@mikka/client/src/index.ts')}
     export async function mount() {
       const client = createSessionClient()
+      client.setDefaultOptions({ queries: { ...client.getDefaultOptions().queries, gcTime: Infinity }, mutations: { gcTime: Infinity } })
       const router = createRouter({ routeTree: createRootRoute({ component: ApplicationShell }), history: createMemoryHistory() })
       const app = createRoot(document.body)
       await router.load()
@@ -137,8 +109,11 @@ test('the shared workspace restores only its own tabs and later settings navigat
   })
   try {
     assert.deepEqual(await restored.promise, { active: thread, tabs: ['home', thread] })
-    await router.navigate({ to: '/settings' })
+    const entry = { mikkaEntry: { index: 3, task: { start: 1, doc: 'document', list: true } }, untouched: 'retained' }
+    await router.navigate({ to: '/settings', search: { section: 'models', workspace: 'own' }, hash: 'preferred', state: entry })
     assert.deepEqual(await settings.promise, { active: 'settings', tabs: ['home', thread, 'settings'] })
-    assert.equal(router.history.location.pathname, '/mikka/settings')
+    assert.equal(router.history.location.href, '/mikka/settings?section=models&workspace=own#preferred')
+    assert.deepEqual(router.history.location.state.mikkaEntry, entry.mikkaEntry)
+    assert.equal(router.history.location.state.untouched, entry.untouched)
   } finally { unmount() }
 }))

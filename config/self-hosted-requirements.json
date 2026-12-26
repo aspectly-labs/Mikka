@@ -1255,13 +1255,6 @@
     "test": "lib/auth-cookies.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/client-runtime/location.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read and write the browser's location as router state, stripping the deployment base path and separating locale segments. An installation that serves auth as a server document keeps those links on the server entry.",
-    "test": "lib/server-runtime/runtime-entrypoints.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/intl/i18n-client.ts": {
     "mode": "built-in",
     "environment": [],

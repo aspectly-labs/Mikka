@@ -42,6 +42,10 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
   assert.equal(trustedIpcSender(null, RENDERER_URL), false)
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: null }, RENDERER_URL), true)
   assert.equal(navigationDecision('https://app.aspectlylabs.com/mikka', RENDERER_URL), 'external')
+  assert.equal(navigationDecision('mikka://other/mikka', RENDERER_URL), 'deny')
+  for (const path of ['/settings?section=models', '/a/shared-fixture', '/w/fixture-workspace', '/fixture-workspace']) {
+    assert.equal(navigationDecision(RENDERER_URL + path, RENDERER_URL), 'allow')
+  }
   assert.equal(navigationDecision('javascript:alert(1)', RENDERER_URL), 'deny')
   assert.equal(navigationDecision('mikka://app/', RENDERER_URL), 'allow')
   assert.equal(isTrustedFrame('mikka://app/', RENDERER_URL), false)
