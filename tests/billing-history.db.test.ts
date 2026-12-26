@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedPersonalWorkspace, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('credit billing history and remaining balance are workspace scoped', { skip: !dbUrl }, async t => {
   const edition = process.env.MIKKA_EDITION
@@ -10,7 +10,7 @@ test('credit billing history and remaining balance are workspace scoped', { skip
     if (edition === undefined) delete process.env.MIKKA_EDITION
     else process.env.MIKKA_EDITION = edition
   })
-  const { Pool } = await import('pg')
+  const { Client, Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
@@ -21,7 +21,8 @@ test('credit billing history and remaining balance are workspace scoped', { skip
   const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: member, role: 'member' }])
   const foreign = await seedWorkspace(pool, foreignOwner, [{ userId: foreignOwner, role: 'admin' }])
   const legacy = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
-  const workspaceIds = [workspace.id, foreign.id, legacy.id]
+  const personal = await seedPersonalWorkspace(pool, owner)
+  const workspaceIds = [workspace.id, foreign.id, legacy.id, personal]
   t.after(async () => {
     for (const table of ['hosted_usage', 'hosted_allowances', 'hosted_verifications', 'hosted_legacy_workspaces', 'workspace_credit_grants', 'workspace_audit_events', 'mikka_workspace_members']) {
       await pool.query(`DELETE FROM ${table} WHERE "workspaceId"=ANY($1::uuid[])`, [workspaceIds])
@@ -41,6 +42,8 @@ test('credit billing history and remaining balance are workspace scoped', { skip
   await pool.query(`INSERT INTO hosted_usage (id,"workspaceId",model,state,"purchasedMicroUsd","reservedPurchased") VALUES
     ($1,$2,'fixture','settled',1250000,0),($3,$2,'fixture','pending',0,100000)`, [randomUUID(), workspace.id, randomUUID()])
 
+  // The pools bind each client's query method on first connection.
+  const statements = t.mock.method(Client.prototype, 'query')
   const view = await workspaceCreditBillingView(owner, workspace.id)
   assert.equal(view.balancePoints, 325, '60 gifted points plus 400 purchased minus 125 spent and 10 reserved')
   assert.deepEqual(view.transactions.map(({ type, points, amountCents, currency, stripeFeeCents, status, receiptUrl }) => ({ type, points, amountCents, currency, stripeFeeCents, status, receiptUrl })), [
@@ -60,4 +63,15 @@ test('credit billing history and remaining balance are workspace scoped', { skip
   // No trial (decision 2026-11-15-1900): grandfathering verifies the workspace but grants no new allowance.
   assert.equal(grandfathered.balancePoints, 0)
   assert.deepEqual(grandfathered.transactions.map(row => row.type), [])
+  const { ensureLegacyVerification } = await import('../lib/abuse/runtime')
+  statements.mock.resetCalls()
+  await ensureLegacyVerification(legacy.id)
+  assert.equal(statements.mock.callCount(), 1, 'verified legacy workspace skips the locked verification transaction')
+  statements.mock.resetCalls()
+  await ensureLegacyVerification(foreign.id)
+  assert.equal(statements.mock.callCount(), 2, 'unverified team stays within the two-statement budget')
+  statements.mock.restore()
+  await ensureLegacyVerification(personal)
+  const verified = await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM hosted_verifications WHERE "workspaceId"=ANY($1::uuid[])', [[legacy.id, foreign.id, personal]])
+  assert.deepEqual(verified.rows.map(row => row.workspaceId).sort(), [legacy.id, personal].sort())
 })

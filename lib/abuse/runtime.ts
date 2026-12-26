@@ -12,32 +12,23 @@ export const hostedUsage = new HostedUsageStore(pool, {
   onSettled: createProductionStripeMeterSettler(pool),
 })
 /**
- * The legacy snapshot lives with workspaces, not in the application's DB.
- * Verification also belongs to the person (decision 2026-10-31-2225): a
- * personal workspace counts as verified once its owner verified any workspace
- * they own, legacy ones included, and then starts like a new sign-up, with the
- * free allowance. Without it, someone whose verified workspace became a team
- * would find their new personal workspace silently unable to run anything.
+ * The app DB owns verification. The workspace DB owns the legacy snapshot
+ * and personal workspace ownership. A personal workspace inherits verification
+ * from any verified or legacy workspace its owner owns (decision 2026-10-31-2225).
+ * This grants no new allowance (decision 2026-11-15-1900).
  */
 export async function ensureLegacyVerification(workspaceId: string) {
   if (!hostedUsage.metered) return
-  if (
-    (
-      await workspacePool.query(
-        'SELECT 1 FROM hosted_legacy_workspaces WHERE "workspaceId"=$1',
-        [workspaceId],
-      )
-    ).rowCount
-  )
-    return void (await hostedUsage.verify(workspaceId, null, null))
-  const { rows: [workspace] } = await workspacePool.query<{ userId: string; kind: string }>(
-    'SELECT "userId",kind FROM mikka_workspaces WHERE id=$1',
+  if ((await pool.query('SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1', [workspaceId])).rowCount) return
+  const { rows: [workspace] } = await workspacePool.query<{ legacy: boolean; personalOwnerId: string | null }>(
+    `SELECT EXISTS (SELECT 1 FROM hosted_legacy_workspaces WHERE "workspaceId"=$1) AS legacy,
+            (SELECT "userId" FROM mikka_workspaces WHERE id=$1 AND kind='personal') AS "personalOwnerId"`,
     [workspaceId],
   )
-  if (workspace?.kind !== 'personal') return
-  if ((await pool.query('SELECT 1 FROM hosted_verifications WHERE "workspaceId"=$1', [workspaceId])).rowCount) return
+  if (workspace.legacy) return void (await hostedUsage.verify(workspaceId, null, null))
+  if (workspace.personalOwnerId === null) return
   const owned = (
-    await workspacePool.query<{ id: string }>('SELECT id FROM mikka_workspaces WHERE "userId"=$1 AND id<>$2', [workspace.userId, workspaceId])
+    await workspacePool.query<{ id: string }>('SELECT id FROM mikka_workspaces WHERE "userId"=$1 AND id<>$2', [workspace.personalOwnerId, workspaceId])
   ).rows.map(row => row.id)
   if (!owned.length) return
   const verified =
