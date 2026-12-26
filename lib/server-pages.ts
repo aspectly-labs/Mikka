@@ -31,6 +31,12 @@ export function siteLinkKind(url: URL): ServerPageKind | null {
   const section = params.get('section')
   const keys = [...params.keys()]
   if (new Set(keys).size !== keys.length) return null
+  if (path === '/settings' && section === 'billing' && selectedWorkspaceId(params.get('workspace'))) {
+    const topup = params.get('topup')
+    if (keys.length === 3 && (params.get('billing_return') === '1' || topup === 'success' || topup === 'cancelled')) return 'authentication'
+    if (keys.length === 4 && topup === 'success' && params.get('session_id')) return 'authentication'
+    return null
+  }
   if (params.get('app') === 'slack') {
     const result = params.get('installation')
     if (path === '/settings' && isSlackSettingsSection(section) && selectedWorkspaceId(params.get('workspace'))
