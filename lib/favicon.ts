@@ -1,3 +1,7 @@
 export function getFaviconUrl(value: string) {
-  return URL.parse("/favicon.ico", value)?.href ?? null;
+  try {
+    return new URL("/favicon.ico", value).toString();
+  } catch {
+    return null;
+  }
 }
