@@ -75,6 +75,10 @@ test('import and Eve write their work thread in the run transaction', { skip: !d
     const request = new Request(new URL('/api/agent-history/import', process.env.BETTER_AUTH_URL), init)
     return runRequestScope(createRequestScope(request), () => POST(request))
   }
+  for (const payload of ['', '{']) assert.equal((await post(workspaceId, payload)).status, 400)
+  const tooLarge = await post(workspaceId, '界'.repeat(700_000))
+  assert.equal(tooLarge.status, 413)
+  assert.deepEqual(await tooLarge.json(), { error: 'transcriptTooLarge' })
   const imports = await Promise.all([1, 2].map(async () => {
     const response = await post(workspaceId)
     assert.equal(response.status, 200)
