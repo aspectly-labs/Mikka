@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1568,
+  "count": 1567,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -328,7 +328,6 @@
     "export::lib/coordinator-submission.ts::personalSubmissionInput",
     "export::lib/coordinator/bot-instructions.ts::formatBotInstructions",
     "export::lib/coordinator/bot-instructions.ts::readBotCustomInstructions",
-    "export::lib/coordinator/chat-poll.ts::knownVersion",
     "export::lib/coordinator/chat-poll.ts::mergeChat",
     "export::lib/coordinator/chat-poll.ts::METADATA_KEYS_MAX",
     "export::lib/coordinator/chat-poll.ts::metadataEntities",

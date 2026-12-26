@@ -18,7 +18,7 @@ import { ExecutionSettings } from '@/lib/execution-settings'
 import { botModelPreference, resolveBotModelChoice } from '@/lib/bot-model-choice'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { userMessageEvent } from '@/lib/coordinator-events'
-import { botChats, chatVersionState, chatView, citationSources, storedReasoning, type BotChatSummary, type ChatView } from '@/lib/coordinator/store'
+import { chatVersionState, chatView, citationSources, storedReasoning, type ChatView } from '@/lib/coordinator/store'
 import * as chatStore from '@/lib/coordinator/store'
 import { refreshChatMetadata, type UnchangedChat } from '@/lib/coordinator/chat-poll'
 import type { CitationSource } from '@/lib/coordinator/citations'
@@ -227,14 +227,7 @@ export async function coordinatorToolCall(botId: string | null, position: number
     ...(output !== undefined ? { output, ...(call.outputCut ? { outputCut: true as const } : {}) } : {}) }
 }
 
-/** Each bot's latest line and whether it is answering, for the bot list. */
-export async function botChatSummaries(): Promise<Record<string, BotChatSummary>> {
-  const user = await getUser()
-  const context = await loadWorkspaceContext(undefined, user)
-  return botChats({ ...user, [tokenWorkspace]: context.workspace.id })
-}
-
-/** Same owner-wide summaries, including the actual working-state deadline. */
+/** Owner-wide summaries, including the actual working-state deadline. */
 export async function pollBotChatSummaries() {
   return withDatabaseOperation('/actions/coordinator/summaries', readBotChatSummaries)
 }

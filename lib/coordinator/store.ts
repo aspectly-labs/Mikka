@@ -362,7 +362,7 @@ export async function chatUpdate(userId: string, botId: string, continuation?: N
   return chatView(userId, CHAT_FIRST_PAGE, botId)
 }
 
-export interface BotChatSummary {
+interface BotChatSummary {
   unreadCount?: number
   /** The latest reply or message, with cited threads and tasks written as their names; null before the first. */
   line: string | null
