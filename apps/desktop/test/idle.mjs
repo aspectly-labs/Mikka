@@ -101,7 +101,7 @@ try {
     })
   })
   for (const target of [web, page]) {
-    await target.getByRole('region', { name: '聊天消息' }).waitFor({ timeout: 60_000 })
+    await target.getByRole('heading', { name: '今天要处理什么？', exact: true }).waitFor({ timeout: 60_000 })
     await target.locator('[data-slot="composer"] textarea:visible').waitFor({ timeout: 60_000 })
     assert.equal(await target.evaluate(() => document.visibilityState), 'visible')
   }
