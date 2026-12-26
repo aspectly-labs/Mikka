@@ -13,7 +13,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { Pool } from 'pg'
 import { sessionDatabaseURL } from './postgres-connection.mjs'
 import { alreadyApplied, orderMigrations } from './migration-order.mjs'
-import { applyMigration, ENVIRONMENT_SCOPE_LIMITS, planMigration, setLocalLimits } from './migration-steps.mjs'
+import { applyMigration, backfillRunThreads, ENVIRONMENT_SCOPE_LIMITS, planMigration, setLocalLimits } from './migration-steps.mjs'
 import { migrationTargets } from './migration-targets.mjs'
 import { migrationGuard, migrationRequested } from './migration-guard.mjs'
 import { scopeMigrationBeforeCommit, validateScopeMigrationHistory, validateScopeMigrationSources } from './scope-migration-history.mjs'
@@ -138,7 +138,6 @@ try {
     console.log(`migrate: bot environments bound=${moved.bound} created=${moved.created} skipped=${moved.skipped}`)
   }
   if (application && files.includes('20261206190808_thread_first_additive_schema.sql')) {
-    const { backfillRunThreads } = await import('./thread-first-backfill.mjs')
     const result = await backfillRunThreads(application)
     console.log(`migrate: thread-first backfill threadsCreated=${result.threadsCreated} runsLinked=${result.runsLinked}`)
   }
