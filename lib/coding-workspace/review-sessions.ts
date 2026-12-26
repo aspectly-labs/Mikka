@@ -149,6 +149,12 @@ export const reviewSessionTransport = {
   },
 }
 
+const attachedSponsoredMachine = `m."snapshotId"='cloudflare-task-v1' AND m.state IN ('running','paused')`
+const exactSponsoredPlacement = `${attachedSponsoredMachine}
+  AND m."ownerId"=s."ownerId" AND m."workspaceId"=s."workspaceId" AND m."sandboxId"=s."sandboxId"
+  AND m.epoch=s."machineEpoch" AND m."operationId"=s."machineOperationId"
+  AND m."issueId"=s."taskId" AND m."deviceId"=s."deviceId" AND m."repoId"=s."repoId"`
+
 async function closeRevoked(database: Database, rows: StoredLease[]) {
   const groups = new Map<string, StoredLease[]>()
   for (const row of rows) {
@@ -165,16 +171,29 @@ async function closeRevoked(database: Database, rows: StoredLease[]) {
         target.sponsored = {taskId:first.taskId, repositoryKey:first.repositoryKey, operationId:first.reviewOperationId}
       }
       const receipt = await reviewSessionTransport.close(target, ids, new Date(Math.max(...group.map(row => row.expiresAt.getTime()))).toISOString(), first.kind)
-      if (receipt) {
-        await database.query(`UPDATE thread_machines SET state='paused',"runningSince"=NULL,"computeSeconds"="computeSeconds"+
-          CASE WHEN "runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-"runningSince")))::integer END,
-          lifecycle=(lifecycle-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$7::jsonb)),
-          "lifecycleAt"=clock_timestamp() WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND epoch=$5 AND "operationId"=$6`,
-        [first.runId, first.ownerId, first.workspaceId, first.sandboxId, first.machineEpoch, first.machineOperationId, JSON.stringify(receipt.checkpoint ?? null)])
-      }
-      await database.query('DELETE FROM coding_review_sessions WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
-      await database.query('UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),lifecycle=lifecycle-\'reconcileId\'-\'reconcileUntil\' WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3',
-        [first.runId, first.machineEpoch, first.sandboxId])
+      // The exact lease IDs are the durable receipt. Only the transaction
+      // that consumes them may update the machine; a duplicate ACK is a no-op.
+      const stopped = first.provider === 'cloudflare' ? receipt : undefined
+      const lifecycle = "m.lifecycle-'reconcileId'-'reconcileUntil'"
+      const machinePatch = stopped
+        ? `state='paused',"runningSince"=NULL,"computeSeconds"=m."computeSeconds"+
+          CASE WHEN m."runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-m."runningSince")))::integer END,
+          lifecycle=(${lifecycle}-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$3::jsonb))`
+        : `lifecycle=${lifecycle}`
+      // As with revoke/begin, lock the machine before changing its leases.
+      // If the machine no longer exists, the old lease can still be settled.
+      await database.query(`WITH locked AS MATERIALIZED (
+        SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR UPDATE
+      ), settled AS (
+        DELETE FROM coding_review_sessions s WHERE s.id=ANY($2::uuid[]) AND s."revokedAt" IS NOT NULL
+          AND s."runId" IN (SELECT "runId" FROM locked UNION ALL SELECT $1::uuid WHERE NOT EXISTS (SELECT 1 FROM locked))
+        RETURNING s.*
+      ) UPDATE thread_machines m SET ${machinePatch},"lifecycleAt"=clock_timestamp()
+      WHERE m."runId"=$1 AND EXISTS (SELECT 1 FROM settled s WHERE s."runId"=m."runId"
+        AND ((s.provider='e2b' AND m."snapshotId" IS DISTINCT FROM 'cloudflare-task-v1'
+          AND m.epoch=s."machineEpoch" AND m."sandboxId"=s."sandboxId")
+          OR (s.provider='cloudflare' AND ${exactSponsoredPlacement})))`,
+      stopped ? [first.runId, ids, JSON.stringify(stopped.checkpoint ?? null)] : [first.runId, ids])
       closed += group.length
     } catch {
       await database.query('UPDATE coding_review_sessions SET "retryAt"=clock_timestamp()+interval \'15 seconds\' WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
@@ -192,13 +211,21 @@ async function markRevokedRows(database: Database, target: ReviewSessionTarget, 
   const { where, values } = targetWhere(target)
   const { rows } = await database.query<StoredLease>(`WITH affected AS MATERIALIZED (
       SELECT DISTINCT s."runId" FROM coding_review_sessions s WHERE ${where}),
-    locked AS MATERIALIZED (SELECT m."runId" FROM thread_machines m JOIN affected a ON a."runId"=m."runId"
-      ORDER BY m."runId" FOR UPDATE OF m),
-    invalidated AS (UPDATE thread_machines m SET "lifecycleAt"=clock_timestamp(),lifecycle=m.lifecycle-'reconcileId'-'reconcileUntil'
-      WHERE m."runId" IN (SELECT "runId" FROM locked) RETURNING m."runId")
-    UPDATE coding_review_sessions s SET "revokedAt"=COALESCE(s."revokedAt",clock_timestamp()),reason=$${values.length + 1},"retryAt"=clock_timestamp()
-    WHERE (${where}) AND s."runId" IN (SELECT "runId" FROM invalidated UNION ALL SELECT a."runId" FROM affected a
-      WHERE NOT EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=a."runId")) RETURNING s.*`, [...values, reason])
+    locked AS MATERIALIZED (
+      SELECT m."runId",m."ownerId",m."workspaceId",m."sandboxId",m."snapshotId",m.state,
+        m.epoch,m."operationId",m."issueId",m."deviceId",m."repoId"
+      FROM thread_machines m JOIN affected a ON a."runId"=m."runId" ORDER BY m."runId" FOR UPDATE OF m
+    ), fenced AS (
+      UPDATE coding_review_sessions s SET "revokedAt"=COALESCE(s."revokedAt",clock_timestamp()),reason=$${values.length + 1},"retryAt"=clock_timestamp()
+      WHERE (${where}) AND s."runId" IN (SELECT "runId" FROM locked UNION ALL SELECT a."runId" FROM affected a
+        WHERE NOT EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=a."runId")) RETURNING s.*
+    ), invalidated AS (
+      -- The old lease remains due even when it no longer owns this placement.
+      UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),lifecycle=lifecycle-'reconcileId'-'reconcileUntil'
+      WHERE "runId" IN (SELECT m."runId" FROM locked m JOIN fenced s ON s."runId"=m."runId"
+        WHERE (s.provider='e2b' AND m."snapshotId" IS DISTINCT FROM 'cloudflare-task-v1')
+          OR (s.provider='cloudflare' AND ${exactSponsoredPlacement}))
+    ) SELECT * FROM fenced`, [...values, reason])
   return rows
 }
 
