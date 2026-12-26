@@ -170,24 +170,30 @@ test('the official Web client can send its original Eve submission id to a selec
   }, scope: (_, work) => work() })
   const route = fixture(path, 'POST', async request => {
     assert.equal(request.headers.get(key), id)
+    assert.equal(request.headers.get('idempotency-key'), id)
     assert.equal(request.headers.get('cookie'), null)
-    return Response.json({ accepted: id })
+    return Response.json({ accepted: id }, { headers: { 'x-request-id': 'req_demo' } })
   })
   const server = await nodeApplication(createApiHandler([route], () => ({ run: work => work(), finish: () => {} }), transport))
   try {
     const preflight = (route: string, header: string) => fetch(server.origin + '/mikka' + route, { method: 'OPTIONS', headers: {
       origin: officialOrigin, 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization,content-type,' + header,
     } })
-    const accepted = await preflight(path, key)
+    const accepted = await preflight(path, key + ',idempotency-key,x-mikka-api-version')
     assert.equal(accepted.status, 204)
     assert.equal(accepted.headers.get('access-control-allow-origin'), officialOrigin)
     assert.ok(accepted.headers.get('access-control-allow-headers')?.split(', ').includes(key))
     assert.equal(accepted.headers.has('access-control-allow-credentials'), false)
     assert.equal((await preflight(path, 'x-mikka-session-cache')).status, 403)
     assert.equal((await preflight('/api/desktop/rpc', key)).status, 403)
-    const post = (headers: Record<string, string>) => fetch(server.origin + '/mikka' + path, { method: 'POST', headers: { origin: officialOrigin, [key]: id, ...headers } })
+    const post = (headers: Record<string, string>) => fetch(server.origin + '/mikka' + path, {
+      method: 'POST', headers: { origin: officialOrigin, [key]: id, 'idempotency-key': id, 'x-mikka-api-version': '1', ...headers },
+    })
     assert.equal((await post({})).status, 401)
-    assert.deepEqual(await (await post({ authorization })).json(), { accepted: id })
+    const response = await post({ authorization })
+    assert.ok(response.headers.get('access-control-expose-headers')?.split(', ').includes('x-request-id'))
+    assert.equal(response.headers.get('x-request-id'), 'req_demo')
+    assert.deepEqual(await response.json(), { accepted: id })
   } finally { await server.close() }
 })
 
