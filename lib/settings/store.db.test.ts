@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { after, before, mock, test } from 'node:test'
+import { createThread } from '../threads/store'
 import { SETTINGS_REGISTRY } from './registry'
 import { readRuntimeSettings } from './runtime'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
@@ -20,6 +21,7 @@ const owner = `settings-admin-${randomUUID()}`, member = `settings-member-${rand
 const workspaceId = randomUUID(), otherWorkspaceId = randomUUID()
 let currentUser: { id: string; email: string; name: string } | null = null
 let sessionId = 'settings-test-session'
+let db: (typeof import('@/lib/db'))['db']
 let pool: (typeof import('@/lib/db'))['pool']
 let workspacePool: (typeof import('@/lib/workspace-db'))['workspacePool']
 let personal: typeof import('@/app/api/settings/personal/route')
@@ -48,7 +50,7 @@ before(async () => {
       !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
   } })
   mock.module('@/lib/suggestions/sources', { namedExports: { connectedComposioApps: async () => [] } })
-  ;({ pool } = await import('@/lib/db'))
+  ;({ pool, db } = await import('@/lib/db'))
   pool.options.max = 1
   ;({ workspacePool } = await import('@/lib/workspace-db'))
   personal = await import('@/app/api/settings/personal/route')
@@ -448,8 +450,9 @@ dbTest('real thread directory resolves workspace archive defaults, protects open
   const issueId = randomUUID(), agentId = randomUUID(), runId = randomUUID()
   await pool.query('INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,\'archive-test\',\'codex\')', [agentId, member])
   await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$3,'Archive fixture','{"type":"doc"}','doing','normal')`, [issueId, member, workspaceId])
-  await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId",status,prompt,"createdAt","updatedAt","finishedAt")
-    VALUES ($1,$2,$3,$4,$5,'succeeded','Archive fixture',now()-interval '10 days',now()-interval '10 days',now()-interval '10 days')`, [runId, member, workspaceId, issueId, agentId])
+  const thread = await createThread(db, { workspaceId, ownerId: member, issueId })
+  await pool.query(`INSERT INTO agent_runs (thread_id,id,"userId","workspaceId","issueId","agentId",status,prompt,"createdAt","updatedAt","finishedAt")
+    VALUES ($6,$1,$2,$3,$4,$5,'succeeded','Archive fixture',now()-interval '10 days',now()-interval '10 days',now()-interval '10 days')`, [runId, member, workspaceId, issueId, agentId, thread.id])
   const archived = async () => (await conversationDirectory(pool, member, workspaceId, directoryInput.parse({ archived: true }))).items.some(row => row.id === runId)
   try {
     await writeSettings({ userId: owner, workspaceId }, 'workspace', patch({ archiveIdleAfterDays: 7 }))
@@ -489,6 +492,7 @@ dbTest('real thread directory resolves workspace archive defaults, protects open
     assert.equal((await pool.query('SELECT title FROM agent_runs WHERE id=$1', [runId])).rows[0].title, 'Newer rename')
   } finally {
     await pool.query('DELETE FROM agent_runs WHERE id=$1', [runId])
+    await pool.query('DELETE FROM threads WHERE id=$1', [thread.id])
     await pool.query('DELETE FROM issues WHERE id=$1', [issueId])
     await pool.query('DELETE FROM agents WHERE id=$1', [agentId])
   }
@@ -523,8 +527,9 @@ dbTest('a new member changing an unrelated preference still inherits the same ar
   await pool.query('INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$2,true,now(),now())', [userId, `${userId}@example.invalid`])
   await workspacePool.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'member\',\'active\')', [workspaceId, userId, `${userId}@example.invalid`])
   await pool.query('INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,\'Archive default fixture\',\'codex\')', [agentId, userId])
-  await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","agentId",status,prompt,"createdAt","updatedAt","finishedAt")
-    VALUES ($1,$2,$3,$4,'succeeded','Archive fixture',now()-interval '10 days',now()-interval '10 days',now()-interval '10 days')`, [runId, userId, workspaceId, agentId])
+  const thread = await createThread(db, { workspaceId, ownerId: userId })
+  await pool.query(`INSERT INTO agent_runs (thread_id,id,"userId","workspaceId","agentId",status,prompt,"createdAt","updatedAt","finishedAt")
+    VALUES ($5,$1,$2,$3,$4,'succeeded','Archive fixture',now()-interval '10 days',now()-interval '10 days',now()-interval '10 days')`, [runId, userId, workspaceId, agentId, thread.id])
   try {
     await writeSettings({ userId: owner, workspaceId }, 'workspace', patch({ archiveIdleAfterDays: 7 }))
     await savePreferences(userId, { pushFinished: false })
@@ -535,6 +540,7 @@ dbTest('a new member changing an unrelated preference still inherits the same ar
     assert.equal(directory.items.some(row => row.id === runId), true, 'a legacy default from an unrelated patch cannot override workspace inheritance')
   } finally {
     await pool.query('DELETE FROM agent_runs WHERE id=$1', [runId])
+    await pool.query('DELETE FROM threads WHERE id=$1', [thread.id])
     await pool.query('DELETE FROM agents WHERE id=$1', [agentId])
     await workspacePool.query('DELETE FROM mikka_workspace_members WHERE "userId"=$1', [userId])
     await pool.query('DELETE FROM "user" WHERE id=$1', [userId])
@@ -546,10 +552,11 @@ dbTest('a continuation copying a manual title cannot overwrite a later committed
   const { READ_CHAIN_TITLE } = await import('@/lib/thread-title')
   const agentId = randomUUID(), first = randomUUID(), continuation = randomUUID()
   await pool.query('INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,\'Title copy fixture\',\'codex\')', [agentId, member])
-  await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","agentId",status,prompt,title,"titleSource")
-    VALUES ($1,$2,$3,$4,'succeeded','Fixture','Observed title','manual')`, [first, member, workspaceId, agentId])
-  await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","agentId",status,prompt,"continuesRunId")
-    VALUES ($1,$2,$3,$4,'succeeded','Fixture',$5)`, [continuation, member, workspaceId, agentId, first])
+  const thread = await createThread(db, { workspaceId, ownerId: member })
+  await pool.query(`INSERT INTO agent_runs (thread_id,id,"userId","workspaceId","agentId",status,prompt,title,"titleSource")
+    VALUES ($5,$1,$2,$3,$4,'succeeded','Fixture','Observed title','manual')`, [first, member, workspaceId, agentId, thread.id])
+  await pool.query(`INSERT INTO agent_runs (thread_id,id,"userId","workspaceId","agentId",status,prompt,"continuesRunId")
+    VALUES ($6,$1,$2,$3,$4,'succeeded','Fixture',$5)`, [continuation, member, workspaceId, agentId, first, thread.id])
   let interleaved = false
   const atCopy = { query: async (text: string, values?: unknown[]) => {
     const result = await pool.query(text, values)
@@ -566,6 +573,7 @@ dbTest('a continuation copying a manual title cannot overwrite a later committed
       [{ title: 'Newer human title', titleSource: 'manual' }, { title: 'Newer human title', titleSource: 'manual' }])
   } finally {
     await pool.query('DELETE FROM agent_runs WHERE id=ANY($1::uuid[])', [[first, continuation]])
+    await pool.query('DELETE FROM threads WHERE id=$1', [thread.id])
     await pool.query('DELETE FROM agents WHERE id=$1', [agentId])
   }
 })

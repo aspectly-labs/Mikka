@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
 import { agentRuns, issues, threads } from './db/schema'
+import { rootMembersSql } from './threads/history-sql'
 import { admitWorkThread } from './threads/store'
 import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
@@ -22,7 +23,6 @@ import type { FactoryExecutionEnvelope } from './factory/execution-envelope'
 export const SHARE_PREFIX = 'mkt_'
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
-const QUESTION_ORIGIN_SQL = `(CASE WHEN r."questionContinuation"->>'originRunId' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' THEN (r."questionContinuation"->>'originRunId')::uuid END)`
 export const LOCKED_FACTORY_PREDICATE = `(a.stage IN ('review','verify','monitor') OR (t."attemptId"=a.id AND (a.status IN ('pending','running','waiting') OR t.status IN ('pending','running','waiting'))))`
 
 type Run = Record<string, any>
@@ -236,15 +236,10 @@ export async function retargetThreadTaskChain(args: {
   workspaceId: string | null
   previousIssueId: string | null
 }): Promise<boolean> {
-  const moveQuery = new PgDialect().sqlToQuery(sql`WITH RECURSIVE chain AS (
-       SELECT id FROM ${agentRuns}
-       WHERE id=$1 AND "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
-         AND "issueId" IS NOT DISTINCT FROM $6::uuid AND "deletedAt" IS NULL
-       UNION
-       SELECT r.id FROM ${agentRuns} r JOIN chain
-         ON r."continuesRunId"=chain.id OR r."retryOf"=chain.id OR ${sql.raw(QUESTION_ORIGIN_SQL)}=chain.id
-       WHERE r."userId"=$3 AND r."workspaceId" IS NOT DISTINCT FROM $4::uuid
-         AND r."issueId" IS NOT DISTINCT FROM $6::uuid AND r."deletedAt" IS NULL
+  const moveQuery = new PgDialect().sqlToQuery(sql`WITH chain AS (
+       ${sql.raw(rootMembersSql)}
+       WHERE root.id=$1 AND root."userId"=$3 AND root."workspaceId"=$4
+         AND root."issueId" IS NOT DISTINCT FROM $6::uuid AND root."deletedAt" IS NULL
      ), eligible AS (
        SELECT id FROM chain
        WHERE NOT EXISTS (
@@ -253,7 +248,7 @@ export async function retargetThreadTaskChain(args: {
        )
      ), moved AS (
        UPDATE ${agentRuns} SET "issueId"=$2
-       WHERE id IN (SELECT id FROM eligible) AND "userId"=$3 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
+       WHERE id IN (SELECT id FROM eligible) AND "userId"=$3 AND "workspaceId"=$4 AND "deletedAt" IS NULL
        RETURNING id, thread_id
      ), synced_thread AS (
        UPDATE ${threads} SET issue_id=$2, updated_at=now()

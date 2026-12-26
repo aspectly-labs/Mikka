@@ -8,7 +8,7 @@ import { Pool, type PoolClient } from 'pg'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { createFactoryStore } from './store'
-import { createFactoryDispatch as rawDispatch, factoryBinding } from './dispatch'
+import { createFactoryDispatch as rawDispatch, factoryBinding, type FactoryQueueContext } from './dispatch'
 import { createFactoryReconciler as rawReconciler } from './reconcile'
 import { resourceBoundFactoryDispatch, factoryResourceWorkspace } from '../../tests/helpers/factory-resource-boundary'
 import { freezeWorkerDefinition } from '../agent-kit/worker'
@@ -46,10 +46,11 @@ test('Agent repository selection creates an authorized new execution, retaining 
     const authorize = async (userId: string, issueId: string, tx: PoolClient) => (await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issueId, userId])).rowCount === 1
     const store = createFactoryStore(pool, authorize, null, { independent: factoryCheckIndependent })
     const frozen = (prompt: string, readOnly = true) => freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt, parent: null, executionId: null, model: subscription.modelId, subscription, readOnly })
-    const queue = async (tx: PoolClient, owner: string, input: { issueId: string; agentId: string; deviceRepoId: string; note?: string }, _bot: string | null, _context: unknown, _source?: string, selection?: { model?: string; subscriptionBindingId?: string; readOnly?: boolean }) => {
+    const queue = async (tx: PoolClient, owner: string, input: { issueId: string; agentId: string; deviceRepoId: string; note?: string }, _bot: string | null, context: FactoryQueueContext, _source?: string, selection?: { model?: string; subscriptionBindingId?: string; readOnly?: boolean }) => {
       if (selection) assert.deepEqual(selection, { model: subscription.modelId, subscriptionBindingId: subscription.id, readOnly: true })
       const id = randomUUID(), prompt = input.note ?? 'Task names example/correct'
-      await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"agentDefinition") VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8)`, [id, owner, input.issueId, input.agentId, deviceId, input.deviceRepoId, prompt, JSON.stringify(frozen(prompt))])
+      await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"agentDefinition",thread_id,"workspaceId","continuesRunId")
+        SELECT $1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,"workspaceId",$10 FROM issues WHERE id=$3`, [id, owner, input.issueId, input.agentId, deviceId, input.deviceRepoId, prompt, JSON.stringify(frozen(prompt)), context.repositoryThread?.threadId, context.previousRunId])
       return { runId: id }
     }
     // Native provider I/O is outside this database test. The actual host
@@ -67,8 +68,10 @@ test('Agent repository selection creates an authorized new execution, retaining 
       await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"Inspect example/correct"}')`, [sourceEventId, sourceEventId])
       const route = await store.route('owner', { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Explicit request' })
       const queued = await dispatch('owner', { binding: factoryBinding(route.task), agentId, deviceRepoId: repoId })
-      await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='blocked',"sessionId"=$2,"finishedAt"=now(),report=$3 WHERE id=$1`, [queued.runId, randomUUID(), JSON.stringify({ summary: 'Wrong checkout', verify: { status: 'not_run' }, repositorySelection: { repository, reason: 'The task names correct; origin and files identify wrong.', observedRemote: 'https://github.com/example/wrong.git', observedHead: 'a'.repeat(40) } })])
-      return { taskId: route.task.id, runId: queued.runId, issueId }
+      const threadId = randomUUID()
+      await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [threadId, workspaceId, issueId])
+      await pool.query(`UPDATE agent_runs SET thread_id=$4,status='stopped',"stopReason"='blocked',"sessionId"=$2,"finishedAt"=now(),report=$3 WHERE id=$1`, [queued.runId, randomUUID(), JSON.stringify({ summary: 'Wrong checkout', verify: { status: 'not_run' }, repositorySelection: { repository, reason: 'The task names correct; origin and files identify wrong.', observedRemote: 'https://github.com/example/wrong.git', observedHead: 'a'.repeat(40) } }), threadId])
+      return { taskId: route.task.id, runId: queued.runId, issueId, threadId }
     }
     await t.test('switches the current execution once and preserves original repository, report and credential', async () => {
       const f = await fixture()
@@ -79,6 +82,7 @@ test('Agent repository selection creates an authorized new execution, retaining 
       assert.equal(state.attempts.length, 2)
       const next = (await pool.query('SELECT r.*,repo."remoteUrl" FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r.id=$1', [state.attempts[1].runId])).rows[0]
       assert.equal(next.remoteUrl, 'https://github.com/example/correct.git')
+      assert.equal(next.thread_id, f.threadId)
       assert.notEqual(next.deviceRepoId, repoId); assert.equal(next.continuesRunId, f.runId)
       assert.equal(next.agentDefinition.subscription.bindingId, subscription.id)
       assert.equal(next.agentDefinition.model, subscription.modelId); assert.equal(next.agentDefinition.readOnly, true)
@@ -87,6 +91,16 @@ test('Agent repository selection creates an authorized new execution, retaining 
       await sweep.run('owner', f.runId)
       assert.equal((await store.read('owner', f.taskId)).attempts.length, 2, 'completion replay cannot switch again')
       assert.equal((await pool.query('SELECT "remoteUrl" FROM device_repos WHERE id=$1', [repoId])).rows[0].remoteUrl, 'https://github.com/example/wrong.git')
+    })
+    await t.test('an unbound source cannot authorize another checkout or queue a retry', async child => {
+      const f = await fixture()
+      await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [f.runId])
+      const list = child.mock.method(repositorySelectionRuntime, 'list')
+      await sweep.run('owner', f.runId)
+      const state = await store.read('owner', f.taskId)
+      assert.equal(state.task.status, 'blocked')
+      assert.equal(state.attempts.length, 1)
+      assert.equal(list.mock.callCount(), 0)
     })
     await t.test('unauthorized and invalid targets stay blocked without a new execution', async () => {
       for (const repository of ['foreign/private', 'file:///tmp/unauthorized', 'example/wrong']) {
@@ -118,12 +132,14 @@ test('Agent repository selection creates an authorized new execution, retaining 
       const state = await store.read('owner', f.taskId)
       assert.equal(state.task.status, 'cancelled'); assert.equal(state.attempts.length, 1)
     })
-    await t.test('a credential fallback rolls back the entire switch and visibly blocks the task', async () => {
+    for (const drift of ['credential', 'thread', 'continuation']) await t.test(`a changed ${drift} rolls back the entire switch and visibly blocks the task`, async () => {
       const f = await fixture()
       const originalQueue = repositorySelectionRuntime.queueLocal
       repositorySelectionRuntime.queueLocal = async (...args) => {
         const result = await originalQueue(...args)
-        await args[0].query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition" || $2::jsonb WHERE id=$1`, [result.runId, JSON.stringify({ subscription: null, apiKey: { keyId: randomUUID(), model: subscription.modelId } })])
+        if (drift === 'thread') await args[0].query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [result.runId])
+        else if (drift === 'continuation') await args[0].query('UPDATE agent_runs SET "continuesRunId"=NULL WHERE id=$1', [result.runId])
+        else await args[0].query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition" || $2::jsonb WHERE id=$1`, [result.runId, JSON.stringify({ subscription: null, apiKey: { keyId: randomUUID(), model: subscription.modelId } })])
         return result
       }
       try {
@@ -157,9 +173,7 @@ test('Agent repository selection creates an authorized new execution, retaining 
       await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES ($1,'owner',$2,'codex','connected',1,'synthetic-no-credential',$3,'fixture-provider-subject')`, [connectionId, workspaceId, 'a'.repeat(64)])
       await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,'owner',$2,$3,$4,1,'codex_cli',$5)`, [subscription.id, workspaceId, agentId, connectionId, subscription.modelId])
       const f = await fixture('example/correct', workspaceId)
-      const threadId = randomUUID()
-      await pool.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [threadId, workspaceId, f.issueId])
-      await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [f.runId, threadId])
+      const { threadId } = f
       await pool.query(`INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,'owner')`, [f.runId, botId, workspaceId])
       const handoffs: string[] = []
       repositorySelectionRuntime.enqueue = async (_pool, actor, previousRun, nextRun) => {
@@ -173,6 +187,7 @@ test('Agent repository selection creates an authorized new execution, retaining 
       assert.equal(state.task.status, 'running'); assert.equal(state.attempts.length, 2)
       const next = (await pool.query('SELECT r.*,repo."remoteUrl" FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r.id=$1', [state.attempts[1].runId])).rows[0]
       assert.equal(next.thread_id, threadId)
+      assert.equal(next.continuesRunId, f.runId)
       const { readOwnedThread } = await import('../thread-lifecycle-owner')
       const chain = await readOwnedThread(pool, { ownerId: 'owner', workspaceId, runId: threadId })
       assert.deepEqual(chain?.attempts.map(attempt => attempt.runId), [f.runId, next.id])

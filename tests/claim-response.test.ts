@@ -34,7 +34,8 @@ function fixture() {
   const probe = {
     cloud: undefined as { subscription?: unknown } | undefined,
     workspace: { id: workspaceId, kind: 'team', ownerId: 'owner' },
-    run: { id:'run',userId:'member',workspaceId,issueId:'issue',agentId:'agent',deviceId:'device',deviceRepoId:'repo',botId:null,attempt:1,baseBranch:null as string|null,status:'queued',prompt:'private claim instructions',kind:'implement',retryOf:null as string|null,stopReason:null as string|null,stopRequestedAt:null as Date|null,leaseExpiresAt:null as Date|null },
+    rootRunId: 'root-run' as string | null,
+    run: { id:'run',threadId:'work-thread' as string | null,userId:'member',workspaceId,issueId:'issue',agentId:'agent',deviceId:'device',deviceRepoId:'repo',botId:null,attempt:1,baseBranch:null as string|null,status:'queued',prompt:'private claim instructions',kind:'implement',retryOf:null as string|null,stopReason:null as string|null,stopRequestedAt:null as Date|null,leaseExpiresAt:null as Date|null },
     issue: {id:'issue',userId:'owner',workspaceId,ownershipState:'bound',scope:'workspace',linearSyncPolicy:'explicit',linearSyncBlocked:false,content:{type:'doc'}},
     device: {id:'device',ownerId:'member',enabled:true,sessionOpenedAt:new Date() as Date|null,sessionClosedAt:null as Date|null,kind:'local',protocolVersion:DAEMON_PROTOCOL_VERSION,harnesses:[{harness:'codex',installed:true,toolApproval:true}] as {harness:string;installed:boolean;toolApproval:boolean;claudeGoal?:true}[]},
     agent: {id:'agent',userId:'member',deviceId:'device',harness:'codex'},
@@ -395,13 +396,16 @@ test('allowed local and cloud claims send the frozen Environment recipe and sele
 })
 
 test('revoked task access keeps issue_unavailable ahead of policy and claim preparation', async () => {
-  const probe = fixture()
-  probe.memberAllowed = false
-  const response = await claim(probe, ['issue-unavailable'])
-  assert.equal(response.status, 409)
-  assert.deepEqual(await response.json(), { error: 'The task is no longer available to this thread.', code: 'issue_unavailable' })
-  assert.equal(probe.run.status, 'queued')
-  assert.equal(probe.run.leaseExpiresAt, null)
+  for (const bound of [true, false]) {
+    const probe = fixture()
+    probe.memberAllowed = false
+    if (!bound) probe.run.threadId = null
+    const response = await claim(probe, ['issue-unavailable'])
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { error: 'The task is no longer available to this thread.', code: 'issue_unavailable' })
+    assert.equal(probe.run.status, 'queued')
+    assert.equal(probe.run.leaseExpiresAt, null)
+  }
 })
 
 test('a failed local subscription preflight ends the queued claim before policy, leases or credentials', async () => {
@@ -1525,8 +1529,10 @@ test('the final Environment fence refuses changed metadata, removed references a
 })
 
 test('persisted Task and Run ownership reject missing or conflicting scope before any claim preparation', async () => {
-  for (const mismatch of ['pending-task', 'missing-run-workspace', 'foreign-task-workspace', 'frozen-null', 'frozen-workspace', 'claim-workspace'] as const) {
+  for (const mismatch of ['missing-thread', 'missing-root', 'pending-task', 'missing-run-workspace', 'foreign-task-workspace', 'frozen-null', 'frozen-workspace', 'claim-workspace'] as const) {
     const probe = fixture()
+    if (mismatch === 'missing-thread') probe.run.threadId = null
+    if (mismatch === 'missing-root') probe.rootRunId = null
     if (mismatch === 'pending-task') probe.issue.ownershipState = 'pending'
     if (mismatch === 'missing-run-workspace') Object.assign(probe.run, { workspaceId: null })
     if (mismatch === 'foreign-task-workspace') probe.issue.workspaceId = '53100000-0000-4000-8000-000000000003'
@@ -1547,20 +1553,23 @@ test('persisted Task and Run ownership reject missing or conflicting scope befor
   }
 })
 
-test('removing a frozen identity cannot release a grant prepared under its workspace authority', async t => {
+for (const changed of ['frozen identity', 'thread binding'] as const) test(`changing the ${changed} cannot release a grant prepared under the previous authority`, async t => {
   const saved = process.env.WORKSPACE_SECRETS_KEY
   process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString('hex')
   t.after(() => { if (saved === undefined) delete process.env.WORKSPACE_SECRETS_KEY; else process.env.WORKSPACE_SECRETS_KEY = saved })
   const { probe, canary } = protectedFixture()
   probe.credentialCapability = true
   Object.assign(probe.run, { agentDefinition: { harness: 'codex', executionIdentity: localExecutionIdentity(workspaceId) } })
-  probe.beforeToken = async () => { Object.assign(probe.run, { agentDefinition: { harness: 'codex' } }) }
+  probe.beforeToken = async () => {
+    if (changed === 'thread binding') probe.run.threadId = 'other-thread'
+    else Object.assign(probe.run, { agentDefinition: { harness: 'codex' } })
+  }
   const response = await claim(probe, preparedClaim)
   assert.equal(response.status, 409)
   const wire = await response.text()
   for (const value of [canary, 'mikka-egress-v1.', 'fixture-claim-github-token', probe.run.prompt]) assert.equal(wire.includes(value), false)
   assert.deepEqual(probe.secretSnapshotReads, [])
-  assert.deepEqual(probe.membershipReads, [])
+  assert.deepEqual(probe.membershipReads, changed === 'thread binding' ? [[workspaceId, ['member']]] : [])
   assert.deepEqual(probe.locks, ['workspaces', 'workspace_members', 'issues', 'agent_runs'])
   assert.equal(probe.run.status, 'failed')
   assert.equal((probe.run as { failureDetails?: { code: string } }).failureDetails?.code, 'run_access_denied')

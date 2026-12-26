@@ -6,9 +6,9 @@ import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { pool } from '@/lib/db'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
-import { readRunChain } from '@/lib/threads/read'
+import { readThreadRootRunId, readThreadRunIds } from '@/lib/threads/read'
 import { readOwnedThread, THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
-import { RUN_CHAIN_MAX_DEPTH, selectedChainSql, threadHistorySql } from './threads/history-sql'
+import { selectedChainSql, rootMembersSql } from './threads/history-sql'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { runOutsideToken } from '@/lib/tokens/scope'
 import { runListChanged } from '@/lib/live/lists'
@@ -74,17 +74,8 @@ async function ownedRun(user: ApiUser, runId: string, { includeDeleted = false }
   return run
 }
 
-async function rootRunId(user: ApiUser, runId: string): Promise<string | null> {
-  const chain = await readRunChain(pool, user.id, runId)
-  return chain ? String(chain.rootRunId) : null
-}
-
 /** Every run id of the thread rooted at $1 (the root plus all continuations). */
-const CHAIN_SQL = `WITH chain AS (
-  SELECT members.id FROM agent_runs root
-  CROSS JOIN LATERAL (${threadHistorySql} SELECT DISTINCT id FROM history) members
-  WHERE root.id=$1
-)`
+const CHAIN_SQL = `WITH chain AS (${rootMembersSql} WHERE root.id=$1)`
 
 async function transcriptExcerpt(sourceRootId: string, limit = 20, cutoff?: string | null): Promise<string> {
   const { rows } = await pool.query(
@@ -255,7 +246,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
 }): Promise<Run | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, source.id)
+  const root = await readThreadRootRunId(pool, user.id, source.id)
   if (!root) return null
   const relation = input.relation
   const normalizedKey = input.idempotencyKey?.trim() || null
@@ -296,7 +287,7 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
 export async function listThreadChildren(user: ApiUser, runId: string): Promise<Run[] | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, source.id)
+  const root = await readThreadRootRunId(pool, user.id, source.id)
   if (!root) return null
   const { rows } = await pool.query(
     `SELECT id,"threadRelation",kind,status,outcome,title,"sourceMessageId","createdAt","finishedAt" FROM agent_runs WHERE "parentRunId"=$1 AND "deletedAt" IS NULL ORDER BY "createdAt"`, [root])
@@ -307,14 +298,14 @@ export async function listThreadChildren(user: ApiUser, runId: string): Promise<
 export async function createThreadShare(user: ApiUser, runId: string): Promise<{ shareId: string; token: string } | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, source.id)
+  const root = await readThreadRootRunId(pool, user.id, source.id)
   return root ? createThreadShareForRoot(user.id, root) : null
 }
 
 export async function revokeThreadShares(user: ApiUser, runId: string): Promise<number | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, source.id)
+  const root = await readThreadRootRunId(pool, user.id, source.id)
   return root ? revokeThreadSharesForRoot(user.id, root) : null
 }
 
@@ -334,16 +325,15 @@ export async function sharedThread(token: string): Promise<Run | null> {
 export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const chain = await readRunChain(pool, user.id, source.id)
+  const chain = await readThreadRunIds(pool, user.id, source.id)
   if (!chain) return null
-  const root = String(chain.rootRunId)
-  const chainIds = chain.attempts.map(attempt => String(attempt.runId))
+  const root = chain.rootRunId
   const { rows: [rootRow] } = await pool.query<{ id: string; issueId: string | null; workspaceId: string | null; threadRelation: string | null; kind: string; lockedFactoryRun: boolean }>(
     `SELECT r.id,r."issueId",r."workspaceId",r."threadRelation",r.kind,EXISTS (
        SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
        WHERE a."runId"=ANY($3::uuid[]) AND ${LOCKED_FACTORY_PREDICATE}
      ) AS "lockedFactoryRun" FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2 AND r."deletedAt" IS NULL`,
-    [root, user.id, chainIds])
+    [root, user.id, chain.runIds])
   if (!rootRow) return null
   const validated = await validatePatchThreadInput(user.id, rootRow, input, isRunId)
   if (!validated.ok) return validated.result
@@ -369,7 +359,7 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
   const source = await ownedRun(user, runId)
   if (!source) return null
   const client = await pool.connect()
-  let removed: { root: string; depthExceeded: boolean; deleted: boolean } | undefined
+  let removed: { root: string; deleted: boolean } | undefined
   try {
     await client.query('BEGIN')
     if (source.issueId) {
@@ -379,18 +369,18 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
     const { rows: [current] } = await client.query<{ workspaceId: string | null; issueId: string | null }>(
       'SELECT "workspaceId","issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL', [source.id, user.id])
     if (current?.workspaceId === source.workspaceId && current.issueId === source.issueId) {
-      const { rows: [row] } = await client.query<{ root: string; depthExceeded: boolean; deleted: boolean }>(
+      const { rows: [row] } = await client.query<{ root: string; deleted: boolean }>(
         `WITH RECURSIVE ${selectedChainSql()}, target AS (
-           SELECT s.root, EXISTS (SELECT 1 FROM selected WHERE "depthExceeded") AS "depthExceeded"
-           FROM selected s JOIN start ON start."workspaceId"=$4 AND start."issueId" IS NOT DISTINCT FROM $5::uuid
+           SELECT s.root
+           FROM assigned s JOIN start ON start."workspaceId"=$3 AND start."issueId" IS NOT DISTINCT FROM $4::uuid
            WHERE s.id=$1
          ), tombstones AS (
            UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL
-           WHERE id IN (SELECT id FROM selected) AND EXISTS (SELECT 1 FROM target WHERE NOT "depthExceeded")
-             AND "userId"=$2 AND "workspaceId"=$4 AND "issueId" IS NOT DISTINCT FROM $5::uuid AND "deletedAt" IS NULL
+           WHERE id IN (SELECT id FROM assigned) AND EXISTS (SELECT 1 FROM target)
+             AND "userId"=$2 AND "workspaceId"=$3 AND "issueId" IS NOT DISTINCT FROM $4::uuid AND "deletedAt" IS NULL
            RETURNING id
-         ) SELECT root::text,"depthExceeded",EXISTS(SELECT 1 FROM tombstones) AS deleted FROM target`,
-        [source.id, user.id, RUN_CHAIN_MAX_DEPTH, source.workspaceId, source.issueId])
+         ) SELECT root::text,EXISTS(SELECT 1 FROM tombstones) AS deleted FROM target`,
+        [source.id, user.id, source.workspaceId, source.issueId])
       removed = row
     }
     await client.query('COMMIT')
@@ -399,7 +389,6 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
     throw error
   } finally { client.release() }
   if (!removed) return null
-  if (removed.depthExceeded) throw new Error('runChainDepthExceeded')
   await runListChanged(pool, removed.root); await runChanged(pool, removed.root)
   return removed.deleted
 }
@@ -407,13 +396,13 @@ export async function deleteThread(user: ApiUser, runId: string): Promise<boolea
 export async function restoreThread(user: ApiUser, runId: string): Promise<boolean | null> {
   const source = await ownedRun(user, runId, { includeDeleted: true })
   if (!source) return null
-  const chain = await readRunChain(pool, user.id, source.id)
+  const chain = await readThreadRunIds(pool, user.id, source.id)
   if (!chain) return null
   const { rowCount } = await pool.query(
     `UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL
      WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
        AND "deletedAt" > now()-make_interval(days => $4)`,
-    [chain.attempts.map(attempt => attempt.runId), user.id, source.workspaceId, THREAD_RESTORE_DAYS])
+    [chain.runIds, user.id, source.workspaceId, THREAD_RESTORE_DAYS])
   await runListChanged(pool, chain.rootRunId); await runChanged(pool, chain.rootRunId)
   return Boolean(rowCount)
 }
@@ -422,7 +411,7 @@ export async function restoreThread(user: ApiUser, runId: string): Promise<boole
 export async function bindSlackThread(user: ApiUser, runId: string, input: { linkId: string, channelId: string, threadTs: string }): Promise<boolean | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, source.id)
+  const root = await readThreadRootRunId(pool, user.id, source.id)
   if (!root || !isRunId(input.linkId) || !input.channelId || !input.threadTs) return null
   return bindSlackThreadForRoot(user.id, root, input)
 }
@@ -431,7 +420,7 @@ export async function bindSlackThread(user: ApiUser, runId: string, input: { lin
 export async function threadToAutomation(user: ApiUser, runId: string, definition: Record<string, unknown>, idempotencyKey?: string | null): Promise<Record<string, unknown> | null | 'forbidden'> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, source.id)
+  const root = await readThreadRootRunId(pool, user.id, source.id)
   if (!root) return null
   return createThreadAutomationForRoot(user.id, root, source, definition, idempotencyKey)
 }
@@ -440,7 +429,7 @@ export async function threadToAutomation(user: ApiUser, runId: string, definitio
 export async function moveThread(user: ApiUser, runId: string, target: { deviceId: string | 'cloud' }): Promise<boolean | null> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const root = await rootRunId(user, source.id)
+  const root = await readThreadRootRunId(pool, user.id, source.id)
   if (!root) return null
   return moveThreadRoot(user.id, source, root, target, isRunId)
 }

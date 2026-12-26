@@ -311,9 +311,8 @@ async function continueThread(
   }
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
-  const isSideThread = run.threadRelation === 'side'
-  const isForkThread = run.threadRelation === 'fork'
-  if (!isSideThread && !isForkThread && (await latestTaskRun(pool, userId, issueId))?.id !== run.id) throw new ActionFailureError('threadReplaced')
+  const sibling = run.threadRelation === 'fork' || run.threadRelation === 'side' ? run.threadRelation : undefined
+  if (!sibling && (await latestTaskRun(pool, userId, issueId))?.id !== run.id) throw new ActionFailureError('threadReplaced')
   const version = delivery === 'version' ? (await db.execute<{ executionNote: string; plan: boolean }>(
     sql`SELECT v."executionNote", anchor."agentDefinition"#>>'{followUpControl,kind}'='plan' AS plan
      FROM thread_reply_versions v JOIN ${agentRuns} anchor ON anchor.id=v."anchorRunId"
@@ -336,16 +335,20 @@ async function continueThread(
   const result = await dispatchToTask(userId, issueId, {
     note: control?.kind === 'plan' ? control.task : text,
     requireContinuation: Boolean(modelChoice || control?.kind === 'plan' || systemEvent || codexGoal || claudeGoal),
-    ...(isSideThread ? { sideRunId: run.id } : isForkThread ? { forkRunId: run.id } : {}),
-    ...(sourceEventId ? { expectedRunId: run.id } : {}),
+    sibling: sibling && { runId: run.id, relation: sibling },
+    expectedRunId: run.id,
     start: async (previous, note) => {
-      if (previous?.id !== run.id) throw new ActionFailureError('threadReplaced')
+      if (!previous) throw new ActionFailureError('threadReplaced')
       if ((automatic || codexGoal || claudeGoal) && (await readRunChain(pool, userId, chain.rootRunId))?.codexPlanEnabled)
         throw new ActionFailureError('threadPlanChanged')
       const resolvedNote = await withReferenceNote(userId, run.workspaceId, text, version?.executionNote ?? note, isOwnerSource(source))
-      if (isSideThread) {
+      if (sibling === 'side') {
         if (codexGoal) throw new ActionFailureError('threadCannotContinue')
         return queueNextSideRun(userId, run, previous, resolvedNote, sourceEventId, modelChoice, control, Boolean(version))
+      }
+      // Local forks were admitted outside the primary Factory request. Continue through that same admission.
+      if (sibling === 'fork' && !previous.cloud && isOwnerSource(source) && !systemEvent && !control && !codexGoal && !version) {
+        return queueNextRun(userId, run, previous, resolvedNote, undefined, modelChoice, { requestId: sourceEventId ?? crypto.randomUUID() })
       }
       const request = await prepareContinuationRequest(userId, run, issueId, text, isOwnerSource(source), sourceEventId, systemEvent)
       return queueNextRun(userId, run, previous, resolvedNote, request, modelChoice, undefined, control, systemEvent ? sourceEventId : undefined, codexGoal)
@@ -434,11 +437,8 @@ export async function forkThread(userId: string, workspaceId: string, input: { r
   const { readTaskThreadRun, admittedThreadId } = await import('@/lib/thread-dispatch')
   const sourceRun = await readTaskThreadRun(pool, userId, run.id)
   if (!sourceRun) throw new ActionFailureError('runNotFound')
-  const queued = await queueNextRun(userId, run, sourceRun, fork.note, undefined, undefined, parsed.data.requestId, undefined, undefined, undefined, fork.sourceRunId)
+  const queued = await queueNextRun(userId, run, sourceRun, fork.note, undefined, undefined, { requestId: parsed.data.requestId, parentRunId: fork.sourceRunId })
   if ('error' in queued) throw new ActionFailureError(isActionErrorCode(queued.error) ? queued.error : 'runInvalid')
-  // The fork's edge to its source (#2936, #4073): preserves the source thread untouched.
-  await pool.query(`UPDATE agent_runs SET "parentRunId"=$3,"threadRelation"='fork' WHERE id=$1 AND "userId"=$2 AND "parentRunId" IS NULL`,
-    [queued.runId, userId, fork.sourceRunId])
   await recordForkDisplayMessage(userId, queued.runId, parsed.data.requestId, parsed.data.text)
   return { runId: queued.runId, threadId: await admittedThreadId(userId, run.issueId, queued.runId), replacedThreadId: null }
 }

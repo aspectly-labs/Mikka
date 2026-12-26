@@ -27,6 +27,7 @@ import {
 } from "@mikka/protocol/agent-policy";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { admitWorkThread } from "../threads/store";
 import { hasGoalCompletionReceipt } from "../thread-goal-completion";
 import { assertE2eTarget } from "../../tests/helpers/e2e-target.mjs";
 import { createRequestDatabaseScope } from "../db";
@@ -205,10 +206,10 @@ test(
         independent: factoryCheckIndependent,
         gates: factoryCheckGates,
       });
-      const queue: FactoryQueue = async (tx, user, input, botId) => {
+      const queue: FactoryQueue = async (tx, user, input, botId, context) => {
         const id = randomUUID();
         await tx.query(
-          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued','Synthetic queue input, no provider')`,
+          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","continuesRunId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued','Synthetic queue input, no provider')`,
           [
             id,
             user,
@@ -217,6 +218,7 @@ test(
             deviceId,
             input.deviceRepoId,
             botId,
+            context.previousRunId,
           ],
         );
         return { runId: id };
@@ -1921,8 +1923,11 @@ test(
           if (hosted) await db.query('UPDATE device_repos SET "repoPath"=$2 WHERE id=$1',[childRepo,retainedRepository]);
           if (hosted) Object.assign(definition,{taskMachine:{provider:'cloudflare',payer:'mikka',ownerId:'owner',
             taskId:pending.task.issueId,workspaceId:billingWorkspaceId,botId:coordinatorBot,repositoryKey:retainedRepository,requestEventId:randomUUID()}});
-          await db.query("UPDATE agent_runs SET \"deviceId\"=$2,\"deviceRepoId\"=$3,\"agentDefinition\"=$4,status='stopped',\"stopReason\"='asked_human',\"sessionId\"=$5,report=$6 WHERE id=$1",
-            [origin.runId, childDevice, childRepo, JSON.stringify(definition), nativeSession, JSON.stringify({ question: { questionId: randomUUID(), kind: 'decision', question: 'Which acceptance path?', options: ['A', 'B'] } })]);
+          const threadId = await admitWorkThread(drizzle(db), {
+            ownerId: 'owner', workspaceId: billingWorkspaceId, issueId: pending.task.issueId, botId: coordinatorBot, environmentId: null,
+          });
+          await db.query("UPDATE agent_runs SET \"deviceId\"=$2,\"deviceRepoId\"=$3,\"agentDefinition\"=$4,status='stopped',\"stopReason\"='asked_human',\"sessionId\"=$5,report=$6,thread_id=$7 WHERE id=$1",
+            [origin.runId, childDevice, childRepo, JSON.stringify(definition), nativeSession, JSON.stringify({ question: { questionId: randomUUID(), kind: 'decision', question: 'Which acceptance path?', options: ['A', 'B'] } }), threadId]);
           await db.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES($1,$2,$3,\'owner\')', [origin.runId, coordinatorBot, billingWorkspaceId]);
           await db.query('INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","snapshotId","operationId",state,"sandboxId","deviceId","repoId") VALUES($1,$2,\'owner\',$3,$4,\'codex\',$5,$6,$7,$8,$9)',
             [origin.runId, billingWorkspaceId, coordinatorBot, pending.task.issueId, randomUUID(), machineState, sandboxId, childDevice, childRepo]);
@@ -1971,6 +1976,7 @@ test(
           }
           const resumed = await cloudQuestions.answer({ source: 'human', userId: 'owner', sessionId: browserSessionId }, answer);
           const run = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [resumed.continuationRunId])).rows[0];
+          assert.equal(run.thread_id, threadId);
           assert.equal(run.issueId, pending.task.issueId);
           assert.equal(run.botId, coordinatorBot);
           assert.equal(run.deviceId, childDevice);

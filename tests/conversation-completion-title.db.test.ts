@@ -17,12 +17,17 @@ test('the daemon completion writer schedules a first-run title after commit and 
   const device = randomUUID()
   const runs = [randomUUID(), randomUUID()]
   t.after(async () => {
+    await reader.query('DELETE FROM threads WHERE owner_id=$1', [owner])
     await reader.query('DELETE FROM "user" WHERE id=$1', [owner])
     await reader.end()
   })
   await reader.query('INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,\'Completion\',\'local\')', [device, owner])
+  const { createThread } = await import('../lib/threads/store')
+  const { drizzle } = await import('drizzle-orm/node-postgres')
+  const db = drizzle(reader)
   for (const run of runs) {
-    await reader.query('INSERT INTO agent_runs (id,"userId","workspaceId","deviceId","agentId",status,prompt) VALUES ($1,$2,$3,$4,$5,\'running\',\'Repair login\')', [run, owner, workspace.id, device, agent])
+    const thread = await createThread(db, { workspaceId: workspace.id, ownerId: owner })
+    await reader.query('INSERT INTO agent_runs (id,"userId","workspaceId","deviceId","agentId",thread_id,status,prompt) VALUES ($1,$2,$3,$4,$5,$6,\'running\',\'Repair login\')', [run, owner, workspace.id, device, agent, thread.id])
   }
 
   const received: { runId: string; ownerId: string; trigger: string; status: string; finished: boolean }[] = []

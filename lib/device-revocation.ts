@@ -1,5 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { connectForCommitEffects } from './db/commit-effects'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
 import { runControlChanged } from './device-gateway-notify'
@@ -8,7 +9,7 @@ import { reviewSessionsRevoked } from './coding-workspace/review-sessions'
 /** Account-scoped tokens can act as several devices. Stop only runs whose
  * authenticated claim recorded this token, without guessing legacy ownership. */
 export async function revokeDeviceCredential(database: Pick<Pool, 'connect'>, ownerId: string, tokenId: string) {
-  const client = await database.connect()
+  const client = await connectForCommitEffects(database)
   try {
     await client.query('BEGIN')
     await client.query("SET LOCAL lock_timeout='5s'")

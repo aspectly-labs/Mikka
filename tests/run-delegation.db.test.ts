@@ -3,6 +3,7 @@
 // the only run the one-live-per-issue gate may admit beside it. The durable
 // delegation marker, the serial-child rule and the no-grandchild rule are all
 // enforced inside acceptLocalRun under the task's dispatch lock.
+import { ownLiveRuntime } from './support/live-runtime'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -16,6 +17,7 @@ if (connection && !enabled) throw new Error('Run delegation DB tests require a l
 if (process.env.REQUIRE_DB === '1' && !enabled) throw new Error('Run delegation DB tests cannot skip in required CI')
 
 test('acceptLocalRun admits a delegated child only on the parent\'s exact scope and only one at a time', { skip: !enabled, timeout: 90_000 }, async t => {
+  await ownLiveRuntime(t)
   const { pool } = await import('../lib/db')
   const { acceptLocalRun } = await import('../lib/run-admission-store')
   const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')

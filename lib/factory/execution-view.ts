@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns } from '../db/schema'
-import { RUN_CHAIN_MAX_DEPTH, runChainSql } from '../threads/history-sql'
+import { runChainSql } from '../threads/history-sql'
 import { executionRouteSchema, executionRouteForRun, type ExecutionRoute } from './execution-route'
 import type { FactoryStage } from './contract'
 import type { FactoryTask } from './store'
@@ -86,7 +86,7 @@ export interface FactoryExecutionView {
 }
 
 interface ExecutionRow {
-  rootRunId: string | null; persistentThreadId: string | null; depthExceeded: boolean | null
+  rootRunId: string | null; persistentThreadId: string | null
   attemptId: string; stage: FactoryStage; stageStatus: string; position: number
   attemptCreatedAt: Instant; attemptFinishedAt: Instant
   candidateId: string | null; boundRunId: string | null; recordedRoute: unknown; evidence: unknown
@@ -112,8 +112,8 @@ function evidenceArtifacts(evidence: unknown): FactoryExecutionArtifact[] {
   return artifacts
 }
 
-const executionSql = new PgDialect().sqlToQuery(sql`WITH RECURSIVE ${sql.raw(runChainSql('r."issueId"=$3 AND r."userId"=$2', '$4'))}
-    SELECT chain.root AS "rootRunId", chain.thread_id AS "persistentThreadId", chain."depthExceeded",
+const executionSql = new PgDialect().sqlToQuery(sql`WITH RECURSIVE ${sql.raw(runChainSql('r."issueId"=$3 AND r."userId"=$2'))}
+    SELECT chain.root AS "rootRunId", chain.thread_id AS "persistentThreadId",
       a.id AS "attemptId",a.stage,a.status AS "stageStatus",a.position,
       a."createdAt" AS "attemptCreatedAt",a."finishedAt" AS "attemptFinishedAt",
       a."candidateId",a."runId" AS "boundRunId",a.output->'executionRoute' AS "recordedRoute",a.evidence,
@@ -141,7 +141,7 @@ export const readFactoryExecutionView = factoryTaskReader(projectFactoryExecutio
 
 /** Caller has already applied the canonical owner/Bot/source/issue boundary. */
 export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask): Promise<FactoryExecutionView> {
-  const { rows } = await tx.query<ExecutionRow>(executionSql, [task.id, task.userId, task.issueId, RUN_CHAIN_MAX_DEPTH])
+  const { rows } = await tx.query<ExecutionRow>(executionSql, [task.id, task.userId, task.issueId])
   const { hiddenRuns } = await factoryRunVisibility(task.userId, rows)
   const executions: FactoryStageExecution[] = rows.map(row => {
     const runBound = row.boundRunId !== null && row.runId !== null && !hiddenRuns.has(row.boundRunId)
@@ -154,7 +154,6 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
         routeSource = 'derived'
       } catch { route = null }
     }
-    const thread = runBound && !row.depthExceeded ? row : null
     const artifacts = evidenceArtifacts(row.evidence)
     const pull = runBound ? githubPullRequest(row.pullUrl) : null
     if (pull) artifacts.push({ ref: pull, kind: 'pull_request' })
@@ -167,8 +166,8 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
       candidateId: row.candidateId,
       runId: runBound ? row.runId : null,
       runUnavailable: row.boundRunId !== null && !runBound,
-      threadId: thread?.rootRunId ?? null,
-      persistentThreadId: thread?.persistentThreadId ?? null,
+      threadId: runBound ? row.rootRunId : null,
+      persistentThreadId: runBound ? row.persistentThreadId : null,
       route,
       routeSource,
       executor: route?.executor ?? null,

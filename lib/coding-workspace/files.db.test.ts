@@ -167,16 +167,17 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     }
     async function submissionFixture(cloud = false) {
       const f = await fixture(cloud)
-      // A task-less legacy Run has frozen execution scope, but no admission
-      // receipt. A partial synthetic receipt must not bypass normal admission.
-      await pool.query('UPDATE agent_runs SET "agentDefinition"="agentDefinition"-\'repositoryAdmission\' WHERE id=$1', [f.runId])
+      const { rows: [thread] } = await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES(gen_random_uuid(),$1,$2) RETURNING id', [workspaceId, owner])
+      await pool.query(`UPDATE agent_runs SET thread_id=$2,"dispatchKey"='standalone:'||id::text,"dispatchFingerprint"=repeat('a',64),
+        "agentDefinition"=("agentDefinition"-'repositoryAdmission')||jsonb_build_object('projectExecution',$3::jsonb) WHERE id=$1`,
+      [f.runId, thread.id, { workspaceId, repositoryKey: f.repositoryKey }])
       const { auth } = await import('../auth')
       const session = await (await auth.$context).internalAdapter.createSession(owner)
       assert.ok(session)
       const { value: mention } = await exchange(f, signal => createFileMention(pool, pool, actor, f.runId, f.repoId,
         { kind: 'file', path: 'src/example.ts', range: { startLine: 1, endLine: 1 } }, signal))
       const { value: resolved } = await exchange(f, signal => resolveFileMentions(pool, pool, actor, f.runId, f.repoId, [mention.id], signal))
-      return { f, session, resolved, submitActor: { ...actor, sessionId: session.id } }
+      return { f, threadId: thread.id, session, resolved, submitActor: { ...actor, sessionId: session.id } }
     }
     async function factorySubmissionFixture() {
       const base = await submissionFixture()
@@ -190,6 +191,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         await client.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope)
           VALUES($1,$2,$3,'Factory context fixture','{"type":"doc","content":[]}','doing','normal','workspace')`, [issueId, owner, workspaceId])
         await client.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issueId, teamId, workspaceId, owner])
+        await client.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [base.threadId, issueId])
         await client.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=$1', [base.f.runId, issueId])
         await client.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
           VALUES($1::uuid,$2,$3,'user_message',$1::text,$4)`, [sourceEventId, owner, issueId, { text: 'Implement the synthetic Factory task' }])
@@ -829,8 +831,8 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     })
 
     await t.test('context observed on Run A never follows its successor or becomes a message to Run B', async () => {
-      const { f: a, resolved, submitActor } = await submissionFixture(), b = await fixture()
-      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=clock_timestamp()+interval \'1 second\' WHERE id=$1', [b.runId, a.runId])
+      const { f: a, threadId, resolved, submitActor } = await submissionFixture(), b = await fixture()
+      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,thread_id=$3,"createdAt"=clock_timestamp()+interval \'1 second\' WHERE id=$1', [b.runId, a.runId, threadId])
       const input = { runId: a.runId, repoId: a.repoId, text: 'Use the source observed on A', requestId: randomUUID() }
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, input, resolved), errorCode('workspace_version_conflict'))
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, { ...input, runId: b.runId, repoId: b.repoId }, resolved), errorCode('workspace_not_found'))

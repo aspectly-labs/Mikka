@@ -4,9 +4,8 @@
  * `anthropic/claude-opus-5-5` 「Opus 5.5」, `gpt-6-luna` 「GPT-6 Luna」,
  * `deepseek-v4.1-flash` 「DeepSeek V4.1 Flash」.
  *
- * Pure and stable: the hosted overlay's model picker uses it too. The raw id
- * stays the identity everywhere; this only names it. An id it does not
- * recognise comes back cleaned (no provider prefix, no date suffix), never guessed.
+ * The raw id remains the model identity. Unknown names lose only their
+ * provider prefix and date suffix.
  */
 export interface ModelDisplayName {
   /** What a person reads: 「Opus 5.5」. */
@@ -45,9 +44,6 @@ export function modelVendor(id: string): ModelVendor {
 }
 
 const CLAUDE_FAMILIES: Record<string, string> = { fable: 'Fable', opus: 'Opus', sonnet: 'Sonnet', haiku: 'Haiku' }
-/** Display order of the series a picker groups by; any other family follows, then unrecognised ids. */
-const MODEL_FAMILY_ORDER = ['Fable', 'Opus', 'Sonnet', 'Haiku', 'GPT', 'DeepSeek'] as const
-
 const word = (part: string) => /^\d/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)
 const dotted = (version: string) => version.replace(/[-_]/g, '.')
 
@@ -93,18 +89,4 @@ function modelName(id: string): Omit<ModelDisplayName, 'vendor'> {
   }
 
   return { name: clean || id.trim(), family: null, version: null }
-}
-
-/** Rank for grouping by series: known families in MODEL_FAMILY_ORDER, then others, then unrecognised ids. */
-function modelFamilyRank(id: string): number {
-  const { family } = modelDisplayName(id)
-  if (!family) return MODEL_FAMILY_ORDER.length + 1
-  const at = (MODEL_FAMILY_ORDER as readonly string[]).indexOf(family)
-  return at < 0 ? MODEL_FAMILY_ORDER.length : at
-}
-
-/** Groups by series, keeping the given order within each series (a stable sort). */
-export function groupByModelFamily<T>(items: readonly T[], idOf: (item: T) => string): T[] {
-  return items.map((item, at) => ({ item, at, rank: modelFamilyRank(idOf(item)) }))
-    .sort((a, b) => a.rank - b.rank || a.at - b.at).map(({ item }) => item)
 }

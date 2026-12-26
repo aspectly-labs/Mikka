@@ -3,7 +3,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import type { WorkVisibility } from '@mikka/protocol/work-visibility'
-import { agentRuns, bots, issues, coordinatorMessages } from '../db/schema'
+import { agentRuns, bots, issues, coordinatorMessages, threads } from '../db/schema'
 
 type Query = Pick<PoolClient, 'query'>
 type Actor = {userId: string; workspaceId: string}
@@ -62,6 +62,14 @@ export function lockRunsKeptAfterDeletion(q: Query, userId: string, solo: string
         or (r."userId" = ${userId} and r."workspaceId" is not null and not (r."workspaceId" = any(${sql.param(solo)}::uuid[])))
         or r."botId" = any(${sql.param(keptBotIds)}::uuid[])
      order by r.id for update of r`)
+}
+
+// Detach the account before owner-based deletion can cascade into retained work.
+export function releaseRetainedWorkThreads(q: Query, userId: string, runIds: string[]) {
+  return rows(q, sql`UPDATE ${threads} t SET owner_id=NULL, title=NULL
+    FROM ${agentRuns} r WHERE r.id=ANY(${sql.param(runIds)}::uuid[]) AND r.kind<>'group_chat'
+      AND r.thread_id=t.id AND r."workspaceId"=t.workspace_id AND r."userId"=t.owner_id
+      AND t.owner_id=${userId} AND t.kind='work'`)
 }
 
 export function readProjectedBotOutcome<T extends QueryResultRow>(q: Query, scope: {ownerId: string; workspaceId: string; botId: string | null}, input: {sessionId: string; turnId: string}, streamId: string) {

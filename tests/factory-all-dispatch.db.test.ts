@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { ownLiveRuntime } from './support/live-runtime'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
 
@@ -15,6 +16,7 @@ const REPO = 'acme-corp/storefront'
 const codex = [{ harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'gpt-5', model: 'gpt-5', name: 'gpt-5' }] }]
 
 test('a Coordinator dispatch_run goes through the Factory', { skip: !dbUrl, timeout: 180_000 }, async t => {
+  await ownLiveRuntime(t)
   const prior = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   const { overrideDeploymentSwitch } = await import('../lib/deployment-switches')

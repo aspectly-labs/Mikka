@@ -7,7 +7,7 @@ import { Pool } from 'pg'
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { hostedSnapshot } from '../../cloud-computer/sponsored-task'
 import { machineChunkMicroUsd, machineListUsageMicroUsd, machineSkuGeometry, machineSkuListPrice, MACHINE_CHUNK_MS } from '../../cloud-computer/machine-pricing'
-import { dbUrl, seedAgent, seedUser, seedWorkspace } from '../../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBoundBot, seedUser, seedWorkspace } from '../../../tests/support/workspace-admin-db'
 
 type MeterSample =
   | { index: number; provisionedMs: number; activeVcpuMs: number; observedAt: number }
@@ -127,7 +127,8 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
 
-  const { pool } = await import('@/lib/db')
+  const { db, pool } = await import('@/lib/db')
+  const { admitWorkThread } = await import('../../threads/store')
   const { workspacePool } = await import('@/lib/workspace-db')
   t.after(() => Promise.allSettled([pool.end(), workspacePool.end()]))
 
@@ -143,7 +144,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
   const repoId = randomUUID()
   const repoKey = 'v2/github.com/example/eve-factory-billing'
   const remoteUrl = 'https://github.com/example/eve-factory-billing.git'
-  const botId = randomUUID()
+  const botId = await seedBoundBot(fixture, workspaceId, ownerId, { name: 'Factory Bot' })
   const agentId = await seedAgent(fixture, ownerId)
   await fixture.query(
     `INSERT INTO devices (id,"ownerId",name,kind,enabled,harnesses)
@@ -154,11 +155,6 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
     `INSERT INTO device_repos (id,"userId","deviceId","repoPath","remoteUrl","baseBranch")
      VALUES ($1,$2,$3,$4,$5,'main')`,
     [repoId, ownerId, deviceId, repoKey, remoteUrl],
-  )
-  await fixture.query(
-    `INSERT INTO bots (id,"ownerId","workspaceId",name)
-     VALUES ($1,$2,$3,'Factory Bot')`,
-    [botId, ownerId, workspaceId],
   )
 
   const seedFactoryRun = async (options: { metered: boolean }) => {
@@ -207,10 +203,11 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
       undefined,
       workspaceId,
     )
+    const threadId = await admitWorkThread(db, { workspaceId, ownerId, issueId, botId, environmentId: null })
     await fixture.query(
-      `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","workspaceId")
-       VALUES ($1,$2,$3,$4,$5,$6,'queued','execute','main','Fix issue',$7,$8,$9)`,
-      [runId, ownerId, issueId, agentId, deviceId, repoId, botId, JSON.stringify(definition), workspaceId],
+      `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","workspaceId",thread_id)
+       VALUES ($1,$2,$3,$4,$5,$6,'queued','execute','main','Fix issue',$7,$8,$9,$10)`,
+      [runId, ownerId, issueId, agentId, deviceId, repoId, botId, JSON.stringify(definition), workspaceId, threadId],
     )
     await fixture.query(
       `INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)`,

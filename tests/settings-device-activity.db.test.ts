@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
-import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
+import { createThread } from '../lib/threads/store'
 
 let principal: { id: string; workspaceId?: string } | null = null
 mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async () => principal ? {
@@ -11,7 +12,7 @@ mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async () 
 } : null } } } })
 
 test('settings device and contribution HTTP reads preserve owner, tenant and role boundaries on PG17', { skip: !dbUrl }, async t => {
-  const [{ pool }, { workspacePool }, detail, activity] = await Promise.all([
+  const [{ pool, db }, { workspacePool }, detail, activity] = await Promise.all([
     import('../lib/db'), import('../lib/workspace-db'),
     import('../app/api/devices/[deviceId]/detail/route'),
     import('../app/api/workspaces/[workspaceId]/activity/route'),
@@ -23,6 +24,7 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     principal = null
     try {
       await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1::text[])', [fixtureUsers])
+      await pool.query('DELETE FROM threads WHERE owner_id=ANY($1::text[])', [fixtureUsers])
       await pool.query('DELETE FROM agents WHERE "userId"=ANY($1::text[])', [fixtureUsers])
       await pool.query('DELETE FROM devices WHERE "ownerId"=ANY($1::text[])', [fixtureUsers])
       await pool.query('DELETE FROM issue_versions WHERE "userId"=ANY($1::text[])', [fixtureUsers])
@@ -46,8 +48,10 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
   [source, owner])
   const agent = await seedAgent(pool, owner)
   const issue = await seedIssue(pool, owner, workspace.id, { registered: true })
-  const run = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue, status: 'running' })
-  const retry = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
+  const thread = await createThread(db, { workspaceId: workspace.id, ownerId: owner, issueId: issue })
+  const attempt = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue, threadId: thread.id }
+  const run = await seedRun(pool, { ...attempt, status: 'running' })
+  const retry = await seedRun(pool, attempt)
   await pool.query(`UPDATE agent_runs SET "deviceId"=$1,"createdAt"='2026-11-19T12:00:00Z' WHERE id=ANY($2::uuid[])`, [source, [run, retry]])
   await pool.query('UPDATE agent_runs SET "retryOf"=$2 WHERE id=$1', [retry, run])
   await pool.query(`INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt")
@@ -68,7 +72,7 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     VALUES($1,$2,'Runtime','{}',$3,$3)`, [environment, workspace.id, owner])
   await pool.query(`INSERT INTO workspace_project_environments("projectId","workspaceId","environmentId") VALUES($1,$2,$3)`, [directory, workspace.id, environment])
   const foreignAgent = await seedAgent(pool, outsider)
-  const foreignRun = await seedRun(pool, { userId: outsider, agentId: foreignAgent, workspaceId: foreign.id })
+  const foreignRun = await seedWorkRun(pool, { userId: outsider, agentId: foreignAgent, workspaceId: foreign.id })
   await pool.query(`UPDATE agent_runs SET "createdAt"='2026-11-19T12:00:00Z' WHERE id=$1`, [foreignRun])
 
   const deviceContext = (deviceId = source) => ({ params: Promise.resolve({ deviceId }) })
@@ -134,9 +138,9 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     assert.deepEqual(value.threadCosts, { available: false, reason: 'thread_cost_ledger_pending', items: null })
     assert.equal(value.dateSource, 'recorded_events')
     assert.ok(!JSON.stringify(value).includes('https://github.com'))
-    const groupReply = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: null })
+    const groupReply = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: null })
     await pool.query(`UPDATE agent_runs SET kind='group_chat',"createdAt"='2026-11-19T16:00:00Z' WHERE id=$1`, [groupReply])
-    const nextDayRetry = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
+    const nextDayRetry = await seedRun(pool, attempt)
     await pool.query(`UPDATE agent_runs SET "retryOf"=$2,"createdAt"='2026-11-20T12:00:00Z' WHERE id=$1`, [nextDayRetry, run])
     const ownerMetadata = JSON.stringify({ type: 'doc', attrs: { mikka: {
       assignee: { kind: 'member', id: owner, name: 'Owner', image: null }, pullRequests: [] } } })

@@ -6,7 +6,8 @@ import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedBot, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { createThread } from '../threads/store'
+import { dbUrl, seedBot, seedBoundBot, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 
 mock.module(new URL('../coordinator/decide.ts', import.meta.url).href, { namedExports: { invokeDecision: async () => null } })
@@ -14,7 +15,7 @@ mock.module(new URL('../coordinator/decide.ts', import.meta.url).href, { namedEx
 test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspace', { skip: !dbUrl, timeout: 120_000 }, async t => {
   const wakes = await isolateCoordinatorWakes(t)
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
-  const { pool: appPool } = await import('../db')
+  const { pool: appPool, db } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
   const users: string[] = []
   t.after(async () => {
@@ -23,8 +24,10 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     await pool.query('DELETE FROM drive_volumes WHERE "workspaceId" IN (SELECT "workspaceId" FROM mikka_workspace_members WHERE "userId"=ANY($1))', [users])
     await pool.query('DELETE FROM artifacts WHERE "userId"=ANY($1)', [users])
     await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [users])
+    await pool.query('DELETE FROM threads WHERE owner_id=ANY($1)', [users])
     await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [users])
     await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [users])
+    await pool.query('DELETE FROM workspace_environments WHERE "createdBy"=ANY($1)', [users])
     await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [users])
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
@@ -35,17 +38,18 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   users.push(owner, teammate, outsider)
   const team = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: teammate, role: 'member' }])
   const other = await seedWorkspace(pool, outsider, [{ userId: outsider, role: 'admin' }])
-  const ownerBot = await seedBot(pool, team.id, owner), teammateBot = await seedBot(pool, team.id, teammate), outsiderBot = await seedBot(pool, other.id, outsider)
-  const agent = randomUUID(), issue = randomUUID(), thread = randomUUID(), teammateRun = randomUUID(), artifact = randomUUID()
+  const ownerBot = await seedBot(pool, team.id, owner), teammateBot = await seedBoundBot(pool, team.id, teammate), outsiderBot = await seedBot(pool, other.id, outsider)
+  const agent = randomUUID(), issue = randomUUID(), thread = randomUUID(), artifact = randomUUID()
   await pool.query('INSERT INTO agents(id,"userId",harness,name) VALUES($1,$2,\'codex\',\'Interop agent\')', [agent, owner])
   await pool.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority) VALUES($1,$2,$3,'Interop task','{"type":"doc"}','todo','normal')`, [issue, owner, team.id])
-  await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",status,report) VALUES($1,$2,$3,$4,$5,'succeeded',$6)`,
-    [thread, owner, agent, team.id, issue, JSON.stringify({ summary: 'Shipped the parser' })])
+  const owned = await createThread(db, { workspaceId: team.id, ownerId: owner, issueId: issue })
+  await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","issueId",status,report,thread_id) VALUES($1,$2,$3,$4,$5,'succeeded',$6,$7)`,
+    [thread, owner, agent, team.id, issue, JSON.stringify({ summary: 'Shipped the parser' }), owned.id])
   await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES(gen_random_uuid(),$1,1,$2),(gen_random_uuid(),$1,2,$3)', [thread,
     JSON.stringify({ type: 'text-delta', delta: 'Parser ' }), JSON.stringify({ type: 'text-delta', delta: 'done.' })])
   const teammateAgent = randomUUID()
   await pool.query('INSERT INTO agents(id,"userId",harness,name) VALUES($1,$2,\'codex\',\'Teammate agent\')', [teammateAgent, teammate])
-  await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status) VALUES($1,$2,$3,$4,'running')`, [teammateRun, teammate, teammateAgent, team.id])
+  const teammateRun = await seedWorkRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: team.id, status: 'running' })
   await pool.query(`INSERT INTO artifacts(id,"userId","workspaceId","runId","issueId",kind,title,"latestVersion") VALUES($1,$2,$3,$4,$5,'markdown','Design',1)`, [artifact, owner, team.id, thread, issue])
   await pool.query(`INSERT INTO artifact_versions(id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName") VALUES($1,$2,1,'inline','# Design',$3,8,'Owner')`,
     [randomUUID(), artifact, createHash('sha256').update('# Design').digest('hex')])
@@ -82,6 +86,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'read_thread_messages', { runId: thread }), notFound)
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'read_artifact', { artifactId: artifact }), notFound)
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'send_to_thread', { runId: thread, text: 'x', key: 'k2' }), notFound)
+    assert.deepEqual(await runInteropTool(asOutsiderBot, 'list_threads', {}), { threads: [] })
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'list_artifacts', {}), { artifacts: [] })
     assert.deepEqual(await runInteropTool(asOutsiderBot, 'drive_list', { scope: 'thread', scopeId: thread }), notFound)
   })
@@ -260,10 +265,9 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   })
 
   await t.test('continuing an ended thread needs the owner\'s explicit grant; a working thread does not', async () => {
-    const live = randomUUID(), threadId = randomUUID()
-    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status) VALUES($1,$2,$3,$4,'running')`, [live, owner, agent, team.id])
-    await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)', [threadId, team.id, owner])
-    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, live])
+    const live = randomUUID()
+    const { id: threadId } = await createThread(db, { workspaceId: team.id, ownerId: owner })
+    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status,thread_id) VALUES($1,$2,$3,$4,'running',$5)`, [live, owner, agent, team.id, threadId])
     assert.deepEqual(await runInteropTool(asTeammate, 'read_thread_messages', { runId: threadId }), notFound)
     // Shared visibility gives the teammate canSteer on both threads, but no explicit grant.
     await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=ANY($1::uuid[])`, [[live, thread]])
@@ -303,10 +307,37 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const { driveSyncScopes } = await import('./drive')
     const scopes = await driveSyncScopes(await runPrincipal(teammate, teammateRun))
     assert.deepEqual(scopes, [{ scope: 'thread', scopeId: teammateRun, write: true }, { scope: 'workspace', scopeId: team.id, write: true }])
-    const botRun = randomUUID()
-    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",status) VALUES($1,$2,$3,$4,$5,'running')`, [botRun, teammate, teammateAgent, team.id, teammateBot])
+    const botRun = await seedWorkRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: team.id, botId: teammateBot, status: 'running' })
     assert.deepEqual((await driveSyncScopes(await runPrincipal(teammate, botRun))).map(row => row.scope), ['thread', 'bot', 'workspace'])
     await assert.rejects(driveSyncScopes(asTeammateBot), { code: 'interop_invalid_request' })
+  })
+
+  await t.test('list_threads returns one latest attempt with its root ACL and persisted Bot metadata', async () => {
+    const environmentId = (await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [teammateBot])).rows[0].environmentId
+    const work = await createThread(db, { workspaceId: team.id, ownerId: teammate, botId: teammateBot, environmentId, title: 'Bot work' })
+    const root = randomUUID(), latest = randomUUID()
+    const { rows } = await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId","botId",thread_id,status,"createdAt","continuesRunId")
+      VALUES ($1,$3,$4,$5,$6,$7,'succeeded',now(),NULL),($2,$3,$4,$5,$6,$7,'running',now()+interval '1 minute',$1)
+      RETURNING id,"createdAt"`, [root, latest, teammate, teammateAgent, team.id, teammateBot, work.id])
+    const updatedAt = rows.find(row => row.id === latest).createdAt.toISOString()
+    assert.deepEqual(await runInteropTool(asTeammate, 'list_threads', { limit: 1 }), { threads: [{
+      runId: latest, rootRunId: root, threadId: work.id, botId: teammateBot, environmentId, title: work.title,
+      issueId: null, ownedByOwner: true, status: 'running', updatedAt,
+    }] })
+    const { listThreads } = await import('./threads')
+    assert.equal((await listThreads(asTeammate)).filter(row => row.threadId === work.id).length, 1)
+    assert.deepEqual((await listThreads(asTeammateBot, { issueId: issue })).map(row => row.rootRunId), [thread])
+    // A continuation remains the latest attempt even if the root clock ran ahead.
+    await pool.query(`UPDATE agent_runs SET "createdAt"=now()+interval '2 minutes' WHERE id=$1`, [root])
+    const listed = async () => (await listThreads(asTeammate)).filter(row => row.threadId === work.id)
+    assert.deepEqual((await listed()).map(row => [row.runId, row.status]), [[latest, 'running']])
+    await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [latest])
+    const { deleteThread, restoreThread } = await import('../thread-lifecycle-owner')
+    const actor = { ownerId: teammate, workspaceId: team.id, runId: root }
+    assert.ok(await deleteThread(pool, actor))
+    assert.deepEqual(await listed(), [])
+    assert.ok(await restoreThread(pool, actor))
+    assert.deepEqual((await listed()).map(row => row.runId), [latest])
   })
 
   await t.test('/api/v1/grants: only the owner creates; an admin lists and revokes; subjects stay in the tenant', async () => {

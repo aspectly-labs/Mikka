@@ -20,6 +20,7 @@ import { threadQuestionView } from '../lib/issue-threads'
 const OWNER = 'fixture-owner', ISSUE = '41500000-0000-4000-8000-000000000001'
 const ORIGIN = '41500000-0000-4000-8000-000000000002', CHILD = '41500000-0000-4000-8000-000000000003'
 const GENERATION = '41500000-0000-4000-8000-000000000004'
+const THREAD = '41500000-0000-4000-8000-000000000008'
 const FOREIGN = '41500000-0000-4000-8000-000000000007'
 const WORKSPACE = '41500000-0000-4000-8000-000000000005'
 const REPOSITORY = '41500000-0000-4000-8000-000000000006'
@@ -61,9 +62,11 @@ before(async () => {
   stub('../lib/db/index.ts', { pool, db: {
     async execute(query: SQL) {
       const { sql, params } = dialect.sqlToQuery(query)
-      assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."issueId" IS NOT DISTINCT FROM \$3::uuid/)
-      assert.deepEqual(params, [CHILD, OWNER, ISSUE])
-      return { rows: [{ independentCheck: false, subagent: false, codexRepository: false }] }
+      assert.match(sql, /root\.id=\$1 AND root\."userId"=r\."userId"\s+AND root\."workspaceId" IS NOT DISTINCT FROM r\."workspaceId" AND root\."issueId" IS NOT DISTINCT FROM r\."issueId"\s+AND root\.thread_id IS NOT DISTINCT FROM r\.thread_id/)
+      assert.match(sql, /r\.id=\$2 AND r\."userId"=\$3\s+AND r\."issueId" IS NOT DISTINCT FROM \$4::uuid/)
+      assert.deepEqual(params, [ORIGIN, CHILD, OWNER, ISSUE])
+      return { rows: [{ independentCheck: false, subagent: false, kind: 'implement', threadRelation: null,
+        repositoryAvailable: false, harness: 'codex', issueId: ISSUE, stopRequestedAt: null, status: currentStatus }] }
     },
     select: (fields: Record<string, unknown>) => {
       if ('prompt' in fields) return selection([fixtureRun()])
@@ -139,7 +142,16 @@ before(async () => {
     // #1236: the thread actions read the state together with its next answer deadline.
     readThreadQuestionState: async () => ({ states: questionStates(), deadline: null }),
   })
-  stub('../lib/threads/read.ts', { listIssueRunChains: async () => [fixtureChain()], readRunChain: async () => fixtureChain(), readRunChainCheckpoint: () => assert.fail('checkpoint reads outside wake fixture') })
+  stub('../lib/threads/read.ts', {
+    listIssueRunChains: async () => [fixtureChain()], readRunChain: async () => fixtureChain(),
+    readThreadRunIds: async (_pool: unknown, owner: string, run: string) => {
+      assert.equal(owner, OWNER)
+      assert.ok([ORIGIN, CHILD].includes(run))
+      return { rootRunId: ORIGIN, runIds: [ORIGIN, CHILD], threadId: THREAD }
+    },
+    readThreadRootRunId: () => assert.fail('environment reads outside wake fixture'),
+    readRunChainCheckpoint: () => assert.fail('checkpoint reads outside wake fixture'),
+  })
   stub('../lib/run-quota-view.ts', { threadQuotaView: async () => null, threadModelFallbackState: async () => null })
   stub('../lib/factory/questions/wake.ts', {
     questionWakeFailure: async (...args: unknown[]) => { reads.push(args); return wakeFailure },

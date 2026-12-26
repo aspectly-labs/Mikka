@@ -14,6 +14,7 @@ const WS_1 = '11111111-1111-4111-8111-111111111111'
 const MSG_1 = '22222222-2222-4222-8222-222222222222'
 const ATT_1 = '33333333-3333-4333-8333-333333333333'
 const RUN_1 = '44444444-4444-4444-8444-444444444444'
+const RESTRICTED_RUN = '44444444-4444-4444-8444-444444444445'
 const SUG_1 = '55555555-5555-4555-8555-555555555555'
 const PNG_BYTES = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01])
 
@@ -145,9 +146,13 @@ const defaultFakeThreadItems: unknown[] = [
   { kind: 'agent', id: `text:${RUN_1}:a2`, text: 'fourth', at: 4 },
 ]
 let fakeThreadItems: unknown[] = defaultFakeThreadItems
+const readControls = mock.fn(async () => ({ rows: [{
+  kind: 'implement', threadRelation: null, independentCheck: false, subagent: false, harness: 'codex', repositoryAvailable: false,
+}] }))
 mock.module(new URL('../lib/db/index.ts', import.meta.url).href, {
   namedExports: {
     db: {
+      execute: readControls,
       select: () => ({
         from: () => ({
           innerJoin: () => ({
@@ -166,11 +171,12 @@ mock.module(new URL('../lib/context-usage.ts', import.meta.url).href, { namedExp
 mock.module(new URL('../lib/thread-reads.ts', import.meta.url).href, { namedExports: { threadReadReceipts: async () => [] } })
 mock.module(new URL('../lib/agent-runs.ts', import.meta.url).href, {
   namedExports: {
-    readRun: async () => ({ run: { id: RUN_1, agentId: 'a-1', issueId: null, status: 'succeeded', report: null, error: null }, messages: [] }),
+    visibleRuns: async (_user: string, { runIds: [id] }: { runIds: string[] }) => [{ id, agentId: id === RESTRICTED_RUN ? '' : 'a-1', kind: 'implement', issueId: null, status: 'succeeded', report: null, error: null }],
     readRunMessages: async () => [],
   },
 })
-mock.module(new URL('../lib/threads/read.ts', import.meta.url).href, { namedExports: { readRunChain: async () => null, readThreadRunIds: async () => null, readThreadRootRunId: async () => null } })
+mock.module(new URL('../lib/threads/read.ts', import.meta.url).href, { namedExports: { readRunChain: async () => ({ rootRunId: RUN_1, latestRunId: RUN_1, attempts: [{ runId: RUN_1, status: 'succeeded' }] }), readThreadRunIds: async () => null, readThreadRootRunId: async () => null } })
+mock.module(new URL('../lib/thread-delivery-queue.ts', import.meta.url).href, { namedExports: { threadDeliveryView: async () => ({ queued: [] }) } })
 mock.module(new URL('../lib/thread-continue.ts', import.meta.url).href, { namedExports: { sendThreadMessage: async () => ({ runId: RUN_1, continued: false }) } })
 mock.module(new URL('../lib/issue-run-conversation.ts', import.meta.url).href, {
   namedExports: {
@@ -178,11 +184,11 @@ mock.module(new URL('../lib/issue-run-conversation.ts', import.meta.url).href, {
     runIsActive: () => false,
     runIsWorking: () => false,
     runSummaryView: () => ({}),
-    threadItems: async () => fakeThreadItems,
+    threadItems: async (chunks: unknown[]) => chunks.length ? fakeThreadItems : [],
   },
 })
 mock.module(new URL('../lib/mobile-threads.ts', import.meta.url).href, {
-  namedExports: { mobileThread: async () => ({ id: RUN_1, name: 'Test thread', status: 'done' }) },
+  namedExports: { mobileThread: async (_user: string, id: string) => ({ id, name: 'Test thread', status: 'done' }) },
 })
 mock.module(new URL('../lib/run-quota-view.ts', import.meta.url).href, { namedExports: { threadQuotaView: async () => ({ paused: null }) } })
 mock.module(new URL('../lib/live/panels.ts', import.meta.url).href, { namedExports: { threadLiveReferences: async () => [] } })
@@ -418,6 +424,21 @@ test('Gap 2 routes: reactions return updated counts and attachments enforce scop
   assert.equal(attNotFound.status, 404)
 })
 
+test('a restricted thread exposes no owner history, composer or controls', async () => {
+  resetAuth()
+  readControls.mock.resetCalls()
+  const { GET } = await threadRoute
+  const response = await GET(new Request(`https://mikka.test/api/mobile/threads/${RESTRICTED_RUN}`), { params: Promise.resolve({ id: RESTRICTED_RUN }) })
+  assert.equal(response.status, 200)
+  const body = await response.json()
+  assert.equal(body.liveRunId, RESTRICTED_RUN)
+  assert.equal(body.canReply, false)
+  assert.equal(readControls.mock.callCount(), 0)
+  assert.equal(body.composerModel, null)
+  assert.equal(body.delivery, undefined)
+  assert.deepEqual(body.items, [])
+})
+
 test('Gap 3 route: GET /api/mobile/threads/:id supports legacy unpaged reads and cursor pagination', async () => {
   resetAuth()
   const { GET } = await threadRoute
@@ -426,7 +447,8 @@ test('Gap 3 route: GET /api/mobile/threads/:id supports legacy unpaged reads and
   // Unpaged legacy request returns all 4 items.
   const full = await GET(new Request(`https://mikka.test/api/mobile/threads/${RUN_1}`), { params })
   assert.equal(full.status, 200)
-  const fullBody = (await full.json()) as { items: { id: string }[]; hasMore: boolean; historyBefore: string | null; totalItems: number }
+  const fullBody = (await full.json()) as { canReply: boolean; items: { id: string }[]; hasMore: boolean; historyBefore: string | null; totalItems: number }
+  assert.equal(fullBody.canReply, true)
   assert.equal(fullBody.items.length, 4)
   assert.equal(fullBody.hasMore, false)
   assert.equal(fullBody.historyBefore, null)
