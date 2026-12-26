@@ -8,6 +8,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedBoundBot, seedPersonalWorkspace, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
+import { withPoolTransaction } from '../lib/db/pool-transaction'
 import { ThreadInvariantError } from '../lib/threads/invariants'
 import { createBillingDualDatabase } from './support/billing-dual-db'
 import { backfillBotEnvironments } from '../scripts/bot-environment-backfill.mjs'
@@ -66,14 +67,16 @@ test('import and Eve write their work thread in the run transaction', { skip: !d
     provider: 'codex', sessionId: 'historical', sourceId: 'a'.repeat(64), title: 'History with a long title that exceeds six words', projectPath: null,
     createdAt, updatedAt, messageCount: 1, truncated: false, messages: [{ role: 'user', text: 'hello', at: createdAt }],
   })
-  const post = (workspace: string) => {
-    const request = new Request('http://127.0.0.1:3191/api/agent-history/import', {
-      method: 'POST', headers: { authorization: `Bearer ${session.token}`, 'content-type': 'application/json', 'x-mikka-workspace-id': workspace }, body,
-    })
+  const post = (workspace: string, payload: BodyInit = body) => {
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST', headers: { authorization: `Bearer ${session.token}`, 'content-type': 'application/json', 'x-mikka-workspace-id': workspace },
+      body: payload, duplex: 'half',
+    }
+    const request = new Request(new URL('/api/agent-history/import', process.env.BETTER_AUTH_URL), init)
     return runRequestScope(createRequestScope(request), () => POST(request))
   }
-  const responses = await Promise.all([post(workspaceId), post(workspaceId)])
-  const imports = await Promise.all(responses.map(async response => {
+  const imports = await Promise.all([1, 2].map(async () => {
+    const response = await post(workspaceId)
     assert.equal(response.status, 200)
     return response.json()
   }))
@@ -82,6 +85,15 @@ test('import and Eve write their work thread in the run transaction', { skip: !d
   const other = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
   assert.equal((await post(other.id)).status, 403)
   assert.equal((await post(randomUUID())).status, 403)
+  const revoked = await post(other.id, new ReadableStream({
+    async pull(controller) {
+      await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [other.id, userId])
+      controller.enqueue(new TextEncoder().encode(body.replace('a'.repeat(64), 'b'.repeat(64))))
+      controller.close()
+    },
+  }, { highWaterMark: 0 }))
+  assert.equal(revoked.status, 403)
+  assert.deepEqual(await revoked.json(), { error: 'workspaceAccessDenied' })
   const binding = await pool.query('SELECT thread_id,"titleSource" FROM agent_runs WHERE "userId"=$1', [userId])
   assert.deepEqual(binding.rows, [{ thread_id: imports[0].runId, titleSource: 'generated' }])
   const history = await pool.query('SELECT * FROM threads WHERE workspace_id=$1', [workspaceId])
@@ -93,42 +105,34 @@ test('import and Eve write their work thread in the run transaction', { skip: !d
   })
 
   const { ensureBotTaskRuntime } = await import('../lib/computer/task-runtime')
+  const { cloudTaskIdentity } = await import('../lib/computer/cloud-task-target')
   const { queueEveFactoryStageRun } = await import('../lib/eve/factory/adapter')
   const botId = await seedBoundBot(pool, workspaceId, userId)
   const issueId = await seedIssue(pool, userId, workspaceId)
   const [{ agentId, repoId: deviceRepoId }] = await ensureBotTaskRuntime(pool, { userId, workspaceId }, botId)
   await pool.query(`UPDATE device_repos SET "repoPath"='v2/github.com/example/test',"remoteUrl"='https://github.com/example/test.git' WHERE id=$1`, [deviceRepoId])
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN')
-    const taskId = randomUUID(), sourceEventId = randomUUID(), attemptId = randomUUID(), secondAttemptId = randomUUID()
+  const taskId = randomUUID(), sourceEventId = randomUUID(), attemptId = randomUUID(), secondAttemptId = randomUUID()
+  await withPoolTransaction(pool, async tx => {
     await tx.query(`INSERT INTO factory_tasks (id,"userId","issueId","botId","sourceEventId",route,stage,status,"attemptId",reason)
-      VALUES ($1,$2,$3,$4,$5,'{"eveFactory":{"provider":"openrouter"}}','spec','pending',$6,'test')`, [taskId,userId,issueId,botId,sourceEventId,attemptId])
+      VALUES ($1,$2,$3,$4,$5,'{"eveFactory":{"provider":"openrouter"}}','spec','pending',$6,'test')`, [taskId, userId, issueId, botId, sourceEventId, attemptId])
     await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason)
       VALUES ($1,$2,'spec',1,1,'pending','test'),($3,$2,'spec',2,2,'pending','test')`, [attemptId, taskId, secondAttemptId])
-    await tx.query('COMMIT')
-    const input = { issueId, agentId, deviceRepoId }
-    const dispatch = async () => {
-      const client = await pool.connect()
-      try {
-        await client.query('BEGIN')
-        const result = await queueEveFactoryStageRun(client, userId, input, botId, { attemptId, sourceEventId })
-        await client.query('COMMIT')
-        return result
-      } catch (error) {
-        await client.query('ROLLBACK')
-        throw error
-      } finally { client.release() }
-    }
-    const outcomes = await Promise.allSettled([dispatch(), dispatch()])
-    const root = outcomes.find(row => row.status === 'fulfilled')?.value
-    assert.ok(root)
-    assert.equal(outcomes.find(row => row.status === 'rejected')?.reason.code, 'eveFactoryRouteMismatch')
+  })
+  const input = { issueId, agentId, deviceRepoId }
+  const outcomes = await Promise.allSettled([1, 2].map(() => withPoolTransaction(pool, tx =>
+    queueEveFactoryStageRun(tx, userId, input, botId, { attemptId, sourceEventId }))))
+  const root = outcomes.find(row => row.status === 'fulfilled')?.value
+  assert.ok(root)
+  assert.equal(root.runId, cloudTaskIdentity(userId, `factory:${attemptId}`).runId)
+  assert.equal(outcomes.find(row => row.status === 'rejected')?.reason.code, 'eveFactoryRouteMismatch')
+  const tx = await pool.connect()
+  try {
     await tx.query('BEGIN')
     await assert.rejects(queueEveFactoryStageRun(tx, userId, input, botId, { attemptId: secondAttemptId, sourceEventId, previousRunId: imports[0].runId }), { code: 'eveFactoryRouteMismatch' })
     const next = await queueEveFactoryStageRun(tx, userId, input, botId, { attemptId: secondAttemptId, sourceEventId, previousRunId: root.runId })
     const runs = await tx.query(`SELECT r.id FROM agent_runs r JOIN threads t ON t.id=r.thread_id JOIN bots b ON t.bot_id=b.id
-      WHERE t.owner_id=$1 AND t.workspace_id=$2 AND t.issue_id=$3 AND b.id=$4 AND t.environment_id=b."environmentId"`, [userId,workspaceId,issueId,botId])
+      JOIN thread_machines m ON m."runId"=r.id AND m."repoId"=r."deviceRepoId" AND m."deviceId"=r."deviceId"
+      WHERE t.owner_id=$1 AND t.workspace_id=$2 AND t.issue_id=$3 AND b.id=$4 AND t.environment_id=b."environmentId"`, [userId, workspaceId, issueId, botId])
     assert.deepEqual(runs.rows.map(row => row.id).sort(), [root.runId, next.runId].sort())
     assert.equal((await tx.query('SELECT id FROM threads WHERE issue_id=$1', [issueId])).rowCount, 1)
   } finally { await tx.query('ROLLBACK'); tx.release() }

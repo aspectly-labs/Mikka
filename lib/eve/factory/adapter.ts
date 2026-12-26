@@ -1,5 +1,5 @@
 import 'server-only'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -8,7 +8,7 @@ import { admitWorkThread } from '../../threads/store'
 import { FactoryError, type FactoryStage } from '../../factory/contract'
 import { defaultFactoryDispatchAdapters, type FactoryDispatchAdapters, type FactoryQueue } from '../../factory/dispatch'
 import { queueFactoryTask } from '../../factory/task-dispatch'
-import { cloudTaskTarget } from '../../computer/cloud-task-target'
+import { cloudTaskIdentity, cloudTaskTarget } from '../../computer/cloud-task-target'
 import { runPromptParts } from '../../run-prompt'
 import { tiptapToText } from '../../tiptap-text'
 import { freezeWorkerDefinition, type WorkerDefinitionSnapshot } from '../../agent-kit/worker'
@@ -65,12 +65,6 @@ function stageDispatchRole(stage: FactoryStage): EveFactoryDispatchRole | null {
     case 'verify': return 'reviewer'
     default: return null
   }
-}
-
-/** Deterministic run id, identical to queueCloudRun's `factory:` idempotency. */
-function eveRunId(userId: string, attemptId: string) {
-  const digest = createHash('sha256').update(JSON.stringify([userId, `factory:${attemptId}`])).digest('hex')
-  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
 }
 
 /**
@@ -149,7 +143,7 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     baseBranch: push?.publication.baseBranch ?? baseBranch,
   })
   const { prompt, taskLength } = runPromptParts(issue.title, tiptapToText(issue.content as never), instructions, input.note)
-  const runId = eveRunId(userId, context.attemptId)
+  const { runId } = cloudTaskIdentity(userId, `factory:${context.attemptId}`)
   const runBotId = task.botId
   const placeholder = {
     executor: EVE_FACTORY_EXECUTOR, role, provider: descriptor.id,
