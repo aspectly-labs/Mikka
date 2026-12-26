@@ -104,7 +104,7 @@ adding or duplicating regression suites.
 
 The [native iOS client](../../docs/design/mobile.md) lives in the private
 `mikka-hosted-ui` repository (`mobile-next/apps/mobile/`). Its build and OTA
-workflows are manually disabled during the current pause. Legacy 1.x `apps/mobile/**`,
+workflows are manually disabled for the archived client. Legacy 1.x `apps/mobile/**`,
 `mobile-update.yml`, `mobile-native.yml`, and `mobile-screenshots.yml` were
 deleted on 2026-11-25.
 
@@ -213,9 +213,9 @@ product regression. Main pushes and merge groups continue normal full coverage.
   their existing dispatch and authorization conditions. The unified
   protected Cloudflare publisher continues to own main image builds.
 
-## Native iOS release workflows during the pause
+## Archived native iOS release workflows
 
-GitHub Actions has both native workflows manually disabled for the current phase. Their definitions and admission checks are retained for [resumption](../../docs/design/decisions/2026-12-04-1748-archive-native-ios.md).
+GitHub Actions has both native workflows manually disabled. Their definitions and admission checks document the [archived client](../../docs/design/mobile.md).
 
 - `mobile-next-ios.yml` (dispatch only, from main) builds the iOS app from
   `mikka-hosted-ui` `mobile-next` at an exact `overlay_sha` that is already on its `main`, on the `xcode-27` runner (iOS 27 SDK), signs it
@@ -232,11 +232,8 @@ GitHub Actions has both native workflows manually disabled for the current phase
   channel→branch mapping before publishing explicitly to that dedicated branch (never `production`), keeps
   private logs in `$RUNNER_TEMP`, and reports only public-safe update metadata (update group ID, runtime
   version, channel, branch, and resolved `mikka-hosted-ui` SHA).
-  It has three phases: `stage` (default) publishes only to the `next-staging` branch and uploads a stage
-  receipt; `publish` (a promoter) goes straight to `next` and needs private `mobileProduction: true`; `promote` lets a
-  promoter republish a promoter's successful stage run's update group to `next`. While mobile OTA is paused
-  (`mobileProduction: false`), only `stage` then a promoter's `promote` reach users
-  ([promotion switch](../../docs/operations/build-source-of-truth.md#mobile-ota-while-paused)).
+  The [archived OTA procedure](../../docs/operations/build-source-of-truth.md#archived-mobile-ota)
+  covered staging, direct publication and promotion. All three are disabled.
 
 ## Cloud worker template release
 
