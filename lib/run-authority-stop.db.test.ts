@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { isE2eTarget } from '../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../tests/support/live-runtime'
 import { seedFixtureWorkspace } from '../tests/helpers/task-workspace'
 import { seedAgent, seedRun } from '../tests/support/workspace-admin-db'
 
@@ -15,6 +16,7 @@ if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=
 const dbTest = databaseUrl ? test : test.skip
 
 dbTest('a change that takes a run\'s authority away stops it at once and leaves authorized runs alone', async t => {
+  await ownLiveRuntime(t)
   const [{ createRequestDatabaseScope, pool }, lifecycle, { stopRunsWithoutAuthority }, { deviceWork }] = await Promise.all([
     import('./db'), import('./bot-lifecycle'), import('./run-authority-stop'), import('./device-link')])
   const scope = createRequestDatabaseScope(databaseUrl!)

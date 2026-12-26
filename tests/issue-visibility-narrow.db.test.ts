@@ -115,6 +115,7 @@ test('bounded task reads retain the full predicate and exact team link checks', 
     assert.deepEqual(await visibleWith(member, [issue.foreign], true), [], 'another workspace\'s task stays hidden')
     assert.deepEqual(await permittedTeamIssueIds(member, []), new Set(), 'no tasks asked about reads nothing')
     assert.deepEqual(await permittedTeamIssueIds(member, [issue.shared, issue.foreign]), new Set([issue.shared]))
+    assert.deepEqual(await permittedTeamIssueIds(member, [issue.shared.toUpperCase(), issue.foreign.toUpperCase()]), new Set([issue.shared.toUpperCase()]), 'UUID spelling does not change link membership')
 
     await pool.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [workspace, removed])
     assert.deepEqual(await visibleWith(removed, allIssues, true), [], 'a removed member sees nothing at once')

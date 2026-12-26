@@ -33,7 +33,10 @@ export async function permittedTeamIssueIds(userId: string, issueIds: string[]) 
   const rows = await workspaceDb.select({ id: links.issueId, member: sql<boolean>`${members.userId} is not null` }).from(links)
     .leftJoin(members, linkMembership(userId)).where(inArray(links.issueId, issueIds))
   const access = new Map(rows.map(row => [row.id, row.member]))
-  return new Set(issueIds.filter(id => isIssueTeamAccessAllowed({ linked: access.has(id), allowed: access.get(id) === true })))
+  return new Set(issueIds.filter(id => {
+    const member = access.get(id.toLowerCase())
+    return isIssueTeamAccessAllowed({ linked: member !== undefined, allowed: member === true })
+  }))
 }
 
 export async function issueTeamAccess(issueId: string, userId: string) {
