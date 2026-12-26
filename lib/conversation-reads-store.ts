@@ -57,11 +57,7 @@ export function requestHost(forwardedHost: string | null, host: string | null): 
 export function originAllowed(origin: string | null, host: string | null): boolean {
   if (!origin) return true
   if (!host) return false
-  try {
-    return new URL(origin).host === host
-  } catch {
-    return false
-  }
+  return URL.parse(origin)?.host === host
 }
 
 /** Resolves a messageId (uuid or position string) to a persisted message in the owner's conversation. */

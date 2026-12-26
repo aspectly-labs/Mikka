@@ -18,8 +18,6 @@ import {
   LOCALHOST_HOSTNAME,
   LOOPBACK_HOSTS,
   LOOPBACK_IPV4,
-  LOOPBACK_IPV6,
-  LOOPBACK_IPV6_BRACKETED,
   SANDBOX_RUNTIME_VERSION_URL,
   SANDBOX_VNC_PROBE_URL,
   loopbackUrl,
@@ -42,14 +40,7 @@ export {
 
 const LOOPBACK_HOST_SET: ReadonlySet<string> = new Set<string>(LOOPBACK_HOSTS)
 
-const httpOriginSchema = z.url().refine(value => {
-  try {
-    const parsed = new URL(value)
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
-  } catch {
-    return false
-  }
-}, 'must be a valid http(s) origin URL')
+const httpOriginSchema = z.url({ protocol: /^(?:http|https)$/, error: 'must be a valid http(s) origin URL' })
 
 const LOCALHOST_SUBDOMAIN_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.localhost$/
 const MAX_HOSTNAME_LENGTH = 253
@@ -70,14 +61,8 @@ export function isLoopbackHost(hostname: string, options: { allowSubdomain?: boo
 
 /** True when `origin` is `http://<loopback>[:port]` (never arbitrary hosts). */
 export function isLoopbackHttpOrigin(origin: string): boolean {
-  try {
-    const url = new URL(origin)
-    return url.protocol === 'http:'
-      && (url.hostname === LOCALHOST_HOSTNAME || url.hostname === LOOPBACK_IPV4 || url.hostname === LOOPBACK_IPV6_BRACKETED || url.hostname === LOOPBACK_IPV6)
-      && url.origin === origin
-  } catch {
-    return false
-  }
+  const url = URL.parse(origin)
+  return url?.protocol === 'http:' && isLoopbackHost(url.hostname) && url.origin === origin
 }
 
 /** Normalizes any valid http(s) URL string to its `.origin` after Zod validation. */
@@ -132,8 +117,7 @@ export function httpTracePeer(rawOrigin: string | URL, env: EnvMap = runtimeEnv(
       ['eve', resolveEveProxyOrigin(env)], ['cloud', env.MIKKA_CLOUD_URL], ['litellm', env.MIKKA_LITELLM_URL],
     ]
     for (const [peer, value] of configured) {
-      if (!value) continue
-      try { if (new URL(value).origin === origin) return peer } catch { /* invalid configuration is not a telemetry label */ }
+      if (value && URL.parse(value)?.origin === origin) return peer
     }
   } catch { /* an unfamiliar transport origin remains private */ }
   return 'other'

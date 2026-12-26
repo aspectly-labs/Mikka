@@ -67,11 +67,9 @@ Apply the same boundary-vs-internal split uniformly across all major subsystems:
 
 ## 5. No Metric-Gaming / Net-Negative Subtraction Law
 
-Mechanical gates exist to shrink real complexity, never to reward metric theater. Every refactor, cleanup, or feature PR MUST obey three anti-gaming rules:
-
-- **No LOC-inflating file slicing:** Never split a monolith into thin trampoline re-export files or pass-through wrappers that satisfy the 450-line per-file cap while increasing `totalProductionLines`. Before slicing any module, delete dead exports, dead branches, and speculative defensive boilerplate first.
-- **No `// boundary-fallback:` comment-padding or discarded `Promise.allSettled(...)` evasion:** Never satisfy `silentCatches` by slapping `// boundary-fallback:` onto speculative `catch` blocks or by hiding rejections inside discarded `await Promise.allSettled([...])` / `void Promise.allSettled([...])` statements. Both `boundaryFallbacks` and `discardedAllSettled` are shrink-only ratchet maps across `lib/` and `app/`; any new occurrence fails CI. Handle/propagate errors, inspect rejected settlements, log structured coded failures, or delete the unnecessary catch instead.
-- **Net-negative subtraction on cleanup PRs:** Anti-bloat, dead-code, and defensive-cleanup PRs MUST reduce `totalProductionLines` (reported on every `pnpm check:anti-bloat` CLI and `--json` run against the baseline `summary.totalProductionLines`, which cannot be deleted or forged once adopted) and delete unreachable code rather than hiding it behind shims or extra layers.
+- **Delete first.** Remove dead callers and obsolete branches before moving code. Keep the 450-line cap without adding pass-through modules.
+- **Preserve failure contracts.** Treat `silentCatches` as a review list. Use `URL.parse` for nullable URLs. Leave a necessary boundary catch alone if changing it only adds logging, a wrapper or a `// boundary-fallback:` comment. Verify partial failures and cleanup order before replacing `Promise.allSettled`.
+- **Keep cleanup focused.** Separate observability and architecture changes from [small cleanup PRs](https://google.github.io/eng-practices/review/developer/small-cls.html). Confirm `totalProductionLines` falls with `pnpm check:anti-bloat` and review `git diff --numstat origin/main...HEAD` for growth hidden by unrelated deletions.
 
 ---
 
