@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { commandSchema, digest, ImprovementError, type Feedback } from './contract'
 import { SCORER, SCORER_DIGEST, score } from './scorer'
 import { createGenerationRequest, failureQuality, type FailureQualityProvider, SKILL_PATH, BASELINE } from './regression'
@@ -33,9 +34,7 @@ async function runWithOwnedRun<T>(
   work: (tx: PoolClient, run: Run, bucket: string) => Promise<T>,
 ) {
   if (!userId || !commandSchema.options[1].shape.runId.safeParse(runId).success) throw new ImprovementError('notFound')
-  const tx = await deps.pool.connect()
-  try {
-    await tx.query('BEGIN')
+  return withPoolTransaction(deps.pool, async tx => {
     const { rows: [source] } = await tx.query('SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])
     if (!source?.issueId) throw new ImprovementError('notFound')
     await tx.query('SELECT id FROM issues WHERE id=$1 FOR SHARE', [source.issueId])
@@ -56,13 +55,8 @@ async function runWithOwnedRun<T>(
       scorer: SCORER_DIGEST, skill: SKILL_PATH, baseline: digest(BASELINE),
       ...(provenance.skillUsage === 'assigned' ? { assignedArtifact: provenance.skillArtifact } : {}),
     })
-    const result = await work(tx, run, bucket)
-    await tx.query('COMMIT')
-    return result
-  } catch (error) {
-    await tx.query('ROLLBACK')
-    throw error
-  } finally { tx.release() }
+    return work(tx, run, bucket)
+  })
 }
 
 async function ensureScorer(tx: PoolClient) {
