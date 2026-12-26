@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { publishLiveTargets } from './publish'
+import { liveIdKey, publishLiveTargets } from './publish'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import type { LiveScope } from './scope'
 
@@ -69,5 +69,5 @@ export const botGroupChatsChanged = (executor: object, botId: string) => publish
 
 /** A reaction was set or cleared: the group chats holding these messages re-read (a bot chat's are its owner's own). */
 export const groupMessagesChanged = (executor: object, messageIds: readonly string[]) =>
-  publishLiveTargets(executor, `group-chat:messages:${[...messageIds].sort().join(',')}`, async (database, workspace) =>
+  publishLiveTargets(executor, `group-chat:messages:${liveIdKey(messageIds)}`, async (database, workspace) =>
     (await Promise.all((await messageGroups(database, messageIds)).map(id => groupChatTargets(database, workspace, id)))).flat())
