@@ -1,9 +1,8 @@
 import type { PoolClient } from 'pg'
-import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
+import { publishLiveTargets } from './publish'
 import { readIssueMetadata } from '../issue-metadata'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
-import { liveGatewayConfig, type LiveScope } from './scope'
+import type { LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
 type Target = { scope: LiveScope; events: LiveInvalidation[] }
@@ -43,25 +42,8 @@ export async function issueRelationTargets(database: Database, workspaceDatabase
   return issueAudienceTargets(database, workspaceDatabase, affected, 'issue_relations')
 }
 
-async function changed(executor: object, key: string, resolve: (database: Database, workspaceDatabase: Database) => Promise<Target[]>) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterDatabaseCommit(executor, `issue-detail:${key}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const sends: Promise<void>[] = []
-      // One request carries at most 16 keys (@mikka/protocol/live).
-      for (const target of await resolve(pool, workspacePool)) for (let start = 0; start < target.events.length; start += 16) {
-        sends.push(sendLiveInvalidations(target.scope, target.events.slice(start, start + 16)))
-      }
-      await Promise.all(sends)
-    })
-  }))
-}
-
 /** A member was added to or removed from the issue. */
-export const issueMembersChanged = (executor: object, issueId: string) => changed(executor, `members:${issueId}`, (database, workspace) => issueMemberTargets(database, workspace, issueId))
+export const issueMembersChanged = (executor: object, issueId: string) => publishLiveTargets(executor, `issue-detail:members:${issueId}`, (database, workspace) => issueMemberTargets(database, workspace, issueId))
 /** These tasks' relations, title, status, priority or deletion changed. Pass a
  * task an edit disconnected too: after COMMIT its metadata no longer names it. */
-export const issueRelationsChanged = (executor: object, issueIds: readonly string[]) => changed(executor, `relations:${[...new Set(issueIds)].sort().join(',')}`, (database, workspace) => issueRelationTargets(database, workspace, issueIds))
+export const issueRelationsChanged = (executor: object, issueIds: readonly string[]) => publishLiveTargets(executor, `issue-detail:relations:${[...new Set(issueIds)].sort().join(',')}`, (database, workspace) => issueRelationTargets(database, workspace, issueIds))
