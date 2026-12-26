@@ -2306,7 +2306,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "aff5c23c42151f240605518dbaf63173178d669aa43d7de7bccfa32dcc12e19f"
+      "sourceHash": "ae20cc95f5107bb7000ba39cd7d2f0406dc2ea16d1f2fde1bab16c13cfcb0478"
     },
     {
       "path": "/mikka/api/mobile/threads/[id]/artifacts",
@@ -4322,7 +4322,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "f55c7b0b7f94aad0570da16c12bbd7d2b0d4477fda02b3670d8d6ff69c1465ec"
+      "sourceHash": "bfb860dce3b30aaaff19a4936724131948dd7de2ad9746496d961bc0402f3b2a"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",
