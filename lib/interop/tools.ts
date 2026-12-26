@@ -36,13 +36,20 @@ export async function runInteropTool(principal: InteropPrincipal, name: InteropT
   try {
     switch (name) {
       case 'list_threads': return { threads: await listThreads(principal, input(name)) }
-      case 'read_thread_messages': return await readThreadMessages(principal, input(name).runId)
-      case 'read_run_diff': return await readRunDiff(principal, input(name).runId)
+      case 'read_thread_messages':
+      case 'read_run_diff': {
+        const { threadId, runId } = input(name)
+        const read = name === 'read_thread_messages' ? readThreadMessages : readRunDiff
+        return await read(principal, threadId ?? runId!)
+      }
       case 'list_artifacts': return { artifacts: await listInteropArtifacts(principal, input(name)) }
       case 'read_artifact': { const { artifactId, version } = input(name); return { ...await readInteropArtifact(principal, artifactId, version) } }
       case 'list_bots': input(name); return { bots: await listInteropBots(principal) }
       case 'read_bot_chat': { const { botId, limit } = input(name); return await readBotChat(principal, botId, limit) }
-      case 'send_to_thread': return await sendToThread(principal, input(name))
+      case 'send_to_thread': {
+        const { threadId, runId, ...message } = input(name)
+        return await sendToThread(principal, { ...message, runId: threadId ?? runId! })
+      }
       case 'send_to_bot': return await sendToBot(principal, input(name))
       case 'drive_list': return { ...await listInteropDrive(principal, input(name)) }
       case 'drive_read': return { ...await readInteropDriveFile(principal, input(name), signal) }
