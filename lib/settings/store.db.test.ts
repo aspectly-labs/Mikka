@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { after, before, mock, test } from 'node:test'
 import { SETTINGS_REGISTRY } from './registry'
+import { readRuntimeSettings } from './runtime'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { captureFixtureLiveEffects } from '../../tests/support/live-runtime'
 import { wireKeys } from '../live/wire-keys.test-support'
@@ -183,6 +184,8 @@ dbTest('typed values persist, inherit, reset, and mirror existing actions withou
   const { saveThreadTitleSettings } = await import('@/app/actions/thread-title-settings')
   assert.equal((await saveThreadTitleSettings({ workspaceId, scope: 'mine', triggers: 'pull_opened' })).error, undefined)
   assert.deepEqual((await (await personal.GET(request(`personal?workspaceId=${workspaceId}`))).json()).values.threadTitleTriggers, { value: 'pull_opened', source: 'personal' })
+  const values = await readRuntimeSettings(pool, ['threadTitleTriggers'], { userId: member, workspaceId: workspaceId.replaceAll('-', '') })
+  assert.deepEqual(values.threadTitleTriggers, { value: 'pull_opened', source: 'personal' })
   const reset = await personalReset.POST(request(`personal/reset?workspaceId=${workspaceId}`, 'POST', { group: 'threads' }))
   assert.deepEqual((await reset.json()).values.archiveIdleAfterDays, { value: 7, source: 'workspace' })
   assert.equal((await pool.query('SELECT "archiveIdleAfterDays" FROM user_preferences WHERE "userId"=$1', [member])).rows[0].archiveIdleAfterDays, SETTINGS_REGISTRY.archiveIdleAfterDays.defaultValue)
@@ -494,13 +497,12 @@ dbTest('real thread directory resolves workspace archive defaults, protects open
 dbTest('subagent admission reads the workspace cap and leaves a saturated queued task unclaimed', async () => {
   const { SubagentStore } = await import('@/lib/cloud-computer/subagents')
   const { writeSettings } = await import('./store')
-  const { readRuntimeSetting } = await import('./runtime')
   const botId = randomUUID(), active = randomUUID(), waiting = randomUUID()
   await pool.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,\'cap fixture\')', [botId, member, workspaceId])
   await pool.query(`INSERT INTO bot_subagents (id,"ownerId","workspaceId","botId",task,status) VALUES ($1,$3,$4,$5,'active','running'),($2,$3,$4,$5,'waiting','queued')`, [active, waiting, member, workspaceId, botId])
   try {
     await writeSettings({ userId: owner, workspaceId }, 'workspace', patch({ subagentMaxConcurrent: 1 }))
-    assert.deepEqual(await readRuntimeSetting(pool, 'subagentMaxConcurrent', { userId: member, workspaceId }), { value: 1, source: 'workspace' })
+    assert.deepEqual((await readRuntimeSettings(pool, ['subagentMaxConcurrent'], { userId: member, workspaceId })).subagentMaxConcurrent, { value: 1, source: 'workspace' })
     const result = await new SubagentStore(pool).start({ userId: member, workspaceId }, botId, waiting)
     assert.equal(result.status, 'queued')
     assert.equal((await pool.query('SELECT "startLeaseId" FROM bot_subagents WHERE id=$1', [waiting])).rows[0].startLeaseId, null)
