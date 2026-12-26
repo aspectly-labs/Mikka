@@ -26,7 +26,7 @@ export async function readThreadRunIds(
   const normalizedRunId = runId.toLowerCase()
   const direct = dialect.sqlToQuery(sql`
     SELECT a.thread_id AS "threadId", a."workspaceId", a."issueId", ARRAY(
-      SELECT r.id FROM ${agentRuns} r WHERE r.thread_id=a.thread_id
+      SELECT r.id FROM ${agentRuns} r WHERE r.thread_id=a.thread_id AND r.kind<>'group_chat'
         AND r."userId"=a."userId" AND r."workspaceId"=a."workspaceId"
         AND r."issueId" IS NOT DISTINCT FROM a."issueId"
       ORDER BY (r."retryOf" IS NULL AND r."continuesRunId" IS NULL AND (r."questionContinuation"->>'originRunId') IS NULL) DESC, r."createdAt", r.id

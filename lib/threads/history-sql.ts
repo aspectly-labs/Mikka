@@ -46,7 +46,7 @@ export function runChainSql(scope: string, depth: string, threadId?: string) {
     scoped_runs AS NOT MATERIALIZED (
       SELECT r.id, r.thread_id, r."userId", r."issueId", r."workspaceId", r."createdAt",
         ${ORIGIN('r')} AS origin, r."retryOf", r."continuesRunId"
-      FROM agent_runs r WHERE ${scope}
+      FROM agent_runs r WHERE r.kind<>'group_chat' AND (${scope})
     ), ${historyMembersSql(threadId)}, edges AS (
       SELECT DISTINCT c.id AS child, p.id AS parent, c.thread_id AS child_thread, p.thread_id AS parent_thread,
         (p."createdAt",p.id) >= (c."createdAt",c.id) AS reversed
