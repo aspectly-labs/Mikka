@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { applicationPlugin, frontend, repository } from './scripts/application-plugin.mjs'
@@ -59,9 +59,9 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
   const deploymentId = target === 'web' && !development ? configuredDeploymentId() ?? '' : ''
   return {
     configFile: false,
-    root: frontend,
+    root: overlay.dir ? dirname(overlay.application.html) : frontend,
     base: '/mikka/',
-    publicDir: resolve(repository, 'public'),
+    publicDir: overlay.dir ? resolve(overlay.dir, 'packages/ui/notices') : resolve(repository, 'public'),
     // Never auto-export VITE_* or load a developer/backend credential file.
     envDir: false,
     envPrefix: [],
@@ -92,7 +92,6 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
     },
     plugins: [...await trackOwnerPlugins(overlay, env), await applicationPlugin(target, { deploymentId, overlay }), react(), await deploymentPlugin({ repository, deploymentId })],
     experimental: deploymentId ? { renderBuiltUrl: filename => pinnedUrl(`/mikka/${filename}`, deploymentId) } : {},
-    // The official UI checkout (docs/ui-overlay.md) carries its own node_modules; React stays this repository's.
     resolve: { dedupe: ['react', 'react-dom'] },
     css: { postcss: { plugins: sharedStylePlugins(repository, { development, overlay }) } },
     build: {
@@ -102,6 +101,7 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
       sourcemap: false,
       // The preceding pass already uses the existing web minifier/targets.
       cssMinify: false,
+      license: overlay.dir ? { fileName: 'licenses.md' } : false,
       manifest: true,
       reportCompressedSize: false,
       rolldownOptions: {
