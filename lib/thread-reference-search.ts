@@ -13,7 +13,7 @@ import type { ThreadReference } from './thread-references'
 
 /** Only PRs attached to readable tasks are candidates. Match the title, URL or number before limiting. */
 async function pullRequests(reader: IssueReader, workspaceId: string, query: string): Promise<ThreadReference[]> {
-  const { predicate } = await issueVisibility(reader, false, workspaceId, db, { withTeamLinks: false })
+  const { predicate } = await issueVisibility(reader, false, workspaceId)
   const rows = await db.execute<{ url: string; title: string | null; state: string }>(sql`
     SELECT DISTINCT ON (lower(link.url)) link.url, link.receipt->>'title' AS title, link.receipt->>'state' AS state
     FROM ${issues} JOIN task_pull_links link ON link."issueId"=${issues.id}
@@ -35,7 +35,7 @@ const CODE_START = /^[a-z][a-z0-9_]{0,63}(?:-\d{0,16})?$/i
  */
 async function tasksByCode(reader: IssueReader, workspaceId: string, query: string) {
   if (!CODE_START.test(query)) return []
-  const { predicate } = await issueVisibility(reader, false, workspaceId, db, { withTeamLinks: false })
+  const { predicate } = await issueVisibility(reader, false, workspaceId)
   const start = query.toUpperCase().replace(/[\\%_]/g, character => '\\' + character) + '%'
   const rows = await db.execute<{ id: string; title: string; code: string }>(sql`
     SELECT ${issues.id} AS id, ${issues.title} AS title, ${issues.issuedIdentifier} AS code FROM ${issues}

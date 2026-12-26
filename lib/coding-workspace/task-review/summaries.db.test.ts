@@ -274,7 +274,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       }, mask), { live: f.identity })
     }
     async function sourceHints(ids: string[], userId = owner.id) {
-      const visibility = await issueVisibility(userId, false, undefined, db, { onlyIssueIds: ids, withTeamLinks: false })
+      const visibility = await issueVisibility(userId)
       const rows = await db.select({ id: issues.id, codingReview: taskReviewSourceHint }).from(issues)
         .where(and(inArray(issues.id, ids), visibility.predicate))
       return new Map(rows.map(row => [row.id, row.codingReview]))

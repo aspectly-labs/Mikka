@@ -137,7 +137,7 @@ export async function readIssueSnapshotImpl(
     { linksVersion: linksQuery, membersVersion: membersQuery, projectsVersion: deps.projectsQuery(context.workspace.id) },
     workspaceDb,
   )
-  const visibility = issueVisibilityPredicate(userId, { allowedIds: [], workspaceIds: [context.workspace.id] })
+  const visibility = issueVisibilityPredicate(userId, [context.workspace.id])
   const { teamId, listFilters, whereClause } = await resolveFilterPredicates({
     userId, workspaceId: context.workspace.id, teams, visibility, filters, after, findAccessibleProject: deps.findAccessibleProject,
   })

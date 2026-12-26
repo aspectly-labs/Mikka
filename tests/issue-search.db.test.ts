@@ -277,15 +277,14 @@ test('identifier reads reuse immutable authorized rows across mixed workspace ba
     await pool.query('update issues set "updatedAt"=now()+interval \'1 minute\' where id=$1', [mine])
     const search = (userId: string, q = 'identifier-read-fixture', workspaceId: string = workspace) => searchIssues(db, { userId, workspaceId, params: parseSearchParams(new URLSearchParams({ q })) })
     await t.test('bounded numbering facts keep the original workspace ACL and one-query empty-membership budget', async () => {
-      const { issueVisibility } = await import('../lib/issue-visibility')
-      const { numberedIssueTeamScope, issueTeamAccess } = await import('../lib/issue-team-access')
+      const { issueTeamScope, numberedIssueTeamScope, issueTeamAccess } = await import('../lib/issue-team-access')
       const { accessibleTeamScopes } = await import('../lib/team-access')
       const compare = async (known = false) => {
         const teams = known ? await accessibleTeamScopes(owner) : undefined
-        const prior = await issueVisibility(owner, false, undefined, db, { onlyIssueIds: ids, teams })
+        const prior = await issueTeamScope(owner, [], { onlyIssueIds: ids, teams })
         const scope = await measured(() => numberedIssueTeamScope(owner, ids, { teams }))
         assert.equal(scope.statements, 1, 'bounded membership and complete link facts use one workspace query')
-        assert.deepEqual(scope.value.allowed.map(link => link.issueId).sort(), [...prior.allowedIds].sort())
+        assert.deepEqual(scope.value.allowed.map(link => link.issueId).sort(), prior.map(link => link.issueId).sort())
         assert.equal(scope.value.taskTeams.has(mine), false, 'unlinked owner tasks remain absent from the complete number map')
         assert.match(scope.value.taskTeams.get(mineLinked)?.key ?? '', /^IDREAD$/)
         return scope.value

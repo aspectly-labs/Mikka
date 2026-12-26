@@ -168,7 +168,7 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
   // review needs external I/O, run them again before projecting any payload.
   const readRows = async () => {
     const visibility = issueIds.length || (typeof reader !== 'string' && reader[tokenWorkspace])
-      ? await issueVisibility(reader, false, undefined, db, { onlyIssueIds: issueIds, withTeamLinks: false }) : null
+      ? await issueVisibility(reader) : null
     const targets = await citationTargets(reader, markers, visibility?.workspaceIds ?? [])
     const runIds = [...new Set(targets.values())]
     const issueRows = issueIds.length ? await db.select({ id: issues.id, ownerId: issues.userId, scope: issues.scope, title: issues.title, status: issues.status, priority: issues.priority, content: issueAttrsContent, run: issueLatestRun, codingReview: taskReviewSourceHint, issuedIdentifier: issues.issuedIdentifier })
@@ -176,7 +176,7 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
       .where(and(inArray(issues.id, issueIds), visibility!.predicate)) : []
     const runs = runIds.length ? await visibleRuns(reader, { runIds, limit: runIds.length, brief: true }) : []
     const runIssueIds = [...new Set(runs.flatMap(row => row.issueId ? [row.issueId] : []))]
-    const tasks = await issuesForUser(reader, runIssueIds, false, db, { projection: 'citation', withTeamLinks: false })
+    const tasks = await issuesForUser(reader, runIssueIds, false, db, { projection: 'citation' })
     return { issueRows, runs, tasks, targets }
   }
   let current = await readRows()
@@ -240,7 +240,7 @@ export async function citationNames(reader: IssueReader, texts: readonly string[
   const { issueIds, runIds } = citedIds(texts)
   const names: Record<string, CitationName> = {}
   if (!issueIds.length && !runIds.length) return names
-  const visibility = await issueVisibility(reader, false, undefined, db, { onlyIssueIds: issueIds, withTeamLinks: false })
+  const visibility = await issueVisibility(reader)
   const targets = await citationTargets(reader, runIds, visibility.workspaceIds)
   const [tasks, runs] = await Promise.all([
     issueIds.length ? db.select({ id: issues.id, title: issues.title }).from(issues)

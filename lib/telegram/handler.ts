@@ -149,7 +149,7 @@ async function permittedTeamIssueIds(userId: string, issueIds: string[]) {
 async function findAccessibleIssues(tx: Transaction, userId: string, workspaceId: string, match?: { id: string }) {
   const rows = await tx.select(issueColumns).from(issues)
     .where(and(
-      (await issueVisibility(userId, false, workspaceId, tx, { withTeamLinks: false })).predicate,
+      (await issueVisibility(userId, false, workspaceId)).predicate,
       match ? eq(issues.id, match.id) : undefined,
       liveMetadata,
     ))
@@ -172,7 +172,7 @@ async function linkAccessibleIssue(tx: Transaction, userId: string, workspaceId:
     .from(issues).where(and(
       eq(telegramConversations.threadId, threadId), eq(telegramConversations.userId, userId),
       eq(issues.id, issueId),
-      (await issueVisibility(userId, false, workspaceId, tx, { withTeamLinks: false })).predicate,
+      (await issueVisibility(userId, false, workspaceId)).predicate,
       liveMetadata,
     )).returning(issueColumns)
   return issue ?? null

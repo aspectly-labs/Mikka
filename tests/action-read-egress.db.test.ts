@@ -644,11 +644,15 @@ test('task-run visibility skips unused team metadata without weakening fresh wor
     await pool.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") SELECT id,$2,$3,$4 FROM unnest($1::uuid[]) id', [links, team, selected, owner])
     const revisions = await bumpLiveRevisions(pool, [{ kind: 'task_run_list', id: selected }])
 
-    await t.test('the existing no-links option keeps the exact real predicate and avoids two pages of unused links', async () => {
-      const before = await measured(() => asSelected(selected, () => issueVisibility({ id: owner }, false, selected)))
-      const after = await measured(() => asSelected(selected, () => issueVisibility({ id: owner }, false, selected, db, { withTeamLinks: false })))
+    await t.test('the visibility predicate does not depend on two pages of team metadata', async () => {
+      const { issueTeamScope } = await import('../lib/issue-team-access')
+      const { issueVisibilityPredicate } = await import('../lib/issue-visibility-policy')
+      const before = await measured(() => asSelected(selected, async () => ({
+        links: await issueTeamScope(owner), workspaceIds: [selected], predicate: issueVisibilityPredicate(owner, [selected]),
+      })))
+      const after = await measured(() => asSelected(selected, () => issueVisibility({ id: owner }, false, selected)))
       assert.equal(before.value.links.length, 129)
-      assert.deepEqual(after.value.links, [])
+      assert.equal('links' in after.value, false)
       assert.deepEqual(before.value.workspaceIds, after.value.workspaceIds)
       const oldRows = db.select({ id: issues.id }).from(issues).where(before.value.predicate)
       const newRows = db.select({ id: issues.id }).from(issues).where(after.value.predicate)
