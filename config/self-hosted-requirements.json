@@ -2270,13 +2270,6 @@
     "test": "lib/live/notify-workspace.db.test.ts",
     "suite": "test:live-db"
   },
-  "lib/live/preparation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Bind live channel preparation and cleanup to the active provider lifetime.",
-    "test": "lib/live/channels.test.ts",
-    "suite": "test:device-gateway"
-  },
   "lib/mobile-plugin-connections.ts": {
     "mode": "operator-configured",
     "environment": [],
