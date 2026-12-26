@@ -389,7 +389,7 @@ test(
   { skip: !dbUrl },
   async (t) => {
     const { Sandbox } = await import('e2b')
-    const { applicationEnvironment } = await import('../cloudflare/api/ingress/environment.mjs')
+    const { applicationEnvironment } = await import('@mikka/cloudflare-api-ingress/environment')
     const { LOCAL_E2B_KEY } = await import('./fakes/e2b.mjs')
     const { startExternalServices } = await import('./fakes/external-services.mjs')
     const sha = 'd'.repeat(40),

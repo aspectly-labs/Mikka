@@ -16,7 +16,7 @@ async function ingressModule() {
       return nextResolve(specifier, context)
     },
   })
-  try { return await import('../../../cloudflare/api/ingress/worker.mjs') }
+  try { return await import('@mikka/cloudflare-api-ingress/worker') }
   finally { hooks.deregister() }
 }
 

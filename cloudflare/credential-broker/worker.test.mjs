@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { test } from 'node:test'
-import { ingressConfig } from '../api/ingress/config.mjs'
+import { ingressConfig } from '@mikka/cloudflare-api-ingress/config'
 
 const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
   const modules = {
@@ -18,7 +18,7 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
   return nextResolve(specifier, context)
 } })
 const { default: brokerWorker, CredentialBroker, CredentialBrokerRuntime } = await import('./worker.mjs')
-const { BusinessApi } = await import('../api/ingress/worker.mjs')
+const { BusinessApi } = await import('@mikka/cloudflare-api-ingress/worker')
 hooks.deregister()
 
 const configuration = {

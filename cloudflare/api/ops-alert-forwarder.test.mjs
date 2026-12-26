@@ -4,7 +4,7 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { internalSink, notifyAlerts, operationalAlertAssessment } from '../../scripts/ops/monitor.mjs'
-import { applicationEnvironment } from './ingress/environment.mjs'
+import { applicationEnvironment } from '@mikka/cloudflare-api-ingress/environment'
 import { configureOpsAlertForwarder } from './ops-alert-forwarder.mjs'
 
 const webhook = 'https://hooks.slack.com/services/T00000000/B00000000/FIXTURE_ONLY'
