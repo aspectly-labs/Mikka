@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import type { MenuItemConstructorOptions } from 'electron'
-import { INBOX_HREF, THREADS_HREF, trayMenu, trayTitle } from './tray.ts'
+import { trayMenu, trayTitle } from './tray.ts'
 
 function build(state: Parameters<typeof trayMenu>[0], locale = 'zh-CN') {
   const opened: string[] = []
@@ -18,14 +18,14 @@ const labels = (menu: MenuItemConstructorOptions[]) => menu.map(item => item.typ
 const click = (item: MenuItemConstructorOptions) => (item.click as unknown as () => void)()
 
 test('the tray lists the waiting count, recent threads, New Thread, Open and Quit, as Capy and Codex do', () => {
-  const threads = Array.from({ length: 6 }, (_, index) => ({ title: `Thread ${index + 1}`, href: `/?thread=${index + 1}` }))
+  const threads = Array.from({ length: 6 }, (_, index) => ({ title: `Thread ${index + 1}`, href: `/?view=thread%3A00000000-0000-4000-8000-00000000000${index + 1}` }))
   const { menu, opened, calls } = build({ signedIn: true, waiting: 2, threads: threads.slice(0, 5), hasMore: true })
-  assert.deepEqual(labels(menu), ['2 个线程在等你', '—', '最近线程', 'Thread 1', 'Thread 2', 'Thread 3', 'Thread 4', 'Thread 5', '查看全部线程…', '—', '新建线程', '—', '打开 Mikka', '—', '退出 Mikka'])
+  assert.deepEqual(labels(menu), ['2 项待处理', '—', '最近线程', 'Thread 1', 'Thread 2', 'Thread 3', 'Thread 4', 'Thread 5', '查看全部线程…', '—', '新建线程', '—', '打开 Mikka', '—', '退出 Mikka'])
   assert.equal(menu[2]!.enabled, false)
   click(menu[0]!)
   click(menu[3]!)
   click(menu[8]!)
-  assert.deepEqual(opened, [INBOX_HREF, '/?thread=1', THREADS_HREF])
+  assert.deepEqual(opened, ['/?view=inbox', threads[0]!.href, '/?view=threads'])
   click(menu[10]!)
   click(menu[12]!)
   assert.deepEqual(calls, ['new', 'open'])
@@ -36,7 +36,11 @@ test('signed out, loading and empty trays say so; nothing waiting shows no count
   assert.deepEqual(labels(build({ signedIn: false, waiting: 3, threads: null, hasMore: false }).menu).slice(0, 1), ['登录后查看线程'])
   assert.deepEqual(labels(build({ signedIn: true, waiting: 0, threads: null, hasMore: false }).menu).slice(0, 1), ['正在加载线程…'])
   assert.deepEqual(labels(build({ signedIn: true, waiting: 0, threads: [], hasMore: false }, 'en').menu), ['No recent threads', '—', 'New Thread', '—', 'Open Mikka', '—', 'Quit Mikka'])
-  assert.equal(labels(build({ signedIn: true, waiting: 1, threads: [], hasMore: false }, 'en').menu)[0], '1 thread needs you')
+  const hidden = build({ signedIn: true, waiting: 0, threads: [], hasMore: true })
+  assert.equal(hidden.menu[0]!.label, '查看全部线程…')
+  click(hidden.menu[0]!)
+  assert.deepEqual(hidden.opened, ['/?view=threads'])
+  assert.equal(labels(build({ signedIn: true, waiting: 1, threads: [], hasMore: false }, 'en').menu)[0], '1 pending item')
 })
 
 test('titles are cut at 48 characters and an empty one reads as untitled', () => {
