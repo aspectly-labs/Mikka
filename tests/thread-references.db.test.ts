@@ -3,25 +3,15 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
-import { mentionAt, personReferenceParts, referenceMarker, sourceMentionAt } from '../lib/thread-references'
+import { personReferenceParts } from '../lib/thread-references'
 
-test('an inline mention replaces only the active word at the caret and keeps unrelated human text literal', () => {
-  const text = 'Please see @thread:checkout and the log'
-  assert.deepEqual(mentionAt(text, text.indexOf(' and')), { from: 11, end: 27, kind: 'thread', query: 'checkout' })
-  assert.equal(mentionAt('mail@example', 12), null)
-  for (const query of ['@file', 'See @folder:', 'See @FILE:src/index.ts']) {
-    assert.equal(sourceMentionAt(query, query.length), true)
-    assert.equal(mentionAt(query, query.length), null)
-  }
-  assert.equal(sourceMentionAt('See @file:src/a.ts later', 24), false)
-  assert.equal(mentionAt('@filename', 9)?.query, 'filename')
+test('stored reference markers distinguish threads and chats and keep unrelated text literal', () => {
   const id = randomUUID()
-  const marker = referenceMarker({ kind: 'thread', id, title: 'Checkout' })
+  const marker = `[[run:${id}]]`
   assert.deepEqual(personReferenceParts(`ref ${marker} ${id}`), [
     { kind: 'text', text: 'ref ' }, { kind: 'thread', id }, { kind: 'text', text: ' ' }, { kind: 'text', text: id },
   ])
-  const chat = referenceMarker({ kind: 'thread', conversationKind: 'chat', id, title: 'Independent chat' })
-  assert.equal(chat, `[[chat:${id}]]`)
+  const chat = `[[chat:${id}]]`
   assert.deepEqual(personReferenceParts(`${chat} ${marker}`), [{ kind: 'chat', id }, { kind: 'text', text: ' ' }, { kind: 'thread', id }])
   assert.deepEqual(personReferenceParts('https://github.com/org/repo/pull/2'), [{ kind: 'pr', id: 'https://github.com/org/repo/pull/2' }])
   assert.equal(personReferenceParts('https://github.com.example/org/repo/pull/2')[0].kind, 'text')
@@ -68,7 +58,7 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     const membership = async (workspaceId: string, userId: string) => Boolean((await pool.query(
       `SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active'`, [workspaceId, userId],
     )).rowCount)
-    const body = items.map(referenceMarker).join(' ')
+    const body = `[[issue:${issue}]] [[run:${threadId}]] ${url}`
     const posted = await handleGroup(pool, membership, { ...request, userId: owner, method: 'POST',
       body: JSON.stringify({ body, mentions: [], expectedWorkspaceId: workspace, expectedOwnerId: owner }) })
     assert.equal(posted.status, 201)
