@@ -1,27 +1,21 @@
-import { withRequestLog } from '@/lib/request-log'
 import { reviewTerminal } from '@/lib/coding-workspace/terminal/http'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 export const maxDuration = 300
 
-const unguardedGET = withRequestLog('/api/tasks/[taskId]/review/terminal', async (request, { params }: { params: Promise<{ taskId: string }> }) =>
-  reviewTerminal.stream(request, (await params).taskId))
-const unguardedDELETE = withRequestLog('/api/tasks/[taskId]/review/terminal', async (request, { params }: { params: Promise<{ taskId: string }> }) =>
-  reviewTerminal.close(request, (await params).taskId))
+const spec = {
+  route: '/api/tasks/[taskId]/review/terminal',
+  auth: 'public',
+  origin: 'any',
+  workspace: 'none',
+} as const
+
 export const GET = defineRoute<'public','none',{ taskId: string }>(
-  {
-    auth: 'public',
-    origin: 'any',
-    workspace: 'none',
-  },
-  ({ request, params }) => unguardedGET(request, { params: Promise.resolve(params) }),
+  spec,
+  ({ request, params }) => reviewTerminal.stream(request, params.taskId),
 )
 
 export const DELETE = defineRoute<'public','none',{ taskId: string }>(
-  {
-    auth: 'public',
-    origin: 'any',
-    workspace: 'none',
-  },
-  ({ request, params }) => unguardedDELETE(request, { params: Promise.resolve(params) }),
+  spec,
+  ({ request, params }) => reviewTerminal.close(request, params.taskId),
 )

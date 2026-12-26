@@ -9,11 +9,8 @@ import { defineRoute } from '@/lib/primitives/define-route'
 
 export const maxDuration = 60
 
-type Context = { params: Promise<{ workspaceId: string }> }
-
 /** 审计日志 › 导出 CSV: the last 90 days (or only 安全, some categories, a shorter period), admins only. */
-async function GETBody(request: Request, { params }: Context, session: ApiSession) {
-  const { workspaceId } = await params
+async function GETBody(request: Request, workspaceId: string, session: ApiSession) {
   if (!apiWorkspaceAllowed(session, workspaceId)) return new RouteResponse(null, { status: 403 })
   if (!z.uuid().safeParse(workspaceId).success) return new RouteResponse(null, { status: 404 })
   const search = new URL(request.url).searchParams
@@ -65,5 +62,5 @@ export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string }>
     workspaceId: ({ params }) => z.uuid().safeParse(params.workspaceId).success ? params.workspaceId : undefined,
     onAuthFailure: () => new RouteResponse(null, { status: 401 }),
   },
-  ({ request, params, session }) => GETBody(request, { params: Promise.resolve(params) }, session),
+  ({ request, params, session }) => GETBody(request, params.workspaceId, session),
 )

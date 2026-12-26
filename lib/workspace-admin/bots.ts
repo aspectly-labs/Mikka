@@ -75,20 +75,7 @@ export async function saveBotDefaults(actorId: string, workspaceId: string, inpu
   })
 }
 
-export interface WorkspaceBotView {
-  id: string
-  name: string
-  color: string
-  shape: string
-  /** Null while the bot awaits takeover: its owner deleted their account. */
-  ownerId: string | null
-  ownerName: string | null
-  model: WorkspaceBotModel | null
-  repository: string | null
-  /** 空闲 when no thread is unfinished, else 运行中 · N 个线程. */
-  status: 'idle' | 'running'
-  runningThreads: number
-}
+export type WorkspaceBotView = ReturnType<typeof projectWorkspaceBotRow>
 
 /** Every bot in the workspace with its live thread count. Any active member may read it. */
 export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotView[]> {
@@ -106,14 +93,8 @@ export async function workspaceBots(workspaceId: string): Promise<WorkspaceBotVi
   const environments = new Map((environmentIds.length ? (await workspaceDb.execute<{ id: string; first: string | null }>(sql`select id,configuration->'repositoryKeys'->>0 as first
     from workspace_environments where "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace' and id in (${sql.join(environmentIds.map(id => sql`${id}::uuid`), sql`,`)})`)).rows : []).map(row => [row.id, row.first]))
   return rows.map(row => projectWorkspaceBotRow({
-    id: row.id,
-    name: row.name,
-    color: row.color,
-    shape: row.shape,
-    ownerId: row.ownerId,
+    ...row,
     ownerName: row.ownerId === null ? null : owners.get(row.ownerId) ?? null,
-    model: row.model,
-    environmentId: row.environmentId,
     hasLiveEnvironment: Boolean(row.environmentId && environments.has(row.environmentId)),
     environmentRepository: row.environmentId ? environments.get(row.environmentId) ?? null : null,
     legacyRepository: row.repository,

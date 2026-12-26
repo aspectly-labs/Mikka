@@ -5,7 +5,6 @@ import 'server-only'
 import { runtimeEnv } from '@/lib/env/server'
 import { runDecisionWarnings, type ProjectDecisionWarning } from './project-decision-warnings'
 import type { ExecutionIdentity } from './execution-identity'
-import type { TeamScope } from './team-access'
 import { personalMailboxEnabled } from './personal-mailbox-config'
 import { byosEnabled } from './cloud-computer-flag'
 import { snapshotMailboxTools } from '@/lib/personal-mailbox-capability'
@@ -264,7 +263,7 @@ export async function runVisibilityPredicate(reader: IssueReader) {
   const userId = typeof reader === 'string' ? reader : reader.id
   // Current tenant membership and the joined Task authorize the Run. Team
   // naming rows and a preliminary Run-to-Task lookup do not enter this gate.
-  const visibility = await issueVisibility(reader, false, undefined, db, { withTeamLinks: false })
+  const visibility = await issueVisibility(reader)
   const tenant = visibility.workspaceIds.length ? inArray(agentRuns.workspaceId, visibility.workspaceIds) : sql`false`
   const task = and(visibility.predicate, eq(agentRuns.workspaceId, issues.workspaceId))
   // Task-bound runs use the exact same Task gate for every reader. Factoring
@@ -278,7 +277,7 @@ export async function runVisibilityPredicate(reader: IssueReader) {
  * `threadName` reads (`threadNameHead`), and a teammate's run named by its harness
  * as `workspaceRunView` does. No report, error or provenance.
  */
-export async function visibleRunNames(reader: IssueReader, runIds: string[], _teams?: readonly TeamScope[]): Promise<{ id: string; own: boolean; hasIssue: boolean; agentName: string; harness: string; promptHead: string | null; title: string | null }[]> {
+export async function visibleRunNames(reader: IssueReader, runIds: string[]): Promise<{ id: string; own: boolean; hasIssue: boolean; agentName: string; harness: string; promptHead: string | null; title: string | null }[]> {
   const userId = typeof reader === 'string' ? reader : reader.id
   if (!runIds.length || runIds.some(id => !z.uuid().safeParse(id).success)) return []
   const visible = await runVisibilityPredicate(reader)
@@ -318,7 +317,7 @@ export async function visibleRunStates(userId: string, input: RunListFilter) {
  * personal agent/session access, or raw transcript access.
  * `teams` remains a legacy compatibility hint with no authorization role.
  * `brief`: the list projection (`runBriefViewColumns`), for callers that show a run's name, state and summary only. */
-export async function visibleRuns(reader: IssueReader, input: RunListFilter & { runIds?: string[]; brief?: boolean; teams?: readonly TeamScope[] } = {}): Promise<RunView[]> {
+export async function visibleRuns(reader: IssueReader, input: RunListFilter & { runIds?: string[]; brief?: boolean } = {}): Promise<RunView[]> {
   const userId = typeof reader === 'string' ? reader : reader.id
   if (input.issueId && !z.uuid().safeParse(input.issueId).success) return []
   if (input.runIds && (!input.runIds.length || input.runIds.some(id => !z.uuid().safeParse(id).success))) return []

@@ -29,10 +29,10 @@ const count = (value: unknown) => typeof value === 'number' && Number.isFinite(v
 function gatewayEvents(body: string): Record<string, any>[] {
   const events: unknown[] = []
   const trimmed = body.trimStart()
-  if (trimmed.startsWith('{')) { try { events.push(JSON.parse(trimmed)) } catch { /* not JSON: no usage */ } }
-  else for (const line of body.split('\n')) {
-    if (!line.startsWith('data:')) continue
-    const data = line.slice(5).trim()
+  const json = trimmed.startsWith('{')
+  for (const line of json ? [trimmed] : body.split('\n')) {
+    if (!json && !line.startsWith('data:')) continue
+    const data = json ? line : line.slice(5).trim()
     if (!data || data === '[DONE]') continue
     try { events.push(JSON.parse(data)) } catch { /* a partial line: skipped */ }
   }
@@ -40,49 +40,48 @@ function gatewayEvents(body: string): Record<string, any>[] {
 }
 
 export function readGatewayUsage(protocol: GatewayProtocol, body: string): GatewayUsage | null {
-  return readUsage(protocol, gatewayEvents(body))
+  return readGatewayReceipt(protocol, body).usage
 }
 
-function readUsage(protocol: GatewayProtocol, events: Record<string, any>[]): GatewayUsage | null {
-  let seen = false
-  const usage: GatewayUsage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
-  for (const value of events) {
-    if (protocol === 'anthropic') {
-      const reported = value.type === 'message_start' ? value.message?.usage : value.type === 'message_delta' ? value.usage : value.type === 'message' ? value.usage : undefined
-      if (!reported || typeof reported !== 'object') continue
-      seen = true
-      const read = count(reported.cache_read_input_tokens), write = count(reported.cache_creation_input_tokens)
-      if ('input_tokens' in reported && count(reported.input_tokens) + read + write > 0) usage.inputTokens = count(reported.input_tokens) + read + write
-      if (read) usage.cacheReadTokens = read
-      if (write) usage.cacheWriteTokens = write
-      if (count(reported.output_tokens)) usage.outputTokens = count(reported.output_tokens)
-    } else {
-      const reported = value.type === 'response.completed' || value.type === 'response.incomplete' ? value.response?.usage : value.object === 'response' ? value.usage : undefined
-      if (!reported || typeof reported !== 'object') continue
-      seen = true
-      usage.inputTokens = count(reported.input_tokens)
-      usage.outputTokens = count(reported.output_tokens)
-      usage.cacheReadTokens = count(reported.input_tokens_details?.cached_tokens)
-    }
-  }
-  return seen ? usage : null
+export function toMicros(dollars: unknown): number | null {
+  if (typeof dollars !== 'number' || dollars < 0) return null
+  const micros = Math.ceil(dollars * 1_000_000)
+  return Number.isSafeInteger(micros) ? micros : null
 }
 
 export function readGatewayReceipt(protocol: GatewayProtocol, body: string) {
-  const events = gatewayEvents(body)
   let messageId: string | null = null
   let cost: number | null = null
-  for (const event of events) {
+  let usage: GatewayUsage | null = null
+  for (const event of gatewayEvents(body)) {
     const result = protocol === 'anthropic' ? (event.type === 'message_start' ? event.message : event.type === 'message' ? event : null)
       : event.object === 'response' ? event : event.response
     const id = result?.id
     if (!messageId && typeof id === 'string' && /^[\w.-]{1,200}$/.test(id)) messageId = id
-    const dollars = result?.usage?.cost ?? event.usage?.cost
-    if (typeof dollars === 'number' && dollars >= 0 && Number.isSafeInteger(Math.ceil(dollars * 1_000_000))) {
-      cost = Math.ceil(dollars * 1_000_000)
+    cost = toMicros(result?.usage?.cost ?? event.usage?.cost) ?? cost
+
+    if (protocol === 'anthropic') {
+      const reported = event.type === 'message_delta' ? event.usage : result?.usage
+      if (!reported || typeof reported !== 'object') continue
+      usage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+      const read = count(reported.cache_read_input_tokens), write = count(reported.cache_creation_input_tokens)
+      const input = count(reported.input_tokens) + read + write
+      if ('input_tokens' in reported && input) usage.inputTokens = input
+      if (read) usage.cacheReadTokens = read
+      if (write) usage.cacheWriteTokens = write
+      usage.outputTokens = count(reported.output_tokens) || usage.outputTokens
+    } else {
+      const reported = event.type === 'response.completed' || event.type === 'response.incomplete' ? event.response?.usage : event.object === 'response' ? event.usage : undefined
+      if (!reported || typeof reported !== 'object') continue
+      usage = {
+        inputTokens: count(reported.input_tokens),
+        outputTokens: count(reported.output_tokens),
+        cacheReadTokens: count(reported.input_tokens_details?.cached_tokens),
+        cacheWriteTokens: 0,
+      }
     }
   }
-  return { messageId, cost, usage: readUsage(protocol, events) }
+  return { messageId, cost, usage }
 }
 
 /** Anthropic bills a 5-minute cache write at 1.25 times the input price. */

@@ -4785,5 +4785,82 @@
     "behavior": "List stored suggestions without side effects. Refresh the signed-in user’s briefing only on an explicit same-origin or desktop request.",
     "test": "lib/suggestions/briefing-delivery.db.test.ts",
     "suite": "test:settings-prefs-db"
+  },
+  "lib/factory/server.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Dispatch and reconcile tasks with their stored workspace configuration and existing approval gates.",
+    "test": "tests/factory-runtime-freeze.db.test.ts",
+    "suite": "test:factory-all-dispatch-db"
+  },
+  "lib/group-conversations-directory.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check the request origin and lock the current group membership until decision feedback or replay commits or rolls back.",
+    "test": "lib/coordinator/group-decision-quality.db.test.ts",
+    "suite": "test:group-turns"
+  },
+  "lib/issue-team-access.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check current membership in the linked workspace for Telegram tasks, independently of the team used to group tasks.",
+    "test": "tests/issue-search.db.test.ts",
+    "suite": "test:issue-search-db"
+  },
+  "lib/github/pull-detail-map.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Project GitHub thread comments consistently for detail reads and replies on the connected installation.",
+    "test": "lib/github/pull-actions.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/github/pull-detail-schema.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Parse comment fields using the same wire contract for GitHub detail reads and replies.",
+    "test": "lib/github/pull-actions.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/request.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Authenticate a human session and validate repository requests before using the existing GitHub connection.",
+    "test": "app/api/integrations/github/repositories/pulls/route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/mutation.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Validate pull request mutations against the existing GitHub connection and write origin.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/cloud-services/endpoint.ts": {
+    "mode": "optional-cloud",
+    "environment": [],
+    "behavior": "Project optional cloud connection responses and validate redirects for the self-hosted administrator.",
+    "test": "tests/stripe-cloud-conn-routes.test.ts",
+    "suite": "test:cloud-services"
+  },
+  "lib/factory/http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use existing routing and lifecycle switches and require same-origin Factory writes.",
+    "test": "lib/factory/dispatch-http.test.ts",
+    "suite": "test:factory-routing"
+  },
+  "lib/coding-workspace/git/service.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use operation receipts for both restore and revert after checking workspace access and command preconditions.",
+    "test": "lib/coding-workspace/git/operations.db.test.ts",
+    "suite": "test:coding-workspace-review-db"
+  },
+  "lib/factory/resumed-command-observations.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Read command observations for the same task and attempt, respecting the answer time when inheriting a prior command.",
+    "test": "lib/factory/inherited-command-observations.db.test.ts",
+    "suite": "test:factory-checks-db"
   }
 }

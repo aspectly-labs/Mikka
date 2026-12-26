@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { auth, type ApiSession } from '../api-auth'
 
@@ -11,21 +12,11 @@ export async function workspaceSessionStillValid(request: Request, expected: Api
 
 export async function workspaceJSON(request: Request, limit = 16 * 1024): Promise<unknown> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) throw new CodingWorkspaceError('workspace_invalid_request')
-  const reader = request.body?.getReader()
-  if (!reader) throw new CodingWorkspaceError('workspace_invalid_request')
-  const parts: Uint8Array[] = []
-  let bytes = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      bytes += value.byteLength
-      if (bytes > limit) { await reader.cancel(); throw new CodingWorkspaceError('workspace_limit_exceeded') }
-      parts.push(value)
-    }
-    try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts))) }
-    catch (cause) { throw new CodingWorkspaceError('workspace_invalid_request', { cause }) }
-  } finally { reader.releaseLock() }
+  if (!request.body) throw new CodingWorkspaceError('workspace_invalid_request')
+  const bytes = await boundedBytes(request.body, limit)
+  if (!bytes) throw new CodingWorkspaceError('workspace_limit_exceeded')
+  try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+  catch (cause) { throw new CodingWorkspaceError('workspace_invalid_request', { cause }) }
 }
 
 export function workspaceErrorStatus(error: CodingWorkspaceError): number {

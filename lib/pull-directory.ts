@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { withBasePath } from "./base-path";
-import type { IssuePullRequest } from "./issue-metadata";
+import type { PullSummary } from "./pull-directory-detail-types";
 import { githubPullRequestKey } from "./issue-metadata";
 import type { ConversationDirectoryPage } from "./conversation-directory-input";
 import { pullPageInput } from "./pull-directory-mutations";
@@ -72,21 +72,7 @@ export const pullStates = [
 export type PullView = (typeof pullViews)[number];
 export type PullGroup = (typeof pullGroups)[number];
 export type PullState = (typeof pullStates)[number];
-export type PullDirectoryRow = IssuePullRequest & {
-  repo: string;
-  number: number;
-  author: string | null;
-  authorAvatar: string | null;
-  updatedAt: string;
-  createdAt: string | null;
-  body: string | null;
-  head: string | null;
-  base: string | null;
-  headSha: string | null;
-  checks: "SUCCESS" | "PENDING" | "FAILURE" | "ERROR" | "EXPECTED" | null;
-  mergeState: string | null;
-  reviewDecision: string | null;
-  labels: string[];
+export type PullDirectoryRow = PullSummary & {
   threads: ConversationDirectoryPage["items"];
 };
 export type PullDirectoryPage = {

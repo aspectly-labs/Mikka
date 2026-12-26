@@ -5,7 +5,7 @@ import { afterJob } from '@/lib/background'
 import { groupsWithPendingTurns, processGroupTurn } from '@/lib/coordinator/group-turns'
 import { groupRuntime } from '@/lib/coordinator/group-runtime'
 import { and, eq, inArray } from 'drizzle-orm'
-import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
+import { apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
 import { db, pool } from '@/lib/db'
 import { agents, bots } from '@/lib/db/schema'
 import { workspaceDb } from '@/lib/workspace-db'
@@ -35,37 +35,28 @@ const directory = groupDirectory({
     return rows.map(row => row.id)
   },
 })
-export async function respondGroupDecisionQuality(request: Request, conversationId: string) {
-  const session = await auth.api.getSession({ headers: request.headers })
+
+export async function respondGroup(request: Request, session: ApiSession,
+  ...target: [resource: 'decisions' | 'replay', id: string] | [resource: GroupRequest['resource'], id?: string, idempotencyKey?: string]) {
+  const [resource, id, idempotencyKey] = target
   const url = new URL(request.url)
-  const scoped: typeof directory = async (workspaceId, userId, members) => Boolean(session && apiWorkspaceAllowed(session, workspaceId)) && directory(workspaceId, userId, members)
-  const result = await handleGroupDecisionQuality(pool, scoped, { userId: session?.user?.id ?? null, conversationId,
-    method: request.method, origin: request.headers.get('origin'), host: request.headers.get('host') ?? url.host,
-    body: request.method === 'POST' ? await request.text().catch(() => '') : undefined, limit: url.searchParams.get('limit') })
-  return RouteResponse.json(result.body, { status: result.status, headers: { 'Cache-Control': 'private, no-store' } })
-}
-export async function respondGroupDecisionReplay(request:Request,conversationId:string) {
-  const session=await auth.api.getSession({headers:request.headers})
-  const url=new URL(request.url)
-  const scoped:typeof directory=async(workspaceId,userId,members)=>Boolean(session && apiWorkspaceAllowed(session,workspaceId)) && directory(workspaceId,userId,members)
-  const {invokeDecision}=await import('@/lib/coordinator/decide')
-  const result=await handleGroupDecisionReplay(pool,scoped,{userId:session?.user?.id ?? null,conversationId,method:request.method,
-    origin:request.headers.get('origin'),host:request.headers.get('host') ?? url.host,body:await request.text().catch(()=>''),signal:request.signal},invokeDecision)
-  return RouteResponse.json(result.body,{status:result.status,headers:{'Cache-Control':'private, no-store'}})
-}
-export async function respondGroup(request: Request, resource: GroupRequest['resource'], id?: string, idempotencyKey?: string) {
-  const session = await auth.api.getSession({ headers: request.headers })
-  const url = new URL(request.url)
-  const scopedDirectory: typeof directory = async (workspaceId, userId, members) => (!session || apiWorkspaceAllowed(session, workspaceId)) && directory(workspaceId, userId, members)
-  const result = await handleGroup(pool, scopedDirectory, {
-    userId: session?.user?.id ?? null, method: request.method as GroupRequest['method'], resource, id,
-    origin: request.headers.get('origin'),
+  const scoped: typeof directory = async (workspaceId, userId, members) =>
+    apiWorkspaceAllowed(session, workspaceId) && directory(workspaceId, userId, members)
+  const input = {
+    userId: session.user.id, method: request.method as GroupRequest['method'], origin: request.headers.get('origin'),
     // Do not trust client-controlled x-forwarded-host to satisfy the Origin check.
     host: request.headers.get('host') ?? url.host,
     body: request.method !== 'GET' ? await request.text().catch(() => '') : undefined,
-    idempotencyKey,
-    before: url.searchParams.get('before'), after: url.searchParams.get('after'), limit: url.searchParams.get('limit'), workspaceId: url.searchParams.get('workspaceId') ?? session?.tokenWorkspaceId,
-  }, true)
+    limit: url.searchParams.get('limit'),
+  }
+  const result = resource === 'decisions'
+    ? await handleGroupDecisionQuality(pool, scoped, { ...input, conversationId: id })
+    : resource === 'replay'
+      ? await handleGroupDecisionReplay(pool, scoped, { ...input, conversationId: id, signal: request.signal }, (await import('@/lib/coordinator/decide')).invokeDecision)
+      : await handleGroup(pool, scoped, {
+        ...input, resource, id, idempotencyKey, before: url.searchParams.get('before'), after: url.searchParams.get('after'),
+        workspaceId: url.searchParams.get('workspaceId') ?? session.tokenWorkspaceId,
+      }, true)
   if (resource === 'messages' && id && request.method === 'POST' && result.status < 300) {
     // Only a committed send starts a request-bound worker (#2820: reads never do;
     // the minute cron's resumePendingGroupTurns recovers turns and task reports that outlive a request).

@@ -11,6 +11,7 @@ import { modelKeyOf, PRO_MODELS } from '../model-capabilities'
 import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-id'
 import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { managedSearchRoute, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './provider-config'
+import { toMicros } from './usage'
 import { parseCustomHeaders } from '../model-api-key-providers'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
@@ -151,12 +152,6 @@ export function liteLLMResponseCost(headers: HeadersInit | undefined): number | 
   const raw = new Headers(headers).get('x-litellm-response-cost')
   if (raw === null || raw.trim() === '') return null
   return toMicros(Number(raw))
-}
-
-function toMicros(dollars: unknown): number | null {
-  if (typeof dollars !== 'number' || dollars < 0) return null
-  const micros = Math.ceil(dollars * 1_000_000)
-  return Number.isSafeInteger(micros) ? micros : null
 }
 
 function receipt(headers: HeadersInit | undefined) {

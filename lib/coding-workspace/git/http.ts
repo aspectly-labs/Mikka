@@ -33,13 +33,13 @@ function gitStatus(error: WorkspaceGitError) {
 }
 
 export function gitHttp(work: (input: GitInput) => Promise<GitResult>, options: { bodyBytes?: number } = {}) {
-  return async (request: Request, context: { params: Promise<{ runId: string }> }) => {
+  return async ({ request, params }: { request: Request; params: { runId: string } }) => {
     const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user) return Response.json({ ok: false, code: 'authRequired' }, { status: 401, headers })
     if (request.method !== 'GET' && !session.tokenWorkspaceId && request.headers.get('origin') !== new URL(request.url).origin)
       return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 403, headers })
     try {
-      const runId = z.uuid().parse((await context.params).runId)
+      const runId = z.uuid().parse(params.runId)
       const query = new URL(request.url).searchParams
       if (request.method === 'GET' && new Set(query.keys()).size !== [...query.keys()].length)
         throw new CodingWorkspaceError('workspace_invalid_request')

@@ -9,7 +9,6 @@ import { issueAttrsContent, issueLatestRun, type IssueLatestRun } from '@/lib/is
 import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { taskReviewSourceHint } from '@/lib/coding-workspace/task-review/summary-selection'
-import type { TeamScope } from '@/lib/team-access'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { workspaceDb } from '@/lib/workspace-db'
 
@@ -20,14 +19,13 @@ const citationColumns = { id: issues.id, userId: issues.userId, scope: issues.sc
   codingReview: taskReviewSourceHint }
 type Issue = typeof issues.$inferSelect
 type CitationIssue = Pick<Issue, Exclude<keyof typeof citationColumns, 'latestRun' | 'codingReview'>> & { issuedIdentifier: string | null; latestRun: IssueLatestRun; codingReview: boolean }
-type ReadOptions = { withoutBody?: boolean; teams?: readonly TeamScope[]; identifierTeams?: Map<string, { key: string; number: number }>; withTeamLinks?: false; projection?: 'citation' }
+type ReadOptions = { withoutBody?: boolean; projection?: 'citation' }
 type Executor = Pick<typeof db, 'select'>
 
 /**
  * `issueForUser` for many tasks in one read: the same visibility, token
  * workspace and deletion rules, with a fixed number of queries whatever the
- * count. `teams` is a legacy compatibility hint; each read checks current
- * canonical Workspace membership independently of that hint.
+ * count. Each read checks current canonical Workspace membership.
  * Display/grouping links are omitted; the token's independent exact-link
  * mismatch check below still reads current links.
  * `projection: 'citation'` keeps that same gate and returns only citation data.
@@ -42,7 +40,7 @@ export async function issuesForUser(reader: IssueReader, ids: readonly string[],
   const workspaceId = typeof reader === 'string' ? (acting?.userId === reader ? acting.tokenWorkspaceId : undefined) : reader[tokenWorkspace]
   // Canonical tenant authorization does not consume Team naming/grouping rows.
   // The exact token/link consistency check below remains a separate read.
-  const visibility = await issueVisibility(reader, includeDeleted, workspaceId, executor, { onlyIssueIds: wanted, withTeamLinks: false })
+  const visibility = await issueVisibility(reader, includeDeleted, workspaceId)
   const rows = options.projection === 'citation'
     ? await executor.select({ issue: citationColumns }).from(issues).where(and(inArray(issues.id, wanted), visibility.predicate))
     : options.withoutBody

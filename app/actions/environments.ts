@@ -4,12 +4,11 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { daemonTestMode, normalizeRepository } from '@mikka/protocol/repository'
 import { requireUser } from '@/lib/issue-access'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
-import { accessibleProjects } from '@/lib/project-access'
+import { readProjectAccess } from '@/lib/project-access'
 import { db } from '@/lib/db'
-import { workspaceDb } from '@/lib/workspace-db'
 import { deviceRepos, githubRepositoryInstallations } from '@/lib/db/schema'
 import { workspaceSecrets } from '@/lib/db/secrets-schema'
-import { workspaceMembers } from '@/lib/db/workspace-schema'
+import { memberRole } from '@/lib/project-resources/environment-persistence'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { environmentManageableBy, listProjectResources } from '@/lib/project-resources/store'
 import { projectRepositoryKey, type EnvironmentConfiguration, type EnvironmentNetworkAccess, type EnvironmentRepository, type EnvironmentScope, type taskEnvironmentInput, type taskEnvironmentsInput } from '@/lib/project-resources/contracts'
@@ -68,18 +67,20 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
   const user = await requireUser()
   const context = await loadWorkspaceContext(workspaceId, user)
   return withTaskWorkspace(user, context.workspace.id, async (_workspace, tx) => {
-    const [resources, projects] = await Promise.all([
+    const [resources, access] = await Promise.all([
       listProjectResources(user, context.workspace.id),
-      accessibleProjects(user, workspaceDb, context.workspace.id),
+      readProjectAccess(user, context.workspace.id),
     ])
-    const ids = projects.filter(project => !project.archivedAt).map(project => project.id)
-    const [bindings, projectRepos, secretRows, githubRows, deviceRepoRows, memberRows] = await Promise.all([
-      ids.length ? workspaceDb.execute<{ projectId: string; environmentId: string }>(sql`
-        select "projectId","environmentId" from workspace_project_environments
-        where "workspaceId"=${context.workspace.id} and "projectId" in (${sql.join(ids.map(id => sql`${id}::uuid`), sql`,`)}) and "isDefault"`) : Promise.resolve({ rows: [] }),
-      ids.length ? workspaceDb.execute<{ repositoryKey: string }>(sql`
-        select distinct "repositoryKey" from workspace_project_repositories
-        where "workspaceId"=${context.workspace.id} and "projectId" in (${sql.join(ids.map(id => sql`${id}::uuid`), sql`,`)})`) : Promise.resolve({ rows: [] }),
+    const permissions = new Map(access.map(row => [row.id, row.canEditProperties]))
+    const [projects, secretRows, githubRows, deviceRepoRows, role] = await Promise.all([
+      // The compatibility view needs only active projects and bindings, never task or member lists.
+      permissions.size ? tx.execute<{ id: string; name: string; revision: number; environmentId: string | null; keys: string[] }>(sql`
+        select p.id,p.name,p.revision,e."environmentId",
+          array(select r."repositoryKey" from workspace_project_repositories r
+            where r."workspaceId"=p."workspaceId" and r."projectId"=p.id) as keys
+        from workspace_projects p left join workspace_project_environments e
+          on e."workspaceId"=p."workspaceId" and e."projectId"=p.id and e."isDefault"
+        where p."workspaceId"=${context.workspace.id} and p."archivedAt" is null and p.id=any(${sql.param([...permissions.keys()])}::uuid[])`) : { rows: [] },
       // Secret metadata only (never ciphertext/iv/values): members and admins may list workspace secrets per lib/secrets/permissions.ts.
       db.select({
         id: workspaceSecrets.id,
@@ -103,11 +104,8 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
         .where(eq(deviceRepos.userId, user.id)),
       // The context can predate a role change. Membership is now locked; expose
       // management only from the role that remains authoritative for this read.
-      tx.select({ role: workspaceMembers.role }).from(workspaceMembers)
-        .where(and(eq(workspaceMembers.workspaceId, context.workspace.id), eq(workspaceMembers.userId, user.id), eq(workspaceMembers.status, 'active'))),
+      memberRole(tx, user, context.workspace.id),
     ])
-    const defaults = new Map(bindings.rows.map(row => [row.projectId, row.environmentId]))
-    const member = memberRows[0]
     const policyKeys = Array.isArray(resources.policy.repositoryKeys) ? resources.policy.repositoryKeys : []
     const restrictedAllowlist = resources.policy.mode === 'restricted' ? new Set(policyKeys) : null
     const normalizeOptions = { allowFile: daemonTestMode(runtimeEnv()) }
@@ -124,7 +122,7 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
     for (const rawKey of [
       ...policyKeys,
       ...resources.environments.flatMap(env => [...(env.configuration.repositoryKeys ?? []), ...env.repositories.map(row => row.key)]),
-      ...projectRepos.rows.map(row => row.repositoryKey),
+      ...projects.rows.flatMap(row => row.keys),
       ...githubRows.map(row => row.remoteKey),
       ...deviceRepoKeys,
     ]) {
@@ -145,7 +143,7 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
     }))
     return {
       environments: resources.environments.map(({ id, name, revision, configuration, instructions, archivedAt, defaultMachineSize, scope, ownerId, repositories }) => {
-        const canEdit = environmentManageableBy({ scope, ownerId }, user.id, member?.role ?? null)
+        const canEdit = environmentManageableBy({ scope, ownerId }, user.id, role)
         return {
           id,
           name,
@@ -158,13 +156,13 @@ export async function listEnvironments(workspaceId?: string): Promise<Environmen
           ownerId,
           repositories,
           canEdit,
-          canShare: Boolean(member) && !archivedAt && scope === 'personal' && ownerId === user.id,
-          canUnshare: Boolean(member) && !archivedAt && scope === 'workspace' && (ownerId === user.id || member?.role === 'admin'),
+          canShare: Boolean(role) && !archivedAt && scope === 'personal' && ownerId === user.id,
+          canUnshare: Boolean(role) && !archivedAt && scope === 'workspace' && (ownerId === user.id || role === 'admin'),
         }
       }),
-      projects: projects.filter(project => !project.archivedAt).map(({ id, name, revision, canEditProperties }) => ({ id, name, revision, canEditProperties, environmentId: defaults.get(id) ?? null })),
-      canManage: member?.role === 'admin',
-      canCreatePersonal: Boolean(member),
+      projects: projects.rows.map(({ id, name, revision, environmentId }) => ({ id, name, revision, canEditProperties: permissions.get(id) === true, environmentId })),
+      canManage: role === 'admin',
+      canCreatePersonal: Boolean(role),
       availableRepositories,
       availableSecrets,
       ...(isCloudEdition() ? { e2bMachineOptions: e2bMachineOptions() } : {}),

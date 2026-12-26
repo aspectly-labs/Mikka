@@ -1,16 +1,7 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { organizationSession } from '@/lib/enterprise/http'
 import { governanceResponse } from '@/lib/governance/http'
 import { removeAllowedDomain } from '@/lib/governance/organization-join-domains'
 import { defineRoute } from '@/lib/primitives/define-route'
-
-type Context = { params: Promise<{ organizationId: string; domainId: string }> }
-
-const DELETEBody = freshSessionRoute(async (request: Request, context: Context) => governanceResponse(async () => {
-  const { organizationId, domainId } = await context.params
-  const session = await organizationSession(request, organizationId)
-  return removeAllowedDomain(organizationId, domainId, session.user.id)
-}))
 
 export const DELETE = defineRoute<'public', 'none', { organizationId: string; domainId: string }>(
   {
@@ -20,5 +11,8 @@ export const DELETE = defineRoute<'public', 'none', { organizationId: string; do
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => DELETEBody(request, { params: Promise.resolve(params) }),
+  ({ request, params: { organizationId, domainId } }) => governanceResponse(async () => {
+    const session = await organizationSession(request, organizationId)
+    return removeAllowedDomain(organizationId, domainId, session.user.id)
+  }),
 )

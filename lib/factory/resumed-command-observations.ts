@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg'
 import type { FactoryTask } from './store'
-import type { InheritedCommandObservation } from './inherited-command-observations'
+import type { CommandSource, InheritedCommandObservation } from './inherited-command-observations'
 import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverable-snapshot'
 import { questionExecutionContinuation } from './questions/execution-continuation'
 import { redactArtifact } from './evidence'
@@ -64,25 +64,36 @@ export async function resumedCommandObservations(tx: Query, task: Task, candidat
   const completed = await completedQuestionExecution(tx, task, candidate)
   if (!completed) return empty()
   const { edge, bound, row } = completed, producer = candidate.producerExecution
-  const { rows: chunks } = await tx.query(`SELECT i.id AS "inputChunkId",o.id AS "outputChunkId",i.seq,
-      i.chunk->>'toolName' AS "toolName",i."createdAt" AS "inputObservedAt",o."createdAt" AS "observedAt",
-      left((i.chunk->'input')::text,4000) AS "inputJson",length((i.chunk->'input')::text)>4000 AS "inputTruncated",
-      o.chunk->>'type' AS "outputType",left(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text),6000) AS "outputJson",
-      length(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text))>6000 AS "outputTruncated"
-    FROM run_chunks i LEFT JOIN run_chunks o ON o."runId"=i."runId" AND o.seq>i.seq
-      AND o.chunk->>'toolCallId'=i.chunk->>'toolCallId' AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
-      AND o."createdAt">=i."createdAt" AND o."createdAt"<=$3
-    WHERE i."runId"=$1 AND i.chunk->>'type'='tool-input-available'
-      AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
-      AND i."createdAt">=$2 AND i."createdAt"<=$3
-    ORDER BY i.seq DESC,o.seq DESC LIMIT 33`, [edge.sourceRunId, row.sourceStartedAt, row.sourceFinishedAt])
-  if (chunks.length > 32 || new Set(chunks.map(chunk => chunk.inputChunkId)).size !== chunks.length ||
-    chunks.some(chunk => !chunk.outputChunkId || chunk.inputTruncated || chunk.outputTruncated)) return { records: [], omitted: true }
-  const records: InheritedCommandObservation[] = chunks.reverse().map(chunk => ({
-    inherited: true, sourceRunId: edge.sourceRunId, sourceSessionId: producer.sessionId,
+  return readCommandObservations(tx, {
+    sourceRunId: edge.sourceRunId, sourceSessionId: producer.sessionId,
     sourceStatus: row.sourceStatus, sourceStopReason: row.sourceStopReason,
     recoveryEventId: edge.recoveryEventId, snapshotRecoveryEventId: null,
     questionId: edge.questionId, answerId: edge.answerId, requestEpoch: bound.sourceEventId, candidateSha: candidate.executionSha,
+  }, row.sourceStartedAt, row.sourceFinishedAt)
+}
+
+export async function readCommandObservations(
+  tx: Query, source: CommandSource, startedAt: Date | string, finishedAt: Date | string, legacyAnsweredAt?: Date | string,
+) {
+  // These times identify the earlier execution segment, not this independent check.
+  const { rows: chunks } = await tx.query(`SELECT i.id AS "inputChunkId",o.id AS "outputChunkId",i.seq,i.chunk->>'toolName' AS "toolName",
+      i."createdAt" AS "inputObservedAt",o."createdAt" AS "observedAt",
+      left((i.chunk->'input')::text,4000) AS "inputJson",length((i.chunk->'input')::text)>4000 AS "inputTruncated",
+      o.chunk->>'type' AS "outputType",left(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text),6000) AS "outputJson",
+      length(coalesce((o.chunk->'output')::text,to_jsonb(o.chunk->>'errorText')::text))>6000 AS "outputTruncated"
+    FROM run_chunks i LEFT JOIN run_chunks o ON o."runId"=i."runId" AND o.seq>i.seq AND o.chunk->>'toolCallId'=i.chunk->>'toolCallId'
+      AND o.chunk->>'type' IN ('tool-output-available','tool-output-error')
+      AND o."createdAt">=i."createdAt" AND o."createdAt"<=$4
+    WHERE i."runId"=$1 AND i.chunk->>'type'='tool-input-available'
+      AND lower(i.chunk->>'toolName') IN ('bash','shell','mcp__mikka__verify_command')
+      AND i."createdAt">=GREATEST($2::timestamptz,$3::timestamptz) AND i."createdAt"<=$4
+    ORDER BY i.seq DESC,o.seq DESC LIMIT 33`, [source.sourceRunId, legacyAnsweredAt, startedAt, finishedAt])
+  // No partial or oversized historical set can look like complete evidence.
+  if (chunks.length > 32 || chunks.some(chunk => !chunk.outputChunkId || chunk.inputTruncated || chunk.outputTruncated) ||
+    new Set(chunks.map(chunk => chunk.inputChunkId)).size !== chunks.length) return { records: [], omitted: true }
+  const records: InheritedCommandObservation[] = chunks.reverse().map(chunk => ({
+    inherited: true,
+    ...source,
     inputChunkId: chunk.inputChunkId, outputChunkId: chunk.outputChunkId, seq: chunk.seq, toolName: chunk.toolName,
     inputObservedAt: new Date(chunk.inputObservedAt).toISOString(), observedAt: new Date(chunk.observedAt).toISOString(),
     outputType: chunk.outputType, input: redactArtifact(JSON.parse(chunk.inputJson ?? 'null')), output: redactArtifact(JSON.parse(chunk.outputJson ?? 'null')),

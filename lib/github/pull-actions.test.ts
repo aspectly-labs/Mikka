@@ -396,6 +396,25 @@ test("replyToPullThread posts replies on owned threads, verifies out-of-window t
   assert.equal(recorded.length, 1, "mutation must never run after IDOR mismatch");
 });
 
+test("a sparse reply keeps submitted text and applies the detail page's link and hunk limits", async () => {
+  customHandler = (_url, _method, parsed) => {
+    if (!String(parsed.query).startsWith("mutation ReplyPullReviewThread(")) return;
+    return Response.json({ data: { addPullRequestReviewThreadReply: { comment: {
+      id: "reply", diffHunk: "x".repeat(17000), url: "https://example.org/comment",
+      author: { login: "owner", avatarUrl: "https://example.org/avatar" },
+    } } } });
+  };
+  const reply = await actions.replyToPullThread("owner", {
+    repo: "Owner/Repo", number: 7, threadId: "PRRT_owned", body: "Submitted text",
+  }, deps());
+  assert.equal(reply.kind, "replied");
+  assert.equal(reply.comment.body, "Submitted text");
+  assert.equal(reply.comment.bodyText, "Submitted text");
+  assert.equal(reply.comment.url, null);
+  assert.equal(reply.comment.authorAvatar, null);
+  assert.equal(reply.comment.diffHunk?.length, 16384);
+});
+
 test("setPullThreadResolved resolves and unresolves threads and blocks cross-PR thread IDs", async () => {
   const resolved = await actions.setPullThreadResolved(
     "owner",

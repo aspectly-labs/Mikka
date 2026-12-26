@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { connectionModels, setConnectionModels, type ConnectionModelEntry } from '@/lib/connection-models'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
 import {
   defineRoute,
@@ -37,29 +36,30 @@ const patchModelsBodySchema = z.object({
   models: z
     .record(modelIdSchema, z.boolean())
     .refine(entries => {
-      const keys = Object.keys(entries)
-      return keys.length >= 1 && keys.length <= MAX_PATCH_MODELS && keys.every(key => !FORBIDDEN_MODEL_KEYS.has(key))
+      const count = Object.keys(entries).length
+      return count >= 1 && count <= MAX_PATCH_MODELS
     }),
 }).strict()
 
-function withRequestId(contract: MikkaErrorContract, requestId?: string): MikkaErrorContract {
-  return (requestId ? { ...contract, requestId } : contract) as MikkaErrorContract
+function withRequestId(contract: MikkaErrorContract, requestId: string): MikkaErrorContract {
+  return { ...contract, requestId }
 }
 
-function firstSafeIssueParam(error: z.ZodError, fallback = 'body'): string {
+function firstSafeIssueParam(error: z.ZodError): string {
   const path = error.issues[0]?.path?.map(String).join('.') ?? ''
-  return path && SAFE_PARAM_RE.test(path) ? path : fallback
+  return path && SAFE_PARAM_RE.test(path) ? path : 'body'
 }
 
 function sanitizeModelsList(models: readonly ConnectionModelEntry[]): ConnectionModelEntry[] {
   return models.map(entry => ({
     id: entry.id,
-    known: Boolean(entry.known),
-    enabled: Boolean(entry.enabled),
+    known: entry.known,
+    enabled: entry.enabled,
   }))
 }
 
 function failConnectionModels(error: unknown, requestId: string): Response {
+  if (error instanceof WorkspaceError) throw error
   if (error instanceof ActionFailureError) {
     return routeJson(
       attachErrorContract({ error: error.code }, withRequestId(toMikkaErrorContract(error.code, { status: 404 }), requestId)),
@@ -108,6 +108,14 @@ const onWorkspaceError = (error: WorkspaceError) => {
   )
 }
 
+function validateConnectionTarget(request: Request, id: string, requestId: string): Response | undefined {
+  const unexpectedKey = new URL(request.url).searchParams.keys().next().value
+  const param = unexpectedKey ?? (z.uuid().safeParse(id).success ? undefined : 'id')
+  if (param !== undefined) {
+    return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param, headers: RESPONSE_HEADERS })
+  }
+}
+
 // #2938 (1): the connection's model list — [{id, known, enabled}].
 export const GET = defineRoute<'session', 'pat-scoped', { id: string }>(
   {
@@ -127,41 +135,26 @@ export const GET = defineRoute<'session', 'pat-scoped', { id: string }>(
       )
     }
 
-    const unexpectedKey = new URL(request.url).searchParams.keys().next().value
-    if (unexpectedKey !== undefined) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
-        requestId,
-        param: unexpectedKey,
-        headers: RESPONSE_HEADERS,
-      })
-    }
-
-    const parsedId = z.uuid().safeParse(params.id)
-    if (!parsedId.success) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
-        requestId,
-        param: 'id',
-        headers: RESPONSE_HEADERS,
-      })
-    }
+    const invalid = validateConnectionTarget(request, params.id, requestId)
+    if (invalid) return invalid
 
     try {
-      const models = await connectionModels(session.user as never, parsedId.data)
+      const models = await connectionModels(session.user, params.id)
       return routeJson({ models: sanitizeModelsList(models) }, 200, RESPONSE_HEADERS)
     } catch (error) {
-      if (error instanceof WorkspaceError) throw error
       return failConnectionModels(error, requestId)
     }
   },
 )
 
 // PATCH {models: {id: enabled}} — naturally idempotent state-setter in Postgres under FOR UPDATE row lock.
-const PATCHBody = defineRoute<'session', 'pat-scoped', { id: string }, unknown, undefined, 'optional'>(
+export const PATCH = defineRoute<'session', 'pat-scoped', { id: string }, unknown, undefined, 'optional'>(
   {
     route: '/api/connections/[id]/models',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
+    // Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
     freshSession: true,
     idempotency: 'optional',
     maxBodyBytes: 32_768,
@@ -178,23 +171,8 @@ const PATCHBody = defineRoute<'session', 'pat-scoped', { id: string }, unknown, 
       )
     }
 
-    const unexpectedKey = new URL(request.url).searchParams.keys().next().value
-    if (unexpectedKey !== undefined) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
-        requestId,
-        param: unexpectedKey,
-        headers: RESPONSE_HEADERS,
-      })
-    }
-
-    const parsedId = z.uuid().safeParse(params.id)
-    if (!parsedId.success) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
-        requestId,
-        param: 'id',
-        headers: RESPONSE_HEADERS,
-      })
-    }
+    const invalid = validateConnectionTarget(request, params.id, requestId)
+    if (invalid) return invalid
 
     const contentType = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
     if (contentType !== 'application/json') {
@@ -207,15 +185,7 @@ const PATCHBody = defineRoute<'session', 'pat-scoped', { id: string }, unknown, 
 
     let jsonPayload: unknown
     try {
-      const bytes = new Uint8Array(await request.arrayBuffer())
-      if (bytes.byteLength === 0) {
-        return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
-          requestId,
-          param: 'body',
-          headers: RESPONSE_HEADERS,
-        })
-      }
-      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      const decoded = new TextDecoder('utf-8', { fatal: true }).decode(await request.arrayBuffer())
       jsonPayload = JSON.parse(decoded)
     } catch {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
@@ -235,20 +205,14 @@ const PATCHBody = defineRoute<'session', 'pat-scoped', { id: string }, unknown, 
     }
 
     const sortedEntries = Object.entries(parsed.data.models)
-      .filter(([key]) => !FORBIDDEN_MODEL_KEYS.has(key))
       .sort(([left], [right]) => left.localeCompare(right))
     const sanitizedUpdates = Object.fromEntries(sortedEntries)
 
     try {
-      const result = await setConnectionModels(session.user as never, parsedId.data, sanitizedUpdates)
+      const result = await setConnectionModels(session.user, params.id, sanitizedUpdates)
       return routeJson({ models: sanitizeModelsList(result) }, 200, RESPONSE_HEADERS)
     } catch (error) {
-      if (error instanceof WorkspaceError) throw error
       return failConnectionModels(error, requestId)
     }
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const PATCH = freshSessionRoute(PATCHBody)
-

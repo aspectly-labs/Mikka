@@ -1,11 +1,6 @@
 import { driveResponse } from '@/lib/drive/server'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { governanceResponse } from '@/lib/governance/http'
 import { defineRoute } from '@/lib/primitives/define-route'
-
-
-const GETBody = freshSessionRoute(async (request: Request, context: { params: Promise<{ organizationId: string; volumeId: string }> }) =>
-  governanceResponse(async () => driveResponse(request, 'history', await context.params)))
 
 export const GET = defineRoute<'public', 'none', { organizationId: string; volumeId: string }>(
   {
@@ -15,5 +10,5 @@ export const GET = defineRoute<'public', 'none', { organizationId: string; volum
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
+  ({ request, params }) => governanceResponse(() => driveResponse(request, 'history', params)),
 )

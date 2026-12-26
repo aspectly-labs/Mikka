@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { SubscriptionRefusal, subscriptionRouteSchema } from '@mikka/protocol/subscription'
@@ -69,11 +70,8 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
       if (!session) return Response.json({ error: 'auth_required' }, { status: 401, headers })
       noteLogUser(session.userId)
       if (!request.headers.get('content-type')?.startsWith('application/json')) return Response.json({ error: 'invalid_request' }, { status: 415, headers })
-      const reader = request.body?.getReader()
-      if (!reader) throw new Error('invalid_request')
-      const chunks: Uint8Array[] = []; let size = 0
-      try { for (;;) { const { value, done } = await reader.read(); if (done) break; size += value.length; if (size > 12000) { await reader.cancel(); throw new Error('invalid_request') }; chunks.push(value) } } finally { reader.releaseLock() }
-      const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+      const bytes = request.body && await boundedBytes(request.body, 12000)
+      if (!bytes) throw new Error('invalid_request')
       const parsed = input.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
       if (!parsed.success) throw new Error('invalid_request')
       const body = parsed.data
