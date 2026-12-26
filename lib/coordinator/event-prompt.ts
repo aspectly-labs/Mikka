@@ -1,4 +1,3 @@
-import type { RunCompletionObservation } from './run-completion-observation'
 import { handoffPrompt, type HandoffPayload } from '@/lib/attention/handoff'
 import type { CoordinatorEventKind, CoordinatorEventTier } from '@/lib/db/schema'
 import { PUBLICATION_ERRORS, type PublicationErrorCode } from '@/lib/run-publication-result'
@@ -122,7 +121,7 @@ function actionDecidedPrompt(payload: Record<string, unknown>, note: string | nu
 }
 
 /** The text the Coordinator receives for one inbox event. */
-export function eventPrompt(event: CoordinatorPromptEvent, observation?: RunCompletionObservation): string {
+export function eventPrompt(event: CoordinatorPromptEvent): string {
   const payload = event.payload
   const note = event.tier === 'attention' ? 'Triage: this needs the person; tell them.' : event.tier === 'background' ? 'Triage: background; mention it only if it matters to what you are doing.' : null
   switch (event.kind) {
@@ -143,12 +142,11 @@ export function eventPrompt(event: CoordinatorPromptEvent, observation?: RunComp
         event.issueId ? `Issue: ${event.issueId}.` : null,
         payload.summary ? `The agent's summary: ${payload.summary}` : null,
         payload.awaitingCi === true ? 'The execution thread is waiting for its CI subscription. It will process the result in the same thread.' : null,
-        ...publicationPrompt(observation ? observation.publication : payload.publication),
+        ...publicationPrompt(payload.publication),
         payload.verification === 'not_run' ? "This run's host post-run verifier was not run. This does not describe commands called by the Agent or separate Factory checks. Do not claim verification passed from this field alone. Mention a draft PR only when the server-confirmed publication includes one." : null,
         payload.daemonUpgradeRequired ? 'Mikka on its device is too old to run it. Tell the person that Mikka on that device needs an update, then dispatch the issue again. Nothing is wrong with their GitHub or other connections.' : null,
         payload.noMachine ? `Its machine went offline and no other machine can continue it. Draw this card and dispatch the issue again after the person answers: ${JSON.stringify(payload.noMachine)}` : null,
         payload.noModel ? `The model provider could not serve this task and no permitted automatic continuation is available. Draw this card with every entry's reason and the model settings action. A model the person explicitly picked must stay picked; wait for their choice before dispatching again: ${JSON.stringify(payload.noModel)}` : null,
-        observation ? `Current host observation: ${JSON.stringify(observation)}\nUse this for the task's current state; the ended run above remains its history. factory.requestEpoch identifies the current owner request; factory.runAttempt.requestEpoch identifies the ended run's request, or null for legacy history. An ended run from a different request epoch cannot prove the current request's result: its summary, postRunVerify and repository handoffs remain historical. Current publication and checks belong to the current request. Repository handoffs link the preserved predecessor to its authorized successor. Do not redispatch while a successor or Factory stage is queued or running. Review, this run's post-run verifier and the separate Factory verify stage have distinct results. These facts do not replace owner approval.` : null,
         note,
       ].filter(Boolean).join('\n')
     case 'run_retried':

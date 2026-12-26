@@ -74,10 +74,7 @@ export async function wakeCoordinator(userId: string, signal?: AbortSignal): Pro
     if (chats.includes(null)) {
       // Only unassigned legacy work needs the original personal Bot. A wake for
       // an already-addressed team Bot must not create a personal Bot or Environment.
-      await coordinatorBot(userId, null).catch(() => {
-        // boundary-fallback: legacy null-bot personal backfill failure must not prevent waking already-addressed team bots
-        return undefined
-      })
+      await coordinatorBot(userId, null)
       chats = await wakingChats(userId)
     }
     for (const botId of chats) {

@@ -2,42 +2,14 @@ import { toolAction } from '@/lib/coordinator/tool-activity'
 import { DYNAMIC_TOOL_NAMES } from '@/lib/coordinator/tool-metadata'
 import type { ThreadStep } from '@/lib/issue-run-conversation'
 import { classifyShellCommand, type CodexCommandAction } from './mobile-tool-shell'
-import {
-  EDIT_NAMES,
-  extractFileChanges,
-  MAX_DETAIL_CHARS,
-  nonEmptyString,
-  recordOf,
-  type CodexFileChange,
-} from './mobile-tool-values'
+import { EDIT_NAMES, extractFileChanges, MAX_DETAIL_CHARS, nonEmptyString, recordOf, type CodexFileChange } from './mobile-tool-values'
 
-export type CodexToolKind =
-  | 'read'
-  | 'search'
-  | 'listFiles'
-  | 'exec'
-  | 'edit'
-  | 'mcp'
-  | 'web'
-  | 'agent'
-  | 'think'
-  | 'other'
-
+export type CodexToolKind = 'read' | 'search' | 'listFiles' | 'exec' | 'edit' | 'mcp' | 'web' | 'agent' | 'think' | 'other'
 export type CodexAgentAction = 'spawn' | 'message' | 'wait' | 'stop' | 'other'
-
 export type ToolClassification = {
-  codexKind: CodexToolKind
-  command?: string
-  cwd?: string
-  commandActions?: CodexCommandAction[]
-  path?: string
-  query?: string
-  url?: string
-  fileChanges?: CodexFileChange[]
-  server?: string
-  mcpTool?: string
-  agentAction?: CodexAgentAction
-  targetThreadId?: string
+  codexKind: CodexToolKind; command?: string; cwd?: string; commandActions?: CodexCommandAction[]
+  path?: string; query?: string; url?: string; fileChanges?: CodexFileChange[]
+  server?: string; mcpTool?: string; agentAction?: CodexAgentAction; targetThreadId?: string
 }
 
 const READ_NAMES = new Set(['read', 'read_file', 'view', 'view_file', 'notebookread', 'cat', 'image_view', 'view_image'])
@@ -57,20 +29,15 @@ export const AGENT_NAMES = new Set([
   'wake_bot_computer', 'send_to_run', 'stop_run', 'stop_factory_task',
 ])
 const THINK_NAMES = new Set(['reasoning', 'think', 'todowrite', 'update_plan', 'plan', 'taskcreate', 'taskupdate'])
-const MIKKA_MCP_ACTIONS = new Set([
-  'createIssue', 'updateIssue', 'sendMail', 'sendSlack', 'writeNotion', 'writeCalendar',
-  'remember', 'forget', 'schedule', 'factory', 'github',
-])
+const MIKKA_MCP_ACTIONS = new Set(['createIssue', 'updateIssue', 'sendMail', 'sendSlack', 'writeNotion', 'writeCalendar', 'remember', 'forget', 'schedule', 'factory', 'github'])
+const MIKKA_AGENT_ACTIONS = new Set(['dispatch', 'dispatchFactory', 'wake', 'messageThread', 'stopThread'])
+const MIKKA_SEARCH_ACTIONS = new Set(['viewIssues', 'viewThreads', 'findRepository', 'readMail', 'readSlack', 'readNotion', 'viewCalendar', 'viewDrive', 'viewFactory'])
 const DECLINED_PATTERN = /\b(?:declined|denied|rejected|permission_denied|approval_denied|user_rejected|policy_denied)\b/i
-
-const STEP_KIND_FALLBACK: Partial<Record<ThreadStep['kind'], CodexToolKind>> = {
-  delegate: 'agent', todo: 'think', read: 'read', search: 'search', edit: 'edit', web: 'web',
-}
+const STEP_KIND_FALLBACK: Partial<Record<ThreadStep['kind'], CodexToolKind>> = { delegate: 'agent', todo: 'think', read: 'read', search: 'search', edit: 'edit', web: 'web' }
 
 function dynamicOperation(name: string, inputFields: Record<string, unknown>): string | undefined {
   if (!Object.hasOwn(DYNAMIC_TOOL_NAMES, name)) return undefined
-  const field = DYNAMIC_TOOL_NAMES[name as keyof typeof DYNAMIC_TOOL_NAMES].field
-  const raw = inputFields[field]
+  const raw = inputFields[DYNAMIC_TOOL_NAMES[name as keyof typeof DYNAMIC_TOOL_NAMES].field]
   return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined
 }
 
@@ -80,7 +47,7 @@ export function effectiveArgs(name: string, inputFields: Record<string, unknown>
   return Object.keys(nested).length ? nested : inputFields
 }
 
-function parseMcpName(name: string): { server: string; tool: string } | undefined {
+const parseMcpName = (name: string) => {
   const match = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/.exec(name)
   return match ? { server: match[1], tool: match[2] } : undefined
 }
@@ -96,8 +63,7 @@ function classifyAgentAction(name: string): CodexAgentAction {
 
 function classifyNonShellKind(name: string, inputFields: Record<string, unknown>): CodexToolKind {
   const lower = name.toLowerCase()
-  if (parseMcpName(name)) return 'mcp'
-  if (name === 'call_personal_mcp_tool' || name === 'call_app_tool' || name === 'github_call' || name === 'github_tools') return 'mcp'
+  if (parseMcpName(name) || name === 'call_personal_mcp_tool' || name === 'call_app_tool' || name === 'github_call' || name === 'github_tools') return 'mcp'
   if (AGENT_NAMES.has(lower)) return 'agent'
   if (THINK_NAMES.has(lower)) return 'think'
   if (EDIT_NAMES.has(lower)) return 'edit'
@@ -105,39 +71,29 @@ function classifyNonShellKind(name: string, inputFields: Record<string, unknown>
   if (READ_NAMES.has(lower)) return 'read'
   if (LIST_NAMES.has(lower)) return 'listFiles'
   if (SEARCH_NAMES.has(lower)) return 'search'
-
   const action = toolAction(name)
-  if (action === 'dispatch' || action === 'dispatchFactory' || action === 'wake' || action === 'messageThread' || action === 'stopThread') return 'agent'
+  if (MIKKA_AGENT_ACTIONS.has(action)) return 'agent'
   if (action === 'searchWeb' || action === 'readWeb') return 'web'
-  if (MIKKA_MCP_ACTIONS.has(action)) return 'mcp'
-  if (action === 'viewIssues' || action === 'viewThreads' || action === 'findRepository' || action === 'readMail' || action === 'readSlack' || action === 'readNotion' || action === 'viewCalendar' || action === 'viewDrive' || action === 'viewFactory') {
-    return 'search'
-  }
-
-  if (dynamicOperation(name, inputFields)?.toLowerCase()) return 'mcp'
+  if (MIKKA_MCP_ACTIONS.has(action) || dynamicOperation(name, inputFields)) return 'mcp'
+  if (MIKKA_SEARCH_ACTIONS.has(action)) return 'search'
   if (/^(?:read|view|open)_/.test(lower)) return 'read'
-  if (/^(?:list)_/.test(lower)) return 'listFiles'
+  if (lower.startsWith('list_')) return 'listFiles'
   if (/^(?:search|find|grep|get|query)_/.test(lower)) return 'search'
   if (/^(?:edit|write|update|patch|delete|remove|move)_/.test(lower)) return 'edit'
   return 'other'
 }
 
-export function isDeclinedError(code?: string, detail?: string, message?: string): boolean {
-  return [code, detail, message].some(part => typeof part === 'string' && DECLINED_PATTERN.test(part))
-}
+export const isDeclinedError = (code?: string, detail?: string, message?: string): boolean =>
+  [code, detail, message].some(part => typeof part === 'string' && DECLINED_PATTERN.test(part))
 
-function extractMcpIdentity(name: string, inputFields: Record<string, unknown>, args: Record<string, unknown>): { server: string; tool: string } {
+function extractMcpIdentity(name: string, inputFields: Record<string, unknown>, args: Record<string, unknown>) {
   const parsed = parseMcpName(name)
   if (parsed) return parsed
-  const op = dynamicOperation(name, inputFields)
-  if (name === 'github_call' || name === 'github_tools') return { server: 'github', tool: op ?? name }
-  if (name === 'call_personal_mcp_tool') {
-    return { server: nonEmptyString(inputFields.server ?? args.server ?? args.serverName, 80) ?? 'mcp', tool: op ?? name }
-  }
-  if (name === 'call_app_tool') {
-    return { server: nonEmptyString(inputFields.toolkit ?? args.toolkit ?? args.app ?? args.connector, 80) ?? 'app', tool: op ?? name }
-  }
-  return { server: 'mikka', tool: op ?? name }
+  const tool = dynamicOperation(name, inputFields) ?? name
+  if (name === 'github_call' || name === 'github_tools') return { server: 'github', tool }
+  if (name === 'call_personal_mcp_tool') return { server: nonEmptyString(inputFields.server ?? args.server ?? args.serverName, 80) ?? 'mcp', tool }
+  if (name === 'call_app_tool') return { server: nonEmptyString(inputFields.toolkit ?? args.toolkit ?? args.app ?? args.connector, 80) ?? 'app', tool }
+  return { server: 'mikka', tool }
 }
 
 function extractTargetThreadId(args: Record<string, unknown>, outputFields: Record<string, unknown>): string | undefined {
@@ -152,68 +108,43 @@ function extractTargetThreadId(args: Record<string, unknown>, outputFields: Reco
 
 export function buildCompactDetail(
   kind: CodexToolKind,
-  opts: {
-    command?: string; path?: string; query?: string; url?: string; quote?: string; target?: string
-    server?: string; tool?: string; fileChange?: CodexFileChange; fallbackDetail?: string | null
-  },
+  opts: { command?: string; path?: string; query?: string; url?: string; quote?: string; target?: string; server?: string; tool?: string; fileChange?: CodexFileChange; fallbackDetail?: string | null },
 ): string | undefined {
-  if (kind === 'exec' && opts.command) return nonEmptyString(opts.command, MAX_DETAIL_CHARS)
-  if (kind === 'edit' && opts.fileChange?.path) return nonEmptyString(opts.fileChange.path, MAX_DETAIL_CHARS)
-  if ((kind === 'read' || kind === 'listFiles') && opts.path) return nonEmptyString(opts.path, MAX_DETAIL_CHARS)
-  if (kind === 'search' && (opts.query || opts.path)) return nonEmptyString(opts.query ?? opts.path, MAX_DETAIL_CHARS)
-  if (kind === 'web' && (opts.query || opts.url)) return nonEmptyString(opts.query ?? opts.url, MAX_DETAIL_CHARS)
-  if (opts.quote) return nonEmptyString(opts.quote, MAX_DETAIL_CHARS)
-  if (opts.target) return nonEmptyString(opts.target, MAX_DETAIL_CHARS)
-  if (opts.fallbackDetail) return nonEmptyString(opts.fallbackDetail, MAX_DETAIL_CHARS)
-  if (kind === 'mcp' && opts.server && opts.tool) return nonEmptyString(`${opts.server} · ${opts.tool}`, MAX_DETAIL_CHARS)
-  return undefined
+  const preferred = kind === 'exec' ? opts.command
+    : kind === 'edit' ? opts.fileChange?.path
+    : kind === 'read' || kind === 'listFiles' ? opts.path
+    : kind === 'search' ? opts.query ?? opts.path
+    : kind === 'web' ? opts.query ?? opts.url
+    : undefined
+  return nonEmptyString(
+    preferred ?? opts.quote ?? opts.target ?? opts.fallbackDetail ?? (kind === 'mcp' && opts.server && opts.tool ? `${opts.server} · ${opts.tool}` : undefined),
+    MAX_DETAIL_CHARS,
+  )
 }
 
 export function classifyToolSemantics(opts: {
-  name: string
-  inputFields: Record<string, unknown>
-  args: Record<string, unknown>
-  rawInputText?: string
-  rawOutput?: string
-  outputFields: () => Record<string, unknown>
-  rawShellCmd?: string
-  isShell: boolean
-  cwd?: string
-  target?: string
-  scope?: string
-  stepKind?: ThreadStep['kind']
-  fileChangeEvents?: readonly CodexFileChange[]
+  name: string; inputFields: Record<string, unknown>; args: Record<string, unknown>
+  rawInputText?: string; rawOutput?: string; outputFields: () => Record<string, unknown>
+  rawShellCmd?: string; isShell: boolean; cwd?: string; target?: string; scope?: string
+  stepKind?: ThreadStep['kind']; fileChangeEvents?: readonly CodexFileChange[]
 }): ToolClassification {
   let cwd = opts.cwd
   if (opts.rawShellCmd) {
     const classified = classifyShellCommand(opts.rawShellCmd)
     if (!cwd && classified.inferredCwd) cwd = classified.inferredCwd
-    return {
-      codexKind: classified.kind,
-      command: classified.command,
-      cwd,
-      commandActions: classified.commandActions,
-      path: classified.path,
-      query: classified.query,
-    }
+    return { codexKind: classified.kind, command: classified.command, cwd, commandActions: classified.commandActions, path: classified.path, query: classified.query }
   }
   if (opts.isShell) return { codexKind: 'exec', cwd }
-
   const rawKind = classifyNonShellKind(opts.name, opts.inputFields)
   const codexKind = rawKind === 'other' && opts.stepKind ? (STEP_KIND_FALLBACK[opts.stepKind] ?? 'other') : rawKind
   const { args, target } = opts
   const isStep = opts.stepKind !== undefined
 
-  if (codexKind === 'read') {
-    return { codexKind, cwd, path: nonEmptyString(args.file_path ?? args.path ?? args.notebook_path ?? args.file ?? target, 400, false) }
-  }
-  if (codexKind === 'listFiles') {
-    return { codexKind, cwd, path: nonEmptyString(args.path ?? args.directory ?? args.dir ?? (isStep ? opts.scope : args.pattern) ?? target, 400, false) }
-  }
+  if (codexKind === 'read') return { codexKind, cwd, path: nonEmptyString(args.file_path ?? args.path ?? args.notebook_path ?? args.file ?? target, 400, false) }
+  if (codexKind === 'listFiles') return { codexKind, cwd, path: nonEmptyString(args.path ?? args.directory ?? args.dir ?? (isStep ? opts.scope : args.pattern) ?? target, 400, false) }
   if (codexKind === 'search') {
     return {
-      codexKind,
-      cwd,
+      codexKind, cwd,
       query: nonEmptyString(args.pattern ?? args.query ?? args.q ?? (!isStep ? args.search : undefined) ?? target, MAX_DETAIL_CHARS),
       path: nonEmptyString(args.path ?? args.directory ?? (isStep ? opts.scope : args.repository ?? args.repo), 400, false),
     }
@@ -224,15 +155,12 @@ export function classifyToolSemantics(opts: {
   }
   if (codexKind === 'web') {
     const url = nonEmptyString(args.url ?? (isStep && target?.startsWith('http') ? target : undefined), 500, false)
-    const query = nonEmptyString(args.query ?? args.q ?? (!isStep ? args.task : undefined) ?? args.prompt ?? (!url ? target : undefined), MAX_DETAIL_CHARS)
-    return { codexKind, cwd, url, query }
+    return { codexKind, cwd, url, query: nonEmptyString(args.query ?? args.q ?? (!isStep ? args.task : undefined) ?? args.prompt ?? (!url ? target : undefined), MAX_DETAIL_CHARS) }
   }
   if (codexKind === 'mcp') {
-    const identity = extractMcpIdentity(opts.name, opts.inputFields, args)
-    return { codexKind, cwd, server: identity.server, mcpTool: identity.tool }
+    const { server, tool } = extractMcpIdentity(opts.name, opts.inputFields, args)
+    return { codexKind, cwd, server, mcpTool: tool }
   }
-  if (codexKind === 'agent') {
-    return { codexKind, cwd, agentAction: classifyAgentAction(opts.name), targetThreadId: extractTargetThreadId(args, opts.outputFields()) }
-  }
+  if (codexKind === 'agent') return { codexKind, cwd, agentAction: classifyAgentAction(opts.name), targetThreadId: extractTargetThreadId(args, opts.outputFields()) }
   return { codexKind, cwd }
 }

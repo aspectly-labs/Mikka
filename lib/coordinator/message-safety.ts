@@ -17,9 +17,9 @@ export interface EventSource {
   deliveredAt?: Date | string | null
   payload: Record<string, unknown>
 }
-/** 订阅额度用完后，自动改用 API Key: what the chat's notice line names (see quotaSwitchMessage). */
-export interface QuotaSwitchNotice { kind: 'quotaSwitch'; subscription: 'claude' | 'codex'; plan: string | null; keyProvider: string; keyName: string | null }
-/** 点数不足时改用: Mikka 默认 had no points, so this turn runs on `model` (see pointsSwitchMessage). */
+/** 订阅额度用完后，自动改用 API Key: what the chat's notice line names. */
+interface QuotaSwitchNotice { kind: 'quotaSwitch'; subscription: 'claude' | 'codex'; plan: string | null; keyProvider: string; keyName: string | null }
+/** 点数不足时改用: Mikka 默认 had no points, so this turn runs on `model`. */
 interface PointsSwitchNotice { kind: 'pointsSwitch'; model: string }
 export type SwitchNotice = QuotaSwitchNotice | PointsSwitchNotice
 interface EventProvenance { packet: string; eventKind: string; observedState: string | null; notice?: SwitchNotice }
@@ -47,24 +47,6 @@ export function sourcedEventMessage(event: EventSource, projection: string): Sou
     // Agent prose cannot set this field. Runtime state is not human approval.
     observedState: ['run_finished', 'action_decided'].includes(event.kind) && typeof event.payload.status === 'string' ? event.payload.status : null,
   } }
-}
-/**
- * The chat line for a turn that runs on the person's API key because the
- * subscription it would use is out of quota. The model reads it as runtime
- * data; the chat draws it from `notice`, in the person's language.
- */
-export function quotaSwitchMessage(notice: Omit<QuotaSwitchNotice, 'kind'>, at: Date): SourcedMessage {
-  const subscription = notice.subscription === 'codex' ? 'ChatGPT' : 'Claude'
-  const projection = `[Event] The person's ${subscription} subscription is out of quota, so this turn runs on their own ${notice.keyName ?? notice.keyProvider} API key, billed per token.`
-  const packet = personalMessagePacket({ messageId: null, senderId: null, sourceSessionId: null, replyToSessionId: null, origin: 'runtime_notification',
-    runId: null, taskId: null, sentAt: at.toISOString(), receivedAt: at.toISOString(), pendingCount: null, deliveryState: 'delivered' }, projection)
-  return { role: 'user', content: projection, mikkaDisplay: runtimeMessageDisplay({kind:'quota_switch',payload:{}},projection), mikkaEvent: { packet, eventKind: 'quota_switch', observedState: null, notice: { kind: 'quotaSwitch', ...notice } } }
-}
-export function pointsSwitchMessage(model: string, at: Date): SourcedMessage {
-  const projection = `[Event] Mikka's hosted model has no points in this workspace, so this turn runs on ${model}, the next model the person allows.`
-  const packet = personalMessagePacket({ messageId: null, senderId: null, sourceSessionId: null, replyToSessionId: null, origin: 'runtime_notification',
-    runId: null, taskId: null, sentAt: at.toISOString(), receivedAt: at.toISOString(), pendingCount: null, deliveryState: 'delivered' }, projection)
-  return { role: 'user', content: projection, mikkaDisplay: runtimeMessageDisplay({kind:'points_switch',payload:{}},projection), mikkaEvent: { packet, eventKind: 'points_switch', observedState: null, notice: { kind: 'pointsSwitch', model } } }
 }
 export function modelMessage(message: ModelMessage): ModelMessage {
   const { mikkaEvent, mikkaUserEvent, mikkaDisplay: _display, ...plain } = message as SourcedMessage

@@ -101,12 +101,6 @@ export async function loadConversation(userId: string, botId: string): Promise<L
   return conversationWithMemory(conversation, (await readPreferences(userId)).memoryEnabled)
 }
 
-/** Replaces every message at or before `through` with `summary`. The messages stay stored. */
-export async function saveSummary(userId: string, summary: string, through: number, botId: string): Promise<void> {
-  await db.update(coordinatorSessions).set({ summary, summaryThrough: through, updatedAt: new Date() })
-    .where(sessionOf(userId, botId))
-}
-
 export interface ChatView {
   items: ChatItem[]
   /** Active Workflow lease for this exact owner and bot. */
@@ -236,7 +230,7 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
  * nothing more (no identifiers, reports, steps or pull requests). The bot
  * list's preview line reads this on every poll.
  */
-export async function citationNames(reader: IssueReader, texts: readonly string[]): Promise<Record<string, CitationName>> {
+async function citationNames(reader: IssueReader, texts: readonly string[]): Promise<Record<string, CitationName>> {
   const { issueIds, runIds } = citedIds(texts)
   const names: Record<string, CitationName> = {}
   if (!issueIds.length && !runIds.length) return names

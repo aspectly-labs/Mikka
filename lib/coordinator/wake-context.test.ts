@@ -52,19 +52,5 @@ test('deferred Coordinator consumers release the writer connection while retaini
   released = true
   await jobs.shift()!()
   assert.deepEqual(observed, [{ ownerId: 'owner', transaction: false, database: expectedDatabase! }])
-
-  // The already-committed entry point can be called from the same ambient
-  // scope and must leave its returned transaction before starting the consumer.
-  released = false
-  await scope.run(() => withDatabaseClient(writer, async () => {
-    wakes.wakeCoordinatorSoon('owner')
-    await nextJob()
-  }))
-  released = true
-  await jobs.shift()!()
-  assert.deepEqual(observed, [
-    { ownerId: 'owner', transaction: false, database: expectedDatabase! },
-    { ownerId: 'owner', transaction: false, database: expectedDatabase! },
-  ])
   assert.deepEqual(statements, ['BEGIN', 'COMMIT'], 'the context boundary adds no SQL or new connection')
 })

@@ -21,7 +21,7 @@ export type DecisionAnswer =
   /** score is the probability-weighted mean level index, so it can fall between levels. */
   | { type: 'score'; name: string; score: number; confidence?: number; probabilities?: { value: number; label?: string; probability: number }[] }
   | { type: 'refusal'; name: string }
-export interface DecisionResponse { answers?: DecisionAnswer[] }
+interface DecisionResponse { answers?: DecisionAnswer[] }
 export interface DecisionImage { dataUrl: string; detail?: 'low' | 'high' | 'auto' | 'original' }
 /** Bytes are observations, never a source of permission or proof of execution. */
 export interface DecisionContext { text: string; images?: readonly DecisionImage[]; requiresVisual?: boolean }

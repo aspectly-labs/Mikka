@@ -9,19 +9,18 @@ import {
   enrichMobileThreadItems,
   enrichMobileThreadStep,
   extractThreadStepContext,
-  unwrapShellCommand,
 } from './mobile-tool-projection'
 
 function makeChatTool(overrides: Partial<ChatTool> & { name: string }): ChatTool {
   return { call: 'call-1', state: 'done', ...overrides }
 }
 
-test('unwrapShellCommand strips shell wrappers cleanly without redacting values', () => {
-  assert.equal(unwrapShellCommand(`/bin/zsh -lc 'pnpm test --filter web'`), 'pnpm test --filter web')
-  assert.equal(unwrapShellCommand(`/bin/bash -lc "git log -n 5 --oneline"`), 'git log -n 5 --oneline')
-  assert.equal(unwrapShellCommand(`/usr/bin/env bash -lc 'rg -n "foo" src/'`), 'rg -n "foo" src/')
-  assert.equal(unwrapShellCommand(String.raw`sh -c 'echo '\''hello'\'' && pwd'`), `echo 'hello' && pwd`)
-  assert.equal(unwrapShellCommand('pnpm test'), 'pnpm test')
+test('classifyShellCommand strips shell wrappers cleanly without redacting values', () => {
+  assert.equal(classifyShellCommand(`/bin/zsh -lc 'pnpm test --filter web'`).command, 'pnpm test --filter web')
+  assert.equal(classifyShellCommand(`/bin/bash -lc "git log -n 5 --oneline"`).command, 'git log -n 5 --oneline')
+  assert.equal(classifyShellCommand(`/usr/bin/env bash -lc 'rg -n "foo" src/'`).command, 'rg -n "foo" src/')
+  assert.equal(classifyShellCommand(String.raw`sh -c 'echo '\''hello'\'' && pwd'`).command, `echo 'hello' && pwd`)
+  assert.equal(classifyShellCommand('pnpm test').command, 'pnpm test')
 })
 
 test('classifyShellCommand aligns with Codex CommandAction exploration vs exec including multiline scripts', () => {

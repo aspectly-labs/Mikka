@@ -155,10 +155,6 @@ export function executionContextText(facts: ExecutionFacts): string {
   return lines.join('\n')
 }
 
-export async function executionContext(userId: string, botId: string, from?: ExecutionContextSource, timeoutMs = PART_TIMEOUT_MS): Promise<string> {
-  return executionContextText(await readExecutionFacts(userId, botId, from, timeoutMs))
-}
-
 /** The turn's execution facts split for the prompt cache: the allowed models list (cached prefix) and the rest (per turn). */
 export async function executionContextParts(userId: string, botId: string, from?: ExecutionContextSource, timeoutMs = PART_TIMEOUT_MS): Promise<{ models: string; live: string }> {
   const facts = await readExecutionFacts(userId, botId, from, timeoutMs)

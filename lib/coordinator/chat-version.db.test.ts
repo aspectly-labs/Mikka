@@ -7,7 +7,7 @@ import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { measured, readMetrics } from '../../tests/helpers/read-metrics'
 import { persistentReadData } from '../swr/cache-policy'
-import type { ChatView } from '@/tests/support/legacy-coordinator-store'
+import type { ChatView } from './store'
 import type { PoolClient } from 'pg'
 
 // Database regressions execute only in CI against ephemeral Postgres 17.
@@ -26,7 +26,7 @@ if (databaseUrl) await ownLiveRuntime(test)
 // database deadline. A timed-out parent runs cleanup while its nested cases
 // are still starting; their later FK/pool errors obscure the original timeout.
 const snapshotRuntime = databaseUrl ? await Promise.all([
-  import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-events'), import('../chat-failure'), import('drizzle-orm'),
+  import('../db'), import('../db/schema'), import('./store'), import('../coordinator-events'), import('../chat-failure'), import('drizzle-orm'), import('@mikka/protocol/run-failure'),
 ]) : null
 
 /** Commit the real inbox claim after PostgreSQL has answered the first state
@@ -52,7 +52,7 @@ async function claimBetweenChatReads<T>(reader: PoolClient, claim: () => Promise
 }
 
 dbTest('full and compact chat reads use one snapshot across a concurrent inbox claim', { timeout: 30_000 }, async t => {
-  const [{ createRequestDatabaseScope, db, pool, withDatabaseClient }, schema, store, { userMessageEvent }, { chatFailure }, { eq, sql }] = snapshotRuntime!
+  const [{ createRequestDatabaseScope, db, pool, withDatabaseClient }, schema, store, { userMessageEvent }, { chatFailure }, { eq, sql }, { captureRunFailure }] = snapshotRuntime!
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-chat-snapshot-${randomUUID()}`
   t.after(async () => {
@@ -67,15 +67,16 @@ dbTest('full and compact chat reads use one snapshot across a concurrent inbox c
     const reader = await pool.connect(), writer = await pool.connect()
     try {
       for (const kind of ['full', 'compact'] as const) await t.test(kind, async () => {
-        const botId = randomUUID(), holder = `wrun_snapshot_${kind}`
+        const botId = randomUUID(), holder = `wrun_snapshot_${kind}`, eventId = randomUUID()
         await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: `Snapshot bot ${kind}` })
-        // Insert only a durable pending event. The test owns the actual claim;
-        // no unrelated background Workflow competes with this interleaving.
-        await db.insert(schema.coordinatorEvents).values({ id: randomUUID(), ...userMessageEvent(owner, 'Snapshot request', { botId }) })
+        await db.insert(schema.coordinatorEvents).values({ id: eventId, ...userMessageEvent(owner, 'Snapshot request', { botId }) })
         const observed = await claimBetweenChatReads(reader,
           () => withDatabaseClient(writer, async () => {
-            const taken = await store.takeInbox(owner, holder, botId)
-            assert.deepEqual([taken.held, taken.added], [true, 1])
+            await db.transaction(async tx => {
+              await tx.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: holder, leaseUntil: new Date(Date.now() + 600_000) }).onConflictDoNothing()
+              await tx.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 1, message: { role: 'user', content: 'Snapshot request' } })
+              await tx.update(schema.coordinatorEvents).set({ deliveredAt: new Date() }).where(eq(schema.coordinatorEvents.id, eventId))
+            })
           }),
           () => withDatabaseClient(reader, async () => kind === 'full' ? await store.chatView(owner, 200, botId) : await store.chatVersion(owner, 200, botId)))
         assert.equal(observed.working, true, 'a pending request cannot appear failed while its claimed turn is running')
@@ -90,7 +91,8 @@ dbTest('full and compact chat reads use one snapshot across a concurrent inbox c
         assert.equal(current.streamRunId, holder)
         assert.equal(current.working, true)
         assert.equal(chatFailure(current), null)
-        await store.failTurn(owner, holder, 'model_tool_unavailable', botId)
+        const failure = captureRunFailure(new Error('model_tool_unavailable'), { runId: holder })
+        await db.update(schema.coordinatorSessions).set({ leaseHolder: null, leaseUntil: null, lastError: 'model_tool_unavailable', lastErrorAt: new Date(), lastFailure: failure }).where(eq(schema.coordinatorSessions.botId, botId))
         const failedFull = await store.chatView(owner, 200, botId), failedCompact = await store.chatVersion(owner, 200, botId)
         assert.deepEqual([failedFull.working, failedFull.error, failedCompact.working, failedCompact.error],
           [false, 'model_tool_unavailable', false, 'model_tool_unavailable'], 'a released lease must not nullify its session error in either snapshot reader')
@@ -126,9 +128,12 @@ dbTest('a continuation keeps the tail snapshot state after an earlier version re
     try {
       const update = await claimBetweenChatReads(reader,
         () => withDatabaseClient(writer, async () => {
-          await db.insert(schema.coordinatorEvents).values({ id: randomUUID(), ...userMessageEvent(owner, 'Next request', { botId }) })
-          const taken = await store.takeInbox(owner, holder, botId)
-          assert.deepEqual([taken.held, taken.added], [true, 1])
+          const nextId = randomUUID()
+          await db.transaction(async tx => {
+            await tx.insert(schema.coordinatorEvents).values({ id: nextId, ...userMessageEvent(owner, 'Next request', { botId }), deliveredAt: new Date() })
+            await tx.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: holder, leaseUntil: new Date(Date.now() + 600_000) }).onConflictDoNothing()
+            await tx.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 3, message: { role: 'user', content: 'Next request' } })
+          })
         }),
         () => withDatabaseClient(reader, () => store.chatUpdate(owner, botId, previous.continuation)))
       assert.ok('after' in update, 'the bounded continuation still uses a tail')
@@ -143,7 +148,7 @@ dbTest('a continuation keeps the tail snapshot state after an earlier version re
 
 dbTest('the chat version changes exactly when the conversation or its inbox does, and costs a few bytes', async t => {
   const [{ createRequestDatabaseScope, db, pool }, schema, store, { recordCoordinatorEvent }, { userMessageEvent }, { and, eq, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-event-store'), import('../coordinator-events'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./store'), import('../coordinator-event-store'), import('../coordinator-events'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-chat-version-${randomUUID()}`, botId = randomUUID(), otherBot = randomUUID()
@@ -266,7 +271,7 @@ dbTest('the chat version changes exactly when the conversation or its inbox does
 
 dbTest('a disk-restored tool chat repairs its proven prefix without returning cached bodies from PostgreSQL', async t => {
   const [{ createRequestDatabaseScope, db, pool }, schema, store, { and, eq, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./store'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-chat-metadata-${randomUUID()}`, botId = randomUUID(), otherBot = randomUUID()

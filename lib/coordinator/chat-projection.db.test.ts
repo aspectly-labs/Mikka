@@ -2,7 +2,6 @@ import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import type { ModelMessage } from 'ai'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
 
@@ -54,7 +53,7 @@ function conversation(): Record<string, unknown>[] {
 
 dbTest('the chat reads compact parts and shows exactly what the full messages show', async t => {
   const [{ createRequestDatabaseScope, db, pool }, schema, store, { chatItems, QUOTE_PREVIEW_CHARS }, { compactChatMessage, compactChatToolMetadata, TOOL_PREVIEW_CHARS }, { asc, eq, and, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('./context'), import('./chat-projection'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./store'), import('./context'), import('./chat-projection'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-chat-projection-${randomUUID()}`, botId = randomUUID()
@@ -124,9 +123,9 @@ dbTest('the chat reads compact parts and shows exactly what the full messages sh
 })
 
 
-dbTest('exhausted recovery saves completed receipts once, keeps evidence and releases the failed lease atomically', async t => {
-  const [{ createRequestDatabaseScope, db, pool }, schema, store, { asc, eq, and, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('drizzle-orm'),
+dbTest('stored failure with invalid tool evidence surfaces only valid receipts through chatView', async t => {
+  const [{ createRequestDatabaseScope, db, pool }, schema, store, { eq, sql }] = await Promise.all([
+    import('../db'), import('../db/schema'), import('./store'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-tool-recovery-${randomUUID()}`, botId = randomUUID(), holder = 'wrun_tool-recovery-fixture'
@@ -142,30 +141,17 @@ dbTest('exhausted recovery saves completed receipts once, keeps evidence and rel
   await scope.run(async () => {
     await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${owner}, 'Recovery fixture', ${`${owner}@example.invalid`}, false, now(), now())`)
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Recovery bot' })
-    await db.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 1, message: { role: 'user', content: 'Synthetic request' } })
-    await db.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: holder, leaseUntil: new Date(Date.now() + 60_000) })
-    const messages: ModelMessage[] = [
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'done', toolName: 'list_issues', input: {} }] },
+    const messages: Record<string, unknown>[] = [
+      { role: 'user', content: 'Synthetic request', mikkaFailure: 'model_tool_unavailable' },
+      { role: 'assistant', mikkaStreamId: `${holder}:0`, content: [{ type: 'tool-call', toolCallId: 'done', toolName: 'list_issues', input: {} }] },
       { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'done', toolName: 'list_issues', output: { type: 'json', value: { receipt: 'completed-once' } } }] },
       ...[1, 2].flatMap(index => [
-        { role: 'assistant', content: [{ type: 'tool-call', toolCallId: `invalid-${index}`, toolName: 'none', input: { x: index } }] },
+        { role: 'assistant', mikkaStreamId: `${holder}:0`, content: [{ type: 'tool-call', toolCallId: `invalid-${index}`, toolName: 'none', input: { x: index } }] },
         { role: 'tool', content: [{ type: 'tool-result', toolCallId: `invalid-${index}`, toolName: 'none', output: { type: 'error-text', value: 'AI_NoSuchToolError: synthetic raw evidence' } }] },
-      ] as ModelMessage[]),
+      ]),
     ]
-    const completed = { messages, streamId: `${holder}:0` }
-    await store.failTurn(owner, holder, 'model_tool_unavailable', botId, completed)
-    await store.failTurn(owner, holder, 'model_tool_unavailable', botId, completed)
-    const mine = and(eq(schema.coordinatorMessages.userId, owner), eq(schema.coordinatorMessages.botId, botId))
-    const rows = await db.select({ message: schema.coordinatorMessages.message }).from(schema.coordinatorMessages).where(mine).orderBy(asc(schema.coordinatorMessages.position))
-    assert.equal(rows.length, 7, 'replaying the failure step cannot append receipts twice')
-    assert.equal((rows[0].message as Record<string, unknown>).mikkaFailure, 'model_tool_unavailable')
-    assert.deepEqual(rows.slice(1).map(row => {
-      const { mikkaStreamId: _stream, ...message } = row.message as Record<string, unknown>
-      return message
-    }), messages, 'valid receipts and the original invalid call/result evidence are saved exactly once')
-    const [session] = await db.select({ holder: schema.coordinatorSessions.leaseHolder, until: schema.coordinatorSessions.leaseUntil, error: schema.coordinatorSessions.lastError }).from(schema.coordinatorSessions)
-      .where(and(eq(schema.coordinatorSessions.userId, owner), eq(schema.coordinatorSessions.botId, botId)))
-    assert.deepEqual(session, { holder: null, until: null, error: 'model_tool_unavailable' })
+    await db.insert(schema.coordinatorMessages).values(messages.map((message, index) => ({ id: randomUUID(), userId: owner, botId, position: index + 1, message })))
+    await db.insert(schema.coordinatorSessions).values({ userId: owner, botId, lastError: 'model_tool_unavailable', lastErrorAt: new Date() })
     const view = await store.chatView(owner, 200, botId)
     assert.equal(view.working, false)
     assert.equal(view.error, 'model_tool_unavailable')

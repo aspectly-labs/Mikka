@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { executionContext, executionContextParts, executionContextText, modelListText, readExecutionFacts, type ExecutionContextSource, type ExecutionFacts } from './execution-context'
-import { deliverRefusalLine, failureLine } from './refusal-line'
+import { executionContextParts, executionContextText, modelListText, readExecutionFacts, type ExecutionContextSource, type ExecutionFacts } from './execution-context'
+import { failureLine } from './refusal-line'
 import { chatFailure, failureMessageKey } from '../chat-failure'
 
 const facts: ExecutionFacts = {
@@ -83,7 +83,7 @@ test('a part that fails or is slow is left out, never claimed missing', async ()
   const read = await readExecutionFacts('alex', 'bot', source, 20)
   assert.equal(read.devices, null)
   assert.equal(read.order, null)
-  const text = await executionContext('alex', 'bot', source, 20)
+  const text = executionContextText(read)
   assert.doesNotMatch(text, /computer/)
   assert.doesNotMatch(text, /subscription|API key/)
   assert.doesNotMatch(text, /Mikka 默认/, 'a passing busy state is not a refusal')
@@ -122,18 +122,4 @@ test('every failure kind has one message key, the one the web line reads', () =>
     assert.notEqual(failure.kind, 'failed', error)
     for (const locale of ['zh-CN', 'en'] as const) assert.ok(failureLine(error, locale), `${error} in ${locale}`)
   }
-})
-
-test('the refusal reaches every Telegram chat and the phone; one failure does not stop the rest', async () => {
-  const sent: string[] = []
-  const pushed: unknown[] = []
-  const result = await deliverRefusalLine('Mikka 额度已用完', ['t1', 't2', 't3'], [{ kind: 'run_finished' }], {
-    telegram: async (target, text) => { if (target === 't2') throw new Error('telegram down'); sent.push(`${target}:${text}`) },
-    push: async (text, events) => { pushed.push([text, events]) },
-  })
-  assert.deepEqual(sent, ['t1:Mikka 额度已用完', 't3:Mikka 额度已用完'])
-  assert.deepEqual(pushed, [['Mikka 额度已用完', [{ kind: 'run_finished' }]]])
-  assert.deepEqual(result.failed, ['telegram'])
-  const quiet = await deliverRefusalLine('x', [], [], { telegram: async () => assert.fail('no target'), push: async () => assert.fail('no event') })
-  assert.deepEqual(quiet.failed, [])
 })

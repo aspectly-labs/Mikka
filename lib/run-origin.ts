@@ -4,7 +4,7 @@ import { z } from 'zod'
  * null (unknown); nothing here infers `web` for them. */
 export const RUN_ORIGINS = ['web', 'slack', 'telegram', 'linear', 'github', 'api', 'automation', 'schedule', 'factory'] as const
 export type RunOrigin = typeof RUN_ORIGINS[number]
-export const runOriginSchema = z.enum(RUN_ORIGINS)
+const runOriginSchema = z.enum(RUN_ORIGINS)
 
 /** Opaque entry identifiers only: never message text, titles, prompts, URLs
  * or account data (lib/run-origin-writes.test.ts keeps them evidence-only). */

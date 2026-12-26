@@ -71,24 +71,15 @@ const workspaceDatabase = drizzle(async (query, params) => {
 })
 mock.module('@/lib/workspace-db', { namedExports: { workspaceDb: workspaceDatabase, workspacePool: { query: unused, connect: unused } } })
 for (const [path, exports] of [
-  ['./run-completion-observation', { runCompletionObservations: unused }],
   ['@/lib/agent-runs', { visibleRuns: unused }],
   ['@/lib/run-bot-name', { threadNamePrompt: sql`''` }],
-  ['@/lib/credentials/chat-guard', { assertCredentialSafeChat: unused }],
   ['@/lib/issues-for-user', { issuesForUser: unused }],
   ['@/lib/issue-visibility', { issueVisibility: unused }],
   ['@/lib/github/user-access', { GitHubAccessError, githubRepositoryReadCredential: unused }],
-  ['@/lib/live/coordinator-session', { coordinatorSessionChanged: unused }],
-  ['@/lib/workflow-wake', { wakeTokens: unused, wakeWorkflowAfterCommit: unused }],
-  ['./wake-after-commit', { wakeCoordinatorSoon: unused }],
-  ['@/lib/db/listen', { COORDINATOR_LEASE_CHANNEL: 'test-coordinator-lease' }],
-  ['./telegram-pending', { markTelegramPending: unused, pendingTelegramTargets: unused }],
-  ['./triage', { eventsForInbox: unused, isolateTaskRequest: unused }],
   ['@/lib/task-identifier-server', { taskIdentifiers: unused, syncWorkspaceTaskPrefix: unused, taskIdentifierNamespaceInUse: unused }],
   ['@/lib/artifacts/store', { artifactSummaries: async () => ({}) }],
   ['@/lib/preferences', { readPreferences: unused, readCoordinatorPromptPreferences: unused }],
   ['./triage-batch', { TRIAGE_RETRY_COOLDOWN_MS: 60_000, triageDecisionReceipt: unused }],
-  ['@/lib/schedules/store', { scheduledInbox: unused }],
   ['../live/chats', { botChatChanged: unused }],
 ] as const) mock.module(path, { namedExports: exports })
 
