@@ -3,13 +3,12 @@ import { z } from "zod";
 import { GitHubAccessError } from "./user-access-error";
 import { readBoundedJsonResponse } from "./http-json";
 import {
-  boundedText,
   githubIsoDateSchema,
   githubNumericIdSchema,
   githubUrlLinkSchema,
-  safeAvatarUrl,
-  safeGitHubUrl,
+  threadCommentSchema,
 } from "./pull-detail-schema";
+import { mapIssueComment, mapThreadComment } from "./pull-detail-map";
 import { requestBudgetSignal, type RequestBudget } from "../request-budget";
 import type { PullIssueComment, PullThreadComment } from "../pull-directory";
 
@@ -99,25 +98,7 @@ const pullNodeIdResponseSchema = z.object({
 const replyResponseSchema = z.object({
   data: z.object({
     addPullRequestReviewThreadReply: z.object({
-      comment: z.object({
-        id: z.string().max(256),
-        fullDatabaseId: githubNumericIdSchema.nullable().optional().catch(null),
-        body: z.string().optional(),
-        bodyText: z.string().optional(),
-        diffHunk: z.string().nullable().optional(),
-        createdAt: githubIsoDateSchema.nullable().optional().catch(null),
-        updatedAt: githubIsoDateSchema.nullable().optional().catch(null),
-        url: githubUrlLinkSchema.optional().catch(null),
-        outdated: z.boolean().optional(),
-        author: z
-          .object({
-            __typename: z.string().max(64).optional(),
-            login: z.string(),
-            avatarUrl: z.string().url().optional().nullable(),
-          })
-          .nullable()
-          .optional(),
-      }),
+      comment: threadCommentSchema,
     }),
   }),
 });
@@ -300,27 +281,7 @@ async function replyThreadRemote(budget: RequestBudget, token: string, threadId:
   const raw = await githubGraphqlWrite(token, budget, REPLY_THREAD_MUTATION, { threadId, body });
   const parsed = replyResponseSchema.safeParse(raw);
   if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  const comment = parsed.data.data.addPullRequestReviewThreadReply.comment;
-  const diffHunk =
-    comment.diffHunk !== undefined
-      ? comment.diffHunk
-        ? boundedText(comment.diffHunk, 16384)
-        : null
-      : undefined;
-  return {
-    id: comment.id,
-    databaseId: comment.fullDatabaseId ?? null,
-    author: comment.author?.login ?? null,
-    authorAvatar: safeAvatarUrl(comment.author?.avatarUrl),
-    authorType: comment.author?.__typename ?? null,
-    body: boundedText(comment.body ?? comment.bodyText ?? body, 65536),
-    bodyText: boundedText(comment.bodyText ?? comment.body ?? body, 65536),
-    ...(diffHunk !== undefined ? { diffHunk } : {}),
-    createdAt: comment.createdAt ?? null,
-    updatedAt: comment.updatedAt ?? null,
-    url: safeGitHubUrl(comment.url),
-    outdated: Boolean(comment.outdated),
-  };
+  return mapThreadComment(parsed.data.data.addPullRequestReviewThreadReply.comment, body);
 }
 
 async function resolveThreadRemote(budget: RequestBudget, token: string, threadId: string, resolved: boolean) {
@@ -345,22 +306,17 @@ async function createIssueCommentRemote(budget: RequestBudget, token: string, re
   const { data } = await githubRestWrite(token, budget, "POST", `/repos/${repo}/issues/${number}/comments`, { body });
   const parsed = restIssueCommentSchema.safeParse(data);
   if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  const comment = parsed.data;
-  const text = boundedText(comment.body, 65536);
-  return {
+  const { user, ...comment } = parsed.data;
+  return mapIssueComment({
     id: comment.node_id,
-    databaseId: comment.id,
-    author: comment.user?.login ?? null,
-    authorAvatar: safeAvatarUrl(comment.user?.avatar_url),
-    authorType: comment.user?.type ?? null,
-    authorAssociation: comment.author_association ?? null,
-    body: text,
-    bodyText: text,
-    createdAt: comment.created_at ?? null,
-    updatedAt: comment.updated_at ?? null,
-    url: safeGitHubUrl(comment.html_url),
-    isMinimized: false,
-  };
+    fullDatabaseId: comment.id,
+    author: user && { login: user.login, avatarUrl: user.avatar_url, __typename: user.type ?? undefined },
+    authorAssociation: comment.author_association,
+    body: comment.body,
+    createdAt: comment.created_at,
+    updatedAt: comment.updated_at,
+    url: comment.html_url,
+  });
 }
 
 async function setDraftRemote(budget: RequestBudget, token: string, pullRequestId: string, draft: boolean): Promise<{ state: "open" | "draft" | "closed"; isDraft: boolean }> {

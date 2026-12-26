@@ -1,10 +1,10 @@
 import "server-only";
 import type { z } from "zod";
 import {
-  githubRepositoryReadCredential,
+  githubTokenForUser,
   GitHubAccessError,
 } from "./user-access";
-import { githubGraphql } from "./pull-directory";
+import { readPullRepository } from "./pull-directory";
 import type { RequestBudget } from "../request-budget";
 import type { PullCheck, PullDetail } from "../pull-directory";
 import { PULL_DETAIL_QUERY } from "./pull-detail-query";
@@ -98,27 +98,7 @@ export async function readPullDetail(
   number: number,
   budget: RequestBudget,
 ): Promise<PullDetail> {
-  const access = await githubRepositoryReadCredential(
-    userId,
-    "v2/github.com/" + repo.toLowerCase(),
-    budget,
-  );
-  const [owner, name] = access.repository.fullName.split("/");
-  const parsed = pullDetailResultSchema.safeParse(
-    await githubGraphql(access.token, budget, PULL_DETAIL_QUERY, {
-      owner,
-      name,
-      number,
-    }),
-  );
-  if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
-  const repository = parsed.data.data.repository;
-  if (
-    String(repository.databaseId) !== access.repository.id ||
-    repository.nameWithOwner.toLowerCase() !==
-      access.repository.fullName.toLowerCase()
-  )
-    throw new GitHubAccessError("githubRepositoryForbidden", 403);
+  const repository = await readPullRepository(userId, repo, budget, PULL_DETAIL_QUERY, { number }, pullDetailResultSchema);
   const row = repository.pullRequest;
   if (!row || row.number !== number)
     throw new GitHubAccessError("githubPullRequestInvalid", 404);
@@ -134,4 +114,26 @@ export async function readPullDetail(
       ? { state: rollup.state, hasNextPage: rollup.contexts.pageInfo.hasNextPage }
       : undefined,
   );
+}
+
+/** Read through repository admission first. Writes always use the person's own token. */
+export function pullWriteAccess(budget: RequestBudget) {
+  return {
+    detail: (userId: string, repo: string, number: number) => readPullDetail(userId, repo, number, budget),
+    userToken: async (userId: string) => (await githubTokenForUser(userId, { budget })).token,
+  };
+}
+
+export type PullWriteAccess = ReturnType<typeof pullWriteAccess>;
+
+export async function resolvePullUserToken(
+  userId: string,
+  deps: Pick<PullWriteAccess, "userToken">,
+): Promise<string | null> {
+  try {
+    return await deps.userToken(userId);
+  } catch (error) {
+    if (error instanceof GitHubAccessError) return null;
+    throw error;
+  }
 }
