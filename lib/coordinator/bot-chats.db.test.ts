@@ -5,6 +5,7 @@ import { decisionTimeoutMs } from './decision-timeout'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { seedCoordinator } from '../../tests/support/coordinator-bot'
 import { captureRunFailure } from '@mikka/protocol/run-failure'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
@@ -22,6 +23,7 @@ try {
 } catch { /* no eligible disposable CI database */ }
 if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=1 requires the matching Actions loopback mikka_e2e database')
 const dbTest = databaseUrl ? test : test.skip
+if (databaseUrl) await ownLiveRuntime(test)
 
 dbTest('trusted host notices retain their source and friendly display while model appends cannot mint it', async t => {
   const [{createRequestDatabaseScope,db},schema,store,{quotaSwitchMessage},{sql}] = await Promise.all([import('../db'),import('../db/schema'),import('@/tests/support/legacy-coordinator-store'),import('./message-safety'),import('drizzle-orm')])
