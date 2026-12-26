@@ -216,7 +216,7 @@ test('workflow uses public manual main qualification and uploads the single rece
   assert.doesNotMatch(workflow, /pull_request:|push:|WORKERS_CI|secrets\.MIKKA_CLOUD_READ_TOKEN|CLOUDFLARE_API_TOKEN|permission-contents: write/)
 })
 
-test('a new private hosted workflow is refused before importing private code, without rewriting historical verification', async () => {
+test('unreviewed workflow bytes are refused on both new and approved paths without rewriting historical verification', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-private-runner-admission-'))
   try {
     const publicRoot = join(directory, 'public')
@@ -230,6 +230,11 @@ test('a new private hosted workflow is refused before importing private code, wi
     await assert.rejects(runCloudCi({ env: buildEnv, publicRoot }), /CLOUD_PUBLIC_CI_PRIVATE_RUNNER_PLACEMENT/)
     await assert.rejects(runCloudCi({ env: buildEnv, publicRoot, verify: true }), /PRIVATE_MODULE_EXECUTED/)
     await assert.rejects(runCloudCi({ env: buildEnv, publicRoot, publish: true }), /PRIVATE_MODULE_EXECUTED/)
+
+    git(privateRoot, 'mv', '.github/workflows/new-hosted.yml', '.github/workflows/ops-scheduler-deploy.yml')
+    git(privateRoot, '-c', 'user.name=CI Fixture', '-c', 'user.email=ci@example.test', 'commit', '-m', 'reuse a reviewed path')
+    const renamed = { ...buildEnv, MIKKA_CLOUD_SOURCE_SHA: git(privateRoot, 'rev-parse', 'HEAD') }
+    await assert.rejects(runCloudCi({ env: renamed, publicRoot }), /CLOUD_PUBLIC_CI_PRIVATE_RUNNER_PLACEMENT/)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
