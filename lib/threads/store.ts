@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { and, eq, isNull } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
+import { ActionFailureError } from '../action-error'
 import { bots, issues, threads } from '@/lib/db/schema'
 import {
   assertThreadCreation,
@@ -37,7 +38,7 @@ async function readBotBindingTarget(
 }
 
 /** Called inside admission after replay checks. Existing attempts inherit the
- * locked source binding, including null for pre-migration execution chains. */
+ * locked source binding. */
 export async function admitWorkThread(db: ThreadDb, input: {
   workspaceId: string
   ownerId: string
@@ -45,8 +46,11 @@ export async function admitWorkThread(db: ThreadDb, input: {
   botId: string | null
   environmentId: string | null
   source?: { threadId: string | null }
-}): Promise<string | null> {
-  if (input.source) return input.source.threadId
+}): Promise<string> {
+  if (input.source) {
+    if (!input.source.threadId) throw new ActionFailureError('threadCannotContinue')
+    return input.source.threadId
+  }
   const bot = input.botId ? await readBotBindingTarget(db, input.botId) : null
   const environmentId = input.environmentId ?? bot?.environmentId ?? null
   const thread = await insertThread(db, { ...input, environmentId }, bot)

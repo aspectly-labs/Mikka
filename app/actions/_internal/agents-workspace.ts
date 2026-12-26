@@ -1,3 +1,4 @@
+import { readThreadRootRunId, readThreadRunIds } from '@/lib/threads/read'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { ActionFailureError } from '@/lib/action-error'
@@ -6,7 +7,7 @@ import { pool } from '@/lib/db'
 import { RpcConflictError } from '@/lib/desktop-rpc/conflict'
 import { headers } from '@/lib/server-runtime/headers'
 import { tokenWorkspace } from '@/lib/tokens/principal'
-import { getUserId, getWorkspaceReader, readableThread, threadIdentityColumns, type ChainSummary, type threadReviewActor } from './agents-auth'
+import { getUserId, getWorkspaceReader, readableThread, threadIdentityColumns, type threadReviewActor } from './agents-auth'
 
 type ThreadGitScope = {
   actor: Awaited<ReturnType<typeof threadReviewActor>>
@@ -146,7 +147,6 @@ export async function getThreadGitTurnsImpl(scope: ThreadGitScope | null) {
 
 export async function getThreadGitTurnDiffImpl(
   scope: ThreadGitScope | null,
-  readChain: (userId: string, runId: string) => Promise<ChainSummary>,
   input: { turnRunId?: string; live?: boolean; cursor?: string; limit?: number },
 ) {
   if (!scope) return null
@@ -157,8 +157,8 @@ export async function getThreadGitTurnDiffImpl(
     return diffPage(deps, scope.actor, scope.runId, scope.repoId,
       { selection: { source: 'working' }, ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit })
   }
-  const chain = await readChain(scope.actor.userId, scope.runId)
-  if (!chain || !chain.attempts.some(attempt => attempt.runId === input.turnRunId)) return null
+  const chain = await readThreadRunIds(pool, scope.actor.userId, scope.runId)
+  if (!chain?.runIds.includes(input.turnRunId)) return null
   return diffPage(deps, scope.actor, input.turnRunId, scope.repoId,
     { selection: { source: 'checkpoint' }, ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit })
 }
@@ -170,30 +170,32 @@ export async function listThreadGitCheckpointsImpl(scope: ThreadGitScope | null)
   return listRunCheckpoints({ database: pool, membership: workspacePool }, scope.actor, scope.runId, scope.repoId)
 }
 
-export async function listThreadEnvVarsImpl(readChain: (userId: string, runId: string) => Promise<ChainSummary>, input: { issueId: string | null; runId: string }) {
+async function threadEnvScope(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
-  const scopeRef = (await readChain(user.id, row.id))?.rootRunId ?? row.id
+  const scopeRef = await readThreadRootRunId(pool, user.id, row.id)
+  if (!scopeRef) throw new ActionFailureError('runNotFound')
+  return { userId: user.id, workspaceId: row.workspaceId, scopeRef }
+}
+
+export async function listThreadEnvVarsImpl(input: { issueId: string | null; runId: string }) {
+  const { workspaceId, scopeRef } = await threadEnvScope(input)
   const { rows } = await pool.query<{ id: string; name: string; note: string; updatedAt: Date }>(
-    `SELECT id,name,note,"updatedAt" FROM workspace_secrets WHERE "workspaceId"=$1 AND "scopeType"='thread' AND "scopeRef"=$2 ORDER BY name`, [row.workspaceId, scopeRef])
+    `SELECT id,name,note,"updatedAt" FROM workspace_secrets WHERE "workspaceId"=$1 AND "scopeType"='thread' AND "scopeRef"=$2 ORDER BY name`, [workspaceId, scopeRef])
   return { env: rows.map(r => ({ id: r.id, name: r.name, note: r.note, updatedAt: r.updatedAt })) }
 }
 
-export async function setThreadEnvVarImpl(readChain: (userId: string, runId: string) => Promise<ChainSummary>, input: { issueId: string | null; runId: string; name: string; value: string }) {
+export async function setThreadEnvVarImpl(input: { issueId: string | null; runId: string; name: string; value: string }) {
   const name = z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(256).safeParse(input.name)
   const value = z.string().min(1).max(8192).safeParse(input.value)
   if (!name.success || !value.success) throw new ActionFailureError('validationGeneric')
-  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
-  if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
-  const scopeRef = (await readChain(user.id, row.id))?.rootRunId ?? row.id
-  return { env: await (await import('@/lib/secrets/thread-scope')).setThreadScopeSecret(user.id, row.workspaceId, scopeRef, { name: name.data, value: value.data }) }
+  const { userId, workspaceId, scopeRef } = await threadEnvScope(input)
+  return { env: await (await import('@/lib/secrets/thread-scope')).setThreadScopeSecret(userId, workspaceId, scopeRef, { name: name.data, value: value.data }) }
 }
 
-export async function deleteThreadEnvVarImpl(readChain: (userId: string, runId: string) => Promise<ChainSummary>, input: { issueId: string | null; runId: string; name: string }) {
-  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
-  if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
-  const scopeRef = (await readChain(user.id, row.id))?.rootRunId ?? row.id
-  await (await import('@/lib/secrets/thread-scope')).deleteThreadScopeSecret(user.id, row.workspaceId, scopeRef, input.name)
+export async function deleteThreadEnvVarImpl(input: { issueId: string | null; runId: string; name: string }) {
+  const { userId, workspaceId, scopeRef } = await threadEnvScope(input)
+  await (await import('@/lib/secrets/thread-scope')).deleteThreadScopeSecret(userId, workspaceId, scopeRef, input.name)
   return { deleted: true }
 }
 

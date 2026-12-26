@@ -82,13 +82,13 @@ test('provider policy preserves task tenancy and independent membership gates on
   const { issueForUser } = await import('../lib/issue-access')
   const { readRun, queueRun, visibleRuns } = await import('../lib/agent-runs')
   const { issueRunToken, verifyRunToken } = await import('../lib/mcp/worker')
-  const { completeRunForDevice, dispatchCompletedIssue } = await import('../lib/run-completion')
   const { persistRunCompletion, prepareRunPublication, publishRunResult } = await import('../lib/run-publications')
   const { authorizedClaimResponse } = await import('../lib/run-claim-response')
   const { hashDeviceToken } = await import('../lib/device-link')
   const complete = await import('../app/v1/runs/[runId]/complete/route')
   const claim = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const { db } = await import('../lib/db')
+  const { admitWorkThread } = await import('../lib/threads/store')
   const owner = `scope-owner-${randomUUID()}`, member = `scope-member-${randomUUID()}`
   const workspace = randomUUID(), team = randomUUID(), sync = randomUUID(), device = randomUUID(), agent = randomUUID(), repo = randomUUID()
   const ownerDevice=randomUUID(),ownerAgent=randomUUID(),ownerRepo=randomUUID()
@@ -165,7 +165,10 @@ test('provider policy preserves task tenancy and independent membership gates on
   }
   const setMembership = (userId: string,status: 'active' | 'suspended',workspaceId: string=workspace) => pool.query('update mikka_workspace_members set status=$3 where "workspaceId"=$1 and "userId"=$2',[workspaceId,userId,status])
   await seed(issue)
-  for (const [id,user] of [[memberRun,member],[ownerRun,owner]]) await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"leaseExpiresAt") values ($1,$2,$3,$4,$5,$6,\'queued\',now()+interval \'1 minute\')', [id,user,issue,user===owner?ownerAgent:agent,user===owner?ownerDevice:device,user===owner?ownerRepo:repo])
+  const work = (ownerId: string, issueId: string) => admitWorkThread(db, {
+    ownerId, issueId, workspaceId: workspace, botId: null, environmentId: null,
+  })
+  for (const [id,user] of [[memberRun,member],[ownerRun,owner]]) await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"leaseExpiresAt",thread_id,"workspaceId") values ($1,$2,$3,$4,$5,$6,\'queued\',now()+interval \'1 minute\',$7,$8)', [id,user,issue,user===owner?ownerAgent:agent,user===owner?ownerDevice:device,user===owner?ownerRepo:repo,await work(user,issue),workspace])
   await pool.query('update agent_runs set status=\'running\' where id=$1',[ownerRun])
   const memberToken = (await issueRunToken({id:memberRun,userId:member})).token
   const ownerToken = (await issueRunToken({id:ownerRun,userId:owner})).token
@@ -238,7 +241,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   await scopeSubtest(t, 'disabling provider synchronization preserves an admitted claim and its tenant', async () => {
     const id=randomUUID(),run=randomUUID(),barrier=18430127
     await seed(id,id,false)
-    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt) values ($1,$2,$3,$4,$5,$6,\'queued\',\'private claim race instructions\')',[run,member,id,agent,device,repo])
+    await pool.query('insert into agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,thread_id,"workspaceId") values ($1,$2,$3,$4,$5,$6,\'queued\',\'private claim race instructions\',$7,$8)',[run,member,id,agent,device,repo,await work(member,id),workspace])
     // This fixture-specific trigger pauses an admitted token write. Provider
     // policy changes must remain independent of its held membership lease.
     await pool.query(`create function scope184_claim_response_barrier() returns trigger language plpgsql as $$ begin
@@ -532,21 +535,22 @@ test('provider policy preserves task tenancy and independent membership gates on
     await pool.query(`insert into agent_runs (id,"userId","issueId","workspaceId","agentId","deviceId",status,kind,"leaseExpiresAt") values ($1,$2,$3,$4,$5,$6,'running',$7,$8)`,[run,actor,withIssue?id:null,fixtureWorkspace,actor===owner?ownerAgent:agent,actor===owner?ownerDevice:device,kind,new Date(Date.now()+RUN_LEASE_MS)])
     return {id,run,issueId:withIssue?id:null}
   }
-  await scopeSubtest(t, 'publication-aware completion preserves retirement and later-generation dispatch fences', async()=>{
+  await scopeSubtest(t, 'publication-aware completion preserves retirement and later-generation replay fences', async()=>{
     const fixture=await completionFixture(member,owner)
     const completed=await persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
     assert.ok(completed?.review)
     const saved=(await pool.query('select revision from issues where id=$1',[fixture.id])).rows[0]
     assert.ok('issue' in await changeIssueScopeLocally(member,{id:fixture.id,revision:saved.revision,scope:'personal'},{allowLinkedPersonal:true}))
     const before=(await pool.query('select status,revision,content from issues where id=$1',[fixture.id])).rows[0]
-    let dispatched=0
-    assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
     const replay=await persistRunCompletion(owner,fixture.run,{stopReason:'error'},ownerDevice)
     assert.ok(replay && !replay.publicationPending && !replay.review)
     assert.deepEqual((await pool.query('select status,revision,content from issues where id=$1',[fixture.id])).rows[0],before)
     assert.ok('issue' in await promoteExistingIssueForUser(member,{requestId:randomUUID(),issueId:fixture.id,revision:before.revision,teamId:team,expectedTeamId:team}))
-    assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
-    assert.equal(dispatched,0)
+    const promoted=(await pool.query('select "scopeVersion",revision from issues where id=$1',[fixture.id])).rows[0]
+    assert.ok(promoted.scopeVersion > completed.review.scopeVersion)
+    const repeated=await persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
+    assert.ok(repeated && !repeated.review && !repeated.publicationPending)
+    assert.deepEqual((await pool.query('select "scopeVersion",revision from issues where id=$1',[fixture.id])).rows[0],promoted)
     assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
   })
   async function publicationFixture(actor = member) {
@@ -699,14 +703,14 @@ test('provider policy preserves task tenancy and independent membership gates on
       assert.deepEqual((await pool.query('select status,"pullRequest","errorCode" from run_publications where "runId"=$1',[fixture.run])).rows[0],{status:'published',pullRequest:pr,errorCode:'issue_unavailable'})
     } finally {releaseWrite.resolve();releaseResult.resolve();await Promise.allSettled([publishing,...(suspending?[suspending]:[])]);await setMembership(member,'active')}
   })
-  await scopeSubtest(t, 'completion and review commit before retirement; deferred dispatch is rejected after retirement and republishing', async()=>{
+  await scopeSubtest(t, 'completion and review commit before retirement; replay preserves republished status', async()=>{
     const fixture=await completionFixture(member,owner)
     const locker=await pool.connect()
-    let finishing:ReturnType<typeof completeRunForDevice>|undefined,privatizing:ReturnType<typeof changeIssueScopeLocally>|undefined
+    let finishing:ReturnType<typeof persistRunCompletion>|undefined,privatizing:ReturnType<typeof changeIssueScopeLocally>|undefined
     try {
       await locker.query('begin');await locker.query('select id from agent_runs where id=$1 for update',[fixture.run])
       const lockerPid=(await locker.query('select pg_backend_pid() pid')).rows[0].pid
-      finishing=completeRunForDevice(owner,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:passedReport})
+      finishing=persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
       let completionPid:number|undefined
       for(let n=0;n<200;n++) {
         const waiting=await pool.query('select pid from pg_stat_activity where $1=any(pg_blocking_pids(pid))',[lockerPid])
@@ -720,7 +724,7 @@ test('provider policy preserves task tenancy and independent membership gates on
         if(n===199) assert.fail('retirement did not wait for the completion transaction')
       }
       await locker.query('commit')
-      const completed=await finishing;assert.ok(completed)
+      const completed=await finishing;assert.ok(completed?.review)
       // Completing the run commits review as a task revision. A concurrent edit that observed revision 1
       // must be rejected before the owner can retire synchronization on the fresh revision.
       assert.deepEqual(await privatizing, { error: 'issueStale' })
@@ -732,37 +736,38 @@ test('provider policy preserves task tenancy and independent membership gates on
       assert.ok('issue' in retired && retired.issue)
       assert.equal((await pool.query('select status from agent_runs where id=$1',[fixture.run])).rows[0].status,'succeeded')
       assert.deepEqual((await pool.query('select status,scope from issues where id=$1',[fixture.id])).rows[0],{status:'review',scope:'workspace'})
-      let dispatched=0
-      assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
       assert.ok('issue' in await promoteExistingIssueForUser(member,{requestId:randomUUID(),issueId:fixture.id,revision:retired.issue.revision,teamId:team,expectedTeamId:team}))
       await pool.query('update issues set status=\'doing\' where id=$1',[fixture.id])
-      assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
-      assert.equal(dispatched,0)
+      const replay=await persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
+      assert.ok(replay && !replay.review && !replay.publicationPending)
+      assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
       assert.equal((await pool.query('select status from issues where id=$1',[fixture.id])).rows[0].status,'doing')
     } finally {await locker.query('rollback');locker.release();await Promise.allSettled([finishing,privatizing].filter(Boolean))}
   })
   await scopeSubtest(t, 'completion preserves member, owner-personal, plan, not-run, failed-verify and null-task behavior with idempotent replay',async()=>{
     for(const control of [
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'passed' as const,status:'succeeded',review:true,dispatch:1},
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'not_run' as const,status:'stopped',review:true,dispatch:1},
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'plan',verify:'not_run' as const,status:'succeeded',review:true,dispatch:1},
-      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'failed' as const,status:'failed',review:false,dispatch:0},
-      {issueOwner:owner,actor:owner,scope:'personal',kind:'implement',verify:'passed' as const,status:'succeeded',review:true,dispatch:0},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'passed' as const,status:'succeeded',review:true},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'not_run' as const,status:'stopped',review:false},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'plan',verify:'not_run' as const,status:'succeeded',review:true},
+      {issueOwner:owner,actor:member,scope:'workspace',kind:'implement',verify:'failed' as const,status:'failed',review:false},
+      {issueOwner:owner,actor:owner,scope:'personal',kind:'implement',verify:'passed' as const,status:'succeeded',review:true},
     ]) {
       const fixture=await completionFixture(control.issueOwner,control.actor,control.scope,control.kind)
       const token=(await issueRunToken({id:fixture.run,userId:control.actor})).token
-      const completed=await completeRunForDevice(control.actor,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:{...passedReport,verify:{status:control.verify}}})
-      assert.ok(completed)
-      let dispatched=0;await dispatchCompletedIssue(completed,()=>{dispatched++});assert.equal(dispatched,control.dispatch)
+      const deviceId=control.actor===owner?ownerDevice:device
+      const completed=await persistRunCompletion(control.actor,fixture.run,{stopReason:'submitted',report:{...passedReport,verify:{status:control.verify}}},deviceId)
+      assert.ok(completed && !completed.publicationPending)
+      assert.equal(completed.review?.id??null,control.review?fixture.id:null)
+      const replay=await persistRunCompletion(control.actor,fixture.run,{stopReason:'error'},deviceId)
+      assert.ok(replay && !replay.review && !replay.publicationPending)
       assert.equal((await pool.query('select status from agent_runs where id=$1',[fixture.run])).rows[0].status,control.status)
       assert.equal((await pool.query('select status from issues where id=$1',[fixture.id])).rows[0].status,control.review?'review':'todo')
       assert.equal(Boolean(await verifyRunToken(new Request('http://127.0.0.1/'),token)),false)
-      assert.equal(await completeRunForDevice(control.actor,{id:fixture.run,issueId:fixture.id},{stopReason:'error'}),null)
       assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
       if(control.actor===member) assert.equal((await complete.POST(new Request('http://127.0.0.1/complete',{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`},body:'invalid-json'}),{params:Promise.resolve({runId:fixture.run})})).status,204)
     }
     const orphan=await completionFixture(owner,owner,'personal','implement',false)
-    const completed=await completeRunForDevice(owner,{id:orphan.run,issueId:null},{stopReason:'error'})
+    const completed=await persistRunCompletion(owner,orphan.run,{stopReason:'error'},ownerDevice)
     assert.ok(completed);assert.equal(completed.review,null)
     assert.equal((await pool.query('select status from agent_runs where id=$1',[orphan.run])).rows[0].status,'failed')
   })
@@ -770,18 +775,16 @@ test('provider policy preserves task tenancy and independent membership gates on
     const fixture=await completionFixture(owner,member,'workspace','implement',true,false)
     await localFlip(fixture.id)
     assert.equal((await pool.query('select count(*)::int n from mikka_team_issues where "issueId"=$1',[fixture.id])).rows[0].n,0)
-    const completed=await completeRunForDevice(member,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:passedReport})
+    const completed=await persistRunCompletion(member,fixture.run,{stopReason:'submitted',report:passedReport},device)
     assert.ok(completed?.review)
     assert.equal((await pool.query('select status,"workspaceId" from agent_runs where id=$1',[fixture.run])).rows[0].workspaceId,workspace)
     assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[fixture.run])).rows[0].n,1)
-    let dispatched=0
-    assert.equal(await dispatchCompletedIssue(completed,()=>{dispatched++}),false)
-    assert.equal(dispatched,0,'completion access does not restore disabled provider work')
+    assert.equal(completed.publicationPending,false)
+    assert.equal((await pool.query('select "linearSyncPolicy" from issues where id=$1',[fixture.id])).rows[0].linearSyncPolicy,'disabled')
     const creator=await completionFixture(owner,owner,'workspace','implement',true,false)
     const before=(await pool.query('select * from agent_runs where id=$1',[creator.run])).rows[0]
     await setMembership(owner,'suspended')
     try {
-      assert.equal(await completeRunForDevice(owner,{id:creator.run,issueId:creator.id},{stopReason:'submitted',report:passedReport}),null)
       assert.equal(await persistRunCompletion(owner,creator.run,{stopReason:'submitted',report:passedReport},ownerDevice),null)
       assert.deepEqual((await pool.query('select * from agent_runs where id=$1',[creator.run])).rows[0],before)
       assert.equal((await pool.query('select count(*)::int n from coordinator_events where "runId"=$1',[creator.run])).rows[0].n,0)
@@ -812,7 +815,7 @@ test('provider policy preserves task tenancy and independent membership gates on
     const fixture=await completionFixture(owner,member)
     const token=(await issueRunToken({id:fixture.run,userId:member})).token
     await pool.query(`alter table coordinator_events add constraint completion_failure_${fixture.run.replaceAll('-','')} check ("runId" <> '${fixture.run}'::uuid)`)
-    await assert.rejects(completeRunForDevice(member,{id:fixture.run,issueId:fixture.id},{stopReason:'submitted',report:passedReport}))
+    await assert.rejects(persistRunCompletion(member,fixture.run,{stopReason:'submitted',report:passedReport},device))
     assert.equal((await pool.query('select status from agent_runs where id=$1',[fixture.run])).rows[0].status,'running')
     assert.equal((await pool.query('select status from issues where id=$1',[fixture.id])).rows[0].status,'todo')
     assert.ok(await verifyRunToken(new Request('http://127.0.0.1/'),token))

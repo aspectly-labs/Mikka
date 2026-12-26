@@ -311,7 +311,6 @@ export async function queueLocalSideRun(
 }
 
 /** The thread's next run, queued the way its last one was: on the bot's cloud computer, else on the same device. */
-/** `fork`: queue a new thread instead (#2936), keeping the run's place and model; its value names the request. */
 export async function queueNextRun(
   userId: string,
   run: typeof agentRuns.$inferSelect,
@@ -319,11 +318,10 @@ export async function queueNextRun(
   note: string | undefined,
   request?: { sourceEventId: string; botId: string | null },
   modelChoice?: ThreadModelChoice,
-  fork?: string,
+  fork?: { requestId: string; parentRunId?: string },
   control?: ThreadMessageControl,
   systemEventId?: string,
   codexGoal?: CodexGoalIntent,
-  forkParentRunId?: string,
 ) {
   const eventId = systemEventId ?? request?.sourceEventId
   const issueId = run.issueId!
@@ -342,7 +340,7 @@ export async function queueNextRun(
   if (claudeGoal && (previous.cloud || !run.deviceId || runModel.subscriptionBindingId))
     throw new ActionFailureError('threadCannotContinue')
   const turnSettings = request && !systemEventId && !codexGoal && !claudeGoal && !run.questionContinuation?.requireSessionResume ? { refreshTaskEnvironment: true as const } : {}
-  const forkEnvironment = fork && run.agentDefinition?.projectExecution
+  const forkEnvironment = fork?.parentRunId && run.agentDefinition?.projectExecution
     ? { pinnedEnvironmentId: run.agentDefinition.projectExecution.environment?.id ?? null } : {}
   let targetBotId = run.botId
   if (targetBotId && forkEnvironment.pinnedEnvironmentId !== undefined) {
@@ -365,8 +363,8 @@ export async function queueNextRun(
       // A person's continuation in an open thread is an app entry.
       origin: 'web', originRef: null,
       ...(control ? { followUpControl: control } : {}),
-      ...runModel, ...(fork ? { ...forkEnvironment, forkParentRunId: forkParentRunId ?? run.id } : { threadRunId: run.id }), ...turnSettings, ...readOnly,
-    }, fork ? `fork:${run.id}:${fork}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
+      ...runModel, ...(fork ? { ...forkEnvironment, forkParentRunId: fork.parentRunId } : { threadRunId: run.id }), ...turnSettings, ...readOnly,
+    }, fork ? `fork:${run.id}:${fork.requestId}` : `thread:${run.id}:${eventId ?? crypto.randomUUID()}`)
   }
   if (!previous.remoteUrl) throw new ActionFailureError('agentRepoMissing')
   // Non-destructive local Fork (#4073): admit directly via queueRun with fork metadata
@@ -375,8 +373,9 @@ export async function queueNextRun(
     const { queueRun } = await import('@/lib/agent-runs')
     return queueRun(userId, {
       issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
-      fork: { parentRunId: forkParentRunId ?? run.id },
-      requestKey: `fork:${run.id}:${fork}`, ...readOnly,
+      ...(fork.parentRunId
+        ? { fork: { parentRunId: fork.parentRunId }, requestKey: `fork:${run.id}:${fork.requestId}` }
+        : { threadRunId: run.id, requestKey: `thread:${run.id}:${fork.requestId}` }), ...readOnly,
     }, targetBotId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
   }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.

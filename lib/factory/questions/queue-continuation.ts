@@ -54,7 +54,7 @@ export async function admitCloudQuestionContinuation(
       AND c.epoch=credential."connectionRevision" AND c.state='connected' AND c.paused=false
       AND c.provider=CASE a.harness WHEN 'codex' THEN 'codex' WHEN 'claude_code' THEN 'claude' END
     WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND r."agentId"=$4 AND r."deviceRepoId"=$5
-      AND b."workspaceId"=$7
+      AND b."workspaceId"=$7 AND r."workspaceId"=b."workspaceId" AND r.thread_id IS NOT NULL
       AND r.status=CASE WHEN $10::uuid IS NULL THEN 'stopped' ELSE 'failed' END AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL
       AND (r."agentDefinition"->'apiKey' IS NULL OR r."agentDefinition"->'apiKey'='null'::jsonb)
       AND (m.state IN ('running','paused') OR ($12='blocked' AND m.state='error')) AND kept.id IS NOT NULL
@@ -97,7 +97,6 @@ export async function queueCloudQuestionContinuation(
   const admitted = await admitCloudQuestionContinuation(tx,userId,input,botId,context);
   if (!admitted) return null;
   const { origin, binding } = admitted, originId = origin.id;
-  if (origin.workspaceId !== binding.workspaceId) throw new FactoryError('factoryQuestionContinuationUnavailable');
   const runId = randomUUID();
   const copied = copyRunPrompt(origin, `${origin.prompt}\n\n${input.note ?? ''}`);
   const { prompt } = copied;

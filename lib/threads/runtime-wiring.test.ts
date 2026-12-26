@@ -24,22 +24,18 @@ test('Stage 3 anti-cascade-delete contract: agent_runs.issueId uses ON DELETE SE
 })
 
 test('Stage 3 production wiring: runtime-wiring connects store & invariants into interop paths', async () => {
-  const {
-    ensureDirectThreadHome,
-    readThreadMetadataByRunIds,
-  } = await import('./runtime-wiring')
+  const { ensureDirectThreadHome } = await import('./runtime-wiring')
   const { ThreadInvariantError } = await import('./invariants')
 
   const wsId = '0f8fad5b-d9cb-469f-a165-70867728950e'
   const botId = '1f8fad5b-d9cb-469f-a165-70867728950e'
   const envId = '3f8fad5b-d9cb-469f-a165-70867728950e'
   const threadId = '5f8fad5b-d9cb-469f-a165-70867728950e'
-  const runId = '6f8fad5b-d9cb-469f-a165-70867728950e'
   const fakeDb = {} as Parameters<typeof ensureDirectThreadHome>[0]
   const now = new Date()
   const baseThread = { workspaceId: wsId, ownerId: 'owner-1', botId, environmentId: envId, issueId: null, title: null, archivedAt: null, createdAt: now, updatedAt: now }
 
-  // 1. ensureDirectThreadHome delegates to ensureBotHomeThread and returns record
+  // ensureDirectThreadHome delegates to ensureBotHomeThread and returns record
   let homeCalled = false
   const home = await ensureDirectThreadHome(
     fakeDb,
@@ -64,38 +60,4 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
     ),
     (error: unknown) => error instanceof InteropError && error.code === 'interop_invalid_request' && error.cause instanceof ThreadInvariantError,
   )
-
-  // readThreadMetadataByRunIds short-circuits empty input and maps batched rows by runId
-  let selectCalls = 0
-  const fakeSelectDb = (rows: Array<Record<string, unknown>>) => ({
-    select: () => {
-      selectCalls += 1
-      return {
-        from: () => ({
-          innerJoin: () => ({
-            where: async () => rows,
-          }),
-        }),
-      }
-    },
-  }) as unknown as Parameters<typeof readThreadMetadataByRunIds>[0]
-
-  const empty = await readThreadMetadataByRunIds(fakeSelectDb([]), wsId, [])
-  assert.equal(empty.size, 0)
-  assert.equal(selectCalls, 0)
-
-  const populated = await readThreadMetadataByRunIds(
-    fakeSelectDb([{ runId, threadId, kind: 'work', botId, environmentId: envId, title: 'Stage 3 thread' }]),
-    wsId,
-    [runId, runId],
-  )
-  assert.equal(selectCalls, 1)
-  assert.deepEqual(populated.get(runId), {
-    runId,
-    threadId,
-    kind: 'work',
-    botId,
-    environmentId: envId,
-    title: 'Stage 3 thread',
-  })
 })

@@ -10,7 +10,7 @@ import { threadModelChoice } from '@/lib/thread-model-choice'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import {
   readableThread, requireThreadHumanSession, threadColumns,
-  type ChainSummary, type GoalActionTarget, type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
+  type GoalActionTarget, type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
 } from './agents-auth'
 
 export type OriginalSessionQuestion = {
@@ -30,7 +30,7 @@ export type OriginalSessionQuestion = {
 type AssertWritableFn = (
   userId: string,
   row: { id: string; issueId: string | null; kind?: string | null; threadRelation?: string | null },
-) => Promise<{ nativeGoal?: boolean } | undefined>
+) => Promise<import('@/lib/threads/read').RunChain>
 
 function originalSessionRetryAvailable(question: OriginalSessionQuestion | undefined, runId: string) {
   return !!question && (!!question.recoveryRequest || (question.questionStatus === 'blocked' && question.taskStatus === 'blocked' && question.runStatus === 'failed' && question.continuationRunId === runId))
@@ -102,7 +102,7 @@ export async function executeSendIssueThreadMessage(
   if (input.expectedOwnerId && session.user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
   if (input.expectedWorkspaceId && (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
-  const controlTarget = await deps.assertWritable(user.id, row)
+  const controlTarget = (await deps.assertWritable(user.id, row)).attempts.at(-1)
   if (input.goal !== undefined) {
     const { codexGoalRequestSchema } = await import('@mikka/protocol/run')
     if (!input.requestId || !input.expectedOwnerId || !input.expectedWorkspaceId || input.retryOriginalSession ||
@@ -154,7 +154,6 @@ export async function executeSendIssueThreadMessage(
 
 export async function executeBtwThreadMessage(
   assertWritable: AssertWritableFn,
-  readChain: (userId: string, runId: string) => Promise<ChainSummary>,
   input: { issueId: string | null; runId: string; text: string; fromMessageId?: string | null },
 ) {
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text)
@@ -164,14 +163,12 @@ export async function executeBtwThreadMessage(
   }
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
-  await assertWritable(user.id, row)
+  const { latestRunId } = await assertWritable(user.id, row)
   const { spawnThread } = await import('@/lib/thread-lifecycle')
   const { appendThreadSystemEvent } = await import('@/lib/thread-commands')
-  const chain = await readChain(user.id, row.id)
-  const targetRunId = chain?.latestRunId ?? row.id
   const sideRun = await spawnThread(user, row.id, { relation: 'side', fromMessageId: input.fromMessageId ?? null, question: text.data })
   if (!sideRun) throw new ActionFailureError('threadCannotContinue')
-  await appendThreadSystemEvent(targetRunId, user.id, { kind: 'side_note', question: text.data, sideRunId: String(sideRun.id), status: 'pending' })
+  await appendThreadSystemEvent(latestRunId, user.id, { kind: 'side_note', question: text.data, sideRunId: String(sideRun.id), status: 'pending' })
   return { stored: true, sideRunId: String(sideRun.id) }
 }
 

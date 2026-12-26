@@ -145,7 +145,7 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
   const { issueDeviceToken, hashDeviceToken } = await import('../device-link')
   const { CLIENT_VERSION_HEADER } = await import('@mikka/protocol/version')
   const { claimLocalRun } = await import('../computer/claim')
-  const { completeRunForDevice, dispatchCompletedIssue } = await import('../run-completion')
+  const { persistRunCompletion } = await import('../run-publications')
   const { freezeExecutionIdentity } = await import('../execution-identity')
   const { factoryForBot } = await import('../factory/server')
   const { factoryRuntimeForBot, guardFactoryClaim } = await import('../factory/runtime')
@@ -203,15 +203,13 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
     }), { runId: id })
     assert.equal(claimed.status, 200); assert.equal((await claimed.json()).value, 'claimed'); assert.equal(hook, true)
     assert.equal((await control.query('SELECT status,"machineAuthority" FROM agent_runs WHERE id=$1', [id])).rows[0].status, 'preparing')
-    const completed = await native(() => completeRunForDevice(userId, { id, issueId: a.issueId }, { stopReason: 'cancelled' }), { runId: id })
+    const completed = await native(() => persistRunCompletion(userId, id, { stopReason: 'cancelled' }, deviceId), { runId: id })
     assert.equal(completed.status, 200); assert.equal((await completed.json()).value.userId, userId)
     assert.equal((await control.query('SELECT status FROM agent_runs WHERE id=$1', [id])).rows[0].status, 'cancelled')
     const read = await native(readA, { runId: id })
     assert.equal(read.status, 200); assert.equal((await read.json()).value.task.id, a.task.id)
 
-    // Publication owns a separate APP transaction after completion. Exercise
-    // its fresh Enterprise admission with the same pools of one and real
-    // result, without a provider request or changing the existing Factory task.
+    // Exercise a fresh admission and replay on the same single-connection pools.
     const publicationIssue = randomUUID()
     await control.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",scope,"linearSyncPolicy",title,content,status,priority)
       VALUES($1,$2,$3,'bound','workspace','explicit','Execution publication fixture',$4,'todo','normal')`,
@@ -219,19 +217,17 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
     const publicationRun = await queuedRun(userId, publicationIssue)
     const publicationClaim = await native(() => claimLocalRun(pool, publicationRun, deviceId, new Date(Date.now() + 60_000)), { runId: publicationRun })
     assert.equal(publicationClaim.status, 200); assert.equal((await publicationClaim.json()).value, 'claimed')
-    const scheduled: string[] = []
-    const publication = await native(async () => {
-      const result = await completeRunForDevice(userId, { id: publicationRun, issueId: publicationIssue }, {
-        stopReason: 'submitted', report: { summary: 'Synthetic publication fixture', filesChanged: [],
-          verify: { status: 'passed' }, openQuestions: [], nextStep: null },
-      })
-      assert.ok(result?.review)
-      assert.equal(await dispatchCompletedIssue(result, issueId => { scheduled.push(issueId) }), true)
-      return result
-    }, { runId: publicationRun })
+    const publication = await native(() => persistRunCompletion(userId, publicationRun, {
+      stopReason: 'submitted', report: { summary: 'Synthetic publication fixture', filesChanged: [],
+        verify: { status: 'passed' }, openQuestions: [], nextStep: null },
+    }, deviceId), { runId: publicationRun })
     assert.equal(publication.status, 200)
     assert.equal((await publication.json()).value.review.id, publicationIssue)
-    assert.deepEqual(scheduled, [publicationIssue])
+    const replay = await native(() => persistRunCompletion(userId, publicationRun, { stopReason: 'error' }, deviceId), { runId: publicationRun })
+    assert.equal(replay.status, 200)
+    assert.equal((await replay.json()).value.review, null)
+    assert.equal((await control.query('SELECT status FROM issues WHERE id=$1', [publicationIssue])).rows[0].status, 'review')
+    assert.equal((await control.query('SELECT count(*)::int AS n FROM coordinator_events WHERE "runId"=$1', [publicationRun])).rows[0].n, 1)
     assert.equal((await control.query('SELECT status FROM agent_runs WHERE id=$1', [publicationRun])).rows[0].status, 'succeeded')
     assert.equal(app.totalCount, 1); assert.equal(workspace.totalCount, 1)
   })

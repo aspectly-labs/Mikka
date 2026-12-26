@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace, seedPersonalWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedWorkRun, seedUser, seedWorkspace, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { stripePaginationHttp } from './support/stripe-pagination-http'
 import { assertPaidCheckoutReplay } from './support/billing-checkout-invoice'
 
@@ -905,6 +905,7 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
 
   await t.test('G15-001: unauthorized overage, authorized overrun debt, zero cost, unknown-then-settled, and legacy NULL share one funding contract across store and readThreadCost', async () => {
     const { hostedBillingScope } = await import('../lib/abuse/context')
+    const { executionBillingScope } = await import('../lib/billing/execution-scope')
     const { readThreadCost } = await import('../lib/thread-cost')
     const { saveOveragePolicy } = await import('../lib/billing/overage')
     const store = new HostedUsageStore(pool)
@@ -913,8 +914,10 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
 
     const settleInRun = async (workspaceId: string, runId: string, model: string, estimate: number, cost: number | null) => {
       const callId = `g15-${randomUUID()}`
+      const scope = await executionBillingScope(pool, { workspaceId, ownerId: owner, runId })
+      assert.ok(scope)
       await hostedBillingScope.run(
-        { workspaceId, billingAccountWorkspaceId: workspaceId, ownerId: owner, actorId: owner, runId, threadId: runId, billingSource: 'credits', attributionComplete: true },
+        { ...scope, billingAccountWorkspaceId: workspaceId },
         () => store.reserve(workspaceId, model, callId, {}, estimate),
       )
       await store.settle(callId, cost, 10, 5)
@@ -923,7 +926,7 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
 
     // 1. Overage OFF + Overage cap exceeded: unauthorized excess is platform-covered, never charged or clawed back on top-up.
     const wsProtected = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
-    const runProtected = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: wsProtected.id })
+    const runProtected = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: wsProtected.id })
     await pool.query(
       `INSERT INTO workspace_billing ("workspaceId","billingModel","billingPlan","billingExpiresAt",status,"overageEnabled","overageMonthlyCapPoints","overageRevision")
        VALUES ($1,'resource_v1','pro',now()+interval '30 days','active',false,NULL,0)`,
@@ -975,7 +978,7 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
 
     // 2. Authorized overrun debt: charged in full and recovered from subsequent top-up.
     const wsDebt = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
-    const runDebt = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: wsDebt.id })
+    const runDebt = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: wsDebt.id })
     await pool.query(
       `INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId","periodStart","expiresAt") VALUES
         ($1,$2,'plan',5,'subscription',$3,now()-interval '1 day',now()+interval '29 days'),

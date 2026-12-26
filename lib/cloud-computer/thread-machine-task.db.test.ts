@@ -1,3 +1,5 @@
+import { seedBoundBot } from '../../tests/support/workspace-admin-db'
+import { admitWorkThread } from '../threads/store'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database'
 import { REGISTRATION_COMPLETE, REGISTRATION_WAITING } from '../computer/registration-command';
@@ -62,7 +64,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     await pool.query(`INSERT INTO agents (id,"userId",harness,name,"deviceId") VALUES ($1,$2,'codex','Fixture',$3)`, [agentId, owner, botDevice]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,'v2/github.com/acme/app','https://github.com/acme/app.git')`, [repoId, botDevice, owner]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,'v2/github.com/acme/other','https://github.com/acme/other.git')`, [otherRepo, botDevice, owner]);
-    for (const id of [botId, otherBot]) await pool.query(`INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,$4)`, [id, workspaceId, owner, `Fixture Bot ${id}`]);
+    for (const id of [botId, otherBot]) await seedBoundBot(pool, workspaceId, owner, { id, name: `Fixture Bot ${id}` });
     await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","sandboxId","operationId","runtimeReady",state,"deviceId") VALUES ($1,$2,'sandbox-bot',$3,true,'running',$4)`, [workspaceId, owner, randomUUID(), botDevice]);
     const actor = { userId: owner, workspaceId } as Parameters<typeof ensureThreadMachine>[1];
     let number = 0;
@@ -516,11 +518,12 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         prompt: 'Fixture', parent: null, executionId: null, model: 'gpt-6-luna', readOnly: true,
         subscription: { id: bindingId, modelId: 'gpt-6-luna', route: 'codex_cli' } });
       const definition = retryWorkerDefinition(originalDefinition, 'Fixture\nContinue the original saved task.')!;
-      await pool.query(`UPDATE agent_runs SET kind='plan',"agentDefinition"=$2,"startedAt"=now()-interval '1 minute',
-        "finishedAt"=now(),"stopReason"='blocked' WHERE id=$1`, [f.prior.runId, originalDefinition]);
+      const threadId = await admitWorkThread(db.db, { ownerId: owner, workspaceId, botId, issueId: f.issueId, environmentId: null });
+      await pool.query(`UPDATE agent_runs SET thread_id=$3,kind='plan',"agentDefinition"=$2,"startedAt"=now()-interval '1 minute',
+        "finishedAt"=now(),"stopReason"='blocked' WHERE id=$1`, [f.prior.runId, originalDefinition, threadId]);
       await pool.query(`INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)`, [f.prior.runId, bindingId]);
-      await pool.query(`UPDATE agent_runs SET kind='plan',"agentDefinition"=$2,status='failed',"stopReason"='blocked',
-        "finishedAt"=now(),error='Synthetic Profile refusal before claim' WHERE id=$1`, [f.next, definition]);
+      await pool.query(`UPDATE agent_runs SET thread_id=$3,kind='plan',"agentDefinition"=$2,status='failed',"stopReason"='blocked',
+        "finishedAt"=now(),error='Synthetic Profile refusal before claim' WHERE id=$1`, [f.next, definition, threadId]);
       await pool.query(`UPDATE factory_tasks SET status='blocked',revision=3,route='{"flowVersion":2}' WHERE id=$1`, [f.taskId]);
       await pool.query(`UPDATE factory_attempts SET status='blocked',"finishedAt"=now() WHERE id=$1`, [f.attemptId]);
       await pool.query(`UPDATE factory_attempts SET output=output || jsonb_build_object('requestEpoch',t."sourceEventId")

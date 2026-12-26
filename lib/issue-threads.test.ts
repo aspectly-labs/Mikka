@@ -2,8 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { latestConversationRun, canReadThread, projectIssueThreads, taskFreeThreadMembers, threadName, threadQuestionRunId, threadQuestionView, withRunChain } from './issue-threads'
 import type { RunFailure } from '@mikka/protocol/run-failure'
-
-type ThreadRunChain = NonNullable<Parameters<typeof withRunChain>[1]>
+import type { RunChain } from './threads/read'
 
 const make = (id: string, userId = 'teammate', issueId = 'issue') => ({
   id, issueId, userId, status: 'running', prompt: 'Route group replies\nthen run e2e', report: { summary: 'Done' }, error: null,
@@ -82,7 +81,7 @@ test('the conversation and activity read the pause reason from the displayed att
   const [thread] = projectIssueThreads([root], 'issue', 'viewer', new Set(['viewer']))
   assert.equal(threadQuestionView(thread).pauseReason, 'quota_exhausted')
   const tail = { ...thread.attempts[0], runId: 'child', attempt: 2, pauseReason: 'human_control' as const, stopRequestedAt: null }
-  const resumed = withRunChain(thread, { rootRunId: 'root', latestRunId: 'child', attempts: [
+  const resumed = withRunChain(thread, { threadId: 'work', rootRunId: 'root', latestRunId: 'child', attempts: [
     { ...thread.attempts[0], stopRequestedAt: null }, tail,
   ] })
   assert.equal(threadQuestionView(resumed).pauseReason, 'human_control')
@@ -93,7 +92,7 @@ test('a resumed question is one thread: its run chain folds the continuation int
   const members = new Set(['viewer'])
   const origin = { ...make('origin', 'viewer'), status: 'succeeded', prompt: 'Speed up the home page', createdAt: new Date('2026-01-01T00:00:00Z') }
   const attempt = (runId: string, n: number, status: string, minute: number) => ({ runId, attempt: n, status, stopRequestedAt: null, createdAt: new Date(`2026-01-01T00:0${minute}:00Z`), finishedAt: null })
-  const chain = (status: string): ThreadRunChain => ({ rootRunId: 'origin', latestRunId: 'next', attempts: [attempt('origin', 1, 'succeeded', 0), attempt('next', 2, status, 5)] })
+  const chain = (status: string): RunChain => ({ threadId: 'work', rootRunId: 'origin', latestRunId: 'next', attempts: [attempt('origin', 1, 'succeeded', 0), attempt('next', 2, status, 5)] })
   // The read path lists chain roots only (lib/threads/read.ts listIssueRunChains); the continuation is an attempt, not a row.
   const threads = projectIssueThreads([origin], 'issue', 'viewer', members).map(thread => withRunChain(thread, chain('queued')))
   assert.deepEqual(threads.map(thread => thread.id), ['origin'])
@@ -124,7 +123,7 @@ test('a one-run thread is its own chain: the question is read on it once it ende
   assert.deepEqual([running.rootRunId, running.latestRunId, running.continuation], ['solo', 'solo', null])
   assert.equal(threadQuestionRunId(running), null)
   const [ended] = projectIssueThreads([{ ...make('solo', 'viewer'), status: 'stopped' }], 'issue', 'viewer', new Set(['viewer']))
-  assert.equal(threadQuestionRunId(withRunChain(ended, null)), 'solo')
+  assert.equal(threadQuestionRunId(ended), 'solo')
   assert.deepEqual(threadQuestionView({ ...ended, question: 'waiting' }), { question: 'waiting', waiting: true, status: 'stopped', outcome: null, runId: 'solo', stopping: false })
 })
 
@@ -153,7 +152,7 @@ test('a stale wake failure cannot replace a claimed continuation or an ordinary 
 test('opening the queued child directly keeps its blocked question wake recoverable', () => {
   const questionWake = { generation: '41500000-0000-4000-8000-000000000010', error: 'Original task machine unavailable' }
   const [child] = projectIssueThreads([{ ...make('child', 'viewer'), status: 'queued' }], 'issue', 'viewer', new Set(['viewer']))
-  const thread = withRunChain(child, { rootRunId: 'origin', latestRunId: 'child', attempts: [
+  const thread = withRunChain(child, { threadId: 'work', rootRunId: 'origin', latestRunId: 'child', attempts: [
     { runId: 'origin', attempt: 1, status: 'stopped', stopRequestedAt: null, createdAt: new Date(0), finishedAt: new Date(1) },
     { runId: 'child', attempt: 2, status: 'queued', stopRequestedAt: null, createdAt: new Date(2), finishedAt: null },
   ] })
@@ -203,11 +202,13 @@ test('thread lists expose only compact diagnostics, including the latest continu
   assert.equal(foreign.detail, null)
   assert.doesNotMatch(JSON.stringify(foreign), /private provider response|APIError/)
   const [own] = projectIssueThreads([{ ...make('root', 'viewer'), failureDetails: failure }], 'issue', 'viewer', members)
-  const chain: ThreadRunChain = { rootRunId: 'root', latestRunId: 'next', attempts: [
+  const chain: RunChain = { threadId: 'work', rootRunId: 'root', latestRunId: 'next', attempts: [
     { runId: 'root', attempt: 1, status: 'failed', failureDetails: failure, stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() },
     { runId: 'next', attempt: 2, status: 'failed', failureDetails: { ...failure, runId: 'next', code: 'run_quota_exceeded', category: 'quota' }, stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() },
   ] }
   const resumed = withRunChain(own, chain)
+  assert.equal(resumed.threadId, 'work')
+  assert.equal('threadId' in withRunChain(foreign, chain), false)
   assert.equal(resumed.failureDetails?.code, 'run_quota_exceeded')
   assert.equal(resumed.failureDetails?.runId, 'next')
   assert.doesNotMatch(JSON.stringify(resumed), /private provider response|APIError/)

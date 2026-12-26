@@ -19,15 +19,18 @@ import {
   type SystemEventData,
 } from '@mikka/protocol/slash-commands'
 import { pool as defaultPool } from '@/lib/db'
-import { agentRuns, agents, deviceRepos, runChunks } from '@/lib/db/schema'
-import { readRunChain } from '@/lib/threads/read'
+import type { Harness } from '@mikka/protocol/harness'
+import { agentRuns, runChunks } from '@/lib/db/schema'
+import { isReadOnlyForHuman } from '@/lib/issue-threads'
+import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
+import { readThreadRunIds } from '@/lib/threads/read'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
 
 type ThreadDatabase = Pool | PoolClient
 
 export interface ThreadRuntimeCommands {
-  harness: 'claude_code' | 'codex' | 'mock'
+  harness: Harness
   commands: AvailableCommand[]
   terminalSlashCommands: string[]
   discovered: boolean
@@ -64,27 +67,18 @@ export async function readThreadRuntimeCommands(
   userId: string,
   runId: string,
 ): Promise<ThreadRuntimeCommands | null> {
-  const chain = await readRunChain(database, userId, runId)
-  if (!chain) return null
-  const runIds = chain.attempts.map(attempt => attempt.runId)
-  const latest = chain.attempts.at(-1)
-  const { rows: [meta] } = await drizzle(database).execute<{ harness: string | null; issueId: string | null; repositoryAvailable: boolean; stopRequestedAt: Date | null }>(
-    sql`SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId", r."stopRequestedAt",
-       (d.id IS NOT NULL AND (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
-         SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
-         AND b."workspaceId" IS NOT NULL AND b."botId" IS NOT NULL
-       ))) AS "repositoryAvailable"
-     FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId"
-     LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
-     WHERE r.id=${chain.latestRunId} AND r."userId"=${userId}`,
-  )
+  const thread = await readThreadRunIds(database, userId, runId)
+  if (!thread) return null
+  const { runIds, rootRunId } = thread
+  const latestRunId = runIds.at(-1)!
+  const meta = await readHumanControlTarget(drizzle(database), userId, latestRunId, rootRunId)
   if (!meta) return null
-  const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
+  const { harness } = meta
   const payload = await readLatestThreadCommandPayload(database, userId, runIds)
-  const active = UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
+  const active = UNFINISHED_RUN_STATUSES.some(status => status === meta.status)
   const nativePlan = harness === 'codex' || (harness === 'claude_code' && payload?.harness === harness &&
     payload.commands.some(command => command._meta.source === 'mikka' && isThreadPlanCommand(command)))
-  const canPlan = nativePlan && Boolean(meta.issueId && meta.repositoryAvailable) && !active && !meta.stopRequestedAt
+  const canPlan = nativePlan && Boolean(meta.issueId && meta.planRepository) && !isReadOnlyForHuman(meta) && !active && !meta.stopRequestedAt
   const matched = payload?.harness === harness ? payload : null
   const commands = matched
     ? matched.commands
@@ -101,8 +95,8 @@ export async function readThreadRuntimeCommands(
     active,
     hasTask: Boolean(meta.issueId),
     canPlan,
-    latestRunId: chain.latestRunId,
-    rootRunId: chain.rootRunId,
+    latestRunId,
+    rootRunId,
   }
 }
 
@@ -115,7 +109,7 @@ export async function readThreadAvailableCommands(
   userId: string,
   runId: string,
 ): Promise<{
-  harness: 'claude_code' | 'codex' | 'mock'
+  harness: Harness
   commands: AvailableCommand[]
   discovering: boolean
   terminalSlashCommands: string[]

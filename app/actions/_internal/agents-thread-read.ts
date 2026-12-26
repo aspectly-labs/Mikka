@@ -1,3 +1,4 @@
+import type { RunChain } from '@/lib/threads/read'
 import { createHash } from 'node:crypto'
 import { gunzipSync } from 'node:zlib'
 import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
@@ -5,11 +6,12 @@ import { z } from 'zod'
 import { readRunFailure } from '@mikka/protocol/run-failure'
 import { ActionFailureError } from '@/lib/action-error'
 import { db, pool } from '@/lib/db'
+import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
 import { agents, agentRuns, coordinatorEvents, runMessages, users } from '@/lib/db/schema'
 import { deploymentSwitch } from '@/lib/deployment-switches'
 import { runIsActive, type ThreadQuestionAnswer } from '@/lib/issue-run-conversation'
 import { readThreadQuestionState, type ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
-import { projectIssueThreads, threadQuestionRunId, withRunChain, type IssueThread } from '@/lib/issue-threads'
+import { isReadOnlyForHuman, projectIssueThreads, threadQuestionRunId, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { parseUnifiedDiff, type ThreadChangesResult } from '@/lib/thread-changes'
 import { readThreadChunks, threadChunkCursor, type ThreadChunkCursor } from '@/lib/thread-chunks'
 import { readLatestThreadHistory, readThreadHistory } from '@/lib/thread-history-read'
@@ -19,15 +21,13 @@ import { threadReadReceipts } from '@/lib/thread-reads'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
 import {
-  getWorkspaceReader, isReadOnlyForHuman, linkedThread, readHumanControlTarget, readableThread,
+  getWorkspaceReader, linkedThread, readableThread,
   threadColumns, threadCursorColumns, threadIdentityColumns, workThreadRun,
-  type ChainSummary, type IssueThreadDetail, type ThreadFullRow,
+  requireThreadMembers, type IssueThreadDetail, type ThreadFullRow,
 } from './agents-auth'
 
 const THREAD_CHANGES_MAX_TEXT = 8 * 1024 * 1024
 const THREAD_ACCESS_DENIED_CODES = new Set(['runNotFound', 'issueNotFound', 'authRequired', 'workspaceAccessDenied'])
-
-type ReadChainFn = (userId: string, runId: string) => Promise<ChainSummary>
 
 export async function readContextUsage(runIds: string[], rootRunId: string, latestRunId: string): Promise<import('@/lib/context-usage').ContextUsage> {
   return (await import('@/lib/context-usage-read')).readContextUsage(pool, runIds, rootRunId, latestRunId)
@@ -40,8 +40,8 @@ async function readThreadComposerModel(runId: string) {
   return model?.selectedModel || model?.servedModel ? { selected: model.selectedModel, served: model.servedModel } : undefined
 }
 
-function goalRunIds(chain: ChainSummary) {
-  return new Set(chain?.attempts.filter(attempt => attempt.nativeGoal).map(attempt => attempt.runId))
+function goalRunIds(chain: RunChain) {
+  return new Set(chain.attempts.filter(attempt => attempt.nativeGoal).map(attempt => attempt.runId))
 }
 
 export async function threadQuestions(threads: readonly IssueThread[], viewerId: string): Promise<{ threads: IssueThread[]; deadline: ThreadQuestionDeadline | null }> {
@@ -60,9 +60,9 @@ export async function threadQuestions(threads: readonly IssueThread[], viewerId:
   })), deadline }
 }
 
-export async function readThreadIssueImpl(runId: string): Promise<{ issueId: string | null } | null> {
+export async function readThreadIssueImpl(runId: string): Promise<{ issueId: string | null; threadId: string } | null> {
   if (!z.uuid().safeParse(runId).success) return null
-  const [run] = await db.select({ ...threadIdentityColumns, issueId: agentRuns.issueId })
+  const [run] = await db.select({ ...threadIdentityColumns, issueId: agentRuns.issueId, threadId: agentRuns.threadId })
     .from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).where(and(workThreadRun, eq(agentRuns.id, runId))).limit(1)
   try {
     if (!run) {
@@ -72,10 +72,9 @@ export async function readThreadIssueImpl(runId: string): Promise<{ issueId: str
     }
     if (run.issueId === null) {
       const user = await getWorkspaceReader()
-      return run.userId === user.id && run.workspaceId === user[tokenWorkspace] ? { issueId: null } : null
-    }
-    await readableThread(run.issueId, runId, threadIdentityColumns)
-    return { issueId: run.issueId }
+      if (run.userId !== user.id || run.workspaceId !== user[tokenWorkspace]) return null
+    } else await readableThread(run.issueId, runId, threadIdentityColumns)
+    return { issueId: run.issueId, threadId: run.threadId! }
   } catch (error) {
     if (error instanceof ActionFailureError && THREAD_ACCESS_DENIED_CODES.has(error.code)) return null
     if (error instanceof WorkspaceError) return null
@@ -132,24 +131,24 @@ async function readPagedThreadMessages(runIds: string[], viewerId: string, owner
   return { messages: all.filter(row => added.has(row.id)), messageUpdates: all.filter(row => !added.has(row.id)) }
 }
 
-export async function readOlderIssueThreadImpl(issueId: string | null, runId: string, before: ThreadHistoryPosition, readChain: ReadChainFn) {
+type ReadHistory = (userId: string, runId: string) => Promise<RunChain>
+
+export async function readOlderIssueThreadImpl(issueId: string | null, runId: string, before: ThreadHistoryPosition, readHistory: ReadHistory) {
   const position = threadHistoryPosition.parse(before)
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
-  const chain = await readChain(row.userId, row.id)
-  const from = chain ? Math.max(0, chain.attempts.findIndex(attempt => attempt.runId === row.id)) : 0
-  const runIds = chain ? chain.attempts.slice(from).map(attempt => attempt.runId) : [row.id]
+  const chain = await readHistory(row.userId, row.id)
+  const from = chain.attempts.findIndex(attempt => attempt.runId === row.id)
+  const runIds = chain.attempts.slice(from).map(attempt => attempt.runId)
   if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
   const page = await readThreadHistory(runIds, 'before', position)
   return { chain: runIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
     messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
 }
 
-export async function readThreadSummaryImpl(issueId: string | null, runId: string, readChain: ReadChainFn) {
+export async function readThreadSummaryImpl(issueId: string | null, runId: string) {
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   if (row.userId !== user.id) return null
-  const chain = await readChain(row.userId, row.id)
-  const latestRunId = chain?.latestRunId ?? row.id
-  const runIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
+  const { runIds, latestRunId } = await requireThreadMembers(row.userId, row.id)
   const [{ readThreadMachine }, { readThreadLocation }, { readThreadCost }] = await Promise.all([
     import('@/lib/thread-machine-view'), import('@/lib/thread-summary'), import('@/lib/thread-cost')])
   const [machine, context, location, threadCost] = await Promise.all([
@@ -173,12 +172,11 @@ export async function readThreadSummaryImpl(issueId: string | null, runId: strin
 async function resolveThreadFailureAndControls(args: {
   row: ThreadFullRow
   user: { id: string }
-  chain: ChainSummary
+  chain: RunChain
   thread: IssueThread
-  isSubagentRoot: (rootRunId: string, userId: string) => Promise<boolean>
 }) {
-  const { row, user, chain, thread, isSubagentRoot } = args
-  const live = chain?.attempts.find(attempt => attempt.runId === thread.latestRunId)
+  const { row, user, chain, thread } = args
+  const live = chain.attempts.find(attempt => attempt.runId === thread.latestRunId)
   const stopRequestedAt = live && live.runId !== row.id ? live.stopRequestedAt : row.stopRequestedAt
   let error: string | null = null
   let failureDetails = readRunFailure(live && live.runId !== row.id ? live.failureDetails : row.failureDetails)
@@ -195,24 +193,19 @@ async function resolveThreadFailureAndControls(args: {
   const questionWake = thread.questionWake ?? null
   if (questionWake) error = questionWake.error
   const liveStatus = live?.status ?? row.status
-  const planWorking = Boolean(row.userId === user.id && chain?.codexPlanEnabled && runIsActive(liveStatus))
+  const planWorking = Boolean(row.userId === user.id && chain.codexPlanEnabled && runIsActive(liveStatus))
   let replyAvailable = row.userId === user.id
   let planAvailable = false
   let planSelectable = false
   let retryAvailable = row.userId === user.id && (!!questionWake || liveStatus === 'failed')
   let threadRelation = thread.threadRelation ?? null
   if (row.userId === user.id) {
-    const target = await readHumanControlTarget(thread.latestRunId, user.id, row.issueId)
-    const inheritedSubagent = !threadRelation && chain && chain.rootRunId !== row.id ? await isSubagentRoot(chain.rootRunId, user.id) : false
-    if (inheritedSubagent) threadRelation = 'subagent'
-    const nonInteractive = inheritedSubagent || isReadOnlyForHuman(target, row)
-    planSelectable = Boolean(row.issueId && target?.planRepository && !nonInteractive)
+    const target = await readHumanControlTarget(db, user.id, thread.latestRunId, chain.rootRunId, row.issueId)
+    if (!threadRelation && target?.subagent) threadRelation = 'subagent'
+    replyAvailable = Boolean(target && !isReadOnlyForHuman(row) && !isReadOnlyForHuman(target))
+    planSelectable = Boolean(replyAvailable && row.issueId && target?.planRepository)
     planAvailable = planSelectable && !stopRequestedAt && !runIsActive(liveStatus)
-    if (!questionWake && live?.nativeGoal) retryAvailable = false
-    if (nonInteractive || (!runIsActive(liveStatus) && !target)) {
-      replyAvailable = false
-      retryAvailable = false
-    }
+    retryAvailable &&= replyAvailable && (!!questionWake || !live?.nativeGoal)
   }
   return { stopRequestedAt, error, failureDetails, questionWake, liveStatus, planWorking, replyAvailable, planAvailable, planSelectable, retryAvailable, threadRelation }
 }
@@ -221,7 +214,7 @@ async function loadThreadAuxiliaries(args: {
   row: ThreadFullRow
   user: { id: string }
   issue: import('@/lib/factory/scope').FactoryIssueScope | null
-  chain: ChainSummary
+  chain: RunChain
   runIds: string[]
   thread: IssueThread
   liveStatus: string
@@ -230,16 +223,16 @@ async function loadThreadAuxiliaries(args: {
 }) {
   const { row, user, issue, chain, runIds, thread, liveStatus, replyAvailable, history } = args
   const [{ threadLiveReferences, documentLiveWorkspace }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/workspace-db')])
-  const chainRunIds = chain ? chain.attempts.map(attempt => attempt.runId) : [row.id]
+  const chainRunIds = chain.attempts.map(attempt => attempt.runId)
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
   const goalWorkspaceId = row.userId === user.id ? row.workspaceId : null
   const [runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryTaskId] = await Promise.all([
     threadLiveReferences(pool, workspacePool, runIds, user.id),
     row.issueId ? documentLiveWorkspace(pool, workspacePool, row.issueId, user.id) : null,
-    history ? undefined : readContextUsage(chainRunIds, row.id, chain?.latestRunId ?? row.id),
+    history ? undefined : readContextUsage(chainRunIds, row.id, chain.latestRunId),
     history ? readThreadComposerModel(thread.latestRunId) : undefined,
     row.userId === user.id ? import('@/lib/thread-delivery-queue').then(({ threadDeliveryView }) =>
-      threadDeliveryView(pool, user.id, chain?.rootRunId ?? row.id, thread.latestRunId)) : undefined,
+      threadDeliveryView(pool, user.id, chain.rootRunId, thread.latestRunId)) : undefined,
     quotaView?.then(({ threadQuotaView }) => threadQuotaView(user.id, chainRunIds, thread.latestRunId)),
     quotaView?.then(({ threadModelFallbackState }) => threadModelFallbackState(user.id, chainRunIds, thread.latestRunId)),
     row.userId === user.id && runIsActive(liveStatus) && runIds.includes(thread.latestRunId)
@@ -248,7 +241,7 @@ async function loadThreadAuxiliaries(args: {
       const goal = await readThreadGoal(pool, user.id, goalWorkspaceId, chainRunIds)
       const goalActions = replyAvailable && row.issueId && !runIsActive(liveStatus) && !thread.question
         ? await readThreadGoalActions({ ownerId: user.id, workspaceId: goalWorkspaceId, issueId: row.issueId,
-          rootRunId: chain?.rootRunId ?? row.id, latestRunId: thread.latestRunId, goal, allowPlanSwitch: true }) : null
+          rootRunId: chain.rootRunId, latestRunId: thread.latestRunId, goal, allowPlanSwitch: true }) : null
       return { goal, goalActions }
     }) : undefined,
     row.userId === user.id && history
@@ -263,9 +256,8 @@ async function loadThreadAuxiliaries(args: {
 
 export async function readIssueThreadImpl(
   deps: {
-    readChain: ReadChainFn
+    readHistory: ReadHistory
     readRootOrg: (rootRunId: string, userId: string) => Promise<{ tags: string[] | null; folder: string | null } | undefined>
-    isSubagentRoot: (rootRunId: string, userId: string) => Promise<boolean>
   },
   issueId: string | null,
   runId: string,
@@ -281,15 +273,15 @@ export async function readIssueThreadImpl(
   const { row, user, issue } = resuming ? await readableThread(issueId, runId, threadCursorColumns) : await readableThread(issueId, runId, threadColumns)
   if (row.id !== runId.toLowerCase()) return readIssueThreadImpl(deps, issueId, row.id, after, runId)
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }
-  const chain = await deps.readChain(row.userId, row.id)
+  const chain = await deps.readHistory(row.userId, row.id)
   let namedWithRootOrg = named
-  if (chain && chain.rootRunId !== row.id) {
+  if (chain.rootRunId !== row.id) {
     const rootOrg = await deps.readRootOrg(chain.rootRunId, row.userId)
     if (rootOrg) namedWithRootOrg = { ...named, tags: rootOrg.tags ?? named.tags, folder: rootOrg.folder }
   }
   const [projected] = projectIssueThreads([namedWithRootOrg], row.issueId, user.id, new Set([user.id]))
-  const from = chain ? Math.max(0, chain.attempts.findIndex(attempt => attempt.runId === row.id)) : 0
-  const runIds = chain ? chain.attempts.slice(from).map(attempt => attempt.runId) : [row.id]
+  const from = chain.attempts.findIndex(attempt => attempt.runId === row.id)
+  const runIds = chain.attempts.slice(from).map(attempt => attempt.runId)
   const readReceipts = await threadReadReceipts(user.id, runIds)
   const [transcript, { threads: [thread], deadline: questionDeadline }] = await Promise.all([
     history ? readLatestThreadHistory(runIds, history.after).then(async page => ({
@@ -297,14 +289,14 @@ export async function readIssueThreadImpl(
       ...await readPagedThreadMessages(runIds, user.id, row.userId, page.messageIds, page.historyPage.append, goalRunIds(chain)),
     })) : Promise.all([readThreadChunks(runIds, cursor), readThreadMessages(runIds, user.id, row.userId, undefined, goalRunIds(chain))])
       .then(([read, messages]) => ({ ...read, messages, messageUpdates: undefined, historyPage: undefined })),
-    projected ? threadQuestions([withRunChain(projected, chain as Parameters<typeof withRunChain>[1])], user.id) : { threads: [], deadline: null },
+    projected ? threadQuestions([withRunChain(projected, chain)], user.id) : { threads: [], deadline: null },
   ])
   const { chunks, messages, messageUpdates, historyPage } = transcript
   const promptOmitted = resuming && (historyPage?.append ?? transcript.append)
   const stored = resuming && !promptOmitted ? (await db.select({ prompt: agentRuns.prompt, promptTaskStart: agentRuns.promptTaskStart, promptTaskLength: agentRuns.promptTaskLength }).from(agentRuns).where(eq(agentRuns.id, row.id)).limit(1))[0] ?? { prompt: '', promptTaskStart: null, promptTaskLength: null } : row
   const { task: prompt, hasInstructions } = threadPromptView(stored.prompt, stored.promptTaskStart, stored.promptTaskLength)
   if (!thread) throw new ActionFailureError('runNotFound')
-  const controls = await resolveThreadFailureAndControls({ row, user, chain, thread, isSubagentRoot: deps.isSubagentRoot })
+  const controls = await resolveThreadFailureAndControls({ row, user, chain, thread })
   const aux = await loadThreadAuxiliaries({ row, user, issue, chain, runIds, thread, liveStatus: controls.liveStatus, replyAvailable: controls.replyAvailable, history })
   return {
     readReceipts,
@@ -324,7 +316,7 @@ export async function readIssueThreadImpl(
     ...(aux.goalDetails?.goalActions ? { goalActions: aux.goalDetails.goalActions } : {}),
     ...(aux.runtimeCommands !== undefined ? { runtimeCommands: aux.runtimeCommands } : {}),
     planAvailable: controls.planAvailable,
-    ...(row.userId === user.id && (controls.planSelectable || chain?.codexPlanEnabled) ? { codexPlanEnabled: Boolean(chain?.codexPlanEnabled) } : {}),
+    ...(row.userId === user.id && (controls.planSelectable || chain.codexPlanEnabled) ? { codexPlanEnabled: Boolean(chain.codexPlanEnabled) } : {}),
     ...(promptOmitted ? { promptOmitted: true as const } : {}),
   }
 }

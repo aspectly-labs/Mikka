@@ -10,6 +10,8 @@ import { join } from 'node:path'
 import { createServer as httpsServer } from 'node:https'
 import { execFileSync } from 'node:child_process'
 import { Pool } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { admitWorkThread } from '../lib/threads/store.ts'
 import { streamText, isStepCount, tool, toUIMessageStream } from 'ai'
 import { z } from 'zod'
 import { SubscriptionRepository } from '../lib/subscription-repository.ts'
@@ -392,8 +394,11 @@ test(scenario, { timeout: 90_000 }, async t => {
       const nativePost=(runId,body,token='fixture-device',targetDevice=deviceId)=>nativeHTTP(new Request('http://localhost/v1/native',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)}),{params:Promise.resolve({deviceId:targetDevice,runId})})
       const noLoginCreates=secretMethods.filter(method=>method==='POST').length
       for(let task=0;task<2;task++){
+        const threadId = await admitWorkThread(drizzle(pool), {
+          ownerId: 'alice', workspaceId, issueId: null, botId: null, environmentId: null,
+        })
         const runId=randomUUID()
-        await pool.query('insert into agent_runs(id,"userId","agentId","deviceId","workspaceId",status,"leaseExpiresAt") values($1,\'alice\',$2,$3,$4,\'running\',now()+interval \'1 minute\')',[runId,agentId,deviceId,workspaceId])
+        await pool.query('insert into agent_runs(id,"userId","agentId","deviceId","workspaceId",thread_id,status,"leaseExpiresAt") values($1,\'alice\',$2,$3,$4,$5,\'running\',now()+interval \'1 minute\')',[runId,agentId,deviceId,workspaceId,threadId])
         await pool.query('insert into byos_native_runs("runId","bindingId") values($1,$2)',[runId,agentBinding.body.bindingId])
         const contextResponse=await nativePost(runId,{action:'context'})
         assert.equal(contextResponse.status,200)
@@ -411,8 +416,8 @@ test(scenario, { timeout: 90_000 }, async t => {
           const response = await handleModelGateway(request, provider === 'claude' ? 'anthropic' : 'openai', provider === 'claude' ? 'messages' : 'responses', deps)
           assert.equal(response.status, 200)
           assert.match(await response.text(), /subscription fixture/)
-          const { rows } = await pool.query('SELECT state, "billingSource", "generationId", "inputTokens", "outputTokens" FROM hosted_usage WHERE "usageRunId"=$1', [runId])
-          assert.deepEqual(rows, [{ state: 'settled', billingSource: 'subscription', generationId: null, inputTokens: '1', outputTokens: '1' }])
+          const { rows } = await pool.query('SELECT state, "billingSource", "usageThreadId", "generationId", "inputTokens", "outputTokens" FROM hosted_usage WHERE "usageRunId"=$1', [runId])
+          assert.deepEqual(rows, [{ state: 'settled', billingSource: 'subscription', usageThreadId: threadId, generationId: null, inputTokens: '1', outputTokens: '1' }])
         }
         if (task === 0 && (provider === 'claude' ? process.env.MIKKA_NATIVE_CLAUDE_BIN : process.env.MIKKA_NATIVE_CODEX_BIN)) {
           officialNativeCli = true
@@ -439,6 +444,7 @@ test(scenario, { timeout: 90_000 }, async t => {
         assert.equal((await nativePost(runId,{action:'context'})).status,409)
         assert.equal(providerCalls,before)
         await pool.query('delete from agent_runs where id=$1',[runId])
+        await pool.query('delete from threads where id=$1', [threadId])
       }
       assert.equal(secretMethods.filter(method=>method==='POST').length,noLoginCreates,'hosted tasks must reuse the original OAuth connection')
       await pool.query('delete from agents where id=$1',[agentId]);await pool.query('delete from devices where id=$1',[deviceId])

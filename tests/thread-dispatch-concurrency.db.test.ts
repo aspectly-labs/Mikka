@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { test } from 'node:test'
-import { dbUrl, seedIssue, seedPersonalWorkspace, seedUser } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedPersonalWorkspace, seedUser, seedWorkRun } from './support/workspace-admin-db'
 
 test('task dispatch locks preserve concurrency, serialization and database ownership', { skip: !dbUrl }, async t => {
   const { pool } = await import('../lib/db')
@@ -12,13 +12,11 @@ test('task dispatch locks preserve concurrency, serialization and database owner
   t.after(() => pool.end())
   const userId = await seedUser(pool, 'dispatch-concurrency')
   const workspaceId = await seedPersonalWorkspace(pool, userId)
+  const agentId = await seedAgent(pool, userId)
   const issues = await Promise.all(Array.from({ length: 5 }, () => seedIssue(pool, userId, workspaceId)))
   await t.test('five independent personal tasks can enter admission without exhausting its APP pool', async () => {
     const results = await Promise.allSettled(issues.map(issueId => dispatchToTask(userId, issueId, {
-      start: async () => {
-        await pool.query('SELECT 1')
-        return { runId: randomUUID() }
-      },
+      start: async () => ({ runId: await seedWorkRun(pool, { userId, agentId, workspaceId, issueId }) }),
     })))
     for (const result of results) assert.equal(result.status, 'fulfilled', result.status === 'rejected' ? String(result.reason) : undefined)
   })

@@ -9,16 +9,10 @@ let caller: { userId: string; tokenId?: string; scopeDeviceId?: string; scopeWor
 let persisted: { userId: string; issueId: string | null; publicationPending: boolean; review: { id: string; scopeVersion: number } | null } | null = { userId: 'owner', issueId: 'issue', publicationPending: true, review: null }
 let enqueueFails = false
 let replayStatus: string | null = null
-let dispatchAllowed = true
 let persistError: Error | null = null
 const effects: string[] = []
 const persist = mock.fn(async (..._arguments: unknown[]) => { if (persistError) throw persistError; return persisted })
 const enqueue = mock.fn(async () => { if (enqueueFails) throw new Error('synthetic queue failure'); effects.push('enqueued') })
-const dispatch = mock.fn(async (result: NonNullable<typeof persisted>, schedule: (id: string) => void) => {
-  if (!dispatchAllowed || !result.review) return false
-  schedule(result.review.id)
-  return true
-})
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 // Completion scheduling is tested here with a substituted caller; the real
 // credential/transaction boundary is exercised by device-revocation.db.test.ts.
@@ -28,7 +22,6 @@ stub('../lib/device-route.ts', { withDeviceRoute: <T>(handler: T) => handler })
 stub('../lib/device-link.ts', { authenticateDevice: async () => caller })
 stub('../lib/run-publications.ts', { persistRunCompletion: persist })
 stub('../lib/run-publication-workflow.ts', { startRunPublication: enqueue })
-stub('../lib/run-completion.ts', { dispatchCompletedIssue: dispatch })
 stub('../lib/captures/run-end.ts', { stopRecordingsAfter: () => { effects.push('captures') } })
 const select = { from: () => select, innerJoin: () => select, where: () => select, limit: async () => replayStatus ? [{ status: replayStatus }] : [] }
 stub('../lib/db/index.ts', { db: { select: () => select } })
@@ -37,7 +30,7 @@ stub('../lib/run-outcome-judge.ts', { judgeRunOutcome: async () => { effects.pus
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteResponse: Response, after: (callback: () => Promise<void>) => callback() } })
 let route: typeof import('../app/v1/runs/[runId]/complete/route')
 before(async () => { route = await import('../app/v1/runs/[runId]/complete/route') })
-beforeEach(() => { caller = { userId: 'owner', scopeDeviceId: 'device' }; persisted = { userId: 'owner', issueId: 'issue', publicationPending: true, review: null }; enqueueFails = false; replayStatus = null; dispatchAllowed = true; persistError = null; effects.length = 0; persist.mock.resetCalls(); enqueue.mock.resetCalls(); dispatch.mock.resetCalls() })
+beforeEach(() => { caller = { userId: 'owner', scopeDeviceId: 'device' }; persisted = { userId: 'owner', issueId: 'issue', publicationPending: true, review: null }; enqueueFails = false; replayStatus = null; persistError = null; effects.length = 0; persist.mock.resetCalls(); enqueue.mock.resetCalls() })
 const runId = '10000000-0000-4000-8000-000000000001'
 const completion = { stopReason: 'submitted', report: { summary: 'Done', filesChanged: ['a.ts'], verify: { status: 'passed' }, openQuestions: [], nextStep: null } }
 const post = (body: unknown = completion) => route.POST(new Request(`https://example.test/mikka/v1/runs/${runId}/complete`, { method: 'POST', body: JSON.stringify(body) }), { params: Promise.resolve({ runId }) })
@@ -76,18 +69,17 @@ test('enqueue failure returns retryable 503; replay resumes the same stored comp
 
 test('non-publication completion wakes the coordinator once', async () => {
   persisted = { userId: 'owner', issueId: 'issue', publicationPending: false, review: { id: 'issue', scopeVersion: 3 } }
-  assert.equal((await post({ stopReason: 'cancelled' })).status, 204)
+  assert.equal((await post()).status, 204)
   assert.equal(enqueue.mock.callCount(), 0)
-  assert.equal(dispatch.mock.callCount(), 0)
   assert.deepEqual(effects, ['captures', 'wake', 'outcome'])
 })
 
-test('retirement or a non-review completion wakes its chat without task dispatch', async () => {
-  for (const review of [null, { id: 'issue', scopeVersion: 1 }]) {
+test('retirement or a non-review completion wakes its chat without a publication', async () => {
+  for (const issueId of [null, 'issue']) {
     effects.length = 0
-    persisted = { userId: 'owner', issueId: 'issue', publicationPending: false, review }
-    dispatchAllowed = false
+    persisted = { userId: 'owner', issueId, publicationPending: false, review: null }
     assert.equal((await post({ stopReason: 'cancelled' })).status, 204)
+    assert.equal(enqueue.mock.callCount(), 0)
     assert.deepEqual(effects, ['captures', 'wake', 'outcome'])
   }
 })
@@ -96,7 +88,6 @@ test('malformed terminal replay acknowledges without another mutation or callbac
   replayStatus = 'succeeded'
   assert.equal((await post({ stopReason: 'submitted' })).status, 204)
   assert.equal(persist.mock.callCount(), 0)
-  assert.equal(dispatch.mock.callCount(), 0)
   assert.deepEqual(effects, [])
   replayStatus = 'running'
   assert.equal((await post({ stopReason: 'submitted' })).status, 400)
@@ -109,7 +100,6 @@ test('invalid skill evidence returns a conflict before capture, publication or d
   assert.deepEqual(await rejected.json(), { error: 'sourceMismatch' })
   assert.deepEqual(effects, [])
   assert.equal(enqueue.mock.callCount(), 0)
-  assert.equal(dispatch.mock.callCount(), 0)
 })
 
 
