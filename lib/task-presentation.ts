@@ -29,20 +29,6 @@ export type TaskPresentation = TaskStateView & {
   completion: FactoryCompletion | null
   workStatus?: UserWorkStatus
 }
-/** Board attention is personal (including snooze and dismissal); task lifecycle is shared. */
-export function boardActivityState(task: TaskPresentation): TaskStateView {
-  if (task.inboxReason === undefined) return task
-  if (task.inboxReason === null) return task.group === 'pending' ? { ...task, state:'todo', reason:null, group:'todo' } : task
-  const common = { group: 'pending' as const, blockedBy: null }
-  switch (task.inboxReason) {
-    case 'needsReply': return { ...common, state:'waiting', reason:'needs_input' }
-    case 'confirm': return { ...common, state:'waiting', reason:'approval' }
-    case 'review': return { ...common, state:'waiting', reason:'pr_review' }
-    case 'offline': case 'quota': return { ...common, state:'blocked', reason:task.inboxReason }
-    case 'failed': return { ...common, state:'failed', reason:null }
-    default: return { ...common, state:'blocked', reason:'blocked' }
-  }
-}
 
 type PresentationContext = Pick<TaskStateContext, 'schedule'> & { blockerIdentifier?: (id: string) => string | null }
 

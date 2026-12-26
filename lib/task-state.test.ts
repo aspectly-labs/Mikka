@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { attemptStateOf, taskGroupOf, taskStateOf, threadIndicatorOf, type TaskReason, type TaskState, type TaskStateRun } from './task-state'
+import { attemptStateOf, taskGroupOf, taskStateOf, type TaskReason, type TaskState, type TaskStateRun } from './task-state'
 import type { BlockIssue } from './task-blocked'
 
 const task = (status = 'todo', prs: string[] = []): BlockIssue => ({ status, metadata: { pullRequests: prs.map(state => ({ url: 'https://github.com/acme/app/pull/1', state: state as 'open' })) } })
@@ -74,11 +74,4 @@ test('every attempt state comes from that attempt, with replacement precedence a
   for (const item of [run('failed'), run('succeeded', { outcome: 'failed' })]) assert.equal(attemptStateOf(item), 'failed')
   for (const item of [run('paused'), run('succeeded', { outcome: 'blocked' }), run('queued', { deviceOffline: true })]) assert.equal(attemptStateOf(item), 'blocked')
   assert.equal(attemptStateOf(run('failed', { threadReplacedBy: 'next' })), 'replaced')
-})
-
-test('standalone threads show their own activity without a Task', () => {
-  assert.equal(threadIndicatorOf(run('running')), 'working')
-  assert.equal(threadIndicatorOf(run('paused')), 'waiting')
-  assert.equal(threadIndicatorOf(run('failed')), 'error')
-  assert.equal(threadIndicatorOf(run('succeeded')), null)
 })

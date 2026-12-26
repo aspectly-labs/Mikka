@@ -15,35 +15,6 @@ type Attempt = { id: string; runId: string | null; candidateId: string | null }
 type Evidence = { id: string; createdAt: string | null; kind: Extract<TaskFactoryEvent, { kind: 'evidence' }>['evidenceKind']
   title: string | null; runId: string; attemptId: string | null; candidateId?: string | null; artifactId?: string; version?: number }
 
-type TaskFactoryGate = Extract<TaskFactoryEvent, { kind: 'factory_gate' }>
-export type TaskFactoryProgress = {
-  id: string
-  factoryTaskId: string
-  runId: string | null
-  current: TaskFactoryGate
-  steps: TaskFactoryGate[]
-}
-
-/** One progress row per authorized run. Older and pre-dispatch receipts can
- * lack a run; keep them with their own attempt or the unassigned task history. */
-export function taskFactoryProgress(events: readonly TaskFactoryEvent[]): TaskFactoryProgress[] {
-  const groups = new Map<string, TaskFactoryProgress>()
-  const gates = events.filter((event): event is TaskFactoryGate => event.kind === 'factory_gate')
-    .sort((a, b) => a.revision - b.revision || a.id.localeCompare(b.id))
-  for (const gate of gates) {
-    const owner = gate.runId ? `run:${gate.runId}` : gate.attemptId ? `attempt:${gate.attemptId}` : 'unassigned'
-    const id = `progress:${gate.factoryTaskId}:${owner}`
-    const group = groups.get(id)
-    if (group) {
-      group.steps.push(gate)
-      group.current = gate
-    } else {
-      groups.set(id, { id, factoryTaskId: gate.factoryTaskId, runId: gate.runId, current: gate, steps: [gate] })
-    }
-  }
-  return [...groups.values()].sort((a, b) => Date.parse(b.current.at) - Date.parse(a.current.at) || a.id.localeCompare(b.id))
-}
-
 /** Only admitted attempts and evidence enter this projection. Historical
  * receipts sometimes refer to an attempt whose content was revoked. Do not
  * expose that attempt or infer a change across the hidden boundary. */
@@ -87,27 +58,3 @@ export function readTaskEvidenceTarget(params: URLSearchParams) {
   if (!issueId || !factoryTaskId || !receiptId || !taskEvidenceHref(issueId, factoryTaskId, receiptId)) return null
   return { issueId, factoryTaskId, receiptId }
 }
-
-/** An evidence link opens the thread of the run that produced the receipt, on its Artifact tab (Alex, 2026-11-15).
- * Null while the task's read does not admit the receipt: the link then stays on the task page. */
-export function taskEvidenceThread(events: readonly TaskFactoryEvent[], target: { factoryTaskId: string; receiptId: string }): string | null {
-  const found = events.find(event => event.kind === 'evidence' && event.factoryTaskId === target.factoryTaskId && event.sourceId === target.receiptId)
-  return found?.runId ?? null
-}
-
-export function presentedFactoryEvents(value: unknown, factoryTaskId: string | undefined): TaskFactoryEvent[] {
-  if (!factoryTaskId || !Array.isArray(value)) return []
-  const textOrNull = (value: unknown) => value === null || typeof value === 'string'
-  return value.filter((event): event is TaskFactoryEvent => {
-    if (!event || typeof event !== 'object' || event.factoryTaskId !== factoryTaskId ||
-        typeof event.sourceId !== 'string' || typeof event.at !== 'string' || !Number.isFinite(Date.parse(event.at)) ||
-        !textOrNull(event.runId) || !textOrNull(event.attemptId) || !textOrNull(event.candidateId)) return false
-    if (event.kind === 'factory_gate') return event.id === `gate:${factoryTaskId}:${event.sourceId}` &&
-      Number.isSafeInteger(event.revision) && typeof event.stage === 'string' && typeof event.status === 'string'
-    return event.kind === 'evidence' && event.id === `evidence:${factoryTaskId}:${event.sourceId}` &&
-      ['plan', 'acceptance', 'document', 'image', 'video', 'pull_request'].includes(event.evidenceKind) &&
-      typeof event.runId === 'string' && textOrNull(event.title) && textOrNull(event.artifactId) &&
-      (event.version === null || (Number.isSafeInteger(event.version) && event.version > 0))
-  })
-}
-

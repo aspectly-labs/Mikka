@@ -1,3 +1,4 @@
+import { withPoolTransaction } from "../db/pool-transaction";
 import type { Pool, PoolClient } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -387,20 +388,6 @@ export function createFactoryCheckRecovery(
   dependencies: FactoryCheckRecoveryDependencies = {},
 ) {
   const invoke = dependencies.invoke ?? invokeDecision;
-  async function transaction<T>(fn: (tx: PoolClient) => Promise<T>) {
-    const tx = await pool.connect();
-    try {
-      await tx.query("BEGIN");
-      const result = await fn(tx);
-      await tx.query("COMMIT");
-      return result;
-    } catch (error) {
-      await tx.query("ROLLBACK");
-      throw error;
-    } finally {
-      tx.release();
-    }
-  }
   return async (
     userId: string,
     raw: unknown,
@@ -412,7 +399,7 @@ export function createFactoryCheckRecovery(
     const binding = parsed.data.binding;
     const finalId = factoryEventId("check-recovery-model-v2", binding.attemptId);
     const reservationId = factoryEventId("check-recovery-invocation-v2", binding.attemptId);
-    const prepared = await transaction((tx) =>
+    const prepared = await withPoolTransaction(pool, (tx) =>
       prepareRecoveryInvocation(tx, store, dependencies, userId, binding, finalId, reservationId, sdkToolCallId),
     );
     if (prepared.kind === "done") return prepared.done;
@@ -427,7 +414,7 @@ export function createFactoryCheckRecovery(
         receiptMatches(result.execution, prepared.requestDigest, prepared.imageDigests, prepared.startedAfter) &&
         !signal?.aborted,
     );
-    return transaction((tx) =>
+    return withPoolTransaction(pool, (tx) =>
       settleRecoveryInvocation(
         tx, store, dependencies, userId, binding, finalId, reservationId,
         prepared, result, answer, choice, valid, sdkToolCallId,

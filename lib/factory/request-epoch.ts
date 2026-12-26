@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../db/pool-transaction'
 import { withFactoryBackgroundWorkspace } from './background-workspace'
 import { randomUUID } from 'node:crypto'
 import { factoryChanged } from '../live/factory'
@@ -130,18 +131,15 @@ export async function continueActiveFactoryRequest(pool: Pool, userId: string, r
   const { factoryRuntimeForBot } = await import('./runtime')
   const store = factoryRuntimeForBot(identity.botId).store
   const supersededRunIds: string[] = []
-  const changed = await withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: identity.id, botId: identity.botId }, async () => {
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN')
+  const changed = await withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: identity.id, botId: identity.botId }, () => withPoolTransaction(pool, async tx => {
     const task = await store.lockTask(tx, userId, identity.id)
     // The caller uses ordinary owner-message delivery for a planner. A plan
     // clarification must neither acknowledge an unread message nor approve it.
-    if (factoryFlowVersion(task) === 2 && task.stage === 'spec') { await tx.query('COMMIT'); return false }
+    if (factoryFlowVersion(task) === 2 && task.stage === 'spec') return false
     // Coordinator handoff can forward the dispatch's already accepted owner
     // event. It adds no new request and must not stop its current executor.
     if (sourceEventId === task.sourceEventId && !['cancelled', 'revoked'].includes(task.status)) {
-      await tx.query('COMMIT'); return 'replayed' as const
+      return 'replayed' as const
     }
     // A second window may still show the previous turn while its device
     // acknowledges a stop. Only this exact active attempt can be interrupted.
@@ -167,10 +165,8 @@ export async function continueActiveFactoryRequest(pool: Pool, userId: string, r
     }
     if (!sourceEventId || submission?.recordOwnerMessage) await tx.query(`INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
       VALUES($1,$2,$3,$4,'owner',-1,now()) ON CONFLICT DO NOTHING`, [id, runId, userId, text])
-    await tx.query('COMMIT')
-  } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-  return true
-  })
+    return true
+  }))
   if (changed === 'replayed') return true
   if (!changed) return false
   // A fenced queued run can no longer be claimed, so no executor will acknowledge
