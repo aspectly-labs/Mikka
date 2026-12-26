@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2419,
-    "totalProductionLines": 233382
+    "filesScanned": 2415,
+    "totalProductionLines": 233167
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -17,7 +17,7 @@
     "lib/factory/monitor-probe.ts": 552,
     "lib/factory/monitor.ts": 578,
     "lib/factory/questions/store.ts": 1078,
-    "lib/factory/store.ts": 1488,
+    "lib/factory/store.ts": 1487,
     "lib/model-api-keys.ts": 845,
     "lib/primitives/conversation-protocol.ts": 2284,
     "lib/primitives/define-route.ts": 1101,

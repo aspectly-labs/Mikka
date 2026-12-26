@@ -145,7 +145,6 @@ export type FactoryTaskSummary = Pick<FactoryTask, "id" | "issueId" | "stage" | 
   /** Host-confirmed completed execution or retained delivery that can enter fresh checks. */
   completionRecovery?: { binding: { taskId: string; revision: number } };
 };
-/** Same status union as #441's AcceptancePublication (lib/factory/acceptance-state.ts). */
 export type FactoryPublicationStatus = "reserved" | "uncertain" | "succeeded" | "failed";
 export interface FactoryPublicationSummary {
   id: string;

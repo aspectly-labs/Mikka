@@ -35,7 +35,7 @@ function rawWords(value: unknown): string | undefined {
   return typeof value === 'string' && words(value) ? value : undefined
 }
 /** Code-point bounds match PostgreSQL left()/char_length(), including emoji. */
-export function toolLabel(value: unknown, limit: number): string | undefined {
+function toolLabel(value: unknown, limit: number): string | undefined {
   const text = words(value)
   if (!text) return undefined
   const chars = Array.from(text)
@@ -45,7 +45,7 @@ function toolIdentifier(value: unknown): string | undefined {
   return typeof value === 'string' && IDENTIFIER.exec(value)?.[0] === value ? value : undefined
 }
 const BRAND_WORDS: Record<string, string> = { api: 'API', github: 'GitHub', gmail: 'Gmail', mcp: 'MCP', notion: 'Notion', slack: 'Slack', url: 'URL', id: 'ID', pr: 'PR' }
-export function readableToolName(name: string): string {
+function readableToolName(name: string): string {
   const text = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ')
   const value = (words(text) ?? name).split(' ').map((part, index) => {
     const lower = part.toLowerCase()

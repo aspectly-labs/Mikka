@@ -1933,11 +1933,6 @@
       "6b39f928f68949523f887d8c": 1
     }
   },
-  "lib/kanban-board-data.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
-    }
-  },
   "lib/live/artifacts.ts": {
     "fingerprints": {
       "c226c41f1f0dfc487c78ba3d": 1
