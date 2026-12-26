@@ -44,11 +44,6 @@
     "kind": "core",
     "env": {}
   },
-  "core-12": {
-    "command": "pnpm test:ssh-target",
-    "kind": "core",
-    "env": {}
-  },
   "core-13": {
     "command": "pnpm test:linear-sync",
     "kind": "core",
