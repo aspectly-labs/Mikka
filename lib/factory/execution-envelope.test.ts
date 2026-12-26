@@ -248,7 +248,7 @@ test('store.route() and createFactoryDispatch enforce source payload.factoryExec
       if (sqlText.includes('FROM issues WHERE id=$1')) {
         return { rows: [{ id: ISSUE_ID, workspaceId: WORKSPACE_ID, ownershipState: 'bound', scopeVersion: 1 }] }
       }
-      if (sqlText.includes('FROM coordinator_events e WHERE')) {
+      if (/FROM coordinator_events e\s+WHERE e\.id=\$1/.test(sqlText)) {
         return { rows: [{ id: SOURCE_EVENT_ID, payload: { factoryExecution: answerEnvelope, schedule: { codeReview: true } } }] }
       }
       if (sqlText.startsWith('INSERT INTO factory_tasks')) {
