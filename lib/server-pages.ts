@@ -19,11 +19,12 @@ export function serverPageKind(url: URL): ServerPageKind | null {
   const path = serverPath(url.pathname)
   if (['/sign-in', '/sign-up', '/forgot-password', '/reset-password', '/verify-email', '/device', '/oauth/consent', '/workspaces/new'].includes(path)
     || /^\/a\/[^/]+$/.test(path) || /^\/threads\/shared\/[^/]+$/.test(path)) return 'authentication'
-  return siteLinkKind(url)
+  const kind = siteLinkKind(url)
+  return kind === 'workspace' ? null : kind
 }
 
 /** These links require the issuing site's session for Workspace or integration actions. */
-export function siteLinkKind(url: URL): ServerPageKind | null {
+export function siteLinkKind(url: URL): ServerPageKind | 'workspace' | null {
   const path = serverPath(url.pathname)
   if (isInvitationPath(path) || /^\/w\/[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(path)
     || extractWorkspaceSlug(path) !== null) return 'authentication'
@@ -32,6 +33,18 @@ export function siteLinkKind(url: URL): ServerPageKind | null {
   const keys = [...params.keys()]
   if (new Set(keys).size !== keys.length) return null
   const workspace = params.has('workspace') && selectedWorkspaceId(params.get('workspace'))
+  // External links belong to the sender's installation. In-app ?view= navigation
+  // stays on the selected server and a resource URL cannot enable a disabled UI.
+  if (path === '/' && (!params.has('workspace') || workspace)) {
+    const target = keys.filter(key => key !== 'workspace')
+    if (section === 'automations' && target.length === 2 && selectedWorkspaceId(params.get('automation'))) return 'workspace'
+    if (target.length && target.every(key => ['issue', 'thread', 'artifact', 'bot'].includes(key) && selectedWorkspaceId(params.get(key)))) return 'workspace'
+    if (workspace && (!params.has('bot') || selectedWorkspaceId(params.get('bot')))) {
+      const size = target.length - Number(params.has('bot'))
+      if (size === 1 && params.get('topup') === 'cancelled') return 'workspace'
+      if (size === 2 && params.get('topup') === 'success' && params.get('session_id')) return 'workspace'
+    }
+  }
   if (path === '/settings' && section === 'billing' && workspace) {
     const topup = params.get('topup')
     if (keys.length === 3 && (params.get('billing_return') === '1' || topup === 'success' || topup === 'cancelled')) return 'authentication'

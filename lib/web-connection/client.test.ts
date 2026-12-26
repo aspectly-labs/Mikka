@@ -577,7 +577,11 @@ test('ordinary pages retain remote sign-in or pinned expiry, while a site link c
   const githubSettings = settings.replace('slack', 'github')
   const plugin = '/?section=plugins&app=slack&installation='
   const billing = '/settings?section=billing&workspace=' + workspaceA
+  const task = '/?issue=' + workspaceB + '&workspace=' + workspaceA
+  const chat = '/?bot=' + workspaceB + '&workspace=' + workspaceA
   for (const path of ['/', '/settings', '/sign-in?web=1', '/invite/invalid', '/w/x', '/a/mks_share', '/unknown/path',
+    task + '&view=tasks', task + '&issue=' + workspaceA, task + '&next=/', task.replace(workspaceA, 'bad'),
+    chat + '&topup=cancelled&session_id=cs_test', chat + '&topup=success',
     settings + '&workspace=' + workspaceB, settings + '&intent=other', settings + '&installation=unknown',
     settings.replace('integrations', 'account'), settings.replace(workspaceA, 'bad'), plugin + 'connected', plugin + 'failed&workspaceId=' + workspaceA,
     billing, billing + '&billing_return=0', billing + '&topup=failed', billing + '&topup=cancelled&session_id=cs_test',
@@ -595,7 +599,10 @@ test('ordinary pages retain remote sign-in or pinned expiry, while a site link c
   assert.equal(open('/invite/' + 'b'.repeat(64)).expiredServer, null)
   assert.equal(open('/').expiredServer, null)
   await f.signIn()
-  for (const path of [githubSettings, githubSettings + '&github=link-failed', '/settings?section=integrations&app=github',
+  for (const path of [task, task + '&thread=' + workspaceB, task + '&artifact=' + workspaceB,
+    '/?section=automations&automation=' + workspaceB + '&workspace=' + workspaceA, '/?artifact=' + workspaceB,
+    chat, chat + '&topup=cancelled', chat + '&topup=success&session_id=cs_test', '/?workspace=' + workspaceA + '&topup=cancelled',
+    githubSettings, githubSettings + '&github=link-failed', '/settings?section=integrations&app=github',
     githubSettings.replace('integrations', 'connections') + '&github=link-failed&reason=cancelled',
     billing + '&billing_return=1', billing + '&topup=cancelled', billing + '&topup=success',
     billing + '&topup=success&session_id=cs_test', settings, settings + '&installation=connected', settings + '&installation=cancelled',

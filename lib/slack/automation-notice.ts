@@ -16,8 +16,6 @@ function appLink(path: string, env: EnvMap) {
   if (!origin) return null
   try { return `${new URL(origin).origin}${BASE_PATH}${path}` } catch { return null }
 }
-const taskLink = (id: string, env: EnvMap) => appLink(workspaceLink({ issue: id }), env)
-const automationLink = (id: string, env: EnvMap) => appLink(`${workspaceLink({ section: 'automations' })}&automation=${encodeURIComponent(id)}`, env)
 /** Slack's chat:write.customize: posting under another name and picture. Installations from before it was asked for lack it. */
 export const SLACK_CUSTOMIZE_SCOPE = 'chat:write.customize'
 
@@ -44,7 +42,7 @@ export async function postRunNotice(notice: RunNotice, env: EnvMap = runtimeEnv(
   const title = escape(notice.title)
   let text: string
   if (notice.status === 'succeeded') {
-    const link = notice.task ? taskLink(notice.task.id, env) : null
+    const link = notice.task ? appLink(workspaceLink({ issue: notice.task.id }, notice.workspaceId), env) : null
     const name = notice.task ? escape(notice.task.identifier ?? notice.task.title) : null
     text = name ? t('succeeded', { title, task: link ? `<${link}|${name}>` : name }) : t('succeededNoTask', { title })
   } else {
@@ -61,7 +59,7 @@ export async function postRunNotice(notice: RunNotice, env: EnvMap = runtimeEnv(
   }
   token ??= await installationCredential(pool, use, { settings: true })
   // Quiet: the line alone. Otherwise a status mark and a footer linking the automation.
-  const link = automationLink(notice.scheduleId, env)
+  const link = appLink(workspaceLink({ section: 'automations', automation: notice.scheduleId }, notice.workspaceId), env)
   const blocks = notice.quiet ? undefined : [
     { type: 'section', text: { type: 'mrkdwn', text } },
     { type: 'context', elements: [{ type: 'mrkdwn', text: `${notice.status === 'succeeded' ? '✅' : '⚠️'} ${t(notice.status === 'succeeded' ? 'statusSucceeded' : 'statusFailed')} · ${t('footer', { automation: link ? `<${link}|${title}>` : title })}` }] },
