@@ -1305,13 +1305,6 @@
     "test": "lib/auth-cookies.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/intl/i18n-client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Expose the client translation hooks directly over use-intl instead of a framework package. Messages are bundled, so no installation value is read.",
-    "test": "lib/date-only.test.ts",
-    "suite": "test:issues"
-  },
   "lib/intl/i18n-server.ts": {
     "mode": "built-in",
     "environment": [],
