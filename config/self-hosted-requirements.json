@@ -2306,6 +2306,13 @@
     "test": "lib/live/lists.db.test.ts",
     "suite": "test:live-db"
   },
+  "lib/live/issue-detail.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Task deletion and restoration invalidate only the known task ID for active readers authorized before and after commit. Linked task panels retain their own audiences.",
+    "test": "lib/live/panels.db.test.ts",
+    "suite": "test:live-db"
+  },
   "lib/live/panels.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2531,6 +2538,13 @@
     "behavior": "Validate Slack member IDs consistently for installations and automation author filters.",
     "test": "lib/schedules/slack-events.test.ts",
     "suite": "test:schedules"
+  },
+  "lib/stable-identity.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Derive stable identifiers from operation seeds, preserving personal workspace IDs and their collision fallback.",
+    "test": "tests/personal-workspace.db.test.ts",
+    "suite": "test:workspace-admin-db"
   },
   "lib/standalone-chat-controls.ts": {
     "mode": "built-in",
@@ -4694,6 +4708,13 @@
     "behavior": "Select the original workspace and session from the installation database. A retry must match the device and execution identity before reusing a native session.",
     "test": "tests/claim-response.test.ts",
     "suite": "test:scope-policy"
+  },
+  "lib/computer/cloud-task-target.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Derive queue run IDs locally and resolve owned task machines in the existing PostgreSQL database.",
+    "test": "lib/eve/factory/contract.test.ts",
+    "suite": "test:eve"
   },
   "lib/computer/queue-run.ts": {
     "mode": "built-in",

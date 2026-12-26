@@ -1,4 +1,7 @@
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '../db/schema'
 import { RUN_CHAIN_MAX_DEPTH, runChainSql } from '../threads/history-sql'
 import { executionRouteSchema, executionRouteForRun, type ExecutionRoute } from './execution-route'
 import type { FactoryStage } from './contract'
@@ -83,13 +86,14 @@ export interface FactoryExecutionView {
 }
 
 interface ExecutionRow {
+  rootRunId: string | null; persistentThreadId: string | null; depthExceeded: boolean | null
   attemptId: string; stage: FactoryStage; stageStatus: string; position: number
   attemptCreatedAt: Instant; attemptFinishedAt: Instant
   candidateId: string | null; boundRunId: string | null; recordedRoute: unknown; evidence: unknown
   runId: string | null; runStatus: string | null; runCreatedAt: Instant; runStartedAt: Instant; runFinishedAt: Instant
   agentId: string | null; agentName: string | null; harness: string | null; model: string | null
   deviceId: string | null; deviceName: string | null; deviceKind: string | null
-  candidateSha: string | null
+  candidateSha: string | null; pullUrl: string | null
   hasMachine: boolean; computeSeconds: string | number | null
 }
 
@@ -108,42 +112,36 @@ function evidenceArtifacts(evidence: unknown): FactoryExecutionArtifact[] {
   return artifacts
 }
 
-/** One authorized, repeatable-read snapshot; no model, transcript, secret or
- * object-store access, matching the activity read model. */
-export const readFactoryExecutionView = factoryTaskReader(projectFactoryExecution)
-
-/** Caller has already applied the canonical owner/Bot/source/issue boundary. */
-export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask): Promise<FactoryExecutionView> {
-  const { rows } = await tx.query<ExecutionRow>(`SELECT a.id AS "attemptId",a.stage,a.status AS "stageStatus",a.position,
+const executionSql = new PgDialect().sqlToQuery(sql`WITH RECURSIVE ${sql.raw(runChainSql('r."issueId"=$3 AND r."userId"=$2', '$4'))}
+    SELECT chain.root AS "rootRunId", chain.thread_id AS "persistentThreadId", chain."depthExceeded",
+      a.id AS "attemptId",a.stage,a.status AS "stageStatus",a.position,
       a."createdAt" AS "attemptCreatedAt",a."finishedAt" AS "attemptFinishedAt",
       a."candidateId",a."runId" AS "boundRunId",a.output->'executionRoute' AS "recordedRoute",a.evidence,
       r.id AS "runId",r.status AS "runStatus",r."createdAt" AS "runCreatedAt",r."startedAt",r."finishedAt" AS "runFinishedAt",
       r."agentId",left(COALESCE(r."agentDefinition"->'agentProfile'->>'name',r."agentDefinition"->>'name',agent.name),200) AS "agentName",
       left(COALESCE(r."agentDefinition"->>'harness',agent.harness),200) AS harness,left(r."agentDefinition"->>'model',200) AS model,
       device.id AS "deviceId",left(device.name,200) AS "deviceName",device.kind AS "deviceKind",
-      c.sha AS "candidateSha",
+      c.sha AS "candidateSha", p."pullRequest"->>'url' AS "pullUrl",
       m."runId" IS NOT NULL AS "hasMachine",
       m."computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (now()-m."runningSince")))::bigint,0) AS "computeSeconds"
     FROM factory_attempts a
-    LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2 AND r."issueId"=$3
+    LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=$2 AND r."issueId"=$3
+    LEFT JOIN assigned chain ON chain.id=r.id
+    LEFT JOIN run_publications p ON p."runId"=r.id AND p."userId"=$2 AND p."issueId"=$3
+      AND p.status='published' AND p."pullRequest" IS NOT NULL
     LEFT JOIN agents agent ON agent.id=r."agentId" AND agent."userId"=$2
     LEFT JOIN devices device ON device.id=r."deviceId" AND device."ownerId"=$2
     LEFT JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
     LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=$2
-    WHERE a."taskId"=$1 ORDER BY a.position,a.id`, [task.id, task.userId, task.issueId])
-  // Resolve the v1 root and the validated Thread binding in the same snapshot.
-  const { rows: roots } = await tx.query<{ runId: string; rootRunId: string; persistentThreadId: string | null; depthExceeded: boolean }>(
-    `WITH RECURSIVE ${runChainSql('r."issueId"=$2 AND r."userId"=$3', '$4')}
-     SELECT a.id::text AS "runId",a.root::text AS "rootRunId",a.thread_id::text AS "persistentThreadId",a."depthExceeded"
-     FROM assigned a JOIN factory_attempts attempt ON attempt."runId"=a.id AND attempt."taskId"=$1`,
-    [task.id, task.issueId, task.userId, RUN_CHAIN_MAX_DEPTH])
-  const threadByRun = new Map(roots.filter(root => !root.depthExceeded).map(root => [root.runId, root]))
-  const { rows: publications } = await tx.query<{ runId: string; url: string | null }>(
-    `SELECT p."runId",p."pullRequest"->>'url' AS url
-     FROM run_publications p JOIN factory_attempts a ON a."runId"=p."runId"
-     WHERE a."taskId"=$1 AND p."userId"=$2 AND p."issueId"=$3 AND p.status='published' AND p."pullRequest" IS NOT NULL
-     ORDER BY p."updatedAt",p."runId"`, [task.id, task.userId, task.issueId])
-  const pullByRun = new Map(publications.map(row => [row.runId, githubPullRequest(row.url)]))
+    WHERE a."taskId"=$1 ORDER BY a.position,a.id`).sql
+
+/** One authorized, repeatable-read snapshot; no model, transcript, secret or
+ * object-store access, matching the activity read model. */
+export const readFactoryExecutionView = factoryTaskReader(projectFactoryExecution)
+
+/** Caller has already applied the canonical owner/Bot/source/issue boundary. */
+export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask): Promise<FactoryExecutionView> {
+  const { rows } = await tx.query<ExecutionRow>(executionSql, [task.id, task.userId, task.issueId, RUN_CHAIN_MAX_DEPTH])
   const { hiddenRuns } = await factoryRunVisibility(task.userId, rows)
   const executions: FactoryStageExecution[] = rows.map(row => {
     const runBound = row.boundRunId !== null && row.runId !== null && !hiddenRuns.has(row.boundRunId)
@@ -156,9 +154,9 @@ export async function projectFactoryExecution(tx: PoolClient, task: FactoryTask)
         routeSource = 'derived'
       } catch { route = null }
     }
-    const thread = runBound ? threadByRun.get(row.runId!) : undefined
+    const thread = runBound && !row.depthExceeded ? row : null
     const artifacts = evidenceArtifacts(row.evidence)
-    const pull = runBound ? pullByRun.get(row.runId!) : null
+    const pull = runBound ? githubPullRequest(row.pullUrl) : null
     if (pull) artifacts.push({ ref: pull, kind: 'pull_request' })
     return {
       taskId: task.id,

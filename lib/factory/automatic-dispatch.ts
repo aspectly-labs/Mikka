@@ -103,7 +103,7 @@ export function automaticFactoryDispatch(pool: Pool) {
     if (task.route && typeof task.route === 'object' && (task.route as Record<string, unknown>).eveFactory) {
       if (source.deviceKind !== 'cloud') throw new FactoryError('eveFactoryRouteMismatch')
       const { queueEveFactoryStageRun, eveFactoryDispatchAdapters, driveEveFactoryStage, failEveFactoryStage } = await import('../eve/factory/adapter')
-      const dispatch = createFactoryDispatch(pool, store, queueEveFactoryStageRun, { ...eveFactoryDispatchAdapters, configure: {
+      const dispatch = createFactoryDispatch(pool, store, queueEveFactoryStageRun, { ...eveFactoryDispatchAdapters, previousRunId: continueImplementation ? source.id : undefined, configure: {
         ...eveFactoryDispatchAdapters.configure,
         review: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),
         verify: (client, current, id) => configureFactoryCheck(client, current, id, checkStart?.selection.policyCeiling),

@@ -1,6 +1,6 @@
 import { readDefaultBot } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
-import { createHash } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import type { Pool } from 'pg'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { DEFAULT_BOT_SHAPE } from '../bot-shapes'
@@ -44,8 +44,7 @@ async function bindOwnSubscription(pool: Pool, actor: Actor, runtime: BotCloudRu
   if (!/^[A-Za-z0-9._:-]{1,128}$/.test(model)) return
   const route = runtime.harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
   const provider = runtime.harness === 'codex' ? 'codex' : 'claude'
-  const hash = createHash('sha256').update(JSON.stringify(['auto-runtime-binding', actor.userId, runtime.agentId, route])).digest('hex')
-  const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`
+  const { id } = stableIdentity(JSON.stringify(['auto-runtime-binding', actor.userId, runtime.agentId, route]))
   await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
     SELECT $1,$2,$3,$4,c.id,c.epoch,$5,$6 FROM byos_connections c
     WHERE c."ownerId"=$2 AND c.provider=$7 AND c.state='connected' AND c.paused=false
