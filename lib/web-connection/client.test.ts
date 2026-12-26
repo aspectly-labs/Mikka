@@ -57,7 +57,6 @@ test('a confirmed remote Workspace selection reaches every RPC/REST and survives
   const confirmed = await f.directory.fetch('/mikka/api/rpc', switching(workspaceA))
   assert.equal((await confirmed.json()).result.data.workspaceId, workspaceA, 'the switch response survives aborting older requests')
   assert.equal(f.directory.isCurrentResponse(confirmed), true)
-  assert.equal(f.directory.getConfirmedWorkspaceId(), workspaceA, 'the task-workspace hook reads the acknowledged choice')
   assert.equal(f.changes, before + 1, 'the browser read/asset cache invalidation runs on a confirmed Workspace transition')
   assert.equal(f.directory.getVersion(), ownerVersion, 'the selection acknowledgement does not invent an account change')
   f.respond(() => Response.json({ ok: true }))
@@ -92,9 +91,7 @@ test('server/account/logout transitions clear Workspace selection instead of inh
   f.respond(undefined); f.users.set('https://a.test', 'another-account'); await f.signIn('a')
   await f.directory.fetch('/mikka/api/workspace')
   assert.equal(f.calls.at(-1)!.headers.has(WORKSPACE_SELECTION_HEADER), false)
-  assert.equal(f.directory.getConfirmedWorkspaceId(), null, 'a new session has no confirmed choice of its own yet')
   await f.directory.signOut()
-  assert.equal(f.directory.getConfirmedWorkspaceId(), null)
   assert.equal(JSON.stringify([...f.sessionStorage.values]).includes(workspaceA), false)
 })
 
@@ -521,6 +518,9 @@ test('installed asset actions read only the chosen account and retire stale fram
   const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
   installWebServerTransport(target)
   const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+  for (const path of ['https://foreign.test/mikka/api/file', 'javascript:alert(1)', '//foreign.test/mikka/api/file', '/mikka/sign-in']) {
+    await assert.rejects(transport.readConnectedFrame(path), /web_connection_origin_refused/)
+  }
   const frame = BASE_PATH + '/api/artifacts/id/versions/1/frame'
   f.respond(() => new Response('<p>remote</p>'))
   assert.equal(await transport.readConnectedFrame(frame), '<p>remote</p>')

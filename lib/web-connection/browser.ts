@@ -27,7 +27,7 @@ export function installWebServerTransport(target: Window) {
       await clearPersistentReadCaches()
     },
   })
-  installWebSelection(directory.getSnapshot, () => directory.getConfirmedWorkspaceId())
+  installWebSelection(directory.getSnapshot)
   // Keep the response ownership check callable. Only publish the directory's
   // public projections and actions, never the directory or pending handoffs.
   state[installed] = Object.assign(directory.isCurrentResponse.bind(directory), {

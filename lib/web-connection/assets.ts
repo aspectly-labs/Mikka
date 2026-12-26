@@ -9,7 +9,7 @@ export function clearWebServerAssets() {
   windows.clear()
 }
 
-export function connectedAssetPath(path: string, origin: string): string {
+function connectedAssetPath(path: string, origin: string): string {
   const value = new URL(path, origin)
   if (value.origin !== origin || value.username || value.password || value.hash
     || !value.pathname.startsWith(withBasePath('/api/'))) throw new WebConnectionError('web_connection_origin_refused')

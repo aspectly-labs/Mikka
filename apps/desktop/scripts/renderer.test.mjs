@@ -9,7 +9,6 @@ const native = { endpoint: '/api/desktop/rpc', credentials: 'omit', header: 'x-m
 const sharedRuntime = () => browserModule(`
   export { callRemoteAction } from './lib/client-runtime/rpc'
   export { getTransportState } from './lib/client-runtime/transport-state'
-  export { readAccessFailure } from './lib/swr/persistent-cache'
 `)
 
 async function browser(callback) {
@@ -72,7 +71,7 @@ test('concurrent browser RPCs remain separate cookie-bound requests', () => brow
   ])
 }))
 
-test('RPC sends only the versioned local envelope and preserves shared cache access-denial semantics', () => browser(async () => {
+test('RPC sends only the versioned local envelope and keeps access denials distinct from session expiry', () => browser(async () => {
   const api = await sharedRuntime()
   let request
   globalThis.fetch = async (path, init) => { request = { path, init }; return Response.json({ version: 1, ok: true, result: { saved: true } }) }
@@ -84,12 +83,12 @@ test('RPC sends only the versioned local envelope and preserves shared cache acc
   assert.equal(Object.hasOwn(request.init.headers, 'authorization'), false)
   assert.ok(request.init.body.includes('2026-01-01T00:00:00.000Z'))
   globalThis.fetch = async () => Response.json({ version: 1, ok: false, error: { code: 'workspaceAccessDenied' } }, { status: 403 })
-  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.code === 'workspaceAccessDenied' && error.status === 403 && api.readAccessFailure(error) === 'workspace')
+  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.code === 'workspaceAccessDenied' && error.status === 403)
   assert.equal(api.getTransportState(), 'ready')
   globalThis.fetch = async () => Response.json({ version: 1, ok: false, error: { code: 'not_found' } }, { status: 404 })
-  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.status === 404 && api.readAccessFailure(error) === 'resource')
+  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.status === 404 && error.code === 'not_found')
   globalThis.fetch = async () => new Response('', { status: 401 })
-  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.code === 'desktop_session_expired' && error.status === 401 && api.readAccessFailure(error) === 'session')
+  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.code === 'desktop_session_expired' && error.status === 401)
   assert.equal(api.getTransportState(), 'unauthenticated')
 }))
 
@@ -103,12 +102,12 @@ test('a 401 main re-checked against a live session is a refused operation, not a
   // write is refused with its own status and code, sent once, and nothing signs out.
   globalThis.fetch = async () => { writes++; return Response.json({ version: 1, ok: false, error: { code: 'desktop_session_expired' } }, { status: 401, headers: { 'x-mikka-session-active': '1' } }) }
   await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.code === 'desktop_rpc_request_rejected' && error.status === 401
-    && error.cause?.code === 'desktop_session_expired' && api.readAccessFailure(error) === null)
+    && error.cause?.code === 'desktop_session_expired')
   assert.equal(writes, 1)
   assert.equal(api.getTransportState(), 'ready')
   // Without main's mark the same 401 is the session's verdict.
   globalThis.fetch = async () => Response.json({ version: 1, ok: false, error: { code: 'desktop_session_expired' } }, { status: 401 })
-  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.code === 'desktop_session_expired' && error.status === 401 && api.readAccessFailure(error) === 'session')
+  await assert.rejects(api.callRemoteAction('module.action', [], native), error => error.code === 'desktop_session_expired' && error.status === 401)
   assert.equal(api.getTransportState(), 'unauthenticated')
 }))
 

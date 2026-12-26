@@ -7,7 +7,6 @@
 import { useMemo, useSyncExternalStore } from 'react'
 import { storedLocale } from '@mikka/protocol/locale-cookie'
 import { BASE_PATH, withBasePath } from '@/lib/base-path'
-import { mobileTaskLocation } from '@/lib/web-connection/mobile-task-location'
 import { serverDocumentKind, serverPageKind } from '@/lib/server-pages'
 import { extractWorkspaceSlug } from '@/lib/workspace-slug'
 
@@ -48,7 +47,7 @@ const subscribe = (changed: () => void) => {
     window.removeEventListener('hashchange', changed)
   }
 }
-const snapshot = () => mobileTaskLocation(window.location.href)
+const snapshot = () => window.location.href
 
 export function useLocation() {
   const href = useSyncExternalStore(subscribe, snapshot, snapshot)
