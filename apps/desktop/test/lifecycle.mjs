@@ -29,7 +29,7 @@ import { seedHostedAccount, signInBundledAccount } from './bundled-sign-in.mjs'
 import { nativeLifecycleFailure, observeNativeNavigation, waitForBundledDocument } from './native-document.mjs'
 import { createLifecycleQueryCounter, queryCountDelta } from './lifecycle-query-counts.mjs'
 import { observeReads, offlineReady, pageReady, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
-import { observeComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
+import { composerSelector, observeComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const environment = await loadEnvironment()
@@ -143,12 +143,12 @@ async function recordNativeState(page, phase, mode) {
 
 async function usable(page, draft = '') {
   await page.getByRole('region', { name: '聊天消息' }).getByText(message, { exact: false }).waitFor({ state: 'visible' })
-  const input = page.locator('[data-slot="composer"] textarea:visible')
+  const input = page.locator(composerSelector + ':visible')
   await input.waitFor({ state: 'visible' })
-  await page.waitForFunction(() => {
-    const input = document.querySelector('[data-slot="composer"] textarea')
+  await page.waitForFunction(selector => {
+    const input = document.querySelector(selector)
     return input instanceof HTMLTextAreaElement && !input.disabled && !input.readOnly && input.getBoundingClientRect().width > 100
-  })
+  }, composerSelector)
   let readback
   try {
     await input.fill(draft)
@@ -346,7 +346,7 @@ try {
         launchTiming: run.launchTiming, startup: await readNativeStartup(run.app, run.page) })
       await recordNativeState(run.page, `cold-pair-${pair}`, mode)
       assert.equal(run.errors.length, 0, 'cold launch must not produce uncaught renderer errors')
-      await run.page.locator('[data-slot="composer"] textarea:visible').fill('')
+      await run.page.locator(composerSelector + ':visible').fill('')
       await close(run.app); application = null
       console.log(`COLD ${pair} ${mode} ${milliseconds} ms`)
     }
@@ -378,7 +378,7 @@ try {
   const failedStatus = await run.page.evaluate(async () => (await fetch('/mikka/api/desktop/rpc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, action: 'desktop.bootstrap', args: [] }) })).status)
   assert.equal(failedStatus, 503)
   await run.page.evaluate(() => window.dispatchEvent(new Event('offline')))
-  assert.equal(await run.page.locator('[data-slot="composer"] textarea:visible').inputValue(), 'Keep this unsent draft during the outage')
+  assert.equal(await run.page.locator(composerSelector + ':visible').inputValue(), 'Keep this unsent draft during the outage')
   await run.page.getByText(message, { exact: false }).first().waitFor({ state: 'visible' })
   assertViewportPng(await run.page.screenshot({ path: join(output, 'lifecycle-offline-retained.png'), animations: 'disabled' }), viewport)
   await offline(run.app, false)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { composerSelector } from './composer-diagnostics.mjs'
 import test from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -550,9 +551,9 @@ test('the cold sample records the measured length only after exact composer read
     let fills = 0
     const input = { first: () => input, waitFor: async () => {},
       fill: async value => { assert.equal(value, expected); fills++ }, inputValue: async () => measured }
-    const page = { getByRole: role => { assert.equal(role, 'region'); return { getByText: () => input } }, locator: selector => { assert.equal(selector, '[data-slot="composer"] textarea:visible'); return input },
+    const page = { getByRole: role => { assert.equal(role, 'region'); return { getByText: () => input } }, locator: selector => { assert.equal(selector, '[data-slot="composer"] textarea:not([aria-hidden="true"]):visible'); return input },
       waitForFunction: async () => {} }
-    const usable = vm.runInNewContext(`(${body})`, { assert, evidence, message: 'seeded chat',
+    const usable = vm.runInNewContext(`(${body})`, { assert, evidence, composerSelector, message: 'seeded chat',
       assertNativeViewport: async () => {}, viewport: {}, readComposerDiagnostics: async () => ({}) })
     if (measured === expected) assert.equal(await usable(page, expected), 25)
     else {

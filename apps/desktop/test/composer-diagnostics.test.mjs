@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import vm from 'node:vm'
-import { installComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
+import { composerSelector, installComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
 
 function renderer() {
   const listeners = new Map()
   let current, changed
   class Textarea {
     value = ''; disabled = false; readOnly = false; isConnected = true
-    matches(selector) { return selector === '[data-slot="composer"] textarea' }
+    matches(selector) { return selector === '[data-slot="composer"] textarea:not([aria-hidden="true"])' }
   }
   const context = vm.createContext({
     window: {},
@@ -20,7 +20,7 @@ function renderer() {
     performance: { now: () => 1 }, queueMicrotask,
     get sessionStorage() { assert.fail('Draft diagnostics must not read browser storage') },
   })
-  const evaluate = callback => vm.runInContext(`(${callback.toString()})()`, context)
+  const evaluate = callback => vm.runInContext(`(${callback.toString()})(${JSON.stringify(composerSelector)})`, context)
   return {
     Textarea, evaluate,
     mount(node) { current = node; changed?.() },

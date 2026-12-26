@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { composerSelector } from './composer-diagnostics.mjs'
 import { execFileSync } from 'node:child_process'
 import { request } from 'node:http'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -102,7 +103,7 @@ try {
   })
   for (const target of [web, page]) {
     await target.getByRole('heading', { name: '今天要处理什么？', exact: true }).waitFor({ timeout: 60_000 })
-    await target.locator('[data-slot="composer"] textarea:visible').waitFor({ timeout: 60_000 })
+    await target.locator(composerSelector + ':visible').waitFor({ timeout: 60_000 })
     assert.equal(await target.evaluate(() => document.visibilityState), 'visible')
   }
   const readNativeService = () => page.evaluate(async () => {
