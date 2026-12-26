@@ -21,7 +21,7 @@ import { dispatchedByBot } from '@/lib/task-dispatches'
 import { taskAssignees, taskIdentifiers } from '@/lib/task-identifier-server'
 import { taskListFilterPredicate } from '@/lib/task-list-filters'
 import { TASK_LIST_PAGE_SIZE, type TaskListPageInput } from '@/lib/task-list-page'
-import { accessibleTeamScopes } from '@/lib/team-access'
+import { accessibleTeamScopes, type TeamScope } from '@/lib/team-access'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 import { currentUser } from '@/lib/acting-user'
@@ -55,8 +55,8 @@ async function getUserId() {
 async function resolveFilterPredicates(args: {
   userId: string
   workspaceId: string
-  teams: ReadonlyArray<{ id: string }>
-  visibility: { predicate: SQL; links: Awaited<ReturnType<typeof issueTeamScope>> }
+  teams: readonly TeamScope[]
+  visibility: SQL
   filters: Omit<TaskListPageInput, 'workspaceId' | 'after'>
   after?: TaskListPageInput['after']
   findAccessibleProject: IssueSnapshotProjectDeps['findAccessibleProject']
@@ -71,13 +71,17 @@ async function resolveFilterPredicates(args: {
   const inProject = project ? sql`${issues.id} = any(${sql.param(project.issueIds)}::uuid[])` : undefined
   // Team scope is applied before LIMIT and checked again for the cursor anchor.
   // A client-side filter over the global first 100 rows misses older Team Tasks.
-  if (teamId && !teams.some(team => team.id === teamId)) throw new ActionFailureError('teamNotFound')
-  const teamIssueIds = teamId ? visibility.links.filter(link => link.teamId === teamId && link.workspaceId === workspaceId).map(link => link.issueId) : null
-  const inTeam = teamIssueIds ? inArray(issues.id, teamIssueIds) : undefined
+  let inTeam: SQL | undefined
+  if (teamId) {
+    const team = teams.find(team => team.id === teamId && team.workspaceId === workspaceId)
+    if (!team) throw new ActionFailureError('teamNotFound')
+    const links = await issueTeamScope(userId, [], { teams: [team] })
+    inTeam = inArray(issues.id, links.map(link => link.issueId))
+  }
   // A relation belongs to the originator's tree. A retained parent UUID does
   // not grant access after the parent is deleted, moved or made private.
   const readParent = parentId ? db.select({ owner: issues.userId }).from(issues)
-    .where(and(visibility.predicate, eq(issues.id, parentId))).limit(1) : undefined
+    .where(and(visibility, eq(issues.id, parentId))).limit(1) : undefined
   if (readParent && !(await readParent).length) throw new ActionFailureError('issueNotFound')
   const inParent = parentId && readParent ? and(
     sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->>'parentId' = ${parentId}`,
@@ -91,11 +95,11 @@ async function resolveFilterPredicates(args: {
     // microsecond and UUID. Re-read the visible anchor before continuing.
     const [anchor] = await db.select({ time: sql<string>`${issues.updatedAt}::text` }).from(issues)
       .leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
-      .where(and(visibility.predicate, dispatched, inProject, inTeam, inParent, filtered, eq(issues.id, after.id), eq(issues.workspaceId, workspaceId), notDeleted)).limit(1)
+      .where(and(visibility, dispatched, inProject, inTeam, inParent, filtered, eq(issues.id, after.id), eq(issues.workspaceId, workspaceId), notDeleted)).limit(1)
     if (!anchor || new Date(anchor.time).getTime() !== Date.parse(after.updatedAt)) throw new ActionFailureError('issueStale')
     continuation = sql`(${issues.updatedAt}, ${issues.id}) < (${anchor.time}::timestamptz, ${after.id}::uuid)`
   }
-  return { teamId, listFilters, whereClause: and(visibility.predicate, dispatched, inProject, inTeam, inParent, filtered, continuation, notDeleted) }
+  return { teamId, listFilters, whereClause: and(visibility, dispatched, inProject, inTeam, inParent, filtered, continuation, notDeleted) }
 }
 
 function buildCandidateSelect(userId: string) {
@@ -123,22 +127,17 @@ export async function readIssueSnapshotImpl(
   // Before the list: the selected workspace's key and the home's key, both of which this list listens to.
   const begun = await beginOwnerListRead(userId, ['issue_list'], [{ kind: 'issue_list', id: context.workspace.id }])
   const live = { ...await ownerListRead(userId, [], Date.now(), begun), selectedWorkspaceId: context.workspace.id }
-  // Membership is fresh for each poll. Reuse only this operation's narrow
-  // identity rows for visibility, workspace filtering and remaining links.
-  const allTeams = await accessibleTeamScopes(userId)
-  const teams = allTeams.filter(team => team.workspaceId === context.workspace.id)
+  const teams = await accessibleTeamScopes(userId, context.workspace.id)
+  const teamIds = teams.map(team => team.id).sort()
   const linksQuery = workspaceDb.select({ issueId: teamIssues.issueId, teamId: teamIssues.teamId, workspaceId: teamIssues.workspaceId }).from(teamIssues)
-    .where(and(eq(teamIssues.workspaceId, context.workspace.id), or(eq(teamIssues.userId, userId), teams.length ? inArray(teamIssues.teamId, teams.map(team => team.id)) : undefined)))
+    .where(and(eq(teamIssues.workspaceId, context.workspace.id), or(eq(teamIssues.userId, userId), teamIds.length ? inArray(teamIssues.teamId, teamIds) : undefined)))
   const membersQuery = workspaceDb.select({ userId: workspaceMembers.userId, status: workspaceMembers.status }).from(workspaceMembers)
     .where(eq(workspaceMembers.workspaceId, context.workspace.id))
   const { linksVersion, membersVersion, projectsVersion } = await queryVersions(
     { linksVersion: linksQuery, membersVersion: membersQuery, projectsVersion: deps.projectsQuery(context.workspace.id) },
     workspaceDb,
   )
-  const visibility = {
-    predicate: issueVisibilityPredicate(userId, { allowedIds: [], workspaceIds: [context.workspace.id] }),
-    links: await issueTeamScope(userId, [], { teams, withTaskNumbers: true }),
-  }
+  const visibility = issueVisibilityPredicate(userId, { allowedIds: [], workspaceIds: [context.workspace.id] })
   const { teamId, listFilters, whereClause } = await resolveFilterPredicates({
     userId, workspaceId: context.workspace.id, teams, visibility, filters, after, findAccessibleProject: deps.findAccessibleProject,
   })
@@ -150,38 +149,37 @@ export async function readIssueSnapshotImpl(
   )`.as('identifiers')
   const signature = db.select({ id: candidates.id, scope: candidates.scope, updatedAt: candidates.updatedAt, item: sql`to_jsonb(task_list)`.as('item'), identifiers: assigneeIdentifiers }).from(candidates)
   const buildVersion = (tasksVersion: string) =>
-    createHash('sha256').update(JSON.stringify([userId, context.workspace.id, teamId ?? null, listFilters, teams.map(team => team.id).sort(), tasksVersion, linksVersion, membersVersion, projectsVersion])).digest('hex').slice(0, 32)
+    createHash('sha256').update(JSON.stringify([userId, context.workspace.id, teamId ?? null, listFilters, teamIds, tasksVersion, linksVersion, membersVersion, projectsVersion])).digest('hex').slice(0, 32)
   if (known !== undefined) {
     // Warm poll: check the 32-byte Postgres hash first so unchanged polls never transfer rows.
     const knownVersion = buildVersion(await queryVersion(signature))
     if (known === knownVersion) return { ...unchangedList(knownVersion), live }
   }
   const signed = signature.as('task_signatures')
-  const manifest = await db.select({ id: signed.id, scope: signed.scope, signature: sql<string>`md5(to_jsonb(task_signatures)::text)` })
+  const manifest = await db.select({ id: signed.id, signature: sql<string>`md5(to_jsonb(task_signatures)::text)` })
     .from(signed).orderBy(desc(signed.updatedAt), desc(signed.id))
   const version = buildVersion(queryVersionFromRowSignatures(manifest.map(row => row.signature)))
   if (known === version) return { ...unchangedList(version), live }
-  const knownLinks = new Map(visibility.links.map(link => [link.issueId, link]))
-  const missingIds = manifest.filter(row => !knownLinks.has(row.id)).map(row => row.id)
-  const missingTaskNumbers = manifest.some(row => row.scope === 'workspace' && !knownLinks.has(row.id))
-  const links = [
-    ...manifest.flatMap(row => { const link = knownLinks.get(row.id); return link ? [link] : [] }),
-    ...await issueTeamScope(userId, missingIds, { onlyIssueIds: missingIds, teams: allTeams, withTaskNumbers: missingTaskNumbers }),
-  ]
-  const taskTeams = new Map(links.flatMap(link => typeof link.key === 'string' && typeof link.number === 'number'
-    ? [[link.issueId, { key: link.key, number: link.number }] as const] : []))
+  // Filtered rows already belong to the selected team. Otherwise load only the
+  // authorized page, preserving an empty slot for each task without a link.
+  const links = linksQuery.as('links')
+  const taskIds = manifest.map(row => row.id)
+  const groups = teamId || !taskIds.length ? [] : await workspaceDb.select({ teamId: links.teamId })
+    .from(sql`unnest(${sql.param(taskIds)}::uuid[]) with ordinality as requested(id, position)`)
+    .leftJoin(links, sql`${links.issueId} = requested.id`).orderBy(sql`requested.position`)
+  const teamByTask = new Map(taskIds.map((id, index) => [id, teamId ?? groups[index].teamId]))
   const positions = manifest.map(row => ({
     id: row.id,
-    version: createHash('sha256').update(JSON.stringify([userId, context.workspace.id, row.signature, membersVersion, projectsVersion, links.find(link => link.issueId === row.id)?.teamId ?? null])).digest('hex').slice(0, 32),
+    version: createHash('sha256').update(JSON.stringify([userId, context.workspace.id, row.signature, membersVersion, projectsVersion, teamByTask.get(row.id) ?? null])).digest('hex').slice(0, 32),
   }))
   return singleFlight([deps.flightScope, userId, context.workspace.id, context.role,
-    actingContext.getStore()?.tokenWorkspaceId ?? null, allTeams.map(team => `${team.id}:${team.workspaceId}`).sort().join(','),
+    actingContext.getStore()?.tokenWorkspaceId ?? null, teamIds.join(','),
     teamId ?? null, version, known ?? null, listPositionKey(previous), JSON.stringify(positions)], async () => {
     const changedIds = changedListIds(positions, previous)
     const payloadTaskList = changedIds.length
       ? db.select(candidateSelect).from(issues).leftJoin(users, eq(users.id, issues.userId))
           .leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
-          .where(and(inArray(issues.id, changedIds), visibility.predicate, notDeleted))
+          .where(and(inArray(issues.id, changedIds), visibility, notDeleted))
           .as('task_list')
       : null
     const rows = payloadTaskList
@@ -189,14 +187,12 @@ export async function readIssueSnapshotImpl(
           .orderBy(desc(payloadTaskList.updatedAt), desc(payloadTaskList.id))
       : []
     const liveRows = rows.filter(row => !readIssueMetadata(row.content).deletedAt).map(row => ({ ...row, workspaceId: context.workspace.id }))
-    const identifiers = new Map(liveRows.filter(row => row.issuedIdentifier).map(row => [row.id, row.issuedIdentifier]))
-    const unissued = liveRows.filter(row => !row.issuedIdentifier)
-    for (const [id, identifier] of await taskIdentifiers(unissued.map(row => ({ id: row.id, ownerId: row.ownerId, scope: row.scope, number: readIssueMetadata(row.content).number })), db, taskTeams)) identifiers.set(id, identifier)
+    const identifiers = await taskIdentifiers(liveRows)
     const assignees = await taskAssignees(liveRows.map(row => ({ id: row.id, workspaceId: row.workspaceId, assignee: readIssueMetadata(row.content).assignee })))
     const taskProjects = await deps.loadTaskProjects(liveRows)
     return { version, live, positions, ...(previous ? { delta: true as const } : {}), items: liveRows.map(({ content, checklistTotal, checklistChecked, ...issue }) => ({
       ...issue, issuedIdentifier: identifiers.get(issue.id) ?? null, identifier: identifiers.get(issue.id) ?? null,
-      projectId: taskProjects.get(issue.id)?.projectId ?? null, teamId: links.find(link => link.issueId === issue.id)?.teamId ?? null,
+      projectId: taskProjects.get(issue.id)?.projectId ?? null, teamId: teamByTask.get(issue.id) ?? null,
       ...(taskProjects.get(issue.id)?.environmentId ? { environmentId: taskProjects.get(issue.id)!.environmentId! } : {}),
       metadata: { ...readIssueMetadata(content), assignee: assignees.get(issue.id) ?? null, project: taskProjects.get(issue.id)?.project ?? null } as ReturnType<typeof readIssueMetadata>,
       checklist: checklistView(checklistTotal, checklistChecked),

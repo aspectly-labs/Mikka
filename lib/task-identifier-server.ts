@@ -68,17 +68,6 @@ export async function taskIdentifierNamespaceInUse(workspaceId: string, key: str
   return rows.length > 0
 }
 
-/** Each workspace task's team key and number in that team (workspace database). */
-export async function teamNumbers(issueIds: string[]) {
-  const result = new Map<string, { key: string; number: number }>()
-  if (!issueIds.length) return result
-  const { workspacePool } = await import('@/lib/workspace-db')
-  const { rows } = await workspacePool.query<{ issueId: string; key: string; number: string }>(
-    'SELECT l."issueId", t.identifier AS key, l.number FROM mikka_team_issues l JOIN mikka_teams t ON t.id=l."teamId" WHERE l."issueId" = ANY($1::uuid[])', [issueIds])
-  for (const row of rows) result.set(row.issueId, { key: row.key, number: Number(row.number) })
-  return result
-}
-
 /** Current responsibility is nullable active membership, while the metadata
  * and issue_versions retain the historical assignment for audit. Reads never
  * grant access merely because someone was previously assigned to the task. */
@@ -111,10 +100,8 @@ export async function taskAssignees(tasks: readonly { id: string; workspaceId: s
 
 /** Reuse immutable identifiers from this operation's authorized APP projection,
  * never client input or a cached owner/Team prefix. Legacy rows without an
- * issued value keep the existing UUID/owner checks and scoped alias import.
- * The third argument remains a compatibility input; Team links do not name
- * an already issued Task or grant it access. */
-export async function taskIdentifiers(tasks: TaskRef[], executor: Executor = db, _knownTeams?: ReadonlyMap<string, { key: string; number: number }>) {
+ * issued value keep the existing UUID/owner checks and scoped alias import. */
+export async function taskIdentifiers(tasks: TaskRef[], executor: Executor = db) {
   const result = new Map<string, string | null>()
   const pending: TaskRef[] = []
   for (const task of new Map(tasks.map(task => [task.id, task])).values()) {
@@ -126,7 +113,7 @@ export async function taskIdentifiers(tasks: TaskRef[], executor: Executor = db,
 }
 
 /** An issue row as the client sees it: metadata plus its display identifier. */
-export async function issueView<T extends { id: string; userId: string; workspaceId: string | null; scope: TaskScope; content: JSONContent; linearSyncPolicy?: string; issuedIdentifier?: string | null }>(issue: T, executor: Executor = db, _knownTeams?: ReadonlyMap<string, { key: string; number: number }>) {
+export async function issueView<T extends { id: string; userId: string; workspaceId: string | null; scope: TaskScope; content: JSONContent; linearSyncPolicy?: string; issuedIdentifier?: string | null }>(issue: T, executor: Executor = db) {
   const view = issueWithMetadata(issue)
   view.metadata.assignee = (await taskAssignees([{ id: issue.id, workspaceId: issue.workspaceId, assignee: view.metadata.assignee }], executor)).get(issue.id) ?? null
   const identifier = issue.issuedIdentifier ?? (await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope, number: view.metadata.number }], executor)).get(issue.id) ?? null
