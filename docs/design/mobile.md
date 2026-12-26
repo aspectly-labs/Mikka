@@ -1,8 +1,8 @@
 # Native mobile client (archived)
 
-**Archived on 2026-12-26 by owner decision.** The iOS client, its acceptance criteria and release procedures below are historical. Any future native client starts as a new implementation. Keep the old build and OTA workflows disabled. Web and Electron share the product UI, including phone-width layouts, and still use `/api/mobile`.
+**Archived on 2026-12-26 by owner decision.** The iOS client, its acceptance criteria and release procedures below are historical. Any future native client starts as a new implementation. The disabled build and OTA workflows have been removed. Web and Electron share the product UI, including phone-width layouts, and still use `/api/mobile`.
 
-## Retained native implementation
+## Historical native implementation
 
 - **Redesign:** Alex dropped the push drawer and accepted the tab-bar design after Comma on 2026-11-06 ([decision](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-06-1300-ios-comma-tabs-accepted.md)); the frames are in [`mobile-comma-redesign.md`](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/mobile-comma-redesign.md). Later task navigation, title, icon and spacing decisions supersede the
   corresponding original frames, as described here.
@@ -10,7 +10,7 @@
 - **GitHub:** #1296
 - **Figma:** `zPe5LKycb2XuT1ivCLRw07`; page `268:4750` is archived per #1296 and is not a design authority. Page `358:9186` is a reference to verify. Current main and accepted decisions govern; do not redesign from archived or unaccepted frames.
 - **Owner thread:** `claude/mikka-mobile-tech-choice-jrtbd3`
-- **Code:** `mikka-hosted-ui/mobile-next/apps/mobile` on the server's `app/api/mobile/*`
+- **Historical source:** `mikka-hosted-ui/mobile-next/apps/mobile` on the server's `app/api/mobile/*`
   routes. The legacy 1.x `apps/mobile` workspace in this public repository was
   deleted on 2026-11-25 ([decision](decisions/2026-11-25-0915-delete-legacy-apps-mobile.md)).
   Native behavior requires its own compatible build and device evidence.
@@ -336,7 +336,7 @@ linked in Where it lives. An accepted frame alone is not runtime evidence.
   unscoped transport retains its two-image/text-file path in source.
 - **现状（非决定）:** thread filters 待审阅 and 已归档, and dictation remain outside the implemented first-version flow. Pins are implemented. Appearance follows the system ([decision](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-02-1410-mobile-follows-system-appearance.md)); changing the native appearance configuration requires a compatible EAS build.
 - **App icon:** the Mikka mark (`apps/desktop/build/icon.icon` in this repo and `mobile-next/apps/mobile/assets/mikka/icon.icon` in `mikka-hosted-ui`, Icon Composer; `icon.png` is the opaque 1024 fallback). `.github/workflows/app-icon.yml` compiles `apps/desktop/build/icon.icon` for iOS and macOS and renders each look on a pull request.
-- **Updates:** `.github/workflows/mobile-next-update.yml` publishes JavaScript OTA updates for `mikka-hosted-ui/mobile-next/apps/mobile` via EAS Update, and `.github/workflows/mobile-next-ios.yml` builds and submits native iOS TestFlight releases from a reviewed `mikka-hosted-ui` commit. Legacy 1.x `mobile-update.yml`, `mobile-native.yml`, and `mobile-screenshots.yml` are retired ([decision](decisions/2026-11-25-0915-delete-legacy-apps-mobile.md)). TestFlight processing, installation and device acceptance remain separate from publication.
+- **Past releases:** `.github/workflows/mobile-next-update.yml` published JavaScript OTA updates for `mikka-hosted-ui/mobile-next/apps/mobile` via EAS Update, and `.github/workflows/mobile-next-ios.yml` built and submitted native iOS TestFlight releases from a reviewed `mikka-hosted-ui` commit. Legacy 1.x `mobile-update.yml`, `mobile-native.yml`, and `mobile-screenshots.yml` are retired ([decision](decisions/2026-11-25-0915-delete-legacy-apps-mobile.md)). TestFlight processing, installation and device acceptance remain separate from publication.
 
 ## Out of scope (first version)
 
