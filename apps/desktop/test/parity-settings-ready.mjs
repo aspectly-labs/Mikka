@@ -8,8 +8,8 @@ export const settingsSections = {
   integrations: { title: '外部集成', reads: () => [
     { path: '/api/integrations/github' }, { path: '/api/integrations/slack' }, { path: '/api/integrations/linear/status' },
   ] },
-  billing: { title: '账单与用量', reads: () => [
-    { action: 'billing.getBilling' }, { action: 'billing.getCreditBilling' }, { action: 'usage.getUsage' },
+  billing: { title: '账单与用量', reads: ({ fixture }) => [
+    { path: '/api/workspaces/' + fixture.workspace + '/billing' }, { action: 'usage.getUsage' },
   ] },
   environments: { title: '云端环境', reads: () => [{ action: 'bots.listBotEnvironments' }] },
   computers: { title: '设备', reads: () => [{ action: 'agents.listDevices' }, { action: 'agents.listAgents' }] },
