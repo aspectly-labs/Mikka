@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2506,
-    "totalProductionLines": 234317
+    "totalProductionLines": 234309
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -51,7 +51,6 @@
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 208,
     "lib/factory/check-independence.ts::factoryCheckIndependent": 213,
     "lib/factory/evidence.ts::approvalEvidence": 142,
-    "lib/factory/inherited-command-observations.ts::legacyInheritedCommandObservations": 129,
     "lib/factory/lifecycle.db-cases.ts::lifecycleCases": 293,
     "lib/factory/merge.ts::createFactoryMerges": 218,
     "lib/factory/questions/execution-continuation.ts::readQuestionContinuation": 122,
