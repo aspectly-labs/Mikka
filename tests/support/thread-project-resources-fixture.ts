@@ -51,19 +51,19 @@ mock.module(new URL('../../lib/project-resources/run-lease.ts', import.meta.url)
     && ['projectRepositoryDenied', 'projectEnvironmentUnavailable', 'projectArchived'].includes(error.code),
 } })
 
-// Admit only the parent-locked, tenant- and lease-bound sandbox registration.
-export const sandboxRegistrationSql = `WITH parent AS MATERIALIZED (
-    SELECT id,"userId","workspaceId" FROM "agent_runs" WHERE id=$1 FOR KEY SHARE)
-  UPDATE thread_machines m SET "sandboxId"=$2,"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
-  lifecycle=CASE WHEN $3::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
-    WHEN m."sandboxId" IS DISTINCT FROM $4 THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
-    ELSE m.lifecycle END
-  FROM parent WHERE m."runId"=parent.id AND m."ownerId"=parent."userId" AND m."workspaceId"=parent."workspaceId"
-    AND m."operationId"=$5 AND m."workerLeaseId"=$6 AND m.state<>'ended' RETURNING m."runId"`.replace(/\s+/g, ' ').trim()
-
 const preflight = 'SELECT r.* FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId"'
-export function threadResourcePreflight(sql: string, values: unknown[], run: ResourceRun) {
-  if (sql.replace(/\s+/g, ' ').trim() !== preflight) return undefined
+export function threadResourceQuery(text: string, values: unknown[], run: ResourceRun, operationId: string) {
+  const sql = text.replace(/\s+/g, ' ').trim()
+  if (sql.startsWith('WITH parent AS MATERIALIZED')) {
+    assert.match(sql, /^WITH parent AS MATERIALIZED \( SELECT id,"userId","workspaceId" FROM "agent_runs" WHERE id=\$1 FOR KEY SHARE\) UPDATE thread_machines m SET "sandboxId"=\$2,/)
+    assert.match(sql, /lifecycle=CASE WHEN \$3::boolean .* WHEN m\."sandboxId" IS DISTINCT FROM \$4 THEN /)
+    assert.match(sql, /FROM parent WHERE m\."runId"=parent\.id AND m\."ownerId"=parent\."userId" AND m\."workspaceId"=parent\."workspaceId" AND m\."operationId"=\$5 AND m\."workerLeaseId"=\$6 AND m\.state<>'ended' RETURNING m\."runId"$/)
+    const [, sandbox, restore, , , lease] = values
+    assert.ok(typeof sandbox === 'string' && sandbox && typeof lease === 'string' && lease)
+    assert.deepEqual(values, [run.id, sandbox, Boolean(restore), sandbox, operationId, lease])
+    return { rows: [{ runId: run.id }], rowCount: 1 }
+  }
+  if (sql !== preflight) return undefined
   assert.deepEqual(values, [run.id, run.userId, run.workspaceId])
   return { rows: [{ ...run }], rowCount: 1 }
 }

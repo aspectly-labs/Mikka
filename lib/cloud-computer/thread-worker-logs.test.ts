@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { before, mock } from 'node:test'
 import { promisify } from 'node:util'
-import { sandboxRegistrationSql, threadResourcePreflight, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
+import { threadResourceQuery, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
 import { ActionFailureError } from '../action-error'
 import { CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '../computer/worker-command'
 import { captureFixtureLiveEffects } from '../../tests/support/live-runtime'
@@ -112,8 +112,8 @@ test('runtime refresh failures name their actual phase without logging provider 
       const query = async (sql: string, values: unknown[] = []) => {
         queries.push(sql)
         if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { command: sql, rows: [], rowCount: 0 }
-        const preflight = threadResourcePreflight(sql, values, run)
-        if (preflight) return preflight
+        const resource = threadResourceQuery(sql, values, run, machine.operationId)
+        if (resource) return resource
         if (sql === 'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2') {
           assert.deepEqual(values, [run.id, actor.userId])
           return { rows: [{ issueId: run.issueId }], rowCount: 1 }
@@ -128,7 +128,7 @@ test('runtime refresh failures name their actual phase without logging provider 
         if (sql.startsWith('SELECT * FROM thread_machines')) return { rows: [{ ...machine }], rowCount: 1 }
         if (sql.startsWith('SELECT status,"stopRequestedAt"')) return { rows: [{ status: 'failed', stopRequestedAt: null }], rowCount: 1 }
         if (/^SELECT 1 FROM (factory_questions|devices|thread_machines)/.test(sql)) return { rows: [{}], rowCount: 1 }
-        if (sql.startsWith('UPDATE thread_machines') || sql.replace(/\s+/g, ' ').trim() === sandboxRegistrationSql) return { rows: [{ runId: run.id }], rowCount: 1 }
+        if (sql.startsWith('UPDATE thread_machines')) return { rows: [{ runId: run.id }], rowCount: 1 }
         if (/^(BEGIN|COMMIT|ROLLBACK|SELECT set_config|SELECT pg_advisory_xact_lock)/.test(sql)) return { rows: [], rowCount: 0 }
         assert.fail(`Unexpected diagnostic-fixture SQL: ${sql}`)
       }
@@ -203,8 +203,8 @@ test('question wake failures identify the rejecting boundary without exposing pr
       const query = async (sql: string, values: unknown[] = []) => {
         queries.push(sql)
         if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { command: sql, rows: [], rowCount: 0 }
-        const preflight = threadResourcePreflight(sql, values, run)
-        if (preflight) return preflight
+        const resource = threadResourceQuery(sql, values, run, machine.operationId)
+        if (resource) return resource
         if (sql === 'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2') {
           assert.deepEqual(values, [run.id, actor.userId])
           return { rows: [{ issueId: run.issueId }], rowCount: 1 }
@@ -223,7 +223,7 @@ test('question wake failures identify the rejecting boundary without exposing pr
         }], rowCount: 1 }
         if (sql.startsWith('SELECT 1 FROM factory_questions')) return { rows: phase === 'question_source' ? [] : [{}], rowCount: phase === 'question_source' ? 0 : 1 }
         if (sql.startsWith('SELECT status,"stopRequestedAt"')) return { rows: [{ status: 'queued', stopRequestedAt: null }], rowCount: 1 }
-        if (sql.startsWith('UPDATE thread_machines') || sql.replace(/\s+/g, ' ').trim() === sandboxRegistrationSql) return { rows: [{ runId: run.id }], rowCount: 1 }
+        if (sql.startsWith('UPDATE thread_machines')) return { rows: [{ runId: run.id }], rowCount: 1 }
         if (/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory_xact_lock)/.test(sql)) return { rows: [], rowCount: 0 }
         assert.fail(`Unexpected question diagnostic-fixture SQL: ${sql}`)
       }
@@ -305,8 +305,8 @@ async function bootstrapFixture(scenario: 'preloaded' | 'fallback' | 'legacy' | 
   const query = async (sql: string, values: unknown[] = []) => {
     queries.push(sql)
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { command: sql, rows: [], rowCount: 0 }
-    const preflight = threadResourcePreflight(sql, values, run)
-    if (preflight) return preflight
+    const resource = threadResourceQuery(sql, values, run, machine.operationId)
+    if (resource) return resource
     if (sql === 'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2') return result([{ issueId: run.issueId }])
     if (sql.startsWith('SELECT r.*')) {
       assert.match(sql, /r\."baseBranch" AS "runBaseBranch"/)
@@ -343,7 +343,7 @@ async function bootstrapFixture(scenario: 'preloaded' | 'fallback' | 'legacy' | 
       finished = true
       return result([{ ...machine, epoch: 1, lifecycle: { phase: 'created' }, computeSeconds: 0 }])
     }
-    if (sql.startsWith('UPDATE thread_machines') || sql.replace(/\s+/g, ' ').trim() === sandboxRegistrationSql) return result([{ runId: run.id }])
+    if (sql.startsWith('UPDATE thread_machines')) return result([{ runId: run.id }])
     if (/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory_xact_lock|INSERT INTO (devices|device_repos)|UPDATE (device_tokens|agent_runs|factory_attempts))/.test(sql)) return result([])
     assert.fail(`Unexpected bootstrap-fixture SQL: ${sql}`)
   }

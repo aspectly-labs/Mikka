@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { before, mock } from 'node:test'
-import { sandboxRegistrationSql, threadResourcePreflight, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
+import { threadResourceQuery, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
 import { REGISTRATION_COMPLETE } from '../computer/registration-command'
 import type { PoolClient } from 'pg'
 import { observeCommitEffects } from '../db/commit-effects'
@@ -62,8 +62,8 @@ function fixture() {
     queries.push(sql)
     if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql)) return { command: sql, rows: [], rowCount: 0 }
     const result = (rows: unknown[]) => ({ rows, rowCount: rows.length })
-    const preflight = threadResourcePreflight(sql, values, run)
-    if (preflight) return preflight
+    const resource = threadResourceQuery(sql, values, run, machine.operationId)
+    if (resource) return resource
     if (sql === 'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2') {
       assert.deepEqual(values, [run.id, actor.userId])
       return result([{ issueId: run.issueId }])
@@ -92,7 +92,7 @@ function fixture() {
       }))
     }
     if (sql.startsWith('INSERT INTO device_tokens')) return result([{ now: new Date() }])
-    if (sql.startsWith('UPDATE thread_machines') || sql.startsWith('WITH locked_run') || sql.replace(/\s+/g, ' ').trim() === sandboxRegistrationSql) {
+    if (sql.startsWith('UPDATE thread_machines') || sql.startsWith('WITH locked_run')) {
       if (sql.startsWith('UPDATE thread_machines SET "workerLeaseId"=$2')) {
         machine.workerLeaseId = values[1] as string; machine.workerLeaseUntil = new Date(Date.now() + 60_000)
       }
