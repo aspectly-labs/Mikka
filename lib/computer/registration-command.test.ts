@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, rmSync, statSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, unlinkSync, rmSync, statSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -153,11 +153,11 @@ test('switch and rollback follow the current release capability, never an old gl
     mkdirSync(oldSource,{recursive:true})
     replace(join(oldSource,'../worker-ready.sha'),'e'.repeat(40))
     replace(join(f.runtimeRoot,'worker-source-sha'),'e'.repeat(40))
-    rmSync(join(f.runtimeRoot,'worker'));symlinkSync(oldSource,join(f.runtimeRoot,'worker'))
+    unlinkSync(join(f.runtimeRoot,'worker'));symlinkSync(oldSource,join(f.runtimeRoot,'worker'))
     assert.equal((await run({...f.config,workerSha:'e'.repeat(40)})).stdout,REGISTRATION_LEGACY+'\n')
     // A leftover registration receipt and the still-existing new release do not
     // make the selected old release support the new notification protocol.
-    rmSync(join(f.runtimeRoot,'worker'));symlinkSync(f.source,join(f.runtimeRoot,'worker'))
+    unlinkSync(join(f.runtimeRoot,'worker'));symlinkSync(f.source,join(f.runtimeRoot,'worker'))
     replace(join(f.runtimeRoot,'worker-source-sha'),f.config.workerSha)
     assert.ok((await run(f.config)).stdout.includes(REGISTRATION_COMPLETE))
   } finally{f.close()}

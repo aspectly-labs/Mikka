@@ -10,6 +10,7 @@ import { gzipSync } from 'node:zlib'
 import { test } from 'node:test'
 
 const require = createRequire(import.meta.url)
+const { openLinuxFull } = require('../tests/support/ffmpeg-write-failure.cjs')
 const installed = dirname(require.resolve('ffmpeg-static/package.json'))
 const source = process.env.FFMPEG_INSTALL_TEST_PACKAGE || installed
 const assetRoot = process.env.FFMPEG_INSTALL_TEST_ASSETS || installed
@@ -30,7 +31,7 @@ assert.equal(sha(readme), manifest.assets[platform + '.README'].sha256)
 assert.equal(sha(license), manifest.assets[platform + '.LICENSE'].sha256)
 if (process.env.FFMPEG_INSTALL_TEST_GZIP) assert.equal(sha(gzip), manifest.assets[binName + '.gz'].sha256)
 else manifest.assets[binName + '.gz'] = { ...manifest.assets[binName + '.gz'], size: gzip.length, sha256: sha(gzip) }
-const preload = "\nconst https = require('node:https')\nconst http = require('node:http')\nconst fs = require('node:fs')\nconst { Readable } = require('node:stream')\nhttps.get = (url, options, callback) => {\n  const original = new URL(url)\n  if (original.hostname !== 'github.com' && original.hostname !== 'api.github.com' && original.hostname !== 'release-assets.githubusercontent.com') {\n    throw new Error('Unexpected network destination in offline installation test')\n  }\n  return http.get(process.env.FFMPEG_TEST_SERVER + '/?url=' + encodeURIComponent(original.href),\n    { ...options, agent: false }, callback)\n}\nif (process.env.FFMPEG_TEST_FAILURE === 'write') {\n  const create = fs.createWriteStream\n  fs.createWriteStream = (file, options) => String(file).endsWith('/download')\n    ? create('/dev/full', { flags: 'w' }) : create(file, options)\n}\nif (process.env.FFMPEG_TEST_FAILURE === 'gunzip') {\n  const create = fs.createReadStream\n  const reads = new Map()\n  fs.createReadStream = (file, options) => {\n    if (String(file).endsWith('/download')) {\n      const count = (reads.get(file) || 0) + 1\n      reads.set(file, count)\n      if (count === 2) return Readable.from([Buffer.from('invalid gzip after a verified download')])\n    }\n    return create(file, options)\n  }\n}\n"
+const preload = "\nconst https = require('node:https')\nconst http = require('node:http')\nconst fs = require('node:fs')\nconst { Readable } = require('node:stream')\nhttps.get = (url, options, callback) => {\n  const original = new URL(url)\n  if (original.hostname !== 'github.com' && original.hostname !== 'api.github.com' && original.hostname !== 'release-assets.githubusercontent.com') {\n    throw new Error('Unexpected network destination in offline installation test')\n  }\n  return http.get(process.env.FFMPEG_TEST_SERVER + '/?url=' + encodeURIComponent(original.href),\n    { ...options, agent: false }, callback)\n}\nrequire('./write-failure.cjs').installDownloadWriteFailure(process.env.FFMPEG_TEST_FAILURE)\nif (process.env.FFMPEG_TEST_FAILURE === 'gunzip') {\n  const create = fs.createReadStream\n  const reads = new Map()\n  fs.createReadStream = (file, options) => {\n    if (String(file).endsWith('/download')) {\n      const count = (reads.get(file) || 0) + 1\n      reads.set(file, count)\n      if (count === 2) return Readable.from([Buffer.from('invalid gzip after a verified download')])\n    }\n    return create(file, options)\n  }\n}\n"
 
 async function fixture(t, options = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-ffmpeg-install-'))
@@ -40,6 +41,7 @@ async function fixture(t, options = {}) {
     catch (error) { if (file !== 'mikka-install.js' || error.code !== 'ENOENT') throw error }
   }
   await writeFile(join(directory, 'mikka-assets.json'), JSON.stringify(manifest))
+  await copyFile(new URL('../tests/support/ffmpeg-write-failure.cjs', import.meta.url), join(directory, 'write-failure.cjs'))
   await writeFile(join(directory, 'preload.cjs'), preload)
   const binaryPath = join(directory, 'ffmpeg')
   if (options.binary === 'valid') await copyFile(join(assetRoot, 'ffmpeg'), binaryPath)
@@ -209,14 +211,57 @@ test('real gunzip failure cleans unpublished files and remains an error', async 
   assert.equal(f.requests.length, 2)
 })
 
-test('real ENOSPC aborts the download and does not retry a filesystem failure', async t => {
-  const f = await fixture(t, { failure: 'write' })
+const kernelENOSPC = 'Requires Linux /dev/full. A passing portable run is not the required Linux ENOSPC receipt.'
+
+test('the Linux sink guard never opens an unqualified path or a device on another OS', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-ffmpeg-sink-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const path = join(directory, 'not-a-device')
+  assert.throws(() => openLinuxFull({ platform: 'darwin', io: {} }), /Linux kernel is required/)
+  assert.throws(() => openLinuxFull({ platform: 'linux', path }), { code: 'ENOENT' })
+  await assert.rejects(readFile(path), { code: 'ENOENT' })
+  await writeFile(path, 'must not be truncated')
+  assert.throws(() => openLinuxFull({ platform: 'linux', path }), /character device 1:7/)
+  assert.equal(await readFile(path, 'utf8'), 'must not be truncated')
+})
+
+test('the native sink must still be the same checked character device after open', () => {
+  const calls = []
+  const device = ino => ({ isCharacterDevice: () => true, rdev: 0x107, dev: 2, ino })
+  const native = require('node:fs').constants
+  const io = {
+    lstatSync: () => device(50),
+    openSync: (_path, flags) => { calls.push(['open', flags]); return 17 },
+    fstatSync: () => device(51),
+    closeSync: fd => calls.push(['close', fd]),
+  }
+  assert.throws(() => openLinuxFull({ platform: 'linux', io }), /changed before use/)
+  assert.deepEqual(calls, [['open', native.O_WRONLY | native.O_NOFOLLOW | native.O_NONBLOCK], ['close', 17]])
+  assert.equal(calls[0][1] & (native.O_CREAT | native.O_TRUNC), 0)
+})
+
+async function assertAbortedWrite(t, failure, code) {
+  const f = await fixture(t, { failure })
   const result = await f.run()
   assert.equal(result.code, 1)
-  assert.match(result.output, /ENOSPC/)
+  const { attempts } = failureRecord(result.output)
+  assert.deepEqual(attempts.map(({ code, reason }) => [code, reason]), [[code, 'filesystem']])
   await f.cleanTemps()
+  await assert.rejects(readFile(f.binaryPath), { code: 'ENOENT' })
   assert.equal(f.requests.length, 1)
-})
+}
+
+test('native EISDIR from opening a directory for writing aborts without a retry', t =>
+  assertAbortedWrite(t, 'write-directory', 'EISDIR'))
+
+test('injected ENOSPC follows the failure contract without a retry or publication', t =>
+  assertAbortedWrite(t, 'injected-no-space', 'ENOSPC'))
+
+// The selected Ubuntu integration gate always runs this case, and fails if
+// its device is missing or invalid. Never turn a Linux fixture failure into a skip.
+test('real ENOSPC aborts the download and does not retry a filesystem failure',
+  { skip: process.platform !== 'linux' && kernelENOSPC }, t =>
+    assertAbortedWrite(t, 'write', 'ENOSPC'))
 
 test('rename failure preserves the existing directory and cleans staging', async t => {
   const f = await fixture(t)

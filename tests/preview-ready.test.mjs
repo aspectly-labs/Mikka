@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { isPreviewWarmupEnabled, warmPreview, previewWarmupPaths } from '../scripts/dev-preview.mjs'
+import { pageResponse } from '../apps/api/runtime/http-policy.mjs'
+import { developmentDocument } from '../apps/api/scripts/dev-http.mjs'
 
 test('background precompilation is enabled by default and only explicit zero disables it', () => {
   assert.equal(isPreviewWarmupEnabled({}), true)
@@ -86,12 +88,36 @@ test('optional warmup aborts a stalled request instead of hanging startup work',
   }
 })
 
-test('page requests never wait for unrelated AI routes or readiness marker files', async () => {
+test('page requests never wait for unrelated AI routes or readiness marker files', { timeout: 5000 }, async t => {
   // The document is served by the SPA page policy and, in development, by the
   // Vite fallback; neither waits for a preview-readiness marker.
   const policy = await readFile(new URL('../apps/api/runtime/http-policy.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(policy, /waitForPreviewReady|PREVIEW_READY_FILE|await ready/)
-  assert.match(policy, /export async function pageResponse/)
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const warming = warmPreview('http://localhost:3100', {
+    fetcher: async url => {
+      if (url.pathname === '/mikka/api/agent') {
+        started.resolve()
+        await release.promise
+      }
+      return new Response(null, { status: 200 })
+    }, log: () => {},
+  })
+  const network = t.mock.method(globalThis, 'fetch', () => { throw new Error('document made a network request') })
+  try {
+    await started.promise
+    const html = '<!doctype html><title>preview document</title>'
+    for (const serve of [pageResponse, developmentDocument]) {
+      const response = await serve(new Request('http://localhost:3100/mikka/settings'), () => html)
+      assert.equal(response.status, 200)
+      assert.equal(await response.text(), html)
+    }
+    assert.equal(network.mock.callCount(), 0)
+  } finally {
+    release.resolve()
+    await warming
+  }
   const dev = await readFile(new URL('../apps/api/scripts/dev-http.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(dev, /waitForPreviewReady|PREVIEW_READY_FILE|await ready/)
   assert.match(dev, /apps\/frontend\/index\.html/)
