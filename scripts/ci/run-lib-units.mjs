@@ -58,7 +58,7 @@ export const STANDARD_EXPLICIT_TEST_FILES = [
   'scripts/ops/posthog-observability.test.mjs',
   'scripts/ops/posthog-export-evidence.test.mjs',
   'scripts/ops/posthog-replay-evidence.test.mjs',
-  'lib/computer/event-stream.test.ts',
+  'lib/computer/event-page.test.ts',
   'lib/coordinator/chat-live.test.ts',
   'lib/deployment-switches.test.ts',
   'lib/mobile-thread-status.test.ts',
