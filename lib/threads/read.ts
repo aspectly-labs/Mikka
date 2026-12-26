@@ -26,7 +26,7 @@ export async function readThreadRunIds(
   const normalizedRunId = runId.toLowerCase()
   const direct = dialect.sqlToQuery(sql`
     SELECT a.thread_id AS "threadId", a."workspaceId", a."issueId", ARRAY(
-      SELECT r.id FROM ${agentRuns} r WHERE r.thread_id=a.thread_id
+      SELECT r.id FROM ${agentRuns} r WHERE r.thread_id=a.thread_id AND r.kind<>'group_chat'
         AND r."userId"=a."userId" AND r."workspaceId"=a."workspaceId"
         AND r."issueId" IS NOT DISTINCT FROM a."issueId"
       ORDER BY (r."retryOf" IS NULL AND r."continuesRunId" IS NULL AND (r."questionContinuation"->>'originRunId') IS NULL) DESC, r."createdAt", r.id
@@ -87,7 +87,7 @@ export interface RunChain {
 // Chain lists must not transfer the private response text from any attempt.
 const COMPACT_FAILURE = dialect.sqlToQuery(mapColumnsInSQLToAlias(runFailureBrief, 'x')).sql
 const selectAttempts = (ownerDetail = false) => `a."depthExceeded", a.root::text AS "rootRunId", x.id::text AS "runId", x.status, x.outcome, x."pauseReason",
-  x.thread_id AS "threadId", x."stopRequestedAt", x."createdAt", x."finishedAt", ${ownerDetail ? 'x."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
+  a.thread_id AS "threadId", x."stopRequestedAt", x."createdAt", x."finishedAt", ${ownerDetail ? 'x."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
   (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId" = x.id) AS "factoryStage"${ownerDetail ? `,
   jsonb_build_object('harness', x."agentDefinition"->'harness', 'followUpControl', x."agentDefinition"->'followUpControl',
     'codexGoal', x."agentDefinition"->>'codexGoal' IS NOT NULL) AS "goalDefinition"` : ''}`
@@ -149,11 +149,10 @@ export async function listBotRunRoots(q: ThreadQueryable, botIds: readonly strin
 
 function foldChains(rows: Record<string, unknown>[]): RunChain[] {
   if (rows.some(row => row.depthExceeded)) throw new Error('runChainDepthExceeded')
-  const byRoot = new Map<string, { rootCreatedAt: Date; runs: Omit<RunAttempt, 'attempt'>[]; bindings: Set<string> }>()
+  const byRoot = new Map<string, { rootCreatedAt: Date; runs: Omit<RunAttempt, 'attempt'>[]; threadId: string | null }>()
   for (const row of rows) {
     const root = String(row.rootRunId)
-    const entry = byRoot.get(root) ?? { rootCreatedAt: row.rootCreatedAt as Date, runs: [], bindings: new Set<string>() }
-    if (typeof row.threadId === 'string') entry.bindings.add(row.threadId)
+    const entry = byRoot.get(root) ?? { rootCreatedAt: row.rootCreatedAt as Date, runs: [], threadId: row.threadId as string | null }
     const failureDetails = readRunFailure(row.failureDetails) ?? readCompactRunFailure(row.failureDetails)
     const pauseReason = row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null
     const stage = typeof row.factoryStage === 'string' && (FACTORY_STAGES as readonly string[]).includes(row.factoryStage) ? row.factoryStage as FactoryStage : null
@@ -164,10 +163,9 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
   // PostgreSQL orders attempts before pg converts microseconds to JS milliseconds.
   return [...byRoot.entries()]
     .sort(([ra, a], [rb, b]) => b.rootCreatedAt.getTime() - a.rootCreatedAt.getTime() || (rb < ra ? -1 : rb > ra ? 1 : 0))
-    .map(([rootRunId, { runs, bindings }]) => {
+    .map(([rootRunId, { runs, threadId }]) => {
       const attempts = runs.map((run, index) => ({ ...run, attempt: index + 1 }))
-      const [threadId] = bindings
-      return { ...(bindings.size === 1 && threadId ? { threadId } : {}), rootRunId, latestRunId: attempts.at(-1)!.runId, attempts }
+      return { ...(threadId ? { threadId } : {}), rootRunId, latestRunId: attempts.at(-1)!.runId, attempts }
     })
 }
 

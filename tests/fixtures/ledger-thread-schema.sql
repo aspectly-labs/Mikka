@@ -4,6 +4,6 @@ CREATE TABLE threads (
 );
 CREATE TABLE agent_runs (
   id uuid PRIMARY KEY, "userId" text NOT NULL, "workspaceId" uuid NOT NULL, "issueId" uuid,
-  "createdAt" timestamptz NOT NULL DEFAULT now(), status text NOT NULL, thread_id uuid REFERENCES threads(id) ON DELETE SET NULL,
+  kind text NOT NULL DEFAULT 'implement', "createdAt" timestamptz NOT NULL DEFAULT now(), status text NOT NULL, thread_id uuid REFERENCES threads(id) ON DELETE SET NULL,
   "retryOf" uuid, "continuesRunId" uuid, "questionContinuation" jsonb
 );

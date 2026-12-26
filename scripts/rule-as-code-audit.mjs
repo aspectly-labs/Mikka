@@ -1,7 +1,7 @@
 // Verifies Mikka's 7-layer primitive architecture map (docs/architecture/primitives.md):
 // every local repo path, markdown link (including heading fragments), and pnpm script
 // (inline or in runnable shell blocks) cited as an active primitive or CI gate must exist;
-// cross-repo markers (Mikka-frontend/, mikka-hosted-ui/, mikka-cloud/) are validated syntactically without
+// cross-repo markers (Mikka-frontend/, mikka-cloud/) are validated syntactically without
 // requiring local checkouts; frozen historical snapshots (docs/design/decisions.md) retain
 // their non-authoritative warning and stay frozen; and docs/README.md stays free of broken
 // links, broken anchors, and undated/unlinked rule contradictions.

@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../../db/pool-transaction'
 import { withFactoryBackgroundWorkspace } from '../background-workspace'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
@@ -70,11 +71,8 @@ async function receipt(tx: Pick<Pool, 'query'> | PoolClient, task: FactoryTask, 
   return (await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventIdFor(task, runId)])).rows[0] as { request: Record<string, unknown>; result: Receipt } | undefined
 }
 async function transaction<T>(pool: Pool, userId: string, target: { taskId: string; botId: string | null }, work: (tx: PoolClient) => Promise<T>) {
-  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, async () => {
-    const tx = await pool.connect()
-    try { await tx.query('BEGIN'); const value = await work(tx); await tx.query('COMMIT'); return value }
-    catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-  })
+  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, () =>
+    withPoolTransaction(pool, work))
 }
 
 /** At most three unattended generations. A lost enqueue acknowledgement may

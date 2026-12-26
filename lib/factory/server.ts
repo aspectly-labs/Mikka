@@ -23,8 +23,7 @@ import { factoryCheckIndependent } from './check-independence';
 import { approvalGate, publishGate, createFactoryApprovals } from "./approval";
 import { createFactoryMerges, githubMergeApi } from "./merge";
 import { factoryCheckGates } from "./checks";
-import { createFactoryMonitor, createFactoryMonitorRunConsumer, monitorGate } from "./monitor";
-import { reconcileFactoryCheck } from "./reconcile-check";
+import { createFactoryMonitor, monitorGate } from "./monitor";
 import { appendMonitorEvidence } from "./monitor-evidence";
 import type { FactoryAuthorize } from "./store";
 import { configuredMonitorProbes } from "./monitor-probe";
@@ -139,7 +138,6 @@ export const questionSkillAssignments: QuestionSkillGuards = {
     }
   },
 };
-import { createFactoryReconciler } from "./reconcile";
 
 export function factoryDispatchForStore(store: typeof factoryStore, botId: string | null, configure?: FactoryDispatchAdapters['configure']) {
   return createFactoryDispatch(pool, store,
@@ -171,21 +169,11 @@ export const factoryQuestions = bindFactoryQuestionsWorkspace(pool, createFactor
   authorize,
   factoryStore,
   dispatchFactoryRun,
-  questionSkillAssignments,
   undefined,
+  questionSkillAssignments,
   (userId,result)=>wakeCloudQuestionContinuation(pool,userId,result),
   (userId,scope)=>prepareCloudQuestionRecovery(pool,userId,scope),
 ), null);
-export const reconcileFactoryRuns = createFactoryReconciler(
-  pool,
-  factoryStore,
-  factoryQuestions,
-  {review:reconcileFactoryCheck,verify:reconcileFactoryCheck,monitor:createFactoryMonitorRunConsumer(factoryMonitor)},
-  null,
-  undefined,
-  backgroundWorkspace,
-);
-
 export function factoryRoutingEnabled() {
   return deploymentSwitch('factoryRouting');
 }

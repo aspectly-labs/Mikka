@@ -87,7 +87,7 @@ function createFixture(t) {
     '',
     '| Layer | Domain | Rule | Owner | CI gate |',
     '| --- | --- | --- | --- | --- |',
-    '| **1** | UI | Tokens | `docs/design/design-system.md`, `mikka-hosted-ui/styles/palette.css`, `/preview/design-system` | `mikka-hosted-ui/scripts/paid-overrides.mjs`, `.github/workflows/ui-policy.yml` |',
+    '| **1** | UI | Tokens | `docs/design/design-system.md`, `Mikka-frontend/packages/ui/src/theme.css`, `/mikka/` | `Mikka-frontend/scripts/policy.mjs`, `.github/workflows/ui-policy.yml` |',
     '| **2** | Error | Single CTA | `lib/primitives/error-contract.ts` | `.github/workflows/ui-policy.yml` |',
     '| **3** | Route | Guard | `lib/primitives/define-route.ts`, `app/api/**/route.ts` | `scripts/route-guard-policy.mjs` |',
     '| **4** | Protocol | Unified | `lib/primitives/conversation-protocol.ts`, `workflows/thread-machine/steps.ts` | `.github/workflows/ui-policy.yml` |',
@@ -128,10 +128,10 @@ test('valid 7-layer repository fixture passes with cross-repo markers, workflow 
   assert.deepEqual(result.details.checkedGlobPaths, ['app/api/**/route.ts'])
   assert.deepEqual(result.details.checkedScripts, ['check:rule-as-code'])
   assert.deepEqual(result.details.crossRepoRefs, [
+    'Mikka-frontend/packages/ui/src/theme.css',
+    'Mikka-frontend/scripts/policy.mjs',
     'mikka-cloud/.github/workflows/zero-residency-guard.yml',
     'mikka-cloud/operations/primitives/rollout-probe.mjs',
-    'mikka-hosted-ui/scripts/paid-overrides.mjs',
-    'mikka-hosted-ui/styles/palette.css',
   ])
   assert.equal(result.summary.frozenDecisionRows, 2)
 })

@@ -1,3 +1,4 @@
+import { connectForCommitEffects } from '../db/commit-effects'
 import { withFactoryBackgroundWorkspace, type FactoryWorkspaceBoundary } from './background-workspace'
 import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
@@ -141,7 +142,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       if (wake) await host.wake(candidate.userId, candidate.botId)
     }
     const transact = async () => {
-    const tx = await pool.connect()
+    const tx = await connectForCommitEffects(pool)
     try {
       await beginFactoryTransaction(tx)
       const task = await runtime.store.lockTask(tx, candidate.userId, candidate.id)

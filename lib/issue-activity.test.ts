@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { JSONContent } from '@tiptap/core'
-import { activityTimeline, deriveIssueActivity, pullLabel, type ActivityVersion } from './issue-activity'
-import { mergeActivityEarlier } from './activity-page-cache'
+import { chronologicalActivity, taskActivityFacts, taskActivityThreads } from './task-activity-timeline'
+import { deriveIssueActivity, pullLabel, type ActivityVersion } from './issue-activity'
 
 function content(assignee: { id: string; name: string } | null): JSONContent {
   return {
@@ -214,13 +214,13 @@ test('a subtask keeps its identifier so the activity line can name and open it',
   assert.equal(subtask?.title, 'Sub')
 })
 
-test('every event is its own row, as Capy\'s log', () => {
-  const rows = activityTimeline([
+test('every task event is its own history row', () => {
+  const rows = taskActivityFacts([
     { id: 'a', at: '2026-10-22T10:00:05.000Z', kind: 'created', actorKey: 'user:u1' },
     { id: 'b', at: '2026-10-22T10:00:20.000Z', kind: 'assigned', assigneeName: 'Ada', actorKey: 'user:u1' },
     { id: 'c', at: '2026-10-22T10:00:40.000Z', kind: 'status', status: 'doing', actorKey: 'agent:a1' },
   ], [])
-  assert.deepEqual(rows.map(row => row.type === 'events' ? row.events.map(event => event.id) : []), [['a'], ['b'], ['c']])
+  assert.deepEqual(rows.map(row => row.kind === 'history' && row.event.id), ['a', 'b', 'c'])
 })
 
 test('derived events carry the version actor', () => {
@@ -245,10 +245,10 @@ test('interleaves task events and dispatched threads by time (#1264)', () => {
     { id: 'v1', revision: 1, title: 'A', status: 'todo', priority: 'normal', content: content(null), createdAt: '2026-11-04T20:44:00.000Z' },
     { id: 'v2', revision: 2, title: 'A', status: 'in_review', priority: 'normal', content: content(null), createdAt: '2026-11-04T20:49:30.000Z' },
   ], [])
-  const rows = activityTimeline(events, [
-    { id: 't3', createdAt: new Date('2026-11-04T20:51:00.000Z') },
-    { id: 't1', createdAt: new Date('2026-11-04T20:45:00.000Z') },
-    { id: 't2', createdAt: '2026-11-04T20:49:10.000Z' },
+  const rows = chronologicalActivity([...events,
+    { id: 'thread-t3', at: '2026-11-04T20:51:00.000Z' },
+    { id: 'thread-t1', at: '2026-11-04T20:45:00.000Z' },
+    { id: 'thread-t2', at: '2026-11-04T20:49:10.000Z' },
   ])
   assert.deepEqual(rows.map(row => row.id), ['created-v1', 'thread-t1', 'thread-t2', 'status-v2', 'thread-t3'])
 })
@@ -256,12 +256,12 @@ test('interleaves task events and dispatched threads by time (#1264)', () => {
 test('keeps same-time rows in a stable order and places threads between events', () => {
   const at = '2026-11-04T20:49:00.000Z'
   const event = (id: string, second: string) => ({ id, at: `2026-11-04T20:49:${second}.000Z`, kind: 'status' as const, actorKey: 'user:u' })
-  const threads = [{ id: 'b', createdAt: at }, { id: 'a', createdAt: at }]
-  const once = activityTimeline([event('e2', '00'), event('e1', '00')], threads)
-  const again = activityTimeline([event('e1', '00'), event('e2', '00')], [...threads].reverse())
+  const threads = [{ id: 'thread-b', at }, { id: 'thread-a', at }]
+  const once = chronologicalActivity([event('e2', '00'), event('e1', '00'), ...threads])
+  const again = chronologicalActivity([event('e1', '00'), event('e2', '00'), ...threads.toReversed()])
   assert.deepEqual(once.map(row => row.id), ['e1', 'e2', 'thread-a', 'thread-b'])
   assert.deepEqual(once, again)
-  const split = activityTimeline([event('e1', '10'), event('e2', '50')], [{ id: 't', createdAt: '2026-11-04T20:49:30.000Z' }])
+  const split = chronologicalActivity([event('e1', '10'), event('e2', '50'), { id: 'thread-t', at: '2026-11-04T20:49:30.000Z' }])
   assert.deepEqual(split.map(row => row.id), ['e1', 'thread-t', 'e2'])
 })
 
@@ -276,8 +276,7 @@ test('a missing revision window cannot reassign creation or skipped changes to a
     ['created-v1', 'title-v81'])
 })
 
-test('Activity assigns each canonical Bot update one card and keeps same-text discussion and replies under their real identities', async () => {
-  const { taskActivityFacts, taskActivityThreads } = await import('./task-activity-timeline')
+test('Activity assigns each canonical Bot update one card and keeps same-text discussion and replies under their real identities', () => {
   const at = '2026-11-15T00:00:00Z'
   const stage = { id: 'stage', author: 'Bot', at, body: 'Review' }
   const human = { ...stage, id: 'reply', author: 'Alex', authorUserId: 'owner' }
@@ -341,19 +340,17 @@ test('older meaningful events survive a save streak spanning several revision pa
     }
   })
   const newestFirst = [...versions].reverse()
-  let page = { version: 'v305', items: newestFirst.slice(0, 101), hasMore: true }
-  let events = deriveIssueActivity(page.items, [], Infinity)
+  const loaded = newestFirst.slice(0, 101)
+  let events = deriveIssueActivity(loaded, [], Infinity)
   assert.deepEqual(events.map(event => event.id), ['description-long-305'])
   for (let offset = 101; offset < newestFirst.length; offset += 101) {
-    const beforeId = page.items.at(-1)!.id
-    page = mergeActivityEarlier(page, beforeId, { items: newestFirst.slice(offset, offset + 101), hasMore: offset + 101 < newestFirst.length })!
-    assert.equal(new Set(page.items.map(item => item.id)).size, page.items.length)
-    events = deriveIssueActivity(page.items, [], Infinity)
+    loaded.push(...newestFirst.slice(offset, offset + 101))
+    assert.equal(new Set(loaded.map(item => item.id)).size, loaded.length)
+    events = deriveIssueActivity(loaded, [], Infinity)
     assert.equal(events.filter(event => event.kind === 'description').length, 1)
     assert.equal(events.at(-1)?.id, 'description-long-305')
   }
-  assert.equal(page.items.length, 305)
-  assert.equal(page.hasMore, false)
+  assert.equal(loaded.length, 305)
   assert.deepEqual(events.map(event => event.id), ['created-long-1', 'title-long-2', 'description-long-305'])
 })
 

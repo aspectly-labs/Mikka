@@ -2,7 +2,7 @@
 
 Start with the [Engineering Handbook](engineering/HANDBOOK.md) for Mikka's
 authoritative 6-stage SDLC and Three-Tier Documentation Architecture across
-`Mikka`, `mikka-hosted-ui`, and `mikka-cloud`. Development and agent rules live
+`Mikka`, `Mikka-frontend`, and `mikka-cloud`. Development and agent rules live
 in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 
 ## Set up and contribute
@@ -10,8 +10,7 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 - [Engineering Handbook](engineering/HANDBOOK.md) is the Tier 1 Living Standard
   covering specification, architecture primitives, static gates, verification,
   fail-closed promotion, and blameless COE. Use its templates for
-  [design docs](engineering/templates/design-doc.md),
-  [UI specs](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/templates/ui-spec.md), and
+  [design docs](engineering/templates/design-doc.md) and
   [COE postmortems](engineering/templates/coe-postmortem.md).
 - [Development workflow](dev-workflow.md) covers issue ownership, local work,
   pull requests, merging and release follow-through.
@@ -33,23 +32,15 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 
 - [Design entry point](design/README.md) defines source priority and which
   document owns each kind of rule.
-- UI rules, UI-only decision records, design research and screenshots, and
-  research derived from competitor apps live in the private hosted repository
-  ([design docs](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/README.md),
-  `mikka-hosted-ui/docs/research/`); links into it work for people with access.
-- [Design System v2](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/design-system.md) is the executable visual and
-  interaction standard (tokens, restricted primitives, viewport budgets, the
-  7-state contract, copy density and automated enforcement) across Web and
-  Electron, including their narrow layouts.
+- [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend) owns the shared Web and Electron interface.
+  Use its [design guide](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md),
+  [architecture](https://github.com/aspectly-labs/Mikka-frontend/blob/main/ARCHITECTURE.md)
+  and [quality gates](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/engineering/quality-gates.md).
 - [Glossary](design/glossary.md) defines bots, chats, threads and Agents.
-- [Rules](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/rules.md), [components](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/components.md) and
-  [copy](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/copy.md) guide product and UI changes.
 - [Effective design and product rules](design/README.md) are read first. Tier 2
   dated [decision records](design/decisions/README.md) preserve immutable
   provenance with explicit `Status:` headers (`Accepted` or `Superseded by`);
   superseded entries and the [legacy decision log](design/decisions.md) are not active instructions.
-- [Feature specification template](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/spec-template.md) supplies the
-  structure for a feature specification.
 - [Execution rules](execution-rules.md) describe model and machine selection.
 - [Settings](settings.md) maps personal and workspace settings.
 - [7-layer primitive architecture](architecture/primitives.md) maps Mikka's
@@ -103,7 +94,7 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
 - [Isolated test accounts](test-accounts.md) describes the loopback account pool
   and its application, database and lease boundaries.
 - [UI review checklist](review-checklist.md) applies before presenting UI.
-- [Current build source of truth](operations/build-source-of-truth.md) separates public-root official builds, private UI Overlay, Cloudflare CI and the transitional OCI publisher.
+- [Current build source of truth](operations/build-source-of-truth.md) identifies the backend and frontend build inputs and their CI owners.
 - [Cloud execution and secrets](operations/cloud-execution-and-secrets.md) defines E2B machine execution authority, LiteLLM-only managed model egress, task Secret isolation, native Task MCP delivery and additive E2B releases.
 - [Shared web and desktop runtime](operations/web-runtime.md) documents build
   outputs, startup and rollback.
