@@ -1,11 +1,12 @@
 import 'server-only'
-import { eq, sql } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
-import { db, pool, withDatabaseClient } from '@/lib/db'
+import { pool } from '@/lib/db'
 import { agentRuns, issues, threads } from './db/schema'
-import { admitWorkThread, attachRunToThread } from './threads/store'
+import { admitWorkThread } from './threads/store'
 import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { isThreadRun } from '@/lib/issue-threads'
@@ -123,34 +124,21 @@ export async function queueCloudThreadRun(
   return runId
 }
 
-export async function admitLocalChildThread(
-  client: PoolClient,
-  userId: string,
-  child: Run,
-  onConflict: () => Error,
-): Promise<void> {
-  await withDatabaseClient(client, async () => {
-    const threadId = await admitWorkThread(db, {
-      ownerId: userId,
-      workspaceId: child.workspaceId,
-      issueId: child.issueId,
-      botId: child.botId,
-      environmentId: child.agentDefinition?.projectExecution?.environment?.id ?? null,
-    })
-    if (!threadId) return
-    const attached = await attachRunToThread(db, { runId: child.id, workspaceId: child.workspaceId, threadId })
-    if (!attached) throw onConflict()
-    child.thread_id = threadId
+export async function admitLocalChildThread(client: PoolClient, userId: string, root: string, source: Run) {
+  const tx = drizzle(client)
+  const { rows: [parent] } = await tx.execute<Run>(sql`
+    SELECT "userId","workspaceId","issueId","botId","deviceId","agentDefinition" - 'codexGoal' AS "agentDefinition"
+    FROM ${agentRuns} WHERE id=${root} AND "userId"=${userId} AND "workspaceId"=${source.workspaceId}
+      AND "issueId" IS NOT DISTINCT FROM ${source.issueId}::uuid FOR SHARE`)
+  if (!parent) return null
+  const threadId = await admitWorkThread(tx, {
+    ownerId: userId, workspaceId: parent.workspaceId, issueId: parent.issueId, botId: parent.botId,
+    environmentId: parent.agentDefinition?.projectExecution?.environment?.id ?? null,
   })
+  return { parent, threadId }
 }
 
-export async function sealSpawnAgentDefinition(
-  client: PoolClient,
-  run: Run,
-  cloudChild: boolean,
-  factoryExecution: FactoryExecutionEnvelope,
-  saveMovedE2BDefinition: (runId: string, definition: Record<string, unknown>) => Promise<void>,
-): Promise<void> {
+export function sealSpawnAgentDefinition(run: Run, cloudChild: boolean, factoryExecution: FactoryExecutionEnvelope) {
   const baseDefinition = run.agentDefinition && typeof run.agentDefinition === 'object' && !Array.isArray(run.agentDefinition)
     ? { ...run.agentDefinition }
     : {}
@@ -166,13 +154,7 @@ export async function sealSpawnAgentDefinition(
     && typeof baseDefinition.instructions === 'string') {
     baseDefinition.definitionDigest = workerDefinitionDigest(baseDefinition)
   }
-  if (movedE2B) {
-    await saveMovedE2BDefinition(run.id, baseDefinition)
-  } else {
-    const childId = run.id
-    await withDatabaseClient(client, () => db.update(agentRuns).set({ agentDefinition: baseDefinition }).where(eq(agentRuns.id, childId)))
-  }
-  run.agentDefinition = baseDefinition
+  return baseDefinition
 }
 
 export async function wakeSpawnedChild(
