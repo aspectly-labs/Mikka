@@ -1,4 +1,5 @@
 import "server-only";
+import { trace } from "@opentelemetry/api";
 import { hostedModelEnabled } from "./enabled-models";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -299,21 +300,17 @@ export async function refreshBotModelMenu(
   const connections = await settings.connectedSubscriptions(scope.ownerId);
   // The person's own keys list their models again (the provider's free /models read, #2938); a workspace key is its admins' to refresh.
   const { rows: ownKeys } = await pool.query<{ id: string }>('SELECT id::text AS id FROM model_api_keys WHERE "ownerId"=$1', [scope.ownerId]);
-  const timed = (work: Promise<unknown>) => Promise.race([work, new Promise((resolve) => setTimeout(resolve, timeoutMs).unref?.())]);
-  await Promise.allSettled([
-    ...ownKeys.map((key) => timed(refreshKey(scope.ownerId, key.id))),
-    ...connections.map((connectionId) =>
-      Promise.race([
-        // A catalogue read alone cannot confirm a stale allowance. The same
-        // refresh checks usage, whose safe snapshot is persisted by the service.
-        Promise.allSettled([
-          settings.refreshBotModels(scope, connectionId, undefined, AbortSignal.timeout(timeoutMs)),
-          refreshQuota(scope.ownerId, connectionId, AbortSignal.timeout(timeoutMs)),
-        ]),
-        new Promise((resolve) => setTimeout(resolve, timeoutMs).unref?.()),
-      ]),
-    ),
-  ]);
+  const signal = AbortSignal.timeout(timeoutMs);
+  const deadline = new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+  // Usage and catalogue updates persist independently. Give the entire refresh one deadline.
+  const updates = [
+    ...ownKeys.map(key => refreshKey(scope.ownerId, key.id)),
+    ...connections.map(id => settings.refreshBotModels(scope, id, undefined, signal)),
+    ...connections.map(id => refreshQuota(scope.ownerId, id, signal)),
+  ];
+  const results = await Promise.race([Promise.allSettled(updates), deadline]);
+  if (results) trace.getActiveSpan()?.setAttribute("mikka.catalogue.refresh_count",
+    results.filter(result => result.status === "fulfilled").length);
   return botModelMenu(pool, settings, scope, botId);
 }
 

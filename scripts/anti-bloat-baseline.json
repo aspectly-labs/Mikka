@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2503,
-    "totalProductionLines": 237121
+    "totalProductionLines": 237118
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -471,7 +471,5 @@
     "lib/thread-lifecycle-move.ts": 1,
     "lib/thread-lifecycle.ts": 1
   },
-  "discardedAllSettled": {
-    "lib/bot-model-menu.ts": 1
-  }
+  "discardedAllSettled": {}
 }
