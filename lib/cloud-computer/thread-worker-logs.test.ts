@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { before, mock } from 'node:test'
 import { promisify } from 'node:util'
-import { threadResourcePreflight, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
+import { sandboxRegistrationSql, threadResourcePreflight, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
 import { ActionFailureError } from '../action-error'
 import { CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '../computer/worker-command'
 import { captureFixtureLiveEffects } from '../../tests/support/live-runtime'
@@ -21,13 +21,6 @@ before(async () => {
 })
 
 const mask = (text: string) => text.replaceAll('sekret', '[secret:TOKEN]')
-// Admit only the parent-locked sandbox registration statement, not arbitrary CTEs.
-const sandboxRegistrationSql = `WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 FOR KEY SHARE)
-  UPDATE thread_machines m SET "sandboxId"=$2,"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
-  lifecycle=CASE WHEN $4::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
-    WHEN m."sandboxId" IS DISTINCT FROM $2 THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
-    ELSE m.lifecycle END
-  FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=$3 AND m.state<>'ended' RETURNING m."runId"`.replace(/\s+/g, ' ').trim()
 
 test('the worker command keeps streaming and appends to the sandbox log', () => {
   assert.equal(workerCommand('run-worker'), `{ run-worker; } 2>&1 | tee -a ${WORKER_LOG}`)
@@ -96,7 +89,7 @@ test('runtime refresh failures name their actual phase without logging provider 
     baseBranch: null, runHarness: 'codex', agentDefinition: { harness: 'codex' },
     questionContinuation: { requireSessionResume: true, requiredSandboxId: 'fixture-original', originSessionId: 'original-session', originRunId: id(7), questionId: id(8) } }
   const machine = { runId: run.id, ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId,
-    deviceId: run.deviceId, repoId: run.deviceRepoId, botId: run.runtimeBotId, state: 'paused', sandboxId: 'fixture-original', snapshotId: 'desktop' }
+    deviceId: run.deviceId, repoId: run.deviceRepoId, botId: run.runtimeBotId, state: 'paused', operationId: id(20), sandboxId: 'fixture-original', snapshotId: 'desktop' }
   const before = structuredClone(run)
   const saved = { url: process.env.MIKKA_CLOUD_WORKER_URL, sha: process.env.MIKKA_CLOUD_WORKER_SHA, commit: process.env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT }
   process.env.MIKKA_CLOUD_WORKER_URL = 'https://fixture.invalid/mikka'
@@ -188,7 +181,7 @@ test('question wake failures identify the rejecting boundary without exposing pr
     baseBranch: null, runHarness: 'codex', agentDefinition: { harness: 'codex' },
     questionContinuation: { requireSessionResume: true, requiredSandboxId: 'fixture-original', originSessionId: 'PRIVATE-NATIVE-SESSION', originRunId: id(7), questionId: id(8) } }
   const machine = { runId: run.id, ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId,
-    deviceId: run.deviceId, repoId: run.deviceRepoId, botId: run.runtimeBotId, state: 'paused', sandboxId: 'fixture-original', snapshotId: 'codex' }
+    deviceId: run.deviceId, repoId: run.deviceRepoId, botId: run.runtimeBotId, state: 'paused', operationId: id(20), sandboxId: 'fixture-original', snapshotId: 'codex' }
   const saved = { url: process.env.MIKKA_CLOUD_WORKER_URL, sha: process.env.MIKKA_CLOUD_WORKER_SHA }
   process.env.MIKKA_CLOUD_WORKER_URL = 'https://fixture.invalid/mikka'
   process.env.MIKKA_CLOUD_WORKER_SHA = 'a'.repeat(40)

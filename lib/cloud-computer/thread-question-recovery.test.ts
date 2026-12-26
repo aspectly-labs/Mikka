@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test, { before, mock } from 'node:test'
-import { threadResourcePreflight, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
+import { sandboxRegistrationSql, threadResourcePreflight, withThreadProjectResources } from '../../tests/support/thread-project-resources-fixture'
 import { REGISTRATION_COMPLETE } from '../computer/registration-command'
 import type { PoolClient } from 'pg'
 import { observeCommitEffects } from '../db/commit-effects'
@@ -37,13 +37,6 @@ const ensureThreadMachine = async (...args: Parameters<typeof import('./thread-m
   (await runtime).ensureThreadMachine(...args)
 
 const id = (n: number) => `41600000-0000-4000-8000-${String(n).padStart(12, '0')}`
-// Keep unexpected SQL rejected while the real registration locks its parent run.
-const sandboxRegistrationSql = `WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 FOR KEY SHARE)
-  UPDATE thread_machines m SET "sandboxId"=$2,"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
-  lifecycle=CASE WHEN $4::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
-    WHEN m."sandboxId" IS DISTINCT FROM $2 THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
-    ELSE m.lifecycle END
-  FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=$3 AND m.state<>'ended' RETURNING m."runId"`.replace(/\s+/g, ' ').trim()
 function fixture() {
   const actor = { userId: 'fixture-owner', workspaceId: id(2) }
   const run = { id: id(1), userId: actor.userId, workspaceId: actor.workspaceId, issueId: id(3), agentId: id(16), deviceId: id(4), deviceRepoId: id(5), runtimeBotId: id(6),
@@ -52,7 +45,7 @@ function fixture() {
     agentDefinition: { readOnly: true, harness: 'codex' },
     questionContinuation: { requireSessionResume: true, requiredSandboxId: 'fixture-original', originSessionId: 'private-native-session', originRunId: id(7), questionId: id(8) } }
   const machine = { runId: run.id, ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId,
-    deviceId: run.deviceId, repoId: run.deviceRepoId, botId: run.runtimeBotId, state: 'paused', sandboxId: 'fixture-original', snapshotId: 'codex',
+    deviceId: run.deviceId, repoId: run.deviceRepoId, botId: run.runtimeBotId, state: 'paused', operationId: id(20), sandboxId: 'fixture-original', snapshotId: 'codex',
     workerLeaseId: null as string | null, workerLeaseUntil: null as Date | null }
   const task = { id: id(9), userId: actor.userId, issueId: run.issueId, botId: id(15), sourceEventId: id(10),
     stage: 'spec', status: 'blocked', candidateId: null, attemptId: id(11), revision: 6 }
