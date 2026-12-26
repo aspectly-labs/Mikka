@@ -1,13 +1,7 @@
 name: App icon
 
-# The iOS app and the desktop app share one Icon Composer bundle. Its public
-# copy is apps/desktop/build/icon.icon; the active iOS app in private
-# mikka-hosted-ui (mobile-next/apps/mobile/assets/mikka/icon.icon) carries the
-# same bundle. This job compiles apps/desktop/build/icon.icon for both iOS and
-# macOS with Xcode's actool on a merge candidate, so a broken bundle fails here,
-# and renders each appearance with Icon Composer's ictool for review (artifact
-# `app-icon-previews`). macos-26: on macos-15, Xcode 26.3's asset agent crashes
-# when it renders a glass layer for macOS.
+# Keep both deployment targets and six preview renditions for the shared desktop icon.
+# Xcode 26 on macOS 26 avoids the macOS 15 glass-layer crash.
 on:
   workflow_call:
   workflow_dispatch:
@@ -17,7 +11,7 @@ permissions:
 
 jobs:
   icon:
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
