@@ -48,7 +48,7 @@ Center every design on **3 core objects** (**Bot**, **Thread**, **Environment**)
 Build inside Mikka's executable primitive layers rather than ad-hoc helpers:
 - **Route guards**: `lib/primitives/define-route.ts` (`defineRoute`) with explicit `auth`, `origin`, `workspace`, and `write` declarations (`scripts/route-guard-policy.mjs`).
 - **Errors**: `lib/primitives/error-contract.ts` (`MikkaErrorContract`), preserving `{ cause: error }`, `CodedError`, localized `RunErrors.*`, and zero stack/secret leakage (`scripts/error-cause-policy.mjs`).
-- **Conversation & thread protocol**: `lib/primitives/conversation-protocol.ts`.
+- **Conversation & thread protocol**: `lib/conversation-directory-input.ts`, `lib/issue-run-conversation.ts`, `lib/subagent-run-read.ts`.
 - **SQL & JSONB safety**: typed Drizzle helpers in `lib/primitives/jsonb-predicates.ts` (`scripts/sql-safety-policy.mjs`); migrate schema rather than disabling features.
 - **Live updates**: push via `lib/live/*` — zero new polling (`scripts/polling-policy.mjs`) and non-increasing `tests/idle-request-budget.json`.
 - **Five-tier truth ([`docs/architecture/five-tier-truth.md`](../../docs/architecture/five-tier-truth.md))**: keep T1–T5 separated — zero raw `process.env` outside `lib/env/`, zero hardcoded hosts, model IDs, plan-name branches, or business literals in `messages/*.json`.
