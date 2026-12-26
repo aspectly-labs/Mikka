@@ -3218,9 +3218,10 @@
       "template": "/api/suggestions",
       "source": "app/api/suggestions/route.ts",
       "methods": [
-        "GET"
+        "GET",
+        "POST"
       ],
-      "sourceHash": "3950ed0810118aa2af80c7afefcc4c84e2917fbdca4949d37a5d08b8b15247ca"
+      "sourceHash": "ae9ad1f238b75d3122c4a8e9492d15792d36511b4ff84da0e66b9af4736d34f3"
     },
     {
       "path": "/mikka/api/suggestions/[id]",

@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 60,
-  "schemaDigest": "fe36072e9f53e19b79bca6d67e28a559bbb0f6202619fcb5e5a8d1b449afe762",
+  "frozenActionCount": 61,
+  "schemaDigest": "5e4c69b426b126c7f57adc683674ac7f85c05358a2250beed3dc1e7512401a95",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -5462,6 +5462,85 @@
       }
     },
     "preferences.getTimeZoneSetting": {
+      "schemaDigest": "9e2fb66e5d20765e993e70061892bfc083fef2ac3123c3e4a053e9051ab64ccb",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detected": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source": {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              "timeZone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "timeZone",
+              "source",
+              "detected"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "timeZoneInvalid",
+                  "generic"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "preferences.reportTimeZone": {
       "schemaDigest": "9e2fb66e5d20765e993e70061892bfc083fef2ac3123c3e4a053e9051ab64ccb",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

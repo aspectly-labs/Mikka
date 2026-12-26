@@ -322,6 +322,7 @@ export const desktopActionSchemas = {
   'preferences.getPreferences': s.none,
   'preferences.updatePreferences': s.tuple(s.preferences),
   'preferences.getTimeZoneSetting': s.none,
+  'preferences.reportTimeZone': s.tuple(z.string().trim().min(1).max(64)),
   'preferences.setTimeZone': s.tuple(z.string().trim().min(1).max(64)),
   'projects.listProjects': s.tuple(),
   'projects.listWorkspaceProjects': s.tuple(s.uuid),

@@ -69,6 +69,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'tokens.listAccessTokens': listAccessTokensOutput,
   'preferences.getPreferences': preferencesOutput,
   'preferences.getTimeZoneSetting': timeZoneSettingOutput,
+  'preferences.reportTimeZone': timeZoneSettingOutput,
   'preferences.setTimeZone': timeZoneSettingOutput,
   'personal-policy.getSharePolicy': sharePolicyOutput,
   'personal-policy.getCreditShare': creditShareOutput,

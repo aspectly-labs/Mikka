@@ -4757,5 +4757,19 @@
     "environment": [],
     "behavior": "Canonical HTTP route boundary wrapper enforcing auth, origin, workspace fencing, Stripe request/idempotency/body/deprecation headers, and typed error contracts.",
     "test": "scripts/stripe-api-contract-policy.test.mjs"
+  },
+  "app/actions/preferences.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Store the detected browser time zone for the signed-in user in PostgreSQL. Preserve any manual selection.",
+    "test": "tests/settings-preferences.db.test.ts",
+    "suite": "test:settings-prefs-db"
+  },
+  "app/api/suggestions/route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "List stored suggestions without side effects. Refresh the signed-in user’s briefing only on an explicit same-origin or desktop request.",
+    "test": "lib/suggestions/briefing-delivery.db.test.ts",
+    "suite": "test:settings-prefs-db"
   }
 }

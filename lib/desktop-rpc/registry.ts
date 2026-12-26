@@ -317,6 +317,7 @@ const functions = {
   'preferences.getPreferences': m.actions23.getPreferences,
   'preferences.updatePreferences': m.actions23.updatePreferences,
   'preferences.getTimeZoneSetting': m.actions23.getTimeZoneSetting,
+  'preferences.reportTimeZone': m.actions23.reportTimeZone,
   'preferences.setTimeZone': m.actions23.setTimeZone,
   'projects.listProjects': actions24.listProjects,
   'projects.listWorkspaceProjects': actions24.listWorkspaceProjects,
