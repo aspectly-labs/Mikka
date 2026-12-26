@@ -41,7 +41,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const projectLease={active:false,guards:0,releases:0}
   const resourceFenceChecks:boolean[]=[]
   const workspaceIds=['bot-workspace','task-workspace']
-  const run={id:'run',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
+  const run={id:'run',threadId:'thread',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
   const agent={id:'agent',userId:'owner',harness:'codex'},repo={id:'repo',userId:'owner',deviceId:'device',repoPath:'v2/github.com/mikka-ci/benchmark-claim',remoteUrl:'https://github.com/mikka-ci/benchmark-claim.git',verifyCommand:'mutable-repo-command'}
   const selections=[run,agent,repo]
   // This benchmark fixture has no Profile. Real Profile admission and native
@@ -205,7 +205,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       remoteRepositoryRef:()=>null,
     },
     '@/lib/secrets/task-access':{issueTaskSecretAccess},
-    '@/lib/threads/read':{readRunChain:async()=>null},
+    '@/lib/threads/read':{readThreadRootRunId:async()=>run.id},
     '@/lib/execution-identity':{executionMembersActive:async()=>{throw Error('This benchmark fixture has no frozen workspace Secret authority')}},
     '@/lib/personal-mailbox-config':{personalMailboxEnabled:()=>false},
     '@/lib/factory/questions/continuation-delivery-context':questionDeliveryContext,

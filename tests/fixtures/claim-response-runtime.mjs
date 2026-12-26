@@ -144,7 +144,7 @@ export async function taskSecretInjection(...args){
   assert.equal(args[0],p.run.workspaceId);assert.equal(args[1],remoteRepositoryRef(p.repo.remoteUrl))
   assert.ok(args[2]===process.env,'ordinary task secrets use the process environment')
   assert.equal(args[3],undefined);assert.equal(args[4],p.run.userId)
-  assert.equal(args[5],(p.runChain?.rootRunId)??p.run.id,'thread env scope follows the run chain root')
+  assert.equal(args[5],p.rootRunId,'thread env scope follows the run chain root')
   assert.equal(p.projectAdmission.active,true,'secret preparation requires the live resource lease')
   assert.equal(p.run.agentDefinition?.projectExecution?.environment??null,null,'selected environments cannot fall back to all workspace secrets')
   p.preparation.push('secrets');(p.secretReads??=[]).push(args)
@@ -153,7 +153,7 @@ export async function taskSecretInjection(...args){
 export async function taskSecretSnapshot(...args){
   const p=globalThis.claimResponseProbe
   assert.equal(args[2],p.run.userId);assert.equal(typeof args[3].select,'function')
-  assert.equal(args.length,7);assert.equal(args[6],(p.runChain?.rootRunId)??p.run.id)
+  assert.equal(args.length,7);assert.equal(args[6],p.rootRunId)
   assert.equal(p.appActive,1,'snapshot shares the final APP transaction')
   p.preparation.push('secret-snapshot');p.secretSnapshotReads.push(args)
   return p.secretSnapshot??p.secretInjection?.snapshot
@@ -166,7 +166,7 @@ export async function environmentSecretInjection(...args){
   assert.deepEqual(args[2],configuration)
   assert.ok(args[3]===process.env,'environment secrets use the process environment')
   assert.equal(args[4],p.run.userId)
-  assert.equal(args[5],(p.runChain?.rootRunId)??p.run.id,'thread env scope follows the run chain root')
+  assert.equal(args[5],p.rootRunId,'thread env scope follows the run chain root')
   assert.equal(p.projectAdmission.active,true,'environment preparation requires the live resource lease')
   assert.ok(p.environmentInjection,'environment secret outcome must be explicitly configured')
   p.preparation.push('environment-secrets')
@@ -179,7 +179,7 @@ export async function environmentSecretSnapshot(...args){
   assert.equal(args[0],p.run.workspaceId);assert.equal(args[1],remoteRepositoryRef(p.repo.remoteUrl))
   assert.deepEqual(args[2],p.run.agentDefinition.projectExecution.environment)
   assert.equal(args[3],p.run.userId);assert.equal(typeof args[4].select,'function')
-  assert.equal(args[5],(p.runChain?.rootRunId)??p.run.id,'thread env scope follows the run chain root')
+  assert.equal(args[5],p.rootRunId,'thread env scope follows the run chain root')
   assert.equal(p.appActive,1);assert.equal(p.projectAdmission.active,true)
   p.preparation.push('environment-snapshot');p.environmentSnapshotReads.push(args)
   if(p.environmentSnapshotError)throw p.environmentSnapshotError
@@ -356,7 +356,14 @@ const sources = new Map([
         return bindingId&&bindingId!==binding.id?null:structuredClone(binding)
       }
     }`],
-  ['/lib/threads/read.ts', 'export async function readRunChain(){const p=globalThis.claimResponseProbe;return p.runChain??null}'],
+  ['/lib/threads/read.ts', `
+    import assert from 'node:assert/strict'
+    export async function readThreadRootRunId(_pool,ownerId,runId){
+      const p=globalThis.claimResponseProbe
+      assert.deepEqual([ownerId,runId],[p.run.userId,p.run.id])
+      assert.ok(p.run.threadId)
+      return p.rootRunId
+    }`],
   ['/lib/secrets/runtime.ts', secretSource],
   ['/lib/run-completion-effects.ts', 'export async function afterRunEnded(ownerId,runId){const p=globalThis.claimResponseProbe;(p.endedRuns??=[]).push({ownerId,runId})}'],
   // The assignment hands the claim its authority; the tests check the fence gets the same authority by value.

@@ -11,6 +11,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import { Pool, type PoolClient } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { createThread } from "../../threads/store";
 import { orderMigrations } from "../../../scripts/migration-order.mjs";
 import { FactoryError } from "../contract";
 import { factoryEventId } from "../event-id";
@@ -115,14 +117,19 @@ test(
           owner === userId && evaluationRuns.get(run.id) === evaluationId,
       );
       const store = createFactoryStore(p, authorize, null, factoryTestLifecycle);
-      const dispatch = createFactoryDispatch(p, store, (tx, owner, input, botId, context) =>
-        insertRunOnce(factoryDispatchDatabase(tx), owner, { ...input, requestKey: `factory:${context.attemptId}` }, {
+      const dispatch = createFactoryDispatch(p, store, async (tx, owner, input, botId, context) => {
+        const result = await insertRunOnce(factoryDispatchDatabase(tx), owner, { ...input, requestKey: `factory:${context.attemptId}` }, {
           deviceId,
           baseBranch: "main",
           prompt: "Explicit Harness fixture",
           botId,
-        }),
-      );
+        });
+        if (context.questionOriginRunId) await tx.query(
+          'UPDATE agent_runs SET thread_id=(SELECT thread_id FROM agent_runs WHERE id=$1) WHERE id=$2',
+          [context.questionOriginRunId, result.runId],
+        );
+        return result;
+      });
       return {
         store,
         dispatch,
@@ -187,12 +194,13 @@ test(
         // each case so earlier database cases cannot age it past the real
         // liveness window before a later continuation is claimed.
         await pool.query('UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1', [deviceId]);
+        workspaceId ??= await seedFixtureWorkspace(pool, userId);
         const issueId = randomUUID(),
           eventId = randomUUID(),
           questionId = randomUUID();
         await pool.query(
           `INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Use existing HTTP API','{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Keep the existing public API"}]}]}','todo','normal',$2,'bound')`,
-          [issueId, workspaceId ?? await seedFixtureWorkspace(pool, userId)],
+          [issueId, workspaceId],
         );
         await pool.query(
           `INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey","issueId",payload) VALUES ($1,'owner','user_message',$2,$3,'{"text":"Keep the existing public API"}')`,
@@ -219,12 +227,13 @@ test(
         });
         state = dispatched;
         const runId = dispatched.runId;
+        const thread = await createThread(drizzle(pool), { workspaceId, ownerId: userId, issueId });
         originRuns.set(issueId, runId);
         await selectSkill(runId, issueId);
         const lease = new Date(Date.now() + 60000).toISOString();
         await pool.query(
-          `UPDATE agent_runs SET status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"=$3 WHERE id=$1`,
-          [runId, lease, `session:${runId}`],
+          `UPDATE agent_runs SET thread_id=$4,status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"=$3 WHERE id=$1`,
+          [runId, lease, `session:${runId}`, thread.id],
         );
         const { skillReceipt } = await assignments.recordClaim(
           userId,
@@ -522,7 +531,9 @@ test(
           for(const action of ['retry','repair'] as const) await rejects(()=>store.apply(userId,f.recovery.reference.binding,randomUUID(),{action,reason:'ordinary retry must preserve SID'}),'factoryQuestionContinuationUnavailable');
           const [recovered,replayed]=await Promise.all([f.service.recover(human,f.recovery),f.service.recover(human,f.recovery)]);
           assert.equal(recovered.continuationRunId,replayed.continuationRunId);
-          assert.equal((await pool.query('SELECT count(*)::int n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,3);
+          const attempts = await pool.query('SELECT thread_id FROM agent_runs WHERE "issueId"=$1', [f.issueId]);
+          assert.equal(attempts.rowCount, 3);
+          assert.ok(attempts.rows.every(row => row.thread_id && row.thread_id === attempts.rows[0].thread_id));
           assert.deepEqual((await pool.query('SELECT answer,"answerFingerprint",result,"originRunId","originSessionId" FROM factory_questions WHERE id=$1',[f.q.id])).rows[0],before);
           assert.equal((await f.service.answer(human,f.answer)).continuationRunId,f.first.continuationRunId);
           const claimed=await f.service.claimContinuation(userId,f.childDevice,recovered.continuationRunId,new Date(Date.now()+60000).toISOString());
@@ -554,12 +565,13 @@ test(
           assert.equal(claimed.continuesRunId,result.continuationRunId);assert.equal(claimed.resumeSessionId,f.q.originSessionId);
           assert.equal((await f.service.answer(human,f.answer)).continuationRunId,f.first.continuationRunId);
         });
-        for(const drift of ['qrevision','taskrevision','expectedRun','sid','definition','account','maintenance','active','owner','actor','cancelled','revoked','expired','custody','scope','binding','originscope','consumer','stopped','sandboxMarker']) await t.test('recovery '+drift+' drift rejects atomically',async()=>{
+        for(const drift of ['qrevision','taskrevision','expectedRun','sid','definition','account','maintenance','active','owner','actor','cancelled','revoked','expired','custody','scope','binding','originscope','consumer','stopped','sandboxMarker','unbound']) await t.test('recovery '+drift+' drift rejects atomically',async()=>{
           let maintenanceCalls=0;
           const f=await failedContinuation(async()=>{maintenanceCalls++;}),request=structuredClone(f.recovery);
           if(drift==='qrevision')request.reference.questionRevision++;
           if(drift==='taskrevision')request.reference.binding.revision++;
           if(drift==='expectedRun')request.expectedFailedRunId=randomUUID();
+          if(drift==='unbound')await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1',[f.first.continuationRunId]);
           if(drift==='sid')await pool.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1',[f.first.continuationRunId,'wrong-session']);
           if(drift==='definition')await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{definitionDigest}','"changed"') WHERE id=$1`,[f.first.continuationRunId]);
           if(drift==='account')await pool.query('UPDATE byos_connections SET epoch=epoch+1 WHERE id=$1',[f.connectionId]);
@@ -661,10 +673,11 @@ test(
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,2);
           assert.equal((await pool.query('SELECT state,"sandboxId" FROM thread_machines WHERE "runId"=$1',[first.continuationRunId])).rows[0].sandboxId,f.sandboxId);
         });
-        for(const drift of ['workspace','bot','repo','device','model','account','maintenance','owner','deleted']) await t.test(drift+' drift rejects without moving original VM',async()=>{
+        for(const drift of ['workspace','bot','repo','device','model','account','maintenance','owner','deleted','unbound']) await t.test(drift+' drift rejects without moving original VM',async()=>{
           const f=await cloudFixture();
           if(drift==='workspace')await pool.query('UPDATE thread_machines SET "workspaceId"=$2 WHERE "runId"=$1',[f.runId,randomUUID()]);
           if(drift==='deleted')await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1',[f.runId]);
+          if(drift==='unbound')await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1',[f.runId]);
           if(drift==='bot')await pool.query('UPDATE thread_machines SET "botId"=NULL WHERE "runId"=$1',[f.runId]);
           if(drift==='repo')await pool.query('UPDATE thread_machines SET "repoId"=$2 WHERE "runId"=$1',[f.runId,repoId]);
           if(drift==='device')await pool.query('UPDATE thread_machines SET "deviceId"=$2 WHERE "runId"=$1',[f.runId,deviceId]);

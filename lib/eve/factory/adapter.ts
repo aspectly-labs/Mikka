@@ -4,6 +4,8 @@ import type { Pool } from 'pg'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../../db/schema'
+import { runListChanged } from '../../live/lists'
+import { runChanged } from '../../live/panels'
 import { admitWorkThread } from '../../threads/store'
 import { FactoryError, type FactoryStage } from '../../factory/contract'
 import { defaultFactoryDispatchAdapters, type FactoryDispatchAdapters, type FactoryQueue } from '../../factory/dispatch'
@@ -88,16 +90,12 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   if (!issue || !task.botId) eveFactoryRefusal('eveFactoryRouteMismatch')
   const actor: Actor = { userId, workspaceId: issue.workspaceId }
   const target = await cloudTaskTarget(tx, actor, { botId: task.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId })
-  if (!target) eveFactoryRefusal('eveFactoryComputeUnavailable')
-  const { rows: [repo] } = await tx.query<{ repoPath: string; remoteUrl: string | null; baseBranch: string | null }>(
-    `SELECT "repoPath","remoteUrl","baseBranch" FROM device_repos WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3 FOR SHARE`,
-    [input.deviceRepoId, userId, target.deviceId])
-  if (!repo?.remoteUrl || !repo.repoPath.startsWith('v2/github.com/')) eveFactoryRefusal('eveFactoryComputeUnavailable')
+  if (!target?.remoteUrl || !target.repoPath.startsWith('v2/github.com/')) eveFactoryRefusal('eveFactoryComputeUnavailable')
   // Project/Repository policy admission is the same as a native cloud run:
   // restricted workspaces, project bindings and Environment eligibility are
   // frozen into the snapshot the task-machine grant later demands.
   const projectExecution = await (await import('../../project-resources/store')).withProjectExecution(
-    { userId, botId: task.botId, workspaceId: actor.workspaceId, issueId: task.issueId, repositoryKey: repo.repoPath, baseBranch: repo.baseBranch, runtime: 'cloud', harness: target.harness },
+    { userId, botId: task.botId, workspaceId: actor.workspaceId, issueId: task.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness },
     snapshot => Promise.resolve(snapshot),
   )
 
@@ -121,14 +119,14 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   // The implementer's task branch is admitted through the ordinary
   // publication machinery before the prompt names it: push goes through the
   // same run_publications/GitHub path, never through Eve.
-  const baseBranch = repo.baseBranch
+  const baseBranch = target.baseBranch
   const push = role === 'implementer' ? await (await import('../../computer/cloud-push')).admitCloudPush(tx, {
     userId, issueId: task.issueId, agentId: input.agentId, deviceId: target.deviceId,
     deviceRepoId: input.deviceRepoId, baseBranch, workspaceId: actor.workspaceId, now: new Date(),
   }) : null
   if (role === 'implementer' && !push) eveFactoryRefusal('eveFactoryComputeUnavailable')
   const instructions = eveFactoryRoleInstructions(role, {
-    repository: repo.remoteUrl,
+    repository: target.remoteUrl,
     branch: push?.publication.branch ?? null,
     baseBranch: push?.publication.baseBranch ?? baseBranch,
   })
@@ -152,7 +150,7 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   })
   const inserted = await db.insert(agentRuns).values({
     id: runId, userId, issueId: task.issueId, agentId: input.agentId, deviceId: target.deviceId,
-    deviceRepoId: input.deviceRepoId, status: 'queued', kind: eveRoleKind[role], threadId,
+    deviceRepoId: input.deviceRepoId, status: 'queued', kind: eveRoleKind[role], threadId, continuesRunId: context.previousRunId,
     baseBranch: push?.publication.baseBranch ?? baseBranch ?? 'main', prompt, botId: runBotId,
     agentDefinition: sql`${JSON.stringify(placeholder)}::jsonb`, promptTaskStart: 0, promptTaskLength: taskLength,
     workspaceId: actor.workspaceId, origin: 'factory',
@@ -171,6 +169,10 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
      VALUES ($1,$2,$3,$4,$5,$6,'starting',$7,$8,$9) ON CONFLICT DO NOTHING`,
     [runId, actor.workspaceId, userId, runBotId, hostedSnapshot, randomUUID(), task.issueId, target.deviceId, input.deviceRepoId],
   )
+  if (context.previousRunId) {
+    await runListChanged(tx, runId)
+    await runChanged(tx, runId)
+  }
   return { runId }
 }
 

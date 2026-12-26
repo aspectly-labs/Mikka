@@ -16,6 +16,7 @@ import { readRuntimeSettings } from '@/lib/settings/runtime'
 import { PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/github/run-pull-request'
 import { eveEventSubscriptionsEnabled } from './eve/integration-events'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
+import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
 import { withProjectResourceLease } from './project-resources/store'
@@ -38,7 +39,6 @@ type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Run = typeof agentRuns.$inferSelect
 type Publication = typeof runPublications.$inferSelect
 
-const LIVE = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing']
 const TERMINAL_PUBLICATIONS = ['published', 'blocked', 'skipped']
 
 export function reportOf(run: Run): RunReport | null {
@@ -46,42 +46,41 @@ export function reportOf(run: Run): RunReport | null {
   return parsed.success ? parsed.data : null
 }
 
-/** Preserve concurrent task edits; result, history and inbox commit together. */
+/** Both completion and publication lock this task before the execution row. */
 export async function finishResult(
   tx: Transaction,
   run: Run,
+  task: typeof issues.$inferSelect | undefined,
   publication?: { pullRequest?: PublishedPullRequest | null; errorCode?: PublicationErrorCode | null; branch?: string | null },
   attachPullRequest = true,
   expectedScopeVersion?: number | null,
 ) {
   const report = reportOf(run)
   let review: { id: string; scopeVersion: number } | null = null
-  if (run.issueId) {
-    const [task] = await tx.select().from(issues).where(eq(issues.id, run.issueId)).for('update')
-    const accessible = task && (expectedScopeVersion === undefined || task.scopeVersion === expectedScopeVersion) && await mayCompleteIssue(task, run.userId, run.workspaceId)
-    if (task && accessible && !readIssueMetadata(task.content).deletedAt) {
+  const accessible = task && (expectedScopeVersion === undefined || task.scopeVersion === expectedScopeVersion) && await mayCompleteIssue(task, run.userId, run.workspaceId)
+  if (run.issueId && !accessible && attachPullRequest && publication?.pullRequest) throw new PublicationError('issue_unavailable')
+  const pr = publication?.pullRequest ? pullRequestSchema.parse(publication.pullRequest) : null
+  if (task && accessible) {
+    let content = task.content
+    if (pr && attachPullRequest) {
       const metadata = readIssueMetadata(task.content)
-      const pr = attachPullRequest && publication?.pullRequest ? pullRequestSchema.parse(publication.pullRequest) : null
-      let content = task.content
-      if (pr) {
-        const found = metadata.pullRequests.some(existing => existing.url.replace(/\/$/, '') === pr.url)
-        // A PR opened: the conversation is named again from what it delivered, while its title is a generated one.
-        if (!found) scheduleThreadTitle(tx, run.id, run.userId, 'pull_opened')
-        if (!found && metadata.pullRequests.length >= 10) throw new PublicationError('pull_request_limit')
-        const pullRequests = found ? metadata.pullRequests.map(existing => existing.url.replace(/\/$/, '') === pr.url ? pr : existing) : [...metadata.pullRequests, pr]
-        content = withIssueMetadata(task.content, { ...metadata, pullRequests })
-      }
-      // 评审中 only as a step forward (never from 已完成, 已取消 or 重复), and never over a status the person set after
-      // this run was asked for (lib/task-status-advance.ts).
-      const reaches = !report?.awaitingCi && run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
-      const status = reaches && !(await tx.execute<{ changed: boolean }>(sql`SELECT ${personChangedStatusSince(task.id, run.createdAt)} AS changed`)).rows[0]?.changed ? 'review' : task.status
-      if (status !== task.status || JSON.stringify(content) !== JSON.stringify(task.content)) {
-        const [saved] = await tx.update(issues).set({ content, status, revision: task.revision + 1, updatedAt: new Date() }).where(eq(issues.id, task.id)).returning()
-        await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: saved.id, userId: saved.userId, revision: saved.revision, title: saved.title, content: saved.content, status: saved.status, priority: saved.priority, ...systemActor('run-result') })
-        await issueListChanged(tx, saved.id)
-        if (saved.status === 'review') review = { id: saved.id, scopeVersion: saved.scopeVersion }
-      }
-    } else if (attachPullRequest && publication?.pullRequest) throw new PublicationError('issue_unavailable')
+      const found = metadata.pullRequests.some(existing => existing.url.replace(/\/$/, '') === pr.url)
+      // A PR opened: the conversation is named again from what it delivered, while its title is a generated one.
+      if (!found) scheduleThreadTitle(tx, run.id, run.userId, 'pull_opened')
+      if (!found && metadata.pullRequests.length >= 10) throw new PublicationError('pull_request_limit')
+      const pullRequests = found ? metadata.pullRequests.map(existing => existing.url.replace(/\/$/, '') === pr.url ? pr : existing) : [...metadata.pullRequests, pr]
+      content = withIssueMetadata(task.content, { ...metadata, pullRequests })
+    }
+    // 评审中 only as a step forward (never from 已完成, 已取消 or 重复), and never over a status the person set after
+    // this run was asked for (lib/task-status-advance.ts).
+    const reaches = !report?.awaitingCi && run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
+    const status = reaches && !(await tx.execute<{ changed: boolean }>(sql`SELECT ${personChangedStatusSince(task.id, run.createdAt)} AS changed`)).rows[0]?.changed ? 'review' : task.status
+    if (status !== task.status || (content !== task.content && JSON.stringify(content) !== JSON.stringify(task.content))) {
+      const [saved] = await tx.update(issues).set({ content, status, revision: task.revision + 1, updatedAt: new Date() }).where(eq(issues.id, task.id)).returning()
+      await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: saved.id, userId: saved.userId, revision: saved.revision, title: saved.title, content: saved.content, status: saved.status, priority: saved.priority, ...systemActor('run-result') })
+      await issueListChanged(tx, saved.id)
+      if (saved.status === 'review') review = { id: saved.id, scopeVersion: saved.scopeVersion }
+    }
   }
   // A used-up quota has its own event (lib/run-quota.ts): switched to a key, or paused.
   if (run.stopReason !== 'quota_exhausted' && run.stopReason !== 'provider_failure') {
@@ -89,7 +88,7 @@ export async function finishResult(
       ...run,
       stopReason: run.stopReason ?? 'error',
       report,
-      publication: publication?.pullRequest ? { ...publication, pullRequest: pullRequestSchema.parse(publication.pullRequest) } : publication,
+      publication: pr ? { ...publication, pullRequest: pr } : publication,
     }))
   }
   return review
@@ -273,7 +272,7 @@ async function runCompletionInTransaction(
   if (run.agentDefinition?.codexGoal && deviceGoalClaim && (run.deviceTokenId !== deviceGoalClaim.tokenId ||
     deviceGoalClaim.scopeWorkspaceId && run.workspaceId !== deviceGoalClaim.scopeWorkspaceId)) return null
   // A run paused on its quota has completed already; a replay does not end it again.
-  const firstCompletion = LIVE.includes(run.status) && !(run.status === 'paused' && run.pauseReason === 'quota_exhausted')
+  const firstCompletion = UNFINISHED_RUN_STATUSES.some(status => status === run.status) && !(run.status === 'paused' && run.pauseReason === 'quota_exhausted')
   if (firstCompletion && run.agentDefinition?.codexGoal && deviceGoalClaim &&
     (!run.leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now() ||
       run.stopRequestedAt && completion.stopReason !== 'cancelled' && completion.stopReason !== 'device_lost')) return null
@@ -302,14 +301,14 @@ async function runCompletionInTransaction(
   const providerRunId = run.stopReason === 'provider_failure' ? run.id : undefined
   // A lease-expired/explicitly stopped run cannot be resurrected by a late completion.
   if (!publication) {
-    const review = firstCompletion ? await finishResult(tx, run) : null
+    const review = firstCompletion ? await finishResult(tx, run, issue) : null
     return { userId, issueId: run.issueId, publicationPending: false, review, quotaCloud, providerRunId }
   }
   if (publication.status === 'assigned') {
     const autoOpen = eveEventSubscriptionsEnabled() || !run.workspaceId || (await readRuntimeSettings(tx, ['prAutoOpen'], { userId, workspaceId: run.workspaceId })).prAutoOpen.value
     const gate = publicationGate({ autoOpen, stopReason: run.stopReason, kind: run.kind, report: reportOf(run), assignment: publication })
     await tx.update(runPublications).set({ status: gate.state, errorCode: gate.state === 'blocked' ? gate.error : null, updatedAt: new Date() }).where(eq(runPublications.runId, runId))
-    const review = gate.state !== 'pending' ? await finishResult(tx, run, { errorCode: gate.state === 'blocked' ? gate.error : null, branch: publication.branch }, true, publication.scopeVersion) : null
+    const review = gate.state !== 'pending' ? await finishResult(tx, run, issue, { errorCode: gate.state === 'blocked' ? gate.error : null, branch: publication.branch }, true, publication.scopeVersion) : null
     return { userId, issueId: run.issueId, publicationPending: gate.state === 'pending', review, quotaCloud, providerRunId }
   }
   return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, providerRunId }

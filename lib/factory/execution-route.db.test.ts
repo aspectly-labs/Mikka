@@ -84,7 +84,7 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     const execution = view.executions[0]
     assert.equal(execution.attemptId, task.attemptId)
     assert.equal(execution.runId, result.runId)
-    assert.equal(execution.threadId, result.runId, 'a single-run chain roots at itself')
+    assert.equal(execution.threadId, null, 'an unbound run is not work')
     assert.equal(execution.persistentThreadId, null)
     const workspaceId = (await pool.query('SELECT "workspaceId" FROM issues WHERE id=$1', [task.issueId])).rows[0].workspaceId
     const thread = await createThread(drizzle(pool), { workspaceId, ownerId: 'owner', issueId: task.issueId })

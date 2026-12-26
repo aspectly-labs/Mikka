@@ -1,31 +1,11 @@
 import { readCompactRunFailure, type CompactRunFailure } from './run-failure-view'
 import { runIsActive, runSummaryView } from './issue-run-conversation'
-import type { TaskStateRun } from './task-state'
-import type { FactoryStage } from './factory/contract'
-import type { RunFailure } from '@mikka/protocol/run-failure'
+import type { RunChain } from './threads/read'
 import { BUILTIN_AGENT_PROFILE_ID } from './factory/agent-profile-reference'
 import { resolveProfileMark, type ProfileMarkValue } from './factory/agent-profile-mark'
 import { threadTitle } from './short-title'
 
-interface ThreadRunAttempt {
-  pauseReason?: TaskStateRun['pauseReason']
-  failureDetails?: RunFailure | CompactRunFailure | null
-  runId: string
-  attempt: number
-  status: string
-  outcome?: string | null
-  stage?: FactoryStage | null
-  stopRequestedAt: Date | null
-  createdAt: Date
-  finishedAt: Date | null
-}
-
-interface ThreadRunChain {
-  threadId?: string
-  rootRunId: string
-  latestRunId: string
-  attempts: ThreadRunAttempt[]
-}
+type ThreadRunAttempt = RunChain['attempts'][number]
 
 /**
  * A thread is one agent run on an issue, and its content is its owner's alone (R-62):
@@ -99,15 +79,13 @@ interface IssueThreadAttempt {
 
 export type ThreadQuestion = 'waiting' | 'resuming' | null
 
-/** Attach the run's resolved chain; without one the thread is a one-attempt chain. */
-export function withRunChain(thread: IssueThread, chain: ThreadRunChain | null | undefined): IssueThread {
-  if (!chain) return thread
+export function withRunChain(thread: IssueThread, chain: RunChain): IssueThread {
   const attempts = chain.attempts.map(attempt => ({ ...(attempt.pauseReason ? { pauseReason: attempt.pauseReason } : {}), ...(attempt.failureDetails ? { failureDetails: readCompactRunFailure(attempt.failureDetails) } : {}), ...(attempt.stage ? { stage: attempt.stage } : {}), runId: attempt.runId, attempt: attempt.attempt, status: attempt.status, outcome: attempt.outcome ?? null,
     stopping: runIsActive(attempt.status) && !!attempt.stopRequestedAt, createdAt: attempt.createdAt, finishedAt: attempt.finishedAt }))
   const latest = attempts.find(attempt => attempt.runId === chain.latestRunId)
   return {
     ...thread, rootRunId: chain.rootRunId, latestRunId: chain.latestRunId, attempts, failureDetails: readCompactRunFailure(latest?.failureDetails),
-    ...(thread.ownedByCurrentUser && chain.threadId ? { threadId: chain.threadId } : {}),
+    ...(thread.ownedByCurrentUser ? { threadId: chain.threadId } : {}),
     continuation: latest && latest.runId !== thread.id ? { ...(latest.pauseReason ? { pauseReason: latest.pauseReason } : {}), id: latest.runId, status: latest.status, outcome: latest.outcome ?? null, stopping: latest.stopping } : null,
   }
 }
@@ -236,6 +214,12 @@ export const isThreadRun = (thread: { kind?: string; threadRelation?: string | n
   thread.threadRelation !== 'side' &&
   thread.threadRelation !== 'subagent' &&
   (!thread.kind || thread.kind === 'implement' || thread.kind === 'plan')
+
+export function isReadOnlyForHuman(run: {
+  kind?: string | null; threadRelation?: string | null; independentCheck?: boolean; subagent?: boolean
+}) {
+  return Boolean(run.independentCheck || run.subagent || run.threadRelation === 'subagent' || (run.kind && !isThreadRun({ kind: run.kind })))
+}
 
 /** Pick the newest authorized conversation, including continuations of older roots. */
 export function latestConversationRun(runs: readonly { runId: string; kind?: string; threadRelation?: string | null; createdAt: Date | string }[]): string | null {

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import test from 'node:test'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import type { CancelledAutomationRun } from './automation-view'
-import { dbUrl, seedAgent, seedBot, seedProject, seedProjectTasks, seedRun, seedTeam, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBot, seedProject, seedProjectTasks, seedRun, seedTeam, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import type { Command, Definition, GitHubEventTrigger } from './contract'
 import type { WebhookBatch, WebhookBatchClosure } from './automation-view'
 
@@ -670,7 +671,10 @@ test('dispatch_task automations run as their creator through the existing create
     await seedProjectTasks(fixture, projectId, [taskId])
     await fixture.query(`UPDATE resource_access_policies SET "parentKind"='project',"parentId"=$1 WHERE kind='task' AND id=$2`, [projectId, taskId])
     const agentId = await seedAgent(fixture, owner)
-    const run = await seedRun(fixture, { userId: owner, workspaceId: workspace.id, issueId: taskId, agentId, status: 'running' })
+    const { createThread } = await import('../threads/store')
+    const { id: threadId } = await createThread(drizzle(fixture), { ownerId: owner, workspaceId: workspace.id, issueId: taskId })
+    const work = { userId: owner, workspaceId: workspace.id, issueId: taskId, agentId, threadId }
+    const run = await seedRun(fixture, { ...work, status: 'running' })
 
     const second = await runNow(schedule)
     await tick()
@@ -678,8 +682,7 @@ test('dispatch_task automations run as their creator through the existing create
     // The first accepted occurrence stays anchored even if a later turn now
     // leads the same thread. The old receipt, not a second message, wins.
     await fixture.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [run])
-    const next = await seedRun(fixture, { userId: owner, workspaceId: workspace.id, issueId: taskId, agentId, status: 'running' })
-    await fixture.query('UPDATE agent_runs SET "continuesRunId"=$1 WHERE id=$2', [run, next])
+    const next = await seedRun(fixture, { ...work, status: 'running', continuesRunId: run })
     const replay = await runtime.automationSeams.dispatch!({ ownerId: owner, workspaceId: workspace.id, scheduleId: schedule.id,
       occurrenceId: second.occurrence.id, single: true, task: selected.task })
     assert.equal(replay.runId, run)
@@ -709,10 +712,10 @@ test('dispatch_task automations run as their creator through the existing create
     const second = await runNow(standing)
     await tick()
     assert.deepEqual(await occurrence(second.occurrence.id).then(run => [run.status, run.error]), ['pending', 'scheduleStandingTaskNotStarted'], 'until the Bot starts the task, a later run waits; it never makes a second task')
-    const agent = randomUUID(), run = randomUUID()
-    await fixture.query(`INSERT INTO agents(id,"userId",name,harness) VALUES ($1,$2,'Coding','codex')`, [agent, owner])
-    await fixture.query(`INSERT INTO agent_runs(id,"userId","workspaceId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength",title,"titleSource")
-      VALUES ($1,$2,$3,$4,$5,'running','Fix main CI',0,11,'Fix main CI','manual')`, [run, owner, workspace.id, taskId, agent])
+    const run = await seedWorkRun(fixture, {
+      userId: owner, workspaceId: workspace.id, issueId: taskId, agentId: await seedAgent(fixture, owner), status: 'running',
+      prompt: 'Fix main CI', promptTaskStart: 0, promptTaskLength: 11, title: 'Fix main CI', titleSource: 'manual',
+    })
     await fixture.query(`UPDATE schedule_occurrences SET next_retry_at=now() WHERE id=$1`, [second.occurrence.id])
     await tick()
     const added = await occurrence(second.occurrence.id)
@@ -768,11 +771,11 @@ test('dispatch_task automations run as their creator through the existing create
     const { occurrence: first } = await runNow(issue)
     await tick()
     const taskId = (await occurrence(first.id)).result!.id
-    const agent = randomUUID(), thread = randomUUID()
-    await fixture.query(`INSERT INTO agents(id,"userId",name,harness) VALUES ($1,$2,'Thread agent','codex')`, [agent, owner])
-    await fixture.query(`INSERT INTO agent_runs(id,"userId","workspaceId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength",title,"titleSource")
-      VALUES ($1,$2,$3,$4,$5,'running','Fix main CI',0,11,'Fix main CI','manual')`, [thread, owner, workspace.id, taskId, agent])
-    const existing: Definition = { ...definition(builder), eachRun: 'existing_thread', singleThreadId: thread }
+    const rootRunId = await seedWorkRun(fixture, {
+      userId: owner, workspaceId: workspace.id, issueId: taskId, agentId: await seedAgent(fixture, owner), status: 'running',
+      prompt: 'Fix main CI', promptTaskStart: 0, promptTaskLength: 11, title: 'Fix main CI', titleSource: 'manual',
+    })
+    const existing: Definition = { ...definition(builder), eachRun: 'existing_thread', singleThreadId: rootRunId }
     await assert.rejects(page(member, memberChat, { action: 'create', requestId: randomUUID(), definition: { ...existing, task: { ...existing.task, botId: null } as Definition['task'] } }), /scheduleThreadUnavailable/)
     const { schedule } = await create(existing)
     const { occurrence: started } = await runNow(schedule)
@@ -789,7 +792,7 @@ test('dispatch_task automations run as their creator through the existing create
     const run = await occurrence(started.id)
     assert.equal(run.status, 'succeeded')
     assert.deepEqual([run.result!.id, (run.result as { continued?: boolean }).continued], [taskId, true])
-    assert.equal(Number((await fixture.query('SELECT count(*) FROM run_messages WHERE "runId"=$1', [thread])).rows[0].count), 1)
+    assert.equal(Number((await fixture.query('SELECT count(*) FROM run_messages WHERE "runId"=$1', [rootRunId])).rows[0].count), 1)
   })
 
   await t.test('Duplicate to: a copy as the person in this or another workspace, checked there; what it cannot use is cleared', async () => {

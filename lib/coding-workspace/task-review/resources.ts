@@ -61,7 +61,7 @@ export async function readTaskReviewResources(input: TaskReviewHttpInput): Promi
     const threadId = await readExecutionThreadId(tx, { ownerId, workspaceId, runId })
     const body: ReviewResources = { taskId: input.taskId,
       workspace: { runId, repoId, workspaceId },
-      run: { id: runId, threadId: threadId ?? runId, status: scope.status },
+      run: threadId ? { id: runId, threadId, status: scope.status } : null,
       previewUrl: selected ? await previewForRun(tx, { taskId: input.taskId, ownerId, runId, repositoryKey }) : null,
       interactiveTerminalAvailable, live: { workspaceId },
     }

@@ -368,7 +368,6 @@ test('run result publication commits one owner-scoped result through retries and
     })
 
     await t.test('device completion and server terminal transitions persist diagnostics under their existing fences', async () => {
-      const { completeRunForDevice } = await import('../lib/run-completion')
       const { failRunForDaemonUpgrade } = await import('../lib/run-leases')
       const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
       const { RouteRequest } = await import('../lib/server-runtime/server')
@@ -383,12 +382,15 @@ test('run result publication commits one owner-scoped result through retries and
       }
       const f = await fixture()
       const stranger = await fixture()
-      assert.equal(await completeRunForDevice(stranger.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'timeout' }), null)
-      assert.ok(await completeRunForDevice(f.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'timeout' }))
+      assert.equal(await persistRunCompletion(stranger.userId, f.runId, { stopReason: 'timeout' }, f.deviceId), null)
+      assert.equal(await persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' }, stranger.deviceId), null)
+      assert.ok(await persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' }, f.deviceId))
       const first = (await pool.query('select "failureDetails" from agent_runs where id=$1', [f.runId])).rows[0].failureDetails
       assert.equal(first.code, 'run_timeout')
       assert.equal(first.runId, f.runId)
-      assert.equal(await completeRunForDevice(f.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'error' }), null)
+      const replay = await persistRunCompletion(f.userId, f.runId, { stopReason: 'error' }, f.deviceId)
+      assert.ok(replay && !replay.review && !replay.publicationPending)
+      assert.equal((await counts(f)).events, 1)
       assert.deepEqual((await pool.query('select "failureDetails" from agent_runs where id=$1', [f.runId])).rows[0].failureDetails, first)
       const queued = await fixture()
       await pool.query("update agent_runs set status='queued' where id=$1", [queued.runId])
@@ -859,12 +861,11 @@ test('run result publication commits one owner-scoped result through retries and
     })
 
     await t.test('a soft-deleted unfinished run stays unfinished so restore can bring the original attempt back', async () => {
-      const { completeRunForDevice } = await import('../lib/run-completion')
       const f = await fixture({ approved: true })
       await prepareRunPublication(assignment(f), f.remoteUrl)
       await pool.query('UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL WHERE id=$1', [f.runId, f.userId])
       assert.equal(await persistRunCompletion(f.userId, f.runId, completion(f)), null)
-      assert.equal(await completeRunForDevice(f.userId, { id: f.runId, issueId: f.issueId }, { stopReason: 'timeout' }), null)
+      assert.equal(await persistRunCompletion(f.userId, f.runId, { stopReason: 'timeout' }, f.deviceId), null)
       const row = (await pool.query('SELECT status,report,"finishedAt","deletedAt" FROM agent_runs WHERE id=$1', [f.runId])).rows[0]
       assert.equal(row.status, 'running')
       assert.equal(row.report, null)
@@ -1040,8 +1041,7 @@ test('run result publication commits one owner-scoped result through retries and
       const input = { issueId: f.issueId, agentId: f.agentId, repo: f.remoteUrl, model: 'fixture-model' }
       const eventId = randomUUID()
       const coordinator = await (await import('../lib/coordinator/coordinator-bot')).chatBotId(f.userId, null, f.workspaceId)
-      await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId",payload,"deliveredAt") values ($1,$2,$6,\'user_message\',$5,$3,$4,now())', [eventId, f.userId, f.issueId, JSON.stringify({ text: 'Synthetic owner task; no provider invocation', taskDestination: { kind: 'device', deviceId: f.deviceId } }), 'admission:' + eventId, coordinator])
-      const before = Number((await pool.query('select count(*) as n from agent_runs where "userId"=$1', [f.userId])).rows[0].n)
+      await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId",payload,"deliveredAt") values ($1,$2,$6,\'user_message\',$5,$3,$4,now())', [eventId, f.userId, f.issueId, JSON.stringify({ text: 'Synthetic owner task; no provider invocation', taskCommand: { run: { pin: true } }, taskDestination: { kind: 'device', deviceId: f.deviceId } }), 'admission:' + eventId, coordinator])
       const admitted = await Promise.all([queueRun(f.userId, input, coordinator, undefined, eventId), queueRun(f.userId, input, coordinator, undefined, eventId)])
       assert.equal(admitted[0].runId, admitted[1].runId, 'host replay cannot enqueue a second execution')
       const runId = admitted[0].runId
@@ -1051,7 +1051,8 @@ test('run result publication commits one owner-scoped result through retries and
       assert.equal(accepted.agentDefinition.repositoryAdmission.requestEventId, eventId)
       assert.equal(accepted.agentDefinition.repositoryAdmission.deviceId, f.deviceId)
       assert.equal(accepted.agentDefinition.repositoryAdmission.targetBranch, f.branch)
-      assert.equal(Number((await pool.query('select count(*) as n from agent_runs where "userId"=$1', [f.userId])).rows[0].n), before + 1)
+      const runs = await pool.query('select id, "conversationPinnedAt" is not null as pinned from agent_runs where "userId"=$1 order by id=$2', [f.userId, runId])
+      assert.deepEqual(runs.rows, [{ id: f.runId, pinned: false }, { id: runId, pinned: true }])
       assert.equal(Number((await pool.query('select count(*) as n from pending_actions where "userId"=$1', [f.userId])).rows[0].n), 0, 'no approval card')
       assert.equal(Number((await pool.query('select count(*) as n from github_repository_installations where "userId"=$1', [f.userId])).rows[0].n), 0, 'no push grant is checked or recorded')
       await sendOwnedRunMessage(db, f.userId, { runId, text: 'Accepted' })

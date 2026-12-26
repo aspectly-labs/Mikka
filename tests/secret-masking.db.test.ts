@@ -5,7 +5,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import test from 'node:test'
-import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBot, seedIssue, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 
 test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
@@ -52,7 +52,8 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
   const claimTokenId = (await pool.query(`insert into device_tokens (id,"userId","tokenHash","boundDeviceId","boundWorkspaceId","expiresAt") values (gen_random_uuid(),$1,$2,$3,$4,now()+interval '1 hour') returning id`, [admin, hashDeviceToken(token), device, ws.id])).rows[0].id as string
   const agent = (await pool.query(`insert into agents (id,"userId",harness,name) values (gen_random_uuid(),$1,'codex','a') returning id`, [admin])).rows[0].id as string
   // Output writes belong to a claimed live run, including its active lease.
-  const newRun = async () => (await pool.query(`insert into agent_runs (id,"agentId","userId","deviceId","workspaceId","deviceTokenId",status,"leaseExpiresAt") values (gen_random_uuid(),$1,$2,$3,$4,$5,'running',now()+interval '10 minutes') returning id`, [agent, admin, device, ws.id, claimTokenId])).rows[0].id as string
+  const newRun = (issueId?: string) => seedWorkRun(pool, { userId: admin, workspaceId: ws.id, agentId: agent, issueId,
+    deviceId: device, deviceTokenId: claimTokenId, status: 'running', leaseExpiresAt: new Date(Date.now() + 600_000) })
   const call = (method: string, path: string, body: unknown) => new Request(`http://localhost${path}`, { method, headers: { authorization: `Bearer ${token}`, 'x-mikka-device-session': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) })
   await t.test('claimed subscription turns persist once, with no Mikka charge', async () => {
     const { POST } = await import('../app/v1/runs/[runId]/events/route')
@@ -61,6 +62,9 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
       assert.equal(response.status, 200)
     }
     const [runId, otherRunId] = await Promise.all([newRun(), newRun()])
+    const threadFor = async (id: string) => (await pool.query<{ thread_id: string }>('SELECT thread_id FROM agent_runs WHERE id=$1', [id])).rows[0]!.thread_id
+    const [threadId, otherThreadId] = await Promise.all([threadFor(runId), threadFor(otherRunId)])
+    assert.notEqual(threadId, otherThreadId)
     const [connection, binding, messageId, nextMessageId] = Array.from({ length: 4 }, () => randomUUID())
     await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject")
       VALUES ($1,$2,$3,'codex','connected',1,$4,$5,'fixture')`, [connection, admin, ws.id, `fixture-${connection}`, 'a'.repeat(64)])
@@ -79,7 +83,7 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     const { rows } = await pool.query(`SELECT "usageRunId","usageThreadId","usageMessageId",model,"billingSource",
       "costMicroUsd","freeMicroUsd"::int AS free,"purchasedMicroUsd"::int AS purchased,"holdMicroUsd"::int AS held,
       "inputTokens"::int AS input,"outputTokens"::int AS output FROM hosted_usage WHERE "usageRunId"=ANY($1::uuid[]) ORDER BY id`, [[runId, otherRunId]])
-    const row = { usageRunId: runId, usageThreadId: runId, billingSource: 'subscription',
+    const row = { usageRunId: runId, usageThreadId: threadId, billingSource: 'subscription',
       costMicroUsd: null, free: 0, purchased: 0, held: 0 }
     assert.deepEqual(rows, [{ ...row, usageMessageId: messageId, model: 'gpt-6-luna', input: 23, output: 7 },
       { ...row, usageMessageId: nextMessageId, model: 'unknown', input: 9, output: 2 }])
@@ -94,7 +98,7 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     const { recordExternalModelUsage } = await import('../lib/model-gateway/ledger')
     const gatewayReceipt = randomUUID()
     await recordExternalModelUsage(db, { id: gatewayReceipt, workspaceId: ws.id, ownerId: admin, runId: otherRunId,
-      threadId: otherRunId, model: 'gpt-5', messageId, source: 'subscription', cost: null,
+      threadId: otherThreadId, model: 'gpt-5', messageId, source: 'subscription', cost: null,
       usage: { inputTokens: 23, outputTokens: 7, cacheReadTokens: null, cacheWriteTokens: null } })
     await send(otherRunId, 5, [usage(23, 7, 'gpt-5')])
     assert.deepEqual((await pool.query('SELECT id FROM hosted_usage WHERE "usageRunId"=$1', [otherRunId])).rows, [{ id: gatewayReceipt }])
@@ -212,11 +216,11 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
   })
 
   await t.test('an owner Goal pause reaches only the admitted device lease until it settles', async () => {
-    const runId = await newRun(), goalId = randomUUID(), sessionId = 'native-pause-fixture'
     const issueId = await seedIssue(pool, admin, ws.id, { registered: true })
+    const runId = await newRun(issueId), goalId = randomUUID(), sessionId = 'native-pause-fixture'
     const goal = { id: goalId, runId, objective: 'Verify and pause the fixture.', tokenBudget: 1_000 }
-    await pool.query(`UPDATE agent_runs SET "sessionId"=$2,"agentDefinition"=$3,"issueId"=$4 WHERE id=$1`,
-      [runId, sessionId, { harness: 'codex', codexGoal: goal }, issueId])
+    await pool.query(`UPDATE agent_runs SET "sessionId"=$2,"agentDefinition"=$3 WHERE id=$1`,
+      [runId, sessionId, { harness: 'codex', codexGoal: goal }])
     const { MIN_DAEMON_VERSION, CODEX_GOAL_HEADER } = await import('@mikka/protocol/device')
     const { POST } = await import('../app/v1/runs/[runId]/events/route')
     const { GET } = await import('../app/v1/devices/[deviceId]/commands/route')

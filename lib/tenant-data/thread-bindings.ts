@@ -1,8 +1,10 @@
 import { and, eq, inArray, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
+import type { Harness } from '@mikka/protocol/harness'
+import { isNativeThreadPlanHarness } from '@mikka/protocol/slash-commands'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts, issues, threads } from '../db/schema'
+import { agents, agentRuns, deviceRepos, factoryAttempts, issues, threads } from '../db/schema'
 
 /** A retired task can leave a run with a null issue. Only a thread with
  * its own standalone admission receipt can authorize task-free execution. */
@@ -48,10 +50,36 @@ export const machineOwnedRetrySql = dialect.sqlToQuery(machineOwnedRetry(sql.ide
 type Owner = { ownerId: string; workspaceId: string }
 type Query = { query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> }
 
-// Execution receipts and historical links are read on the caller's connection,
+// Execution receipts and work threads are read on the caller's connection,
 // including uncommitted bindings in a dispatch or billing transaction.
 function ownedRuns(owner: Owner) {
   return and(eq(agentRuns.userId, owner.ownerId), eq(agentRuns.workspaceId, owner.workspaceId))
+}
+
+/** Bind the active attempt and its root before resolving human controls. */
+export async function readHumanControlTarget(
+  db: Pick<typeof import('../db').db, 'execute'>, userId: string, runId: string, rootId: string, issueId?: string | null,
+) {
+  const { rows: [target] } = await db.execute<{
+    independentCheck: boolean; subagent: boolean; kind: string; threadRelation: string | null; repositoryAvailable: boolean
+    harness: Harness; issueId: string | null; stopRequestedAt: Date | null; status: string
+  }>(sql`SELECT EXISTS (
+    SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor')
+    ) AS "independentCheck", coalesce(r."threadRelation", root."threadRelation") AS "threadRelation",
+    coalesce(r."threadRelation"='subagent' OR root."threadRelation"='subagent',false) AS subagent,
+    coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,r."issueId",r."stopRequestedAt",r.status,
+    (d.id IS NOT NULL AND (nullif(d."remoteUrl",'') IS NOT NULL OR EXISTS (
+        SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."ownerId"=r."userId"
+        AND b."workspaceId"=r."workspaceId"
+      ))) AS "repositoryAvailable",
+    r.kind FROM ${agentRuns} r JOIN ${agents} a ON a.id=r."agentId" AND a."userId"=r."userId"
+    JOIN ${agentRuns} root ON root.id=${rootId} AND root."userId"=r."userId"
+      AND root."workspaceId" IS NOT DISTINCT FROM r."workspaceId" AND root."issueId" IS NOT DISTINCT FROM r."issueId"
+      AND root.thread_id IS NOT DISTINCT FROM r.thread_id
+    LEFT JOIN ${deviceRepos} d ON d.id=r."deviceRepoId" AND d."userId"=r."userId"
+    WHERE r.id=${runId} AND r."userId"=${userId}
+      ${issueId === undefined ? sql`` : sql`AND r."issueId" IS NOT DISTINCT FROM ${issueId}::uuid`}`)
+  return target && { ...target, planRepository: isNativeThreadPlanHarness(target.harness) && target.repositoryAvailable }
 }
 
 export async function executionBinding(q: Query, owner: Owner, runId: string) {
@@ -68,18 +96,17 @@ export async function billableExecution(q: Query, owner: Owner, runId: string) {
 
 export async function threadAnchor(q: Query, owner: Owner, reference: string) {
   const statement = dialect.sqlToQuery(sql`SELECT id FROM ${agentRuns}
-    WHERE ${ownedRuns(owner)} AND (id=${reference} OR thread_id=${reference})
+    WHERE ${ownedRuns(owner)} AND thread_id IS NOT NULL AND (id=${reference} OR thread_id=${reference})
     ORDER BY (id=${reference}) DESC, id LIMIT 1`)
   return (await q.query(statement.sql, statement.params)).rows[0]?.id
 }
 
-/** All attempts must still belong to this owner and tenant. A partial backfill
- * can leave nulls, but a second binding or a split history is ambiguous. */
+/** All attempts must still belong to this owner and tenant. Reject a split or incomplete binding. */
 export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[], reference: string) {
   const statement = dialect.sqlToQuery(sql`WITH binding AS (
-      SELECT min(thread_id::text)::uuid AS id FROM ${agentRuns}
-      WHERE id=ANY(${sql.param(ids)}::uuid[]) AND ${ownedRuns(owner)}
-      HAVING count(*)=${ids.length} AND count(DISTINCT thread_id)<=1
+      SELECT thread_id AS id FROM ${agentRuns}
+      WHERE id=ANY(${sql.param(ids)}::uuid[]) AND ${ownedRuns(owner)} AND thread_id IS NOT NULL
+      GROUP BY thread_id HAVING count(*)=${ids.length}
     )
     SELECT binding.id FROM binding WHERE NOT EXISTS (
       SELECT 1 FROM ${agentRuns} WHERE ${ownedRuns(owner)}

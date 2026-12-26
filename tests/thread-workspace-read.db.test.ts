@@ -3,7 +3,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { createThread } from '../lib/threads/store'
+import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
 test('thread workspace read', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -18,8 +20,10 @@ test('thread workspace read', { skip: !dbUrl }, async t => {
   const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const agent = await seedAgent(pool, owner, 'claude_code')
   const issue = await seedIssue(pool, owner, workspace.id)
-  const root = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
-  const next = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue, status: 'running' })
+  const { id: threadId } = await createThread(drizzle(pool), { ownerId: owner, workspaceId: workspace.id, issueId: issue })
+  const work = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue, threadId }
+  const root = await seedRun(pool, work)
+  const next = await seedRun(pool, { ...work, status: 'running' })
   await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'1 second\' WHERE id=$1', [next, root])
 
   // The live run is in an E2B sandbox, in a GitHub checkout, admitted with an Environment whose setup installs packages.
@@ -54,16 +58,16 @@ test('thread workspace read', { skip: !dbUrl }, async t => {
   await pool.query(`INSERT INTO devices (id,"ownerId",name,platform) VALUES ($1,$2,'MacBook','darwin')`, [laptop, owner])
   const local = randomUUID()
   await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/Users/owner/private-checkout')`, [local, laptop, owner])
-  const solo = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
+  const solo = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
   await pool.query('UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3 WHERE id=$1', [solo, laptop, local])
 
   const teammateAgent = await seedAgent(pool, teammate)
-  const foreign = await seedRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: workspace.id })
+  const foreign = await seedWorkRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: workspace.id })
 
   await t.test('the owner reads the checkout, machine, Environment and uploads of the chain', async () => {
     const read = await readThreadWorkspace(pool, { ownerId: owner, workspaceId: workspace.id, runId: root })
     assert.ok(read)
-    assert.equal(read.threadId, root)
+    assert.equal(read.threadId, threadId)
     assert.equal(read.liveRunId, next)
     assert.deepEqual(read.checkout, { runId: next, repoId: repo, key: 'v2/github.com/acme/widgets', name: 'acme/widgets' })
     assert.deepEqual(read.machine, { kind: 'cloud', state: 'running', size: null, name: null, startedAt: machineStarted.toISOString(), endedAt: null })

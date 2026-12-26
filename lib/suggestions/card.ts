@@ -100,39 +100,3 @@ export function splitSuggestion(message: string): { suggestion: SuggestionCard |
   const url = attributes.url ? webUrl(unquote(attributes.url)) : ''
   return { suggestion: { source, action, title, actionTitle: actionTitle || null, actor: actor || null, url: url || null }, text: message.slice(match[0].length) }
 }
-
-/** What the bubble under a sent card adds: the source's own words when the card shows its action line instead, and the link. */
-export function cardExtras(card: SuggestionCard): { original: string | null; url: string | null } {
-  const title = readableTitle(card).trim()
-  const original = card.actionTitle && title && title !== card.actionTitle.trim() ? title : null
-  return { original, url: card.url ?? null }
-}
-
-/** One piece of a card's sentence: plain words, or the app it names, drawn as a mention chip. */
-export type CardPart = { kind: 'text'; text: string } | { kind: 'source'; source: SuggestionSource }
-
-/**
- * The card's sentence in pieces: a verb chip, then the words with the app
- * named inline. An action line in Chinese starts with its verb (「回复 Kevin：…」,
- * lib/suggestions/action-title.ts), which becomes the chip; without an action
- * line the chip is the item's kind (`fallbackVerb`) and the words are the
- * source's own title. The app shows where the words name it, else in front.
- */
-export function cardParts(card: Pick<SuggestionCard, 'source' | 'title' | 'actionTitle'>, fallbackVerb: string): { verb: string | null; parts: CardPart[] } {
-  const line = card.actionTitle?.trim()
-  const split = line ? /^([㐀-鿿]{1,4})\s+([\s\S]+)$/.exec(line) : null
-  // A Chinese line written without the space after its verb (「处理分配给你的任务」) still gets a chip:
-  // the item's kind, with that verb taken off the front when the line starts with it (R-21, R-45).
-  const unspaced = !split && !!line && /^[㐀-鿿]/.test(line)
-  const verb = split ? split[1] : unspaced || !line ? fallbackVerb : null
-  const words = split ? split[2] : unspaced ? (line.startsWith(fallbackVerb) ? line.slice(fallbackVerb.length).trimStart() || line : line) : line || readableTitle(card)
-  const name = SOURCE_NAMES[card.source]
-  const at = words.toLowerCase().indexOf(name.toLowerCase())
-  if (at < 0) return { verb, parts: words ? [{ kind: 'source', source: card.source }, { kind: 'text', text: words }] : [{ kind: 'source', source: card.source }] }
-  const parts: CardPart[] = []
-  if (at > 0) parts.push({ kind: 'text', text: words.slice(0, at) })
-  parts.push({ kind: 'source', source: card.source })
-  const rest = words.slice(at + name.length)
-  if (rest) parts.push({ kind: 'text', text: rest })
-  return { verb, parts }
-}

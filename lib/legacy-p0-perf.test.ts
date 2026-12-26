@@ -189,11 +189,9 @@ before(async () => {
   })
   mock.module('./threads/read.ts', {
     namedExports: {
-      readRunChain: async () => ({
-        rootRunId: ROOT_RUN,
-        latestRunId: ROOT_RUN,
-        attempts: [{ runId: ROOT_RUN, attempt: 1, status: 'succeeded', stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() }],
-      }),
+      readRunChain: () => assert.fail('Lifecycle reads only the root or member IDs'),
+      readThreadRootRunId: async () => ROOT_RUN,
+      readThreadRunIds: () => assert.fail('Spawning a child needs only the root'),
       resolveStopTargets: async () => [],
     },
   })

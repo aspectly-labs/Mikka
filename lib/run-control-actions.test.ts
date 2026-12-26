@@ -6,7 +6,7 @@ import { observeCommitEffects } from './db/commit-effects'
 import { PgDialect, QueryBuilder, type PgTable, type SelectedFields } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
 import { ActionFailureError } from './action-error'
-import { agentRuns, issueMembers, runChunks, runMessages } from './db/schema'
+import { agentRuns, runChunks, runMessages } from './db/schema'
 import { workspaceMembers, workspaces } from './db/workspace-schema'
 import { factoryEventId } from './factory/event-id'
 import { FactoryError } from './factory/contract'
@@ -24,7 +24,7 @@ let freshSession = true
 const factoryTaskId = '31300000-0000-4000-8000-000000000005'
 function fixture() {
   const run = { id: runId, issueId, workspaceId, deviceRepoId:undefined as string|undefined, agentDefinition: null as import('@mikka/protocol/run').ThreadGoalDefinition | null, userId: 'owner', botId, status: 'running', kind: 'implement' as string | null, threadRelation: null as 'fork' | 'side' | 'subagent' | null, stopRequestedAt: null as Date | null, prompt: 'Private thread', promptTaskStart: 0, promptTaskLength: Array.from('Private thread').length, report: null, error: null as string | null, questionContinuation: null as (typeof agentRuns.$inferSelect)['questionContinuation'], createdAt: new Date(), finishedAt: null, agentName: 'Owned Bot', harness: 'codex', ownerName: 'Owner' }
-  return { factoryStages: new Map<string, string>(), factoryTask: null as { id: string; issueId: string; userId: string; workspaceId: string | null; sourceAllowed: boolean } | null, factoryTaskReads: [] as unknown[][], issueScope: { id: issueId, userId: 'owner', workspaceId, ownershipState: 'bound' as string | undefined, scope: 'workspace', scopeVersion: 1 }, controlReads: [] as unknown[][], questions: new Map<string, string>(), questionOwners: new Map<string, string>(), questionReads: [] as unknown[][], epochReads: [] as unknown[][], run, continuation: null as typeof run | null, members: new Set(['owner', 'member', botId]), messages: [] as Array<{ id: string; runId: string; userId: string; text: string }>, updates: 0, transactions: 0, ordinaryDispatches: 0, beforeLock: undefined as (() => void) | undefined, fault: undefined as Error | undefined, recovery: null as Record<string,unknown> | null, recoveryReads: 0, recoveryCalls: [] as Array<{actor:unknown;input:unknown}> }
+  return { missingControlTarget: false, factoryStages: new Map<string, string>(), factoryTask: null as { id: string; issueId: string; userId: string; workspaceId: string | null; sourceAllowed: boolean } | null, factoryTaskReads: [] as unknown[][], issueScope: { id: issueId, userId: 'owner', workspaceId, ownershipState: 'bound' as string | undefined, scope: 'workspace', scopeVersion: 1 }, controlReads: [] as unknown[][], questions: new Map<string, string>(), questionOwners: new Map<string, string>(), questionReads: [] as unknown[][], epochReads: [] as unknown[][], run, continuation: null as typeof run | null, members: new Set(['owner', 'member', botId]), messages: [] as Array<{ id: string; runId: string; userId: string; text: string }>, updates: 0, transactions: 0, ordinaryDispatches: 0, beforeLock: undefined as (() => void) | undefined, fault: undefined as Error | undefined, recovery: null as Record<string,unknown> | null, recoveryReads: 0, recoveryCalls: [] as Array<{actor:unknown;input:unknown}> }
 }
 let current = fixture()
 const revisionFailures: unknown[] = []
@@ -35,10 +35,9 @@ class Selection {
   from(table: unknown) { this.table = table; return this }
   innerJoin() { return this }
   leftJoin() { return this }
-  where(condition: SQL) { this.condition = condition; return this.table === issueMembers ? Promise.resolve(this.materialize()) : this }
+  where(condition: SQL) { this.condition = condition; return this }
   orderBy() { return this.table === runChunks || this.table === runMessages ? Promise.resolve(this.materialize()) : this }
   materialize(): unknown[] {
-    if (this.table === issueMembers) return [...current.members].map(id => ({ id }))
     const query = this.condition && dialect.sqlToQuery(this.condition)
     if (this.table === agentRuns) {
       assert.ok(query)
@@ -69,13 +68,18 @@ const database = {
   async execute(query: SQL) {
     const { sql, params } = dialect.sqlToQuery(query)
     const live = current.continuation ?? current.run
-    assert.deepEqual(params, [live.id, 'owner', issueId], 'controls must bind the current run, owner and issue')
+    assert.deepEqual(params, [runId, live.id, 'owner', issueId], 'controls must bind the root, latest run, owner and issue')
     assert.match(sql, /a\."runId"=r\.id AND a\.stage IN \('review','verify','monitor'\)/)
-    assert.match(sql, /r\.id=\$1 AND r\."userId"=\$2 AND r\."issueId" IS NOT DISTINCT FROM \$3::uuid/)
+    assert.match(sql, /b\."runId"=r\.id AND b\."ownerId"=r\."userId"\s+AND b\."workspaceId"=r\."workspaceId"/)
+    assert.match(sql, /root\.id=\$1 AND root\."userId"=r\."userId"\s+AND root\."workspaceId" IS NOT DISTINCT FROM r\."workspaceId" AND root\."issueId" IS NOT DISTINCT FROM r\."issueId"\s+AND root\.thread_id IS NOT DISTINCT FROM r\.thread_id/)
+    assert.match(sql, /r\.id=\$2 AND r\."userId"=\$3\s+AND r\."issueId" IS NOT DISTINCT FROM \$4::uuid/)
     current.controlReads.push(params)
+    if (current.missingControlTarget) return { rows: [] }
     return { rows: [{
       independentCheck: ['review', 'verify', 'monitor'].includes(current.factoryStages.get(live.id) ?? ''),
-      subagent: live.threadRelation === 'subagent', kind: live.kind, planRepository: false,
+      subagent: [live, current.run].some(run => run.threadRelation === 'subagent'),
+      threadRelation: live.threadRelation ?? current.run.threadRelation, kind: live.kind, repositoryAvailable: false,
+      harness: live.agentDefinition?.harness ?? live.harness, issueId: live.issueId, stopRequestedAt: live.stopRequestedAt, status: live.status,
     }] }
   },
   async transaction(callback: (tx: unknown) => Promise<void>) {
@@ -594,13 +598,27 @@ test('an earlier attempt failure does not remain the current error after a conti
 })
 
 
+test('an active thread without a control target offers neither reply nor Retry and refuses writes', async () => {
+  current = fixture(); viewer = 'owner'; current.missingControlTarget = true
+  const { thread } = await actions.getIssueThread(issueId, runId)
+  assert.equal(thread.replyAvailable, false)
+  assert.equal(thread.retryAvailable, false)
+  for (const retryOriginalSession of [undefined, true] as const) {
+    const result = await actions.sendIssueThreadReply({ issueId, runId, text: 'Continue', retryOriginalSession })
+    assert.deepEqual(result, { error: 'threadCannotContinue', params: undefined })
+  }
+  assert.equal(current.controlReads.length, 3)
+  assert.deepEqual(current.messages, [])
+  assert.equal(current.transactions + current.ordinaryDispatches + current.recoveryCalls.length, 0)
+})
+
 test('thread controls use host Factory check bindings even when the failed run has no report', async () => {
   for (const stage of ['review', 'verify', 'monitor']) {
     current = fixture(); viewer = 'owner'; current.run.status = 'failed'; current.factoryStages.set(runId, stage)
     const { thread } = await actions.getIssueThread(issueId, runId)
     assert.equal(thread.retryAvailable, false, `${stage} must not offer ordinary Retry`)
     assert.equal(thread.replyAvailable, false, `${stage} cannot continue as execution`)
-    assert.deepEqual(current.controlReads, [[runId, 'owner', issueId]])
+    assert.deepEqual(current.controlReads, [[runId, runId, 'owner', issueId]])
     assert.equal(current.recoveryCalls.length + current.ordinaryDispatches, 0, 'a projection must not dispatch')
   }
 })
@@ -655,7 +673,7 @@ test('independent checks and subagents are strictly read-only for humans regardl
     const working = await actions.getIssueThread(issueId, runId)
     assert.equal(working.thread.replyAvailable, false)
     assert.equal(working.thread.retryAvailable, false)
-    assert.deepEqual(current.controlReads, [[runId, 'owner', issueId]])
+    assert.deepEqual(current.controlReads, [[runId, runId, 'owner', issueId]])
     assert.deepEqual(await actions.sendIssueThreadReply({ issueId, runId, text: 'Steer check' }), { error: 'threadCannotContinue', params: undefined })
     await assert.rejects(actions.btwIssueThreadMessage({ issueId, runId, text: 'Side note' }), rejected('threadCannotContinue'))
     await assert.rejects(actions.compactThread({ issueId, runId }), rejected('threadCannotContinue'))
@@ -681,7 +699,7 @@ test('thread controls follow the latest attempt binding rather than the opened r
   let detail = await actions.getIssueThread(issueId, runId)
   assert.equal(detail.thread.retryAvailable, false)
   assert.equal(detail.thread.replyAvailable, false)
-  assert.deepEqual(current.controlReads, [[failedRunId, 'owner', issueId]])
+  assert.deepEqual(current.controlReads, [[runId, failedRunId, 'owner', issueId]])
   current.factoryStages.set(runId, 'review'); current.factoryStages.set(failedRunId, 'execute')
   current.continuation!.questionContinuation = null
   detail = await actions.getIssueThread(issueId, runId)
