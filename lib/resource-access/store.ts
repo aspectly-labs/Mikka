@@ -1,11 +1,11 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, withDatabaseTransaction } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
-import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
+import { activeTaskWorkspaces, allActiveMembers, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { workspaceDb } from '@/lib/workspace-db'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { assertWorkVisibilityChange } from '@/lib/settings/work-creation'
@@ -129,9 +129,7 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
     // blanket membership audience, including a confirmed expansion request.
     if (workspace.kind === 'personal' && value.visibility !== 'private') throw new ActionFailureError('validationGeneric')
     const subjects = value.grants.map(grant => grant.subjectId)
-    const active = subjects.length ? await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-      .where(and(eq(workspaceMembers.workspaceId, reference.workspaceId), eq(workspaceMembers.status, 'active'), inArray(workspaceMembers.userId, subjects))) : []
-    if (active.length !== subjects.length) throw new ActionFailureError('workspaceAccessDenied')
+    if (!await allActiveMembers(membership, reference.workspaceId, subjects)) throw new ActionFailureError('workspaceAccessDenied')
     return db.transaction(tx => withDatabaseTransaction(tx, async () => {
       const current = await lockResourceAccess(tx, userId, reference, 'canManageAccess', true)
       if (current.revision !== value.expectedRevision) throw new ActionFailureError('issueOutdated')

@@ -7,7 +7,7 @@ import { bots, coordinatorBots, WORKSPACE_BOT_MODELS } from '@/lib/db/schema'
 import { ACCEPTED_BOT_SHAPES, DEFAULT_BOT_COLOR, isStoredBotColor } from '@/lib/bot-shapes'
 import { defaultBotEnvironment } from '@/lib/bot-environment'
 import type { BotSettingsInput } from '@/lib/bot-settings'
-import { aliasConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
+import { botConflict, assertBotSettings, botSettingsColumns, parseBotSettings } from '@/lib/bot-settings-store'
 import { repositoryAvailable, workspaceBotDefaults } from '@/lib/workspace-admin/bots'
 import { botListChanged } from './live/lists'
 import { withTaskWorkspace } from './task-workspace'
@@ -84,11 +84,7 @@ export async function createOwnedBot(owner: { ownerId: string; workspaceId: stri
       }
     } catch (error) {
       if (error instanceof ActionFailureError) throw error
-      if (aliasConflict(error)) throw new ActionFailureError('botAliasTaken', undefined, undefined, { cause: error })
-      // 23505 is the per-person, per-workspace name index.
-      const failure = error as { code?: string; cause?: { code?: string } }
-      if (failure.code === '23505' || failure.cause?.code === '23505') throw new ActionFailureError('botDuplicateName', undefined, undefined, { cause: error })
-      throw new ActionFailureError('validationGeneric', undefined, undefined, { cause: error })
+      throw botConflict(error) ?? new ActionFailureError('validationGeneric', undefined, undefined, { cause: error })
     }
     await initializeWorkVisibility(tx, actor, { kind: 'bot', id: bot.id, visibility: access })
     if (options.seed) await tx.insert(coordinatorBots).values({ ...owner, botId: bot.id })

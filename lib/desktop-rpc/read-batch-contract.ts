@@ -20,21 +20,7 @@ export function isBatchReadAction(action: unknown): action is BatchReadAction {
   return typeof action === 'string' && reads.has(action)
 }
 
-/** Only these existing readers observe an owner-home revision. Entity and
- * selected-team keys still wait for their original reader's authorization. */
-const ownerRevisionKinds = {
-  'issues.syncIssueList': 'issue_list',
-  'task-runs.pollTaskRuns': 'task_run_list',
-  'task-runs.syncThreadList': 'thread_list',
-  'coordinator.pollBotChatSummaries': 'bot_chat_list',
-} as const
-
-export function readBatchOwnerRevisionKinds(actions: readonly BatchReadAction[]) {
-  return [...new Set(actions.flatMap(action => Object.hasOwn(ownerRevisionKinds, action)
-    ? [ownerRevisionKinds[action as keyof typeof ownerRevisionKinds]] : []))]
-}
-
-/** These readers also observe the workspace their own membership check selected.
+/** These readers observe the workspace their own membership check selected.
  * A Personal-home plan never supplies that authority for a selected Team. */
 const workspaceRevisionKinds = {
   'issues.syncIssueList': 'issue_list',
@@ -42,9 +28,22 @@ const workspaceRevisionKinds = {
   'task-runs.syncThreadList': 'thread_list',
 } as const
 
+/** Bot Chat summaries also observe the owner home, never a selected Team. */
+const ownerRevisionKinds = {
+  ...workspaceRevisionKinds,
+  'coordinator.pollBotChatSummaries': 'bot_chat_list',
+} as const
+
+function revisionKinds<T extends Record<string, string>>(actions: readonly BatchReadAction[], kinds: T) {
+  return [...new Set(actions.flatMap(action => Object.hasOwn(kinds, action) ? [kinds[action as keyof T]] : []))]
+}
+
+export function readBatchOwnerRevisionKinds(actions: readonly BatchReadAction[]) {
+  return revisionKinds(actions, ownerRevisionKinds)
+}
+
 export function readBatchWorkspaceRevisionKinds(actions: readonly BatchReadAction[]) {
-  return [...new Set(actions.flatMap(action => Object.hasOwn(workspaceRevisionKinds, action)
-    ? [workspaceRevisionKinds[action as keyof typeof workspaceRevisionKinds]] : []))]
+  return revisionKinds(actions, workspaceRevisionKinds)
 }
 
 export type ReadBatchCall = { action: BatchReadAction; args: unknown[] }
