@@ -53,28 +53,27 @@ test('a session read uses the 5-minute cookie cache; money, permission and crede
 
   const headers = await signIn(auth)
   const cached = await read(auth, headers)
-  const database_ = await read(auth, headers, { disableCookieCache: true })
-  t.diagnostic(JSON.stringify({ cachedReadStatements: cached.statements, databaseReadStatements: database_.statements }))
+  const freshRead = await read(auth, headers, { disableCookieCache: true })
+  t.diagnostic(JSON.stringify({ cachedReadStatements: cached.statements, databaseReadStatements: freshRead.statements }))
   assert.deepEqual(cached, { userId: created.user.id, statements: 0 })
-  assert.equal(database_.userId, created.user.id)
-  assert.equal(database_.statements, 2, 'a database read is the session and the user')
+  assert.deepEqual(freshRead, { userId: created.user.id, statements: 2 }, 'a database read is the session and the user')
 
   // Inside withFreshSession every read goes to the database, even with a valid cache cookie.
-  const scoped = await fresh.withFreshSession(() => read(auth, headers))
-  assert.deepEqual(scoped, { userId: created.user.id, statements: 2 })
+  assert.deepEqual(await fresh.withFreshSession(() => read(auth, headers)), freshRead)
   const { defineRoute } = await import('../lib/primitives/define-route')
   const route = defineRoute(
     { auth: 'public', origin: 'any', workspace: 'none', freshSession: true },
     async ({ request }) => Response.json(await read(auth, request.headers)),
   )
   const request = new Request(origin, { headers })
-  assert.deepEqual(await (await route(request)).json(), { userId: created.user.id, statements: 2 })
+  assert.deepEqual(await (await route(request)).json(), freshRead)
 
   // A revoked session: a cached read still sees it until the cache expires (the accepted 5 minutes); a fresh read does not.
   await query('DELETE FROM session WHERE "userId"=$1', [created.user.id])
-  assert.equal((await read(auth, headers)).userId, created.user.id)
-  assert.equal((await fresh.withFreshSession(() => read(auth, headers))).userId, null)
-  assert.equal((await (await route(request)).json()).userId, null)
+  assert.deepEqual(await read(auth, headers), cached, 'the route must not force later reads to query the database')
+  const revoked = await fresh.withFreshSession(() => read(auth, headers))
+  assert.equal(revoked.userId, null)
+  assert.deepEqual(await (await route(request)).json(), revoked)
 
   // Once the cache is older than maxAge the read checks the database again (1 s here instead of 300 s).
   const short = make(1)
