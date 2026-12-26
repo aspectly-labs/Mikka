@@ -9,7 +9,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { id: string }>(
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => respondGroup(request, 'messages', params.id),
+  ({ session, request, params }) => respondGroup(request, session, 'messages', params.id),
 )
 
 export const POST = defineRoute<'session', 'pat-scoped', { id: string }, unknown, undefined, 'optional'>(
@@ -22,5 +22,5 @@ export const POST = defineRoute<'session', 'pat-scoped', { id: string }, unknown
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
   },
-  ({ request, params, idempotencyKey }) => respondGroup(request, 'messages', params.id, idempotencyKey),
+  ({ session, request, params, idempotencyKey }) => respondGroup(request, session, 'messages', params.id, idempotencyKey),
 )
