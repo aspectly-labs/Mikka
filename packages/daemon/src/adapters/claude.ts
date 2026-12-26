@@ -97,6 +97,7 @@ import {
 } from "@mikka/protocol/slash-commands"
 import {
   normalizeSendOptions,
+  sessionRunContext,
   type AgentAdapter,
   type AgentSession,
   type ExitEvent,
@@ -722,18 +723,9 @@ export class ClaudeAdapter implements AgentAdapter {
       childPath: options.env.PATH,
       mailboxEnabled: Boolean(options.mailbox),
       harness: "claude_code",
-      kind: options.kind,
+      ...sessionRunContext(options),
       factoryCheck: options.factoryCheck,
       verifyCommand: options.verifyCommand,
-      worktree: options.cwd,
-      gitWritePaths: options.gitWritePaths,
-      networkAllow: options.networkAllow,
-      policy: options.policy,
-      policyHash: options.policyHash,
-      skills: options.skills,
-      skillReceipt: options.skillReceipt,
-      profileSkills: options.profileSkills,
-      repositorySkills: options.repositorySkills,
       runDir,
       privateDir: paths.privateDir,
       // Its session store, so `resume` works; keyed by the cwd it sees.

@@ -157,6 +157,21 @@ export interface SessionOptions {
   canAskPlanQuestion?: boolean
 }
 
+export function sessionRunContext(options: SessionOptions) {
+  return {
+    kind: options.kind,
+    worktree: options.cwd,
+    gitWritePaths: options.gitWritePaths,
+    networkAllow: options.networkAllow,
+    policy: options.policy,
+    policyHash: options.policyHash,
+    skills: options.skills,
+    skillReceipt: options.skillReceipt,
+    profileSkills: options.profileSkills,
+    repositorySkills: options.repositorySkills,
+  }
+}
+
 export interface StartOptions extends SessionOptions {
   /** The full brief: a new session's first message. */
   prompt: string

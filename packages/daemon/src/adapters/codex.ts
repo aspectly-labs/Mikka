@@ -79,6 +79,7 @@ import type {
 import { codexPlanQuestion } from './codex-protocol'
 import {
   normalizeSendOptions,
+  sessionRunContext,
   type AgentAdapter,
   type AgentSession,
   type SessionOptions,
@@ -541,18 +542,9 @@ export class CodexAdapter implements AgentAdapter {
       childPath,
       mailboxEnabled: Boolean(options.mailbox),
       harness: "codex",
-      kind: options.kind,
+      ...sessionRunContext(options),
       factoryCheck: options.factoryCheck,
       verifyCommand: options.verifyCommand,
-      worktree: options.cwd,
-      gitWritePaths: options.gitWritePaths,
-      networkAllow: options.networkAllow,
-      policy: options.policy,
-      policyHash: options.policyHash,
-      skills: options.skills,
-      skillReceipt: options.skillReceipt,
-      profileSkills: options.profileSkills,
-      repositorySkills: options.repositorySkills,
       runDir,
       privateDir: paths.privateDir,
     })
