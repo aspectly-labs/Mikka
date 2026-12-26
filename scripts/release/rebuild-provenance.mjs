@@ -23,14 +23,6 @@ export function trustedRebuildRun(run, promoters) {
     && String(run.run_attempt) === '1' && isRebuildDispatcher(run.actor, promoters) && isRebuildDispatcher(run.triggering_actor, promoters)
 }
 
-/** The job `if` clause for a rebuild dispatcher: actor id, actor login and re-run actor. */
-export function rebuildGateExpression(promoters = committedPromoters()) {
-  const list = rebuildDispatchers(promoters)
-  const ids = JSON.stringify(list.map(entry => String(entry.id)))
-  const logins = JSON.stringify(list.map(entry => entry.login))
-  return `(contains(fromJSON('${ids}'), github.actor_id) && contains(fromJSON('${logins}'), github.actor) && contains(fromJSON('${logins}'), github.triggering_actor))`
-}
-
 /** One-button release (decision 2026-12-01-1500): a promoter dispatches the rebuild with `release: production`, and the
  * build workflow names that run `Release main to production` (its run name, the API's `display_title`; any other rebuild
  * is `Rebuild main`). The run name is computed by main's own workflow file from the choice input, so it is the intent.

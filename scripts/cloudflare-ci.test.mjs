@@ -130,8 +130,8 @@ test('API workflow keeps source qualification unprivileged and publication on th
   assert.ok(publish.includes('include-hidden-files: true'))
   assert.ok(!workflow.includes('WORKERS_CI'))
   const plan = sections['service-plan']
-  for (const condition of ["github.repository_id == '1427517699'", "github.actor_id == '183887963'",
-    "github.triggering_actor == 'alexj11324'", "github.event_name == 'push'", "github.ref == 'refs/heads/main'"])
+  for (const condition of ["github.repository_id == '1427517699'", "github.event_name == 'workflow_dispatch'",
+    "github.run_attempt == '1'", "inputs.overlay_sha == ''", "github.ref == 'refs/heads/main'"])
     assert.ok(plan.split('\n').find(line => line.trim().startsWith('if:')).includes(condition), condition)
   assert.ok(!plan.includes("github.event_name == 'pull_request'"), 'the protected environment rejects every PR ref, including the owner\'s')
   assert.ok(plan.includes('needs: source'))
