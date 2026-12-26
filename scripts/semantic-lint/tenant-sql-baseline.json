@@ -3145,7 +3145,6 @@
   },
   "tests/support/coding-workspace-http-daemon.ts": {
     "fingerprints": {
-      "1ae565359e47485794e133da": 1,
       "1d8615fc74bb46ae6dd090c9": 1,
       "23f4a59cae8f2ceb4347597a": 1,
       "271ea6572fa3aaa2a7dae412": 1,
@@ -3156,7 +3155,6 @@
       "9e35924e162a461b89f7a312": 1,
       "a5419b349e69be3fe72e1cc6": 1,
       "d32947b9e32dfdcff7f653a0": 1,
-      "e537daee2e0cc2f180040b6a": 1,
       "f7ea987309800255aa652143": 1
     }
   },

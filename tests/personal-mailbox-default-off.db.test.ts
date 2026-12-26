@@ -19,6 +19,7 @@ assertPersonalMailboxCITarget()
 overrideDeploymentSwitch('personalMailbox', false)
 test('default-off claim, MCP and Coordinator work on the tracked schema with the mailbox flag off', { timeout: 60_000 }, async t => {
   const environment = await loadEnvironment()
+  const { seedWorkRun } = await import('./support/workspace-admin-db')
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { POST: claim } = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
@@ -47,7 +48,7 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
       assert.equal(cols.rowCount, 4)
       assert.equal(personalMailboxEnabled(), false)
     })
-    // Seven nonce-owned synthetic fixture rows. The only generated credential
+    // Nonce-owned synthetic fixture rows. The only generated credential
     // is a CI-only device token hash; claim issues its normal short-lived run token.
     await pool.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values($1,$1,$2,false,now(),now())', [owner, `${owner}@example.invalid`])
     await pool.query('insert into devices(id,"ownerId",name,kind,enabled,"protocolVersion",harnesses,"sessionOpenedAt") values($1,$2,$3,\'local\',true,$4,$5::jsonb,now())', [deviceId, owner, 'Mailbox default-off CI', DAEMON_PROTOCOL_VERSION, JSON.stringify([{ harness: 'codex', installed: true }])])
@@ -57,7 +58,8 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
     const workspaceId = coordinatorFixture.workspaceId
     await pool.query('insert into issues(id,"userId",title,content,status,priority,scope,"workspaceId") values($1,$2,$3,\'{"type":"doc","content":[]}\',\'todo\',\'normal\',\'personal\',$4)', [issueId, owner, 'Mailbox default-off CI', workspaceId])
     const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'No model runs in this test', prompt: 'Fixture', parent: null, executionId: null })
-    await pool.query('insert into agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"agentDefinition") values($1,$2,$3,$4,$5,$6,\'queued\',$7)', [runId, owner, issueId, agentId, deviceId, repoId, JSON.stringify(definition)])
+    await seedWorkRun(pool, { id: runId, userId: owner, workspaceId, issueId, agentId, deviceId,
+      deviceRepoId: repoId, status: 'queued', agentDefinition: definition })
     await pool.query('insert into device_tokens(id,"userId",name,"tokenHash","lastUsedAt","expiresAt") values($1,$2,$3,$4,now(),now()+interval \'5 minutes\')', [deviceTokenId, owner, 'Mailbox default-off CI', tokenHash(deviceToken)])
     deviceTokenCreated = true
     await t.test('a current daemon without repository-origin transport cannot claim or receive a run token', async () => {
@@ -130,6 +132,9 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
       if (runToken) assert.equal(rows[0], 1, 'the claimed run token is revoked')
       if (deviceTokenCreated) assert.equal(rows[1], 1, 'the inserted synthetic device token is revoked')
       t.diagnostic(`Synthetic credential cleanup affected run=${rows[0]} device=${rows[1]} rows`)
-    } finally { await Promise.all([pool.end(), workspacePool.end()]) }
+    } finally {
+      await (await import('../lib/builtin-gateway/runtime')).builtinGateway()?.stop()
+      await Promise.all([pool.end(), workspacePool.end()])
+    }
   }
 })

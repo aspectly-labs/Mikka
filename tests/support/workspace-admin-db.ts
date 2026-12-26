@@ -61,15 +61,17 @@ export async function seedAgent(pool: Pool, userId: string, harness = 'codex') {
   return id
 }
 
-export async function seedRun(pool: Pool, input: { userId: string; agentId: string; workspaceId?: string; threadId?: string | null; botId?: string | null; issueId?: string | null; status?: string; startedAt?: Date | null; finishedAt?: Date | null }) {
-  const id = randomUUID()
+type RunFixture = Omit<typeof agentRuns.$inferInsert, 'id' | 'status' | 'workspaceId'> & { id?: string; status?: string; workspaceId?: string }
+
+export async function seedRun(pool: Pool, input: RunFixture) {
+  const id = input.id ?? randomUUID()
   const workspaceId = input.workspaceId ?? (!input.botId && !input.issueId ? await seedPersonalWorkspace(pool, input.userId) : null)
   await drizzle(pool).insert(agentRuns).values({ ...input, id, workspaceId, status: sql`${input.status ?? 'succeeded'}` })
   return id
 }
 
 /** Normal work uses the same persisted identity as dispatch. */
-export async function seedWorkRun(pool: Pool, input: Parameters<typeof seedRun>[1] & { workspaceId: string }) {
+export async function seedWorkRun(pool: Pool, input: RunFixture & { workspaceId: string }) {
   const { admitWorkThread } = await import('../../lib/threads/store')
   const threadId = input.threadId ?? await admitWorkThread(drizzle(pool), {
     workspaceId: input.workspaceId, ownerId: input.userId, issueId: input.issueId ?? null,
