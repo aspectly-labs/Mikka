@@ -1,15 +1,13 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 203,
+  "count": 201,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
-    "dep::package.json::@novnc/novnc",
     "dep::package.json::@workflow/world-local",
     "dep::package.json::cookie",
     "dep::package.json::hono",
-    "dep::package.json::lucide-react",
     "dep::package.json::unstorage",
     "devDep::package.json::rolldown",
     "devDep::package.json::tailwindcss",

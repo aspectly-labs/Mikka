@@ -1,11 +1,10 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1403,
+  "count": 1401,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
-    "dep::package.json::@novnc/novnc",
     "dep::package.json::@opentelemetry/api-logs",
     "dep::package.json::@opentelemetry/core",
     "dep::package.json::@opentelemetry/exporter-logs-otlp-proto",
@@ -23,7 +22,6 @@
     "dep::package.json::ffmpeg-static",
     "dep::package.json::h3",
     "dep::package.json::hono",
-    "dep::package.json::lucide-react",
     "dep::package.json::react-markdown",
     "dep::package.json::remark-gfm",
     "dep::package.json::srvx",
