@@ -357,7 +357,7 @@ jobs:
     needs: [service-plan, service-build, litellm-qualification]
     if: always() && needs.service-plan.result == 'success' && (needs.service-build.result == 'success' || needs.service-plan.outputs.changed == 'false') && (needs.litellm-qualification.result == 'success' || needs.service-plan.outputs.litellm_reused == 'false')
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     permissions:
       contents: read
       actions: read
@@ -378,6 +378,11 @@ jobs:
           run-id: ${{ github.run_id }}
           merge-multiple: true
           path: ${{ runner.temp }}/service-build-plan
+      - name: Verify selected frontend pair
+        env:
+          OVERLAY_SHA: ${{ needs.service-plan.outputs.overlay }}
+          PROBE_DOCKER_IMAGE: node:24.22.1-trixie@sha256:f1e034976f948cf212ef1f659c12e5dd58ac7eab947831813e81a62401ca38be
+        run: node scripts/release/service-build-ci.mjs verify-pair "$RUNNER_TEMP/service-build-plan/build-plan.json"
       - name: Restore verified service artifacts
         if: needs.service-plan.outputs.changed == 'true'
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
