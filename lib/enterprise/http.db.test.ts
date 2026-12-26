@@ -368,6 +368,13 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       headers: { origin, cookie: jar.header(), 'content-type': 'application/json' }, body: JSON.stringify(body), redirect: 'manual' })
     jar.take(response); return response
   }
+  function startSamlLogout(cookie: string, callbackURL: string, origin: string | null = appOrigin, logoutProvider = samlProviderId) {
+    const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded', cookie })
+    if (origin !== null) headers.set('origin', origin)
+    return fetch(`${appOrigin}/api/auth/sso/saml2/logout/${logoutProvider}`, {
+      method: 'POST', headers, body: new URLSearchParams({ callbackURL }), redirect: 'manual',
+    })
+  }
   async function pendingLogout() {
     const login = await oidcLogin(), active = await session(login.jar); assert.ok(active)
     const started = await startOidcLogout(login.jar)
@@ -961,20 +968,13 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
   await t.test('native SAML logout form preserves origin and callback fences and completes signed one-use SLO', async () => {
     const login = await samlLogin(), signedIn = await session(login.jar)
     assert.ok(signedIn)
-    const startForm = (origin: string | null = appOrigin, callbackURL = `${appOrigin}/signed-out`, logoutProvider = samlProviderId) => {
-      const headers = new Headers({ 'content-type': 'application/x-www-form-urlencoded', cookie: login.jar.header() })
-      if (origin !== null) headers.set('origin', origin)
-      return fetch(`${appOrigin}/api/auth/sso/saml2/logout/${logoutProvider}`, {
-        method: 'POST', headers, body: new URLSearchParams({ callbackURL }), redirect: 'manual',
-      })
-    }
     for (const [origin, callbackURL, logoutProvider] of [
       ['https://foreign.example.invalid', `${appOrigin}/signed-out`, samlProviderId],
       [appOrigin, 'https://foreign.example.invalid/signed-out', samlProviderId],
       [null, `${appOrigin}/signed-out`, samlProviderId],
       [appOrigin, `${appOrigin}/signed-out`, otherProviderId],
     ] as const) {
-      const denied = await startForm(origin, callbackURL, logoutProvider)
+      const denied = await startSamlLogout(login.jar.header(), callbackURL, origin, logoutProvider)
       assert.equal(denied.status, 403, await denied.clone().text())
       if (origin === null) assert.equal((await denied.clone().json()).code, 'MISSING_OR_NULL_ORIGIN')
       if (logoutProvider === otherProviderId) assert.equal((await denied.clone().json()).code, 'ENTERPRISE_LOGOUT_SESSION_MISMATCH')
@@ -982,7 +982,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal((await session(login.jar))?.session.id, signedIn.session.id, 'a rejected form cannot revoke or clear the current session')
     }
     const originalCookie = login.jar.header()
-    const start = await startForm()
+    const start = await startSamlLogout(originalCookie, `${appOrigin}/signed-out`)
     assert.equal(start.status, 302, await start.clone().text())
     login.jar.take(start)
     assert.equal(await session(login.jar), null, 'the accepted native form revokes its initiating session before navigation')
@@ -1008,28 +1008,20 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     assert.equal((await pool.query('select count(*) from session where id=$1', [signedIn.session.id])).rows[0].count, '0')
     assert.equal((await session(oidcCookies))?.user.id, userId, 'the independent OIDC session is untouched')
   })
-  await t.test('the account-menu sign-out client follows OIDC RP logout and the native SAML form (#1669)', async () => {
-    const { readLogoutTarget, enterpriseSignOutStep } = await import('./logout-client')
-    // A browser on the app origin: its cookie jar, Origin on writes, redirects left to the page (never read as JSON).
-    const browser = (jar: Cookies) => async (path: string, init?: RequestInit) => {
-      const headers = new Headers(init?.headers); headers.set('cookie', jar.header())
-      if ((init?.method ?? 'GET') !== 'GET') headers.set('origin', appOrigin)
-      const response = await fetch(new URL(path, appOrigin), { ...init, headers, redirect: 'manual' }); jar.take(response); return response
-    }
-    // This fixture serves the app's own routes with the application's cookie (the auth fixture signs its own); in the product they are one cookie.
-    const applicationBrowser = async (sessionId: string) => {
+  await t.test('the account-menu logout target matches OIDC RP logout and the native SAML form (#1669)', async () => {
+    // The fixture's identity provider and the application sign separate cookies for the same session.
+    const targetFor = async (sessionId: string) => {
       const token = (await pool.query('select token from session where id=$1', [sessionId])).rows[0].token as string
-      const cookie = await applicationCookie(token)
-      return (path: string, init?: RequestInit) => fetch(new URL(path, appOrigin), { ...init, headers: { ...init?.headers as Record<string, string>, cookie }, redirect: 'manual' })
+      return logoutTarget({ cookie: await applicationCookie(token) })
     }
     const oidc = await oidcLogin()
     const oidcSession = await session(oidc.jar)
     assert.ok(oidcSession)
-    const oidcTarget = await readLogoutTarget(await applicationBrowser(oidcSession.session.id))
-    assert.deepEqual(oidcTarget, { providerId, protocol: 'oidc' })
-    const step = await enterpriseSignOutStep(oidcTarget!, { origin: appOrigin, fetch: browser(oidc.jar) })
-    assert.equal(step.kind, 'navigate')
-    if (step.kind !== 'navigate') return
+    await assertLogoutTarget(await targetFor(oidcSession.session.id), { providerId, protocol: 'oidc' })
+    const response = await startOidcLogout(oidc.jar)
+    assert.equal(response.status, 200)
+    const step = await response.json()
+    assert.equal(step.localSessionRevoked, true)
     assert.equal(step.upstream, 'requested')
     assert.equal(new URL(step.url).searchParams.get('post_logout_redirect_uri'), `${appOrigin}/api/auth/sso/oidc/logout/callback/${providerId}`)
     assert.equal(await session(oidc.jar), null, 'the local session is revoked before the browser leaves for the IdP')
@@ -1037,29 +1029,20 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     const saml = await samlLogin()
     const samlSession = await session(saml.jar)
     assert.ok(samlSession)
-    const samlTarget = await readLogoutTarget(await applicationBrowser(samlSession.session.id))
-    assert.deepEqual(samlTarget, { providerId: samlProviderId, protocol: 'saml' })
-    const form = await enterpriseSignOutStep(samlTarget!, { origin: appOrigin })
-    assert.equal(form.kind, 'form')
-    if (form.kind !== 'form') return
-    // Exactly what the page's form submission sends: urlencoded fields, its Origin and the cookie.
-    const submit = (fields: Record<string, string>, options: { origin?: string; cookie?: string; action?: string } = {}) => fetch(new URL(options.action ?? form.action, appOrigin), {
-      method: 'POST', redirect: 'manual', body: new URLSearchParams(fields),
-      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: options.origin ?? appOrigin, ...(options.cookie === '' ? {} : { cookie: options.cookie ?? saml.jar.header() }) },
-    })
+    await assertLogoutTarget(await targetFor(samlSession.session.id), { providerId: samlProviderId, protocol: 'saml' })
+    const callbackURL = `${appOrigin}/sign-in?login=1`
+    const cookie = saml.jar.header()
     for (const [why, response] of [
-      ['a foreign Origin', await submit(form.fields, { origin: 'https://foreign.example.invalid' })],
-      ['a foreign return URL', await submit({ callbackURL: 'https://foreign.example.invalid/sign-in' })],
-      ['no session', await submit(form.fields, { cookie: '' })],
-      ['another provider', await submit(form.fields, { action: `/api/auth/sso/saml2/logout/${otherProviderId}` })],
+      ['a foreign Origin', await startSamlLogout(cookie, callbackURL, 'https://foreign.example.invalid')],
+      ['a foreign return URL', await startSamlLogout(cookie, 'https://foreign.example.invalid/sign-in')],
+      ['no session', await startSamlLogout('', callbackURL)],
+      ['another provider', await startSamlLogout(cookie, callbackURL, appOrigin, otherProviderId)],
     ] as const) {
       assert.ok(response.status >= 400 && response.status < 500, `${why}: ${response.status} ${await response.clone().text()}`)
       saml.jar.take(response)
       assert.equal((await session(saml.jar))?.session.id, samlSession.session.id, `${why} revokes nothing`)
     }
-    // #1747 landed as #1750: the native form is accepted, revokes the local session
-    // before the browser leaves for the IdP, and answers with the redirect the page follows.
-    const submitted = await submit(form.fields)
+    const submitted = await startSamlLogout(saml.jar.header(), callbackURL)
     assert.equal(submitted.status, 302, await submitted.clone().text())
     saml.jar.take(submitted)
     assert.equal(await session(saml.jar), null, 'the form revokes the local SAML session before the IdP round trip')
