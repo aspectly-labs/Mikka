@@ -60,29 +60,26 @@ export function elementLabel(context: string, name: string): string {
 export function normalizeAddress(input: string, origin: string): string | null {
   const value = input.trim()
   if (!value) return null
-  let url: URL
-  try {
-    if (value.startsWith('/')) url = new URL(value, origin)
-    else if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(value)) url = new URL(value)
-    else url = new URL(`https://${value}`)
-  } catch { return null }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  const url = value.startsWith('/')
+    ? URL.parse(value, origin)
+    : URL.parse(/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(value) ? value : `https://${value}`)
+  if (url?.protocol !== 'http:' && url?.protocol !== 'https:') return null
   if (!url.hostname || (!url.hostname.includes('.') && !isLoopbackHost(url.hostname) && url.origin !== new URL(origin).origin)) return null
   return url.href
 }
 
 /** Whether the page shares the app's origin, so its elements can be picked. */
 export function sameOrigin(url: string, origin: string): boolean {
-  try { return new URL(url).origin === new URL(origin).origin } catch { return false }
+  const page = URL.parse(url)
+  return page !== null && page.origin === URL.parse(origin)?.origin
 }
 
 /** The page's host and path, as a region note's label. */
 export function pageLabel(url: string): string {
-  try {
-    const parsed = new URL(url)
-    const path = parsed.pathname === '/' ? '' : parsed.pathname
-    return `${parsed.host}${path}`.slice(0, 200)
-  } catch { return url.slice(0, 200) }
+  const parsed = URL.parse(url)
+  if (!parsed) return url.slice(0, 200)
+  const path = parsed.pathname === '/' ? '' : parsed.pathname
+  return `${parsed.host}${path}`.slice(0, 200)
 }
 
 const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/\n/g, ' ')

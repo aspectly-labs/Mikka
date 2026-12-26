@@ -6,9 +6,8 @@ const MAX_PATH = 24
 
 /** `vercel.com`, `github.com/vercel/next.js`, `docs.example.com/guides/…`: the host without `www.` and a path short enough for a chip. */
 export function linkChipLabel(url: string): string | null {
-  let parsed: URL
-  try { parsed = new URL(url) } catch { return null }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+  const parsed = URL.parse(url)
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return null
   const host = parsed.hostname.replace(/^www\./, '')
   const path = parsed.pathname.replace(/\/+$/, '')
   if (!path) return host

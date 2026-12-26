@@ -17,9 +17,8 @@ type NoticeSource = { id: string; source: SuggestionSource; externalId: string; 
 /** The owned stored notice supplies the URL. A provider hostname alone is not proof of its resource. */
 export function notificationSourceUrl(notice: NoticeSource): string | null {
   if (!notice.url) return null
-  let url: URL
-  try { url = new URL(notice.url) } catch { return null }
-  if (url.protocol !== 'https:') return null
+  const url = URL.parse(notice.url)
+  if (url?.protocol !== 'https:') return null
   if (url.username.length !== 0 || url.password.length !== 0) return null
   if (url.port || url.href !== notice.url) return null
   if (notice.source === 'gmail') {

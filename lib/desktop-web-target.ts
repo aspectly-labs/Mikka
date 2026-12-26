@@ -8,9 +8,8 @@ const toolkit = /^[a-z][a-z0-9_]{0,63}$/
 export function desktopWebTarget(value: string | null): string | null {
   // oxlint-disable-next-line no-control-regex -- URL normalization must not hide path separators or control bytes.
   if (!value || value.length > 1024 || !value.startsWith('/') || value.startsWith('//') || /[\\\x00-\x20\x7f]/.test(value)) return null
-  let url: URL
-  try { url = new URL(value, origin) } catch { return null }
-  if (url.origin !== origin || url.hash || /%(?:2e|2f|5c|00|25)/i.test(value.split('?')[0]!)) return null
+  const url = URL.parse(value, origin)
+  if (url?.origin !== origin || url.hash || /%(?:2e|2f|5c|00|25)/i.test(value.split('?')[0]!)) return null
   const locale = /^\/en(?:\/|$)/.test(url.pathname) ? '/en' : ''
   const path = locale ? url.pathname.slice(locale.length) || '/' : url.pathname
   const entries = [...url.searchParams.entries()]

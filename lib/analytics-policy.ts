@@ -188,13 +188,8 @@ function sanitizeExceptionEvent<T extends { event: string; properties: Record<st
  * hashes, invite tokens, UUIDs, emails and opaque IDs can never pass through. */
 function sanitizeRumRoute(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined
-  let pathname = value.slice(0, ROUTE_INPUT_LIMIT).trim()
-  try {
-    pathname = new URL(pathname, 'https://mikka.invalid').pathname
-  } catch {
-    pathname = pathname.split(/[?#]/, 1)[0] ?? '/'
-  }
-  if (!pathname.startsWith('/')) pathname = `/${pathname}`
+  const raw = value.slice(0, ROUTE_INPUT_LIMIT).trim()
+  const pathname = URL.parse(raw, 'https://mikka.invalid')?.pathname ?? raw.split(/[?#]/, 1)[0] ?? '/'
   // Whole segments up to the limit, never a placeholder cut in half, so a second pass leaves the route as it is.
   let normalized = ''
   for (const segment of analyticsPath(`/${pathname.split('/').filter(Boolean).join('/')}`).split('/').slice(1)) {

@@ -59,10 +59,8 @@ class EnterpriseSignOutError extends Error {
 /** A navigation target from the server: http(s) only, anything else is refused. */
 function navigable(value: unknown, base: string): string | null {
   if (typeof value !== 'string' || !value) return null
-  try {
-    const url = new URL(value, base)
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
-  } catch { return null }
+  const url = URL.parse(value, base)
+  return url?.protocol === 'https:' || url?.protocol === 'http:' ? url.href : null
 }
 
 export async function enterpriseSignOutStep(target: EnterpriseLogoutTarget, options: { origin: string; fetch?: Fetch }): Promise<EnterpriseSignOutStep> {
