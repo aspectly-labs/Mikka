@@ -50,3 +50,16 @@ The local pair used backend Git tree `866a5aecd3e585027d23267d3e86b8ca40547bd6` 
 - The queue and placement implementation was tested with 27 admission cases, 29 quota cases, one usage check, 28 local and 22 simulated cloud provider cases, and 59 handoff, machine and recovery cases. A loopback Eve receiver acknowledged two distinct coordinator events. The terminal session send was a test double.
 
 No hosted account or data, deployment, paid inference, external provider traffic or physical Mac was part of these acceptance scenarios. Models, device outcomes and external integrations used fixtures.
+
+## Final paired verification on 26 December 2026
+
+The last nine Chromium journeys used backend tree `4a7d5efc6a34f512ca8d21c71c4b763b11de4edf` and frontend tree `34eb2788daf18370904358d659b55a0be9fc8638`. All nine processes exited successfully. The report collector initially matched an older report as well. Repeating with exact revision labels verified all nine individual reports, their checksums and exit codes.
+
+Final backend tree `5ef65d0ff2a1fd9e85af17bf24f6ec8ace897263` changes only the compatibility ledger descriptions from that browser run. The only other difference from the preceding compiled HTTP run is a lower anti-bloat baseline.
+
+- The 551 desktop checks passed without skips with the official frontend required. Temporary dependency links were corrected to resolve the paired checkout before rerunning the full suite.
+- All 7,647 backend files matched the final source when building Electron. Three more Linux Electron 45 sessions passed using the same frontend. They verified question replacement, the two pending reads at revocation, regrant, deep links, workspace and member denials, restart and sign-out.
+- The Factory suite passed 415 checks. The seven database groups requiring explicit opt-in passed in separate local PostgreSQL runs. Routing passed 24 checks plus 23 database checks. All 94 database suite entries were accounted for once, including the 27 queue cases under the existing dispatch suite.
+- Type checks, lint, architecture checks, tenant SQL lint, documentation checks, Knip, anti-bloat and the 14 compatibility checks passed. No workflow change was needed.
+
+These checks used isolated data, loopback services and scripted provider responses. No deployment, data migration, paid model or physical Mac was used.
