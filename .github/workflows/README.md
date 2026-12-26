@@ -232,11 +232,8 @@ GitHub Actions has both native workflows manually disabled. Their definitions an
   channel→branch mapping before publishing explicitly to that dedicated branch (never `production`), keeps
   private logs in `$RUNNER_TEMP`, and reports only public-safe update metadata (update group ID, runtime
   version, channel, branch, and resolved `mikka-hosted-ui` SHA).
-  It has three phases: `stage` (default) publishes only to the `next-staging` branch and uploads a stage
-  receipt; `publish` (a promoter) goes straight to `next` and needs private `mobileProduction: true`; `promote` lets a
-  promoter republish a promoter's successful stage run's update group to `next`. While mobile OTA is paused
-  (`mobileProduction: false`), only `stage` then a promoter's `promote` reach users
-  ([promotion switch](../../docs/operations/build-source-of-truth.md#archived-mobile-ota)).
+  The [archived OTA procedure](../../docs/operations/build-source-of-truth.md#archived-mobile-ota)
+  covered staging, direct publication and promotion. All three are disabled.
 
 ## Cloud worker template release
 

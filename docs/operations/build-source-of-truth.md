@@ -380,7 +380,7 @@ One reviewed file, private `mikka-cloud`
 | Field | Meaning |
 | --- | --- |
 | `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
-| `mobileProduction` (`false` now) | `true`: under the archived release procedure, `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote` are available after resumption. |
+| `mobileProduction` | Historical OTA promotion setting. The archived workflow remains disabled regardless of this value. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
