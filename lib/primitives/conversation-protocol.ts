@@ -893,11 +893,9 @@ export function mergeHistoryPages<T extends { readonly id: string }>(
       combined.push(item)
     }
   }
-  const totalCandidates = [older.totalItems, newer.totalItems].filter(
-    (value): value is number => typeof value === 'number' && Number.isFinite(value),
-  )
-  const totalItems =
-    totalCandidates.length > 0 ? Math.max(combined.length, ...totalCandidates) : undefined
+  const totalItems = older.totalItems === undefined && newer.totalItems === undefined
+    ? undefined
+    : Math.max(older.totalItems ?? 0, newer.totalItems ?? 0)
 
   return normalizeHistoryPage({
     items: combined,
@@ -1008,6 +1006,20 @@ export function normalizeQuestionItem(input: QuestionItemInput): MikkaQuestionIt
   }
 }
 
+interface HistoryActions {
+  readonly approvals?: readonly ApprovalItemInput[]
+  readonly questions?: readonly QuestionItemInput[]
+}
+
+function appendHistoryActions(items: MikkaProtocolItem[], conversationId: MikkaConversationId, input: HistoryActions) {
+  for (const approval of input.approvals ?? []) {
+    items.push(normalizeApprovalItem({ ...approval, conversationId }))
+  }
+  for (const question of input.questions ?? []) {
+    items.push(normalizeQuestionItem({ ...question, conversationId }))
+  }
+}
+
 // ── 7. Pure Normalizers: Bot DM ──────────────────────────────────────────────────────────────
 
 export interface BotShellInput {
@@ -1113,12 +1125,10 @@ export interface BotChatItemInput {
   readonly notice?: { readonly kind?: string; readonly [key: string]: unknown } | null
 }
 
-export interface BotHistoryInput {
+export interface BotHistoryInput extends HistoryActions {
   readonly items: readonly BotChatItemInput[]
   readonly historyBefore?: number | string | null
   readonly totalItems?: number | null
-  readonly approvals?: readonly ApprovalItemInput[]
-  readonly questions?: readonly QuestionItemInput[]
   readonly botSpeaker?: Omit<MikkaSpeaker, 'kind'> | null
 }
 
@@ -1286,12 +1296,7 @@ export function normalizeBotHistoryPage(
     }
   }
 
-  for (const approval of input.approvals ?? []) {
-    items.push(normalizeApprovalItem({ ...approval, conversationId }))
-  }
-  for (const question of input.questions ?? []) {
-    items.push(normalizeQuestionItem({ ...question, conversationId }))
-  }
+  appendHistoryActions(items, conversationId, input)
 
   return normalizeHistoryPage({
     items,
@@ -1566,16 +1571,11 @@ export function normalizeGroupHistoryPage(
 
 // ── 9. Pure Normalizers: Task Thread ─────────────────────────────────────────────────────────
 
-export interface ThreadShellInput {
+export interface ThreadShellInput extends ConversationStatusInput {
   readonly id: string
   readonly liveRunId?: string | null
   readonly title?: string | null
   readonly name?: string | null
-  readonly status?: string | null
-  readonly outcome?: string | null
-  readonly stopReason?: string | null
-  readonly working?: boolean
-  readonly error?: string | null
   readonly createdAt?: TimestampInput
   readonly updatedAt?: TimestampInput
   readonly finishedAt?: TimestampInput
@@ -1626,13 +1626,7 @@ export function normalizeThreadShell(input: ThreadShellInput): MikkaThreadConver
   const finishedAt = normalizeIsoTimestamp(input.finishedAt)
   const updatedAt =
     normalizeIsoTimestamp(input.updatedAt) ?? finishedAt ?? createdAt ?? EPOCH_ISO
-  const status = normalizeConversationStatus({
-    status: input.status,
-    outcome: input.outcome,
-    stopReason: input.stopReason,
-    working: input.working,
-    error: input.error,
-  })
+  const status = normalizeConversationStatus(input)
   const unreadCount =
     input.unreadCount !== undefined
       ? normalizeCount(input.unreadCount)
@@ -1727,13 +1721,11 @@ export type ThreadRowInput =
       readonly at: TimestampInput
     }
 
-export interface ThreadHistoryInput {
+export interface ThreadHistoryInput extends HistoryActions {
   readonly items: readonly ThreadRowInput[]
   readonly active?: boolean
   readonly working?: boolean
   readonly subagents?: readonly SubagentShellInput[]
-  readonly approvals?: readonly ApprovalItemInput[]
-  readonly questions?: readonly QuestionItemInput[]
   readonly nextBefore?: RawHistoryCursor
   readonly hasMore?: boolean
   readonly totalItems?: number | null
@@ -1869,22 +1861,11 @@ function projectThreadRows(
 
   for (const child of subagentItems) {
     const childAt = child.startedAtMs ?? 0
-    const insertIndex =
-      childAt > 0
-        ? items.findIndex(
-            (entry) =>
-              entry.type !== 'subagent_summary' &&
-              (entry.startedAtMs ?? timestamp(entry.createdAt)?.createdAtMs ?? 0) > childAt,
-          )
-        : -1
+    // Earlier children are sorted at or before this child, so only a later row can match.
+    const insertIndex = childAt > 0 ? items.findIndex(entry => (entry.startedAtMs ?? 0) > childAt) : -1
     items.splice(insertIndex === -1 ? items.length : insertIndex, 0, child)
   }
-  for (const approval of input.approvals ?? []) {
-    items.push(normalizeApprovalItem({ ...approval, conversationId }))
-  }
-  for (const question of input.questions ?? []) {
-    items.push(normalizeQuestionItem({ ...question, conversationId }))
-  }
+  appendHistoryActions(items, conversationId, input)
 
   return normalizeHistoryPage({
     items,
