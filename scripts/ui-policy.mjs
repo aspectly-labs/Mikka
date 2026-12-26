@@ -6,16 +6,6 @@ export function isComponentLibrarySource(file, policy) {
   return policy.componentRoots.some(root => file.startsWith(root))
 }
 
-// `Link`, `Script` and `dynamic` are the browser leaf this repository owns
-// (`ui-policy.json` frameworkShims, docs/design/decisions/2026-11-18-1500-retire-next-dependency.md).
-// A framework shim has to call the JSX factory and create elements by hand, which is exactly
-// what these two rules forbid in business code; every other rule still applies to them.
-const FRAMEWORK_SHIM_RULES = new Set(['components/no-element-factory', 'components/no-custom-implementation'])
-export function exemptFrameworkShims(file, diagnostics, policy) {
-  const roots = policy.frameworkShims?.paths ?? []
-  return roots.some(root => file === root || (root.endsWith('/') && file.startsWith(root))) ? diagnostics.filter(d => !FRAMEWORK_SHIM_RULES.has(d.rule)) : diagnostics
-}
-
 // From mikka-hosted-ui/docs/design/decisions/2026-11-09-0050-paid-blocks-as-shipped.md (superseded by 2026-11-27-1409): files under
 // ui-policy.json asShipped.public, which is empty, drop only these two rules.
 const AS_SHIPPED_RULES = new Set(['style/semantic-colors', 'typography/preset-only'])
