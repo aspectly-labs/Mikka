@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { threadArtifactCount, threadArtifacts } from './thread-artifacts'
+import { threadArtifacts } from './thread-artifacts'
 
 const factory = [
   { id: 'artifact:plan:v1:a', kind: 'plan', runId: 'build', artifactId: 'plan', version: 1, title: 'Search scope' },
@@ -19,7 +19,6 @@ test('the task\'s conversation groups every admitted receipt, with the task\'s n
   assert.deepEqual(groups.pullRequests.map(item => item.group === 'pullRequests' && [item.id, item.state]), [['pr:build', 'merged'], ['https://github.com/acme/app/pull/51', 'draft']])
   assert.deepEqual(groups.reports.map(item => item.id), ['artifact:report:v2:b', 'notes'])
   assert.deepEqual(groups.captures.map(item => item.id), ['capture-1', 'clip'])
-  assert.equal(threadArtifactCount(groups), 7)
 })
 
 test('a review or verify thread shows only its own runs\' receipts', () => {
@@ -31,5 +30,5 @@ test('a thread with no Factory task reads its run\'s own Artifacts and captures'
   const groups = threadArtifacts({ factory: null, runIds: null, runArtifacts: [{ id: 'doc', title: 'Doc' }], captures: [{ id: 'log', kind: 'log', title: null, url: '/x' }] })
   assert.deepEqual(groups.reports.map(item => item.id), ['doc'])
   assert.equal(groups.captures.length, 0)
-  assert.equal(threadArtifactCount(threadArtifacts({ factory: null, runIds: null })), 0)
+  assert.deepEqual(threadArtifacts({ factory: null, runIds: null }), { plans: [], pullRequests: [], reports: [], captures: [] })
 })
