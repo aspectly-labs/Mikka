@@ -315,6 +315,8 @@ function openOutside(url: string): void {
 const artifactWindows = new Set<BrowserWindow>()
 
 function closeBundledScope(): void {
+  pendingClick = null
+  resetTray()
   bundledLive?.closeAll()
   bundledViewer?.closeAll()
   for (const preview of artifactWindows) preview.destroy()
@@ -439,7 +441,13 @@ function sendMenuCommand(command: DesktopMenuCommand): void {
 let appSettings: AppSettings | undefined
 let runActivity: ReturnType<typeof watchLocalRunActivity> | undefined
 let tray: Tray | null = null
-let trayState: DesktopTrayState = { signedIn: false, waiting: 0, threads: null, hasMore: false }
+const signedOutTray: DesktopTrayState = { signedIn: false, waiting: 0, threads: null, hasMore: false }
+let trayState = signedOutTray
+
+function resetTray(): void {
+  trayState = signedOutTray
+  renderTray()
+}
 
 /** Shows the main window (opening one if it was closed) on an in-app page, as a notification click does. */
 function openFromTray(href: string): void {
@@ -462,8 +470,11 @@ function commandWhenOpen(command: DesktopMenuCommand): void {
 function renderTray(): void {
   if (!tray || tray.isDestroyed()) return
   const locale = app.getLocale()
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(trayState, locale, {
-    openHref: guardAppAction(() => gate !== null, bringToFront, openFromTray),
+  const state = trayState
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(state, locale, {
+    openHref: guardAppAction(() => gate !== null, bringToFront, href => {
+      if (state === trayState) openFromTray(href)
+    }),
     newThread: guardAppAction(() => gate !== null, bringToFront, () => {
       if (!mainWindow || mainWindow.isDestroyed()) { commandWhenOpen({ type: 'thread.new' }); return }
       bringToFront()
@@ -530,7 +541,8 @@ function createMainWindow(): void {
   markStartup('main.window.created')
   mainWindow.setMenuBarVisibility(false)
   mainWindow.once('ready-to-show', () => { if (!gate) mainWindow?.show() })
-  mainWindow.on('closed', () => { mainWindow = null })
+  mainWindow.on('closed', () => { mainWindow = null; resetTray() })
+  mainWindow.webContents.on('render-process-gone', resetTray)
   watchResponsiveness(mainWindow)
   mainWindow.webContents.setWindowOpenHandler(details => {
     openWindow(details.url)
@@ -539,7 +551,10 @@ function createMainWindow(): void {
   mainWindow.webContents.on('will-navigate', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('will-redirect', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) appLoad.started(details.url)
+    if (details.isMainFrame && !details.isSameDocument) {
+      resetTray()
+      appLoad.started(details.url)
+    }
   })
   mainWindow.webContents.on('did-finish-load', () => {
     if (appLoad.finished(mainWindow?.webContents.getURL() ?? '')) {

@@ -1,5 +1,5 @@
 // The tray / menu bar menu (decision C6), as Capy's tray: recent threads with View all
-// threads…, New Thread, then Quit; plus how many threads wait for the person and Open Mikka (Codex's tray
+// threads…, New Thread, then Quit; plus the inbox count and Open Mikka (Codex's tray
 // "Open {appName}"). Kept free of Electron so the template is unit-testable; index.ts owns the Tray.
 
 import type { MenuItemConstructorOptions } from 'electron'
@@ -13,7 +13,7 @@ export function trayCopy(locale: string) {
   return locale.toLowerCase().startsWith('zh')
     ? {
       tooltip: 'Mikka',
-      waiting: (count: number) => `${count} 个线程在等你`,
+      waiting: (count: number) => `${count} 项待处理`,
       recent: '最近线程',
       loading: '正在加载线程…',
       signIn: '登录后查看线程',
@@ -26,7 +26,7 @@ export function trayCopy(locale: string) {
     }
     : {
       tooltip: 'Mikka',
-      waiting: (count: number) => `${count} ${count === 1 ? 'thread needs' : 'threads need'} you`,
+      waiting: (count: number) => `${count} pending ${count === 1 ? 'item' : 'items'}`,
       recent: 'Recent threads',
       loading: 'Loading threads…',
       signIn: 'Sign in to see your threads',
@@ -46,8 +46,8 @@ export interface TrayActions {
   openApp(): void
 }
 
-export const INBOX_HREF = '/?section=inbox'
-export const THREADS_HREF = '/?section=threads'
+const INBOX_HREF = '/?view=inbox'
+const THREADS_HREF = '/?view=threads'
 
 export function trayTitle(title: string, untitled: string): string {
   const name = title.trim() || untitled
@@ -64,7 +64,7 @@ export function trayMenu(state: DesktopTrayState, locale: string, actions: TrayA
       : threads.length === 0 && !state.hasMore
         ? [{ label: copy.none, enabled: false }]
         : [
-          { label: copy.recent, enabled: false },
+          ...(threads.length ? [{ label: copy.recent, enabled: false }] : []),
           ...threads.map(thread => ({ label: trayTitle(thread.title, copy.untitled), click: () => actions.openHref(thread.href) })),
           ...(state.hasMore || (state.threads?.length ?? 0) > threads.length ? [{ label: copy.viewAll, click: () => actions.openHref(THREADS_HREF) }] : []),
         ]
