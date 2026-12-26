@@ -188,7 +188,7 @@ export function createWorkspaceProbe(options, { client, record, scope, now = Dat
     catch (error) { entry.outcome = 'failed'; throw error }
     finally { entry.finishedAt = iso(now()); entry.ms = Math.max(0, Date.parse(entry.finishedAt) - Date.parse(entry.startedAt)) }
   }
-  const rpc = (operation, action, args) => timed(operation, () => client.rpc(action, args))
+  const rpc = (operation, ...args) => timed(operation, () => client.rpc(...args))
   const request = (operation, path, init, denial = false) => timed(operation, async entry => {
     const response = await client.request(path, init)
     entry.httpStatus = response.status
@@ -306,7 +306,12 @@ export function createWorkspaceProbe(options, { client, record, scope, now = Dat
         const team = teams.find(team => UUID.test(team?.id ?? '') && team.workspaceId === scope.workspaceId)
         check(team, 'team_unavailable')
         evidence.teamId = team.id
-        return await rpc('issue_create', 'issues.createIssueForTeam', [{ ...input, content, requestId: randomUUID(), teamId: team.id }])
+        const requestId = randomUUID()
+        const receipt = await rpc('issue_create', 'issues.createTaskOnly', [{
+          ...input, content, version: 1, intent: 'create_only', workspaceId: scope.workspaceId, teamId: team.id, requestId,
+        }], { headers: { 'Idempotency-Key': requestId } })
+        check(receipt.version === 1 && UUID.test(receipt.taskId) && receipt.dispatch === null, 'fixture_invalid')
+        return { issue: { id: receipt.taskId } }
       } catch (error) { return rememberFailure(error) }
     },
     async observe(detail, live) {
