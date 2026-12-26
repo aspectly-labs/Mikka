@@ -419,8 +419,9 @@ try {
   await run.app.evaluate(() => { if (!globalThis.__mikkaLifecycleNotification) throw new Error('NATIVE_NOTIFICATION_NOT_CREATED'); globalThis.__mikkaLifecycleNotification.emit('click') })
   await run.page.waitForURL(url => url.searchParams.get('view') === view)
   await threadLoaded()
-  await run.page.getByRole('region', { name: '线程消息' })
+  const completedThread = page => page.getByRole('region', { name: '线程消息' })
     .getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
+  await completedThread(run.page)
   check('native notification click follows the preload bridge to the requested persistent thread and task')
 
   mark('native-repository-picker')
@@ -447,6 +448,10 @@ try {
   const recovered = run.page.waitForResponse(response => response.url().endsWith('/api/desktop/rpc') && response.status() === 200)
   await run.page.evaluate(() => window.dispatchEvent(new Event('online')))
   await recovered
+  // The notification selected a thread. Relaunch restores that tab, then the
+  // Coordinator tab must still open the original chat and its live composer.
+  await completedThread(run.page)
+  await run.page.locator('[data-slot="workspace-tab-bar"]').getByRole('button', { name: 'Coordinator', exact: true }).click()
   await usable(run.page)
   assert.equal(run.errors.length, 0, 'offline cold launch/recovery has no uncaught renderer exception')
   check('fresh-process offline launch serves installed assets and a meaningful local offline screen, then recovers without a reload')
