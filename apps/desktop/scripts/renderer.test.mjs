@@ -46,12 +46,13 @@ test('local routing preserves workspace history state, locale, query and fragmen
   const state = window.history.state
   navigation.navigate({ pathname: '/settings', query: { section: 'models', workspace: 'own' }, hash: 'preferred' }, false, { scroll: false, locale: 'en' }, true)
   assert.equal(window.location.href, 'mikka://app/mikka/settings?section=models&workspace=own#preferred')
-  assert.equal(navigation.getClientLocale(), 'en')
+  assert.equal(navigation.localeOf(), 'en')
   assert.deepEqual(window.history.state, state)
   assert.equal(navigation.withoutLocale('/mikka/en/settings'), '/settings')
   assert.equal(navigation.localeOf('/mikka/en/settings'), 'en')
   assert.equal(navigation.localeHref('/mikka/en/?bot=one', 'zh-CN'), '/?bot=one')
-  assert.equal(navigation.isOwnURL(new URL('mikka://other/mikka')), false)
+  assert.equal(navigation.isClientRoute(new URL('mikka://app/mikka')), true)
+  assert.equal(navigation.isClientRoute(new URL('mikka://other/mikka')), false)
   for (const path of ['/mikka/api/desktop/return?state=fixture', '/mikka/api/rpc', '/mikka/v1/devices', '/mikka/.well-known/oauth-authorization-server']) {
     assert.equal(navigation.isClientRoute(new URL(path, window.location.href)), false)
   }
