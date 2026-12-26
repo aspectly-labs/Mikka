@@ -15,9 +15,8 @@ import {
   type E2BMachineSize,
   type MachineSize,
 } from '@/lib/cloud-computer/machine-pricing'
-import { POINTS_PER_USD, POINTS_PURCHASE_AMOUNTS } from './hosted-usage'
+import { MICRO_USD_PER_POINT, POINTS_PER_USD, POINTS_PURCHASE_AMOUNTS } from './points'
 
-const MICRO_USD_PER_POINT = 1_000_000 / POINTS_PER_USD
 const MACHINE_SIZE_IDS = Object.keys(MACHINE_SIZES) as [MachineSize, ...MachineSize[]]
 const E2B_MACHINE_SIZE_IDS = E2B_MACHINE_SIZES as [E2BMachineSize, ...E2BMachineSize[]]
 const isoDatetimeSchema = z.iso.datetime({ offset: true })

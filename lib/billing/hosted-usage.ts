@@ -1,6 +1,7 @@
 // Mikka 额度 usage and the points balance (card verification is history only, decision 2026-11-15-1900),
 // as the backend reports them (#531, #558, #559), and the UI's helpers for them.
 import { toMikkaErrorContract, type MikkaErrorContract } from '../primitives/error-contract'
+import { MICRO_USD_PER_POINT, POINTS_PER_USD } from './points'
 
 /** Every state `getHostedUsage` reports; a refused model call carries the same code. */
 export const HOSTED_STATES = ['ready', 'verification_required', 'free_allowance_used', 'points_exhausted', 'platform_paused', 'usage_in_progress', 'usage_concurrency_limit', 'usage_cost_unavailable', 'usage_budget_exhausted', 'billing_authorization_revoked', 'billing_scope_missing', 'billing_owner_missing'] as const
@@ -40,28 +41,10 @@ export interface CardVerificationStatus {
 }
 
 /** #559 `getCreditBilling`: one balance (allowance included at 100 points per dollar) and 账单记录. */
-export interface CreditTransaction {
-  id: string
-  date: string
-  type: 'topup' | 'verification' | 'refund' | 'subscription'
-  points: number
-  amountCents: number | null
-  currency: string | null
-  stripeFeeCents: number | null
-  status: 'succeeded'
-  receiptUrl: string | null
-  expiresAt?: string | null
-}
-
-export interface CreditBillingView {
-  balancePoints: number
-  transactions: CreditTransaction[]
-}
+export type { CreditBillingView, CreditTransaction } from './contract'
 
 /** #559 `startPointsPurchase` accepts only these USD amounts. */
-export { POINTS_PURCHASE_AMOUNTS } from './points'
-export const POINTS_PER_USD = 100
-const MICRO_USD_PER_POINT = 10_000
+export { POINTS_PER_USD, POINTS_PURCHASE_AMOUNTS } from './points'
 
 /** Converts whole points to whole USD cents using floor rounding consistently across catalog, checkout, and webhooks. */
 export function pointsToCreditCents(points: number): number {

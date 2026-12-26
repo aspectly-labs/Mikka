@@ -1,3 +1,5 @@
+export const POINTS_PER_USD = 100
+export const MICRO_USD_PER_POINT = 1_000_000 / POINTS_PER_USD
 export const POINTS_PURCHASE_AMOUNTS = [5, 10, 25, 50] as const
 
 /** Purchased top-up credits expire 12 months after purchase (#3328). */
