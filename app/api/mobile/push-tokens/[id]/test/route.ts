@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { BASE_PATH } from '@/lib/base-path'
@@ -16,15 +17,7 @@ export const maxDuration = 90
 
 /** Some HTTP adapters supply an empty stream for POST even when no bytes were sent. */
 async function hasBody(request: Request) {
-  const reader = request.body?.getReader()
-  if (!reader) return false
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) return false
-      if (value.byteLength) { await reader.cancel(); return true }
-    }
-  } finally { reader.releaseLock() }
+  return request.body !== null && await boundedBytes(request.body, 0) === null
 }
 
 export const POST = defineRoute<'mobile-or-session', 'none', { id: string }>(
