@@ -334,6 +334,11 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
       return result.rowCount ? due ?? false : now + 1
     },
   }
+  return reconcileClaimedMachine(ctx)
+}
+
+async function reconcileClaimedMachine(ctx: ReconcileCtx): Promise<false | number> {
+  const { pool, actor, runId, row, deps, now, token, observed } = ctx
   try {
     if (allocatedTaskProvider(row) === 'cloudflare') {
       ctx.phase = 'sponsored_reconcile_failed'
@@ -388,8 +393,7 @@ export async function reconcileThreadMachine(pool: Pool, actor: Actor, runId: st
     // Discovery, interrupted registration and transfer all converge here.
     // A missing VM gets the same grace period as a lost create response.
     const restore = row.snapshotState === 'ready' && row.filesystemSnapshotId && threadSnapshotsEnabled()
-    const resume = standalone && !row.stopRequestedAt && row.sandboxId
-    if (resume && row.sandboxId && (provider?.state !== 'missing' || restore)) {
+    if (standalone && !row.stopRequestedAt && row.sandboxId && (provider?.state !== 'missing' || restore)) {
       // A successful registration releases the worker lease before claim.
       // A paused VM or a closed device session still needs a new wake.
       const interrupted = !row.deviceId || row.workerLeaseId || row.lifecycle.phase === 'resume_requested'

@@ -1,6 +1,4 @@
 import 'server-only'
-import type { Pool } from 'pg'
-import type { Actor } from './subagents'
 import { killSandboxWithRetry } from './sandbox-kill-custody'
 import { Sandbox } from 'e2b'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -26,20 +24,29 @@ import {
 import { replaceGoneSandbox, restoreThreadMachineFromSnapshot } from './thread-machine-snapshots'
 import { abortStoppedQueuedRun, lockPolicyAndQuestions, type ProvisionContext } from './thread-machine-bootstrap'
 
-/** A create that returns after its operation was superseded can never become
- * this thread's machine: a later operation uses a different idempotency key.
- * The row cannot own that sandbox, so custody moves to the existing durable
- * kill-retry queue before the best-effort provider kill. */
-async function retireSupersededThreadSandbox(pool: Pool, actor: Actor, runId: string, operationId: string, sandboxId: string,
-  provider: { kill: (sandboxId: string, ownerId: string, use?: { teardown?: boolean }) => Promise<unknown> }) {
-  const current = (await pool.query<{ operationId: string }>(`SELECT "operationId" FROM thread_machines
-    WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
-  if (current?.operationId === operationId) return false
-  await killSandboxWithRetry(pool, actor.userId, sandboxId, async (ownerId, id) => {
-    const keyId = await provider.kill(id, ownerId, { teardown: true })
+// A late allocation can be a cancelled creation, a superseded operation,
+// or the current operation observed by a different worker. Only the first
+// two may be retired. The retry queue retains any unsettled provider bill.
+async function retireUnclaimedSandbox(st: ProvisionContext, machine: ThreadMachineRecord, sandboxId: string) {
+  const { pool, actor, runId, provider } = st
+  const { operationId } = machine
+  const cancelled = !machine.sandboxId && await recordCancelledSandbox(pool, runId, sandboxId, operationId)
+  if (!cancelled) {
+    const current = (await pool.query<{ operationId: string }>(`SELECT "operationId" FROM thread_machines
+      WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
+    if (current?.operationId === operationId) return
+  }
+  const killed = await killSandboxWithRetry(pool, actor.userId, sandboxId, async (ownerId, id) => {
+    const keyId = await provider.kill(id, ownerId, cancelled ? undefined : { teardown: true })
     return typeof keyId === 'string' ? keyId : undefined
   })
-  return true
+  if (!cancelled || !killed.acknowledged) return
+  await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId, operationId })
+  if (st.standalone) await pool.query(`UPDATE thread_machines SET "sandboxId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=NULL,
+    lifecycle=(COALESCE(lifecycle,'{}'::jsonb)-'reconcileId'-'reconcileUntil')||'{"phase":"retired"}'::jsonb
+    WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "operationId"=$4 AND "sandboxId"=$5
+      AND state='ended' AND "workerLeaseId" IS NULL AND lifecycle->>'phase' IN ('retired','retire_requested')`,
+  [runId, actor.userId, actor.workspaceId, operationId, sandboxId])
 }
 
 async function createFromEnvironmentOrTemplate(
@@ -176,23 +183,7 @@ export async function acquireAndRecordSandbox(
   const anonymousFreshMachine = fresh && !machine.environmentSnapshotId && ['claude', 'codex'].includes(cloudTemplateOrigin(machine.snapshotId)?.kind ?? '')
   st.refreshPhase = st.timings.next('record_sandbox')
   if (!await recordThreadSandbox(pool, runId, sandbox.sandboxId, leaseId, machine.operationId, Boolean(portableWorkspace))) {
-    if (!machine.sandboxId && await recordCancelledSandbox(pool, runId, sandbox.sandboxId, machine.operationId)) {
-      const killed = await killSandboxWithRetry(pool, actor.userId, sandbox.sandboxId, async (ownerId, id) => {
-        const keyId = await provider.kill(id, ownerId)
-        return typeof keyId === 'string' ? keyId : undefined
-      })
-      if (killed.acknowledged) await recordCancelledThreadSessionEnd(pool, { runId, ownerId: actor.userId, workspaceId: actor.workspaceId, sandboxId: sandbox.sandboxId, operationId: machine.operationId })
-      // Once the provider acknowledges the kill, the retry row owns any
-      // remaining settlement. Before that acknowledgement the machine row
-      // must keep the sandbox visible instead of closing its interval.
-      if (st.standalone && killed.acknowledged) await pool.query(`UPDATE thread_machines SET "sandboxId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=NULL,
-        lifecycle=(COALESCE(lifecycle,'{}'::jsonb)-'reconcileId'-'reconcileUntil')||'{"phase":"retired"}'::jsonb
-        WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "operationId"=$4 AND "sandboxId"=$5
-          AND state='ended' AND "workerLeaseId" IS NULL AND lifecycle->>'phase' IN ('retired','retire_requested')`,
-      [runId, actor.userId, actor.workspaceId, machine.operationId, sandbox.sandboxId])
-    } else {
-      await retireSupersededThreadSandbox(pool, actor, runId, machine.operationId, sandbox.sandboxId, provider)
-    }
+    await retireUnclaimedSandbox(st, machine, sandbox.sandboxId)
     throw new ComputerError(409, 'Thread provisioning cancelled')
   }
   if (restored) {

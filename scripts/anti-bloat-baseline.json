@@ -6,11 +6,11 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2503,
-    "totalProductionLines": 237122
+    "filesScanned": 2513,
+    "totalProductionLines": 238981
   },
   "fileLines": {
-    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
+    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
     "lib/db/schema.ts": 1841,
     "lib/factory/approval.ts": 1030,
     "lib/factory/checks.ts": 796,
@@ -92,7 +92,7 @@
     "lib/slack/eve-channel.ts::createMikkaSlackChannel": 228,
     "lib/thread-cost.ts::readThreadCostWithChain": 130,
     "lib/thread-references-server.ts::resolveStructuredMentions": 129,
-    "lib/thread-submission.ts::submitThreadOnce": 158
+    "lib/thread-submission.ts::submitThreadOnce": 151
   },
   "functionNesting": {},
   "silentCatches": {
@@ -247,7 +247,6 @@
     "lib/eve/outcome-delivery.ts": 1,
     "lib/eve/product-gateway.ts": 1,
     "lib/eve/projection.ts": 1,
-    "lib/eve/sandbox-filesystem.ts": 2,
     "lib/eve/sandbox-store.ts": 1,
     "lib/eve/streaming-model.ts": 1,
     "lib/eve/submission.ts": 1,
@@ -472,14 +471,5 @@
     "lib/thread-lifecycle-move.ts": 1,
     "lib/thread-lifecycle.ts": 1
   },
-  "discardedAllSettled": {
-    "lib/audit/export.ts": 1,
-    "lib/audit/retention.ts": 2,
-    "lib/bot-model-menu.ts": 1,
-    "lib/eve/sandbox-filesystem.ts": 1,
-    "lib/plugins/public-fetch.ts": 1,
-    "lib/schedules/runtime.ts": 1,
-    "lib/tracing/flush.ts": 1,
-    "lib/tracing/node.ts": 1
-  }
+  "discardedAllSettled": {}
 }
