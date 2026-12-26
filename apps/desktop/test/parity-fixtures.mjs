@@ -95,7 +95,7 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
     await transaction(async client => {
       const owner = scope.owner.userId
       cleanupReads = await captureParityReadReceipts(client, owner, ids)
-      cleanupDefaults = await captureParityReaderDefaults(client, owner)
+      cleanupDefaults = await captureParityReaderDefaults(client, owner, includePeerCoordinator ? scope.peer.userId : undefined)
       const users = (await client.query('SELECT id,name,email FROM public."user" WHERE id=ANY($1::text[])', [[owner, scope.peer.userId]])).rows
       if (users.length !== 2) throw new Error('PARITY_LEASE_USERS_MISSING')
       const assignee = users.find(user => user.id === owner)

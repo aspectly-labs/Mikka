@@ -294,7 +294,7 @@ try {
   // The lease helper renews this five-minute lease while the process is alive.
   scope = await acquireTestAccounts({ runId: `desktop-lifecycle-${Date.now()}`, workerId: 'lifecycle', requestId: `lifecycle-${process.pid}-${Date.now()}`, ttlMs: 300_000 })
   releaseObserver = await observeAccountRelease(scope)
-  generatedWorkspaceName = await captureGeneratedWorkspaceName(scope)
+  generatedWorkspaceName = await captureGeneratedWorkspaceName(scope, { includePeerCoordinator: true })
   fixtures = await createParityFixtures(scope, { includePeerCoordinator: true })
   nativeResources = await captureNativeResources(scope)
   browser = await chromium.launch({ headless: true })

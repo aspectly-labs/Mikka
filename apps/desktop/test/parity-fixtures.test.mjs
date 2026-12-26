@@ -113,6 +113,8 @@ async function fixtureContract(createParityFixtures, mode) {
   }
   const result = await createParityFixtures(scope, options)
   const fixture = result.fixture
+  const timeZoneReaders = events.filter(event => event.sql?.startsWith('SELECT to_jsonb(t) AS value FROM public."user_time_zones"'))
+  assert.deepEqual(timeZoneReaders.map(event => event.args[0]), mode === 'default' ? [owner] : [owner, peer])
   assert.equal(fixture.issueIdentifier, issuedIdentifier, 'exact UI locators use the issued value returned for this Task')
   assert.equal(rows('mikka_teams')[0].identifier, 'APP', 'the historical Team label remains unchanged')
   assert.equal(rows('mikka_team_issues')[0].issueId, fixture.issue)
