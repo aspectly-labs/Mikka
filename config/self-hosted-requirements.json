@@ -13,13 +13,6 @@
     "test": "tests/device-project-checkouts.db.test.ts",
     "suite": "test:project-resources-db"
   },
-  "lib/subscription-ui.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Checks a subscription sign-in's provider page (Claude's localhost return for the desktop app, or Claude Code's code page for the web and phones) and reads the clipboard for 粘贴 in the person's own browser. No installation dependency.",
-    "test": "lib/subscription-ui.test.ts",
-    "suite": "test:byos"
-  },
   "app/actions/bots.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1269,13 +1262,6 @@
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/client-runtime/navigation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Expose the browser router hooks. Route assets are already in the bundle, so a prefetch resolves without any server read.",
-    "test": "lib/client-runtime/location.test.ts",
-    "suite": "test:integrations"
-  },
   "lib/intl/i18n-client.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2084,13 +2070,6 @@
     "test": "lib/factory/reconcile-pending.test.ts",
     "suite": "test:factory"
   },
-  "lib/factory/review-change.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Send the existing rejection operation to the selected server using its original review binding and event ID.",
-    "test": "lib/factory/approval.db.test.ts",
-    "suite": "test:factory-approval-db"
-  },
   "lib/github/ci-suite-event.ts": {
     "mode": "operator-configured",
     "environment": [],
@@ -2464,13 +2443,6 @@
     "behavior": "Recognize local authentication documents and valid Workspace and Organization invitations so invitees can sign in even when Workspace bootstrap is unavailable.",
     "test": "apps/frontend/scripts/auth-only-bootstrap.test.mjs"
   },
-  "lib/settings-data.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Team home reads the complete authorized Task count from this server using the existing authenticated Team directory request and PostgreSQL.",
-    "test": "tests/team-visibility.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "lib/settings-navigation.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2806,13 +2778,6 @@
     "environment": [],
     "behavior": "Projects authorized work outputs to GitHub pull requests without fetching remote repositories.",
     "test": "lib/task-work-pulls.test.ts",
-    "suite": "test:lib-units"
-  },
-  "lib/thread-child-entries.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Places a child conversation's task card in the conversation it checks, at the time it started.",
-    "test": "lib/thread-child-entries.test.ts",
     "suite": "test:lib-units"
   },
   "lib/threads/invariants.ts": {
@@ -3748,13 +3713,6 @@
     "behavior": "Create-only task properties (assignee, due date, labels, access) are applied in the create transaction in the installation's own PostgreSQL.",
     "test": "tests/task-create-only.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
-  },
-  "lib/task-due-presets.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Pure local-date shortcuts for a new task's due date; no external service.",
-    "test": "lib/task-due-presets.test.ts",
-    "suite": "test:issues"
   },
   "lib/model-gateway/litellm-client.ts": {
     "mode": "operator-configured",
