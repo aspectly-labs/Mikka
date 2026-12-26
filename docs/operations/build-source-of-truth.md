@@ -2,14 +2,16 @@
 
 **Current architectural decision (Alex, 2026-11-13): GitHub Actions builds from public Mikka; Cloudflare deploys the verified artifacts.** The repository containing a source file is not necessarily the CI trigger repository, and the CI provider is not the source of truth. This page supersedes conflicting *instructions* in historical notes, but does not rewrite release evidence.
 
-**Native iOS is paused this phase.** GitHub Actions has its build and OTA workflows manually disabled. See the [pause decision](../design/decisions/2026-12-04-1748-archive-native-ios.md).
+**[Native mobile](../design/mobile.md) is archived.** Its build and OTA workflows remain disabled.
+
+The product Web app at `/mikka/` and the Electron renderer share one interface. Develop both in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). Official builds still consume the pinned legacy overlay until cutover. The marketing site and documentation live separately in `mikka-web`.
 
 ## One supported product architecture
 
 | Responsibility | Owner | Boundary |
 | --- | --- | --- |
 | Product source, Node API, Eve, Task runtime, official Web/Desktop build root | [public Mikka](https://github.com/alexj11324/Mikka) | Official build starts from a pinned public commit |
-| Paid UI source and official slot implementations | private `mikka-hosted-ui` | Checked out **read-only**, by exact approved SHA, into ignored `.hosted-ui/` in the public workspace |
+| Legacy overlay during cutover | private `mikka-hosted-ui` | Checked out **read-only**, by exact approved SHA, into ignored `.hosted-ui/` in the public workspace |
 | CI execution and product compilation | Public Mikka GitHub Actions | Pin source and original successful run, artifact ID and digest; use the existing public runners |
 | Production hosting and image Registry | Cloudflare Workers / Containers | Deploy the verified artifacts through the existing publisher |
 | Company deployment, secrets, staging, cutover and rollback | private `mikka-cloud`, issues #1953 and #1954 | Only the release owner promotes a verified immutable artifact; no private code committed to the public repository |
@@ -378,7 +380,7 @@ One reviewed file, private `mikka-cloud`
 | Field | Meaning |
 | --- | --- |
 | `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
-| `mobileProduction` (`false` now) | `true`: when native work resumes, `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote` are available after resumption. |
+| `mobileProduction` | Historical OTA promotion setting. The archived workflow remains disabled regardless of this value. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
@@ -498,7 +500,7 @@ every listed Desktop check runs. A product commit without that package script
 cannot be released. Desktop never starts by itself from a deployment dispatch
 (`gateway-observe`, `pipeline-promote`).
 
-The retained iOS publishing procedure is under [Mobile OTA while paused](#mobile-ota-while-paused).
+The retained iOS publishing procedure is under [Archived mobile OTA](#archived-mobile-ota).
 
 npm daemon (`publish-daemon.yml`): a main push publishes to the `next` dist-tag
 only. A promoter dispatch with `staged_run` publishes current main to `latest`
@@ -678,9 +680,9 @@ evidence linked in the `mikka-cloud` PR that flips the flag:
   "production held back" issue naming the run, the check and the recovery
   dispatch, so it is not visible only in a green run's step summary.
 
-### Mobile OTA while paused
+### Archived mobile OTA
 
-**Resumption reference.** These are the three phases of `mobile-next-update.yml` once native work resumes.
+**Historical reference only.** These were the three phases of `mobile-next-update.yml`.
 
 | Phase | Who | Needs | Publishes to |
 | --- | --- | --- | --- |
