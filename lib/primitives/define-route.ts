@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import {
   HOSTED_API_FLOOR,
   HOSTED_API_VERSION,
@@ -415,7 +416,7 @@ function attachStripeResponseHeaders(
   }
 }
 
-async function readBoundedBodyBytes(
+export async function readBoundedBodyBytes(
   request: Request,
   maxBytes: number,
 ): Promise<{ ok: true; bytes: Uint8Array<ArrayBuffer> | null } | { ok: false; reason: 'too_large' | 'read_error' }> {
@@ -430,36 +431,11 @@ async function readBoundedBodyBytes(
   if (request.bodyUsed || request.body.locked) {
     return { ok: false, reason: 'read_error' }
   }
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
-  const chunks: Uint8Array[] = []
-  let total = 0
   try {
-    reader = request.body.getReader()
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      total += chunk.value.byteLength
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => {})
-        return { ok: false, reason: 'too_large' }
-      }
-      chunks.push(chunk.value)
-    }
-    const merged = new Uint8Array(new ArrayBuffer(total))
-    let offset = 0
-    for (const chunk of chunks) {
-      merged.set(chunk, offset)
-      offset += chunk.byteLength
-    }
-    return { ok: true, bytes: merged }
+    const bytes = await boundedBytes(request.body, maxBytes)
+    return bytes ? { ok: true, bytes } : { ok: false, reason: 'too_large' }
   } catch {
     return { ok: false, reason: 'read_error' }
-  } finally {
-    try {
-      reader?.releaseLock()
-    } catch {
-      // Ignore already-released reader locks.
-    }
   }
 }
 
