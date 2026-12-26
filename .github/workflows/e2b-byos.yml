@@ -28,5 +28,3 @@ jobs:
       # Hosted runs start the CLI directly on the task's machine: no sandbox tools (decision 2026-11-01-2335).
       - run: pnpm --filter @mikka/daemon exec vitest run test/subscription-hosted-runner.test.ts
       - run: pnpm test:byos-worker
-        env:
-          MIKKA_BYOS_BACKEND_ONLY: '1'

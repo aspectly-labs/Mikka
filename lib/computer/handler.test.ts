@@ -9,8 +9,6 @@ const actor = { userId: 'owner', workspaceId: 'workspace' }
 function fixture(signedIn = true) {
   const calls: unknown[][] = []
   const store = {
-    listBots: async (...args: unknown[]) => { calls.push(args); return [] },
-    createBot: async (...args: unknown[]) => { calls.push(args); return { id: botId, name: 'Bot', ownerId: actor.userId, workspaceId: actor.workspaceId } },
     state: async (...args: unknown[]) => { calls.push(args); return { machine: 'sleeping', control: 'idle' } as const },
     operate: async (...args: unknown[]) => { calls.push(args); return null },
   }
@@ -19,7 +17,7 @@ function fixture(signedIn = true) {
 function request(method = 'POST', body?: unknown, origin: string | null = 'https://mikka.example') {
   const headers: Record<string, string> = {}
   if (origin !== null) headers.origin = origin
-  return new Request('https://mikka.example/api/bots', { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) })
+  return new Request(`https://mikka.example/api/bots/${botId}/computer`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) })
 }
 
 test('wake returns the recognizable key setup code without provider details', async () => {
@@ -32,7 +30,7 @@ test('wake returns the recognizable key setup code without provider details', as
 
 test('unauthenticated requests never reach the store and responses cannot be cached', async () => {
   const f = fixture(false)
-  const r = await f.handle(request('GET'))
+  const r = await f.handle(request('GET'), botId)
   assert.equal(r.status, 401)
   assert.equal(r.headers.get('cache-control'), 'private, no-store')
   assert.equal(f.calls.length, 0)
@@ -49,13 +47,13 @@ test('rejects malformed identities, modes and client-supplied ownership', async 
   assert.equal((await f.handle(request('POST'), 'not-a-bot', 'wake')).status, 400)
   assert.equal((await f.handle(request('POST', { mode: 'admin' }), botId, 'viewer')).status, 400)
   assert.equal((await f.handle(request('POST', { mode: 'view', userId: 'other' }), botId, 'viewer')).status, 400)
-  assert.equal((await f.handle(request('POST', { name: 'Bot', ownerId: 'other' }))).status, 400)
+  assert.equal((await f.handle(request('GET'), '')).status, 400)
   assert.equal(f.calls.length, 0)
 })
 test('uses server-derived ownership and the shared request contract', async () => {
   const f = fixture()
-  assert.equal((await f.handle(request('POST', { name: ' Bot ' }))).status, 201)
-  assert.deepEqual(f.calls.pop(), [actor, 'Bot'])
+  assert.equal((await f.handle(request('GET'), botId)).status, 200)
+  assert.deepEqual(f.calls.pop(), [actor, botId])
   assert.equal((await f.handle(request('POST', { mode: 'view' }), botId, 'viewer')).status, 200)
   assert.deepEqual(f.calls.pop(), [actor, botId, 'viewer', 'view'])
   assert.equal((await f.handle(request(), botId, 'wake')).status, 202)

@@ -31,7 +31,7 @@ import { chatModelOptionsSchema } from '@/lib/model-picker-options'
 import { API_KEY_PRESETS, API_KEY_PROTOCOLS, customHeadersSchema } from '@/lib/model-api-key-providers'
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
-import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/hosted-usage'
+import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
 import { autoRechargeInputSchema } from '@/lib/billing/auto-recharge-schema'
 import { overageInputSchema } from '@/lib/billing/overage-schema'
 import {

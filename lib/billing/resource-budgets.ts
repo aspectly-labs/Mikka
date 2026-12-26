@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from 'pg'
 import type { hostedBillingScope } from '@/lib/abuse/context'
-import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
+import { MICRO_USD_PER_POINT } from './points'
 import { threadHistorySql } from '@/lib/threads/history-sql'
 
 export type { BudgetScope, BudgetPeriod, ResourceBudgetView } from './contract'

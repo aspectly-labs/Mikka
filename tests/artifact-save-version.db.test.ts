@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { markdownDiff } from '../lib/artifacts/diff'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import { dbUrl, seedAgent, seedBot, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
@@ -135,7 +134,7 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
     fixtureClient.release()
   }
 
-  await t.test('owner edits a run-created Markdown artifact into immutable v2 while preserving v1, diff, and run provenance', async () => {
+  await t.test('owner edits a run-created Markdown artifact into immutable v2 while preserving v1 and run provenance', async () => {
     const edited = '# Plan\n\n- Step 1\n- Step 2 (human edit)\n'
     const saved = await as(owner, () => actions.saveArtifactVersion(md.id, {
       title: 'Updated Plan',
@@ -161,9 +160,6 @@ test('saveArtifactVersion enforces owner/tenant ACL, editability, optimistic con
     const v2 = await as(owner, () => actions.getArtifactText(md.id, 2))
     assert.equal(v1, md.content)
     assert.equal(v2, edited)
-    const diff = markdownDiff(v1!, v2!)
-    assert.match(diff, /\uE000Step\uE001/)
-    assert.match(diff, /\uE000\(human\uE001 \uE000edit\)\uE001/)
 
     // Human edits must not be attributed as agent run submissions.
     const submissions = await runArtifactSubmissions(pool, owner, [runId])

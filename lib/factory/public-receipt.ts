@@ -1,5 +1,4 @@
-import { factoryFlowVersion, type FactoryBinding } from './contract'
-import { factoryBinding } from './dispatch'
+import { factoryBinding, factoryFlowVersion, type FactoryBinding } from './contract'
 import type { FactoryTask } from './store'
 
 export interface FactoryActionReceipt {

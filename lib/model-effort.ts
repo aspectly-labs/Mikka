@@ -9,49 +9,30 @@ function familyOf(modelId: string): 'claude_code' | 'codex' {
   return /(^|\/)(gpt|o\d)/i.test(modelId) ? 'codex' : 'claude_code'
 }
 
-/** The provider options that carry a reasoning effort: OpenAI's and an OpenAI-compatible route's `reasoningEffort`, Anthropic's `effort`. */
-function effortProviderOptions(effort: ModelRoutingEffort): NonNullable<CallOptions['providerOptions']> {
-  return { openai: { reasoningEffort: effort }, openaiCompatible: { reasoningEffort: effort }, anthropic: { effort } }
-}
-
 /**
- * The Bot's chat model with its saved reasoning effort (bot_model_choices.effort)
- * on every call. The effort was checked against the provider's own catalogue when
- * the turn froze its model (lib/bot-model-selection.ts, lib/model-capabilities.ts).
- * A model Mikka's built-in list knows is checked again here; one it does not know
- * keeps the frozen effort. No effort gets the model unchanged: the provider's default.
+ * The turn froze the provider's effort and speed capabilities. Keep the frozen
+ * effort for unknown models, but respect the built-in catalogue for known ones.
+ * Callers verify the speed tier against server metadata before passing it here.
  */
-export function withModelEffort(model: Model, effort: ModelRoutingEffort | null | undefined): Model {
-  const id = model.modelId.split('/').pop() ?? model.modelId
-  if (!effort) return model
-  const builtin = supportedModelEfforts(id, familyOf(id))
-  if (builtin.length && !builtin.includes(effort)) return model
-  const extra = effortProviderOptions(effort)
-  const merge = (options: CallOptions): CallOptions => {
-    const providerOptions = { ...options.providerOptions }
-    for (const [key, value] of Object.entries(extra)) providerOptions[key] = { ...value, ...providerOptions[key] }
-    return { ...options, providerOptions }
+export function withModelOptions(model: Model, { effort, serviceTier }: {
+  effort?: ModelRoutingEffort | null
+  serviceTier?: ModelSpeedMode
+}): Model {
+  if (effort) {
+    const id = model.modelId.split('/').pop() ?? model.modelId
+    const builtin = supportedModelEfforts(id, familyOf(id))
+    if (builtin.length && !builtin.includes(effort)) effort = undefined
   }
-  return {
-    specificationVersion: 'v4', provider: model.provider, modelId: model.modelId, supportedUrls: model.supportedUrls,
-    doStream: options => model.doStream(merge(options)),
-    doGenerate: options => model.doGenerate(merge(options)),
-  }
-}
-
-/**
- * Applies a server-verified serving speed tier (`fast` / `ultrafast`) to a
- * hosted/gateway language model's providerOptions. Callers must verify support
- * against real server capability metadata before calling this.
- */
-export function withModelServiceTier(model: Model, serviceTier: ModelSpeedMode | null | undefined): Model {
-  if (!serviceTier) return model
-  const codexTier = serviceTier === 'ultrafast' ? 'ultrafast' : 'priority'
+  if (!effort && !serviceTier) return model
   const anthropicFast = serviceTier === 'fast' && /(^|\/)claude/i.test(model.modelId)
-  const extra: NonNullable<CallOptions['providerOptions']> = {
-    openai: { serviceTier: codexTier },
-    openaiCompatible: { service_tier: codexTier },
-    ...(serviceTier === 'fast' ? { anthropic: { speed: 'fast' } } : {}),
+  const extra: NonNullable<CallOptions['providerOptions']> = effort
+    ? { openai: { reasoningEffort: effort }, openaiCompatible: { reasoningEffort: effort }, anthropic: { effort } }
+    : {}
+  if (serviceTier) {
+    const tier = serviceTier === 'ultrafast' ? 'ultrafast' : 'priority'
+    extra.openai = { ...extra.openai, serviceTier: tier }
+    extra.openaiCompatible = { ...extra.openaiCompatible, service_tier: tier }
+    if (serviceTier === 'fast') extra.anthropic = { ...extra.anthropic, speed: 'fast' }
   }
   const merge = (options: CallOptions): CallOptions => {
     const providerOptions = { ...options.providerOptions }

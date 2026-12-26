@@ -11,7 +11,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { bindingSchema, FactoryError, type FactoryActor, type FactoryBinding } from "./approval-contract";
 import type { FactoryApprovalStore, FactoryAuthorize, FactoryTask } from "./approval-dependencies";
-import { factoryOutcome, factoryOutcomeAllowsGitHubWrite } from "./contract";
+import { factoryBinding, factoryOutcome, factoryOutcomeAllowsGitHubWrite } from "./contract";
 import { approvalEvidence, blockFactoryApprovalWithoutEvidence, digest } from "./evidence";
 import { requestBudgetSignal, type RequestBudget } from '../request-budget';
 
@@ -53,10 +53,6 @@ const repoName = (repository: string) =>
   repository.trim().replace(/^https:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/$/, "").toLowerCase();
 
 function fail(code: string): never { throw new FactoryError(code); }
-const bindingOf = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id, issueId: t.issueId, attemptId: t.attemptId, revision: t.revision, candidateId: t.candidateId,
-});
-
 /** Gate check for approval and publish: the named merge is this task's merged candidate. */
 export async function mergedFor(tx: PoolClient, task: FactoryTask, mergeId: unknown) {
   if (typeof mergeId !== "string" || !z.uuid().safeParse(mergeId).success) return false;
@@ -210,11 +206,11 @@ async function finalizeMergedTask(tx: PoolClient, store: FactoryApprovalStore, t
   if (task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) return task;
   const current = await approvalEvidence(tx, task);
   const reason = "The person merged the candidate pull request";
-  let result = await store.apply(task.userId, bindingOf(task), randomUUID(),
+  let result = await store.apply(task.userId, factoryBinding(task), randomUUID(),
     { action: "finish", status: "passed", reason, evidence: current.evidence, output: { mergeId } }, tx);
-  result = await store.apply(task.userId, bindingOf(result.task), randomUUID(),
+  result = await store.apply(task.userId, factoryBinding(result.task), randomUUID(),
     { action: "advance", stage: "publish", reason }, tx);
-  result = await store.apply(task.userId, bindingOf(result.task), randomUUID(),
+  result = await store.apply(task.userId, factoryBinding(result.task), randomUUID(),
     { action: "finish", status: "passed", reason, evidence: current.evidence, output: { mergeId } }, tx);
   return result.task;
 }
@@ -272,7 +268,7 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
       );
       await factoryChanged(tx, task);
       const done = await finalizeMergedTask(tx, store, task, mergeId);
-      return { status: "merged", mergeId, pullRequestUrl, binding: bindingOf(done) };
+      return { status: "merged", mergeId, pullRequestUrl, binding: factoryBinding(done) };
     });
   }
 
@@ -301,7 +297,7 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
       let credential = typeof token === 'string' ? token : null;
       const claim = await (boundary?.claim ?? transaction)(async (tx) => {
         const approvalRefusal = async (task: FactoryTask) => {
-          if (digest(bindingOf(task)) !== digest(req.binding)) fail("factoryStale");
+          if (digest(factoryBinding(task)) !== digest(req.binding)) fail("factoryStale");
           if (task.stage !== "approval" || !["pending", "waiting"].includes(task.status)) fail("factoryTransition");
           return blockFactoryApprovalWithoutEvidence(tx, task, store, req.eventId);
         };
@@ -321,7 +317,7 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
           const evidence = await approvalEvidence(tx, task);
           const id = randomUUID();
           await tx.query('INSERT INTO factory_deliverable_acceptances (id,"taskId","candidateId","userId","sessionId","eventId") VALUES ($1,$2,$3,$4,$5,$6)', [id, task.id, task.candidateId, actor.userId, actor.sessionId, req.eventId]);
-          const accepted = await store.apply(actor.userId, bindingOf(task), req.eventId, { action: 'finish', status: 'passed', reason: 'The person accepted the report and its independently checked evidence.', evidence: evidence.evidence, output: { deliverableAcceptanceId: id } }, tx);
+          const accepted = await store.apply(actor.userId, factoryBinding(task), req.eventId, { action: 'finish', status: 'passed', reason: 'The person accepted the report and its independently checked evidence.', evidence: evidence.evidence, output: { deliverableAcceptanceId: id } }, tx);
           await completeDeliverableIssue(tx, accepted.task, actor);
           return { accepted: id, task: accepted.task };
         }
@@ -351,10 +347,10 @@ export function createFactoryMerges(pool: Pool, authorize: FactoryAuthorize, sto
       });
 
       if (claim instanceof FactoryError) throw claim;
-      if (typeof claim.accepted === 'string' && claim.task) return { status: 'accepted', acceptanceId: claim.accepted, binding: bindingOf(claim.task) };
+      if (typeof claim.accepted === 'string' && claim.task) return { status: 'accepted', acceptanceId: claim.accepted, binding: factoryBinding(claim.task) };
       if ("existing" in claim) {
         const row = claim.existing;
-        if (row.status === "merged") return { status: "merged", mergeId: row.id, pullRequestUrl: row.pullRequestUrl, binding: bindingOf(claim.task!) };
+        if (row.status === "merged") return { status: "merged", mergeId: row.id, pullRequestUrl: row.pullRequestUrl, binding: factoryBinding(claim.task!) };
         // Another request is merging. Only a stale claim is re-read from GitHub, and never merged again.
         const replayToken = typeof token === "function" ? await token() : token;
         if (!replayToken || Date.now() - new Date(row.createdAt).getTime() < STALE_MERGING_MS)

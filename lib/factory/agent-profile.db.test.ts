@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { Pool } from 'pg'
 import { dbUrl, seedUser, seedWorkspace, seedIssue, seedBoundBot, seedPersonalWorkspace, seedAgent } from '../../tests/support/workspace-admin-db'
 import type { OrderEntry, OrderHarness, StoredEntry } from '@/lib/model-order-plan'
@@ -11,6 +12,7 @@ process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
 test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-source dispatch and Decision admission', { skip: !dbUrl, timeout: 120_000 }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 8 })
   const [{ pool: appPool }, { workspacePool }, profiles, { resolveModelDispatch }] = await Promise.all([
     import('@/lib/db'), import('@/lib/workspace-db'), import('./agent-profile'), import('@/lib/model-dispatch'),

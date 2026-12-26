@@ -105,7 +105,6 @@ async function rememberWorkspace(workspaceId: string) {
   const cookieStore = await cookies()
   const options = { httpOnly: true, sameSite: envExact('NODE_ENV', 'development') ? 'none' as const : 'lax' as const, secure: true, path: '/', maxAge: 31536000 }
   cookieStore.set('mikka-workspace', workspaceId, options)
-  cookieStore.set('mikka-workspace', workspaceId, options)
 }
 
 function createSlug(name: string) {
@@ -155,7 +154,6 @@ async function switchWorkspaceBody(input: string | { workspaceId?: string; accou
     if (parsed.workspaceId) await rememberWorkspace(parsed.workspaceId)
     else {
       const cookieStore = await cookies()
-      cookieStore.delete('mikka-workspace')
       cookieStore.delete('mikka-workspace')
     }
     return { workspaceId: parsed.workspaceId }

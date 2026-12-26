@@ -1,4 +1,5 @@
 import * as Y from 'yjs'
+import { threadMap } from '@/lib/rich-text/comments-model'
 import { taskCommentAttachmentsSchema } from '@/lib/task-comments/contract'
 
 type CommentMessage = { id: string; author: string; authorUserId?: string; body: string; editedAt?: string; deletedAt?: string; deletedBy?: string; attachments?: unknown }
@@ -18,7 +19,7 @@ export type CommentAuthorshipSnapshot = Map<string, CommentThread>
 
 export function snapshotCommentAuthorship(doc: Y.Doc): CommentAuthorshipSnapshot {
   const snapshot: CommentAuthorshipSnapshot = new Map()
-  for (const [threadId, thread] of doc.getMap<Y.Map<unknown>>('threads')) {
+  for (const [threadId, thread] of threadMap(doc)) {
     if (!(thread instanceof Y.Map)) throw new Error('Invalid comment thread')
     if (thread.get('id') !== threadId) throw new Error('Invalid comment thread identity')
     const messages = thread.get('messages')
@@ -44,7 +45,7 @@ export function snapshotCommentAuthorship(doc: Y.Doc): CommentAuthorshipSnapshot
  * changes again. `editedAt`, `deletedAt` and `deletedBy` are the server's.
  */
 export function bindCommentAuthorship(doc: Y.Doc, before: CommentAuthorshipSnapshot, author: { id: string; name: string }, at = new Date().toISOString()) {
-  const threads = doc.getMap<Y.Map<unknown>>('threads')
+  const threads = threadMap(doc)
   doc.transact(() => {
     for (const [threadId, previous] of before) {
       const thread = threads.get(threadId)
