@@ -12,7 +12,6 @@ import { overageInputSchema } from './overage-schema'
 import { queryMonthlyOverageMicroUsd } from './overage-window'
 
 export type { OveragePolicyView } from './contract'
-export { overageInputSchema, type OverageInput } from './overage-schema'
 
 /** Reads confirmed current-UTC-month overage spend from purchased credits during active paid plan periods. */
 export async function readMonthlyOverageMicroUsd(accountWorkspaceId: string): Promise<number> {

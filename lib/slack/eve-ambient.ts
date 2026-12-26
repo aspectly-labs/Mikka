@@ -7,7 +7,7 @@ export type SlackScope = { ownerId: string; botId: string; workspaceId: string; 
 
 /** Public eve decision model backed by Mikka's existing credential, admission and billing boundary.
  * This adapter supports the one screening question; eve owns validation and retries. */
-export function slackDecisionModel(scope: SlackScope): DecisionModel {
+function slackDecisionModel(scope: SlackScope): DecisionModel {
   const model: Exclude<Experimental_DecisionModel, string> = {
     specificationVersion: 'v4', provider: 'mikka.decisions', modelId: DECISION_MODEL,
     supportedQuestionTypes: ['choice'],

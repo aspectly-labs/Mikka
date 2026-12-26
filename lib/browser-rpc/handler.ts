@@ -5,7 +5,7 @@ const privateHeaders = ['authorization', 'x-mikka-session-cache', 'x-mikka-sessi
 /** A separate cookie-authenticated transport. A trusted deployment origin is
  * supplied by server configuration; neither Host nor arbitrary proxy headers
  * can expand the browser CSRF boundary. */
-export function browserRpcOrigin(request: Request, trustedBaseURL: string | undefined): boolean {
+function browserRpcOrigin(request: Request, trustedBaseURL: string | undefined): boolean {
   if (!trustedBaseURL || request.headers.get('x-mikka-rpc') !== '1' || privateHeaders.some(name => request.headers.has(name))) return false
   try {
     const expected = new URL(trustedBaseURL)

@@ -107,30 +107,10 @@ test('Environment repository/policy admission on real PostgreSQL', { skip: !dbUr
     await rejects(resources.withProjectExecution({ ...request, runtime: 'cloud' }, async value => value), 'projectEnvironmentUnavailable')
     await rejects(resources.withProjectExecution({ ...request, harness: 'claude_code' }, async value => value), 'projectEnvironmentUnavailable')
   })
-  await t.test('the retired Project default stays readable for one release, Organization-attached reads included', async () => {
+  await t.test('project resource listings stay schema-conformant even when legacy Project defaults exist', async () => {
     await connection.query('insert into workspace_project_environments("projectId","workspaceId","environmentId","isDefault") values($1,$2,$3,true)', [projectId, workspace.id, environmentId])
     const boundResources = await resources.listProjectResources(owner, workspace.id, projectId)
     assert.equal((await import('../lib/desktop-rpc/output-schemas')).desktopActionOutputSchemas['project-resources.listProjectResources']?.safeParse(boundResources).success, true, 'real project bindings match the frozen output schema')
-    assert.deepEqual(await resources.readProjectEnvironmentVariable(owner, { workspaceId: workspace.id, projectId, name: 'FEATURE_MODE' }), { name: 'FEATURE_MODE', value: 'test' })
-    assert.equal(await resources.readProjectEnvironmentVariable(owner, { workspaceId: workspace.id, projectId, name: 'UNCONFIGURED' }), null)
-    const personal = await resources.saveEnvironment(member, { workspaceId: workspace.id, name: 'Member variables', scope: 'personal',
-      configuration: { variables: { FEATURE_MODE: 'private' } } })
-    await connection.query('UPDATE workspace_project_environments SET "environmentId"=$1 WHERE "projectId"=$2', [personal.id, projectId])
-    assert.equal(await resources.readProjectEnvironmentVariable(owner, { workspaceId: workspace.id, projectId, name: 'FEATURE_MODE' }), null)
-    await connection.query('UPDATE workspace_project_environments SET "environmentId"=$1 WHERE "projectId"=$2', [environmentId, projectId])
-    const governance = await import('../lib/governance/organizations')
-    const { rows: [user] } = await connection.query('select id,name,email from "user" where id=$1', [owner])
-    const org = await governance.createOrganization(user, { name: 'Environment variable scope' })
-    const input = { organizationId: org.id, projectId, name: 'FEATURE_MODE' }
-    await governance.attachOrganizationWorkspace(org.id, workspace.id, owner)
-    assert.deepEqual(await resources.readOrganizationProjectEnvironmentVariable(owner, input), { name: 'FEATURE_MODE', value: 'test' })
-    const { GovernanceError } = await import('../lib/governance/errors')
-    const missing = (error: unknown) => error instanceof GovernanceError && error.detail === 'not_found'
-    await assert.rejects(resources.readOrganizationProjectEnvironmentVariable(member, input), missing)
-    await governance.addOrganizationMember(org.id, owner, { userId: member, role: 'member' })
-    assert.deepEqual(await resources.readOrganizationProjectEnvironmentVariable(member, input), { name: 'FEATURE_MODE', value: 'test' })
-    await governance.detachOrganizationWorkspace(org.id, workspace.id, owner)
-    await assert.rejects(resources.readOrganizationProjectEnvironmentVariable(owner, input), missing)
   })
   await t.test('an older editor\'s repositoryKeys keep each saved row and its on-demand rows', async () => {
     const saved = await resources.saveEnvironment(owner, { workspaceId: workspace.id, name: 'Rows', configuration: {},

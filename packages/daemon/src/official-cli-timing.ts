@@ -26,7 +26,7 @@ export type OfficialCliTiming = {
 }
 
 export const OFFICIAL_TIMING_EVENT_LIMIT = 256
-export const OFFICIAL_TIMING_BODY_LIMIT = 1_048_576
+const OFFICIAL_TIMING_BODY_LIMIT = 1_048_576
 const EVENTS = new Set<EventName>(["claude_code.api_request", "claude_code.api_error", "claude_code.tool_result",
   "codex.api_request", "codex.websocket_request", "codex.tool_result"])
 const KEYS = new Set(["event.name", "event.timestamp", "event.sequence", "duration_ms", "model", "success",

@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import type { EnrollmentClient } from './subscription-enrollment'
@@ -11,12 +12,8 @@ export function enrollmentHandoffHTTP(deps: { enabled(): boolean; client(): Pick
       if (!deps.enabled()) return Response.json({ error: 'handoff_unavailable' }, { status: 404, headers: privateHeaders })
       if (request.method !== 'POST' || new URL(request.url).search || request.headers.get('sec-fetch-site') === 'cross-site' || (request.headers.has('origin') && request.headers.get('origin') !== new URL(request.url).origin)) return Response.json({ error: 'request_refused' }, { status: 403, headers: privateHeaders })
       if (!request.headers.get('content-type')?.startsWith('application/json')) return Response.json({ error: 'invalid_request' }, { status: 415, headers: privateHeaders })
-      const reader = request.body?.getReader()
-      if (!reader) throw new Error()
-      let size = 0; const chunks: Uint8Array[] = []
-      try { for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > 12000) { await reader.cancel(); throw new Error() }; chunks.push(value) } } finally { reader.releaseLock() }
-      const bytes = new Uint8Array(size); let offset = 0
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+      const bytes = request.body && await boundedBytes(request.body, 12000)
+      if (!bytes) throw new Error()
       const body = bodySchema.parse(JSON.parse(new TextDecoder().decode(bytes)))
       // Go loads the original principal from the vault attempt and enforces the
       // capability's complete state/PKCE/provider/expiry binding and shared latch.

@@ -10,7 +10,7 @@ import { assertEveScope, scopeAuth, scopeFromAuth, type EveScope } from './scope
 import { subscriptionCommand, subscriptionCommandSchema, type SubscriptionCommand } from './subscription-command'
 import { internalEveHeaders } from './auth'
 import { INTERNAL_PRODUCT_ORIGIN } from '../env/hosts'
-import { readRunChain } from '../run-chain'
+import { readRunChain } from '../threads/read'
 import { githubGet, githubRepositoryReadCredential, GitHubAccessError } from '../github/user-access'
 import { githubRepository } from '../github/run-pull-request'
 import { completedCiSuite } from '../github/ci-suite-event'

@@ -1,35 +1,126 @@
-import { RouteResponse } from '@/lib/server-runtime/server'
-import { chatView } from '@/lib/coordinator/store'
-import * as chatStore from '@/lib/coordinator/store'
-import { z } from 'zod'
 import { createHash } from 'node:crypto'
+import { z } from 'zod'
+import { ActionFailureError } from '@/lib/action-error'
 import { openChatBotId } from '@/lib/coordinator/coordinator-bot'
+import * as chatStore from '@/lib/coordinator/store'
+import { chatView } from '@/lib/coordinator/store'
 import { coordinatorEnabled } from '@/lib/coordinator/wake'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { NO_STORE_PUBLIC_HEADERS, defineRoute, routeError } from '@/lib/primitives/define-route'
+import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
+import { RouteResponse } from '@/lib/server-runtime/server'
+import { WorkspaceError } from '@/lib/workspace-error'
+
+const ALLOWED_QUERY_KEYS = new Set(['after', 'cursor', 'prefix', 'known'])
+const nonNegativeIntParam = z
+  .string()
+  .regex(/^\d{1,10}$/)
+  .transform(value => Number(value))
+  .pipe(z.number().int().min(0).max(2_147_483_647))
+
+const cursorQuerySchema = z.object({
+  after: nonNegativeIntParam,
+  cursor: nonNegativeIntParam,
+  prefix: z.string().regex(/^[0-9a-f]{32}$/),
+}).strict()
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) return true
+  }
+  return false
+}
+
+const knownVersionSchema = z.string().min(1).max(256).refine(value => !hasControlChars(value))
+
+type CursorQuery = z.infer<typeof cursorQuerySchema>
+
+function parseMessagesQuery(
+  searchParams: URLSearchParams,
+): { ok: true; cursor: CursorQuery | null; known: string | null } | { ok: false; param: string } {
+  for (const key of searchParams.keys()) {
+    if (!ALLOWED_QUERY_KEYS.has(key)) return { ok: false, param: key }
+    if (searchParams.getAll(key).length > 1) return { ok: false, param: key }
+  }
+
+  let known: string | null = null
+  if (searchParams.has('known')) {
+    const parsedKnown = knownVersionSchema.safeParse(searchParams.get('known'))
+    if (!parsedKnown.success) return { ok: false, param: 'known' }
+    known = parsedKnown.data
+  }
+
+  const hasAfter = searchParams.has('after')
+  const hasCursor = searchParams.has('cursor')
+  const hasPrefix = searchParams.has('prefix')
+  if (!hasAfter && !hasCursor && !hasPrefix) {
+    return { ok: true, cursor: null, known }
+  }
+
+  const parsedCursor = cursorQuerySchema.safeParse({
+    after: searchParams.get('after'),
+    cursor: searchParams.get('cursor'),
+    prefix: searchParams.get('prefix'),
+  })
+  if (!parsedCursor.success) {
+    const firstPath = parsedCursor.error.issues[0]?.path?.[0]
+    const param = typeof firstPath === 'string' && ALLOWED_QUERY_KEYS.has(firstPath) ? firstPath : 'after'
+    return { ok: false, param }
+  }
+
+  return { ok: true, cursor: parsedCursor.data, known }
+}
+
+function matchesIfNoneMatch(headerValue: string | null, etag: string): boolean {
+  if (!headerValue) return false
+  if (headerValue.trim() === etag) return true
+  return headerValue
+    .split(',')
+    .map(part => part.trim().replace(/^W\//, ''))
+    .includes(etag)
+}
 
 /** `GET /api/coordinator/messages`: the person's conversation with their Coordinator, oldest first. */
 export const GET = defineRoute<'session', 'pat-scoped'>(
   { route: '/api/coordinator/messages', auth: 'session', origin: 'any', workspace: 'pat-scoped' },
-  async ({ request, user }) => {
-    const botId = await openChatBotId(user, null)
-    const params = new URL(request.url).searchParams
-    const cursor = z.object({ after: z.coerce.number().int().min(0).max(2147483647), cursor: z.coerce.number().int().min(0).max(2147483647), prefix: z.string().regex(/^[0-9a-f]{32}$/) })
-      .safeParse({ after: params.get('after'), cursor: params.get('cursor'), prefix: params.get('prefix') })
-    if (params.has('after') && !cursor.success) return RouteResponse.json({ error: 'validationGeneric' }, { status: 400 })
-    const current = await chatStore.chatVersion(user.id, 200, botId)
-    const enabled = await coordinatorEnabled(user.id, botId)
-    const state = { ...current, working: enabled && current.working, enabled, botId }
-    const etag = `"${createHash('sha256').update(JSON.stringify([user.id, botId, state])).digest('hex')}"`
-    const headers = { 'Cache-Control': 'private, no-store', ETag: etag, Vary: 'Cookie, Authorization' }
-    if (request.headers.get('if-none-match') === etag) return new Response(null, { status: 304, headers })
-    if (params.get('known') === current.version) return RouteResponse.json({ unchanged: true, ...state }, { headers })
-    const chat = cursor.success ? await chatStore.chatUpdate(user.id, botId, cursor.data) : await chatView(user.id, 200, botId)
-    return RouteResponse.json({ ...chat, ...state }, { headers })
+  async ({ request, user, requestId }) => {
+    const query = parseMessagesQuery(new URL(request.url).searchParams)
+    if (!query.ok) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: query.param })
+    }
+
+    try {
+      const botId = await openChatBotId(user, null)
+      const current = await chatStore.chatVersion(user.id, 200, botId)
+      const enabled = await coordinatorEnabled(user.id, botId)
+      const state = { ...current, working: enabled && current.working, enabled, botId }
+      const etag = `"${createHash('sha256').update(JSON.stringify([user.id, botId, state])).digest('hex')}"`
+      const headers = { 'Cache-Control': 'private, no-store', ETag: etag, Vary: 'Cookie, Authorization' }
+      if (matchesIfNoneMatch(request.headers.get('if-none-match'), etag)) {
+        return new Response(null, { status: 304, headers })
+      }
+      if (query.known !== null && query.known === current.version) {
+        return RouteResponse.json({ unchanged: true, ...state }, { headers })
+      }
+      const chat = query.cursor
+        ? await chatStore.chatUpdate(user.id, botId, query.cursor)
+        : await chatView(user.id, 200, botId)
+      return RouteResponse.json({ ...chat, ...state }, { headers })
+    } catch (error) {
+      if (error instanceof WorkspaceError) throw error
+      if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'workspaceAccessDenied') {
+        return routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId })
+      }
+      if (error instanceof ActionFailureError) {
+        return routeError(toMikkaErrorContract(error), { requestId })
+      }
+      return routeError(toMikkaErrorContract('UPSTREAM_UNAVAILABLE', { status: 503 }), { requestId })
+    }
   },
 )
 
 // Retirement is deliberately public and returns before parsing input.
 export const POST = defineRoute<'public', 'none'>(
   { route: '/api/coordinator/messages', auth: 'public', origin: 'any', workspace: 'none' },
-  () => Response.json({ error: 'coordinatorSendRetired' }, { status: 410, headers: { 'Cache-Control': 'no-store' } }),
+  () => Response.json({ error: 'coordinatorSendRetired' }, { status: 410, headers: NO_STORE_PUBLIC_HEADERS }),
 )

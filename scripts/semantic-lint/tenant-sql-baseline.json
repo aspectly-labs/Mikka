@@ -507,11 +507,6 @@
       "d698b78b4f5320f6ac316195": 1
     }
   },
-  "lib/bot-work-tree.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
-    }
-  },
   "lib/captures/bootstrap-evidence.ts": {
     "fingerprints": {
       "3daed0dfd0acee74be849c99": 1
@@ -963,9 +958,7 @@
   },
   "lib/conversation-organization.ts": {
     "fingerprints": {
-      "7c2e614b7b7bb3c25a67ae88": 1,
-      "7ddba15fab8001d627ebe89e": 1,
-      "8a7258fb18d672d37d643820": 1
+      "7ddba15fab8001d627ebe89e": 1
     }
   },
   "lib/conversation-reads-store.ts": {
@@ -1054,16 +1047,6 @@
       "93aa2c63e34691dea46dd424": 1
     }
   },
-  "lib/coordinator/telegram-replies.ts": {
-    "fingerprints": {
-      "a4c459a2dad3dc4726486045": 1
-    }
-  },
-  "lib/coordinator/tool-detail.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
-    }
-  },
   "lib/coordinator/turn-revisions.ts": {
     "fingerprints": {
       "0599f2398d35023becfe4b17": 1
@@ -1072,12 +1055,6 @@
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1
-    }
-  },
-  "lib/credentials/observed-cdp-db.fixture.mjs": {
-    "fingerprints": {
-      "3cca0743bad56154d33cbc11": 1,
-      "a756f61160b2218f17cd01f6": 1
     }
   },
   "lib/credentials/route.ts": {
@@ -1592,13 +1569,6 @@
       "c2fde4e3116012349a8f7d67": 1
     }
   },
-  "lib/factory/monitor-lifecycle.ts": {
-    "fingerprints": {
-      "79a9cc1cab32c1b4d7ef09b3": 1,
-      "aefd3fc98cb8ed73a4679cd2": 1,
-      "c1a03e1b306b6db9934c15d4": 1
-    }
-  },
   "lib/factory/monitor-probe.ts": {
     "fingerprints": {
       "f007138f3184b4977ff5078f": 1
@@ -1951,11 +1921,6 @@
       "6b39f928f68949523f887d8c": 1
     }
   },
-  "lib/kanban-board-data.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
-    }
-  },
   "lib/live/artifacts.ts": {
     "fingerprints": {
       "c226c41f1f0dfc487c78ba3d": 1
@@ -2016,12 +1981,6 @@
     "fingerprints": {
       "2263b86689aa5b77200e599f": 1,
       "c040a7f8dcedb06ae214d5e5": 1
-    }
-  },
-  "lib/live/telemetry.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 1
     }
   },
   "lib/mcp/actions.ts": {
@@ -2147,52 +2106,6 @@
       "e7071293f0e12b3abbb8292b": 1
     }
   },
-  "lib/project-map/read-http.ts": {
-    "fingerprints": {
-      "0f50505ce224077f07404b3e": 1,
-      "e01ead48b5fc9fd5824decb7": 1
-    }
-  },
-  "lib/project-map/read-sql.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "05ff8d192df1fe92c4ae24b0": 1,
-      "675ac1caf6d76f50009a1425": 1,
-      "8d73d0520c6c28e7de6dd2e8": 1,
-      "b2ec09e3517a906883207176": 1
-    }
-  },
-  "lib/project-map/read-store.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 2,
-      "0f50505ce224077f07404b3e": 2
-    }
-  },
-  "lib/project-map/read-transport.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
-    }
-  },
-  "lib/project-map/response-contracts.ts": {
-    "fingerprints": {
-      "0f50505ce224077f07404b3e": 1
-    }
-  },
-  "lib/project-map/source-read.ts": {
-    "fingerprints": {
-      "0c3e4b9f7f6744609e4a0b47": 1,
-      "75e91efe4ea96ed9a17bfd8c": 1,
-      "7dbac205ffc683261d88163a": 1,
-      "8db2c3ff4427f21718ba495c": 1
-    }
-  },
-  "lib/project-map/source-scope.ts": {
-    "fingerprints": {
-      "487eadbd5b19252fec1d7e2d": 1,
-      "8d8fe7d175ee3131b037e5eb": 1,
-      "bc44250f0c677694613f8788": 1
-    }
-  },
   "lib/project-map/sources.ts": {
     "fingerprints": {
       "1d74975808c8f6da55b8a64a": 1,
@@ -2228,11 +2141,6 @@
     "fingerprints": {
       "3c8b95a41d4ac5c92212fde4": 1,
       "9d3d6354e6f67506b804702f": 1
-    }
-  },
-  "lib/run-chain.ts": {
-    "fingerprints": {
-      "cba55877bca24b229e1caa6e": 1
     }
   },
   "lib/run-leases.ts": {
@@ -2448,12 +2356,6 @@
       "5546d05cd03d24612bba5188": 1
     }
   },
-  "lib/settings-read.ts": {
-    "fingerprints": {
-      "10b8ecc0d7ffa69355fc2ad9": 1,
-      "85170608d41b8bc1c3f52d2c": 1
-    }
-  },
   "lib/slack/eve-channel.ts": {
     "fingerprints": {
       "a355c8e2376194bf4cf2de3f": 1,
@@ -2504,21 +2406,9 @@
       "10b8ecc0d7ffa69355fc2ad9": 1
     }
   },
-  "lib/swr/keys.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 2,
-      "6db6c8d58f55d38797d85e4b": 1
-    }
-  },
   "lib/task-attachments/store.ts": {
     "fingerprints": {
       "c6adb81bbe40d81030b0865d": 1
-    }
-  },
-  "lib/task-collection.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
     }
   },
   "lib/task-status-advance.ts": {
@@ -2797,11 +2687,8 @@
   },
   "lib/workspace-navigation.ts": {
     "fingerprints": {
-      "0f50505ce224077f07404b3e": 2,
-      "1e1436112a4057bf949d73ae": 5,
-      "58e96dd1ebe339128f550f46": 1,
-      "aeb2086c6be500f10625ec0c": 4,
-      "d1a0df8ab5ba4f4e4d42f77c": 2
+      "0f50505ce224077f07404b3e": 1,
+      "1e1436112a4057bf949d73ae": 1
     }
   },
   "packages/config/check-inert-controls.mjs": {

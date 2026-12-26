@@ -7,8 +7,6 @@ import daemonPackage from '@mikka/daemon/package.json' with { type: 'json' }
 import { daemonCommands } from '../../../../lib/daemon-commands'
 import { InstallProcessError, installFailure, INSTALL_FAILURE_REASON, nodeDiscoveryScript, redactInstallLog } from './local-install'
 
-export const INSTALL_STEPS = ['login', 'check', 'install', 'service', 'connect'] as const
-export type InstallStep = typeof INSTALL_STEPS[number]
 export type { SshInstallState } from '@mikka/protocol/bridge'
 import { LOCAL_RECONNECT, LOCAL_TARGET, type SshInstallState } from '@mikka/protocol/bridge'
 
@@ -34,7 +32,6 @@ export function loginShell(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
   const shell = env.SHELL && /^\/[\w/.+-]+$/.test(env.SHELL) ? env.SHELL : platform === 'darwin' ? '/bin/zsh' : '/bin/sh'
   return { command: shell, args: (script: string) => ['-lc', script] }
 }
-
 
 export function runProcess(command: string, args: string[], input?: string, timeout = 60_000, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {

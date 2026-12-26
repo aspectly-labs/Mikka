@@ -7,7 +7,7 @@ import { mcpEnvironmentSettings, mcpToolName, type McpConnectionDetails, type Mc
 import { McpOAuthStore } from './mcp-oauth'
 import { mcpFailure, runMcpCommand, type McpDependencies } from './mcp'
 import { saveToolSnapshot } from './tool-snapshot'
-import { withPluginTransaction } from './transaction'
+import { withPoolTransaction } from '../db/pool-transaction'
 
 const pageSchema = z.object({ tools: z.array(z.object({ name: mcpToolName, description: z.string().max(100_000).optional() })), nextCursor: z.string().max(2048).nullable() })
 
@@ -76,7 +76,7 @@ export class McpConnectionStore {
   /** Owner-only changes that invalidate frozen references (the revision bump fails runs admitted
    * against the old scope). A tool switch is not one of them: see `setTool`. */
   private async write<T>(userId: string, serverId: string, work: (client: PoolClient) => Promise<T>): Promise<T> {
-    return withPluginTransaction(this.personal.pool, async client => {
+    return withPoolTransaction(this.personal.pool, async client => {
       if (!(await client.query('SELECT 1 FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR UPDATE', [serverId, userId])).rowCount) throw new PluginError('mcpNotFound', 404)
       const result = await work(client)
       await client.query('UPDATE personal_mcp_servers SET revision=revision+1 WHERE id=$1', [serverId])
@@ -97,7 +97,7 @@ export class McpConnectionStore {
   async setTool(userId: string, serverId: string, name: string, enabled: boolean, options: { expectedEnabled?: boolean } = {}) {
     const toolName = mcpToolName.parse(name)
     if (typeof enabled !== 'boolean' || options.expectedEnabled !== undefined && typeof options.expectedEnabled !== 'boolean') throw new PluginError('invalidPluginInput', 400)
-    await withPluginTransaction(this.personal.pool, async client => {
+    await withPoolTransaction(this.personal.pool, async client => {
       // FOR SHARE: switches on different tools do not wait on each other, but a check or a
       // connection change (both FOR UPDATE) does not interleave with one.
       if (!(await client.query('SELECT 1 FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR SHARE', [serverId, userId])).rowCount) throw new PluginError('mcpNotFound', 404)
@@ -157,7 +157,7 @@ export class McpConnectionStore {
       if (cursors.has(parsed.data.nextCursor) || page === 19) { status = 'check_failed'; failureReason = 'toolCatalogueIncomplete'; break }
       cursors.add(parsed.data.nextCursor); cursor = parsed.data.nextCursor
     }
-    await withPluginTransaction(this.personal.pool, async client => {
+    await withPoolTransaction(this.personal.pool, async client => {
       const { rows: [current] } = await client.query<{ revision: number }>('SELECT revision FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR UPDATE', [serverId, userId])
       if (!current || current.revision !== installation.revision) throw new PluginError('mcpConnectionChanged', 409)
       await saveToolSnapshot(client, serverId, status, failureReason, tools)

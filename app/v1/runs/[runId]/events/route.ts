@@ -30,7 +30,9 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { runId } = await params
   if (!await ownedRun(runId, caller.userId)) return RouteResponse.json({ error: 'Unknown run.' }, { status: 404 })
-  const parsed = runEventBatchSchema.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { return RouteResponse.json({ error: 'Invalid event batch.' }, { status: 400 }) }
+  const parsed = runEventBatchSchema.safeParse(raw)
   if (!parsed.success) return RouteResponse.json({ error: 'Invalid event batch.' }, { status: 400 })
   if (parsed.data.chunks.some(chunk => chunk.type === 'data-computer')) {
     const binding = caller.scopeDeviceId && caller.scopeWorkspaceId

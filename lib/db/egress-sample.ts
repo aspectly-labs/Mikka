@@ -65,11 +65,9 @@ export function sampleClient(client: PoolClient, on: () => boolean = sampling, r
         const bytes = resultBytes(result as QueryResult)
         if (!selected && bytes < LARGE_RESULT_BYTES) return
         const sample = describeSample(text, result as QueryResult, route, bytes)
-        if (bytes >= LARGE_RESULT_BYTES) {
-          // Every large result is observed, so the collector must not multiply
-          // its bytes by 100 as it does with randomly selected small results.
-          sink(JSON.stringify({ ...sample, sampleRate: 1 }))
-        } else if (selected) sink(JSON.stringify(sample))
+        // Every large result is observed. Only extrapolate sampled small reads.
+        if (bytes >= LARGE_RESULT_BYTES) sample.sampleRate = 1
+        sink(JSON.stringify(sample))
       } catch { /* sampling never breaks a query */ }
     }
     const callback = args.at(-1)

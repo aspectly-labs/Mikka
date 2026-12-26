@@ -8,7 +8,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { borrowTaskWorkspaceMembership, requireTaskWorkspace, withTaskWorkspace } from '@/lib/task-workspace'
 import { tokenRevision, tokenWorkspace } from '@/lib/tokens/principal'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain } from '@/lib/threads/read'
 import { botChatResourceId, lockResourceAccess } from '@/lib/resource-access/store'
 import { SHARING_GRANT_ACTIONS, type ResourceAction, type ResourceKind } from '@/lib/resource-access/contract'
 import { InteropError } from './errors'
@@ -22,11 +22,11 @@ import { lockEnterpriseOrganizationRead } from '@/lib/enterprise/live-store'
  * may create it; a Workspace admin may list and revoke, never create, keeping
  * the rule that admin status never grants content.
  */
-export const GRANT_RESOURCE_KINDS = ['thread', 'artifact', 'bot', 'task', 'chat'] as const
-export const AGENT_GRANT_SUBJECTS = ['bot', 'run', 'service'] as const
-export type AgentGrantSubject = typeof AGENT_GRANT_SUBJECTS[number]
+const GRANT_RESOURCE_KINDS = ['thread', 'artifact', 'bot', 'task', 'chat'] as const
+const AGENT_GRANT_SUBJECTS = ['bot', 'run', 'service'] as const
+type AgentGrantSubject = typeof AGENT_GRANT_SUBJECTS[number]
 
-export const agentGrantInput = z.object({
+const agentGrantInput = z.object({
   subjectKind: z.enum(AGENT_GRANT_SUBJECTS),
   subjectId: z.uuid(),
   capabilities: z.array(z.enum(SHARING_GRANT_ACTIONS as [ResourceAction, ...ResourceAction[]])).min(1).max(SHARING_GRANT_ACTIONS.length),

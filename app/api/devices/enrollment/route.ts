@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
 import { defineRoute } from '@/lib/primitives/define-route'
@@ -26,7 +25,7 @@ export const GET = defineRoute(
   },
 )
 
-const POSTBody = defineRoute(
+export const POST = defineRoute(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
@@ -40,6 +39,3 @@ const POSTBody = defineRoute(
     return RouteResponse.json({ token: await mintDeviceEnrollment(session.user.id) }, { headers: { 'Cache-Control': 'no-store' } })
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

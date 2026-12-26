@@ -1,4 +1,4 @@
-import { publishedReadActions as publishedWireReadActions, readRendererActions, readRpcActions } from '@mikka/protocol/renderer-actions'
+import { cacheReadActions, publishedReadActions, readRendererActions } from '@mikka/protocol/renderer-actions'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
@@ -9,19 +9,15 @@ import { withTestAccounts } from '../test-accounts/session.mjs'
 import { rpcReadAllowed, rpcReadRequest, rpcReadResult } from './read-action-transport.mjs'
 import { releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
 
-export const READ_ACTIONS = Object.freeze(Object.keys(readRpcActions))
+export const READ_ACTIONS = Object.freeze(Object.keys(cacheReadActions))
 
 function publishedAcceptanceReadActions(manifest, { allowHeadless = false } = {}) {
-  // Public-repository CI builds without the private UI overlay emit a headless
-  // placeholder with zero UI actions (decision 2026-11-24-1000). Local/CI
-  // acceptance may exercise the compiled server's six read-cache RPC endpoints
-  // directly only when the build explicitly marks itself headless; production
-  // callers use the strict protocol publication rule instead.
+  // A local headless build has no renderer reads. It still runs every server cache case.
   if (allowHeadless && manifest?.version === 1 && manifest.target === 'web' && manifest.headless === true
     && Array.isArray(manifest.usedActions) && manifest.usedActions.length === 0) {
-    return { ...readRpcActions }
+    return {}
   }
-  return publishedWireReadActions(manifest)
+  return publishedReadActions(manifest)
 }
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
 export class ReadCacheAcceptanceError extends Error {
@@ -96,8 +92,8 @@ function viteAssetPath(value, environment) {
   } catch { return null }
 }
 
-/** The business driver can only GET published read surfaces/assets, or POST a
- * named read action published by this same attested application's web build. */
+/** The business driver can only GET published read surfaces/assets, or POST
+ * one of the six server cache reads after renderer discovery. */
 export function requestAllowed(path, init, environment, refs = {}) {
   try {
     if (typeof path !== 'string' || path.includes('\\')) return false
@@ -121,7 +117,7 @@ export function requestAllowed(path, init, environment, refs = {}) {
  * names that release ('' when the document is unpinned). */
 export async function discoverReadActions(request, environment, issueId, { allowHeadless = false } = {}) {
   const vitePins = new Set()
-  const diagnostics = { pagesRead: 0, found: [] }
+  const diagnostics = { pagesRead: 0 }
   // Match normal account initialization and API reads. Switching to another
   // locale can rename a generated personal workspace during a page read.
   for (const page of [environment.basePath, ...(issueId ? [`${environment.basePath}?issue=${issueId}`] : []), `${environment.basePath}/settings?section=preferences`]) {
@@ -144,10 +140,10 @@ export async function discoverReadActions(request, environment, issueId, { allow
   let published
   try { published = publishedAcceptanceReadActions(JSON.parse(source), { allowHeadless }) }
   catch (error) { throw new ReadCacheAcceptanceError('read_action_reference_missing', { cause: error }) }
-  return { refs: published, deploymentId: pin, diagnostics: { ...diagnostics, transport: 'rpc', manifestsRead: 1, found: [...READ_ACTIONS] } }
+  return { refs: published, deploymentId: pin, diagnostics: { ...diagnostics, transport: 'rpc', manifestsRead: 1, found: Object.keys(published) } }
 }
 
-/** release.deploymentId, once discovery sets it, pins every later API read to the release that published the reads. */
+/** release.deploymentId, once discovery sets it, pins every later API read to the release whose renderer was verified. */
 export function createReadClient(account, environment, actor, reads, refs = {}, release = {}) {
   const request = async (path, init = {}) => {
     check(requestAllowed(path, init, environment, refs), 'business_request_forbidden')
@@ -168,7 +164,7 @@ export function createReadClient(account, environment, actor, reads, refs = {}, 
   return {
     request,
     action(name, args, surface, scenario) {
-      check(READ_ACTIONS.includes(name) && refs[name] === readRpcActions[name], 'read_action_forbidden')
+      check(READ_ACTIONS.includes(name) && refs[name] === cacheReadActions[name], 'read_action_forbidden')
       const { path, init } = rpcReadRequest(name, args, environment, refs)
       return read(surface, scenario, name, path, init, text => {
         try { return rpcReadResult(JSON.parse(text)) }
@@ -332,7 +328,7 @@ export async function runReadCacheAcceptance() {
             await fixture.setup()
             evidence.stage = 'action-discovery'
             discovery = await discoverReadActions(owner.request, environment, fixture.issueIds[0], { allowHeadless: true })
-            Object.assign(refs, discovery.refs)
+            Object.assign(refs, cacheReadActions)
             release.deploymentId = discovery.deploymentId
             evidence.stage = 'read-cases'
             await exerciseReadCases({ owner, peer, fixture, environment })

@@ -3,7 +3,7 @@
 //
 // Deterministic and idempotent: runs inside a REPEATABLE READ snapshot so INSERT
 // and UPDATE observe the exact same set of runs, detects depth/cycle overflow
-// (> RUN_CHAIN_MAX_DEPTH, matching lib/run-chain.ts), sets `threads.updated_at`
+// (> RUN_CHAIN_MAX_DEPTH, matching lib/threads/history-sql.ts), sets `threads.updated_at`
 // from the latest run in each chain, and links `agent_runs.thread_id` where NULL.
 
 const RUN_CHAIN_MAX_DEPTH = 64
@@ -87,7 +87,7 @@ export async function backfillRunThreads(application, { workspaceId = null } = {
   try {
     await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
 
-    // Abort on depth > 64 or cyclic chains (matching lib/run-chain.ts).
+    // Abort on depth > 64 or cyclic chains (matching lib/threads/history-sql.ts).
     const { rows: overflowRows } = await client.query(`${chainCte} SELECT exceeded FROM overflow`, params)
     if (overflowRows.length > 0) {
       throw new Error('runChainDepthExceeded')

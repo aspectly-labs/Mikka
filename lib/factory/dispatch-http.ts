@@ -1,7 +1,5 @@
-import { deploymentSwitch } from '@/lib/deployment-switches'
-import { FactoryError } from "./contract";
+import { factoryRoutingError, factoryWriteOriginAllowed } from "./http";
 import type { FactoryDispatchInput, FactoryDispatchResult } from "./dispatch";
-import { runtimeEnv, type EnvMap } from '@/lib/env/server';
 
 export type FactoryDispatchFn = (userId: string, input: FactoryDispatchInput) => Promise<FactoryDispatchResult>;
 export interface FactoryDispatchRequest {
@@ -13,13 +11,7 @@ export interface FactoryDispatchRequest {
   enabled: boolean;
 }
 
-/**
- * The route's gate (route.ts): the Coordinator issue-mutation flag plus both
- * Factory flags. Any one off -> 404 factoryLifecycleUnavailable, before dispatch.
- */
-export function factoryDispatchEnabled(issueMutations: boolean, env: EnvMap = runtimeEnv()): boolean {
-  return issueMutations && deploymentSwitch('factoryRouting', env) && deploymentSwitch('factoryLifecycle', env);
-}
+export { factoryMutationEnabled as factoryDispatchEnabled } from "./http";
 
 /**
  * POST /api/factory/tasks: non-LLM dispatch entry, modeled on Devin's
@@ -41,12 +33,8 @@ export async function handleFactoryDispatch(
   req: FactoryDispatchRequest,
 ): Promise<{ status: number; body: unknown }> {
   if (!req.userId) return { status: 401, body: { error: "authRequired" } };
-  try {
-    const origin = new URL(req.origin ?? "");
-    if (origin.origin !== new URL(req.url).origin || !["http:", "https:"].includes(origin.protocol)) throw new Error("origin");
-  } catch {
+  if (!factoryWriteOriginAllowed(req))
     return { status: 403, body: { error: "originRejected" } };
-  }
   if (!req.enabled) return { status: 404, body: { error: "factoryLifecycleUnavailable" } };
   try {
     const result = await (await dispatch())(req.userId, req.body as FactoryDispatchInput);
@@ -63,12 +51,6 @@ export async function handleFactoryDispatch(
       },
     };
   } catch (error) {
-    if (!(error instanceof FactoryError)) throw error;
-    const status =
-      error.code === "factoryNotFound" ? 404
-        : error.code === "factoryInvalid" ? 422
-          : error.code === "factoryLifecycleUnavailable" ? 404
-            : 409;
-    return { status, body: { error: error.code } };
+    return factoryRoutingError(error);
   }
 }

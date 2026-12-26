@@ -6,7 +6,9 @@ import { factoryHandoffPrompt, persistFactoryHandoff } from './handoff';
 import { factoryReviewPreferences } from '../code-review/configuration';
 import type { CodeReviewConfiguration } from '../code-review/settings-contract';
 import type { DispatchInput, DispatchResult } from '../run-dispatch';
-import { FactoryError, type FactoryBinding, type FactoryStage } from './contract';
+import { workerDefinitionDigest } from '../agent-kit/worker-digest';
+import { FactoryError, factoryOutcome, factoryOutcomeAllowsGitHubWrite, type FactoryBinding, type FactoryOutcome, type FactoryStage } from './contract';
+import { buildFactoryExecutionEnvelope, factoryExecutionEnvelopeSchema, type FactoryExecutionEnvelope } from './execution-envelope';
 import { factoryEventId } from './event-id';
 import { maskFactoryNote } from './note-mask';
 import type { createFactoryStore, FactoryTask, FactorySnapshot } from './store';
@@ -17,6 +19,10 @@ export type FactoryQueueContext = {
   sourceEventId: string
   attemptId: string
   stage?: FactoryStage
+  outcome?: FactoryOutcome
+  readOnly?: boolean
+  allowGitHubWrite?: boolean
+  factoryExecution?: FactoryExecutionEnvelope
   questionOriginRunId?: string
   questionHistoryRunId?: string
   /** Locked source binding only. A repository switch needs a fresh checkout snapshot. */
@@ -25,6 +31,17 @@ export type FactoryQueueContext = {
 export type FactoryQueue = (tx: PoolClient, userId: string, input: {
   issueId: string; agentId: string; deviceRepoId: string; note?: string; profileId?: string;
 }, botId: string | null, context: FactoryQueueContext) => Promise<{ runId: string }>;
+
+function taskExecutionAuthority(task: FactoryTask) {
+  const route = task.route && typeof task.route === 'object' ? task.route as Record<string, unknown> : undefined;
+  const parsed = route?.factoryExecution !== undefined ? factoryExecutionEnvelopeSchema.safeParse(route.factoryExecution) : null;
+  if (parsed && !parsed.success) throw new FactoryError('factoryTransition');
+  const envelope = parsed?.success ? parsed.data : undefined;
+  const outcome = factoryOutcome(task);
+  const readOnly = Boolean(envelope?.readOnly || route?.readOnly === true || outcome === 'answer');
+  const allowGitHubWrite = !readOnly && (envelope ? envelope.githubWriteAllowed : true) && factoryOutcomeAllowsGitHubWrite(outcome);
+  return { outcome, readOnly, allowGitHubWrite, envelope };
+}
 /** Installed by the owning consumer; no model may select a callback or gate. */
 export interface FactoryDispatchAdapters {
   lockAdmission?: (tx: PoolClient, userId: string, input: FactoryDispatchInput) => Promise<void>;
@@ -50,6 +67,20 @@ export const defaultFactoryDispatchAdapters: FactoryDispatchAdapters = {
     const prompt=profileInstructions && !run.prompt.includes(profileInstructions) ? `${run.prompt}\n\n${profileInstructions}` : run.prompt;
     if(prompt.length>100000)throw new FactoryError('factoryCheckBindingMismatch');
     const snapshot=run.agentDefinition?retryWorkerDefinition(run.agentDefinition,prompt):freezeWorkerDefinition({harness:run.harness,instructions:run.instructions,prompt,parent:null,executionId:null});
+    const authority = taskExecutionAuthority(task);
+    if (snapshot && (authority.envelope || authority.readOnly || !authority.allowGitHubWrite)) {
+      snapshot.factoryExecution = authority.envelope ?? buildFactoryExecutionEnvelope({
+        entrypoint: 'thread',
+        requestedOutcome: authority.outcome,
+        readOnly: authority.readOnly,
+        hasRepository: authority.allowGitHubWrite,
+      });
+      if (authority.readOnly) snapshot.readOnly = true;
+      if (!authority.allowGitHubWrite) delete snapshot.repositoryAdmission;
+      if (typeof snapshot.definitionDigest === 'string' && typeof snapshot.harness === 'string' && typeof snapshot.instructions === 'string') {
+        snapshot.definitionDigest = workerDefinitionDigest(snapshot);
+      }
+    }
     await tx.query('UPDATE agent_runs SET "agentDefinition"=$2,prompt=$3 WHERE id=$1',[id,JSON.stringify(snapshot),prompt]);
   },
 };
@@ -98,7 +129,8 @@ export function createFactoryDispatch(pool: Pool, store: ReturnType<typeof creat
       if (task.status !== 'pending' || !['spec','execute','review','verify','monitor'].includes(task.stage)) fail('factoryTransition');
       const configure = adapters.configure[task.stage];
       if (!configure) fail('factoryDispatchAdapterRequired');
-      const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
+      const authority = taskExecutionAuthority(task);
+      const queued = await queue(tx,userId,{issueId:task.issueId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,note:input.note,...(input.profileId ? {profileId:input.profileId} : {})},task.botId,{sourceEventId:task.sourceEventId,attemptId:task.attemptId,stage:task.stage,outcome:authority.outcome,readOnly:authority.readOnly,allowGitHubWrite:authority.allowGitHubWrite,...(authority.envelope ? {factoryExecution:authority.envelope} : {}),...(questionOriginRunId ? {questionOriginRunId} : {}),...(questionHistoryRunId ? {questionHistoryRunId} : {})});
       await tx.query('UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1', [task.attemptId, JSON.stringify({ requestEpoch: task.sourceEventId })]);
       const configured = await configure(tx,task,queued.runId);
       const handoff = await persistFactoryHandoff(tx, task);

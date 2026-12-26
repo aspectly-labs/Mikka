@@ -12,7 +12,7 @@ async function runtimeSources() {
 }
 /** A running process does not reload replaced source files. Refuse capabilities
  * until the process itself reports the exact gateway and CDP launcher version. */
-export async function verifyGatewayVersion(sandbox: Pick<Sandbox, 'commands'>) {
+async function verifyGatewayVersion(sandbox: Pick<Sandbox, 'commands'>) {
   const files = await runtimeSources()
   const expected = createHash('sha256').update(files[0]).update(files[1]).digest('hex')
   const result = await sandbox.commands.run(`curl -fsS --max-time 2 ${SANDBOX_RUNTIME_VERSION_URL}`, { user: 'root', timeoutMs: 5_000 })
@@ -35,7 +35,10 @@ export async function installSubagentRuntime(sandbox: Sandbox, ownerId: string) 
   await sandbox.commands.run(`for i in $(seq 1 30); do curl -fsS --max-time 1 ${SANDBOX_RUNTIME_VERSION_URL} >/dev/null && exit 0; sleep .2; done; exit 1`, { user: 'root', timeoutMs: 10_000 })
   await verifyGatewayVersion(sandbox)
 }
-export type CredentialContinuation = { actionId: string; operation: 'submit' | 'clear'; targetId: string; origin: string; loaderId: string; inputs: { backendNodeId: number; credentialRole: 'username' | 'password' }[] }
+type CredentialContinuation = {
+  actionId: string; operation: 'submit' | 'clear'; targetId: string; origin: string; loaderId: string
+  inputs: { backendNodeId: number; credentialRole: 'username' | 'password' }[]
+}
 export async function grant(sandbox: Sandbox, row: BrowserBinding, role: 'runtime' | 'view' | 'broker' | 'credential-continuation', credentialAction?: CredentialContinuation) {
   if ((role === 'credential-continuation') !== Boolean(credentialAction)) throw new Error('Invalid capability purpose')
   await verifyGatewayVersion(sandbox)

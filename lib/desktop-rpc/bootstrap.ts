@@ -32,7 +32,12 @@ export async function desktopBootstrap(workspaceId?: string): Promise<DesktopBoo
   // The renderer shows this profile. A signed session may still contain a name edited on another device.
   const session = await withFreshSession(desktopSession)
   if (!session) throw new ActionFailureError('authRequired')
-  const [config, onboarding, scopes] = await Promise.all([desktopConfig(session.user.id), onboardingDone(session.user.id).then(done => !done).catch(() => false),
+  const [config, onboarding, scopes] = await Promise.all([
+    desktopConfig(session.user.id),
+    onboardingDone(session.user.id).then(done => !done).catch(
+      // boundary-fallback: optional onboarding status lookup must not block desktop shell bootstrap
+      () => false,
+    ),
     authorizedBootstrapScopes({ id: session.user.id, [enterprisePrincipal]: { kind: 'session', sessionId: session.session.id } }, workspaceId),
   ])
   let computer: 'none' | 'ask' = 'none'

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
-import { lockSkillPublishingPolicy, readRuntimeSetting } from '@/lib/settings/runtime'
+import { lockSkillPublishingPolicy, readRuntimeSettings } from '@/lib/settings/runtime'
 import { PluginError } from './contracts'
 import { skillDescription } from './skill-metadata'
 import { assertOrganizationResourceShare, organizationResourceAllowed, workspaceResourcePolicy } from '@/lib/governance/resource-access'
@@ -12,7 +12,7 @@ type Row = {
   id: string; ownerId: string; name: string; slug: string; source: string; sourceKind: string; sourceRevision: string
   enabled: boolean; body: string; sha256: string; shareId: string | null
 }
-export type WorkspaceSkillView = {
+type WorkspaceSkillView = {
   id: string; name: string; description: string; slug: string; source: string; sourceKind: string; sourceRevision: string
   enabled: boolean; ownerId: string; ownerName: string | null; mine: boolean; shared: boolean
 }
@@ -59,7 +59,7 @@ export class WorkspaceSkillStore {
     const members = await this.members()
     const allowed = await Promise.all(rows.map(row => row.ownerId === userId ? true : organizationResourceAllowed(workspaceId, 'skill', row.id, row.ownerId, members)))
     const policy = await workspaceResourcePolicy(workspaceId, members)
-    const publishing = await readRuntimeSetting(this.pool, 'skillPublishingPolicy', { userId, workspaceId })
+    const { skillPublishingPolicy: publishing } = await readRuntimeSettings(this.pool, ['skillPublishingPolicy'], { userId, workspaceId })
     const skills = rows.filter((row, index) => row.ownerId === userId || (allowed[index] && names.has(row.ownerId))).map(row => ({
       id: row.id, name: row.name, description: skillDescription(row.body, row.name), slug: row.slug, source: row.source,
       sourceKind: row.sourceKind, sourceRevision: row.sourceRevision, enabled: row.enabled, ownerId: row.ownerId,

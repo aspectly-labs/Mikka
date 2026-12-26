@@ -10,6 +10,7 @@ import { stripeGet, stripePost, StripeRequestError, type StripeConfig } from './
 import { MIN_OFFER_CHECKOUT_WINDOW_MS } from './catalog'
 import { ensureBillingCustomer } from './customer'
 import type { resourcePrice } from './resource-plan'
+import { planCheckoutReceiptPredicate } from './plan-checkout-receipt'
 
 type Request = typeof billingCheckoutRequests.$inferSelect
 type Price = ReturnType<typeof resourcePrice>
@@ -116,7 +117,11 @@ export async function resourcePlanCheckout(actorId: string, workspaceId: string,
       if (billing?.stripeCustomerId !== customerId) throw new Error('billing_customer_scope_mismatch')
       if (billing.status && !terminal.has(billing.status)) throw new WorkspaceError('billingPlanInvalid')
       const [prior] = await tx.select().from(billingCheckoutRequests)
-        .where(and(eq(billingCheckoutRequests.workspaceId, workspaceId), isNull(billingCheckoutRequests.closedAt))).limit(1)
+        .where(and(
+          eq(billingCheckoutRequests.workspaceId, workspaceId),
+          isNull(billingCheckoutRequests.closedAt),
+          planCheckoutReceiptPredicate,
+        )).limit(1)
       if (prior) return prior
       const rawOffer = resolveOffer ? await resolveOffer(tx) : null
       const requestId = randomUUID(), now = new Date()

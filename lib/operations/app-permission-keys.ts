@@ -19,13 +19,6 @@ export const APPROVAL_WRITE_ACTIONS: Readonly<Record<string, string>> = {
 // page silently unable to govern it.
 export const LEGACY_WRITE_ACTIONS: Readonly<Record<string, string>> = { ...WRITE_TOOL_APPS, ...APPROVAL_WRITE_ACTIONS }
 
-/** One write action per app ('googlecalendar' → its last one), so a page can ask "does this app have a first-class
- * write?" without listing every key. An app can carry several actions, so this is not the list an app is saved on and
- * not the list a call consults: `appPermissionKeys` and `appCallSettingKeys` are. */
-export const LEGACY_APP_ACTIONS: Readonly<Record<string, string>> = Object.fromEntries(
-  Object.entries(LEGACY_WRITE_ACTIONS).map(([action, app]) => [app, action]),
-)
-
 /** Allow or deny only; there is no ask (ADR 2026-11-27-1615). */
 export type AppPermissionValue = 'allow' | 'deny'
 

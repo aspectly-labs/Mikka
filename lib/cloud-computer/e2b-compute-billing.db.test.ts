@@ -807,6 +807,56 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     assert.deepEqual(await usage(errOp, 0), { state: 'settled', cost: '64' })
   })
 
+  await t.test('kill custody keeps post-kill settlement pending through an outage and retries it once', async () => {
+    const owner = await seedUser(fixture, 'e2b-kill-settlement')
+    const { id: settlementWorkspaceId } = await seedWorkspace(fixture, owner, [{ userId: owner, role: 'admin' }])
+    const agent = await seedAgent(fixture, owner)
+    const settlementRunId = await seedRun(fixture, { userId: owner, agentId: agent, workspaceId: settlementWorkspaceId, status: 'running' })
+    await fixture.query(
+      `INSERT INTO workspace_credit_grants (id,"workspaceId",points,bucket,reason,"externalId") VALUES ($1,$2,10,'purchased','test',$3)`,
+      [randomUUID(), settlementWorkspaceId, randomUUID()],
+    )
+    const { hostedUsage } = await import('../abuse/runtime')
+    const { recordE2BComputeSandbox } = await import('./e2b-compute-billing')
+    const { killSandboxWithRetry } = await import('./sandbox-kill-custody')
+    const { retrySandboxKills } = await import('./workspace-teardown')
+    const operation = randomUUID()
+    const sandbox = `sb-${randomUUID()}`
+    await fixture.query(`INSERT INTO e2b_resource_accounts (kind,id,"ownerId",scope) VALUES ('operation',$1,$2,'team:fixture'),('sandbox',$3,$2,'team:fixture')`,
+      [operation, owner, sandbox])
+    await e2bCreationTimeout(owner, 'team:fixture', operation, templates.codex.templateId, { workspaceId: settlementWorkspaceId, runId: settlementRunId }, 900_000,
+      { provider: 'e2b', size: 'medium', hourlyMicroUsd: 230_400, pricingVersion: '2026-11-26', cpuCount: 2, memoryMB: 8192 })
+    await recordE2BComputeSandbox(owner, operation, sandbox, new Date(Date.now() - 120_000))
+    assert.equal((await hostedUsage.balance(settlementWorkspaceId)).purchased, 100_000 - 19_200)
+
+    const outage = t.mock.method(hostedUsage, 'adjustSettledMachineCost', async () => { throw new Error('fixture settlement outage') })
+    let killCalls = 0
+    const kill = async () => {
+      killCalls += 1
+      if (killCalls > 1) throw Object.assign(new Error('fixture sandbox not found'), { status: 404 })
+    }
+    try {
+      assert.deepEqual(await killSandboxWithRetry(fixture, owner, sandbox, kill), { acknowledged: true, completed: false }, 'the provider kill is acknowledged but settlement is not durable yet')
+    } finally {
+      outage.mock.restore()
+    }
+    assert.equal(killCalls, 1)
+    const pending = (await fixture.query<{ attempts: number; lastError: string | null }>('SELECT attempts,"lastError" FROM sandbox_kill_retries WHERE "sandboxId"=$1', [sandbox])).rows[0]
+    assert.equal(pending?.attempts, 1, 'the settlement failure stays in the existing cleanup custody')
+    assert.equal((await hostedUsage.balance(settlementWorkspaceId)).purchased, 100_000 - 19_200, 'no refund is durably applied during the outage')
+
+    assert.deepEqual(await retrySandboxKills(fixture, { ownerId: owner, kill }), { killed: 1, pending: 0 })
+    assert.equal(killCalls, 2, 'the retry observes the sandbox already gone and completes the pending settlement')
+    assert.equal((await fixture.query('SELECT 1 FROM sandbox_kill_retries WHERE "sandboxId"=$1', [sandbox])).rowCount, 0)
+    const usageRow = (await fixture.query<{ state: string; cost: number }>(
+      `SELECT state,"costMicroUsd"::int AS cost FROM hosted_usage WHERE id=$1`, [`machine:e2b:${operation}:0`])).rows[0]
+    assert.equal(usageRow?.state, 'settled')
+    assert.ok(usageRow.cost > 0 && usageRow.cost < 19_200, 'the retry bills only awake seconds instead of losing the refund')
+    const lease = (await fixture.query<{ activeChunkIndex: number; lastSettledChunkIndex: number }>(
+      `SELECT "activeChunkIndex","lastSettledChunkIndex" FROM e2b_compute_leases WHERE "operationId"=$1`, [operation])).rows[0]
+    assert.equal(lease?.lastSettledChunkIndex, lease?.activeChunkIndex)
+  })
+
   const afterMismatch = await receipts()
   process.env.MIKKA_EDITION = 'community'
   assert.equal(await e2bCreationTimeout(ownerId, 'personal', randomUUID(), 'codex', { workspaceId, runId }, 900_000), 900_000)

@@ -10,5 +10,5 @@ export const POST = defineRoute<'session', 'pat-scoped', { id: string }>(
     workspace: 'pat-scoped',
     write: true,
   },
-  ({ request, params }) => respondGroup(request, 'stop', params.id),
+  ({ session, request, params }) => respondGroup(request, session, 'stop', params.id),
 )

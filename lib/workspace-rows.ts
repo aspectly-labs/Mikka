@@ -3,7 +3,6 @@ import { getTableName, is } from 'drizzle-orm'
 import { PgTable } from 'drizzle-orm/pg-core'
 import * as workspaceSchema from '@/lib/db/workspace-schema'
 import * as teamSchema from '@/lib/db/team-schema'
-import * as projectSchema from '@/lib/db/project-schema'
 import * as teamEntitlementsSchema from '@/lib/db/team-entitlements-schema'
 import * as governanceSchema from '@/lib/db/governance-schema'
 import { runToFixpoint } from '@/lib/account/delete'
@@ -18,15 +17,22 @@ import { armDueTimerAfterCommit } from '@/lib/due-timer'
  */
 export const WORKSPACE_COLUMNS = ['workspaceId', 'workspace_id'] as const
 
-const workspaceDatabaseTables = ([...Object.values(workspaceSchema), ...Object.values(teamSchema), ...Object.values(projectSchema), ...Object.values(teamEntitlementsSchema), ...Object.values(governanceSchema)] as unknown[])
+const workspaceDatabaseTables = ([...Object.values(workspaceSchema), ...Object.values(teamSchema), ...Object.values(teamEntitlementsSchema), ...Object.values(governanceSchema)] as unknown[])
   .filter((value): value is PgTable => is(value, PgTable)).map(table => getTableName(table))
+
+const LEGACY_WORKSPACE_PROJECT_TABLES = [
+  'workspace_projects',
+  'workspace_project_tasks',
+  'workspace_project_members',
+  'workspace_project_events',
+] as const
 
 /** Tables keyed by a workspace whose rows stay when it is deleted, and why. */
 export const KEPT_WITH_WORKSPACE = new Map<string, string>([
   ['workspace_deletion_jobs', 'authorized deletion scope and phase receipts survive tenant cleanup until their own terminal retention deadline'],
   ['coding_review_sessions', 'revoked capability close target; removed only after gateway close or VM-gone acknowledgement'],
   // The workspace database (lib/workspace-db.ts) is cleaned in its own transaction; a test or preview database holds both.
-  ...[...workspaceDatabaseTables, 'account_deletion_workspace_guards', 'hosted_legacy_workspaces', 'workspace_audit_exports']
+  ...[...workspaceDatabaseTables, ...LEGACY_WORKSPACE_PROJECT_TABLES, 'account_deletion_workspace_guards', 'hosted_legacy_workspaces', 'workspace_audit_exports']
     .map(table => [table, 'workspace database'] as [string, string]),
   // The person's model subscription belongs to their account (decision 2026-10-31-2225 rule 2); its custody is cleaned by the subscription worker when they disconnect it or delete their account.
   ...['byos_connections', 'byos_bindings', 'byos_secret_artifacts', 'byos_enrollment_transfers', 'byos_oauth_attempts']

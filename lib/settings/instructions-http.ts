@@ -6,7 +6,7 @@ import { WorkspaceError } from '@/lib/workspace-access'
 
 const PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store' }
 
-export function instructionStatusForCode(code: string | undefined): number {
+function instructionStatusForCode(code: string | undefined): number {
   if (!code) return 200
   if (code === 'authRequired' || code === 'SESSION_NOT_FRESH') return 401
   if (code === 'workspaceAccessDenied' || code === 'workspaceMembershipSuspended' || code === 'invalidOrigin') return 403
@@ -15,11 +15,11 @@ export function instructionStatusForCode(code: string | undefined): number {
   return 400
 }
 
-export function instructionJson(body: unknown, status = 200) {
+function instructionJson(body: unknown, status = 200) {
   return RouteResponse.json(body, { status, headers: PRIVATE_HEADERS })
 }
 
-export function validSameOriginWrite(request: Request): boolean {
+function validSameOriginWrite(request: Request): boolean {
   const origin = request.headers.get('origin')
   return !origin || origin === new URL(request.url).origin
 }

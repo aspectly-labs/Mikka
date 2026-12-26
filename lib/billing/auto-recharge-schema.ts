@@ -11,4 +11,3 @@ export const autoRechargeInputSchema = z.object({
   .refine(value => value.thresholdPoints < value.amountPoints && value.monthlyCapPoints >= value.amountPoints)
   .refine(value => !value.enabled || value.consent)
 
-export type AutoRechargeInput = z.infer<typeof autoRechargeInputSchema>

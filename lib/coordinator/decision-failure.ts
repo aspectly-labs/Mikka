@@ -22,7 +22,9 @@ export const decisionFailureScope = new AsyncLocalStorage<{
 
 export function observeDecisionFailure(purpose: string, reason: ObservedDecisionFailure, billingCode?: DecisionBillingFailureCode): void {
   try { decisionFailureScope.getStore()?.onFailure?.(purpose, reason, billingCode) }
-  catch { /* diagnostics never change the decision */ }
+  catch {
+    // boundary-fallback: caller diagnostic observer failure must never alter or mask decision outcome
+  }
 }
 
 export function recordDecisionFailure(purpose: string, reason: DecisionFailureReason, billingCode?: DecisionBillingFailureCode): null {

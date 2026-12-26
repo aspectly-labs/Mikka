@@ -9,7 +9,7 @@ import { SERVICE_NAME, type TraceEnvironment } from './config'
 import { sanitizeAttributes, sanitizeSpanName } from './sanitize'
 
 /** Only fixed stage names and allowlisted span metadata enter PostHog Logs. */
-export class SafeLogExporter implements LogRecordExporter {
+class SafeLogExporter implements LogRecordExporter {
   private pausedUntil = 0
   constructor(private readonly inner: LogRecordExporter, private readonly now: () => number = Date.now) {}
   export(records: ReadableLogRecord[], done: (result: ExportResult) => void): void {

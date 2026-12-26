@@ -10,26 +10,22 @@ export function cloudStartupRunAttributes(runId: string): Attributes {
 
 const runHashContext = createContextKey('mikka.cloud-startup.run-hash')
 function timingLog(record: Record<string, unknown>) {
-  try { console.info(JSON.stringify({ msg: 'cloud_startup_timing', runIdHash: context.active().getValue(runHashContext) ?? null, ...record })) }
-  catch { /* Observation cannot change provisioning. */ }
+  console.info(JSON.stringify({ msg: 'cloud_startup_timing', runIdHash: context.active().getValue(runHashContext) ?? null, ...record }))
 }
 
 export async function cloudStartupSpan<T>(name: string, attributes: Attributes, work: () => Promise<T>): Promise<T> {
-  let span: Span | undefined
   let scope = context.active()
   if (typeof attributes['mikka.run.id_hash'] === 'string') scope = scope.setValue(runHashContext, attributes['mikka.run.id_hash'])
   const startedAt = Date.now()
-  try {
-    span = trace.getTracer('mikka.cloud-startup').startSpan(name, { attributes }, scope)
-    scope = trace.setSpan(scope, span)
-  } catch { /* Observation cannot change provisioning. */ }
+  const span = trace.getTracer('mikka.cloud-startup').startSpan(name, { attributes }, scope)
+  scope = trace.setSpan(scope, span)
   try { return await context.with(scope, work) }
   catch (error) {
-    try { span?.setAttributes(safeErrorAttributes(error)); span?.setStatus({ code: SpanStatusCode.ERROR }) }
-    catch { /* Keep the original failure. */ }
+    span.setAttributes(safeErrorAttributes(error))
+    span.setStatus({ code: SpanStatusCode.ERROR })
     throw error
   } finally {
-    try { span?.end() } catch { /* Observation cannot change provisioning. */ }
+    span.end()
     const endedAt = Date.now()
     // Keep the log's identity even when no OTel context manager is installed.
     context.with(scope, () => timingLog({ runIdHash: scope.getValue(runHashContext) ?? null, stage: name, startedAt, endedAt, ms: endedAt - startedAt }))
@@ -47,7 +43,7 @@ export function cloudStartupPhases(attributes: Attributes, scope: 'cloud.thread'
     const endedAt = Date.now()
     if (phase) phases.push({ phase, startedAt, endedAt, ms: endedAt - startedAt })
     phase = undefined
-    try { current?.end() } catch { /* Observation cannot change provisioning. */ }
+    current?.end()
     current = undefined
   }
   return {
@@ -55,8 +51,7 @@ export function cloudStartupPhases(attributes: Attributes, scope: 'cloud.thread'
       endCurrent()
       phase = next
       startedAt = Date.now()
-      try { current = trace.getTracer('mikka.cloud-startup').startSpan(`${scope}.${next}`, { attributes }) }
-      catch { /* Observation cannot change provisioning. */ }
+      current = trace.getTracer('mikka.cloud-startup').startSpan(`${scope}.${next}`, { attributes })
       return next
     },
     end() { endCurrent(); timingLog({ runIdHash: attributes['mikka.run.id_hash'] ?? context.active().getValue(runHashContext) ?? null, stage: `${scope}.phases`, phases }) },
@@ -81,10 +76,8 @@ export function recordCloudBootstrapPhases(stdout: string, startedAt: number, en
   }
   offset = 0
   for (const stage of stages) {
-    try {
-      const span = trace.getTracer('mikka.cloud-startup').startSpan(`cloud.bootstrap.${stage.name}`, { startTime: new Date(startedAt + offset) })
-      span.end(new Date(startedAt + offset + stage.ms))
-    } catch { /* Observation cannot change provisioning. */ }
+    const span = trace.getTracer('mikka.cloud-startup').startSpan(`cloud.bootstrap.${stage.name}`, { startTime: new Date(startedAt + offset) })
+    span.end(new Date(startedAt + offset + stage.ms))
     offset += stage.ms
   }
   if (stages.length) timingLog({ stage: 'cloud.bootstrap.phases', startedAt, endedAt, phases: stages })

@@ -10,7 +10,7 @@ export const ACTION_LOCALES = ['zh-CN', 'en'] as const
 export type ActionLocale = (typeof ACTION_LOCALES)[number]
 
 /** Longest action line, in characters: about 30 Chinese characters or 60 Latin ones. */
-export const ACTION_TITLE_MAX: Record<ActionLocale, number> = { 'zh-CN': 30, en: 60 }
+const ACTION_TITLE_MAX: Record<ActionLocale, number> = { 'zh-CN': 30, en: 60 }
 /** Items per model call; more wait for the next batch, keeping their raw title meanwhile. */
 export const ACTION_BATCH = 20
 const EXCERPT_MAX = 600

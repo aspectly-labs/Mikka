@@ -5,25 +5,16 @@ import { PluginError } from './contracts'
 
 export async function pluginActor(
   request: Request,
-  options: { humanOnly?: boolean } = {},
-  authenticatedSession?: ApiSession,
+  options: { humanOnly?: boolean },
+  authenticatedSession: ApiSession,
 ) {
-  let session: ApiSession | null | undefined
+  let session: ApiSession | null = authenticatedSession
   if (options.humanOnly) {
     const headers = humanSessionHeaders(request)
     if (!headers) throw new PluginError('authRequired', 401)
-    if (
-      authenticatedSession
-      && !request.headers.has('authorization')
-      && !authenticatedSession.tokenId
-      && !authenticatedSession.tokenWorkspaceId
-    ) {
-      session = authenticatedSession
-    } else {
+    if (request.headers.has('authorization') || session.tokenId || session.tokenWorkspaceId) {
       session = await auth.api.getSession({ headers, query: { disableCookieCache: true } })
     }
-  } else {
-    session = authenticatedSession ?? await auth.api.getSession({ headers: request.headers })
   }
   noteLogUser(session?.user?.id)
   if (!session?.user) throw new PluginError('authRequired', 401)

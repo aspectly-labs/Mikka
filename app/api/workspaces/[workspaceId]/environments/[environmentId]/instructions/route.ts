@@ -1,59 +1,44 @@
+import { z } from 'zod'
 import { getEnvironmentInstructions, updateEnvironmentInstructions } from '@/app/actions/instructions'
-import { freshSessionRoute } from '@/lib/fresh-session'
-import { withRequestLog } from '@/lib/request-log'
-import { settingsBody } from '@/lib/settings/http'
+import { DEFAULT_MAX_BODY_BYTES, defineRoute } from '@/lib/primitives/define-route'
 import { runInstructionRoute } from '@/lib/settings/instructions-http'
-import { ActionFailureError } from '@/lib/action-error'
-import { defineRoute } from '@/lib/primitives/define-route'
 
-type Context = { params: Promise<{ workspaceId: string; environmentId: string }> }
+const patchEnvironmentInstructionsBodySchema = z.strictObject({
+  instructions: z.string(),
+  revision: z.number().int().positive().optional(),
+})
 
-const GETBody = withRequestLog(
-  '/api/workspaces/[workspaceId]/environments/[environmentId]/instructions',
-  (request: Request, context: Context) => runInstructionRoute(request, async () => {
-    const { workspaceId, environmentId } = await context.params
-    return getEnvironmentInstructions(workspaceId, environmentId)
-  }),
-)
-
-const PATCHBody = freshSessionRoute(withRequestLog(
-  '/api/workspaces/[workspaceId]/environments/[environmentId]/instructions',
-  (request: Request, context: Context) => runInstructionRoute(request, async () => {
-    const { workspaceId, environmentId } = await context.params
-    const body = await settingsBody(request)
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new ActionFailureError('validationGeneric')
-    }
-    const { instructions, revision, ...extra } = body as Record<string, unknown>
-    if (Object.keys(extra).length > 0 || typeof instructions !== 'string') {
-      throw new ActionFailureError('validationGeneric')
-    }
-    return updateEnvironmentInstructions({
-      workspaceId,
-      environmentId,
-      instructions,
-      ...(revision === undefined ? {} : { revision: revision as number }),
-    })
-  }),
-))
+type PatchEnvironmentInstructionsBody = z.infer<typeof patchEnvironmentInstructionsBodySchema>
 
 export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string; environmentId: string }>(
   {
+    route: '/api/workspaces/[workspaceId]/environments/[environmentId]/instructions',
     auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
     workspaceId: ({ params }) => params.workspaceId,
   },
-  ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
+  ({ request, params }) => runInstructionRoute(request, async () =>
+    getEnvironmentInstructions(params.workspaceId, params.environmentId)),
 )
 
-export const PATCH = defineRoute<'session', 'pat-scoped', { workspaceId: string; environmentId: string }>(
+export const PATCH = defineRoute<'session', 'pat-scoped', { workspaceId: string; environmentId: string }, unknown, PatchEnvironmentInstructionsBody>(
   {
+    route: '/api/workspaces/[workspaceId]/environments/[environmentId]/instructions',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
     workspaceId: ({ params }) => params.workspaceId,
     freshSession: true,
+    write: true,
+    maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
+    bodySchema: patchEnvironmentInstructionsBodySchema,
   },
-  ({ request, params }) => PATCHBody(request, { params: Promise.resolve(params) }),
+  ({ request, params, body }) => runInstructionRoute(request, async () =>
+    updateEnvironmentInstructions({
+      workspaceId: params.workspaceId,
+      environmentId: params.environmentId,
+      instructions: body.instructions,
+      ...(body.revision === undefined ? {} : { revision: body.revision }),
+    })),
 )

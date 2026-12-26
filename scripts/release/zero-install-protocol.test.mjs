@@ -83,6 +83,7 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
     ['desktop-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
     ['e2b-official-runtime.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
     ['e2b-runtime-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
+    ['factory-visual-evidence-acceptance.yml', 'scripts/acceptance/factory-visual-evidence'],
     ['production-readiness.yml', 'scripts/acceptance/production-readiness.mjs'],
     ['project-decisions-acceptance.yml', 'scripts/acceptance/project-decisions.mjs'],
     ['task-attachment-production.yml', 'scripts/acceptance/task-attachment-release.mjs'],
@@ -102,6 +103,16 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
     }
     assert.ok(consumers > 0, `${workflow} must still consume ${consumer}`)
   }
+})
+
+test('Factory links its checked-out daemon after creating the package scope and before the video test', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/factory-visual-evidence-acceptance.yml'), 'utf8')
+  const steps = workflowJobs(workflow).get('acceptance')
+  assert.ok(steps)
+  const protocol = steps.findIndex(line => line.includes('uses: ./.github/actions/zero-install-protocol'))
+  const daemon = steps.findIndex(line => line.trim() === 'run: ln -sT "$GITHUB_WORKSPACE/packages/daemon" node_modules/@mikka/daemon')
+  const video = steps.findIndex(line => line.includes('scripts/acceptance/factory-visual-evidence.test.mjs'))
+  assert.ok(protocol >= 0 && protocol < daemon && daemon < video)
 })
 
 test('the zero-install protocol action owns the single linker invocation', () => {

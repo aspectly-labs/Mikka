@@ -355,7 +355,10 @@ test('archives, extended media/design/data, unknown extensions, and extensionles
   }
 
   // Store & route must enforce strict raster vision & attachment disposition invariants.
-  const storeSource = readFileSync(new URL('./store.ts', import.meta.url), 'utf8')
+  const storeSource =
+    readFileSync(new URL('./store.ts', import.meta.url), 'utf8') +
+    '\n' +
+    readFileSync(new URL('./content.ts', import.meta.url), 'utf8')
   const routeSource = readFileSync(new URL('../../app/api/chat/attachments/[id]/route.ts', import.meta.url), 'utf8')
   assert.equal(storeSource.includes("file.mediaType.startsWith('image/')"), false)
   assert.match(storeSource, /isChatRasterImageMediaType\(file\.mediaType\)/)

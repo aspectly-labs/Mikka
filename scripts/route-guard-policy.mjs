@@ -38,7 +38,7 @@ export const VALID_WORKSPACE = new Set([
   'pat-scoped',
 ])
 const NON_SESSION_AUTH = new Set(['public', 'cron-secret', 'webhook-signature'])
-const TRANSPARENT_WRAPPERS = new Set(['withRequestLog', 'freshSessionRoute', 'cronJob'])
+const TRANSPARENT_WRAPPERS = new Set(['withRequestLog', 'cronJob'])
 
 function isExported(node) {
   return Boolean(node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword))

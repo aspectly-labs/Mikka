@@ -1,8 +1,7 @@
 import type { PoolClient } from 'pg'
-import { runtimeEnv } from '@/lib/env/server'
-import { afterCommit } from '../db/commit-effects'
+import { publishLiveTargets } from './publish'
 import { WRITE_ACTIONS } from '../operations/write-schema'
-import { liveGatewayConfig, type LiveScope } from './scope'
+import type { LiveScope } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 
 type Database = Pick<PoolClient, 'query'>
@@ -10,7 +9,7 @@ type Database = Pick<PoolClient, 'query'>
 /** Personal-account proposals retain their existing owner-wide authority. The
  * transport uses that owner's real personal workspace, never the selected Bot
  * workspace. No input, provider/account identifiers or result enters the key. */
-export async function approvedWriteTargets(database: Database, workspaceDatabase: Database, id: string, ownerId: string) {
+async function approvedWriteTargets(database: Database, workspaceDatabase: Database, id: string, ownerId: string) {
   const proposal = await database.query(
     'SELECT id FROM pending_actions WHERE id=$1 AND "userId"=$2 AND action=ANY($3::text[]) AND "operationBinding" IS NOT NULL',
     [id, ownerId, WRITE_ACTIONS],
@@ -29,15 +28,7 @@ export async function approvedWriteTargets(database: Database, workspaceDatabase
 /** Register only after an actual proposal/projection-changing ledger write.
  * The existing observer follows writeTransaction's proxy to the real COMMIT;
  * rollback, aborted authorization and reads never publish. */
-export async function approvedWriteChanged(client: PoolClient, id: string, ownerId: string) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterCommit(client, `approved-write:${ownerId}:${id}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const targets = await approvedWriteTargets(pool, workspacePool, id, ownerId)
-      await Promise.all(targets.map(target => sendLiveInvalidations(target.scope, target.events)))
-    })
-  }))
+export function approvedWriteChanged(client: PoolClient, id: string, ownerId: string) {
+  return publishLiveTargets(client, `approved-write:${ownerId}:${id}`,
+    (database, workspace) => approvedWriteTargets(database, workspace, id, ownerId))
 }

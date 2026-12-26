@@ -16,7 +16,7 @@ export const GROUP_REPLAY_COMPARISON_VERSION = 'group-decision-comparison-v2' as
 export const GROUP_REPLAY_DATASET_DIGEST = createHash('sha256').update(JSON.stringify(dataset)).digest('hex')
 const cases = dataset.cases as ReplayCase[]
 export const GROUP_REPLAY_CASE_IDS = cases.filter(item=>item.replayMode!=='runtime-only').map(item=>item.id)
-export const GROUP_REPLAY_RUNTIME_CASE_IDS = cases.filter(item=>item.replayMode==='runtime-only').map(item=>item.id)
+const GROUP_REPLAY_RUNTIME_CASE_IDS = cases.filter(item=>item.replayMode==='runtime-only').map(item=>item.id)
 
 export type GroupDecisionReplay = {
   schemaVersion: 1

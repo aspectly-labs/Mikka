@@ -1,8 +1,11 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import {
-  DRIVE_MAX_ENTRIES, driveScopeProblem, isVolumeId, manifestCanonicalText,
-  type DriveManifestEntry, type DriveScope,
+  driveScopeProblem,
+  isVolumeId,
+  manifestCanonicalText,
+  type DriveManifestEntry,
+  type DriveScope,
 } from './contract'
 import { createUlidFactory } from './ulid'
 import type { DriveVolumeLocation } from './location'
@@ -59,14 +62,14 @@ function volumeNameProblem(name: unknown): boolean {
 }
 
 /** The empty tree's version id and digest, so a new volume has a real head. */
-export function emptyVolumeHead(sha256: (text: string) => string): { digest: string } {
+function emptyVolumeHead(sha256: (text: string) => string): { digest: string } {
   return { digest: digestOf([], sha256) }
 }
 
 const nextVolumeId = createUlidFactory()
 const nextVersionId = createUlidFactory()
-export const newDriveVolumeId = () => `vol_${nextVolumeId()}`
-export const newDriveVersionId = () => `vver_${nextVersionId()}`
+const newDriveVolumeId = () => `vol_${nextVolumeId()}`
+const newDriveVersionId = () => `vver_${nextVersionId()}`
 
 /**
  * Creates a volume with its first, empty version.
@@ -100,7 +103,9 @@ export async function createDriveVolume(
         [versionId, id, actor.ownerId, digest, actor.authorName])
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {})
+      await client.query('ROLLBACK').catch(() => {
+        // boundary-fallback: preserve original insert error if PostgreSQL rollback fails on a dropped connection
+      })
       // Another volume of this scope already holds the name.
       if (typeof error === 'object' && error !== null && 'code' in error && (error as { code?: string }).code === '23505')
         throw new DriveVolumeError('drive_volume_exists', 409, { cause: error })
@@ -232,9 +237,10 @@ async function withDriveArchive<T>(
     await client.query('COMMIT')
     return value
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
+    await client.query('ROLLBACK').catch(() => {
+      // boundary-fallback: preserve original archive transaction error if PostgreSQL rollback fails on a dropped connection
+    })
     throw error
   } finally { client.release() }
 }
 
-export { DRIVE_MAX_ENTRIES }

@@ -2,6 +2,9 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test, { mock } from 'node:test'
+import { db, pool } from '../lib/db'
+import { workspacePool } from '../lib/workspace-db'
+import { ownLiveRuntime } from './support/live-runtime'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { measured, readMetrics } from './helpers/read-metrics'
 
@@ -10,9 +13,15 @@ const authorized = disposableDatabase()
 if (url && !authorized) throw new Error('Search DB tests require a loopback *_e2e database')
 if (process.env.REQUIRE_DB === '1' && !authorized) throw new Error('Search DB tests cannot skip in required CI')
 
+if (authorized) {
+  await ownLiveRuntime(test)
+  test.after(async () => {
+    await Promise.all([pool.end(), workspacePool.end()])
+  })
+}
+
 test('relation search requires current steering on both same-author Tasks', { skip: !authorized }, async () => {
   const { Pool } = await import('pg')
-  const { db } = await import('../lib/db')
   const { parseSearchParams, searchIssues } = await import('../lib/issue-search')
   const { seedIssue, seedUser } = await import('./support/workspace-admin-db')
   const { seedFixtureWorkspace } = await import('./helpers/task-workspace')
@@ -52,7 +61,6 @@ test('relation search requires current steering on both same-author Tasks', { sk
 test('indexed workspace-isolated relation search beyond 101 tasks, paging and graph visibility', {skip: !authorized}, async () => {
   const {Pool} = await import('pg')
   const pool = new Pool({connectionString: url,max:2})
-  const {db} = await import('../lib/db')
   const {parseSearchParams,searchIssues} = await import('../lib/issue-search')
   const {promoteExistingIssueForUser} = await import('../lib/team-issue-promotion')
   const {actAs} = await import('../lib/acting-user')
@@ -154,8 +162,6 @@ test('indexed workspace-isolated relation search beyond 101 tasks, paging and gr
 })
 
 test('Telegram command reads retain issued numbers, personal binding and exact historical Team checks', { skip: !authorized }, async t => {
-  const { pool } = await import('../lib/db')
-  const { workspacePool } = await import('../lib/workspace-db')
   const { seedPersonalWorkspace } = await import('./support/workspace-admin-db')
   const { createTranslator } = await import('use-intl/core')
   const messages = JSON.parse(await readFile(new URL('../messages/en.json', import.meta.url), 'utf8'))
@@ -240,8 +246,6 @@ test('Telegram command reads retain issued numbers, personal binding and exact h
 })
 
 test('identifier reads reuse immutable authorized rows across mixed workspace batches', { skip: !authorized }, async t => {
-  const { db, pool } = await import('../lib/db')
-  const { workspacePool } = await import('../lib/workspace-db')
   const { issues } = await import('../lib/db/schema')
   const { inArray, sql } = await import('drizzle-orm')
   const { taskIdentifiers, personalPrefixes } = await import('../lib/task-identifier-server')
@@ -276,25 +280,20 @@ test('identifier reads reuse immutable authorized rows across mixed workspace ba
     for (const [id, userId] of [[mineLinked, owner], [theirsLinked, other]]) await workspacePool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [id, team, workspace, userId])
     await pool.query('update issues set "updatedAt"=now()+interval \'1 minute\' where id=$1', [mine])
     const search = (userId: string, q = 'identifier-read-fixture', workspaceId: string = workspace) => searchIssues(db, { userId, workspaceId, params: parseSearchParams(new URLSearchParams({ q })) })
-    await t.test('bounded numbering facts keep the original workspace ACL and one-query empty-membership budget', async () => {
-      const { issueVisibility } = await import('../lib/issue-visibility')
-      const { numberedIssueTeamScope, issueTeamAccess } = await import('../lib/issue-team-access')
+    await t.test('Telegram checks current link membership separately from team grouping', async () => {
+      const { issueTeamScope, permittedTeamIssueIds, issueTeamAccess } = await import('../lib/issue-team-access')
       const { accessibleTeamScopes } = await import('../lib/team-access')
-      const compare = async (known = false) => {
-        const teams = known ? await accessibleTeamScopes(owner) : undefined
-        const prior = await issueVisibility(owner, false, undefined, db, { onlyIssueIds: ids, teams })
-        const scope = await measured(() => numberedIssueTeamScope(owner, ids, { teams }))
-        assert.equal(scope.statements, 1, 'bounded membership and complete link facts use one workspace query')
-        assert.deepEqual(scope.value.allowed.map(link => link.issueId).sort(), [...prior.allowedIds].sort())
-        assert.equal(scope.value.taskTeams.has(mine), false, 'unlinked owner tasks remain absent from the complete number map')
-        assert.match(scope.value.taskTeams.get(mineLinked)?.key ?? '', /^IDREAD$/)
-        return scope.value
-      }
-      await compare()
-      await compare(true)
-      const empty = await measured(() => numberedIssueTeamScope(owner, []))
+      const permitted = await measured(() => permittedTeamIssueIds(owner, ids))
+      assert.equal(permitted.statements, 1)
+      assert.deepEqual(permitted.value, new Set(ids), 'unlinked candidates and links in an active workspace pass')
+      const empty = await measured(() => permittedTeamIssueIds(owner, []))
       assert.equal(empty.statements, 0)
-      assert.equal(empty.value.taskTeams.size, 0)
+      assert.equal(empty.value.size, 0)
+      const grouping = async () => {
+        const scopes = await accessibleTeamScopes(owner)
+        return (await Promise.all(scopes.map(issueTeamScope))).flat().sort()
+      }
+      assert.deepEqual(await grouping(), [mineLinked, theirsLinked].sort())
       const otherWorkspace = randomUUID(), driftTeam = randomUUID()
       await workspacePool.query('insert into mikka_workspaces (id,"userId",name) values ($1,$2,$3)', [otherWorkspace, owner, 'Exact membership fixture'])
       await workspacePool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,$2,$3,$4,$5)', [otherWorkspace, owner, owner + '@example.invalid', 'member', 'active'])
@@ -304,24 +303,20 @@ test('identifier reads reuse immutable authorized rows across mixed workspace ba
         // drift. The current relation writer rejects a mismatched insert.
         await workspacePool.query('update mikka_team_issues set "teamId"=$2 where "issueId"=$1', [theirsLinked, driftTeam])
         await workspacePool.query('update mikka_teams set "workspaceId"=$2 where id=$1', [driftTeam, otherWorkspace])
-        assert.equal((await compare()).allowed.some(link => link.issueId === theirsLinked), false, 'a team id alone never admits a foreign-workspace link')
-        await compare(true)
-        const memberOnly = await measured(() => numberedIssueTeamScope(owner, [theirsLinked], { withWorkspaceMembership: true }))
+        assert.deepEqual(await grouping(), [mineLinked], 'a team id alone never admits a foreign-workspace link')
+        const memberOnly = await measured(() => permittedTeamIssueIds(owner, [theirsLinked]))
         assert.equal(memberOnly.statements, 1)
         const legacyAccess = await issueTeamAccess(theirsLinked, owner)
         assert.equal(legacyAccess.allowed, true, 'the original Telegram link check uses the link workspace membership')
-        assert.equal(memberOnly.value.workspaceMemberAllowed?.has(theirsLinked), legacyAccess.allowed)
-        assert.equal(memberOnly.value.allowed.some(link => link.issueId === theirsLinked), false, 'the private membership fact never widens scope visibility')
+        assert.equal(memberOnly.value.has(theirsLinked), legacyAccess.allowed)
         await workspacePool.query('update mikka_teams set "workspaceId"=$2 where id=$1', [driftTeam, workspace])
         await workspacePool.query('update mikka_team_issues set "teamId"=$2 where "issueId"=$1', [theirsLinked, team])
         await workspacePool.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [workspace, owner])
-        const revoked = await compare()
-        assert.equal(revoked.allowed.length, 0)
-        assert.equal(revoked.taskTeams.has(mineLinked), true, 'revocation preserves a private naming fact without granting workspace access')
-        await compare(true)
-        const revokedMembership = await measured(() => numberedIssueTeamScope(owner, [mineLinked], { withWorkspaceMembership: true }))
+        assert.deepEqual(await grouping(), [])
+        assert.equal((await pool.query('select "issuedIdentifier" from issues where id=$1', [mineLinked])).rows[0].issuedIdentifier, identity(mineLinked))
+        const revokedMembership = await measured(() => permittedTeamIssueIds(owner, [mineLinked]))
         assert.equal(revokedMembership.statements, 1)
-        assert.equal(revokedMembership.value.workspaceMemberAllowed?.has(mineLinked), (await issueTeamAccess(mineLinked, owner)).allowed)
+        assert.equal(revokedMembership.value.has(mineLinked), (await issueTeamAccess(mineLinked, owner)).allowed)
       } finally {
         await workspacePool.query('update mikka_teams set "workspaceId"=$2 where id=$1', [driftTeam, workspace])
         await workspacePool.query('update mikka_team_issues set "teamId"=$2 where "issueId"=$1', [theirsLinked, team])

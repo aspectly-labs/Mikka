@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Sandbox } from 'e2b'
 import type { PoolClient } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { RECORDING_MAX_SECONDS, type CaptureView } from '@mikka/protocol/capture'
 import { pool } from '@/lib/db'
 import * as provider from '@/lib/computer/e2b-provider'
@@ -57,7 +58,10 @@ export class ScreenCaptures {
   }
 
   private async connect(workspaceId: string, sandboxId: string, signal?: AbortSignal): Promise<Sandbox | null> {
-    return this.runtime.connectComputer(workspaceId, sandboxId, signal).catch(() => null)
+    return this.runtime.connectComputer(workspaceId, sandboxId, signal).catch(error => {
+      console.warn('[screen-capture] connect failed', { causes: causeFields(error) })
+      return null
+    })
   }
 
   /** Fence start/shot against workspace revocation, takeover and run end. */
@@ -108,7 +112,10 @@ export class ScreenCaptures {
       signal.throwIfAborted()
       if (!sandbox) return unavailable
       // Provider errors may carry request URLs or headers; never pass them on.
-      const bytes = await this.runtime.captureScreenshot(sandbox, target.display, crypto.randomUUID(), signal).catch(() => null)
+      const bytes = await this.runtime.captureScreenshot(sandbox, target.display, crypto.randomUUID(), signal).catch(error => {
+        console.warn('[screen-capture] screenshot failed', { causes: causeFields(error) })
+        return null
+      })
       signal.throwIfAborted()
       if (!bytes) return uncertain
       return { target, bytes }
@@ -191,7 +198,12 @@ export class ScreenCaptures {
     const sandbox = machine && bound && row.display ? await this.connect(bound.workspaceId, machine, signal) : null
     signal?.throwIfAborted()
     const steps = await recordingSteps(row.id)
-    const file = sandbox ? await this.runtime.stopScreenRecording(sandbox, row.display!, row.id, signal, steps).catch(() => null) : null
+    const file = sandbox
+      ? await this.runtime.stopScreenRecording(sandbox, row.display!, row.id, signal, steps).catch(error => {
+          console.warn('[screen-capture] stop recording failed', { causes: causeFields(error) })
+          return null
+        })
+      : null
     signal?.throwIfAborted()
     if (!file) {
       await failRecording(row.id, sandbox ? 'Recording file missing' : 'Cloud computer gone')
@@ -205,7 +217,11 @@ export class ScreenCaptures {
    * keeps it, so no recording runs on with nobody to stop it.
    */
   async stopRunRecordings(runIds: readonly string[]) {
-    for (const row of await runRecordings(runIds)) await this.finalize(row).catch(() => undefined)
+    for (const row of await runRecordings(runIds)) {
+      await this.finalize(row).catch(error => {
+        console.warn('[screen-capture] finalize on run end failed', { runId: row.runId, causes: causeFields(error) })
+      })
+    }
   }
 }
 

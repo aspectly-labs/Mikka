@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { getVercelOidcToken } from '@vercel/oidc'
 import { randomUUID } from 'node:crypto'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
@@ -11,8 +10,8 @@ export const maxDuration = 60
 /** Vercel deployment protection controls access to this Preview-only probe.
  * It returns four authorization booleans, no credentials or account data. */
 // Preview-only 404 gate intentionally precedes exact-origin + custom header CSRF validation in checkCredentialRequest.
-const POSTBody = defineRoute(
-  { auth: 'public', origin: 'any', workspace: 'none' },
+export const POST = defineRoute(
+  { auth: 'public', origin: 'any', workspace: 'none', freshSession: true },
   async ({ request }) => {
     try {
       if (readEnv('VERCEL_ENV') !== 'preview') throw new CredentialError('credential_denied', 404)
@@ -36,6 +35,3 @@ const POSTBody = defineRoute(
     } catch (error) { return credentialFailure(error) }
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

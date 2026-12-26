@@ -1,10 +1,10 @@
-import { after, before, mock, type TestContext } from 'node:test'
+import { after, before, mock } from 'node:test'
 import * as serverRuntime from '../../lib/server-runtime/server'
 
 /** Writer fixtures run the real live fan-out, including the community edition's
  * independent PostgreSQL LISTEN session. Own that runtime alongside the pools:
  * closing application/workspace pools does not close the gateway's pg.Client. */
-export async function ownLiveRuntime(t: Pick<TestContext, 'after'>) {
+export async function ownLiveRuntime(t: { after(close: () => Promise<void>): void }) {
   const background = await import('../../lib/background')
   const jobs: Promise<unknown>[] = []
   const scheduler = mock.module(new URL('../../lib/background.ts', import.meta.url).href, {

@@ -16,5 +16,5 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string; snapsho
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => reviewGet(request, { params: Promise.resolve(params) }),
+  reviewGet,
 )

@@ -86,7 +86,7 @@ const safeSetupCopyFile = z.string().trim().min(1).max(1000).refine(
   { message: 'Copy file must be a safe relative path inside the repository.' },
 )
 
-export const deviceRepositorySetupInput = z.object({
+const deviceRepositorySetupInput = z.object({
   command: z.string().trim().max(2000).refine(value => !value.includes('\0'), { message: 'Invalid setup command.' }).optional(),
   copyFiles: z.array(safeSetupCopyFile).max(200).default([]),
   approved: z.boolean().default(true),
@@ -94,7 +94,7 @@ export const deviceRepositorySetupInput = z.object({
 
 export type DeviceRepositorySetupInput = z.infer<typeof deviceRepositorySetupInput>
 
-export interface DeviceRepositorySetup {
+interface DeviceRepositorySetup {
   command: string | null
   copyFiles: string[]
   approved: boolean

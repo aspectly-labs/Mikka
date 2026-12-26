@@ -111,5 +111,8 @@ export async function reconcileCloudflareCompute(pool: Pick<Pool, 'query'>) {
       ORDER BY "machineComputeReviewAt" LIMIT 20 FOR UPDATE SKIP LOCKED
   ) UPDATE hosted_usage u SET "machineComputeReviewAt"=clock_timestamp()+interval '30 seconds'
     FROM due WHERE u.id=due.id RETURNING u.id,u.state,u."machineCompute",u."holdMicroUsd"::int AS hold`)
-  for (const receipt of rows) await settleCloudflareReceipt(receipt, false).catch(() => undefined)
+  for (const receipt of rows) {
+    // boundary-fallback: external Cloudflare meter fetch failure for one hold defers to the 30s retry window without aborting batch reconciliation
+    await settleCloudflareReceipt(receipt, false).catch(() => undefined)
+  }
 }

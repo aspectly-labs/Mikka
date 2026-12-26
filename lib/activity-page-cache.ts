@@ -2,7 +2,7 @@
 export type ActivityPage<T> = { version: string; items: T[]; hasMore: boolean; predecessor?: T | null }
 type OrderedActivity = { id: string; revision: number }
 
-export function mergeActivityRows<T extends OrderedActivity>(current: T[], incoming: T[]): T[] {
+function mergeActivityRows<T extends OrderedActivity>(current: T[], incoming: T[]): T[] {
   const rows = new Map(current.map(row => [row.id, row]))
   for (const row of incoming) rows.set(row.id, row)
   return [...rows.values()].sort((a, b) => b.revision - a.revision || b.id.localeCompare(a.id))

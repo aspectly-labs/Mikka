@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { agentDefinitionSchema, exportDefinition, importDefinition, MAX_DEFINITION_BYTES, type AgentDefinition } from './definition'
 import { AgentKitError, type AgentKitStore, type AgentScope } from './store'
@@ -23,19 +24,9 @@ export async function boundedJSON(request: Request): Promise<unknown> {
   const limit=MAX_DEFINITION_BYTES+4096
   const declared=request.headers.get('content-length')
   if (declared && Number(declared)>limit) throw new AgentKitError('agentDefinitionTooLarge',413)
-  const reader=request.body?.getReader()
-  if (!reader) throw new AgentKitError('agentCommandInvalid',400)
-  const chunks:Uint8Array[]=[];let size=0
-  try {
-    while (true) {
-      const chunk=await reader.read();if (chunk.done) break
-      size+=chunk.value.byteLength
-      if (size>limit) { await reader.cancel();throw new AgentKitError('agentDefinitionTooLarge',413) }
-      chunks.push(chunk.value)
-    }
-  } finally { reader.releaseLock() }
-  const body=new Uint8Array(size);let offset=0
-  for (const chunk of chunks) {body.set(chunk,offset);offset+=chunk.byteLength}
+  if (!request.body) throw new AgentKitError('agentCommandInvalid',400)
+  const body = await boundedBytes(request.body, limit)
+  if (!body) throw new AgentKitError('agentDefinitionTooLarge',413)
   return JSON.parse(new TextDecoder('utf-8',{ fatal:true }).decode(body))
 }
 

@@ -20,7 +20,8 @@ import { stepIdentity } from './model-call-timing'
 import { CLEANUP_DUE_SQL, expireSubscriptionAcquisitions } from './subscription-acquire-expiry'
 import { ownerSettingsChanged } from './live/lists'
 import { measureSubscriptionNative } from './subscription-native-timing'
-import { claudeFastSupport, codexDaybreakSupport, codexPrioritySupport, codexUltrafastSupport, subscriptionModelRequestPolicySchema, subscriptionWebSearchSupported, type CodexPrioritySupport, type SubscriptionCatalogueModel, type SubscriptionModelRequestPolicy } from './subscription-service-tier'
+import { approvedSubscriptionPolicyFields, claudeFastSupport, codexDaybreakSupport, codexPrioritySupport, codexUltrafastSupport, subscriptionModelRequestPolicySchema, subscriptionWebSearchSupported } from './subscription-service-tier'
+import type { SubscriptionCatalogueModel, SubscriptionModelRequestPolicy, SubscriptionPrioritySupport } from './subscription-service-tier'
 import { daybreakTierFromProgram } from './model-capabilities'
 
 // Matches modelRequestMaxBytes in the Go worker. The conversation's 100k
@@ -31,11 +32,9 @@ const LEGACY_HOST_CODE_UNIT_LIMIT = 262144
 // Allowlisted upstream OpenAI ChatGPT/Codex quota tier strings (`plan_type`),
 // distinct from Mikka workspace entitlement plans.
 const UPSTREAM_CODEX_QUOTA_TIERS: ReadonlySet<string> = new Set(['plus', 'pro', 'free', 'team', 'business', 'enterprise', 'go'])
-
 function isUpstreamCodexQuotaTier(tier: unknown): tier is string {
   return typeof tier === 'string' && UPSTREAM_CODEX_QUOTA_TIERS.has(tier)
 }
-
 /** A provider's reasoning level name, as the worker passes it on (short lowercase word). */
 const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,15}$/
 
@@ -49,11 +48,12 @@ export interface SubscriptionCapabilities {
 export type SubscriptionChatTransport = (use: SubscriptionUse, modelId: string, payload: string, signal?: AbortSignal) => Promise<Response>
 
 function subscriptionWireError(error: unknown) {
-  if (!error || typeof error !== 'object' || !('type' in error) || error.type !== 'mikka_subscription_failure'
-    || !('code' in error) || typeof error.code !== 'string') return error
-  if (GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code))
-    return new WorkerRefusal(error.code)
-  return error
+  if (!error || typeof error !== 'object' || !('type' in error) || error.type !== 'mikka_subscription_failure') {
+    return error
+  }
+  if (!('code' in error) || typeof error.code !== 'string') return error
+  const known = GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code)
+  return known ? new WorkerRefusal(error.code) : error
 }
 
 export class SubscriptionService {
@@ -74,7 +74,7 @@ export class SubscriptionService {
     this.modelRequestPolicy = modelRequestPolicy === undefined ? undefined : subscriptionModelRequestPolicySchema.parse(modelRequestPolicy)
   }
 
-  async access(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includePrioritySupport = false): Promise<SubscriptionAccess & { codexPrioritySupport?: CodexPrioritySupport; codexUltrafastSupport?: CodexPrioritySupport; claudeFastSupport?: CodexPrioritySupport; codexDaybreakTiers?: ('blue' | 'red')[] }> {
+  async access(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includePrioritySupport = false): Promise<SubscriptionAccess & SubscriptionPrioritySupport> {
     const { modelId: boundModelId, ...binding } = await this.repository.binding(use.ownerId, use.bindingId)
     if (binding.workspaceId !== use.workspaceId || binding.consumerId !== use.consumerId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'scope_mismatch' })
     await this.workspace(use.ownerId, binding.workspaceId, binding.consumerId)
@@ -138,27 +138,21 @@ export class SubscriptionService {
           const codexTierIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexServiceTier : undefined
           const codexCyberIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexCyberAccessProgram : undefined
           const claudeFastIntent = binding.route === 'claude_cpa' && this.modelRequestPolicy?.claudeSpeed === 'fast'
-          const checkSpeedSupport = Boolean(codexTierIntent || claudeFastIntent || codexCyberIntent)
-          const authorized = await this.check(use, signal, undefined, checkSpeedSupport)
+          const authorized = await this.check(use, signal, undefined, Boolean(codexTierIntent || claudeFastIntent || codexCyberIntent))
           await admit(init.signal ?? signal ?? undefined)
           // Provider options are not an opt-in to a paid service tier or access program. Only
           // the internal server policy and this fresh epoch's catalogue can request them.
           delete payload.access_programs
           if (binding.route === 'codex_cpa') {
             delete payload.service_tier
-            if (codexTierIntent === 'ultrafast' && authorized.codexUltrafastSupport === 'supported') payload.service_tier = 'ultrafast'
-            else if (codexTierIntent === 'priority' && authorized.codexPrioritySupport === 'supported') payload.service_tier = 'priority'
+            Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'openai', authorized))
             if (codexTierIntent) {
               const capability = codexTierIntent === 'ultrafast' ? (authorized.codexUltrafastSupport ?? 'unknown') : (authorized.codexPrioritySupport ?? 'unknown')
-              try { console.info(JSON.stringify({ level: 'info', msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...await stepIdentity() })) } catch { /* diagnostics cannot change authorization or the request */ }
-            }
-            const cyberTier = daybreakTierFromProgram(codexCyberIntent)
-            if (codexCyberIntent && cyberTier && authorized.codexDaybreakTiers?.includes(cyberTier)) {
-              payload.access_programs = { cyber: codexCyberIntent }
+              await writeSubscriptionLog('info', identity => ({ msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...identity }))
             }
           } else if (binding.route === 'claude_cpa') {
             delete payload.speed
-            if (claudeFastIntent && authorized.claudeFastSupport === 'supported') payload.speed = 'fast'
+            Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'anthropic', authorized))
           }
           const prepared = JSON.stringify(payload)
           if (Buffer.byteLength(prepared, 'utf8') > MODEL_REQUEST_MAX_BYTES)
@@ -231,7 +225,7 @@ export class SubscriptionService {
       try {
         await new ExecutionSettings(pool).refreshBotModels({ ownerId: use.ownerId, workspaceId: use.workspaceId }, row.id,
           (ownerId, connectionId) => this.models(ownerId, connectionId, AbortSignal.timeout(8000)))
-      } catch { return }
+      } catch (error) { await logWarning('subscription_search_catalogue_refresh_failed', error); return }
       row = await this.repository.connection(use.ownerId, binding.connectionId)
     }
     if (!ready() || !subscriptionWebSearchSupported(row.modelCatalog, Number(row.epoch), binding.modelId)) return
@@ -247,8 +241,7 @@ export class SubscriptionService {
       if (payload.model !== modelId || payload.stream !== true || await this.modelSearchBackend(use) !== protocol)
         throw new SubscriptionRefusal('binding_mismatch', { detail: 'native_search_unavailable' })
       const authorized = await this.check(use, callSignal, undefined, true)
-      const route = authorized.binding.route
-      await this.admitModel({ workspaceId: use.workspaceId, ownerId: use.ownerId }, modelId, route, callSignal)
+      await this.admitModel({ workspaceId: use.workspaceId, ownerId: use.ownerId }, modelId, authorized.binding.route, callSignal)
       const row = await this.repository.connection(use.ownerId, authorized.binding.connectionId)
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('./db'), import('./search/rate-limit')])
       if (!await admitWebRequest(pool, use.ownerId, callSignal)) throw new WorkerRefusal('subscription_rate_limited')
@@ -256,15 +249,10 @@ export class SubscriptionService {
       const body: Record<string, unknown> = { ...modelGatewayProtocolBody(protocol, payload), model: modelId }
       delete body.metadata
       delete body.service_tier
-      const codexTier = this.modelRequestPolicy?.codexServiceTier
-      const daybreak = this.modelRequestPolicy?.codexCyberAccessProgram
-      const tier = daybreakTierFromProgram(daybreak)
-      const approvedFields = protocol === 'openai' ? {
-        store: false,
-        ...(codexTier === 'ultrafast' && authorized.codexUltrafastSupport === 'supported' ? { service_tier: codexTier }
-          : codexTier === 'priority' && authorized.codexPrioritySupport === 'supported' ? { service_tier: codexTier } : {}),
-        ...(tier && authorized.codexDaybreakTiers?.includes(tier) ? { access_programs: { cyber: daybreak } } : {}),
-      } : this.modelRequestPolicy?.claudeSpeed === 'fast' && authorized.claudeFastSupport === 'supported' ? { speed: 'fast' } : {}
+      const approvedFields = {
+        ...(protocol === 'openai' ? { store: false } : {}),
+        ...approvedSubscriptionPolicyFields(this.modelRequestPolicy, protocol, authorized),
+      }
       const request = {
         path: protocol === 'anthropic' ? '/v1/messages' : '/responses',
         body: { ...body, ...approvedFields },
@@ -296,10 +284,8 @@ export class SubscriptionService {
     return {
       ...authorized,
       ...(includePrioritySupport ? {
-        codexPrioritySupport: access.codexPrioritySupport,
-        codexUltrafastSupport: access.codexUltrafastSupport,
-        claudeFastSupport: access.claudeFastSupport,
-        codexDaybreakTiers: access.codexDaybreakTiers,
+        codexPrioritySupport: access.codexPrioritySupport, codexUltrafastSupport: access.codexUltrafastSupport,
+        claudeFastSupport: access.claudeFastSupport, codexDaybreakTiers: access.codexDaybreakTiers,
       } : {}),
     }
   }
@@ -386,6 +372,14 @@ export class SubscriptionService {
     }
     return { modelId: selectedModel, executionOwnerId }
   }
+  private async notifyIfConnectionStateChanged(ownerId: string, id: string, previousState: string) {
+    try {
+      const now = await this.repository.connection(ownerId, id)
+      if (now.state !== previousState) await ownerSettingsChanged(this.repository.pool, ownerId)
+    } catch (error) {
+      if (!(error instanceof SubscriptionRefusal && error.code === 'account_unavailable')) await logWarning('subscription_state_notify_failed', error)
+    }
+  }
   /** Fresh allowance for model admission, under the same owner custody as Usage.
    * Settings-only account/profile reads and account writes stay in usage(). */
   async allowance(ownerId: string, id: string, signal?: AbortSignal): Promise<void> {
@@ -401,10 +395,7 @@ export class SubscriptionService {
       const hasUpstreamTier = row.provider === 'codex' && result.status === 200
         && isUpstreamCodexQuotaTier(upstreamTier) && typeof quota.plan === 'string' && quota.plan.length > 0
       await this.repository.saveQuota(row, quota, hasUpstreamTier ? undefined : { preservePlan: true })
-    } catch {
-      const now = await this.repository.connection(ownerId, id).catch(() => null)
-      if (now && now.state !== row.state) await (await import('./live/lists')).ownerSettingsChanged(this.repository.pool, ownerId)
-    }
+    } catch { await this.notifyIfConnectionStateChanged(ownerId, id, row.state) }
   }
   /** The owner's own Settings read: no binding, a connected revision only.
    * Never throws for a provider or worker failure: the row degrades instead,
@@ -418,12 +409,12 @@ export class SubscriptionService {
       // use. saveQuota fences the read to this owner and connected revision.
       await this.repository.saveQuota(row, quotaSnapshotSchema.parse(await this.quota(row.provider, result)))
       const usage = parseSubscriptionUsage(row.id, row.provider, result)
-      if (usage.account && usage.account !== row.accountLabel) await this.repository.saveAccountLabel(row, usage.account).catch(() => undefined)
+      if (usage.account && usage.account !== row.accountLabel)
+        await this.repository.saveAccountLabel(row, usage.account).catch(error => logWarning('subscription_account_label_save_failed', error))
       return { ...usage, account: usage.account ?? accountLabel(row.accountLabel) }
     } catch {
       // The list shows a connection the runtime itself moved to reconnect_required; open 模型与订阅 pages re-read it.
-      const now = await this.repository.connection(ownerId, id).catch(() => null)
-      if (now && now.state !== row.state) await (await import('./live/lists')).ownerSettingsChanged(this.repository.pool, ownerId)
+      await this.notifyIfConnectionStateChanged(ownerId, id, row.state)
       return failedUsage(row.id, 'unavailable', row.accountLabel)
     }
   }
@@ -439,16 +430,13 @@ export class SubscriptionService {
     const options = new Map<string, SubscriptionCatalogueModel & { name: string }>()
     for (const item of result) {
       if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(item.id) || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 200 || Array.from(item.name as string).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_entry_invalid' })
-      if (item.prioritySupported !== undefined && typeof item.prioritySupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
-      if (item.ultrafastSupported !== undefined && typeof item.ultrafastSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
-      if (item.fastSupported !== undefined && typeof item.fastSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
+      if ([item.prioritySupported, item.ultrafastSupported, item.fastSupported].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
       if (item.webSearchSupported !== undefined && typeof item.webSearchSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_web_search_flag_invalid' })
       if (item.efforts !== undefined && (!Array.isArray(item.efforts) || item.efforts.length > 12 || item.efforts.some((level: unknown) => typeof level !== 'string' || !EFFORT_NAME.test(level)))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
       if (item.defaultEffort !== undefined && (typeof item.defaultEffort !== 'string' || !item.efforts?.includes(item.defaultEffort))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
       if (item.daybreak !== undefined && (!Array.isArray(item.daybreak) || item.daybreak.length > 2 || item.daybreak.some((tier: unknown) => tier !== 'blue' && tier !== 'red'))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_daybreak_invalid' })
       if (!options.has(item.id)) options.set(item.id, {
-        id: item.id,
-        name: item.name,
+        id: item.id, name: item.name,
         ...(row.provider === 'codex' && typeof item.prioritySupported === 'boolean' ? { prioritySupported: item.prioritySupported } : {}),
         ...(row.provider === 'codex' && typeof item.ultrafastSupported === 'boolean' ? { ultrafastSupported: item.ultrafastSupported } : {}),
         ...(row.provider === 'claude' && typeof item.fastSupported === 'boolean' ? { fastSupported: item.fastSupported } : {}),
@@ -521,16 +509,19 @@ export function generationFailureCode(error: unknown): string {
   if ((error instanceof SubscriptionRefusal || error instanceof WorkerRefusal) && (GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code))) return error.code
   return generationFailureDetails(error).errorClass
 }
-async function logGenerationFailure(stage: 'start' | 'stream' | 'stream_part', error: unknown) {
+
+async function writeSubscriptionLog(level: 'info' | 'warn', build: (identity: Awaited<ReturnType<typeof stepIdentity>>) => Record<string, unknown>) {
   try {
-    const identity = await stepIdentity()
-    console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_generation_failed', stage, code: generationFailureCode(error), ...generationFailureDetails(error), workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null }))
-  } catch { /* diagnostics cannot change the model result */ }
+    const line = JSON.stringify({ level, ...build(await stepIdentity()) })
+    if (level === 'info') console.info(line); else console.warn(line)
+  } catch { /* boundary-fallback: stdout/console diagnostic logging failure must never alter authorization or model refusal */ }
 }
 
-async function logRequestFailure(reason: 'body_invalid' | 'payload_too_large', bytes: number | null) {
-  try {
-    const identity = await stepIdentity()
-    console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_request_failure', phase: 'host_input', reason, bytes, limit: MODEL_REQUEST_MAX_BYTES, workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null }))
-  } catch { /* diagnostics cannot change the model result */ }
-}
+const nullableIdentity = (identity: Awaited<ReturnType<typeof stepIdentity>>) =>
+  ({ workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null })
+const logWarning = (msg: string, error: unknown) =>
+  writeSubscriptionLog('warn', identity => ({ msg, code: generationFailureCode(error), ...nullableIdentity(identity) }))
+const logGenerationFailure = (stage: 'start' | 'stream' | 'stream_part', error: unknown) =>
+  writeSubscriptionLog('warn', identity => ({ msg: 'subscription_generation_failed', stage, code: generationFailureCode(error), ...generationFailureDetails(error), ...nullableIdentity(identity) }))
+const logRequestFailure = (reason: 'body_invalid' | 'payload_too_large', bytes: number | null) =>
+  writeSubscriptionLog('warn', identity => ({ msg: 'subscription_request_failure', phase: 'host_input', reason, bytes, limit: MODEL_REQUEST_MAX_BYTES, ...nullableIdentity(identity) }))

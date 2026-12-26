@@ -25,25 +25,6 @@ export async function refreshChatMetadata<T extends Pick<ChatView, 'sources' | '
   return { ...chat, ...('unchanged' in chat ? { metadata } : { ...metadata, metadataRefresh: true }) }
 }
 
-/**
- * Cited task names and artifact cards change without a chat write. Every
- * cursor read rechecks their current authorization. No timer refreshes them (#1212): an
- * artifact's own live key, or the page coming back into view, marks them stale,
- * and the next read omits the version so the server refreshes them. The server
- * still uses the history cursor.
- */
-export function knownVersion(previous: { version?: string } | undefined, metadataStale: boolean): string | undefined {
-  return previous?.version && !metadataStale ? previous.version : undefined
-}
-
-/** At most this many artifact cards listen for their own change; the rest refresh with the next full read. */
-export const METADATA_KEYS_MAX = 100
-
-/** The live keys whose change makes the chat's decorations stale: each artifact card, on the owner's home channel. */
-export function metadataEntities(chat: { artifacts?: Record<string, unknown> } | undefined) {
-  return Object.keys(chat?.artifacts ?? {}).sort().slice(0, METADATA_KEYS_MAX).map(id => ({ kind: 'artifact' as const, id }))
-}
-
 /** The chat to show after a poll: the full chat it returned, or the previous one with the poll's live state. */
 type ChatCache = { version?: string; streamRunId?: string; cursor?: number; items: { position: number; pending?: true; from?: string; activity?: { tools: ChatTool[] } }[]; sources?: object; artifacts?: object; persistedStreamIds?: string[]; historyBefore?: number; after?: number; baseCursor?: number; metadataRefresh?: boolean; continuation?: { after: number; cursor: number; prefix: string }; restoreToolMetadata?: true; toolMetadata?: ChatToolMetadata }
 

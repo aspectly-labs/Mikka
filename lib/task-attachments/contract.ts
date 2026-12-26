@@ -14,7 +14,7 @@ export const TASK_INLINE_FILE_RETAIN_DAYS = 30
 export const TASK_FILE_PLACEMENTS = ['task', 'inline'] as const
 export type TaskFilePlacement = typeof TASK_FILE_PLACEMENTS[number]
 /** Raster images the server recognises by their bytes; only these are ever served for display (never SVG). */
-export const TASK_FILE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
+const TASK_FILE_IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'] as const
 export type TaskFileImageType = typeof TASK_FILE_IMAGE_TYPES[number]
 /** `mediaType` is a recognised image type, or null for any other file. Older servers omit it. */
 export type TaskFile = { id: string; name: string; size: number; mediaType?: TaskFileImageType | null }

@@ -14,14 +14,7 @@ export const skillsSearchResponseSchema = z.object({
     slug: z.string().min(1).max(200),
     source: z.string().min(1).max(200),
     installs: z.number().int().nonnegative(),
-    url: z.string().url().refine(value => {
-      try {
-        const url = new URL(value)
-        return url.protocol === 'https:' && ['skills.sh', 'www.skills.sh'].includes(url.hostname)
-      } catch {
-        return false
-      }
-    }),
+    url: z.url({ protocol: /^https$/, hostname: /^(?:www\.)?skills\.sh$/ }),
   })).max(SKILLS_SEARCH_MAX),
   // The leaderboard's own paging; search has none.
   pagination: z.object({ hasMore: z.boolean() }).optional(),

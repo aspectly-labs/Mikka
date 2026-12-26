@@ -3,8 +3,6 @@ import { diffSnapshot, reviewedFileChange, taskReviewNativeChecksRef, taskReview
   type TaskReviewNativeChecksRef, type TaskReviewRef } from '@mikka/protocol/coding-workspace-review'
 import { REVIEW_DENIAL_REASONS, type NativeReviewChecks, type ReviewCheck, type ReviewDiff, type ReviewFile, type ReviewFileRead, type ReviewRead, type ReviewSummary } from './contract'
 
-export { taskReviewRef }
-
 export const count = z.number().int().nonnegative()
 export const reason = z.enum(REVIEW_DENIAL_REASONS)
 

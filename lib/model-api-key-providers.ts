@@ -18,10 +18,10 @@ export type ApiKeyHarness = 'claude_code' | 'codex'
 export const MAX_CUSTOM_HEADERS = 20
 export const MAX_CUSTOM_HEADER_NAME_BYTES = 128
 export const MAX_CUSTOM_HEADER_VALUE_BYTES = 2048
-export const MAX_CUSTOM_HEADERS_TOTAL_BYTES = 16 * 1024
+const MAX_CUSTOM_HEADERS_TOTAL_BYTES = 16 * 1024
 
 /** Hop-by-hop and security/auth/proxy headers that custom providers may never set. */
-export const BLOCKED_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
+const BLOCKED_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length', 'host',
   'cookie', 'set-cookie', 'authorization', 'x-api-key', 'x-goog-api-key',

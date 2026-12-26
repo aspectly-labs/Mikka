@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { ModelMessage } from 'ai'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 
 // Database regressions execute only in CI against ephemeral Postgres 17.
 // Local pure runs skip them; REQUIRE_DB=1 makes a missing database fail.
@@ -15,6 +16,7 @@ try {
 } catch { /* no eligible disposable CI database */ }
 if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=1 requires the matching Actions loopback mikka_e2e database')
 const dbTest = databaseUrl ? test : test.skip
+if (databaseUrl) await ownLiveRuntime(test)
 
 const runId = randomUUID()
 const thinking = 'Weighing which thread fits. '.repeat(400)

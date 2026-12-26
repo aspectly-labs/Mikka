@@ -3,7 +3,7 @@ import { supportedModelEfforts } from './model-routing'
 import { parseRunSettings, type TaskRunSettings } from './task-run-settings-schema'
 import type { WorkerModelDispatch } from './agent-kit/worker'
 
-export { parseRunSettings, taskRunSettingsSchema, type TaskRunSettings } from './task-run-settings-schema'
+export type { TaskRunSettings } from './task-run-settings-schema'
 
 /** The run settings of an authenticated request event of this person, or none. */
 export async function requestedRunSettings(executor: Pick<Pool, 'query'>, userId: string, eventId: string | undefined | null): Promise<TaskRunSettings> {

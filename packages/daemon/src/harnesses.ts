@@ -28,7 +28,7 @@ export async function dockerAvailable(): Promise<boolean> {
   }
 }
 
-export function freeDiskBytes(dir: string): number | null {
+function freeDiskBytes(dir: string): number | null {
   try {
     const stats = statfsSync(dir)
     return Number(stats.bavail) * Number(stats.bsize)

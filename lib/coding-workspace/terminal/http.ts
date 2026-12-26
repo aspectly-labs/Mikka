@@ -1,4 +1,5 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { TerminalError, terminalInputSchema, terminalResizeSchema, TERMINAL_INPUT_BYTES } from '@mikka/protocol/coding-terminal'
@@ -28,22 +29,24 @@ export function origin(request: Request, stream = false) {
     throw new ReviewAuthorityError('review_scope_denied')
 }
 
-export async function body(request: Request): Promise<unknown> {
-  const reader = request.body?.getReader()
-  if (!reader) throw new TerminalError('terminal_invalid_request')
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const value = await reader.read()
-      if (value.done) break
-      size += value.value.byteLength
-      if (size > 100_000) throw new TerminalError('terminal_input_too_large')
-      chunks.push(value.value)
-    }
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) }
-    catch (cause) { throw new TerminalError('terminal_invalid_request', { cause }) }
-  } finally { await reader.cancel(); reader.releaseLock() }
+export async function body(request: Request, operation: 'input' | 'resize') {
+  if (!request.body) throw new TerminalError('terminal_invalid_request')
+  const bytes = await boundedBytes(request.body, 100_000)
+  if (!bytes) throw new TerminalError('terminal_input_too_large')
+  let raw: unknown
+  try { raw = JSON.parse(Buffer.from(bytes).toString('utf8')) }
+  catch (cause) { throw new TerminalError('terminal_invalid_request', { cause }) }
+  if (operation === 'resize') {
+    const parsed = terminalResizeSchema.safeParse(raw)
+    if (!parsed.success) throw new TerminalError('terminal_invalid_request')
+    return { value: parsed.data }
+  }
+  if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string'
+    && Buffer.byteLength(raw.data) > TERMINAL_INPUT_BYTES) throw new TerminalError('terminal_input_too_large')
+  const parsed = terminalInputSchema.safeParse(raw)
+  if (!parsed.success) throw new TerminalError('terminal_invalid_request')
+  const requestId = parsed.data.requestId ?? randomUUID()
+  return { value: { ...parsed.data, requestId }, requestId }
 }
 
 export function failure(error: unknown) {
@@ -127,23 +130,7 @@ export function reviewTerminalHandlers(deps: Dependencies = runtime) {
   const control = async (request: Request, taskId: string, operation: 'input' | 'resize') => {
     try {
       origin(request)
-      let value: unknown = {}
-      let requestId: string | undefined
-      {
-        value = await body(request)
-        if (operation === 'input') {
-          if (value && typeof value === 'object' && 'data' in value && typeof value.data === 'string'
-            && Buffer.byteLength(value.data) > TERMINAL_INPUT_BYTES) throw new TerminalError('terminal_input_too_large')
-          const parsed = terminalInputSchema.safeParse(value)
-          if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-          requestId = parsed.data.requestId ?? randomUUID()
-          value = { ...parsed.data, requestId }
-        } else {
-          const parsed = terminalResizeSchema.safeParse(value)
-          if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-          value = parsed.data
-        }
-      }
+      const { value, requestId } = await body(request, operation)
       const scope = await deps.authority(request, taskId)
       const name = new URL(request.url).searchParams.get('name') ?? ''
       const existing = scope.sponsoredPlacement ? await deps.read(scope,{kind:'terminal',name}) : undefined

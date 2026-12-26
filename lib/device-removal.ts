@@ -13,7 +13,7 @@ export { DEVICE_NAME_MAX } from './device-name'
 /** Run states where the daemon may still be working on the device. */
 const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
 
-export function parseDeviceName(name: unknown): string {
+function parseDeviceName(name: unknown): string {
   if (typeof name !== 'string') throw new ActionFailureError('validationNameRequired')
   const trimmed = name.trim()
   if (!trimmed) throw new ActionFailureError('validationNameRequired')

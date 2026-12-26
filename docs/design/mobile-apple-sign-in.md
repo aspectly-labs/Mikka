@@ -1,7 +1,6 @@
 # Native Apple sign-in
 
-Status is in review. The authorized scope adds native Sign in with Apple to the
-existing Expo iOS app for App Store submission.
+Archived with the [native iOS client](mobile.md). This records the former Expo sign-in design.
 
 ## What the person does
 

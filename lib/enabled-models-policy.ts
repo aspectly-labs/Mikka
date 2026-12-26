@@ -1,7 +1,7 @@
 import { latestDefaultCandidates } from './model-order-plan'
 import type { ModelSpeedMode } from './model-routing'
 
-export interface ModelToggle { enabled: boolean; fresh: boolean; manual: boolean }
+interface ModelToggle { enabled: boolean; fresh: boolean; manual: boolean }
 export interface ModelSettings {
   refreshedAt?: string | null
   autoEnable: boolean

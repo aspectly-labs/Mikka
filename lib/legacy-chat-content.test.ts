@@ -142,3 +142,14 @@ questions = BeQuestions("v2.4 release", [{id: "ios", title: "Should iOS wait?", 
   assert.ok(projected.text.includes('- Web first, iOS next week'))
   assert.doesNotMatch(projected.text, /web-first|v2\.4 release|root =/)
 })
+
+test('unknown nested components matching Object.prototype keys never throw during render', () => {
+  assert.equal(extractLegacyOpenUIMarkdown('root = Stack([toString("hello")])'), '')
+  assert.equal(extractLegacyOpenUIText('root = Stack([toString("hello")])'), '')
+  for (const name of ['toString', 'constructor', 'valueOf', 'hasOwnProperty']) {
+    const sample = `root = Stack([${name}("Visible fallback text")])`
+    assert.equal(extractLegacyOpenUIMarkdown(sample), 'Visible fallback text', name)
+    assert.deepEqual(legacyChatContent(sample), { format: 'markdown', text: 'Visible fallback text' }, name)
+  }
+})
+

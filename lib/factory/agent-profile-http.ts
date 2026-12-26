@@ -18,36 +18,31 @@ export function createAgentProfileHandler(deps: {
   return async (request: Request, profileId?: string): Promise<Response> => {
     const write = request.method !== 'GET'
     if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(request.method) || (profileId ? request.method === 'POST' : ['PATCH', 'DELETE'].includes(request.method))) return response({ error: 'methodNotAllowed' }, 405)
-    if (write && request.headers.get('origin') !== new URL(request.url).origin) return response({ error: 'originMismatch' }, 403)
+    const url = new URL(request.url)
+    if (write && request.headers.get('origin') !== url.origin) return response({ error: 'originMismatch' }, 403)
     try {
       const session = await deps.authenticate(request)
       if (!session) return response({ error: 'authRequired' }, 401)
       if (profileId) z.uuid().parse(profileId)
       const raw = write ? await boundedJSON(request) : undefined
-      const body = request.method === 'POST' ? createSchema.parse(raw) : request.method === 'PATCH' ? updateSchema.parse(raw) : request.method === 'DELETE' ? archiveSchema.parse(raw) : undefined
-      const queryWorkspace = new URL(request.url).searchParams.get('workspaceId')
-      const workspaceId = z.uuid().parse(body?.workspaceId ?? queryWorkspace)
+      const body = request.method === 'POST' ? { method: 'POST' as const, ...createSchema.parse(raw) }
+        : request.method === 'PATCH' ? { method: 'PATCH' as const, ...updateSchema.parse(raw) }
+        : request.method === 'DELETE' ? { method: 'DELETE' as const, ...archiveSchema.parse(raw) } : undefined
+      const queryWorkspace = url.searchParams.get('workspaceId')
+      const workspaceId = body?.workspaceId ?? z.uuid().parse(queryWorkspace)
       if ((queryWorkspace && queryWorkspace !== workspaceId) || (session.workspaceId && session.workspaceId !== workspaceId)) return response({ error: 'agentProfileScopeNotFound' }, 404)
       const scope = { ownerId: session.ownerId, workspaceId }
-      if (request.method === 'GET') {
+      if (!body) {
         if (!profileId) {
-          const url = new URL(request.url)
           const preview = { location: z.enum(['local', 'cloud']).optional().parse(url.searchParams.get('location') ?? undefined), deviceId: z.uuid().optional().parse(url.searchParams.get('deviceId') ?? undefined) }
           return response(await deps.management(scope, preview))
         }
-        if (new URL(request.url).searchParams.get('history') === '1') return response({ versions: await deps.store.history(scope, profileId) })
+        if (url.searchParams.get('history') === '1') return response({ versions: await deps.store.history(scope, profileId) })
         return response({ profile: await deps.store.get(scope, profileId) })
       }
-      if (request.method === 'POST') {
-        const input = createSchema.parse(body)
-        return response({ profile: await deps.store.create(scope, input.profile, input.requestId, input.mark) }, 201)
-      }
-      if (request.method === 'PATCH') {
-        const input = updateSchema.parse(body)
-        return response({ profile: await deps.store.update(scope, profileId!, input.version, input.profile, input.mark) })
-      }
-      const input = archiveSchema.parse(body)
-      return response({ profile: await deps.store.archive(scope, profileId!, input.version) })
+      if (body.method === 'POST') return response({ profile: await deps.store.create(scope, body.profile, body.requestId, body.mark) }, 201)
+      if (body.method === 'PATCH') return response({ profile: await deps.store.update(scope, profileId!, body.version, body.profile, body.mark) })
+      return response({ profile: await deps.store.archive(scope, profileId!, body.version) })
     } catch (error) {
       if (error instanceof AgentProfileError) return response({ error: error.code }, error.status)
       if (error instanceof AgentKitError) return response({ error: error.code === 'agentDefinitionTooLarge' ? 'agentProfileTooLarge' : 'agentProfileInvalid' }, error.status)

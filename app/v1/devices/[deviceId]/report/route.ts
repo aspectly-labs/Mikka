@@ -79,7 +79,11 @@ async function handlePOST(request: Request, body: unknown, { params }: { params:
   }
   // A cloud worker asks once, an hour before its token expires: a deadline, not a poll.
   if (parsed.data.rotateCloudCredential && caller.scopeDeviceId === deviceId && caller.scopeWorkspaceId) {
-    const credential = await renewCloudDeviceToken(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId, deviceId, tokenId: caller.tokenId }).catch(() => null)
+    const credential = await renewCloudDeviceToken(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId, deviceId, tokenId: caller.tokenId })
+      .catch(() => {
+        // boundary-fallback: optional cloud token rotation failure leaves deviceCommands and daemonVersions intact for retry before expiry
+        return null
+      })
     if (credential) {
       const { rows: [token] } = await pool.query<{ expiresAt: Date }>(`SELECT "expiresAt" FROM device_tokens WHERE "tokenHash"=$1`, [hashDeviceToken(credential)])
       result.cloudCredential = credential

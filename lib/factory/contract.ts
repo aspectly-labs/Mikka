@@ -1,7 +1,6 @@
 import { CodedError, type CodedErrorOptions } from "@mikka/protocol/coded-error";
 import { z } from "zod";
 
-export const FACTORY_CONTRACT_VERSION = 1 as const;
 export const FACTORY_STAGES = [
   "clarify",
   "spec",
@@ -24,6 +23,13 @@ export const FACTORY_STATUSES = [
 ] as const;
 export type FactoryStage = (typeof FACTORY_STAGES)[number];
 export type FactoryStatus = (typeof FACTORY_STATUSES)[number];
+export const FACTORY_OUTCOMES = [
+  "answer",
+  "pull_request",
+  "deliverable",
+  "detect",
+] as const;
+export type FactoryOutcome = (typeof FACTORY_OUTCOMES)[number];
 const canonicalUuid = z.uuid().transform((value) => value.toLowerCase());
 const reason = z.string().trim().min(1).max(4000);
 export const routeSchema = z
@@ -36,6 +42,7 @@ export const routeSchema = z
     missingInformation: z.array(reason).max(20).default([]),
     missingPermissions: z.array(reason).max(20).default([]),
     needsSpec: z.boolean().default(false),
+    outcome: z.enum(FACTORY_OUTCOMES).optional(),
   })
   .strict();
 export type FactoryRoute = z.infer<typeof routeSchema>;
@@ -43,13 +50,11 @@ export function routeStage(
   route: Pick<
     FactoryRoute,
     "missingInformation" | "missingPermissions" | "needsSpec"
-  >,
+  > & { outcome?: FactoryOutcome },
 ): FactoryStage {
-  return route.missingInformation.length || route.missingPermissions.length
-    ? "clarify"
-    : route.needsSpec
-      ? "spec"
-      : "execute";
+  if (route.missingInformation.length || route.missingPermissions.length) return "clarify";
+  if (route.outcome === "answer") return "execute";
+  return route.needsSpec ? "spec" : "execute";
 }
 export const bindingSchema = z
   .object({
@@ -151,12 +156,155 @@ export class FactoryError extends CodedError {
     this.name = "FactoryError";
   }
 }
+
 /** Frozen by the host on creation, never accepted from route/change input.
  * Missing means the existing execute/review/verify contract, including its receipts. */
 export function factoryFlowVersion(task: { route?: unknown }): 1 | 2 {
   return task.route && typeof task.route === 'object' && 'flowVersion' in task.route && task.route.flowVersion === 2 ? 2 : 1;
 }
+
+/** Frozen by the host on creation; missing or invalid values fail closed to 'detect'. */
+export function factoryOutcome(task: { route?: unknown }): FactoryOutcome {
+  const raw = task.route && typeof task.route === 'object' && 'outcome' in task.route ? task.route.outcome : undefined;
+  return typeof raw === 'string' && (FACTORY_OUTCOMES as readonly string[]).includes(raw) ? raw as FactoryOutcome : 'detect';
+}
+
+/** Only repository-backed outcomes may write or merge to GitHub; 'answer' and 'deliverable' fail closed. */
+export function factoryOutcomeAllowsGitHubWrite(outcome: FactoryOutcome): boolean {
+  return outcome === 'pull_request' || outcome === 'detect';
+}
+
 export function nextStage(stage: FactoryStage, flowVersion: 1 | 2 = 1, reviewed = false): FactoryStage | undefined {
   if (flowVersion === 2 && (stage === 'review' || (stage === 'execute' && reviewed))) return 'approval';
   return FACTORY_STAGES[FACTORY_STAGES.indexOf(stage) + 1];
+}
+
+/**
+ * Warp Factory unified stage transition (ADR 2026-12-25-0600):
+ * - `outcome === 'answer'` skips spec/review/approval and short-circuits from `execute` directly to `undefined` (terminal completion).
+ * - Engineering outcomes (`pull_request`, `deliverable`, `detect`) preserve the existing single-review / handoff contract.
+ */
+export function nextStageForOutcome(
+  stage: FactoryStage,
+  options: { flowVersion?: 1 | 2; outcome?: FactoryOutcome; reviewed?: boolean } = {},
+): FactoryStage | undefined {
+  if (options.outcome === 'answer') {
+    if (stage === 'clarify' || stage === 'spec') return 'execute';
+    return undefined;
+  }
+  return nextStage(stage, options.flowVersion ?? 1, options.reviewed ?? false);
+}
+
+export const FACTORY_EXECUTION_ENTRYPOINTS = [
+  'thread',
+  'side_thread',
+  'fork',
+  'group_chat',
+  'automation',
+  'web_subagent',
+] as const;
+
+export type FactoryOutcomeResolutionInput =
+  | {
+      entrypoint: 'side_thread';
+      requestedOutcome?: FactoryOutcome;
+      hasQuestion?: boolean;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'fork';
+      requestedOutcome?: FactoryOutcome;
+      parentOutcome?: FactoryOutcome;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'group_chat';
+      action: 'reply' | 'clarify' | 'observe' | 'ignore' | 'delegate';
+      requestedOutcome?: FactoryOutcome;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'automation';
+      taskKind: 'reminder' | 'issue_snapshot' | 'agent_read' | 'dispatch_task';
+      requestedOutcome?: FactoryOutcome;
+      codeReview?: boolean;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    }
+  | {
+      entrypoint: 'web_subagent';
+      requestedOutcome?: FactoryOutcome;
+    }
+  | {
+      entrypoint: 'thread';
+      requestedOutcome?: FactoryOutcome;
+      readOnly?: boolean;
+      hasRepository?: boolean;
+    };
+
+function normalizeOutcome(value: unknown): FactoryOutcome | undefined {
+  return typeof value === 'string' && (FACTORY_OUTCOMES as readonly string[]).includes(value)
+    ? value as FactoryOutcome
+    : undefined;
+}
+
+/**
+ * Authoritative Warp Factory outcome resolver shared across every execution entrypoint
+ * (threads, side threads, forks, group chats, automations, and web subagents).
+ *
+ * Fail-closed invariants:
+ * - Non-delegated group chat turns, side Q&A threads, read-only automations (`reminder`,
+ *   `issue_snapshot`, `agent_read`), code-review automations, and read-only executions
+ *   always resolve to `'answer'` (skipping spec/review/approval and sealing GitHub writes).
+ * - Web subagents operate in a browser sandbox and never acquire GitHub write outcomes
+ *   (`'pull_request'` / `'detect'` fail closed to `'answer'`).
+ */
+export function resolveFactoryOutcome(input: FactoryOutcomeResolutionInput): FactoryOutcome {
+  const requested = normalizeOutcome(input.requestedOutcome);
+  switch (input.entrypoint) {
+    case 'web_subagent':
+      return requested === 'deliverable' ? 'deliverable' : 'answer';
+    case 'side_thread':
+      if (input.readOnly || input.hasQuestion) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'answer';
+        return requested;
+      }
+      return 'answer';
+    case 'fork': {
+      if (input.readOnly) return 'answer';
+      const candidate = requested ?? normalizeOutcome(input.parentOutcome);
+      if (candidate) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(candidate)) return 'deliverable';
+        return candidate;
+      }
+      return input.hasRepository ? 'detect' : 'answer';
+    }
+    case 'group_chat':
+      if (input.action !== 'delegate') return 'answer';
+      if (input.readOnly) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'deliverable';
+        return requested;
+      }
+      return input.hasRepository ? 'detect' : 'deliverable';
+    case 'automation':
+      if (input.taskKind !== 'dispatch_task') return 'answer';
+      if (input.codeReview || input.readOnly) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'deliverable';
+        return requested;
+      }
+      return input.hasRepository ? 'detect' : 'deliverable';
+    case 'thread':
+      if (input.readOnly) return 'answer';
+      if (requested) {
+        if (!input.hasRepository && factoryOutcomeAllowsGitHubWrite(requested)) return 'deliverable';
+        return requested;
+      }
+      return input.hasRepository ? 'detect' : 'answer';
+  }
 }

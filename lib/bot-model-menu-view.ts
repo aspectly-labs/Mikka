@@ -29,7 +29,7 @@ export function parseApiKeyOption(id: string): { keyId: string; model: string } 
 }
 
 /** The menu's groups, in the order they appear. `hosted` is Mikka 额度: the catalogue's models. */
-export type BotModelGroupKind = 'hosted' | 'subscription' | 'apiKey' | 'shared'
+type BotModelGroupKind = 'hosted' | 'subscription' | 'apiKey' | 'shared'
 
 export interface BotModelMenuOption {
   modelKey?: string
@@ -71,7 +71,7 @@ export interface BotModelRoute {
 }
 
 /** Why an option cannot run now: its subscription's usage limit (until `resetsAt`, when known) or no Mikka 额度 left. */
-export type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' }
+type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' }
 
 export interface BotModelMenuGroup {
   kind: BotModelGroupKind
@@ -183,7 +183,6 @@ export function withChosenModel(menu: BotModelMenu, id: string): BotModelMenu | 
 
 /** Nothing chosen: what the menu reports when no choice, subscription or key applies. */
 export const NO_MODEL: BotModelCurrent = { id: '', modelId: '', provider: '', kind: 'none', chosen: false, available: false }
-
 
 /**
  * The person's own subscription a refused Mikka 额度 turn can move to (decision

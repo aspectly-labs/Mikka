@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { ModelAdmissionError } from './contract'
 import type { ModelAdmissionStore } from './store'
@@ -17,21 +18,11 @@ export function createModelAdmissionHandler(dependencies: {
     try {
       const scope = { workspaceId, ownerId }
       if (request.method === 'GET') return reply(await dependencies.store.read(scope))
-      const reader = request.body?.getReader()
-      if (!reader) return reply({ error: 'invalidRequest' }, 400)
-      const chunks: Uint8Array[] = []
-      let bytes = 0
-      try {
-        for (;;) {
-          const chunk = await reader.read()
-          if (chunk.done) break
-          bytes += chunk.value.byteLength
-          if (bytes > 16_384) return reply({ error: 'bodyTooLarge' }, 413)
-          chunks.push(chunk.value)
-        }
-      } finally { await reader.cancel() }
+      if (!request.body) return reply({ error: 'invalidRequest' }, 400)
+      const bytes = await boundedBytes(request.body, 16_384)
+      if (!bytes) return reply({ error: 'bodyTooLarge' }, 413)
       let input: unknown
-      try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))) }
+      try { input = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
       catch { return reply({ error: 'invalidRequest' }, 400) }
       const parsed = command.safeParse(input)
       if (!parsed.success) return reply({ error: 'invalidRequest' }, 400)

@@ -65,7 +65,12 @@ export class AgentProfileStore {
       member = await (this.deps.membership ?? acquireProfileMembership)(scope)
       const result = await operation(client)
       await member.check(client); await client.query('COMMIT'); return result
-    } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error }
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {
+        // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
+      })
+      throw error
+    }
     finally { await member?.close(); client.release() }
   }
   async list(scope: AgentProfileScope) { return this.transaction(scope, async client => (await readProfileRows(client, scope)).map(profileView)) }

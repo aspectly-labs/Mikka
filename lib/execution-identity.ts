@@ -44,7 +44,7 @@ export async function executionMembersActive(workspaceId: string, users: string[
 }
 
 /** Used before selecting resources for a borrowed Bot. A Bot never lends its owner's computer or accounts. */
-export async function executionBotScope(query: Query, requester: string, botId: string, membership?: Query) {
+async function executionBotScope(query: Query, requester: string, botId: string, membership?: Query) {
   const { rows: [bot] } = await query.query<{ ownerId: string | null; workspaceId: string }>('SELECT "ownerId","workspaceId" FROM bots WHERE id=$1 AND "archivedAt" IS NULL', [botId])
   if (!bot?.ownerId || !await executionMembersActive(bot.workspaceId, [requester, bot.ownerId], membership)) return denied()
   return { ownerId: bot.ownerId, workspaceId: bot.workspaceId }

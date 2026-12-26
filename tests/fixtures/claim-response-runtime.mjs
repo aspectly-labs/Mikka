@@ -356,7 +356,7 @@ const sources = new Map([
         return bindingId&&bindingId!==binding.id?null:structuredClone(binding)
       }
     }`],
-  ['/lib/run-chain.ts', 'export async function readRunChain(){const p=globalThis.claimResponseProbe;return p.runChain??null}'],
+  ['/lib/threads/read.ts', 'export async function readRunChain(){const p=globalThis.claimResponseProbe;return p.runChain??null}'],
   ['/lib/secrets/runtime.ts', secretSource],
   ['/lib/run-completion-effects.ts', 'export async function afterRunEnded(ownerId,runId){const p=globalThis.claimResponseProbe;(p.endedRuns??=[]).push({ownerId,runId})}'],
   // The assignment hands the claim its authority; the tests check the fence gets the same authority by value.

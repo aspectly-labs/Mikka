@@ -123,16 +123,10 @@ export function evaluateRuntimeConfigDefinition<TSchema extends z.ZodTypeAny>(
     const timed = value as { startAt?: unknown; endAt?: unknown }
     if (timed.startAt !== undefined || timed.endAt !== undefined) {
       const now = options.now ?? Date.now()
-      if (!Number.isFinite(now)) return definition.fallback
-
-      const startMs = typeof timed.startAt === 'string' ? Date.parse(timed.startAt) : undefined
-      const endMs = typeof timed.endAt === 'string' ? Date.parse(timed.endAt) : undefined
-
-      if (startMs !== undefined && Number.isNaN(startMs)) return definition.fallback
-      if (endMs !== undefined && Number.isNaN(endMs)) return definition.fallback
-      if (startMs !== undefined && endMs !== undefined && startMs >= endMs) return definition.fallback
-      if (startMs !== undefined && now < startMs) return definition.fallback
-      if (endMs !== undefined && now >= endMs) return definition.fallback
+      const start = typeof timed.startAt === 'string' ? Date.parse(timed.startAt) : -Infinity
+      const end = typeof timed.endAt === 'string' ? Date.parse(timed.endAt) : Infinity
+      // Invalid timestamps and empty or inverted windows cannot contain now.
+      if (!Number.isFinite(now) || !(start <= now && now < end)) return definition.fallback
     }
   }
 
@@ -199,22 +193,14 @@ export interface RefreshRuntimeConfigOptions {
 
 function resolveAdapter(options: RefreshRuntimeConfigOptions, env: EnvMap): RuntimeConfigAdapter | null {
   if (options.adapter !== undefined) return options.adapter
-  if (options.token !== undefined || options.apiHost !== undefined || options.fetcher !== undefined) {
-    const token = (options.token ?? getPublicPosthogKey(env)).trim()
-    if (!token) return null
-    return createPostHogRuntimeConfigAdapter({
-      token,
-      apiHost: options.apiHost ?? getPublicPosthogHost(env),
-      fetcher: options.fetcher,
-      timeoutMs: options.timeoutMs,
-    })
-  }
-  if (state.adapter !== null) return state.adapter
-  const token = getPublicPosthogKey(env).trim()
-  if (!token || typeof fetch !== 'function') return null
+  const customPostHog = options.token !== undefined || options.apiHost !== undefined || options.fetcher !== undefined
+  if (!customPostHog && state.adapter) return state.adapter
+  const token = (options.token ?? getPublicPosthogKey(env)).trim()
+  if (!token || (!customPostHog && typeof fetch !== 'function')) return null
   return createPostHogRuntimeConfigAdapter({
     token,
-    apiHost: getPublicPosthogHost(env),
+    apiHost: options.apiHost ?? getPublicPosthogHost(env),
+    fetcher: options.fetcher,
     timeoutMs: options.timeoutMs,
   })
 }
@@ -295,9 +281,7 @@ export async function ensureRuntimeConfigLoaded(
   const now = options.now ?? Date.now()
   if (!Number.isFinite(now)) return false
   if (isWarm(now)) return state.loaded
-  const work = startSingleFlightRefresh(options, now)
-  if (!work) return state.loaded
-  return work
+  return startSingleFlightRefresh(options, now) ?? state.loaded
 }
 
 /**

@@ -7,7 +7,7 @@ import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 import { AUDIT_CATEGORIES, type AuditCategory } from './categories'
 export { AUDIT_CATEGORIES, type AuditCategory }
 
-export const AUDIT_ACTOR_TYPES = ['user', 'bot', 'token', 'system'] as const
+const AUDIT_ACTOR_TYPES = ['user', 'bot', 'token', 'system'] as const
 export type AuditActorType = (typeof AUDIT_ACTOR_TYPES)[number]
 
 /** Every auditable action and the category it is filed under (UI label + 「安全」 filter). */
@@ -91,7 +91,7 @@ const scope = z.enum(['workspace', 'project', 'repo', 'bot', 'user'])
 const cents = z.number().int().min(0).max(100_000_000)
 const currency = z.string().regex(/^[A-Z]{3}$/)
 const none = z.object({}).strict()
-export const AUDIT_METADATA = {
+const AUDIT_METADATA = {
   'member.invited': z.object({ role }).partial().strict(),
   'member.invitation_revoked': none,
   'member.joined': z.object({ role }).partial().strict(),
@@ -167,7 +167,6 @@ export const AUDIT_METADATA = {
 
 /** Allowlisted metadata for one action (named params for that action's ICU template). */
 export type AuditMetadata<A extends AuditAction> = z.infer<(typeof AUDIT_METADATA)[A]>
-export type AuditMetadataMap = { [A in AuditAction]: AuditMetadata<A> }
 
 export type AuditActor =
   | { type: 'user' | 'bot' | 'token'; id: string; name: string }
@@ -258,7 +257,6 @@ const clip = (value: string | null | undefined, max: number) => {
   const text = value?.replace(/\s+/g, ' ').trim()
   return text ? [...text].slice(0, max).join('') : null
 }
-
 
 /** Validates an event and turns it into the exact row to insert. Throws AuditEventError. */
 export function toAuditRow(event: AuditEvent): AuditRow {

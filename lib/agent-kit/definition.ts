@@ -33,7 +33,6 @@ export const agentDefinitionSchema = z.strictObject({
   if (!value.hooks.includes('audit')) ctx.addIssue({ code: 'custom', path: ['hooks'], message: 'Audit cannot be disabled' })
 })
 export type AgentDefinition = z.infer<typeof agentDefinitionSchema>
-export type SkillDefinition = z.infer<typeof skillDefinitionSchema>
 
 /** Canonical JSON is for hashes, not deterministic replay of a model. */
 export function canonicalJSON(value: unknown): string {

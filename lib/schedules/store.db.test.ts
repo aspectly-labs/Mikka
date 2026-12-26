@@ -121,7 +121,7 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
   })
   await t.test('workspace trash restores the same schedule under creator authority without replaying a deleted occurrence', async t => {
     const originalNow = now
-    const d = def()
+    const d = def({kind:'reminder',text:'Finished before moving to Trash'})
     d.timing = {kind:'interval',start:new Date(now.getTime()+60_000).toISOString(),minutes:1}
     const row = await create(d)
     t.after(async () => {
@@ -133,14 +133,27 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
       store().command(who,{action,scheduleId:row.id,version}) as Promise<{schedule:{id:string;status:string;deleted:boolean;version:number;next_at:Date|null}}>
     const list = async (deleted: boolean) =>
       (await store().command(actor,{action:'list',scheduleId:row.id,deleted}) as {schedules:{id:string}[]}).schedules.map(s=>s.id)
-    const occurrence = randomUUID()
+    now = new Date(originalNow.getTime()+60_000)
+    await store().tick()
+    const [completed] = await history(row.id)
+    assert.equal(completed?.status,'succeeded')
+    assert.deepEqual(completed?.result,{text:'Finished before moving to Trash'})
+    assert.ok(completed?.operation_id)
+
+    const occurrence = randomUUID(), pendingAt = new Date(now.getTime()+60_000)
     await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,operation_id,status,execution_decision,next_retry_at)
-      VALUES($1,$2,1,$3,$4,$5,'pending','execute',$3)`,[occurrence,row.id,now,d,randomUUID()])
+      VALUES($1,$2,1,$3,$4,$5,'pending','execute',$3)`,[occurrence,row.id,pendingAt,d,randomUUID()])
+    const retainedHistory = async () => {
+      const page = await history(row.id)
+      assert.deepEqual(page.map(r=>[r.id,r.status]),[[occurrence,'cancelled'],[completed.id,'succeeded']])
+      assert.deepEqual(page[1],completed,'the completed snapshot and its original occurrence and operation are unchanged')
+    }
     assert.deepEqual(await list(false),[row.id])
     const removal = await Promise.allSettled([change(memberActor,'delete',1),change(actor,'delete',1)])
     assert.equal(removal.filter(r=>r.status==='fulfilled').length,1)
     assert.match(String((removal.find(r=>r.status==='rejected') as PromiseRejectedResult).reason),/scheduleVersionConflict/)
     assert.deepEqual(await list(false),[]); assert.deepEqual(await list(true),[row.id])
+    await retainedHistory()
     await assert.rejects(store().command(actor,{action:'organize',scheduleId:row.id,folder:'new',tags:[]}),/scheduleCancelled/)
     await assert.rejects(change(memberActor,'restore',2),/scheduleAdminRequired/)
     await assert.rejects(change(actor,'resume',2),/scheduleCancelled/)
@@ -156,7 +169,7 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     assert.equal(restored.id,row.id); assert.equal(restored.status,'active'); assert.equal(restored.deleted,false); assert.equal(restored.version,3)
     assert.ok(restored.next_at && restored.next_at>now)
     assert.deepEqual(await list(true),[]); assert.deepEqual(await list(false),[row.id])
-    assert.deepEqual((await history(row.id)).map(r=>[r.id,r.status]),[[occurrence,'cancelled']])
+    await retainedHistory()
     await assert.rejects(change(actor,'restore',3),/scheduleNotDeleted/)
     // Existing terminal cancellation is never mistaken for a deleted automation.
     await store().command(actor,{action:'cancel',scheduleId:row.id,version:3})

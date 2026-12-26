@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
 import { pool } from '@/lib/db'
@@ -8,7 +7,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
 
 
 /** Only the owner's normal application session can revoke a credential. */
-const POSTBody = defineRoute<'session', 'none', { tokenId: string }>(
+export const POST = defineRoute<'session', 'none', { tokenId: string }>(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
@@ -26,6 +25,3 @@ const POSTBody = defineRoute<'session', 'none', { tokenId: string }>(
       : RouteResponse.json({ error: 'unknownCredential' }, { status: 404 })
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

@@ -1,6 +1,30 @@
+import { z } from 'zod'
 import type { SeatSyncResult } from './seat-sync'
 
 export const SEAT_SYNC_OUTBOX_BATCH_LIMIT = 100
+
+const stripeId = z.string().regex(/^[a-z]+_[A-Za-z0-9_]+$/)
+const subscriptionItemSchema = z.object({
+  id: stripeId,
+  quantity: z.number().int().nonnegative().optional(),
+  price: z.object({ id: stripeId }).loose(),
+}).loose()
+const liveSubscriptionSchema = z.object({
+  id: stripeId,
+  status: z.string(),
+  metadata: z.object({
+    workspaceId: z.uuid(),
+    billingModel: z.string().optional(),
+  }).loose(),
+  items: z.object({
+    data: z.array(subscriptionItemSchema),
+  }).loose(),
+}).loose()
+
+/** Validates a live Stripe subscription payload once at the boundary for seat sync. */
+export function parseLiveSeatSubscription(raw: unknown) {
+  return liveSubscriptionSchema.safeParse(raw)
+}
 
 /** Returns true only when Stripe and local workspace_billing state have converged (or are a terminal no-op). */
 export function isSeatSyncConverged(result: SeatSyncResult): boolean {

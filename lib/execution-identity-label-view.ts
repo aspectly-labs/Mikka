@@ -15,7 +15,7 @@ export type ExecutionIdentityLabels = z.infer<typeof executionIdentityLabelsSche
 export const EMPTY_LABELS: ExecutionIdentityLabels = { workspace: null, people: {}, devices: {}, subscriptions: {}, apiKeys: {}, mcp: {}, e2b: null }
 
 type Role = 'requester' | 'botOwner' | 'executionPrincipal' | 'outputOwner'
-export const ROLES: readonly Role[] = ['requester', 'botOwner', 'executionPrincipal', 'outputOwner']
+const ROLES: readonly Role[] = ['requester', 'botOwner', 'executionPrincipal', 'outputOwner']
 
 /**
  * The four roles grouped by person, in role order, so one person who holds all

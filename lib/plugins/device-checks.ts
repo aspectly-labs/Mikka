@@ -6,7 +6,7 @@ import { ownerIntegrationSettingsChanged } from '@/lib/live/lists'
 import { PluginError } from './contracts'
 import type { PersonalPluginStore } from './store'
 import { saveToolSnapshot } from './tool-snapshot'
-import { withPluginTransaction } from './transaction'
+import { withPoolTransaction } from '../db/pool-transaction'
 
 /** The queue contains references only. Commands and environment values are
  * decrypted just for the owner's authenticated, explicitly selected device. */
@@ -15,7 +15,7 @@ export class McpDeviceChecks {
 
   async request(userId: string, serverId: string, deviceId: string) {
     if (!z.uuid().safeParse(deviceId).success) throw new PluginError('invalidPluginInput', 400)
-    const result = await withPluginTransaction(this.personal.pool, async client => {
+    const result = await withPoolTransaction(this.personal.pool, async client => {
       const { rows: [server] } = await client.query<{ revision: number; transport: string; enabled: boolean }>('SELECT revision,transport,enabled FROM personal_mcp_servers WHERE id=$1 AND user_id=$2 FOR UPDATE', [serverId, userId])
       if (!server) throw new PluginError('mcpNotFound', 404)
       if (server.transport !== 'stdio' || !server.enabled) throw new PluginError('mcpCheckNotAvailable', 409)
@@ -51,7 +51,7 @@ export class McpDeviceChecks {
     const parsed = mcpDeviceCheckReceiptSchema.safeParse(raw)
     if (!parsed.success) throw new PluginError('invalidMcpCheckReceipt', 400)
     const receipt = parsed.data
-    await withPluginTransaction(this.personal.pool, async client => {
+    await withPoolTransaction(this.personal.pool, async client => {
       const { rows: [check] } = await client.query<{ server_id: string }>(`SELECT c.server_id FROM mcp_device_checks c
         JOIN personal_mcp_servers s ON s.id=c.server_id AND s.user_id=c.user_id AND s.revision=c.revision AND s.enabled AND s.transport='stdio'
         JOIN devices d ON d.id=c.device_id AND d."ownerId"=c.user_id AND d.kind='local' AND d."removedAt" IS NULL

@@ -36,7 +36,14 @@ Priority: Mikka invariants (`AGENTS.md` & dimension rules) > general engineering
 Hold the diff to the bar the codebase already meets, not an idealized standard:
 - If a style or structural pattern is widespread in existing code and this diff does not worsen it, do not report it.
 - If the scope summary or comments declare the code short-lived (time-boxed experiment or one-off script), judge it against expiry cleanup rather than permanent configurability.
-- **Exemptions (`calibration_exempt: true`)**: `security` and Mikka hard invariants (tenant/MCP/key isolation, no permission approvals, Five-Tier Truth, zero new polling, error cause preservation, public/private repo split, Mergify merge queue) ALWAYS report regardless of precedent or lifespan. Damage that outlives temporary code (bad billing/data writes) also always reports.
+- **Exemptions (`calibration_exempt: true`)**: `security` and Mikka hard invariants (tenant/MCP/key isolation, no permission approvals, Five-Tier Truth, zero new polling, error cause preservation, public/private repo split, Mergify merge queue, and **newly introduced** speculative-defense, silent-catch, or monolith-bloat regressions) ALWAYS report regardless of precedent or lifespan. Damage that outlives temporary code (bad billing/data writes) also always reports.
+
+## Subtraction-First & Speculative-Defense Gate ("删减反证") (Hard Rule)
+When reviewing any code diff (especially `ai-coding-bad-habits` and `logic`), challenge **every** new or modified `if`, runtime guard, `catch`, `fallback`, `retry`, `recovery`, or `compat` branch against `docs/architecture/anti-bloat-and-boundaries.md`:
+1. Can this branch actually trigger given upstream types and validated boundaries?
+2. What real external protocol contract, production failure mode, or hard boundary breaks if deleted (and does a test exercise that real trigger)?
+3. Does it silently turn an internal bug or real error into `null`, `undefined`, `[]`, or `false`?
+Flag untestable speculative defense, silent catches lacking a justified `// boundary-fallback: <reason>` at an external boundary, dead `compat` shims, or monolith bloat (>450-line new file, >120-line function, nesting >5, or expanding an existing monolith with stacked defensive branches) as **P1**. Never flag genuine Hard Boundaries (auth, tenant/owner isolation, billing/quota, SQL/JSONB safety, Stripe idempotency, real external I/O failure handling) as bloat.
 
 ## Scope & Legacy Treatment (Hard Rule)
 - Default target: `+` lines introduced or altered by this diff (`nature: "introduced"`).

@@ -105,6 +105,43 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await ownerOf(ws.id), owner)
   })
 
+  await t.test('switcher and General localize only personal defaults without writing on reads', async () => {
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { actAs } = await import('../lib/acting-user')
+    const { loadWorkspaceSwitcher } = await import('../lib/workspace-switcher')
+    const { getWorkspaceGeneral } = await import('../app/actions/workspace-settings')
+    const { defaultWorkspaceName } = await import('../lib/workspace-name')
+    const id = await seedUser(pool, 'Ada')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const personal = await seedPersonalWorkspace(pool, id)
+    const user = { id, name: 'Ada', email: id + '@example.invalid', [tokenWorkspace]: personal }
+    const original = defaultWorkspaceName('zh-CN', user.name)
+    const team = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }], original)
+    await pool.query('UPDATE mikka_workspaces SET name=$2 WHERE id=$1', [personal, original])
+    const versions = async () => (await pool.query('SELECT id,name,xmin::text FROM mikka_workspaces WHERE "userId"=$1 ORDER BY id', [id])).rows
+    const outsider = await seedUser(pool, 'other')
+    await seedPersonalWorkspace(pool, outsider)
+    for (const [locale, expected] of [['en', defaultWorkspaceName('en', user.name)], ['zh-CN', original], ['en', 'Custom']] as const) {
+      if (expected === 'Custom') await general.updateWorkspaceGeneral(id, personal, { name: expected })
+      const before = await versions()
+      const request = new Request('http://localhost/api/workspace/switcher', { headers: { 'x-mikka-locale': locale } })
+      await runRequestScope(createRequestScope(request), async () => {
+        const result = await loadWorkspaceSwitcher({ user, session: { id: randomUUID() }, tokenWorkspaceId: personal })
+        assert.equal(result.workspace.name, expected)
+        assert.deepEqual(result.accounts[0].choices, [{ id: personal, name: expected, kind: 'personal' }])
+        const read = async (workspaceId: string) => {
+          const details = await actAs(id, () => getWorkspaceGeneral(workspaceId))
+          assert.equal(details.error, undefined)
+          return details
+        }
+        assert.equal((await read(personal)).name, expected)
+        assert.equal((await read(team.id)).name, original)
+        assert.equal((await actAs(outsider, () => getWorkspaceGeneral(personal))).error, 'workspaceAccessDenied')
+        assert.deepEqual(await versions(), before)
+      })
+    }
+  })
+
   await t.test('a personal workspace has its 常规 but is neither transferred nor deleted (decision 2026-11-02-0203)', async () => {
     const owner = await seedUser(pool, 'personal-owner')
     const ws = { id: await seedPersonalWorkspace(pool, owner) }

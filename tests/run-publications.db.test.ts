@@ -279,7 +279,7 @@ test('run result publication commits one owner-scoped result through retries and
       const { visibleRuns } = await import('../lib/agent-runs')
       const { newestTaskRuns } = await import('../lib/task-block-runs')
       const f = await fixture()
-      const before = await visibleRuns(f.userId, { issueId: f.issueId, teams: [] })
+      const before = await visibleRuns(f.userId, { issueId: f.issueId })
       assert.equal(before[0]?.failureDetails, null, 'old rows have no invented diagnostic')
       const failureDetails: RunFailure = { schemaVersion: 1, code: 'run_api_key_invalid', category: 'api_key', provider: 'openai', status: 401,
         providerMessage: 'Provider fixture: authentication refused for this account', causes: [{ name: 'APIError', code: 'invalid_api_key' }],
@@ -296,8 +296,8 @@ test('run result publication commits one owner-scoped result through retries and
         assert.equal(stored.appVersion, APP_BUILD || 'unknown')
         assert.equal(stored.providerMessage, failureDetails.providerMessage)
       } finally { await reload.end() }
-      const full = await measured(() => visibleRuns(f.userId, { issueId: f.issueId, teams: [] }))
-      const brief = await measured(() => visibleRuns(f.userId, { issueId: f.issueId, teams: [], brief: true }))
+      const full = await measured(() => visibleRuns(f.userId, { issueId: f.issueId }))
+      const brief = await measured(() => visibleRuns(f.userId, { issueId: f.issueId, brief: true }))
       assert.deepEqual(full.value[0].failureDetails, stored!)
       assert.equal(brief.value[0].failureDetails?.code, 'run_api_key_invalid')
       assert.equal(Object.hasOwn(brief.value[0].failureDetails!, 'providerMessage'), false)

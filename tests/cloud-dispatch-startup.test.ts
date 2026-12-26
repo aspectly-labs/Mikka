@@ -17,7 +17,6 @@ import type { SQL } from 'drizzle-orm'
 import type { PoolClient } from 'pg'
 import { captureFixtureLiveEffects } from './support/live-runtime'
 import { observeCommitEffects } from '../lib/db/commit-effects'
-import { RUN_CHAIN_MAX_DEPTH } from '../lib/threads/history-sql'
 
 const scheduledAfter = captureFixtureLiveEffects()
 // This module loads live writers; install the response scheduler before them.
@@ -135,9 +134,8 @@ stub('../lib/device-repositories.ts', {
   readRepositoryDaemonSettings: unused, readRepositorySettings: unused, saveRepositoryVerifyCommand: unused,
 })
 stub('../lib/subscription-runtime.ts', { authorizeSubscriptionWorkspace: async () => { if (!workspaceAllowed) throw new Error('Workspace access revoked') }, subscriptionRuntime: {} })
-stub('../lib/run-chain.ts', {
-  RUN_CHAIN_MAX_DEPTH, readRunChain: async () => ({ rootRunId: priorRunId }),
-  selectedChainSql: unused, runChainSql: unused, isRunChainRootSql: unused,
+stub('../lib/threads/read.ts', {
+  readRunChain: async () => ({ rootRunId: priorRunId }),
   listIssueRunChains: unused, listBotRunRoots: unused, readRunChainCheckpoint: unused, resolveStopTargets: unused,
 })
 stub('../lib/run-control.ts', { sendOwnedRunMessage: async () => { calls.push('message') } })
@@ -216,8 +214,6 @@ stub('../lib/run-leases.ts', { failUnclaimedCloudStart: async (actor: unknown, i
 } })
 mock.module('workflow/api', { namedExports: { start: async () => { calls.push('lifecycle'); if (failure === 'lifecycle') throw new Error('Synthetic workflow launch failure'); return { runId: 'workflow' } } } })
 stub('../workflows/thread-machine/workflow.ts', { threadMachineLifecycle: async () => {} })
-let followedModel: { harness: 'codex' | 'claude_code'; model: string } | null = null
-stub('../lib/main-thread-model.ts', { mainThreadModel: async () => followedModel })
 let dispatch: typeof import('../workflows/coordinator/steps')['dispatchComputerTask']
 let dispatchThread: typeof import('../workflows/coordinator/steps')['dispatchComputerThread']
 let dispatchRun: typeof import('../workflows/coordinator/steps')['dispatchRun']
@@ -227,7 +223,7 @@ beforeEach(() => {
   calls.length = 0; failure = null; queueFailure = null; settledStartup = true; present = workspaceAllowed = issueAllowed = suggestionAllowed = true
   permission = undefined; awake = credentialAvailable = true; switchedCredential = moveDevice = replaceAgent = revokeDuringWake = revokeWorkspaceDuringWake = false
   selectedSource = 'subscription'; selectedHarness = 'codex'; selectedModel = model; deviceId = 'device'; repoId = 'repo'
-  previous = null; pendingSpec = false; requestSource = null; preferLocal = false; followedModel = null
+  previous = null; pendingSpec = false; requestSource = null; preferLocal = false
   selectedStages.length = selectedProfiles.length = selectedLocations.length = hostSourceQueries.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
 })
 
@@ -289,7 +285,6 @@ test('ordinary existing-issue chat retains automatic placement and its selected 
 test('a new thread without an Agent is refused with agentRequired; the chat\'s own model is never a default', async () => {
   // Decision 2026-11-17-1800 (superseding 2026-11-15-1630's 「跟随主线程」): every dispatch names its Agent.
   requestSource = { ...cloudTaskSource(), issueId: null, payload: {} }
-  followedModel = { harness: 'codex', model }
   assert.deepEqual(await dispatchRun(owner, { issueId, repo: 'owner/repository', requestKey: 'cloud-form-call' }, undefined, botId, undefined, sourceEventId),
     { error: 'agentRequired', issueId })
   assert.equal(queued.size, 0)

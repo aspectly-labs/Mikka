@@ -32,7 +32,7 @@ export function createReadBatch(registry: () => DesktopActions) {
           if (result && typeof result === 'object' && 'error' in result && result.error === 'authRequired') throw new ActionFailureError('authRequired')
           return { ok: true, result }
         } catch (error) {
-          try { actionErrors.publish(error) } catch { /* diagnostics cannot change the reader's result */ }
+          try { actionErrors.publish(error) } catch { /* boundary-fallback: diagnostics_channel subscriber errors must not alter the RPC reader result */ }
           if (error instanceof ActionFailureError) {
             if (error.code === 'authRequired') authFailure ??= error
             return { ok: false, status: error.code === 'authRequired' ? 401 : 400, error: { code: error.code } }

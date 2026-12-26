@@ -7,7 +7,7 @@ import type { SuggestionAction, SuggestionSource } from '@/lib/db/schema'
 // chips, so the briefing carries no prose and follows the person's language.
 
 /** How many suggestions a briefing names. */
-export const HIGHLIGHT_LIMIT = 3
+const HIGHLIGHT_LIMIT = 3
 /** A daily briefing covers what arrived in this window before it. */
 export const BRIEFING_WINDOW_MS = 24 * 60 * 60 * 1000
 
@@ -28,7 +28,7 @@ export function briefingContent(items: readonly BriefingItem[], highlights: read
 // HIGHLIGHT_LIMIT are named, the ones the model is surest of first.
 
 /** Most items one request judges; a transport bound, not a ranking. */
-export const HIGHLIGHT_CANDIDATES = 40
+const HIGHLIGHT_CANDIDATES = 40
 
 export function briefingCandidates<T extends BriefingItem>(items: readonly T[]): T[] {
   return [...items].sort((a, b) => b.occurredAt.getTime() - a.occurredAt.getTime()).slice(0, HIGHLIGHT_CANDIDATES)

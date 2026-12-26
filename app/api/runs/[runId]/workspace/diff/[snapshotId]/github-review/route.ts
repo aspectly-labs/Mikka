@@ -25,7 +25,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string; snapsho
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => reviewGet(request, { params: Promise.resolve(params) }),
+  reviewGet,
 )
 
 export const POST = defineRoute<'session', 'pat-scoped', { runId: string; snapshotId: string }>(
@@ -35,5 +35,5 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string; snapsh
     workspace: 'pat-scoped',
     write: true,
   },
-  ({ request, params }) => reviewPost(request, { params: Promise.resolve(params) }),
+  reviewPost,
 )

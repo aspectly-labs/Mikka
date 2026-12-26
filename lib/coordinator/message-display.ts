@@ -8,7 +8,7 @@ const lineSchema = z.object({
   message: z.string().max(32000).optional(),
 })
 /** Host-owned presentation, separate from the execution/model body. */
-export const messageDisplaySchema = z.discriminatedUnion('kind', [
+const messageDisplaySchema = z.discriminatedUnion('kind', [
   z.object({ version: z.literal(1), kind: z.literal('person'), text: z.string() }),
   z.object({ version: z.literal(1), kind: z.literal('welcome') }),
   z.object({ version: z.literal(1), kind: z.literal('hidden') }),

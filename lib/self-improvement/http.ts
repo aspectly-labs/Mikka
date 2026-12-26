@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { commandSchema, ImprovementError } from './contract'
 import type { createImprovementStore } from './store'
@@ -32,19 +33,11 @@ export async function handleImprovement(store: ReturnType<typeof createImproveme
     }
     if (request.headers.get('origin') !== new URL(request.url).origin) return respond({ error: 'originRejected' }, 403)
     // Bound bytes before JSON parsing, even for chunked requests.
-    const reader = request.body?.getReader()
-    if (!reader) return respond({ error: 'invalid' }, 422)
-    const chunks: Uint8Array[] = []
-    let size = 0
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      size += chunk.value.byteLength
-      if (size > 16384) { await reader.cancel(); return respond({ error: 'bodyTooLarge' }, 413) }
-      chunks.push(chunk.value)
-    }
+    if (!request.body) return respond({ error: 'invalid' }, 422)
+    const bytes = await boundedBytes(request.body, 16_384)
+    if (!bytes) return respond({ error: 'bodyTooLarge' }, 413)
     let body: unknown
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { return respond({ error: 'invalid' }, 422) }
+    try { body = JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) } catch { return respond({ error: 'invalid' }, 422) }
     const parsed = commandSchema.safeParse(body)
     if (!parsed.success) return respond({ error: 'invalid' }, 422)
     const command = parsed.data

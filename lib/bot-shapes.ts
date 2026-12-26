@@ -81,9 +81,9 @@ export function botLookHex(look: BotLook): string | undefined {
 }
 export type BotLookColor = keyof typeof BOT_LOOK_COLORS
 export const BOT_HATS = ['beret', 'beanie', 'party', 'crown'] as const
-export type BotHat = (typeof BOT_HATS)[number]
+type BotHat = (typeof BOT_HATS)[number]
 export const BOT_GLASSES = ['round', 'square', 'shades'] as const
-export type BotGlasses = (typeof BOT_GLASSES)[number]
+type BotGlasses = (typeof BOT_GLASSES)[number]
 
 const LOOK_PREFIX = 'look:'
 const has = <T extends string>(options: readonly T[], value: string | undefined): value is T => (options as readonly string[]).includes(value ?? '')

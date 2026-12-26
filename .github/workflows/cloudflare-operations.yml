@@ -9,13 +9,13 @@ on:
       operation:
         description: Existing Cloudflare operator capability
         type: choice
-        options: [operator-identity, capture-retention, eve-world-resources, github-webhook-prepare, cloudflare-billing-evidence, container-identity-metadata, private-source-download, vercel-project-billing, vercel-workflow-inventory, marketing-cloudflare-release, observe-cloudflare-runtime, runtime-native-alert, product-task-canary, production-daemon-qualification, hosted-ui-ci-workers, open-artifact-host]
+        options: [operator-identity, capture-retention, eve-world-resources, github-webhook-prepare, cloudflare-billing-evidence, container-identity-metadata, private-source-download, vercel-project-billing, vercel-workflow-inventory, marketing-cloudflare-release, observe-cloudflare-runtime, runtime-native-alert, product-task-canary, production-daemon-qualification, hosted-ui-ci-workers, open-artifact-host, cloudflare-rate-limit, posthog-native-alerts]
         default: operator-identity
         required: true
       action:
         description: Action validated by the selected private operator
         type: choice
-        options: [verify, inspect, enable, disable, remove, authorize, prepare, read, deliver, release, rollback, inspect-legacy, release-legacy, rollback-legacy, cleanup-legacy, run, deploy, deploy-hosted-ui-ci, provision]
+        options: [verify, inspect, enable, disable, remove, authorize, prepare, read, deliver, release, rollback, inspect-legacy, release-legacy, rollback-legacy, cleanup-legacy, run, deploy, deploy-hosted-ui-ci, provision, dry-run, apply]
         default: verify
         required: true
       target:
@@ -89,6 +89,10 @@ on:
         description: Original public qualification receipt artifact
         type: string
         required: false
+      reconcile_apply:
+        description: Explicit opt-in required for native reconciler apply (dry-run by default)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -128,6 +132,7 @@ jobs:
       MIKKA_OPERATIONS_CI_RUN_ID: ${{ inputs.qualification_run }}
       MIKKA_OPERATIONS_CI_RUN_ATTEMPT: ${{ inputs.qualification_attempt }}
       MIKKA_OPERATIONS_CI_ARTIFACT_ID: ${{ inputs.qualification_artifact }}
+      MIKKA_RECONCILE_APPLY: ${{ inputs.reconcile_apply }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:

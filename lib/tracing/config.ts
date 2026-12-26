@@ -8,7 +8,7 @@ import { deploymentStage } from '../deployment-stage.mjs'
 
 export const SERVICE_NAME = 'mikka-web'
 /** Share of request traces kept when MIKKA_TRACE_SAMPLE_RATE is unset. */
-export const DEFAULT_SAMPLE_RATE = 0.1
+const DEFAULT_SAMPLE_RATE = 0.1
 
 export type TraceEnvironment = 'production' | 'preview' | 'dev'
 type Env = Readonly<Record<string, string | undefined>>

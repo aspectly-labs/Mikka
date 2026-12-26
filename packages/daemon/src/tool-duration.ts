@@ -8,7 +8,7 @@ const TOOL_KINDS = new Map<string, string>([
   ['grep', 'search'], ['glob', 'search'], ['search', 'search'], ['find', 'search'], ['websearch', 'search'], ['web_search', 'search'],
   ['edit', 'edit'], ['write', 'edit'], ['apply_patch', 'edit'], ['str_replace', 'edit'], ['multiedit', 'edit'], ['notebookedit', 'edit'],
 ])
-export const toolKind = (name: string | undefined) => TOOL_KINDS.get(String(name ?? '').toLowerCase()) ?? 'other'
+const toolKind = (name: string | undefined) => TOOL_KINDS.get(String(name ?? '').toLowerCase()) ?? 'other'
 
 /** Per-session monotonic timings, before outbox batching/retries. Missing starts stay unknown.
  * Also stamps the structured fields (#2937): `toolKind` on input chunks, `toolName`+`toolKind` on outputs. */

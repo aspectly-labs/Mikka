@@ -9,14 +9,14 @@ const authorized = disposableDatabase()
 if (url && !authorized) throw new Error('Visibility DB tests require a loopback *_e2e database')
 if (process.env.REQUIRE_DB === '1' && !authorized) throw new Error('Visibility database tests cannot skip in required CI')
 
-test('reading only the asked-about tasks\' team links gives exactly the full read\'s visibility', { skip: !authorized }, async () => {
+test('bounded task reads retain the full predicate and exact team link checks', { skip: !authorized }, async () => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: url, max: 2 })
   const { and, inArray } = await import('drizzle-orm')
   const { db } = await import('../lib/db')
   const { issues } = await import('../lib/db/schema')
   const { issueVisibility } = await import('../lib/issue-visibility')
-  const { issueTeamScope } = await import('../lib/issue-team-access')
+  const { permittedTeamIssueIds } = await import('../lib/issue-team-access')
   const { issueForUser } = await import('../lib/issue-access')
   const { issuesForUser } = await import('../lib/issues-for-user')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
@@ -63,8 +63,11 @@ test('reading only the asked-about tasks\' team links gives exactly the full rea
     const runIssue = new Map<string, string | null>([[runs.shared, issue.shared], [runs.personal, issue.personal], [runs.unlinked, issue.unlinked], [runs.foreign, issue.foreign], [runs.none, null]])
     const allIssues: string[] = Object.values(issue)
     const subsets: string[][] = [allIssues, ...allIssues.map(id => [id]), [issue.shared, issue.foreign], [issue.personal, issue.unlinked, issue.secondTeam]]
-    const visibleWith = async (user: string, ids: string[], narrow: boolean) => (await db.select({ id: issues.id }).from(issues)
-      .where(and(inArray(issues.id, ids), (await issueVisibility(user, false, undefined, db, narrow ? { onlyIssueIds: ids } : {})).predicate))).map(row => row.id).sort()
+    const visibleWith = async (user: string, ids: string[], narrow: boolean) => {
+      if (narrow) return [...(await issuesForUser(user, ids, false, db, { withoutBody: true })).keys()].sort()
+      const { predicate } = await issueVisibility(user)
+      return (await db.select({ id: issues.id }).from(issues).where(and(inArray(issues.id, ids), predicate))).map(row => row.id).sort()
+    }
     const checkAll = async (label: string) => {
       for (const user of users) for (const ids of subsets) {
         assert.deepEqual(await visibleWith(user, ids, true), await visibleWith(user, ids, false), `${label}: ${user} sees the same of ${ids.length} tasks`)
@@ -89,7 +92,7 @@ test('reading only the asked-about tasks\' team links gives exactly the full rea
     const pinned = { id: owner, [tokenWorkspace]: workspace,
       [enterprisePrincipal]: { kind: 'pat' as const, tokenId: randomUUID(), workspaceId: workspace } }
     const batch = () => issuesForUser(pinned, [issue.shared, issue.unlinked, issue.personal, issue.foreign], false, db,
-      { withoutBody: true, withTeamLinks: false })
+      { withoutBody: true })
     assert.deepEqual([...await batch()].map(([id]) => id).sort(), [issue.shared, issue.unlinked].sort(), 'pure authorization retains the reader tenant and permits genuinely unlinked tenant tasks')
     try {
       // A historical/foreign Team link cannot replace the persisted task
@@ -110,14 +113,15 @@ test('reading only the asked-about tasks\' team links gives exactly the full rea
     assert.equal((await batch()).has(issue.shared), true, 'another operation sees the restored current link')
     assert.deepEqual(await visibleWith(member, [issue.shared, issue.secondTeam, issue.foreign, issue.personal, issue.unlinked], true), [issue.secondTeam, issue.shared, issue.unlinked].sort(), 'a teammate sees every task in the tenant, including tasks without a Team')
     assert.deepEqual(await visibleWith(member, [issue.foreign], true), [], 'another workspace\'s task stays hidden')
-    assert.deepEqual(await issueTeamScope(member, [], { onlyIssueIds: [] }), [], 'no tasks asked about reads nothing')
-    assert.deepEqual((await issueTeamScope(member, [], { onlyIssueIds: [issue.shared] })).map(link => Object.keys(link).sort()), [['issueId', 'teamId', 'workspaceId']], 'only the columns callers use')
+    assert.deepEqual(await permittedTeamIssueIds(member, []), new Set(), 'no tasks asked about reads nothing')
+    assert.deepEqual(await permittedTeamIssueIds(member, [issue.shared, issue.foreign]), new Set([issue.shared]))
+    assert.deepEqual(await permittedTeamIssueIds(member, [issue.shared.toUpperCase(), issue.foreign.toUpperCase()]), new Set([issue.shared.toUpperCase()]), 'UUID spelling does not change link membership')
 
     await pool.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [workspace, removed])
     assert.deepEqual(await visibleWith(removed, allIssues, true), [], 'a removed member sees nothing at once')
     assert.equal(await issueForUser(removed, issue.shared), null)
     assert.equal((await issuesForUser({ id: removed, [tokenWorkspace]: workspace }, [issue.shared, issue.unlinked], false, db,
-      { withoutBody: true, withTeamLinks: false })).size, 0, 'pure authorization rechecks revoked membership')
+      { withoutBody: true })).size, 0, 'pure authorization rechecks revoked membership')
     await checkAll('after removal')
   } finally {
     await pool.query('delete from agent_runs where "agentId"=$1', [agent])

@@ -1,4 +1,3 @@
-import { composerDisplay, type MessageReference } from './composer-references'
 import { extractLegacyOpenUIText } from './legacy-chat-content'
 
 export type SavedAgentSession = { id: string; title: string; updatedAt: string; preview?: string }
@@ -47,16 +46,6 @@ function clip(text: string, max = 120): string {
 }
 
 /**
- * A sidebar row's last-message line: each typed reference by its name
- * (`label`, as the composer shows it; #2924), then the message as plain text
- * (`chatPreview`). A card that shows no words reads as `card`; no message, as null.
- */
-export function chatRowPreview(text: string | null | undefined, label: (reference: MessageReference) => string, card: string): string | null {
-  if (!text?.trim()) return null
-  return chatPreview(composerDisplay(text, label).text) ?? card
-}
-
-/**
  * One line of plain text for the conversation list: the first sentence-sized
  * string in the reply (OpenUI Lang keeps prose in quoted arguments), else
  * plain-text replies as they are, else the person's last message.
@@ -90,7 +79,7 @@ export function chatPreview(text: string): string | null {
   return null
 }
 
-export type SavedAgentTurn = { id: string; prompt: string; completion: string; status: 'pending' | 'complete' | 'failed' | 'stopped'; error: string | null }
+type SavedAgentTurn = { id: string; prompt: string; completion: string; status: 'pending' | 'complete' | 'failed' | 'stopped'; error: string | null }
 /** Optional while clients and servers roll forward independently. The current GET
  * returns the selected owner's title even when it is outside the recent list. */
 export type AgentHistory = { sessions: SavedAgentSession[]; sessionId: string | null; selectedSession?: { id: string; title: string } | null; turns: SavedAgentTurn[] }

@@ -52,9 +52,11 @@ test('thrown errors log status 500 with the error name only and rethrow', async 
   assert.ok(!lines.some(item => item.line.includes('leaked')))
 })
 
-test('generates a request id when x-vercel-id is missing or malformed', () => {
+test('generates a request id when x-vercel-id is missing or malformed and prefers valid x-request-id', () => {
   assert.match(requestIdFor(new Request('https://x.test/')), /^[0-9a-f-]{36}$/)
   assert.match(requestIdFor(new Request('https://x.test/', { headers: { 'x-vercel-id': 'bad value\n' } })), /^[0-9a-f-]{36}$/)
+  assert.equal(requestIdFor(new Request('https://x.test/', { headers: { 'x-request-id': 'req_abc-123:1', 'x-vercel-id': 'iad1::old' } })), 'req_abc-123:1')
+  assert.equal(requestIdFor(new Request('https://x.test/', { headers: { 'x-request-id': 'bad space!', 'x-vercel-id': 'iad1::ok' } })), 'iad1::ok')
 })
 
 test('a failing sink never breaks the request', async () => {

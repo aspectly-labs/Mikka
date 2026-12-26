@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { mergeChat } from './chat-poll'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { measured, readMetrics } from '../../tests/helpers/read-metrics'
 import { persistentReadData } from '../swr/cache-policy'
 import type { ChatView } from '@/tests/support/legacy-coordinator-store'
@@ -19,6 +20,7 @@ try {
 } catch { /* no eligible disposable CI database */ }
 if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=1 requires the matching Actions loopback mikka_e2e database')
 const dbTest = databaseUrl ? test : test.skip
+if (databaseUrl) await ownLiveRuntime(test)
 
 // Keep cold loading of the application graph outside these cases' 30-second
 // database deadline. A timed-out parent runs cleanup while its nested cases

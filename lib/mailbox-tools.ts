@@ -1,8 +1,6 @@
 export { MAILBOX_INSTRUCTIONS, personalMailboxInstructions } from './personal-mailbox-instructions'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
-import { MailboxError } from './mailbox-error'
-import type { MailboxActor, SessionMailbox } from './session-mailbox'
 export { mailboxSend, mailboxAck } from '@mikka/protocol/mailbox'
 import { mailboxSend, mailboxAck, mailboxInputs } from '@mikka/protocol/mailbox'
 
@@ -22,17 +20,4 @@ export function personalMailboxTools(enabled: boolean, call: (request: MailboxTo
     mailbox_ack: tool({ description: 'Acknowledge incoming envelopes you handled; retries are harmless.', inputSchema: mailboxInputs.mailbox_ack, execute: input => call({ ...input, action: 'ack' }) }),
     mailbox_sent: tool({ description: 'Inspect recent outgoing delivery, acknowledgement and failure states; these are not execution or approval.', inputSchema: mailboxInputs.mailbox_sent, execute: () => call({ action: 'sent' }) }),
   }
-}
-export function mailboxTools(store: SessionMailbox, actor: MailboxActor) {
-  return personalMailboxTools(true, async request => {
-    try {
-      switch (request.action) {
-        case 'recipients': return await store.recipients(actor)
-        case 'send': return await store.send(actor, request)
-        case 'inbox': return await store.inbox(actor)
-        case 'ack': return await store.ack(actor, request.ids)
-        case 'sent': return await store.sent(actor)
-      }
-    } catch (error) { if (error instanceof MailboxError) return { error: error.message }; throw error }
-  })
 }

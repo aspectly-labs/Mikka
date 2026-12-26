@@ -1,11 +1,11 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, withDatabaseTransaction } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
-import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
+import { activeTaskWorkspaces, allActiveMembers, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { workspaceDb } from '@/lib/workspace-db'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { assertWorkVisibilityChange } from '@/lib/settings/work-creation'
@@ -21,15 +21,6 @@ const columns = sql`kind,id,"workspaceId","ownerId",visibility,revision,"parentK
 export function botChatResourceId(ownerId: string, botId: string | null): string {
   const hex = createHash('sha256').update(`${ownerId}:${botId ?? 'coordinator'}`).digest('hex').slice(0, 32)
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
-export function resourceAncestry(reference: ResourceReference) {
-  return sql`with recursive ancestry as (
-    select kind,id,"parentKind","parentId",0 as depth,array[kind||':'||id::text] as path,false as cycle
-      from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid
-    union all select p.kind,p.id,p."parentKind",p."parentId",a.depth+1,a.path||(p.kind||':'||p.id::text),(p.kind||':'||p.id::text)=any(a.path)
-      from ancestry a join resource_access_policies p on p.kind=a."parentKind" and p.id=a."parentId" where a.depth<32 and not a.cycle
-  )`
 }
 
 /** The caller has already proved the exact Workspace. All content checks,
@@ -138,9 +129,7 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
     // blanket membership audience, including a confirmed expansion request.
     if (workspace.kind === 'personal' && value.visibility !== 'private') throw new ActionFailureError('validationGeneric')
     const subjects = value.grants.map(grant => grant.subjectId)
-    const active = subjects.length ? await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-      .where(and(eq(workspaceMembers.workspaceId, reference.workspaceId), eq(workspaceMembers.status, 'active'), inArray(workspaceMembers.userId, subjects))) : []
-    if (active.length !== subjects.length) throw new ActionFailureError('workspaceAccessDenied')
+    if (!await allActiveMembers(membership, reference.workspaceId, subjects)) throw new ActionFailureError('workspaceAccessDenied')
     return db.transaction(tx => withDatabaseTransaction(tx, async () => {
       const current = await lockResourceAccess(tx, userId, reference, 'canManageAccess', true)
       if (current.revision !== value.expectedRevision) throw new ActionFailureError('issueOutdated')

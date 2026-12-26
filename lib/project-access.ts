@@ -26,7 +26,7 @@ function projectMembership(reader: ProjectReader, workspaceId: string) {
  * request cache can preserve access after a grant or membership revocation.
  * A selected Workspace is required: omitting it must never enumerate every
  * tenant of a human who belongs to more than one. */
-async function readProjectAccess(reader: ProjectReader, workspaceId: string) {
+export async function readProjectAccess(reader: ProjectReader, workspaceId: string) {
   if (!z.uuid().safeParse(workspaceId).success) return []
   // A pinned token Workspace that disagrees with the caller's selected tenant
   // is an explicit denial, never an empty listing that hides the mismatch.
@@ -49,8 +49,7 @@ export async function accessibleProjectReferences(reader: ProjectReader, workspa
 /** Only the names needed by a selected-workspace picker. Load from the
  * canonical Project table after the current content ACL has selected the IDs. */
 export async function accessibleProjectNames(reader: ProjectReader, workspaceId: string, tx: ProjectTransaction, fileLinkProjectIds?: ReadonlySet<string>) {
-  const references = await accessibleProjectReferences(reader, workspaceId)
-  const ids = references.map(reference => reference.id).filter(id => !fileLinkProjectIds || fileLinkProjectIds.has(id))
+  const ids = (await readProjectAccess(reader, workspaceId)).map(row => row.id).filter(id => !fileLinkProjectIds || fileLinkProjectIds.has(id))
   if (!ids.length) return []
   const query = tx.select({ id: projects.id, name: projects.name }).from(projects)
     .where(and(

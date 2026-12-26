@@ -5,7 +5,7 @@ import { factoryBinding } from './dispatch'
 import { maskFactoryNote } from './note-mask'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import type { Masker } from '@/lib/secrets/mask'
-import { publicFactoryStage, readFactoryFlow, type FactoryFlowView } from './public-flow'
+import { factoryWorkStatus, publicFactoryStage, readFactoryFlow, type FactoryCompletion, type FactoryFlowView } from './public-flow'
 import type { createFactoryStore, FactoryAttempt, FactoryCandidate, FactoryTask } from './store'
 
 const HISTORY_LIMIT = 20
@@ -21,16 +21,18 @@ export interface FactoryPublicTaskSummary {
   revision: number
   stage: FactoryFlowView['stage']
   needsYou?: FactoryFlowView['needsYou']
-  completion?: FactoryFlowView['completion']
+  completion?: FactoryCompletion
+  workStatus: FactoryFlowView['workStatus']
   binding: FactoryBinding
   reason: string
   candidateRunId: string | null
   candidateSha: string | null
 }
 
-export function publicFactoryTaskSummary(task: FactoryTask, state: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
+export function publicFactoryTaskSummary(task: FactoryTask, state: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'> & Partial<Pick<FactoryFlowView, 'workStatus'>>,
   candidate: { candidateRunId: string | null; candidateSha: string | null }, mask?: Masker): FactoryPublicTaskSummary {
-  return { version: 2, id: task.id, issueId: task.issueId, botId: task.botId, revision: task.revision, ...state,
+  const workStatus = state.workStatus ?? factoryWorkStatus(task, state)
+  return { version: 2, id: task.id, issueId: task.issueId, botId: task.botId, revision: task.revision, ...state, workStatus,
     binding: factoryBinding(task), reason: text(task.reason, 4000, mask), candidateRunId: candidate.candidateRunId, candidateSha: candidate.candidateSha }
 }
 

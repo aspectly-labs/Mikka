@@ -17,6 +17,9 @@ export async function getLinkPreview(url: string): Promise<LinkPreview | null> {
 export async function getLinkPreviews(urls: readonly string[]): Promise<Record<string, LinkPreview | null>> {
   await requireUser()
   const unique = [...new Set(urls)].filter(url => typeof url === 'string' && url.length <= LINK_PREVIEW_MAX_URL_LENGTH).slice(0, LINK_PREVIEWS_PER_REQUEST)
-  const results = await Promise.all(unique.map(url => linkPreview(url).catch(() => null)))
+  const results = await Promise.all(unique.map(url => linkPreview(url).catch(() => {
+    // boundary-fallback: isolate per-URL external preview fetch failures so one unreachable link does not fail the batch
+    return null
+  })))
   return Object.fromEntries(unique.map((url, index) => [url, results[index]]))
 }

@@ -1,4 +1,4 @@
-import type { RunChainQueryable } from './run-chain'
+import type { ThreadQueryable as RunChainQueryable } from './threads/read'
 import { threadProfile } from './issue-threads'
 import type { SubagentFacts } from './subagent-card'
 

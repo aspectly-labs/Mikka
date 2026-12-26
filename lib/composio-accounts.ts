@@ -185,13 +185,10 @@ export const slackUserId = (value: unknown) => typeof value === 'string' && /^[U
  */
 export function safeReturnPath(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 512 || !value.startsWith('/') || value.startsWith('//') || value.includes('\\') || [...value].some(char => char.charCodeAt(0) < 0x20)) return null
-  let url: URL
-  try { url = new URL(value, 'https://mikka.invalid') } catch { return null }
-  if (url.origin !== 'https://mikka.invalid' || /^\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?api(?:\/|$)/.test(url.pathname)) return null
+  const url = URL.parse(value, 'https://mikka.invalid')
+  if (url?.origin !== 'https://mikka.invalid' || /^\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?api(?:\/|$)/.test(url.pathname)) return null
   return `${url.pathname}${url.search}`
 }
-
-
 
 /** Connect and reconnect both go to Composio's hosted connect page, over HTTPS. */
 export function composioConnectRedirect(value: unknown): URL | null {
@@ -204,8 +201,7 @@ export function composioConnectRedirect(value: unknown): URL | null {
   }
 }
 
-
-export const accountAliasSchema = z.string().trim().min(1).max(60)
+const accountAliasSchema = z.string().trim().min(1).max(60)
 
 export const accountUpdateSchema = z.union([
   z.object({ accountId: z.string().trim().min(1).max(255), enabled: z.boolean() }).strict(),

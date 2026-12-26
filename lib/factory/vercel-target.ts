@@ -16,5 +16,3 @@ export const vercelTarget = (c: {
   environment: PublicationEnvironment
 }) => `vercel:${c.teamId}:${c.projectId}:${c.environment}`
 
-export const publicationActionFor = (environment: PublicationEnvironment) =>
-  environment === "production" ? ("deploy_production" as const) : ("deploy_preview" as const)

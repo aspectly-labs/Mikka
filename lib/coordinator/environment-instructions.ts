@@ -4,9 +4,6 @@ import { db } from '@/lib/db'
 import { bots } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { withTaskWorkspace } from '@/lib/task-workspace'
-import { instructionsWithEnvironment } from './prompt-parts'
-
-export { instructionsWithEnvironment }
 
 export interface ScopedBotPromptInstructions {
   environmentId: string | null
@@ -51,9 +48,4 @@ export async function readScopedPromptInstructionsForBot(userId: string, botId: 
 /** Reads only the live Environment's standing instructions for an owned Bot under active workspace membership. */
 export async function readEnvironmentInstructionsForBot(userId: string, botId: string): Promise<string> {
   return (await readScopedPromptInstructionsForBot(userId, botId)).environmentInstructions
-}
-
-/** Appends `<environment_instructions>` for an owned Bot's live Environment under active workspace membership. */
-export async function withEnvironmentInstructions(userId: string, botId: string, instructions: string): Promise<string> {
-  return instructionsWithEnvironment(instructions, await readEnvironmentInstructionsForBot(userId, botId))
 }

@@ -47,7 +47,7 @@ export async function setTaskEnvironment(reader: Reader, raw: z.input<typeof tas
     return db.transaction(async application => {
       await lockResourcesAccess(application, actor, [{ reference: { kind: 'task', id: issueId, workspaceId }, action: 'canSteer' }])
       const [task] = await application.select().from(issues)
-        .where(and(eq(issues.id, issueId), issueVisibilityPredicate(actor, { allowedIds: [], workspaceIds: [workspaceId] }))).for('update')
+        .where(and(eq(issues.id, issueId), issueVisibilityPredicate(actor, [workspaceId]))).for('update')
       if (!task) throw new ActionFailureError('issueNotFound')
       if (task.revision !== revision) throw new ActionFailureError('issueOutdated')
       const previous = current?.environmentId ?? null
@@ -78,7 +78,7 @@ export async function readTaskEnvironments(reader: Reader, raw: z.input<typeof t
   const { workspaceId, issueIds } = parsed.data
   return withTaskWorkspace(reader, workspaceId, async (_workspace, tx) => {
     const visible = await db.select({ id: issues.id }).from(issues)
-      .where(and(inArray(issues.id, [...new Set(issueIds)]), issueVisibilityPredicate(reader.id, { allowedIds: [], workspaceIds: [workspaceId] })))
+      .where(and(inArray(issues.id, [...new Set(issueIds)]), issueVisibilityPredicate(reader.id, [workspaceId])))
     if (!visible.length) return []
     const { rows } = await tx.execute<{ issueId: string; environmentId: string; name: string | null; scope: EnvironmentScope | null; ownerId: string | null }>(sql`
       select t."issueId", t."environmentId", e.name, e.scope, e."ownerId"

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { seedCoordinator } from '../../tests/support/coordinator-bot'
 import type { EveScope } from '../eve/scope'
 
@@ -30,6 +31,7 @@ mock.module(new URL('../eve/server-client.ts', import.meta.url).href, { namedExp
 } })
 
 test('rule completion persists through the real store and wakes Eve, retaining retryability on a delivery error', { skip: !eligible }, async t => {
+  await ownLiveRuntime(t)
   const [{ createRequestDatabaseScope, db, pool }, schema, store, wake, { deliverRunCompletion }, { eq, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('./wake'), import('./run-completion-delivery'), import('drizzle-orm'),
   ])

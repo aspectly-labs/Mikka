@@ -3,7 +3,7 @@ import { writePolicyVersion } from './write-policy'
 import { snapshotDigest } from './write-target'
 
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
-export const sourceSlotSchema = z.object({
+const sourceSlotSchema = z.object({
   version: z.literal(1), eventId: z.uuid(), botId: z.uuid().nullable(),
   sourceDigest: hash, planDigest: hash, batchDigest: hash, slotDigest: hash, hostContextDigest: hash.optional(),
   slotIndex: z.number().int().min(0).max(19), slotCount: z.number().int().min(1).max(20),

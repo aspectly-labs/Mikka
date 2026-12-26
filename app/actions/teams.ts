@@ -125,7 +125,7 @@ export async function listTeamMembers(id: string, tokenWorkspaceId?: string, inc
   // visibility to this Team's entire member set before exposing a total.
   const [visible] = await db.select({ total: count() }).from(issues).where(and(
     sql`${issues.id} = any(${sql.param(taskIds)}::uuid[])`,
-    issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [workspaceId] }),
+    issueVisibilityPredicate(user.id, [workspaceId]),
   ))
   return { ...directory, taskCount: visible.total }
 }

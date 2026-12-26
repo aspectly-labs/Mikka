@@ -5,9 +5,9 @@ import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { agentRuns } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
-import { isRunChainRootSql, readRunChainCheckpoint, type RunChain } from '@/lib/run-chain'
+import { readRunChainCheckpoint, type RunChain } from '@/lib/threads/read'
 import { readOwnedThread } from '@/lib/thread-lifecycle-owner'
-import { threadHistorySql } from '@/lib/threads/history-sql'
+import { isThreadRootSql, threadHistorySql } from '@/lib/threads/history-sql'
 import { readThreadMetadataByRunIds } from '@/lib/threads/runtime-wiring'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { maskDeep } from '@/lib/secrets/mask'
@@ -82,7 +82,7 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
        FROM history WHERE (SELECT count(DISTINCT thread_id) FROM history)<=1
        ORDER BY "createdAt" DESC, id DESC LIMIT 1
      ) latest
-     WHERE root."workspaceId"=$1 AND ${isRunChainRootSql('root')} AND root.kind<>'group_review'
+     WHERE root."workspaceId"=$1 AND ${isThreadRootSql('root')} AND root.kind<>'group_review'
        AND ($2::uuid IS NULL OR root."issueId"=$2)
        AND (($3::text IS NOT NULL AND mikka_resource_acl_allowed('account',$3,$1,'thread',root.id,'canReadContent'))
          OR ($4::text IS NOT NULL AND mikka_resource_acl_allowed($5,$4,$1,'thread',root.id,'canReadContent')))
@@ -107,7 +107,7 @@ export async function listThreads(principal: InteropPrincipal, input: { issueId?
 export interface ThreadAttemptView { runId: string; attempt: number; status: string; summary: string | null; agentText: string; messages: { text: string; createdAt: string }[] }
 
 /** Text an agent streamed, assembled from its AI SDK text deltas. */
-export function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit = AGENT_TEXT_TAIL): string {
+function agentTextFromChunks(chunks: readonly Record<string, unknown>[], limit = AGENT_TEXT_TAIL): string {
   let text = ''
   for (const chunk of chunks) if (chunk.type === 'text-delta' && typeof chunk.delta === 'string') text += chunk.delta
   return text.length > limit ? text.slice(-limit) : text

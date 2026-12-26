@@ -31,13 +31,24 @@ async function ownedRun(runId: string, caller: DeviceCaller): Promise<boolean> {
   return Boolean(row)
 }
 
+async function settleEnvironmentPreparation(caller: DeviceCaller, runId: string, state: 'ready' | 'failed') {
+  if (!caller.scopeDeviceId || !caller.scopeWorkspaceId) return
+  const { finishTaskEnvironmentPreparation } = await import('@/lib/project-resources/cloudflare-environment-snapshot')
+  await finishTaskEnvironmentPreparation(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId }, runId, caller.tokenId, state).catch(() => {
+    // boundary-fallback: auxiliary environment snapshot update in workspacePool must not fail run patch or live fan-out
+    return undefined
+  })
+}
+
 /** `PATCH /v1/runs/:runId`: the run's live state, session and worktree. */
 async function handlePATCH(request: Request, { params }: { params: Promise<{ runId: string }> }) {
   const caller = await authenticateDevice(request)
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { runId } = await params
   if (!await ownedRun(runId, caller)) return RouteResponse.json({ error: 'Unknown run.' }, { status: 404 })
-  const parsed = runPatchSchema.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { return RouteResponse.json({ error: 'Invalid patch.' }, { status: 400 }) }
+  const parsed = runPatchSchema.safeParse(raw)
   if (!parsed.success) return RouteResponse.json({ error: 'Invalid patch.' }, { status: 400 })
   if (parsed.data.observedModel !== undefined && parsed.data.sessionId) {
     // A retried observation never sets session, state or worktree. The claim and
@@ -66,10 +77,7 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
         .where(and(eq(agentRuns.id, runId), goalSessionWriter(caller), isNull(agentRuns.error), inArray(agentRuns.status, [...LIVE_STATES, 'paused', 'failed'])))
         .returning({ id: agentRuns.id })
       if (changed.length) {
-        if (caller.scopeDeviceId && caller.scopeWorkspaceId) {
-          const { finishTaskEnvironmentPreparation } = await import('@/lib/project-resources/cloudflare-environment-snapshot')
-          await finishTaskEnvironmentPreparation(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId }, runId, caller.tokenId, 'failed').catch(() => undefined)
-        }
+        await settleEnvironmentPreparation(caller, runId, 'failed')
         await runListChanged(db, runId); await runChanged(db, runId)
       }
     }
@@ -93,10 +101,7 @@ async function handlePATCH(request: Request, { params }: { params: Promise<{ run
   // Supervisor state transitions use this route. Its periodic device lease
   // heartbeat and streaming chunks have separate writers and send no list key.
   if (changed.length) {
-    if (patch.state === 'running' && patch.worktree && caller.scopeDeviceId && caller.scopeWorkspaceId) {
-      const { finishTaskEnvironmentPreparation } = await import('@/lib/project-resources/cloudflare-environment-snapshot')
-      await finishTaskEnvironmentPreparation(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId }, runId, caller.tokenId, 'ready').catch(() => undefined)
-    }
+    if (patch.state === 'running' && patch.worktree) await settleEnvironmentPreparation(caller, runId, 'ready')
     await runListChanged(db, runId); await runChanged(db, runId)
   }
   return new RouteResponse(null, { status: 204 })

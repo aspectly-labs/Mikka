@@ -23,7 +23,7 @@ export const EVE_FACTORY_CONTRACT_VERSION = 1 as const
 /** Template role ids. `classifier` maps to the Factory's own clarify/routing
  * checks (no model turn is dispatched for clarify); the other three roles are
  * real Eve sessions driven by the adapter. */
-export const EVE_FACTORY_ROLES = ['classifier', 'analyst', 'implementer', 'reviewer'] as const
+const EVE_FACTORY_ROLES = ['classifier', 'analyst', 'implementer', 'reviewer'] as const
 export type EveFactoryRole = (typeof EVE_FACTORY_ROLES)[number]
 
 /** Stage → role. Stages absent from this map are host-owned and never run an
@@ -48,10 +48,8 @@ export type EveFactoryDispatchRole = (typeof EVE_FACTORY_DISPATCH_ROLES)[number]
  * (initial open plus adapter retries). The Factory's own repair budget
  * additionally bounds task-level revision loops. */
 export const EVE_FACTORY_MAX_SESSION_OPENS = 3 as const
-/** A claimed Eve role run's lease; expiry reclaims the run for recovery. */
-export const EVE_FACTORY_SESSION_LEASE_MS = 15 * 60 * 1000
 
-export const EVE_FACTORY_REFUSALS = [
+const EVE_FACTORY_REFUSALS = [
   'eveFactoryProviderUnavailable',
   'eveFactoryReviewerUnavailable',
   'eveFactoryRouteMismatch',
@@ -99,7 +97,7 @@ export type EveFactoryPlan = z.infer<typeof eveFactoryPlanSchema>
 /** The #3081 execution-route receipt restricted to the Eve route. Written
  * here until lib/factory/execution-route.ts lands: identical bytes, one
  * contract, two writers (#3081 dispatch hook writes native routes). */
-export const eveFactoryRouteSchema = z.strictObject({
+const eveFactoryRouteSchema = z.strictObject({
   version: z.literal(1),
   routeId: z.literal('cloud.eve_factory'),
   place: z.literal('cloud'),
@@ -153,9 +151,3 @@ export function isEveFactoryDefinition(definition: unknown): boolean {
  * native worker claim path (claude_code/codex only) can pick the run up, and
  * the persisted executor/provider carry the real route. */
 export const EVE_FACTORY_EXECUTOR = 'eve_factory' as const
-export type EveFactoryWorkerFields = {
-  executor: typeof EVE_FACTORY_EXECUTOR
-  provider: string
-  role: EveFactoryRole
-  eveFactoryVersion: typeof EVE_FACTORY_CONTRACT_VERSION
-}

@@ -1,4 +1,5 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { randomUUID } from 'node:crypto'
 import { SubscriptionRefusal, type SubscriptionUse } from '@mikka/protocol/subscription'
 import { WorkerRefusal } from './subscription-worker-client'
@@ -22,19 +23,8 @@ const reported = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n
 
 async function readBoundedBody(request: Request) {
   if (!request.body || Number(request.headers.get('content-length')) > ENVELOPE_MAX_BYTES) return null
-  const reader = request.body.getReader()
-  const parts: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > ENVELOPE_MAX_BYTES) { await reader.cancel(); return null }
-      parts.push(value)
-    }
-  } finally { reader.releaseLock() }
-  return Buffer.concat(parts).toString('utf8')
+  const bytes = await boundedBytes(request.body, ENVELOPE_MAX_BYTES)
+  return bytes && Buffer.from(bytes).toString('utf8')
 }
 
 function observeChatReceipt() {

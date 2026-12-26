@@ -35,6 +35,12 @@ function objectStorageConfig(area: StorageArea = 'artifacts'): ObjectStorageConf
   return { endpoint: `https://${accountId}.r2.cloudflarestorage.com`, bucket, client: new AwsClient({ accessKeyId, secretAccessKey, service: 's3', region: 'auto' }) }
 }
 
+function requireObjectStorageConfig(area?: StorageArea): ObjectStorageConfig {
+  const config = objectStorageConfig(area)
+  if (!config) throw new Error('Object storage is not configured')
+  return config
+}
+
 /** Where files go: R2, or the database row when no bucket is configured outside production. */
 export function artifactStorage(area: StorageArea = 'artifacts'): 'r2' | 'inline' {
   const stage = deploymentStage() ?? (isProductionEnv() ? 'production' : undefined)
@@ -70,8 +76,7 @@ async function writeObject(config: ObjectStorageConfig, key: string, init: Reque
 }
 
 export async function putArtifactObject(key: string, body: string | Uint8Array<ArrayBuffer>, contentType: string, signal?: AbortSignal): Promise<void> {
-  const config = objectStorageConfig()
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig()
   // Next's fetch adapter can stream a signed Request and lose its implicit
   // body length. R2 rejects that transfer with 411, so carry the byte length.
   const contentLength = typeof body === 'string' ? Buffer.byteLength(body, 'utf8') : body.byteLength
@@ -83,8 +88,7 @@ export async function putArtifactObject(key: string, body: string | Uint8Array<A
 /** A known-length immutable binary upload, without reading the stream for signing or retrying it. */
 export async function putArtifactObjectStream(key: string, body: ReadableStream<Uint8Array<ArrayBuffer>>,
   contentType: string, contentLength: number, sha256: string, signal: AbortSignal, area: StorageArea = 'artifacts'): Promise<void> {
-  const config = objectStorageConfig(area)
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig(area)
   const partSize = Math.max(16 * 1024 * 1024, Math.ceil(contentLength / 10_000))
   if (contentLength > partSize) {
     await putArtifactMultipart(config, key, body, contentType, contentLength, partSize, signal)
@@ -147,17 +151,22 @@ async function putArtifactMultipart(config: ObjectStorageConfig, key: string, bo
     completed = true
   } finally {
     if (!completed) {
-      await writeObject(config, key, { method: 'DELETE', redirect: 'error' }, AbortSignal.timeout(5_000), { uploadId }).catch(() => undefined)
+      await writeObject(config, key, { method: 'DELETE', redirect: 'error' }, AbortSignal.timeout(5_000), { uploadId }).catch(() => {
+        // boundary-fallback: best-effort S3 multipart abort on failure must not mask the original upload error
+        return undefined
+      })
       // A transport error can leave a source pull pending. Do not await its cleanup.
-      void reader.cancel().catch(() => undefined)
+      void reader.cancel().catch(() => {
+        // boundary-fallback: cancelling an errored upload source stream can reject during failure cleanup
+        return undefined
+      })
     }
     reader.releaseLock()
   }
 }
 
 export async function getArtifactObject(key: string): Promise<string> {
-  const config = objectStorageConfig()
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig()
   const response = await config.client.fetch(objectUrl(config, key), { redirect: 'error' })
   if (!response.ok) throw new Error(`Object storage get failed: ${response.status}`)
   return response.text()
@@ -165,8 +174,7 @@ export async function getArtifactObject(key: string): Promise<string> {
 
 /** Stream an existing immutable object without buffering a recording in the server. */
 export async function getArtifactObjectStream(key: string, signal: AbortSignal, area: StorageArea = 'artifacts', etag?: string): Promise<ReadableStream<Uint8Array>> {
-  const config = objectStorageConfig(area)
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig(area)
   const response = await config.client.fetch(objectUrl(config, key), {
     signal, redirect: 'error', ...(etag ? { headers: { 'if-match': etag } } : {}),
   })
@@ -194,8 +202,7 @@ export interface ArtifactObjectHead {
 
 /** An object's own metadata, without downloading it; null when the key holds nothing. */
 export async function headArtifactObject(key: string): Promise<ArtifactObjectHead | null> {
-  const config = objectStorageConfig()
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig()
   const response = await config.client.fetch(objectUrl(config, key), { method: 'HEAD', redirect: 'error' })
   if (response.status === 404) return null
   if (!response.ok) throw new ObjectStorageReadError(response.status)
@@ -206,8 +213,7 @@ export async function headArtifactObject(key: string): Promise<ArtifactObjectHea
 
 /** Copy the exact object observed by HEAD, even if the upload capability is replayed. */
 export async function copyArtifactObject(sourceKey: string, destKey: string, contentType: string, etag: string, signal: AbortSignal): Promise<string> {
-  const config = objectStorageConfig()
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig()
   const source = [config.bucket, ...sourceKey.split('/')].map(encodeURIComponent).join('/')
   const response = await writeObject(config, destKey, {
     method: 'PUT', redirect: 'error', headers: {
@@ -232,8 +238,7 @@ export async function copyArtifactObject(sourceKey: string, destKey: string, con
  * that grew after its metadata was read still cannot be loaded whole.
  */
 export async function getArtifactObjectBytes(key: string, maxBytes?: number): Promise<Uint8Array<ArrayBuffer>> {
-  const config = objectStorageConfig()
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig()
   const response = await config.client.fetch(objectUrl(config, key), {
     redirect: 'error', ...(maxBytes === undefined ? {} : { headers: { range: `bytes=0-${maxBytes}` } }),
   })
@@ -244,8 +249,7 @@ export async function getArtifactObjectBytes(key: string, maxBytes?: number): Pr
 }
 
 export async function deleteArtifactObject(key: string, signal?: AbortSignal, area: StorageArea = 'artifacts'): Promise<void> {
-  const config = objectStorageConfig(area)
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig(area)
   const response = await writeObject(config, key, { method: 'DELETE', redirect: 'error' }, signal)
   if (!response.ok && response.status !== 404) throw new Error(`Object storage delete failed: ${response.status}`)
 }
@@ -261,8 +265,7 @@ export async function deleteArtifactObject(key: string, signal?: AbortSignal, ar
  * `X-Amz-SignedHeaders`, which R2 and S3 both verify.
  */
 export async function presignArtifactPut(key: string, contentType: string, seconds: number, contentLength: number): Promise<{ url: string; headers: Record<string, string> }> {
-  const config = objectStorageConfig()
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig()
   const url = new URL(objectUrl(config, key))
   url.searchParams.set('X-Amz-Expires', String(seconds))
   const headers = { 'content-type': contentType, 'content-length': String(contentLength) }
@@ -272,8 +275,7 @@ export async function presignArtifactPut(key: string, contentType: string, secon
 
 /** Short-lived private download; large originals bypass the function response-body limit. */
 export async function presignArtifactGet(key: string, contentType: string, disposition: string, seconds = 60): Promise<string> {
-  const config = objectStorageConfig()
-  if (!config) throw new Error('Object storage is not configured')
+  const config = requireObjectStorageConfig()
   const url = new URL(objectUrl(config, key))
   url.searchParams.set('X-Amz-Expires', String(seconds))
   url.searchParams.set('response-content-type', contentType)

@@ -18,5 +18,5 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>(
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => reviewGet(request, { params: Promise.resolve(params) }),
+  reviewGet,
 )

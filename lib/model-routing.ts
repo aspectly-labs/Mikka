@@ -2,27 +2,22 @@
  * takes the model someone names or the dispatching chat's own. What remains
  * is read by runs frozen before then, and the model effort catalogue. */
 import type { OrderHarness } from './model-order-plan'
-import {
-  CATALOG_MODEL_TIERS,
-  catalogModelTier,
-  catalogSupportedModelEfforts,
-} from './model-catalog-metadata'
+import { catalogModelTier, catalogSupportedModelEfforts } from './model-catalog-metadata'
 
 export const MODEL_ROUTING_TIERS = ['light', 'standard', 'strongest'] as const
 /** Version-1 snapshots only: frozen runs from before the tier judgement. */
 export const MODEL_ROUTING_DIFFICULTIES = ['easy', 'medium', 'hard'] as const
 export const MODEL_ROUTING_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 export const MODEL_SERVICE_TIERS = ['standard', 'fast', 'ultrafast'] as const
-export const MODEL_SPEED_MODES = ['fast', 'ultrafast'] as const
+const MODEL_SPEED_MODES = ['fast', 'ultrafast'] as const
 /** difficulty_fit keeps its frozen ID: in version 2 it means "fits the judged tier". */
 export const MODEL_ROUTING_REASONS = ['difficulty_fit', 'list_order', 'low_confidence', 'decision_unavailable', 'invalid_answer', 'no_selection', 'escalated'] as const
 export type ModelRoutingTier = typeof MODEL_ROUTING_TIERS[number]
-export type ModelRoutingDifficulty = typeof MODEL_ROUTING_DIFFICULTIES[number]
+type ModelRoutingDifficulty = typeof MODEL_ROUTING_DIFFICULTIES[number]
 export type ModelRoutingEffort = typeof MODEL_ROUTING_EFFORTS[number]
 export type ModelServiceTier = typeof MODEL_SERVICE_TIERS[number]
 export type ModelSpeedMode = typeof MODEL_SPEED_MODES[number]
-export type RoutingReason = typeof MODEL_ROUTING_REASONS[number]
-export type ModelRoutingReason = RoutingReason
+type RoutingReason = typeof MODEL_ROUTING_REASONS[number]
 
 interface FrozenRoutingFields {
   model: string
@@ -33,14 +28,13 @@ interface FrozenRoutingFields {
   previousModel?: string
 }
 /** Historical: frozen by the earlier difficulty question. Read, never written. */
-export interface ModelRoutingSnapshotV1 extends FrozenRoutingFields { version: 1; difficulty: ModelRoutingDifficulty | 'unknown' }
+interface ModelRoutingSnapshotV1 extends FrozenRoutingFields { version: 1; difficulty: ModelRoutingDifficulty | 'unknown' }
 /** Frozen with the run. `required` is the judged model tier; an unavailable
  * or uncertain Decision records 'unknown', never an invented tier. */
 export interface ModelRoutingSnapshot extends FrozenRoutingFields { version: 2; required: ModelRoutingTier | 'unknown' }
 export type FrozenModelRoutingSnapshot = ModelRoutingSnapshotV1 | ModelRoutingSnapshot
 
 /** Update exact IDs in `lib/model-catalog-metadata.ts` when models change. Unlisted models stay standard. */
-export const MODEL_TIERS: Readonly<Record<string, ModelRoutingTier>> = CATALOG_MODEL_TIERS
 export function modelTier(model: string): ModelRoutingTier {
   return catalogModelTier(model)
 }

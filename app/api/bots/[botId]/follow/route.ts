@@ -9,7 +9,7 @@ const handle = defineRoute<'session', 'pat-scoped', { botId: string }>(
     workspace: 'pat-scoped',
     write: true,
   },
-  ({ request, params }) => botRoute(request, Promise.resolve(params), async ({ userId, workspaceId, botId }) =>
+  ({ request, params }) => botRoute(request, params, async ({ userId, workspaceId, botId }) =>
     (await import('@/lib/bot-access')).followBot({ userId, workspaceId }, botId, request.method === 'PUT')),
 )
 export const PUT = handle

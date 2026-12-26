@@ -8,7 +8,7 @@ export const MAX_SAVED_VIEWS = 50;
 
 export const savedViewName = z.string().trim().min(1).max(80);
 /** A list's filters as stored: a small object whose shape the list itself checks on read. */
-export const savedViewFilters = z
+const savedViewFilters = z
   .record(z.string().max(64), z.unknown())
   .refine(
     (value) => JSON.stringify(value).length <= 4096,

@@ -15,7 +15,7 @@ import {
   workspaceGitRevertApplyResult, workspaceGitUndoResult, gitStatus as gitStatusSchema, gitHistory as gitHistorySchema,
   type GitBranchState, type GitHistory, type GitStatus, type GitStatusEntry, type GitWorkingFence,
   type WorkspaceGitCheckpointPreviewRequest, type WorkspaceGitCheckpointPreviewResult, type WorkspaceGitCheckpointRestoreRequest,
-  type WorkspaceGitCheckpointRestoreResult, type WorkspaceGitRevertApplyRequest, type WorkspaceGitRevertApplyResult,
+  type WorkspaceGitRevertApplyRequest,
   type WorkspaceGitUndoResult, type GitUndoFile,
 } from '@mikka/protocol/coding-workspace-git'
 import { remoteKey } from '@mikka/protocol/repository'

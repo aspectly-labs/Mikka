@@ -30,7 +30,7 @@ interface RawOwnerBotRow {
   visibility?: string | null
 }
 
-interface RawOwnedBotSettingsRow {
+interface OwnedBotSettings {
   alias: string | null
   environmentId: string | null
   crewTarget: TaskDestination | null
@@ -39,7 +39,6 @@ interface RawOwnedBotSettingsRow {
   runsOn: BotRunsOn | null
   instructions?: string
   effort: ModelRoutingEffort | null
-  coordinator?: boolean | null
 }
 
 interface BotDispatchEnvironmentInput {
@@ -107,26 +106,8 @@ export function projectOwnerBotRow(row: RawOwnerBotRow): {
  * Read-only projection for `readOwnedBotSettings` (`getBotSettings` / `GET|PATCH /api/bots/[botId]`).
  * Returns the actual saved Bot settings.
  */
-export function projectOwnedBotSettings(row: RawOwnedBotSettingsRow): {
-  alias: string | null
-  environmentId: string | null
-  crewTarget: TaskDestination | null
-  defaultAgent: BotDefaultAgent | null
-  defaultProfileId: string | null
-  runsOn: BotRunsOn | null
-  instructions?: string
-  effort: ModelRoutingEffort | null
-} {
-  const projected: {
-    alias: string | null
-    environmentId: string | null
-    crewTarget: TaskDestination | null
-    defaultAgent: BotDefaultAgent | null
-    defaultProfileId: string | null
-    runsOn: BotRunsOn | null
-    instructions?: string
-    effort: ModelRoutingEffort | null
-  } = {
+export function projectOwnedBotSettings(row: OwnedBotSettings & { coordinator?: boolean | null }): OwnedBotSettings {
+  const projected: OwnedBotSettings = {
     alias: row.alias ?? null,
     environmentId: row.environmentId ?? null,
     crewTarget: row.crewTarget ?? null,
@@ -162,10 +143,12 @@ export function projectWorkspaceBotRow(row: RawWorkspaceBotRow): {
   name: string
   color: string
   shape: string
+  /** Null while the bot awaits takeover after its owner deleted their account. */
   ownerId: string | null
   ownerName: string | null
   model: WorkspaceBotModel | null
   repository: string | null
+  /** 空闲 when no thread is unfinished, else 运行中 · N 个线程. */
   status: 'idle' | 'running'
   runningThreads: number
 } {

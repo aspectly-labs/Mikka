@@ -895,7 +895,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
       // No continuation/retry link: a missing Factory fence would let A pass
       // the independent latest-Run check and incorrectly accept this context.
-      const { readRunChain } = await import('../run-chain')
+      const { readRunChain } = await import('../threads/read')
       assert.equal((await readRunChain(pool, owner, a.runId))?.latestRunId, a.runId)
       assert.equal((await resolve(a)).identity.bindingId, resolved.identity.bindingId)
       assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE id=ANY($1::uuid[]) AND status=\'running\' AND "stopRequestedAt" IS NULL', [[a.runId, b.runId]])).rowCount, 2)

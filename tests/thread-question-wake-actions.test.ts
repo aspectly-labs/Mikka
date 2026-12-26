@@ -129,7 +129,6 @@ before(async () => {
     setOwnedDeviceEnabled: () => assert.fail('no device scheduling change'),
   })
   stub('../lib/device-management.ts', { enqueueDeviceCommand: () => assert.fail('no device command') })
-  stub('../lib/ssh.ts', { listSshHosts: () => [] })
   stub('../lib/coordinator/store.ts', { citationSources: () => ({}) })
   stub('../lib/agent-runs.ts', { requestRunStop: () => assert.fail('no run stop') })
   stub('../lib/thread-continue.ts', { sendThreadMessage: async (...args: unknown[]) => { ordinary.push(args); return { runId: CHILD, continued: false } } })
@@ -140,7 +139,7 @@ before(async () => {
     // #1236: the thread actions read the state together with its next answer deadline.
     readThreadQuestionState: async () => ({ states: questionStates(), deadline: null }),
   })
-  stub('../lib/run-chain.ts', { listIssueRunChains: async () => [fixtureChain()], readRunChain: async () => fixtureChain(), readRunChainCheckpoint: () => assert.fail('checkpoint reads outside wake fixture') })
+  stub('../lib/threads/read.ts', { listIssueRunChains: async () => [fixtureChain()], readRunChain: async () => fixtureChain(), readRunChainCheckpoint: () => assert.fail('checkpoint reads outside wake fixture') })
   stub('../lib/run-quota-view.ts', { threadQuotaView: async () => null, threadModelFallbackState: async () => null })
   stub('../lib/factory/questions/wake.ts', {
     questionWakeFailure: async (...args: unknown[]) => { reads.push(args); return wakeFailure },

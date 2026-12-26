@@ -336,6 +336,17 @@ test('operator admission binds the real OIDC producer before any private credent
   assert.equal(operationsInput({...env, MIKKA_OPERATION:'open-artifact-host', MIKKA_OPERATION_ACTION:'inspect'}).target, 'staging')
   assert.throws(() => operationsInput({...env, MIKKA_OPERATION:'open-artifact-host', MIKKA_OPERATION_ACTION:'remove'}))
   assert.throws(() => operationsInput({...env, MIKKA_OPERATION:'open-artifact-host', MIKKA_OPERATION_ACTION:'inspect', WORLD_ENVIRONMENT:'invalid'}))
+  for (const op of ['cloudflare-rate-limit', 'posthog-native-alerts']) {
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:''}), {operation:op, action:'dry-run'})
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run'}), {operation:op, action:'dry-run'})
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run', MIKKA_RECONCILE_APPLY:'false'}), {operation:op, action:'dry-run'})
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'apply', MIKKA_RECONCILE_APPLY:'true'}), {operation:op, action:'apply'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'apply'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'apply', MIKKA_RECONCILE_APPLY:'false'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run', MIKKA_RECONCILE_APPLY:'true'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'remove'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run', MIKKA_RECONCILE_APPLY:'yes'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+  }
 })
 
 test('the public operator scopes source credentials, keeps provider delivery private and never publishes raw evidence', async () => {
@@ -352,7 +363,10 @@ test('the public operator scopes source credentials, keeps provider delivery pri
   assert.match(workflow, /hosted-ui-ci-workers/)
   assert.match(workflow, /open-artifact-host/)
   const dispatch = createRequire(import.meta.url)('js-yaml').load(workflow).on.workflow_dispatch
-  for (const action of ['deploy', 'deploy-hosted-ui-ci', 'provision']) {
+  for (const op of ['cloudflare-rate-limit', 'posthog-native-alerts']) {
+    assert.ok(dispatch.inputs.operation.options.includes(op), op)
+  }
+  for (const action of ['deploy', 'deploy-hosted-ui-ci', 'provision', 'dry-run', 'apply']) {
     assert.ok(dispatch.inputs.action.options.includes(action), action)
   }
   assert.match(workflow, /permission-contents: read\n\s+permission-actions: read\n\s+permission-issues: read/)

@@ -16,11 +16,11 @@ test('teammate projection is an allowlist; never spread untyped private fields',
   assert.equal(run.report.summary, 'secret-report')
 })
 test('creators and teammates both need an authorized immutable workspace', () => {
-  const { sql, params } = new PgDialect().sqlToQuery(issueVisibilityPredicate('viewer', { allowedIds: ['old-team-link'], workspaceIds: ['tenant'] }))
+  const { sql, params } = new PgDialect().sqlToQuery(issueVisibilityPredicate('viewer', ['tenant']))
   assert.doesNotMatch(sql, /issue_members|userId|not in/)
   assert.match(sql, /workspaceId/)
   assert.match(sql, /mikka_resource_acl_allowed/)
   assert.deepEqual(params, ['bound', 'tenant', 'viewer', 'task', 'canReadContent'])
-  const denied = new PgDialect().sqlToQuery(issueVisibilityPredicate('viewer', { allowedIds: [] }))
+  const denied = new PgDialect().sqlToQuery(issueVisibilityPredicate('viewer', []))
   assert.match(denied.sql, /false/)
 })

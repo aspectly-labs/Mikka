@@ -15,5 +15,5 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>(
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => gitGet(request, { params: Promise.resolve(params) }),
+  gitGet,
 )

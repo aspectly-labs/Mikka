@@ -1,15 +1,13 @@
 import { githubAppManifestRoutes } from '@/lib/github/manifest-runtime'
-import { freshSessionRoute } from '@/lib/fresh-session'
-import { withRequestLog } from '@/lib/request-log'
 import { defineRoute } from '@/lib/primitives/define-route'
 
-const unguardedGET = freshSessionRoute(withRequestLog('/api/github/manifest', githubAppManifestRoutes.GET))
-const unguardedPOST = freshSessionRoute(withRequestLog('/api/github/manifest', githubAppManifestRoutes.POST))
+const spec = { route: '/api/github/manifest', auth: 'public', origin: 'any', workspace: 'none', freshSession: true } as const
+
 export const GET = defineRoute(
-  { auth: 'public', origin: 'any', workspace: 'none' },
-  ({ request }) => unguardedGET(request),
+  spec,
+  ({ request }) => githubAppManifestRoutes.GET(request),
 )
 export const POST = defineRoute(
-  { auth: 'public', origin: 'any', workspace: 'none' },
-  ({ request }) => unguardedPOST(request),
+  spec,
+  ({ request }) => githubAppManifestRoutes.POST(request),
 )

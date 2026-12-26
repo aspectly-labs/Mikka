@@ -5,6 +5,7 @@ import pg from 'pg'
 type Totals = { statements: number; resultBytes: number }
 type SocketCounters = { read: number; written: number }
 const querySockets = new WeakMap<Totals, Map<Socket, number>>()
+const observeStatement = new WeakMap<Totals, (sql: string) => void>()
 const socketIds = new WeakMap<Socket, number>()
 let socketSequence = 0
 const socketCounters = (socket: Socket): SocketCounters => ({ read: socket.bytesRead, written: socket.bytesWritten })
@@ -32,6 +33,12 @@ pg.Client.prototype.query = new Proxy(query, { apply(target, client, args) {
   const totals = active.getStore()
   if (!totals) return Reflect.apply(target, client, args)
   totals.statements++
+  const observe = observeStatement.get(totals)
+  if (observe) {
+    const raw = args[0]
+    const sql = typeof raw === 'string' ? raw : (raw as { text?: unknown } | null)?.text
+    if (typeof sql === 'string') observe(sql)
+  }
   const counts = querySockets.get(totals), socket = client.connection?.stream
   if (counts && socket instanceof Socket) counts.set(socket, (counts.get(socket) ?? 0) + 1)
   const record = (result: pg.QueryResult | pg.QueryResult[]) => {
@@ -48,8 +55,9 @@ pg.Client.prototype.query = new Proxy(query, { apply(target, client, args) {
   return pending instanceof Promise ? pending.then(result => { record(result); return result }) : pending
 } }) as typeof query
 
-export async function measured<T>(work: () => Promise<T>) {
+export async function measured<T>(work: () => Promise<T>, inspectStatement?: (sql: string) => void) {
   const totals: Totals = { statements: 0, resultBytes: 0 }
+  if (inspectStatement) observeStatement.set(totals, inspectStatement)
   const trace = process.env.MIKKA_READ_METRICS_TRACE === '1'
   const caller = trace ? new Error().stack?.split('\n').find(line => line.includes('/tests/') && !line.includes('/helpers/read-metrics.'))?.trim() : undefined
   const before = received(), beforeSent = sent()

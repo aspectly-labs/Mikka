@@ -15,7 +15,11 @@ async function handle(request: Request, {params}: {params:Promise<{runId:string}
   if (!caller) return Response.json({error:'Unauthorized'},{status:401,headers})
   const {runId} = await params
   const schema = z.strictObject({deviceId:z.uuid(),snapshot:signedPolicySnapshotSchema})
-  const input = request.method === 'GET' ? z.strictObject({deviceId:z.uuid()}).safeParse({deviceId:new URL(request.url).searchParams.get('deviceId')}) : schema.safeParse(await request.json().catch(()=>null))
+  let body: unknown
+  if (request.method !== 'GET') {
+    try { body = await request.json() } catch { return Response.json({ error: 'invalidRequest' }, { status: 400, headers }) }
+  }
+  const input = request.method === 'GET' ? z.strictObject({ deviceId: z.uuid() }).safeParse({ deviceId: new URL(request.url).searchParams.get('deviceId') }) : schema.safeParse(body)
   if (!z.uuid().safeParse(runId).success || !input.success || (caller.scopeDeviceId && caller.scopeDeviceId !== input.data.deviceId)) return Response.json({error:'invalidRequest'},{status:400,headers})
   try {
     const snapshot = 'snapshot' in input.data ? signedPolicySnapshotSchema.parse(input.data.snapshot) : undefined

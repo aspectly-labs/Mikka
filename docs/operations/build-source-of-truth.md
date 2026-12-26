@@ -2,27 +2,29 @@
 
 **Current architectural decision (Alex, 2026-11-13): GitHub Actions builds from public Mikka; Cloudflare deploys the verified artifacts.** The repository containing a source file is not necessarily the CI trigger repository, and the CI provider is not the source of truth. This page supersedes conflicting *instructions* in historical notes, but does not rewrite release evidence.
 
-**Native iOS is paused this phase.** GitHub Actions has its build and OTA workflows manually disabled. See the [pause decision](../design/decisions/2026-12-04-1748-archive-native-ios.md).
+**[Native mobile](../design/mobile.md) is archived.** Its build and OTA workflows remain disabled.
+
+The product Web app at `/mikka/` and the Electron renderer share one interface. Develop both in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). See [shared frontend builds](../ui-overlay.md) for the checkout layout and local verification. The marketing site and documentation live separately in `mikka-web`.
 
 ## One supported product architecture
 
 | Responsibility | Owner | Boundary |
 | --- | --- | --- |
-| Product source, Node API, Eve, Task runtime, official Web/Desktop build root | [public Mikka](https://github.com/alexj11324/Mikka) | Official build starts from a pinned public commit |
-| Paid UI source and official slot implementations | private `mikka-hosted-ui` | Checked out **read-only**, by exact approved SHA, into ignored `.hosted-ui/` in the public workspace |
+| Product source, Node API, Eve, Task runtime, official Web/Desktop build root | [public Mikka](https://github.com/aspectly-labs/Mikka) | Official build starts from a pinned public commit |
+| Shared Web and Electron UI | [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend) | Check out the exact reviewed commit in the ignored `.hosted-ui/` directory and install its workspace dependencies separately |
 | CI execution and product compilation | Public Mikka GitHub Actions | Pin source and original successful run, artifact ID and digest; use the existing public runners |
 | Production hosting and image Registry | Cloudflare Workers / Containers | Deploy the verified artifacts through the existing publisher |
 | Company deployment, secrets, staging, cutover and rollback | private `mikka-cloud`, issues #1953 and #1954 | Only the release owner promotes a verified immutable artifact; no private code committed to the public repository |
 
-Public/Fork PRs build the public server and compatibility contracts only. Never supply paid UI checkout credentials, production database URLs, or deployment privileges to arbitrary PR code. The official client is assembled from one public source SHA and one private UI SHA; there is **no second community UI**.
+Public and fork PRs can verify the server and headless shell independently. Never supply production database URLs, secrets or deployment privileges to arbitrary PR code. Official builds pair a Mikka commit with a Mikka-frontend commit.
 
-## Actual migration state versus target
+## Release inputs and build history
 
-The original official release workflow `.github/workflows/web-deploy.yml` used a **public-root** checkout, then obtained `HOSTED_UI_READ_KEY` through a trusted identity and installed the private UI under `.hosted-ui/`. That source boundary was correct.
+The original official release workflow `.github/workflows/web-deploy.yml` used a **public-root** checkout, then obtained `HOSTED_UI_READ_KEY` through a trusted identity and installed the private UI under `.hosted-ui/`. Historical receipts from that workflow still refer to the former private renderer.
 
 The temporary private-UI Cloudflare-native builder is retired. Its old `publication=none` receipts and historical OCI issuer instructions do not authorize a release.
 
-The supported flow is public Mikka GitHub Actions → pinned, read-only private UI checkout when required → immutable Web/API/Eve/Task/World artifacts → the existing private operations publisher → Cloudflare staging and production. Keep the original source pins, customer secret isolation, authenticated Registry digest, database/Workflow recovery and rollback checks. Respect active release windows.
+The supported flow is public Mikka GitHub Actions → pinned Mikka-frontend checkout for Web and API → immutable Web/API/Eve/Task/World artifacts → the existing private operations publisher → Cloudflare staging and production. Keep the original source pins, customer secret isolation, authenticated Registry digest, database/Workflow recovery and rollback checks. Respect active release windows.
 
 Protected API, Eve, Task and Cloud Services publishers use the existing Cloudflare workload identity to request a 15-minute Registry credential from Cloudflare's Containers API immediately before reading or publishing images. Read phases request only pull access; publication requests push and pull. Eve and Task publication replace the earlier pull-only Docker login with this fresh publication credential before pushing the verified image. Credentials stay in the consuming step, outside compiler environments. The compiler does not depend on a copied Registry password stored in GitHub Secrets. The existing Cloudflare identity needs Containers Edit for this API and container deployment.
 
@@ -378,7 +380,7 @@ One reviewed file, private `mikka-cloud`
 | Field | Meaning |
 | --- | --- |
 | `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
-| `mobileProduction` (`false` now) | `true`: when native work resumes, `mobile-next-update.yml` `publish` may write `next` directly. `false`: only `stage` then `promote` are available after resumption. |
+| `mobileProduction` | Historical OTA promotion setting. The archived workflow remains disabled regardless of this value. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
@@ -483,22 +485,22 @@ integrity refusal (manifest, artifact, run or actor).
 
 Desktop (a `desktop-release.yml` dispatch): the dispatcher and re-run actor are
 promoters; the receipt is verified as before (a manual `pipeline:` receipt must
-come from a promoter's `pipeline-promote`); then, after the hosted checkout and
+come from a promoter's `pipeline-promote`); then, after the Mikka-frontend checkout and
 before any Apple credential, `release-checks.mjs run desktop` runs the Desktop
 UI API route contract (`desktop-route-guard`): `pnpm run
 test:desktop-release-guard` from the product checkout being packaged, after
-checking the exact public commit and hosted SHA. The script runs
+checking the exact Mikka and Mikka-frontend commits. The script runs
 `scripts/ui-api-routes.test.mjs` (every API route the official UI requests
 exists on the server with its method) and the renderer request scanner's own
 tests; the Desktop app keeps no client-side route list. It fails unless the TAP
 summary shows at least three tests, all passed, none skipped, todo or
 cancelled, and it passes `MIKKA_REQUIRE_OFFICIAL_UI=1`, which makes the
-contract fail instead of skip without the hosted checkout. Then
+contract fail instead of skip without the frontend checkout. Then
 every listed Desktop check runs. A product commit without that package script
 cannot be released. Desktop never starts by itself from a deployment dispatch
 (`gateway-observe`, `pipeline-promote`).
 
-The retained iOS publishing procedure is under [Mobile OTA while paused](#mobile-ota-while-paused).
+The retained iOS publishing procedure is under [Archived mobile OTA](#archived-mobile-ota).
 
 npm daemon (`publish-daemon.yml`): a main push publishes to the `next` dist-tag
 only. A promoter dispatch with `staged_run` publishes current main to `latest`
@@ -662,9 +664,9 @@ services built at `01a4a7dcd076`, UI overlay `24d3aa2a`). It was not rolled back
 Each must exist and pass, listed in `requiredChecks` where it is a check, with
 evidence linked in the `mikka-cloud` PR that flips the flag:
 
-- the Desktop UI API route contract in release CI with the hosted checkout (now
+- the Desktop UI API route contract in release CI with the Mikka-frontend checkout (now
   mandatory in `desktop-release.yml`);
-- browser end-to-end tests on hosted UI pull requests;
+- browser end-to-end tests on Mikka-frontend pull requests;
 - a smoke test of the signed Desktop build before publication;
 - a Desktop beta channel with staged rollout;
 - the private publisher's own checks that the candidate is still the current
@@ -678,9 +680,9 @@ evidence linked in the `mikka-cloud` PR that flips the flag:
   "production held back" issue naming the run, the check and the recovery
   dispatch, so it is not visible only in a green run's step summary.
 
-### Mobile OTA while paused
+### Archived mobile OTA
 
-**Resumption reference.** These are the three phases of `mobile-next-update.yml` once native work resumes.
+**Historical reference only.** These were the three phases of `mobile-next-update.yml`.
 
 | Phase | Who | Needs | Publishes to |
 | --- | --- | --- | --- |

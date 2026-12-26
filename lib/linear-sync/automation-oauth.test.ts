@@ -24,5 +24,8 @@ test('connecting Linear for automations creates a user-bound PKCE grant with rea
   assert.ok(url.searchParams.get('code_challenge'))
   assert.equal(saveGrant.mock.calls[0].arguments[0].userId, 'owner')
   assert.equal(setCookie.mock.calls[0].arguments[1], url.searchParams.get('state'))
-  assert.equal((await actions.getLinearIntegrationState()).enabled, false)
+  assert.deepEqual(
+    Object.keys(actions).filter(key => key !== 'default' && key !== '__esModule').sort(),
+    ['disconnectLinearAccount', 'startLinearOAuth'],
+  )
 })

@@ -43,11 +43,6 @@ export async function claimSubscriptionUsage(query: Pick<typeof db, 'execute'>, 
   return result.rows.length === 1
 }
 
-export async function linkSubscriptionChatGatewayCall(query: Pick<typeof db, 'execute'>, id: string, generationId: string) {
-  await query.execute(sql`UPDATE hosted_usage SET "generationId"=${generationId}
-    WHERE id=${id} AND "billingSource"='subscription' AND "generationId" IS NULL`)
-}
-
 export async function finishSubscriptionUsage(query: Pick<typeof db, 'execute'>, id: string, receipt: ModelReceipt, complete: boolean) {
   await query.execute(sql`UPDATE hosted_usage SET state=${complete ? 'settled' : 'unknown'},
     "usageMessageId"=${receipt.messageId},"costMicroUsd"=${receipt.cost},"inputTokens"=${receipt.usage?.inputTokens ?? 0},

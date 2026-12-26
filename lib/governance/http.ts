@@ -1,4 +1,5 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { desktopSameOriginRequest } from '@/lib/desktop-auth'
 import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
@@ -28,26 +29,13 @@ class OversizedGovernanceBody extends GovernanceError {
 export async function governanceJson(request: Request, maxBytes = 16384): Promise<unknown> {
   if (Number(request.headers.get('content-length')) > maxBytes) throw new OversizedGovernanceBody()
   if (!request.body) throw new GovernanceError('invalid_request')
-  const reader = request.body.getReader()
-  const parts: Uint8Array[] = []
-  let bytes = 0
   try {
-    for (;;) {
-      const part = await reader.read()
-      if (part.done) break
-      bytes += part.value.byteLength
-      if (bytes > maxBytes) {
-        await reader.cancel()
-        throw new OversizedGovernanceBody()
-      }
-      parts.push(part.value)
-    }
-    return JSON.parse(Buffer.concat(parts).toString('utf8'))
+    const bytes = await boundedBytes(request.body, maxBytes)
+    if (!bytes) throw new OversizedGovernanceBody()
+    return JSON.parse(Buffer.from(bytes).toString('utf8'))
   } catch (cause) {
     if (cause instanceof GovernanceError) throw cause
     throw new GovernanceError('invalid_request', cause)
-  } finally {
-    reader.releaseLock()
   }
 }
 

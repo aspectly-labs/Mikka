@@ -38,9 +38,9 @@ export async function listIssueConnections(id: string) {
  * owner, for copying a whole subtask tree.
  */
 type ConnectionAccess = { issue: Pick<typeof issues.$inferSelect, 'id' | 'userId' | 'workspaceId' | 'ownershipState' | 'scopeVersion' | 'content'>;
-  user: Awaited<ReturnType<typeof requireIssueAccess>>['user']; teamId: string | null }
+  user: Awaited<ReturnType<typeof requireIssueAccess>>['user'] }
 async function issueConnections(id: string, reach: 'linked' | 'all', known?: ConnectionAccess) {
-  const { issue, user, teamId } = known ?? await requireIssueAccessWithoutBody(id, { projection: 'lock' })
+  const { issue, user } = known ?? await requireIssueAccessWithoutBody(id, { projection: 'lock' })
   return withIssueReadTransaction(async tx => {
   const [locked] = await tx.select({ workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, content: issueAttrsContent }).from(issues).where(eq(issues.id, id)).for('share')
   requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
@@ -59,16 +59,11 @@ async function issueConnections(id: string, reach: 'linked' | 'all', known?: Con
   // Only each row's metadata is used: read the body's attrs, never every task's whole body.
   // Reuse the locked task's freshly checked tenant; team links only name rows.
   const rows = await tx.select({ id: issues.id, ownerId: issues.userId, issuedIdentifier: issues.issuedIdentifier, title: issues.title, status: issues.status, priority: issues.priority, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, revision: issues.revision, content: issueAttrsContent, createdAt: issues.createdAt }).from(issues)
-    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [issue.workspaceId!] }))).orderBy(desc(issues.updatedAt))
+    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, [issue.workspaceId!]))).orderBy(desc(issues.updatedAt))
   const live = rows.filter(row => !readIssueMetadata(row.content).deletedAt)
-  // The entry lookup is complete for this one task. Its missing link is only
-  // a same-operation naming fact; larger relation sets need their full read.
-  const knownTeams = reach === 'linked' && !teamId && live.length === 1 && live[0].id === id
-    ? new Map<string, { key: string; number: number }>() : undefined
   // The private whole-owner copy consumes structure only; labels belong to the public linked view.
   const identifiers = reach === 'linked'
-    ? await taskIdentifiers(live.map(row => ({ id: row.id, ownerId: row.ownerId, scope: row.scope,
-      number: readIssueMetadata(row.content).number, issuedIdentifier: row.issuedIdentifier })), tx, knownTeams)
+    ? await taskIdentifiers(live, tx)
     : new Map<string, string | null>()
   return live.map(({ content, issuedIdentifier: _issuedIdentifier, ...row }) => ({ ...row, identifier: identifiers.get(row.id) ?? null, metadata: readIssueMetadata(content) }))
   })

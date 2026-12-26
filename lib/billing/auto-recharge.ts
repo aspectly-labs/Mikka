@@ -23,7 +23,7 @@ export function autoRechargePolicy(row?: Pick<typeof workspaceBilling.$inferSele
 }
 
 import { autoRechargeInputSchema } from './auto-recharge-schema'
-export { autoRechargeInputSchema, type AutoRechargeInput } from './auto-recharge-schema'
+export { autoRechargeInputSchema } from './auto-recharge-schema'
 
 const input = autoRechargeInputSchema
 

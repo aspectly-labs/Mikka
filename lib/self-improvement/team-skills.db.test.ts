@@ -22,7 +22,11 @@ test('team single-MD review, tenant-bound assignment and withdrawal use the exis
     source:'workspace-upload',license:'MIT',format:'single-skill-md-v1',permissions:[],dependencies:[]}
   const registered=await store.register(scope,upload),artifact=registered.artifact
   const directory=await mkdtemp(join(tmpdir(),'mikka-team-skill-'))
-  t.after(async()=>{await rm(directory,{recursive:true,force:true});await pool.end();await(await import('../db')).pool.end();await(await import('../workspace-db')).workspacePool.end()})
+  t.after(async () => {
+    await (await import('../builtin-gateway/runtime')).builtinGateway()?.stop()
+    await rm(directory, { recursive: true, force: true })
+    await Promise.all([pool.end(), (await import('../db')).pool.end(), (await import('../workspace-db')).workspacePool.end()])
+  })
   async function run(userId=member,workspaceId=workspace.id,harness='codex') {
     const botId=await seedBot(pool,workspaceId,userId),issueId=await seedIssue(pool,userId,workspaceId)
     const deviceId=randomUUID(),agentId=randomUUID(),repoId=randomUUID(),id=randomUUID()

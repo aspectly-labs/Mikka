@@ -5,7 +5,7 @@ import { executionAccountUsage, type ExecutionAccountUsage } from './execution-a
 // per bot and their run time. There is no credit meter yet, so no points.
 import { and, eq, inArray, lt, sql } from 'drizzle-orm'
 import { db, pool } from '@/lib/db'
-import { listBotRunRoots } from '@/lib/run-chain'
+import { listBotRunRoots } from '@/lib/threads/read'
 import { agentRuns, bots } from '@/lib/db/schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { requireWorkspace } from '@/lib/workspace-access'

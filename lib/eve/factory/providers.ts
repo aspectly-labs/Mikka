@@ -56,12 +56,11 @@ export function resolveEveFactoryProvider(provider: unknown): EveFactoryProvider
   return descriptor
 }
 
-export const eveFactoryProviderSelectionSchema = z.strictObject({
+const eveFactoryProviderSelectionSchema = z.strictObject({
   provider: z.string().min(1).max(128),
   model: z.string().min(1).max(500).optional(),
   effort: z.string().min(1).max(64).optional(),
 })
-export type EveFactoryProviderSelection = z.infer<typeof eveFactoryProviderSelectionSchema>
 
 /** Validate a caller's provider/model/effort request against the registered
  * descriptor. Returns the descriptor plus effective model/effort. */

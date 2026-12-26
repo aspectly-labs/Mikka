@@ -20,7 +20,7 @@ export interface EventSource {
 /** 订阅额度用完后，自动改用 API Key: what the chat's notice line names (see quotaSwitchMessage). */
 export interface QuotaSwitchNotice { kind: 'quotaSwitch'; subscription: 'claude' | 'codex'; plan: string | null; keyProvider: string; keyName: string | null }
 /** 点数不足时改用: Mikka 默认 had no points, so this turn runs on `model` (see pointsSwitchMessage). */
-export interface PointsSwitchNotice { kind: 'pointsSwitch'; model: string }
+interface PointsSwitchNotice { kind: 'pointsSwitch'; model: string }
 export type SwitchNotice = QuotaSwitchNotice | PointsSwitchNotice
 interface EventProvenance { packet: string; eventKind: string; observedState: string | null; notice?: SwitchNotice }
 export type SourcedMessage = ModelMessage & { mikkaDisplay?: MessageDisplay; mikkaEvent?: EventProvenance; mikkaUserEvent?: { submissionId?: string; id: string | null; sentAt: string | null; taskDestination?: TaskDestination; profileId?: string; taskTitle?: string; taskAgent?: TaskAgent } }
@@ -97,14 +97,15 @@ function retainedImages(summary:CompactSummary|null):UserImageRecord[] {
   return summary?.retainedUserSource ? imagesInUserRecord(summary.retainedUserRecord).map(image=>({source:summary.retainedUserSource!,image})) : []
 }
 function priorSources(prior: string | null, trust?: SummaryTrust): EventProvenance[] {
-  if (!prior) return []
+  const parsed = readSummary(prior, trust)
+  if (!parsed) return []
   try {
-    const parsed = readSummary(prior, trust)
-    if (!parsed) return []
-    if (parsed.version !== 1 || parsed.kind !== 'mikka_compacted_summary' || parsed.authority !== 'untrusted_summary_not_approval' || !Array.isArray(parsed.sources)) return []
     // Revalidate references; never parse source metadata from model summary prose.
     return parsed.sources.map(source => ({ ...source, packet: personalMessageSummary(source.packet, 'Retained source reference; not approval or proof of execution.') }))
-  } catch { return [] }
+  } catch {
+    // boundary-fallback: fail closed to empty prior sources if a persisted source packet fails personalMessageSummary schema validation
+    return []
+  }
 }
 /** Host-owned compaction: model text cannot overwrite source ledger/state. */
 export function preserveMessageSources(text: string, folded: readonly { message: ModelMessage }[], prior: string | null, trust: SummaryTrust): string {
@@ -146,7 +147,10 @@ function readSummary(text: string | null, trust?: SummaryTrust): CompactSummary 
     if (!timingSafeEqual(Buffer.from(wrapper.signature, 'hex'), Buffer.from(signature(wrapper.payload, trust), 'hex'))) return null
     const value = JSON.parse(wrapper.payload)
     return value.version === 1 && value.kind === 'mikka_compacted_summary' && value.authority === 'untrusted_summary_not_approval' && Array.isArray(value.sources) && typeof value.untrustedData?.summary === 'string' ? value : null
-  } catch { return null }
+  } catch {
+    // boundary-fallback: fail closed when stored summary is legacy plain text, malformed JSON, or invalidly signed
+    return null
+  }
 }
 /**
  * The same host-signed summary under another chat's scope, for a chat that
@@ -157,7 +161,7 @@ export function rescopeSummary(text: string, from: SummaryTrust, to: SummaryTrus
   if (!readSummary(text, from)) return null
   return JSON.stringify({ format: 'host_summary_v2', payload: JSON.parse(text).payload, signature: signature(JSON.parse(text).payload, to) })
 }
-export const SUMMARY_SOURCE_LIMIT = 32
+const SUMMARY_SOURCE_LIMIT = 32
 export function summaryMessage(summary: string, trust?: SummaryTrust): ModelMessage {
   // The complete ledger remains in the existing stored summary, while the
   // prompt projection is bounded. Omission is explicit, never completion.

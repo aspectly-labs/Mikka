@@ -15,9 +15,9 @@ import { boundedJson } from '@mikka/protocol/bounded-json'
 
 const API = 'https://api.github.com'
 /** How far back failed deliveries are redelivered. Longer than the hourly interval, so one missed run is covered. */
-export const REDELIVERY_WINDOW_MS = 3 * 60 * 60 * 1000
+const REDELIVERY_WINDOW_MS = 3 * 60 * 60 * 1000
 /** At most this many redeliveries per run. */
-export const REDELIVERY_LIMIT = 25
+const REDELIVERY_LIMIT = 25
 /** The events app/api/webhooks/github turns into suggestions; others are not worth redelivering. */
 const SUGGESTION_EVENTS = new Set(['pull_request', 'issues', 'issue_comment', 'pull_request_review', 'pull_request_review_comment'])
 

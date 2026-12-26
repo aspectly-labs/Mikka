@@ -30,28 +30,7 @@ interface OpsMetricsSqlRow {
   runningSubagents: number
 }
 
-/**
- * Workspace-admin operational metrics read model (Frame 30).
- * Strictly tenant-scoped to `workspaceId` — never queries global `pg_database_size`
- * or leaks cross-tenant channels, storage or queue depth.
- */
-export async function readWorkspaceOpsMetrics(
-  reader: string | EnterpriseReader,
-  workspaceId: string,
-): Promise<WorkspaceOpsMetricsView> {
-  z.uuid().parse(workspaceId)
-  const userId = typeof reader === 'string' ? reader : reader.id
-  return withTaskWorkspace(reader, workspaceId, () => writeTransaction(pool, async tx => {
-    const scope = await readGovernanceLease(workspacePool, workspaceId, userId)
-    if (scope.role !== 'admin') throw new GovernanceError('access_denied')
-    const { rows: activeMemberRows } = await workspacePool.query<{ userId: string }>(
-      `SELECT "userId" FROM mikka_workspace_members
-       WHERE "workspaceId"=$1 AND status='active'`,
-      [workspaceId],
-    )
-    const activeMembers = activeMemberRows.map(row => row.userId)
-    const { rows: [metrics] } = await tx.query<OpsMetricsSqlRow>(
-      `WITH bound_devices AS (
+const WORKSPACE_OPS_METRICS_SQL = `WITH bound_devices AS (
          SELECT DISTINCT d.id, ${deviceSessionOpenSql('d')} AS online
          FROM devices d
          WHERE d."removedAt" IS NULL
@@ -143,42 +122,69 @@ export async function readWorkspaceOpsMetrics(
          schedule_stats."pendingScheduleOccurrences",
          subagent_stats."queuedSubagents",
          subagent_stats."runningSubagents"
-       FROM artifact_stats, checkpoint_stats, run_stats, publication_stats, schedule_stats, subagent_stats`,
+       FROM artifact_stats, checkpoint_stats, run_stats, publication_stats, schedule_stats, subagent_stats`
+
+function formatWorkspaceOpsMetrics(workspaceId: string, metrics: OpsMetricsSqlRow | undefined): WorkspaceOpsMetricsView {
+  const artifactBytes = Number(metrics?.artifactBytes ?? '0')
+  const checkpointBytes = Number(metrics?.checkpointBytes ?? '0')
+  return {
+    workspaceId,
+    observedAt: new Date().toISOString(),
+    channels: {
+      onlineDevices: metrics?.onlineDevices ?? 0,
+      boundDevices: metrics?.boundDevices ?? 0,
+      slackInstallations: metrics?.slackInstallations ?? 0,
+      slackBindings: metrics?.slackBindings ?? 0,
+      telegramBindings: metrics?.telegramBindings ?? 0,
+      activeBots: metrics?.activeBots ?? 0,
+    },
+    storage: {
+      artifacts: {
+        count: metrics?.artifactCount ?? 0,
+        versions: metrics?.artifactVersions ?? 0,
+        bytes: artifactBytes,
+      },
+      checkpoints: {
+        count: metrics?.checkpointCount ?? 0,
+        bytes: checkpointBytes,
+      },
+      totalBytes: artifactBytes + checkpointBytes,
+    },
+    queues: {
+      queuedRuns: metrics?.queuedRuns ?? 0,
+      runningRuns: metrics?.runningRuns ?? 0,
+      pendingPublications: metrics?.pendingPublications ?? 0,
+      pendingScheduleOccurrences: metrics?.pendingScheduleOccurrences ?? 0,
+      queuedSubagents: metrics?.queuedSubagents ?? 0,
+      runningSubagents: metrics?.runningSubagents ?? 0,
+    },
+  }
+}
+
+/**
+ * Workspace-admin operational metrics read model (Frame 30).
+ * Strictly tenant-scoped to `workspaceId` — never queries global `pg_database_size`
+ * or leaks cross-tenant channels, storage or queue depth.
+ */
+export async function readWorkspaceOpsMetrics(
+  reader: string | EnterpriseReader,
+  workspaceId: string,
+): Promise<WorkspaceOpsMetricsView> {
+  z.uuid().parse(workspaceId)
+  const userId = typeof reader === 'string' ? reader : reader.id
+  return withTaskWorkspace(reader, workspaceId, () => writeTransaction(pool, async tx => {
+    const scope = await readGovernanceLease(workspacePool, workspaceId, userId)
+    if (scope.role !== 'admin') throw new GovernanceError('access_denied')
+    const { rows: activeMemberRows } = await workspacePool.query<{ userId: string }>(
+      `SELECT "userId" FROM mikka_workspace_members
+       WHERE "workspaceId"=$1 AND status='active'`,
+      [workspaceId],
+    )
+    const activeMembers = activeMemberRows.map(row => row.userId)
+    const { rows: [metrics] } = await tx.query<OpsMetricsSqlRow>(
+      WORKSPACE_OPS_METRICS_SQL,
       [workspaceId, activeMembers],
     )
-    const artifactBytes = Number(metrics?.artifactBytes ?? '0')
-    const checkpointBytes = Number(metrics?.checkpointBytes ?? '0')
-    return {
-      workspaceId,
-      observedAt: new Date().toISOString(),
-      channels: {
-        onlineDevices: metrics?.onlineDevices ?? 0,
-        boundDevices: metrics?.boundDevices ?? 0,
-        slackInstallations: metrics?.slackInstallations ?? 0,
-        slackBindings: metrics?.slackBindings ?? 0,
-        telegramBindings: metrics?.telegramBindings ?? 0,
-        activeBots: metrics?.activeBots ?? 0,
-      },
-      storage: {
-        artifacts: {
-          count: metrics?.artifactCount ?? 0,
-          versions: metrics?.artifactVersions ?? 0,
-          bytes: artifactBytes,
-        },
-        checkpoints: {
-          count: metrics?.checkpointCount ?? 0,
-          bytes: checkpointBytes,
-        },
-        totalBytes: artifactBytes + checkpointBytes,
-      },
-      queues: {
-        queuedRuns: metrics?.queuedRuns ?? 0,
-        runningRuns: metrics?.runningRuns ?? 0,
-        pendingPublications: metrics?.pendingPublications ?? 0,
-        pendingScheduleOccurrences: metrics?.pendingScheduleOccurrences ?? 0,
-        queuedSubagents: metrics?.queuedSubagents ?? 0,
-        runningSubagents: metrics?.runningSubagents ?? 0,
-      },
-    }
+    return formatWorkspaceOpsMetrics(workspaceId, metrics)
   }))
 }

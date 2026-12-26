@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import type { EnrollmentClient } from './subscription-enrollment'
 
@@ -15,11 +16,8 @@ export function enrollmentBindHTTP(deps: {
       if (request.method !== 'POST' || request.headers.get('sec-fetch-site') === 'cross-site' || (request.headers.has('origin') && request.headers.get('origin') !== new URL(request.url).origin)) return Response.json({ error: 'request_refused' }, { status: 403, headers })
       const directPrincipal = await deps.operator(request)
       if (!request.headers.get('content-type')?.startsWith('application/json')) return Response.json({ error: 'invalid_request' }, { status: 415, headers })
-      const reader = request.body?.getReader(); if (!reader) throw new Error()
-      const chunks: Uint8Array[] = []; let size = 0
-      try { for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > 4096) { await reader.cancel(); throw new Error() }; chunks.push(value) } } finally { reader.releaseLock() }
-      const bytes = new Uint8Array(size); let offset = 0
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+      const bytes = request.body && await boundedBytes(request.body, 4096)
+      if (!bytes) throw new Error()
       const parsed = input.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
       // No operator or scoped proof: refuse before loading DB-backed auth.
       // Initial custody-only deployments must retain this unauthenticated path.

@@ -1,8 +1,6 @@
 import { isUsageTurnRef, type UsageTurnRef } from './usage-turn-ref'
 import { MAX_TURN_REFS } from './turn-usage-limits'
 
-export { MAX_TURN_REFS }
-
 /**
  * The model calls of conversation turns (#2934 item 5), for the line under a reply (#2922). Receipts are read by the
  * turn reference written when each call was made (lib/usage-turn-ref.ts); nothing is matched by time.

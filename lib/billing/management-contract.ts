@@ -31,7 +31,7 @@ export type BillingManagementView = {
   resourceTargetsAvailable: boolean
   budgets: ResourceBudgetView[]
   usage: { month: string; costMicroUsd: number; reservedMicroUsd: number; unknownCalls: number; externalUnknownRuns: number;
-    /** Separated model, machine, and review usage totals (#4074). Older servers omit this field. */
+    /** Separated model and machine usage totals (ADR 2026-11-26-0300). Older servers omit this field. */
     categories?: CategorizedUsageSummary
     /** Returned when the existing hosted usage report entitlement is active. Older servers omit this field. */
     daily?: { date: string; costMicroUsd: number; reservedMicroUsd: number; unknownCalls: number }[]

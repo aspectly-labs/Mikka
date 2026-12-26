@@ -29,13 +29,13 @@ export class TaskReviewDenied extends Error {
  * lease; its callback rereads retained evidence under current Task, Workspace
  * and credential authority, then masks and serializes synchronously. */
 export function taskReviewHttp(work: (input: TaskReviewHttpInput) => Promise<TaskReviewHttpResult>) {
-  return async (request: Request, route: { params: Promise<{ taskId: string }> }) => {
+  return async ({ request, params }: { request: Request; params: { taskId: string } }) => {
     const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user) return Response.json({ error: 'authRequired' }, { status: 401, headers })
     if (request.method !== 'GET' && !session.tokenWorkspaceId && !writeAllowed(request))
       return Response.json({ error: 'workspace_not_found' }, { status: 403, headers })
     try {
-      const taskId = z.uuid().parse((await route.params).taskId), query = new URL(request.url).searchParams
+      const taskId = z.uuid().parse(params.taskId), query = new URL(request.url).searchParams
       if (request.method === 'GET' && new Set(query.keys()).size !== [...query.keys()].length)
         throw new CodingWorkspaceError('workspace_invalid_request')
       const input = envelope.parse(request.method === 'GET' ? Object.fromEntries(query) : await workspaceJSON(request, 256 * 1024))

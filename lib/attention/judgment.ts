@@ -13,13 +13,13 @@ import type { SuggestionDecider } from '@/lib/db/schema'
 // here is pure; lib/attention/score.ts makes the call.
 
 /** Every level, quietest first. `ask` sits under `high`; `unclear` is not a level the person ever sees. */
-export const ATTENTION_LEVELS = ['low', 'normal', 'ask', 'high', 'critical'] as const
+const ATTENTION_LEVELS = ['low', 'normal', 'ask', 'high', 'critical'] as const
 export type AttentionLevel = (typeof ATTENTION_LEVELS)[number]
-export type JudgedLevel = AttentionLevel | 'unclear'
+type JudgedLevel = AttentionLevel | 'unclear'
 
 /** When the cost lands, relative to the judgment. The Decisions API answers typed questions only, so `due` is a window, not a time. */
-export const DUE_WINDOWS = ['within48h', 'within7d', 'later', 'unknown'] as const
-export type DueWindow = (typeof DUE_WINDOWS)[number]
+const DUE_WINDOWS = ['within48h', 'within7d', 'later', 'unknown'] as const
+type DueWindow = (typeof DUE_WINDOWS)[number]
 
 export interface Assessment {
   /** The person loses something, or someone stays blocked on them, if they do nothing. */
@@ -32,7 +32,7 @@ export interface Assessment {
 }
 
 /** At or above this probability a predicate counts as yes. */
-export const YES = 0.5
+const YES = 0.5
 
 /** An earlier matter this notification continues, as the judgment and the Coordinator see it. */
 export interface MatterContext {

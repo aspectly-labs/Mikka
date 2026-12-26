@@ -13,7 +13,7 @@ const budgetInput = z.object({ scope: z.enum(['workspace', 'member', 'project', 
   period: z.enum(['month', 'day', 'lifetime']), limitPoints: z.number().int().min(0).max(100_000_000).nullable(),
   warningPercent: z.number().int().min(1).max(100).default(80) }).strict()
 
-export async function workspaceBudgetView(actorId: string, workspaceId: string) {
+async function workspaceBudgetView(actorId: string, workspaceId: string) {
   await workspaceDb.transaction(tx => requireWorkspace(tx, workspaceId, actorId, true))
   return { budgets: await readResourceBudgets(pool, [workspaceId]) }
 }

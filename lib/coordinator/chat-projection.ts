@@ -24,12 +24,6 @@ const DISPATCH_TOOLS = ['dispatch_run', 'dispatch_bot_computer'] as const
  * Text parts and the message's own fields (role, mikka*) are unchanged.
  * Stored messages are masked before they are saved (store.ts), so previews only shorten masked text.
  */
-export type CompactReasoningPart = { type: 'reasoning'; chars: number }
-export type CompactToolCallPart = { type: 'tool-call'; toolCallId: string; toolName: string; inputPreview?: string; quotePreview?: string; target?: string; operationName?: string }
-export type CompactToolResultPart = {
-  type: 'tool-result'; toolCallId: string; toolName: string; status: 'done' | 'error'; outputPreview?: string; errorCode?: string; errorDetail?: string
-  output?: { type: 'json'; value: { runId?: string } }
-}
 
 const dispatchTools = sql.raw(DISPATCH_TOOLS.map(name => `'${name}'`).join(','))
 const preview = sql.raw(String(TOOL_PREVIEW_CHARS))

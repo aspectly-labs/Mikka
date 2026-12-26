@@ -1,8 +1,12 @@
+import { deploymentSwitch } from '@/lib/deployment-switches'
+import { runtimeEnv, type EnvMap } from '@/lib/env/server';
 import { maskFactoryNote } from "./note-mask";
 import { logCodedError } from "@mikka/protocol/coded-error";
 import { z } from "zod";
+import type { Pool } from "pg";
 import { revisionBindingSchema, FactoryError } from "./contract";
 import type { createFactoryStore } from "./store";
+import type { FactoryTaskReader } from "./task-view";
 
 export type FactoryStore = ReturnType<typeof createFactoryStore>;
 export interface FactoryRequest {
@@ -13,6 +17,24 @@ export interface FactoryRequest {
   url: string;
   body?: unknown;
 }
+
+export function factoryWriteOriginAllowed(req: Pick<FactoryRequest, "origin" | "url">) {
+  const origin = URL.parse(req.origin ?? "");
+  return (origin?.protocol === "http:" || origin?.protocol === "https:") && origin.origin === URL.parse(req.url)?.origin;
+}
+
+/** Both route and dispatch require issue mutations and the Coordinator's routing and lifecycle switches. */
+export function factoryMutationEnabled(issueMutations: boolean, env: EnvMap = runtimeEnv()): boolean {
+  return issueMutations && deploymentSwitch('factoryRouting', env) && deploymentSwitch('factoryLifecycle', env);
+}
+
+export function factoryRoutingError(error: unknown) {
+  if (!(error instanceof FactoryError)) throw error;
+  const status = error.code === "factoryNotFound" || error.code === "factoryLifecycleUnavailable" ? 404
+    : error.code === "factoryInvalid" ? 422 : 409;
+  return { status, body: { error: error.code } };
+}
+
 const controlSchema = z
   .object({
     binding: revisionBindingSchema,
@@ -62,18 +84,8 @@ export async function handleFactory(
     return { status: 404, body: { error: "factoryNotFound" } };
   if (req.method !== "GET" && req.method !== "POST")
     return { status: 405, body: { error: "methodNotAllowed" } };
-  if (req.method === "POST") {
-    try {
-      const origin = new URL(req.origin ?? "");
-      if (
-        origin.origin !== new URL(req.url).origin ||
-        !["http:", "https:"].includes(origin.protocol)
-      )
-        throw new Error("origin");
-    } catch {
-      return { status: 403, body: { error: "originRejected" } };
-    }
-  }
+  if (req.method === "POST" && !factoryWriteOriginAllowed(req))
+    return { status: 403, body: { error: "originRejected" } };
   try {
     if (req.method === "GET")
       return { status: 200, body: await store.read(req.userId, req.taskId) };
@@ -102,5 +114,21 @@ export async function handleFactory(
             : 409,
       body: { error: error.code },
     };
+  }
+}
+
+export async function handleFactoryTaskView<T extends object>(
+  read: FactoryTaskReader<T>,
+  pool: Pool,
+  store: Pick<FactoryStore, "readTask">,
+  input: Pick<FactoryRequest, "userId" | "taskId">,
+) {
+  if (!input.userId) return { status: 401, body: { error: "authRequired" } };
+  if (!z.uuid().safeParse(input.taskId).success) return { status: 404, body: { error: "factoryNotFound" } };
+  try {
+    return { status: 200, body: await read(pool, store, input.userId, input.taskId) };
+  } catch (error) {
+    if (!(error instanceof FactoryError)) throw error;
+    return { status: error.code === "factoryNotFound" ? 404 : 409, body: { error: error.code } };
   }
 }

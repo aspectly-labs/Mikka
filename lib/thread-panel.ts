@@ -1,7 +1,7 @@
 import 'server-only'
 import { pool } from './db'
 import { workspacePool } from './workspace-db'
-import { readRunChain } from './run-chain'
+import { readThreadRootRunId } from './threads/read'
 import type { RequestWorkspaceUser } from './request-workspace'
 import { namedOutsideToken } from './tokens/scope'
 import { threadPanelStateSchema, type ThreadPanelState } from './thread-panel-schema'
@@ -42,8 +42,7 @@ export async function threadPanelAccess(user: PanelUser, issueId: string, runId:
   const { rows: [run] } = await pool.query<{ issueId: string | null; userId: string }>(
     `SELECT "issueId", "userId" FROM agent_runs WHERE id = $1`, [runId])
   if (!run || run.issueId !== issueId || !(await threadIssueAccess(user, issueId))) return null
-  const chain = await readRunChain(pool, run.userId, runId)
-  return chain?.rootRunId ?? runId
+  return (await readThreadRootRunId(pool, run.userId, runId)) ?? runId
 }
 
 export async function readThreadPanelState(userId: string, rootRunId: string): Promise<ThreadPanelState> {

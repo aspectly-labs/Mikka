@@ -112,9 +112,6 @@ export const RULE_ALLOWLISTS = Object.freeze({
   ]),
   'require-suppression-reason': Object.freeze([]),
   'no-retired-module-import': Object.freeze([
-    'lib/run-chain.ts',
-    'lib/run-chain.test.ts',
-    'lib/run-chain.*.test.ts',
     'app/actions/projects.ts',
     'app/actions/projects.test.ts',
   ]),
@@ -181,6 +178,24 @@ export function isUnregisteredShimExportName(name) {
 export const RETIRED_MODULE_TARGETS = Object.freeze({
   'lib/run-chain': 'ADR 2026-12-06-1325 (R6): recursive Run Chain inference is retiring in favor of direct Thread ownership (run.thread_id). Do not add new callers.',
   'app/actions/projects': 'ADR 2026-12-06-1325 (R6): legacy Project actions are retiring in favor of Environment (workspace_environments). Do not add new callers.',
+  'lib/db/project-schema': 'ADR 2026-12-06-1325 (R6): legacy Project DB schema is retiring in favor of Environment (workspace_environments). Do not add new callers.',
+  'lib/db/projects': 'ADR 2026-12-06-1325 (R6): legacy Project DB helpers are retiring in favor of Environment (workspace_environments). Do not add new callers.',
+  'lib/db/project-map-schema': 'ADR 2026-12-06-1325 (R6): legacy Project Map DB schema is retiring in favor of Workspace/Environment scope. Do not add new callers.',
+  'lib/project-access': 'ADR 2026-12-06-1325 (R6): legacy Project access helpers are retiring in favor of Environment access. Do not add new callers.',
+  'lib/project-lifecycle': 'ADR 2026-12-06-1325 (R6): legacy Project lifecycle helpers are retiring in favor of Environment lifecycle. Do not add new callers.',
+  'lib/project-input': 'ADR 2026-12-06-1325 (R6): legacy Project input schemas are retiring in favor of Environment schemas. Do not add new callers.',
+  'lib/project-map/': 'ADR 2026-12-06-1325 (R6): legacy Project Map modules are retiring in favor of Workspace/Environment scope. Do not add new callers.',
+  'lib/resource-access/projects': 'ADR 2026-12-06-1325 (R6): legacy Project resource access is retiring in favor of Environment resource access. Do not add new callers.',
+  'lib/resource-access/personal-project-selection': 'ADR 2026-12-06-1325 (R6): legacy personal default Project selection is retiring in favor of Environment scope. Do not add new callers.',
+  'lib/resource-access/project-creation-default': 'ADR 2026-12-06-1325 (R6): legacy Project visibility default is retiring in favor of Environment scope. Do not add new callers.',
+  'lib/project-resources/device-checkouts': 'ADR 2026-12-06-1325 (R6): legacy Project device checkouts are retiring in favor of Environment/device bindings. Do not add new callers.',
+  'lib/billing/budget-project-labels': 'ADR 2026-12-06-1325 (R6): legacy Project budget labels are retiring in favor of Workspace/Environment/Thread budgets. Do not add new callers.',
+  'lib/governance/service-project-access': 'ADR 2026-12-06-1325 (R6): legacy service-identity Project grants are retiring in favor of Workspace/Environment scope. Do not add new callers.',
+  'lib/live/project-map': 'ADR 2026-12-06-1325 (R6): legacy Project Map live invalidations are retiring. Do not add new callers.',
+  'lib/project-decision-prompt': 'ADR 2026-12-06-1325 (R6): legacy Project decision prompt guidance is retiring. Do not add new callers.',
+  'lib/project-decision-warnings': 'ADR 2026-12-06-1325 (R6): legacy Project decision warnings are retiring. Do not add new callers.',
+  'lib/secrets/project-map-mask': 'ADR 2026-12-06-1325 (R6): legacy Project Map masking is retiring. Do not add new callers.',
+  'lib/task-project-options': 'ADR 2026-12-06-1325 (R6): legacy Task Project options are retiring in favor of Environment options. Do not add new callers.',
 })
 
 const OXLINT_DISABLE_RE = /\boxlint-disable(?:-next-line|-line)?\b([\s\S]*)/
@@ -207,7 +222,9 @@ export function suppressionCommentViolation(commentText) {
   return null
 }
 
-export function resolveRetiredModuleTarget(specifier, importerRelPath) {
+const retiredThreadReaders = new Set(['readRunChain', 'readRunChainCheckpoint', 'listIssueRunChains', 'listBotRunRoots', 'resolveStopTargets', 'runChainSql', 'selectedChainSql'])
+
+export function resolveRetiredModuleTarget(specifier, importerRelPath, specifiers = []) {
   if (typeof specifier !== 'string' || !specifier) return null
   let normalized = null
   if (specifier.startsWith('@/')) {
@@ -219,7 +236,22 @@ export function resolveRetiredModuleTarget(specifier, importerRelPath) {
     return null
   }
   const withoutExt = normalized.replace(/\.(?:[cm]?[jt]sx?)$/, '')
+  const withoutIndex = withoutExt.replace(/\/index$/, '')
+  if (withoutIndex === 'lib/threads/read' || withoutIndex === 'lib/threads/history-sql') {
+    // The canonical reader owns the shared CTE. Opaque imports expose every export.
+    if (importerRelPath === 'lib/threads/read.ts' && withoutIndex === 'lib/threads/history-sql') return null
+    if (!specifiers || specifiers.some(item => {
+      const name = item.imported ?? item.local
+      return item.type === 'ImportNamespaceSpecifier' || retiredThreadReaders.has(name?.name ?? name?.value)
+    })) return withoutIndex
+  }
   if (Object.hasOwn(RETIRED_MODULE_TARGETS, withoutExt)) return withoutExt
+  if (Object.hasOwn(RETIRED_MODULE_TARGETS, withoutIndex)) return withoutIndex
+  for (const target of Object.keys(RETIRED_MODULE_TARGETS)) {
+    if (target.endsWith('/') && (withoutExt === target.slice(0, -1) || withoutExt.startsWith(target))) {
+      return target
+    }
+  }
   return null
 }
 
@@ -1321,22 +1353,30 @@ const noRawMcpRegistrationRule = createRatchetedRule({
 
 const noRetiredModuleImportRule = createRatchetedRule({
   ruleName: 'no-retired-module-import',
-  allowlist: RULE_ALLOWLISTS['no-retired-module-import'],
+  allowlist: [],
   meta: {
     docs: {
       description: 'Disallow new imports of retired legacy modules (R6: lib/run-chain, app/actions/projects).',
     },
   },
-  createVisitors(record, _context, relPath) {
-    const checkSourceNode = sourceNode => {
-      if (!sourceNode || sourceNode.type !== 'Literal' || typeof sourceNode.value !== 'string') return
-      const target = resolveRetiredModuleTarget(sourceNode.value, relPath)
+  createVisitors(record, context, relPath) {
+    let historyCaller = false
+    const checkSourceNode = (sourceNode, specifiers = null) => {
+      const target = resolveRetiredModuleTarget(getStaticStringValue(sourceNode), relPath, specifiers)
       if (!target) return
-      record(sourceNode, `Import of retired module "${target}" is disallowed — ${RETIRED_MODULE_TARGETS[target]}`)
+      if (target === 'lib/run-chain') {
+        context.report({ node: sourceNode, message: RETIRED_MODULE_TARGETS[target] })
+      } else if (target.startsWith('lib/threads/')) {
+        // A lifecycle caller can need both the history reader and its SQL predicate.
+        if (!historyCaller) record(sourceNode, RETIRED_MODULE_TARGETS['lib/run-chain'])
+        historyCaller = true
+      } else if (!isAllowedPath(relPath, RULE_ALLOWLISTS['no-retired-module-import'])) {
+        record(sourceNode, `Import of retired module "${target}" is disallowed — ${RETIRED_MODULE_TARGETS[target]}`)
+      }
     }
     return {
-      ImportDeclaration(node) { checkSourceNode(node.source) },
-      ExportNamedDeclaration(node) { checkSourceNode(node.source) },
+      ImportDeclaration(node) { checkSourceNode(node.source, node.specifiers) },
+      ExportNamedDeclaration(node) { checkSourceNode(node.source, node.specifiers) },
       ExportAllDeclaration(node) { checkSourceNode(node.source) },
       ImportExpression(node) { checkSourceNode(node.source) },
       CallExpression(node) {

@@ -3,7 +3,6 @@ import { repositorySchema } from '@/lib/github/repository-input'
 import { auth } from '@/lib/auth'
 import { GitHubAccessError, listAuthorizedRepositories } from '@/lib/github/user-access'
 import { readRepositorySettings, saveRepositoryVerifyCommand } from '@/lib/device-repositories'
-import { withRequestLog } from '@/lib/request-log'
 import { humanSessionHeaders } from '@/lib/desktop-rpc/handler'
 import { defineRoute } from '@/lib/primitives/define-route'
 
@@ -44,24 +43,16 @@ async function handle(request: Request) {
   }
 }
 
-const unguardedGET = withRequestLog('/api/integrations/github/repositories/verification', handle)
-const unguardedPATCH = withRequestLog('/api/integrations/github/repositories/verification', handle)
-export const GET = defineRoute(
+const route = defineRoute(
   {
+    route: '/api/integrations/github/repositories/verification',
     auth: 'public',
     origin: 'any',
     workspace: 'none',
     freshSession: true,
   },
-  ({ request }) => unguardedGET(request),
+  ({ request }) => handle(request),
 )
 
-export const PATCH = defineRoute(
-  {
-    auth: 'public',
-    origin: 'any',
-    workspace: 'none',
-    freshSession: true,
-  },
-  ({ request }) => unguardedPATCH(request),
-)
+export const GET = route
+export const PATCH = route

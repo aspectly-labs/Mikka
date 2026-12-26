@@ -12,8 +12,8 @@ const GRACE_MS = 30 * 60_000
 export const STUCK_KILL_ATTEMPTS = 12
 const PAGE_LIMIT = 20
 
-export interface ListedSandbox { sandboxID: string; state: string; startedAt: string; metadata?: Record<string, string> }
-export type ListSandboxes = (apiKey: string, nextToken?: string) => Promise<{ items: ListedSandbox[]; next: string | null }>
+interface ListedSandbox { sandboxID: string; state: string; startedAt: string; metadata?: Record<string, string> }
+type ListSandboxes = (apiKey: string, nextToken?: string) => Promise<{ items: ListedSandbox[]; next: string | null }>
 
 /** One page of GET /v2/sandboxes (docs.e2b.dev/api-reference/sandboxes/list-sandboxes-v2): running and paused, 100 a page. */
 const listPage: ListSandboxes = async (apiKey, nextToken) => {

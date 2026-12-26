@@ -2,7 +2,7 @@ import type { Pool } from 'pg'
 import type { MailboxTransactionGuard } from '@/lib/mailbox-transaction-guard'
 
 /** What a readback of an already-recorded write is bound to. */
-export interface ReadbackSubject { ownerId: string; workspaceId: string | null; accountId: string }
+interface ReadbackSubject { ownerId: string; workspaceId: string | null; accountId: string }
 /** `null`: the owner no longer holds the authority the write ran under, so the
  * provider is not read at all. Otherwise the guard (when the write ran in a
  * workspace) pins the membership through the provider read, as writes do. */

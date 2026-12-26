@@ -18,7 +18,7 @@ export interface TriageBatchEvent {
   runId?: string | null
   observedRun?: { id: string; status: string; finishedAt: Date | string | null } | null
 }
-export interface TriageJudgment {
+interface TriageJudgment {
   tier: CoordinatorEventTier | null
   execution: DecisionExecution | null
   errorReason?: DecisionFailureReason

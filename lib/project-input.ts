@@ -26,11 +26,22 @@ const projectFields = z.object({
   team: z.string().trim().max(100).default(WORKSPACE_NAME), startDate: date, targetDate: date,
   properties: projectProperties.default(DEFAULT_PROJECT_PROPERTIES),
 })
-export const projectVisibilityDefault = z.strictObject({
+const projectVisibilityDefault = z.strictObject({
   organizationId: z.uuid().nullable(), visibility: z.enum(['private', 'shared']),
 })
-export type ProjectVisibilityDefault = z.infer<typeof projectVisibilityDefault>
 
+/**
+ * Read schema for the hosted renderer’s personal project picker, owned by Release and Hosted UI (#4500).
+ * Remove the export and this tag once no supported renderer pin, including rollback, imports the schema
+ * and the affected pinned Web builds and hosted UI audits pass without it.
+ * @public
+ */
+export const personalProjectSelection = z.object({
+  organizationId: z.uuid().nullable(),
+  projectId: z.uuid().nullable(),
+  revision: z.number().int().nonnegative(),
+  projects: z.array(z.object({ id: z.uuid(), name: z.string() })),
+})
 export const changePersonalProject = z.strictObject({
   readerId: z.string().min(1).max(255), organizationId: z.uuid(), projectId: z.uuid().nullable(),
   expectedRevision: z.number().int().nonnegative(),

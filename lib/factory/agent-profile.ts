@@ -244,7 +244,14 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
         await client.query('COMMIT')
       }
       return { target, ...(agentProfile ? { agentProfile } : {}), selectionMode }
-    } catch (error) { if (!deps.transaction) await client.query('ROLLBACK').catch(() => {}); throw error }
+    } catch (error) {
+      if (!deps.transaction) {
+        await client.query('ROLLBACK').catch(() => {
+          // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
+        })
+      }
+      throw error
+    }
     finally { if (!deps.transaction) { await member?.close(); client.release() } }
   }
   // The model and machine come from the task, never from the Profile.

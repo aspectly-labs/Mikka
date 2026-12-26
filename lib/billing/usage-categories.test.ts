@@ -10,7 +10,7 @@ import {
   readGovernanceUsageCategories,
 } from './usage-categories-query'
 
-test('classifyUsageReceipt separates model, machine, and review without spoofing', () => {
+test('classifyUsageReceipt separates model and machine without spoofing or phantom review categories', () => {
   assert.equal(
     classifyUsageReceipt({ id: 'call-1', model: 'anthropic/claude-opus', billingSource: 'credits' }),
     'model',
@@ -31,21 +31,14 @@ test('classifyUsageReceipt separates model, machine, and review without spoofing
     }),
     'machine',
   )
+  // Review / code-review model calls bill as normal model inference — no separate review billing category exists.
   assert.equal(
     classifyUsageReceipt({ id: 'review:pr-42:1', model: 'anthropic/claude-sonnet', billingSource: 'credits' }),
-    'review',
-  )
-  assert.equal(
-    classifyUsageReceipt({ id: 'call-2', model: 'anthropic/claude-sonnet', usageTurnRef: 'code-review:repo:1' }),
-    'review',
+    'model',
   )
   assert.equal(
     classifyUsageReceipt({ id: 'call-3', model: 'review/deep-audit', billingSource: 'credits' }),
-    'review',
-  )
-  assert.equal(
-    classifyUsageReceipt({ id: 'call-4', model: 'anthropic/claude-sonnet', reviewService: true }),
-    'review',
+    'model',
   )
 
   // Anti-spoofing: external sources, non-machine IDs, or mismatched provider prefixes stay `model`.
@@ -71,7 +64,7 @@ test('classifyUsageReceipt separates model, machine, and review without spoofing
   )
 })
 
-test('aggregateUsageCategoryBuckets enforces 3-category separation and funding conservation', () => {
+test('aggregateUsageCategoryBuckets enforces 2-category separation and funding conservation', () => {
   const rows: UsageCategoryBucketRow[] = [
     {
       id: '',
@@ -124,28 +117,13 @@ test('aggregateUsageCategoryBuckets enforces 3-category separation and funding c
       outputTokens: 999, // ignored for machine
       activeSeconds: 600,
     },
-    {
-      id: 'review:',
-      model: 'anthropic/claude-opus',
-      state: 'settled',
-      billingSource: 'credits',
-      receipts: 1,
-      unpricedReceipts: 0,
-      costMicroUsd: 40_000,
-      chargedMicroUsd: 30_000,
-      coveredMicroUsd: 10_000,
-      fundingUnknownMicroUsd: 0,
-      inputTokens: 800,
-      outputTokens: 120,
-      activeSeconds: 12, // ignored for review
-    },
   ]
 
   const summary = aggregateUsageCategoryBuckets(
     rows.map(row => ({ category: classifyUsageReceipt(row), row })),
   )
 
-  assert.deepEqual(Object.keys(summary.byCategory), ['model', 'machine', 'review'])
+  assert.deepEqual(Object.keys(summary.byCategory), ['model', 'machine'])
   assert.deepEqual(summary.byCategory.model, {
     receipts: 3,
     unpricedReceipts: 1,
@@ -168,26 +146,15 @@ test('aggregateUsageCategoryBuckets enforces 3-category separation and funding c
     outputTokens: 0,
     activeSeconds: 600,
   })
-  assert.deepEqual(summary.byCategory.review, {
-    receipts: 1,
-    unpricedReceipts: 0,
-    costMicroUsd: 40_000,
-    chargedMicroUsd: 30_000,
-    coveredMicroUsd: 10_000,
-    fundingUnknownMicroUsd: 0,
-    inputTokens: 800,
-    outputTokens: 120,
-    activeSeconds: 0,
-  })
   assert.deepEqual(summary.totals, {
-    receipts: 6,
+    receipts: 5,
     unpricedReceipts: 1,
-    costMicroUsd: 270_000,
-    chargedMicroUsd: 160_000,
-    coveredMicroUsd: 80_000,
+    costMicroUsd: 230_000,
+    chargedMicroUsd: 130_000,
+    coveredMicroUsd: 70_000,
     fundingUnknownMicroUsd: 30_000,
-    inputTokens: 1_900,
-    outputTokens: 370,
+    inputTokens: 1_100,
+    outputTokens: 250,
     activeSeconds: 600,
   })
   assert.equal(
@@ -196,7 +163,7 @@ test('aggregateUsageCategoryBuckets enforces 3-category separation and funding c
   )
 })
 
-test('readBillingManagementUsageCategories and readGovernanceUsageCategories wire parameterized SQL into 3-category summaries', async () => {
+test('readBillingManagementUsageCategories and readGovernanceUsageCategories wire parameterized SQL into 2-category summaries', async () => {
   const calls: Array<{ text: string; values: readonly unknown[] | undefined }> = []
   const mockRows: UsageCategoryBucketRow[] = [
     {
@@ -230,7 +197,6 @@ test('readBillingManagementUsageCategories and readGovernanceUsageCategories wir
     {
       id: '',
       model: 'anthropic/claude-sonnet',
-      usageTurnRef: 'review:',
       state: 'settled',
       billingSource: 'credits',
       receipts: 1,
@@ -262,14 +228,16 @@ test('readBillingManagementUsageCategories and readGovernanceUsageCategories wir
     accountId: wsId,
     usageIds: [wsId],
   })
-  assert.equal(billingSummary.byCategory.model.costMicroUsd, 10_000)
+  assert.deepEqual(Object.keys(billingSummary.byCategory), ['model', 'machine'])
+  assert.equal(billingSummary.byCategory.model.costMicroUsd, 35_000)
+  assert.equal(billingSummary.byCategory.model.chargedMicroUsd, 30_000)
+  assert.equal(billingSummary.byCategory.model.coveredMicroUsd, 5_000)
   assert.equal(billingSummary.byCategory.machine.costMicroUsd, 33_334)
   assert.equal(billingSummary.byCategory.machine.activeSeconds, 300)
-  assert.equal(billingSummary.byCategory.review.chargedMicroUsd, 20_000)
-  assert.equal(billingSummary.byCategory.review.coveredMicroUsd, 5_000)
   assert.equal(billingSummary.totals.costMicroUsd, 68_334)
   assert.match(calls[0]!.text, /state <> 'failed'/)
   assert.match(calls[0]!.text, /COALESCE\("billingSource", 'credits'\) = 'credits'/)
+  assert.doesNotMatch(calls[0]!.text, /review:/)
   assert.deepEqual(calls[0]!.values, [start, end, false, wsId, [wsId]])
 
   const governanceSummary = await readGovernanceUsageCategories(queryable, {

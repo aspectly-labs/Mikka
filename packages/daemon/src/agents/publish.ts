@@ -77,8 +77,8 @@ const SAFE_GIT = [
   "protocol.ext.allow=never",
 ]
 
-export const DEFAULT_GIT_AUTHOR_NAME = "Mikka Agent"
-export const DEFAULT_GIT_AUTHOR_EMAIL = "agent@mikka.invalid"
+const DEFAULT_GIT_AUTHOR_NAME = "Mikka Agent"
+const DEFAULT_GIT_AUTHOR_EMAIL = "agent@mikka.invalid"
 
 const FALLBACK_IDENTITY = [
   "-c",
@@ -230,7 +230,7 @@ async function readRepoGitConfig(git: Git, key: "user.name" | "user.email"): Pro
  * (2) resolved run setting (`gitAuthorName` / `gitAuthorEmail`)
  * (3) `FALLBACK_IDENTITY` (`Mikka Agent <agent@mikka.invalid>`)
  */
-export async function resolvePublishGitIdentity(
+async function resolvePublishGitIdentity(
   git: Git,
   gitIdentity?: RunGitIdentity,
 ): Promise<string[]> {

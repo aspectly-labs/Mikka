@@ -12,7 +12,7 @@ export const SETTINGS_ACTION_ERROR_CODES = [
   'e2bKeyRateLimited', 'botNotFound', 'tokenNotFound', 'tokenLimitReached',
   'apiKeyInvalid', 'apiKeyUnverifiable', 'apiKeyBaseUrlInvalid', 'apiKeyNotFound', 'apiKeySharingRetired',
 ] as const
-export type SettingsActionErrorCode = ActionErrorCode | typeof SETTINGS_ACTION_ERROR_CODES[number]
+type SettingsActionErrorCode = ActionErrorCode | typeof SETTINGS_ACTION_ERROR_CODES[number]
 export type SettingsActionResult<T> = ActionResult<T, SettingsActionErrorCode> | KeyboardShortcutConflictResponse
 const codes = new Set<string>([...ACTION_ERROR_CODES, ...SETTINGS_ACTION_ERROR_CODES])
 const knownCode = (code: string): code is SettingsActionErrorCode => codes.has(code)

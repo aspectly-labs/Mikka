@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { OperationReceipt } from './ledger'
 import type { WriteActionName } from './write-schema'
-export { WRITE_ACTIONS,writeSchemas,parseWriteInput,type WriteActionName } from './write-schema'
+export { WRITE_ACTIONS, parseWriteInput, type WriteActionName } from './write-schema'
 
 export function writeTarget(action: WriteActionName, input: Record<string, unknown>) {
   const id = action === 'append_notion_paragraph' ? input.page_id : action === 'send_slack_message' ? input.channel : input.event_id

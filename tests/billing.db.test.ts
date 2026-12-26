@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { stripePaginationHttp } from './support/stripe-pagination-http'
+import { assertPaidCheckoutReplay } from './support/billing-checkout-invoice'
 
 test('workspace and organization resource billing', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -17,11 +18,15 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
   t.after(async () => { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) })
   const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => error instanceof WorkspaceError && error.code === code)
   const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`
-  const env = { MIKKA_EDITION: 'cloud', STRIPE_SECRET_KEY: 'sk_test_fake', STRIPE_WEBHOOK_SECRET: 'whsec_synthetic',
-    BETTER_AUTH_URL: 'https://mikka.example', STRIPE_TEAM_PRICE_ID: 'price_legacy', STRIPE_TEAM_RESOURCE_PRICE_ID: 'price_resource' }
-  const price = { id: 'price_resource', active: true, currency: 'usd', type: 'recurring', billing_scheme: 'per_unit', unit_amount: 2000,
+  // Keep the original archived Price for paid invoices and refunds.
+  const price = { id: 'price_resource', active: false, currency: 'usd', type: 'recurring', billing_scheme: 'per_unit', unit_amount: 2000,
     recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
     metadata: { mikka_billing_model: 'resource_v1', mikka_plan: 'pro', mikka_monthly_points: '1000' } }
+  const salePrice = { ...price, id: 'price_resource_sale', active: true,
+    metadata: { ...price.metadata, mikka_monthly_points: '2000' } }
+  const env = { MIKKA_EDITION: 'cloud', STRIPE_SECRET_KEY: 'sk_test_fake', STRIPE_WEBHOOK_SECRET: 'whsec_synthetic',
+    BETTER_AUTH_URL: 'https://mikka.example', STRIPE_TEAM_PRICE_ID: 'price_legacy',
+    STRIPE_PRO_RESOURCE_PRICE_ID: price.id, STRIPE_TEAM_RESOURCE_PRICE_ID: salePrice.id }
   const requests: Array<{ url: string; body: string; method: string; key: string | null }> = []
   const subscriptions = new Map<string, Record<string, unknown>>(), invoices = new Map<string, Record<string, unknown>>()
   const customers = new Map<string, string>(), checkoutKeys = new Map<string, string>(), sessions = new Map<string, Record<string, unknown>>()
@@ -33,7 +38,8 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     const url = new URL(input), body = new URLSearchParams(String(init.body ?? '')), key = new Headers(init.headers).get('idempotency-key')
     requests.push({ url: input, body: body.toString(), method: init.method ?? 'GET', key })
     let result: unknown
-    if (url.pathname === '/v1/prices/price_resource') result = price
+    if (url.pathname === '/v1/prices/' + price.id) result = price
+    else if (url.pathname === '/v1/prices/' + salePrice.id) result = salePrice
     else if (url.pathname.startsWith('/v1/coupons/')) result = coupons.get(decodeURIComponent(url.pathname.slice('/v1/coupons/'.length)))
     else if (url.pathname === '/v1/customers') {
       const target = body.get('metadata[workspaceId]')!
@@ -87,18 +93,17 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     await rejects(billing.planCheckoutUrl(member, ws.id, back, fake, env), 'workspaceAccessDenied')
     await rejects(billing.planCheckoutUrl(admin, ws.id, back, fake, { ...env, STRIPE_WEBHOOK_SECRET: '' }), 'billingNotConfigured')
     await rejects(billing.planCheckoutUrl(admin, ws.id, 'https://attacker.invalid/return', fake, env), 'billingPlanInvalid')
-    await rejects(billing.planCheckoutUrl(admin, ws.id, back, fake, { ...env, STRIPE_TEAM_RESOURCE_PRICE_ID: '' }), 'billingResourcePlanUnavailable')
+    await rejects(billing.planCheckoutUrl(admin, ws.id, back, fake, { ...env, STRIPE_TEAM_RESOURCE_PRICE_ID: '', STRIPE_PRO_RESOURCE_PRICE_ID: '' }), 'billingResourcePlanUnavailable')
+    await rejects(billing.planCheckoutUrl(admin, ws.id, back, fake, env, 'price_legacy'), 'billingResourcePlanUnavailable')
+    await rejects(billing.planCheckoutUrl(admin, ws.id, back, fake, env, price.id), 'billingResourcePlanUnavailable')
     requests.length = 0
     assert.deepEqual(await billing.planCheckoutUrl(admin, ws.id, back, fake, env), { url: 'https://checkout.stripe.com/c/pay_synthetic' })
     const request = requests.find(row => row.url.endsWith('/checkout/sessions'))!, body = new URLSearchParams(request.body)
-    assert.deepEqual([body.get('mode'), body.get('line_items[0][price]'), body.get('line_items[0][quantity]'), body.get('subscription_data[metadata][workspaceId]'), body.get('subscription_data[metadata][billingModel]')], ['subscription', 'price_resource', '1', ws.id, 'resource_v1'])
+    assert.deepEqual([body.get('mode'), body.get('line_items[0][price]'), body.get('line_items[0][quantity]'), body.get('subscription_data[metadata][workspaceId]'), body.get('subscription_data[metadata][billingModel]')], ['subscription', salePrice.id, '1', ws.id, 'resource_v1'])
     assert.equal(body.get('managed_payments[enabled]'), 'true')
     const audit = (await pool.query(`select metadata from workspace_audit_events where "workspaceId"=$1 and action='billing.checkout_started'`, [ws.id])).rows
     assert.equal(audit.length, 1)
     assert.deepEqual(audit[0].metadata, { amountCents: 2000, currency: 'USD' })
-    price.active = false
-    await rejects(billing.planCheckoutUrl(admin, ws.id, back, fake, env), 'billingResourcePlanUnavailable')
-    price.active = true
   })
 
   await t.test('paid webhook grants credits and entitlements once, without replacing operator grants', async () => {
@@ -586,11 +591,13 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
       overrideRuntimeConfig('billingActiveOffer', offer, offerEnv)
       const beforeCatalog = await resolveBillingCatalog({ workspaceId: target.id, env: offerEnv, fetchImpl: fake, bypassCache: true })
       assert.equal(beforeCatalog.activeOffer?.id, offer.id)
+      assert.deepEqual(beforeCatalog.plans.map(p => [p.stripePriceId, p.amountCents, p.includedCreditCents]), [[salePrice.id, 2000, 2000]])
 
       const beforeLen = requests.length
       await billing.planCheckoutUrl(admin, target.id, back, fake, offerEnv)
       const checkoutReq = requests.slice(beforeLen).find(row => row.url.endsWith('/checkout/sessions') && row.method === 'POST')!
       const body = new URLSearchParams(checkoutReq.body)
+      assert.equal(body.get('line_items[0][price]'), salePrice.id)
       assert.equal(body.get('discounts[0][coupon]'), 'coupon_pg17_intro')
       assert.equal(body.get('metadata[mikka_offer_id]'), offer.id)
       assert.equal(body.get('subscription_data[metadata][mikka_intro_credit_cents]'), '500')
@@ -987,4 +994,5 @@ test('workspace and organization resource billing', { skip: !dbUrl }, async t =>
     assert.deepEqual(debtView?.totals.credits, { microUsd: 200_000, unpricedReceipts: 0 })
     assert.deepEqual(debtView?.totals.covered, { microUsd: 0, receipts: 0 })
   })
+  await t.test('the selected new Price grants one paid period on signed invoice replay', tt => assertPaidCheckoutReplay(tt, { pool, admin, back, priceId: salePrice.id, env, fake, requests, sessions, subscriptions, invoices, payments }))
 })

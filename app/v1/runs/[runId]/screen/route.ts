@@ -16,7 +16,9 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   const found = await deviceRun(request, (await params).runId)
   if (found instanceof Response) return found
   if (!found.caller.scopeWorkspaceId) return captureJson({ error: 'Cloud computer worker required.' }, 403)
-  const parsed = screenCaptureRequest.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { return captureJson({ error: 'Invalid request.' }, 400) }
+  const parsed = screenCaptureRequest.safeParse(raw)
   if (!parsed.success) return captureJson({ error: 'Invalid request.' }, 400)
   const caller = { userId: found.owner.userId, workspaceId: found.caller.scopeWorkspaceId, deviceId: found.deviceId, tokenId: found.caller.tokenId }
   // 4e2 item 4: capture titles and step labels come from the agent; the pixels themselves cannot be masked.

@@ -1,10 +1,31 @@
+import { z } from 'zod'
 import { getBotInstructions, updateBotInstructions } from '@/app/actions/instructions'
-import { settingsBody } from '@/lib/settings/http'
+import { botInstructionsSchema } from '@/lib/bot-settings'
+import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeError } from '@/lib/primitives/define-route'
+import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { runInstructionRoute } from '@/lib/settings/instructions-http'
-import { ActionFailureError } from '@/lib/action-error'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { selectedWorkspaceId } from '@/lib/workspace-selection'
 
-const workspaceId = ({ request }: { request: Request }) => new URL(request.url).searchParams.get('workspaceId')
+const patchInstructionsBodySchema = z.strictObject({
+  instructions: botInstructionsSchema,
+  workspaceId: z.uuid().optional(),
+})
+
+type PatchInstructionsBody = z.infer<typeof patchInstructionsBodySchema>
+
+function extractWorkspaceId({ request }: { request: Request }): string | undefined {
+  const all = new URL(request.url).searchParams.getAll('workspaceId')
+  if (all.length !== 1) return undefined
+  return selectedWorkspaceId(all[0]) ?? undefined
+}
+
+function parseWorkspaceIdQuery(request: Request): { ok: true; workspaceId: string | undefined } | { ok: false } {
+  const all = new URL(request.url).searchParams.getAll('workspaceId')
+  if (all.length === 0) return { ok: true, workspaceId: undefined }
+  if (all.length > 1) return { ok: false }
+  const normalized = selectedWorkspaceId(all[0])
+  return normalized ? { ok: true, workspaceId: normalized } : { ok: false }
+}
 
 export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
   {
@@ -12,41 +33,47 @@ export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
     auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
-    workspaceId,
+    workspaceId: extractWorkspaceId,
   },
-  ({ request, params }) => runInstructionRoute(request, async () =>
-    getBotInstructions(params.botId, new URL(request.url).searchParams.get('workspaceId') ?? undefined)),
+  async ({ request, params, requestId }) => {
+    const query = parseWorkspaceIdQuery(request)
+    if (!query.ok) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
+    }
+    return runInstructionRoute(request, async () => getBotInstructions(params.botId, query.workspaceId))
+  },
 )
 
-export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }>(
+export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unknown, PatchInstructionsBody, 'optional'>(
   {
     route: '/api/bots/[botId]/instructions',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    workspaceId,
+    workspaceId: extractWorkspaceId,
     freshSession: true,
     write: true,
+    idempotency: 'optional',
+    maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
+    bodySchema: patchInstructionsBodySchema,
   },
-  ({ request, params }) => runInstructionRoute(request, async () => {
-    const queryWorkspaceId = new URL(request.url).searchParams.get('workspaceId') ?? undefined
-    const body = await settingsBody(request)
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new ActionFailureError('validationGeneric')
+  async ({ request, params, requestId, body, assertWorkspaceAllowed }) => {
+    const query = parseWorkspaceIdQuery(request)
+    if (!query.ok) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
-    const { instructions, workspaceId: bodyWorkspaceId, ...extra } = body as Record<string, unknown>
-    if (
-      Object.keys(extra).length > 0
-      || typeof instructions !== 'string'
-      || (bodyWorkspaceId !== undefined && typeof bodyWorkspaceId !== 'string')
-      || (queryWorkspaceId !== undefined && bodyWorkspaceId !== undefined && queryWorkspaceId !== bodyWorkspaceId)
-    ) {
-      throw new ActionFailureError('validationGeneric')
+    const normalizedBodyWorkspaceId = body.workspaceId ? body.workspaceId.toLowerCase() : undefined
+    if (query.workspaceId && normalizedBodyWorkspaceId && query.workspaceId !== normalizedBodyWorkspaceId) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
-    return updateBotInstructions({
+    const effectiveWorkspaceId = normalizedBodyWorkspaceId ?? query.workspaceId
+    if (effectiveWorkspaceId) {
+      assertWorkspaceAllowed(effectiveWorkspaceId)
+    }
+    return runInstructionRoute(request, async () => updateBotInstructions({
       botId: params.botId,
-      instructions,
-      workspaceId: (bodyWorkspaceId as string | undefined) ?? queryWorkspaceId,
-    })
-  }),
+      instructions: body.instructions,
+      workspaceId: effectiveWorkspaceId,
+    }))
+  },
 )

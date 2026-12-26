@@ -56,10 +56,8 @@ export function parsePreview(html: string, pageUrl: string): Omit<LinkPreview, '
   }
   const absolute = (value: string | null | undefined) => {
     if (!value) return null
-    try {
-      const url = new URL(value, pageUrl)
-      return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null
-    } catch { return null }
+    const url = URL.parse(value, pageUrl)
+    return url?.protocol === 'https:' || url?.protocol === 'http:' ? url.href : null
   }
   const titleTag = head.match(/<title[^>]*>([^<]*)<\/title>/i)?.[1]
   const title = meta['og:title'] ?? meta['twitter:title'] ?? (titleTag ? decode(titleTag) : null)

@@ -35,15 +35,7 @@ export type MikkaThreadConversationId = `thread:${string}`
 export type MikkaSubagentConversationId = `subagent:${string}`
 
 export type MikkaConversationId<K extends MikkaConversationKind = MikkaConversationKind> =
-  K extends 'bot'
-    ? MikkaBotConversationId
-    : K extends 'group'
-      ? MikkaGroupConversationId
-      : K extends 'thread'
-        ? MikkaThreadConversationId
-        : K extends 'subagent'
-          ? MikkaSubagentConversationId
-          : never
+  `${K}:${string}`
 
 export type MikkaConversationRef<K extends MikkaConversationKind = MikkaConversationKind> =
   K extends MikkaConversationKind
@@ -192,26 +184,18 @@ export type TimestampInput = Date | string | number | null | undefined
 
 const EPOCH_ISO = '1970-01-01T00:00:00.000Z'
 
-/**
- * Normalizes a Date, ISO-8601 string, or Unix-millisecond number to an ISO-8601 string.
- * Returns `null` for nullish, empty, non-finite, or unparseable inputs.
- */
+const EPOCH = { createdAt: EPOCH_ISO, createdAtMs: 0 }
+
+function timestamp(value: TimestampInput) {
+  const ms = value instanceof Date ? value.getTime() : typeof value === 'string' ? Date.parse(value.trim()) : value
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null
+  const date = new Date(ms)
+  return { createdAtMs: date.getTime(), createdAt: date.toISOString() }
+}
+
+/** Normalizes a Date, ISO string, or Unix milliseconds. Invalid dates stay absent. */
 export function normalizeIsoTimestamp(value: TimestampInput): string | null {
-  if (value === null || value === undefined) return null
-  if (value instanceof Date) {
-    const ms = value.getTime()
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  if (typeof value === 'number') {
-    return Number.isFinite(value) ? new Date(value).toISOString() : null
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (!trimmed) return null
-    const ms = Date.parse(trimmed)
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  return null
+  return timestamp(value)?.createdAt ?? null
 }
 
 /** Converts Codex-style Unix timestamps in seconds into canonical ISO-8601 strings. */
@@ -221,22 +205,16 @@ export function isoFromUnixSeconds(seconds: number | null | undefined): string |
 }
 
 /** Computes non-negative elapsed milliseconds between two timestamps, or `null` if incomplete/invalid. */
-export function computeDurationMs(
-  startedAt: TimestampInput,
-  finishedAt: TimestampInput,
-): number | null {
-  const startIso = normalizeIsoTimestamp(startedAt)
-  const endIso = normalizeIsoTimestamp(finishedAt)
-  if (!startIso || !endIso) return null
-  const delta = Date.parse(endIso) - Date.parse(startIso)
-  return Number.isFinite(delta) && delta >= 0 ? Math.round(delta) : null
+export function computeDurationMs(startedAt: TimestampInput, finishedAt: TimestampInput): number | null {
+  return elapsedMs(timestamp(startedAt)?.createdAtMs, timestamp(finishedAt)?.createdAtMs)
 }
 
-function toTimestampMs(value: TimestampInput): number | null {
-  const iso = normalizeIsoTimestamp(value)
-  if (!iso) return null
-  const ms = Date.parse(iso)
-  return Number.isFinite(ms) ? ms : null
+function elapsedMs(start?: number, end?: number) {
+  return start !== undefined && end !== undefined && end >= start ? end - start : null
+}
+
+function explicitDurationMs(value: number | null | undefined) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.round(value) : null
 }
 
 export function isActiveConversationStatus(status: MikkaConversationStatus): boolean {
@@ -280,50 +258,17 @@ export function normalizeConversationStatus(
   const rawOutcome = input.outcome?.trim().toLowerCase() ?? ''
   const rawStop = input.stopReason?.trim().toLowerCase() ?? ''
 
-  if (rawStatus === 'queued' || rawStatus === 'preparing' || rawStatus === 'pendinginit' || rawStatus === 'pending_init' || rawStatus === 'submitted') {
-    return 'queued'
-  }
-  if (
-    rawStatus === 'running' ||
-    rawStatus === 'working' ||
-    rawStatus === 'streaming' ||
-    rawStatus === 'finishing' ||
-    rawStatus === 'inprogress' ||
-    rawStatus === 'in_progress' ||
-    rawStatus === 'active'
-  ) {
+  if (['queued', 'preparing', 'pendinginit', 'pending_init', 'submitted'].includes(rawStatus)) return 'queued'
+  if (['running', 'working', 'streaming', 'finishing', 'inprogress', 'in_progress', 'active'].includes(rawStatus)) {
     return 'running'
   }
   if (rawStatus === 'paused') return 'paused'
-  if (
-    rawStatus === 'waiting_input' ||
-    rawStatus === 'waiting' ||
-    rawStatus === 'waiting_on_you' ||
-    rawStatus === 'waiting-on-you' ||
-    rawStatus === 'needs_input' ||
-    rawStatus === 'needs-you' ||
-    rawStatus === 'needs_you' ||
-    rawStatus === 'awaiting_input'
-  ) {
-    return 'waiting_input'
-  }
-  if (
-    rawStatus === 'failed' ||
-    rawStatus === 'error' ||
-    rawStatus === 'errored' ||
-    rawStatus === 'blocked' ||
-    rawStatus === 'systemerror' ||
-    rawStatus === 'system_error'
-  ) {
-    return 'failed'
-  }
-  if (
-    rawStatus === 'stopped' ||
-    rawStatus === 'cancelled' ||
-    rawStatus === 'canceled' ||
-    rawStatus === 'interrupted' ||
-    rawStatus === 'shutdown'
-  ) {
+  if ([
+    'waiting_input', 'waiting', 'waiting_on_you', 'waiting-on-you',
+    'needs_input', 'needs-you', 'needs_you', 'awaiting_input',
+  ].includes(rawStatus)) return 'waiting_input'
+  if (['failed', 'error', 'errored', 'blocked', 'systemerror', 'system_error'].includes(rawStatus)) return 'failed'
+  if (['stopped', 'cancelled', 'canceled', 'interrupted', 'shutdown'].includes(rawStatus)) {
     if (!rawOutcome && rawStop === 'asked_human') return 'waiting_input'
     return 'stopped'
   }
@@ -344,19 +289,9 @@ export function normalizeSubagentStatus(
   input: ConversationStatusInput & { readonly finishedAt?: TimestampInput },
 ): MikkaSubagentStatus {
   const status = normalizeConversationStatus(input)
-  switch (status) {
-    case 'queued':
-    case 'running':
-    case 'waiting_input':
-    case 'completed':
-    case 'stopped':
-    case 'failed':
-      return status
-    case 'paused':
-      return 'waiting_input'
-    case 'idle':
-      return normalizeIsoTimestamp(input.finishedAt) ? 'completed' : 'queued'
-  }
+  if (status === 'paused') return 'waiting_input'
+  if (status === 'idle') return normalizeIsoTimestamp(input.finishedAt) ? 'completed' : 'queued'
+  return status
 }
 
 // ── 3. Unified Conversation Shell (Discriminated Union) ──────────────────────────────────────
@@ -793,26 +728,27 @@ export function groupItemsIntoTurns(
     options.working === true ||
     (options.conversationStatus !== undefined && isWorkingConversationStatus(options.conversationStatus))
 
-  return buckets.flatMap((bucket, index): MikkaProtocolTurn[] => {
+  return buckets.map((bucket, index): MikkaProtocolTurn => {
     const first = bucket[0]
     const last = bucket[bucket.length - 1]
-    if (!first || !last) return []
     const isLast = index === buckets.length - 1
     const turnId = first.turnId ?? `${conversationId}:turn:${index}:${first.id}`
-
-    const errorNotice = [...bucket]
-      .reverse()
-      .find(
-        (item): item is MikkaStatusNoticeItem =>
-          item.type === 'status_notice' && item.level === 'error',
-      )
-    const hasStoppedReply = bucket.some((item) => item.type === 'message' && item.stopped === true)
-    const hasStreamingOrPending = bucket.some(
-      (item) =>
-        (item.type === 'message' && (item.streaming === true || item.pending === true)) ||
-        (item.type === 'tool' && item.status === 'running'),
-    )
-
+    let errorNotice: MikkaStatusNoticeItem | undefined
+    let hasStoppedReply = false
+    let hasStreamingOrPending = false
+    let earliest: typeof EPOCH | null = null
+    let latest: typeof EPOCH | null = null
+    for (const item of bucket) {
+      if (item.type === 'status_notice' && item.level === 'error') errorNotice = item
+      if (item.type === 'message') {
+        hasStoppedReply ||= item.stopped === true
+        hasStreamingOrPending ||= item.streaming === true || item.pending === true
+      } else if (item.type === 'tool' && item.status === 'running') hasStreamingOrPending = true
+      const start = timestamp(item.startedAtMs ?? item.createdAt)
+      if (start && start.createdAtMs > 0 && (!earliest || start.createdAtMs < earliest.createdAtMs)) earliest = start
+      const end = timestamp(item.completedAtMs ?? item.createdAt)
+      if (end && end.createdAtMs > 0 && (!latest || end.createdAtMs > latest.createdAtMs)) latest = end
+    }
     let status: MikkaTurnStatus
     if (isLast && (activeTail || hasStreamingOrPending)) {
       status = 'in_progress'
@@ -826,38 +762,19 @@ export function groupItemsIntoTurns(
       status = 'completed'
     }
 
-    let minStartMs: number | null = null
-    let maxEndMs: number | null = null
-    for (const item of bucket) {
-      const itemStart = toTimestampMs(item.startedAtMs ?? item.createdAt)
-      if (itemStart !== null && itemStart > 0 && (minStartMs === null || itemStart < minStartMs)) {
-        minStartMs = itemStart
-      }
-      const itemEnd = toTimestampMs(item.completedAtMs ?? item.createdAt)
-      if (itemEnd !== null && itemEnd > 0 && (maxEndMs === null || itemEnd > maxEndMs)) {
-        maxEndMs = itemEnd
-      }
+    const start = earliest ?? timestamp(first.startedAtMs ?? first.createdAt)
+    const end = status === 'in_progress' ? null : latest ?? timestamp(last.completedAtMs ?? last.createdAt)
+    return {
+      id: turnId,
+      conversationId,
+      rootTurnId,
+      status,
+      items: bucket.map((item) => ({ ...item, conversationId: item.conversationId ?? conversationId, turnId })),
+      error: errorNotice ? { message: errorNotice.text, code: errorNotice.code ?? null } : null,
+      startedAt: start?.createdAt ?? null,
+      completedAt: end?.createdAt ?? null,
+      durationMs: elapsedMs(start?.createdAtMs, end?.createdAtMs),
     }
-    const startedAt = normalizeIsoTimestamp(minStartMs ?? first.startedAtMs ?? first.createdAt)
-    const completedAt =
-      status === 'in_progress'
-        ? null
-        : normalizeIsoTimestamp(maxEndMs ?? last.completedAtMs ?? last.createdAt)
-    const durationMs = computeDurationMs(startedAt, completedAt)
-
-    return [
-      {
-        id: turnId,
-        conversationId,
-        rootTurnId,
-        status,
-        items: bucket.map((item) => ({ ...item, conversationId: item.conversationId ?? conversationId, turnId })),
-        error: errorNotice ? { message: errorNotice.text, code: errorNotice.code ?? null } : null,
-        startedAt,
-        completedAt,
-        durationMs,
-      },
-    ]
   })
 }
 
@@ -976,11 +893,9 @@ export function mergeHistoryPages<T extends { readonly id: string }>(
       combined.push(item)
     }
   }
-  const totalCandidates = [older.totalItems, newer.totalItems].filter(
-    (value): value is number => typeof value === 'number' && Number.isFinite(value),
-  )
-  const totalItems =
-    totalCandidates.length > 0 ? Math.max(combined.length, ...totalCandidates) : undefined
+  const totalItems = older.totalItems === undefined && newer.totalItems === undefined
+    ? undefined
+    : Math.max(older.totalItems ?? 0, newer.totalItems ?? 0)
 
   return normalizeHistoryPage({
     items: combined,
@@ -1009,27 +924,11 @@ export interface ApprovalItemInput {
 
 function normalizeApprovalStatus(status: string | null | undefined): MikkaApprovalStatus {
   const normalized = status?.trim().toLowerCase() ?? 'pending'
-  switch (normalized) {
-    case 'approved':
-      return 'approved'
-    case 'declined':
-    case 'denied':
-    case 'rejected':
-    case 'cancelled':
-    case 'canceled':
-      return 'declined'
-    case 'expired':
-      return 'expired'
-    case 'executed':
-    case 'completed':
-    case 'succeeded':
-      return 'executed'
-    case 'failed':
-    case 'error':
-      return 'failed'
-    default:
-      return 'pending'
-  }
+  if (normalized === 'approved' || normalized === 'expired') return normalized
+  if (['declined', 'denied', 'rejected', 'cancelled', 'canceled'].includes(normalized)) return 'declined'
+  if (['executed', 'completed', 'succeeded'].includes(normalized)) return 'executed'
+  if (normalized === 'failed' || normalized === 'error') return 'failed'
+  return 'pending'
 }
 
 export function normalizeApprovalItem(input: ApprovalItemInput): MikkaApprovalItem {
@@ -1104,6 +1003,20 @@ export function normalizeQuestionItem(input: QuestionItemInput): MikkaQuestionIt
     ...(input.canLater !== undefined ? { canLater: input.canLater } : {}),
     ...(input.canDismiss !== undefined ? { canDismiss: input.canDismiss } : {}),
     createdAt,
+  }
+}
+
+interface HistoryActions {
+  readonly approvals?: readonly ApprovalItemInput[]
+  readonly questions?: readonly QuestionItemInput[]
+}
+
+function appendHistoryActions(items: MikkaProtocolItem[], conversationId: MikkaConversationId, input: HistoryActions) {
+  for (const approval of input.approvals ?? []) {
+    items.push(normalizeApprovalItem({ ...approval, conversationId }))
+  }
+  for (const question of input.questions ?? []) {
+    items.push(normalizeQuestionItem({ ...question, conversationId }))
   }
 }
 
@@ -1212,12 +1125,10 @@ export interface BotChatItemInput {
   readonly notice?: { readonly kind?: string; readonly [key: string]: unknown } | null
 }
 
-export interface BotHistoryInput {
+export interface BotHistoryInput extends HistoryActions {
   readonly items: readonly BotChatItemInput[]
   readonly historyBefore?: number | string | null
   readonly totalItems?: number | null
-  readonly approvals?: readonly ApprovalItemInput[]
-  readonly questions?: readonly QuestionItemInput[]
   readonly botSpeaker?: Omit<MikkaSpeaker, 'kind'> | null
 }
 
@@ -1229,18 +1140,11 @@ function normalizeToolKind(value: string | null | undefined): MikkaToolKind {
 }
 
 function normalizeBotToolStatus(state: string): MikkaToolStatus {
-  switch (state.trim().toLowerCase()) {
-    case 'running':
-      return 'running'
-    case 'error':
-    case 'failed':
-      return 'failed'
-    case 'cancelled':
-    case 'canceled':
-      return 'cancelled'
-    default:
-      return 'completed'
-  }
+  const status = state.trim().toLowerCase()
+  if (status === 'running') return 'running'
+  if (status === 'error' || status === 'failed') return 'failed'
+  if (status === 'cancelled' || status === 'canceled') return 'cancelled'
+  return 'completed'
 }
 
 function extractFailureNotice(failure: unknown): { text: string; code: string | null } | null {
@@ -1288,23 +1192,20 @@ export function normalizeBotHistoryPage(
 
   for (const row of input.items) {
     const key = row.id ?? row.submissionId ?? `${row.position}:${row.from}`
-    const createdAt = normalizeIsoTimestamp(row.createdAt) ?? EPOCH_ISO
-    const createdAtMs = toTimestampMs(createdAt)
+    const { createdAt, createdAtMs } = timestamp(row.createdAt) ?? EPOCH
     const position = Number.isFinite(row.position) ? String(row.position) : null
 
     if (row.welcome === true && !row.failure && !row.text.trim()) {
       continue
     }
 
+    const timing = { conversationId, position, createdAt, startedAtMs: createdAtMs }
     if (row.from === 'event') {
       const noticeKind: MikkaNoticeKind = row.notice ? 'model_fallback' : 'event'
       items.push({
         type: 'status_notice',
         id: `event:${key}`,
-        conversationId,
-        position,
-        createdAt,
-        startedAtMs: createdAtMs,
+        ...timing,
         completedAtMs: createdAtMs,
         noticeKind,
         level: 'info',
@@ -1319,10 +1220,7 @@ export function normalizeBotHistoryPage(
       items.push({
         type: 'message',
         id: key,
-        conversationId,
-        position,
-        createdAt,
-        startedAtMs: createdAtMs,
+        ...timing,
         completedAtMs: row.pending ? null : createdAtMs,
         role: 'user',
         text: row.text,
@@ -1331,79 +1229,56 @@ export function normalizeBotHistoryPage(
         ...(row.pending === true ? { pending: true } : {}),
         ...(typeof row.images === 'number' && row.images > 0 ? { imageCount: row.images } : {}),
       })
-      const failure = extractFailureNotice(row.failure)
-      if (failure) {
+    } else {
+      // Coordinator / Bot reply: emit structured tools before the reply prose (matching iOS & Web ordering).
+      const activityTools: readonly BotChatToolInput[] =
+        row.activity?.tools && row.activity.tools.length > 0
+          ? row.activity.tools
+          : (row.tools ?? []).map((name, toolIndex) => ({
+              call: `${key}:legacy-tool:${toolIndex}`,
+              name,
+              state: 'done',
+            }))
+      for (const [toolIndex, tool] of activityTools.entries()) {
+        const toolStatus = normalizeBotToolStatus(tool.state)
         items.push({
-          type: 'status_notice',
-          id: `failure:${key}`,
-          conversationId,
-          position,
-          createdAt,
-          startedAtMs: createdAtMs,
-          completedAtMs: createdAtMs,
-          noticeKind: 'error',
-          level: 'error',
-          text: failure.text,
-          code: failure.code,
+          type: 'tool',
+          id: `tool:${key}:${tool.call || toolIndex}`,
+          ...timing,
+          completedAtMs: toolStatus === 'running' ? null : createdAtMs,
+          callId: tool.call || `${key}:tool:${toolIndex}`,
+          name: tool.name,
+          displayName: tool.displayName ?? null,
+          kind: 'other',
+          status: toolStatus,
+          target: tool.target ?? null,
         })
       }
-      continue
-    }
 
-    // Coordinator / Bot reply: emit structured tools before the reply prose (matching iOS & Web ordering).
-    const activityTools: readonly BotChatToolInput[] =
-      row.activity?.tools && row.activity.tools.length > 0
-        ? row.activity.tools
-        : (row.tools ?? []).map((name, toolIndex) => ({
-            call: `${key}:legacy-tool:${toolIndex}`,
-            name,
-            state: 'done',
-          }))
-    for (const [toolIndex, tool] of activityTools.entries()) {
-      const toolStatus = normalizeBotToolStatus(tool.state)
-      items.push({
-        type: 'tool',
-        id: `tool:${key}:${tool.call || toolIndex}`,
-        conversationId,
-        position,
-        createdAt,
-        startedAtMs: createdAtMs,
-        completedAtMs: toolStatus === 'running' ? null : createdAtMs,
-        callId: tool.call || `${key}:tool:${toolIndex}`,
-        name: tool.name,
-        displayName: tool.displayName ?? null,
-        kind: 'other',
-        status: toolStatus,
-        target: tool.target ?? null,
-      })
-    }
+      const dispatchedThreads = safeThreadIdList(row.threads)
+      const artifactIds = row.artifacts && row.artifacts.length > 0 ? [...row.artifacts] : undefined
+      const hasReplyContent =
+        row.text.trim().length > 0 ||
+        dispatchedThreads !== undefined ||
+        artifactIds !== undefined ||
+        row.stopped === true
 
-    const dispatchedThreads = safeThreadIdList(row.threads)
-    const artifactIds = row.artifacts && row.artifacts.length > 0 ? [...row.artifacts] : undefined
-    const hasReplyContent =
-      row.text.trim().length > 0 ||
-      (dispatchedThreads !== undefined && dispatchedThreads.length > 0) ||
-      (artifactIds !== undefined && artifactIds.length > 0) ||
-      row.stopped === true
-
-    if (hasReplyContent) {
-      items.push({
-        type: 'message',
-        id: key,
-        conversationId,
-        position,
-        createdAt,
-        startedAtMs: createdAtMs,
-        completedAtMs: createdAtMs,
-        role: 'assistant',
-        text: row.text,
-        mine: false,
-        ...(botSpeaker ? { speaker: botSpeaker } : {}),
-        streamId: row.streamId ?? null,
-        ...(row.stopped === true ? { stopped: true } : {}),
-        ...(dispatchedThreads ? { dispatchedThreads } : {}),
-        ...(artifactIds ? { artifactIds } : {}),
-      })
+      if (hasReplyContent) {
+        items.push({
+          type: 'message',
+          id: key,
+          ...timing,
+          completedAtMs: createdAtMs,
+          role: 'assistant',
+          text: row.text,
+          mine: false,
+          ...(botSpeaker ? { speaker: botSpeaker } : {}),
+          streamId: row.streamId ?? null,
+          ...(row.stopped === true ? { stopped: true } : {}),
+          ...(dispatchedThreads ? { dispatchedThreads } : {}),
+          ...(artifactIds ? { artifactIds } : {}),
+        })
+      }
     }
 
     const failure = extractFailureNotice(row.failure)
@@ -1411,10 +1286,7 @@ export function normalizeBotHistoryPage(
       items.push({
         type: 'status_notice',
         id: `failure:${key}`,
-        conversationId,
-        position,
-        createdAt,
-        startedAtMs: createdAtMs,
+        ...timing,
         completedAtMs: createdAtMs,
         noticeKind: 'error',
         level: 'error',
@@ -1424,12 +1296,7 @@ export function normalizeBotHistoryPage(
     }
   }
 
-  for (const approval of input.approvals ?? []) {
-    items.push(normalizeApprovalItem({ ...approval, conversationId }))
-  }
-  for (const question of input.questions ?? []) {
-    items.push(normalizeQuestionItem({ ...question, conversationId }))
-  }
+  appendHistoryActions(items, conversationId, input)
 
   return normalizeHistoryPage({
     items,
@@ -1664,8 +1531,7 @@ export function normalizeGroupHistoryPage(
 
   for (const msg of sortedMessages) {
     const posStr = String(msg.position)
-    const createdAt = normalizeIsoTimestamp(msg.createdAt) ?? EPOCH_ISO
-    const createdAtMs = toTimestampMs(createdAt)
+    const { createdAt, createdAtMs } = timestamp(msg.createdAt) ?? EPOCH
     const mine = msg.authorType === 'user' && Boolean(input.viewerId) && msg.authorId === input.viewerId
 
     items.push({
@@ -1705,16 +1571,11 @@ export function normalizeGroupHistoryPage(
 
 // ── 9. Pure Normalizers: Task Thread ─────────────────────────────────────────────────────────
 
-export interface ThreadShellInput {
+export interface ThreadShellInput extends ConversationStatusInput {
   readonly id: string
   readonly liveRunId?: string | null
   readonly title?: string | null
   readonly name?: string | null
-  readonly status?: string | null
-  readonly outcome?: string | null
-  readonly stopReason?: string | null
-  readonly working?: boolean
-  readonly error?: string | null
   readonly createdAt?: TimestampInput
   readonly updatedAt?: TimestampInput
   readonly finishedAt?: TimestampInput
@@ -1765,13 +1626,7 @@ export function normalizeThreadShell(input: ThreadShellInput): MikkaThreadConver
   const finishedAt = normalizeIsoTimestamp(input.finishedAt)
   const updatedAt =
     normalizeIsoTimestamp(input.updatedAt) ?? finishedAt ?? createdAt ?? EPOCH_ISO
-  const status = normalizeConversationStatus({
-    status: input.status,
-    outcome: input.outcome,
-    stopReason: input.stopReason,
-    working: input.working,
-    error: input.error,
-  })
+  const status = normalizeConversationStatus(input)
   const unreadCount =
     input.unreadCount !== undefined
       ? normalizeCount(input.unreadCount)
@@ -1866,13 +1721,11 @@ export type ThreadRowInput =
       readonly at: TimestampInput
     }
 
-export interface ThreadHistoryInput {
+export interface ThreadHistoryInput extends HistoryActions {
   readonly items: readonly ThreadRowInput[]
   readonly active?: boolean
   readonly working?: boolean
   readonly subagents?: readonly SubagentShellInput[]
-  readonly approvals?: readonly ApprovalItemInput[]
-  readonly questions?: readonly QuestionItemInput[]
   readonly nextBefore?: RawHistoryCursor
   readonly hasMore?: boolean
   readonly totalItems?: number | null
@@ -1894,20 +1747,16 @@ function projectThreadRows(
   const items: MikkaProtocolItem[] = []
 
   for (const row of input.items) {
-    const createdAt = normalizeIsoTimestamp(row.at) ?? EPOCH_ISO
-    const createdAtMs = toTimestampMs(createdAt)
+    const { createdAt, createdAtMs } = timestamp(row.at) ?? EPOCH
 
+    const base = { id: row.id, conversationId, createdAt, startedAtMs: createdAtMs, completedAtMs: createdAtMs }
     switch (row.kind) {
       case 'person': {
         const mine = row.mine !== false
         const authorName = row.author?.trim() || (mine ? 'You' : 'Member')
         items.push({
           type: 'message',
-          id: row.id,
-          conversationId,
-          createdAt,
-          startedAtMs: createdAtMs,
-          completedAtMs: createdAtMs,
+          ...base,
           role: 'user',
           text: row.text,
           mine,
@@ -1927,11 +1776,7 @@ function projectThreadRows(
       case 'agent': {
         items.push({
           type: 'message',
-          id: row.id,
-          conversationId,
-          createdAt,
-          startedAtMs: createdAtMs,
-          completedAtMs: createdAtMs,
+          ...base,
           role: 'assistant',
           text: row.text,
           mine: false,
@@ -1941,22 +1786,14 @@ function projectThreadRows(
       case 'steps': {
         for (const [index, step] of row.steps.entries()) {
           const status = normalizeStepStatus(step, runActive)
-          const durationMs =
-            typeof step.ms === 'number' && Number.isFinite(step.ms) && step.ms >= 0
-              ? Math.round(step.ms)
-              : null
+          const durationMs = explicitDurationMs(step.ms)
           items.push({
             type: 'tool',
             id: `${row.id}:${step.id || index}`,
             conversationId,
             createdAt,
             startedAtMs: createdAtMs,
-            completedAtMs:
-              status === 'running'
-                ? null
-                : createdAtMs !== null && durationMs !== null
-                  ? createdAtMs + durationMs
-                  : createdAtMs,
+            completedAtMs: status === 'running' ? null : createdAtMs + (durationMs ?? 0),
             callId: step.id || `${row.id}:${index}`,
             name: step.name,
             kind: normalizeToolKind(step.kind),
@@ -1976,11 +1813,7 @@ function projectThreadRows(
       case 'error': {
         items.push({
           type: 'status_notice',
-          id: row.id,
-          conversationId,
-          createdAt,
-          startedAtMs: createdAtMs,
-          completedAtMs: createdAtMs,
+          ...base,
           noticeKind: 'error',
           level: 'error',
           text: row.text,
@@ -1994,11 +1827,7 @@ function projectThreadRows(
           .join(' · ')
         items.push({
           type: 'status_notice',
-          id: row.id,
-          conversationId,
-          createdAt,
-          startedAtMs: createdAtMs,
-          completedAtMs: createdAtMs,
+          ...base,
           noticeKind: 'stage',
           level: failed ? 'error' : 'info',
           text: summary,
@@ -2009,11 +1838,7 @@ function projectThreadRows(
       case 'computer': {
         items.push({
           type: 'status_notice',
-          id: row.id,
-          conversationId,
-          createdAt,
-          startedAtMs: createdAtMs,
-          completedAtMs: createdAtMs,
+          ...base,
           noticeKind: 'computer',
           level: 'info',
           text: row.task,
@@ -2036,22 +1861,11 @@ function projectThreadRows(
 
   for (const child of subagentItems) {
     const childAt = child.startedAtMs ?? 0
-    const insertIndex =
-      childAt > 0
-        ? items.findIndex(
-            (entry) =>
-              entry.type !== 'subagent_summary' &&
-              (entry.startedAtMs ?? toTimestampMs(entry.createdAt) ?? 0) > childAt,
-          )
-        : -1
+    // Earlier children are sorted at or before this child, so only a later row can match.
+    const insertIndex = childAt > 0 ? items.findIndex(entry => (entry.startedAtMs ?? 0) > childAt) : -1
     items.splice(insertIndex === -1 ? items.length : insertIndex, 0, child)
   }
-  for (const approval of input.approvals ?? []) {
-    items.push(normalizeApprovalItem({ ...approval, conversationId }))
-  }
-  for (const question of input.questions ?? []) {
-    items.push(normalizeQuestionItem({ ...question, conversationId }))
-  }
+  appendHistoryActions(items, conversationId, input)
 
   return normalizeHistoryPage({
     items,
@@ -2138,6 +1952,26 @@ function resolveSubagentName(input: SubagentShellInput): string {
   )
 }
 
+function subagentDetails(input: SubagentShellInput) {
+  const finishedAt = normalizeIsoTimestamp(input.finishedAt)
+  return {
+    latestRunId: input.latestRunId && isValidConversationRawId(input.latestRunId) ? input.latestRunId : input.id,
+    status: normalizeSubagentStatus({
+      status: input.status,
+      outcome: input.outcome,
+      stopReason: input.stopReason,
+      finishedAt,
+    }),
+    parentThreadId: resolveParentThreadId(input),
+    harness: input.harness ?? null,
+    model: input.subagent?.model?.trim() || input.model?.trim() || null,
+    agentRole: input.agentRole ?? null,
+    brief: input.subagent?.brief?.trim() || input.brief?.trim() || null,
+    profile: resolveSubagentProfile(input),
+    finishedAt,
+  }
+}
+
 /**
  * Normalizes any subagent run row into a strictly read-only `MikkaSubagentConversationShell`.
  * Enforces Decision 1 / R-10 (`readOnly: true`, `canReply: false`, `canRetry: false`) regardless
@@ -2145,21 +1979,10 @@ function resolveSubagentName(input: SubagentShellInput): string {
  */
 export function normalizeSubagentShell(input: SubagentShellInput): MikkaSubagentConversationShell {
   const id = subagentConversationId(input.id)
-  const latestRunId =
-    input.latestRunId && isValidConversationRawId(input.latestRunId) ? input.latestRunId : input.id
+  const { latestRunId, status, parentThreadId, harness, model, agentRole, brief, profile, finishedAt } = subagentDetails(input)
   const createdAt = normalizeIsoTimestamp(input.createdAt ?? input.startedAt)
-  const finishedAt = normalizeIsoTimestamp(input.finishedAt)
   const updatedAt =
     finishedAt ?? normalizeIsoTimestamp(input.updatedAt) ?? createdAt ?? EPOCH_ISO
-  const status = normalizeSubagentStatus({
-    status: input.status,
-    outcome: input.outcome,
-    stopReason: input.stopReason,
-    finishedAt,
-  })
-  const profile = resolveSubagentProfile(input)
-  const brief = input.subagent?.brief?.trim() || input.brief?.trim() || null
-  const model = input.subagent?.model?.trim() || input.model?.trim() || null
   const title = input.title?.trim() || resolveSubagentName(input)
 
   return {
@@ -2176,11 +1999,11 @@ export function normalizeSubagentShell(input: SubagentShellInput): MikkaSubagent
     updatedAt,
     finishedAt,
     issueId: input.issueId ?? null,
-    parentThreadId: resolveParentThreadId(input),
+    parentThreadId,
     preview: input.summary?.trim() || input.lastReply?.trim() || brief,
-    harness: input.harness ?? null,
+    harness,
     model,
-    agentRole: input.agentRole ?? null,
+    agentRole,
     brief,
     profile,
   }
@@ -2194,26 +2017,10 @@ export function normalizeSubagentSummaryItem(
   input: SubagentShellInput,
 ): MikkaSubagentSummaryItem {
   const subagentId = subagentConversationId(input.id)
-  const latestRunId =
-    input.latestRunId && isValidConversationRawId(input.latestRunId) ? input.latestRunId : input.id
-  const startedAt = normalizeIsoTimestamp(input.startedAt ?? input.createdAt) ?? EPOCH_ISO
-  const finishedAt = normalizeIsoTimestamp(input.finishedAt)
-  const startedAtMs = toTimestampMs(startedAt)
-  const completedAtMs = toTimestampMs(finishedAt)
-  const explicitDuration =
-    typeof input.durationMs === 'number' &&
-    Number.isFinite(input.durationMs) &&
-    input.durationMs >= 0
-      ? Math.round(input.durationMs)
-      : null
-  const durationMs = explicitDuration ?? computeDurationMs(startedAt, finishedAt)
-  const status = normalizeSubagentStatus({
-    status: input.status,
-    outcome: input.outcome,
-    stopReason: input.stopReason,
-    finishedAt,
-  })
-  const profile = resolveSubagentProfile(input)
+  const { latestRunId, status, parentThreadId, harness, model, agentRole, brief, profile, finishedAt } = subagentDetails(input)
+  const { createdAt: startedAt, createdAtMs: startedAtMs } = timestamp(input.startedAt ?? input.createdAt) ?? EPOCH
+  const completedAtMs = finishedAt ? Date.parse(finishedAt) : null
+  const durationMs = explicitDurationMs(input.durationMs) ?? elapsedMs(startedAtMs, completedAtMs ?? undefined)
 
   return {
     type: 'subagent_summary',
@@ -2221,15 +2028,15 @@ export function normalizeSubagentSummaryItem(
     subagentId,
     rawRunId: input.id,
     latestRunId,
-    parentThreadId: resolveParentThreadId(input),
+    parentThreadId,
     name: resolveSubagentName(input),
     status,
     readOnly: true,
     canReply: false,
-    harness: input.harness ?? null,
-    model: input.subagent?.model?.trim() || input.model?.trim() || null,
-    agentRole: input.agentRole ?? null,
-    brief: input.subagent?.brief?.trim() || input.brief?.trim() || null,
+    harness,
+    model,
+    agentRole,
+    brief,
     summary: input.summary?.trim() || input.lastReply?.trim() || null,
     profile: profile ? { icon: profile.icon, color: profile.color } : null,
     createdAt: startedAt,

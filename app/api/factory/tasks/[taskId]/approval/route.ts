@@ -10,7 +10,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
 
 async function respond(
   request: Request,
-  context: { params: Promise<{ taskId: string }> },
+  taskId: string,
 ) {
   // Do not permit delegated OAuth/worker credentials to acquire a human actor.
   const authorization = request.headers.get("authorization");
@@ -21,7 +21,6 @@ async function respond(
   if (expectedOwner && expectedOwner !== session?.user.id) return RouteResponse.json({ error: 'authRequired' }, { status: 401 });
   const actor = session ? { userId: session.user.id, sessionId: session.session.id } : null;
   return factoryHumanWorkspaceResponse(session?.user, async () => {
-    const { taskId } = await context.params;
     const result = await handleFactoryApproval(factoryApprovals, {
       actor,
       // A real native session was checked above; delegated tokens never yield actor.
@@ -53,7 +52,7 @@ async function respond(
   });
 
 }
-export const GET = defineRoute<'public','none',{ taskId: string }>(
+const route = defineRoute<'public','none',{ taskId: string }>(
   {
     route: '/api/factory/tasks/[taskId]/approval',
     auth: 'public',
@@ -61,16 +60,8 @@ export const GET = defineRoute<'public','none',{ taskId: string }>(
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => respond(request, { params: Promise.resolve(params) }),
+  ({ request, params }) => respond(request, params.taskId),
 )
 
-export const POST = defineRoute<'public','none',{ taskId: string }>(
-  {
-    route: '/api/factory/tasks/[taskId]/approval',
-    auth: 'public',
-    origin: 'any',
-    workspace: 'none',
-    freshSession: true,
-  },
-  ({ request, params }) => respond(request, { params: Promise.resolve(params) }),
-)
+export const GET = route
+export const POST = route

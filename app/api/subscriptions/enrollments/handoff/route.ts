@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { enrollmentHandoffHTTP, enrollmentHandoffPage } from '@/lib/subscription-enrollment-handoff'
 import { EnrollmentClient } from '@/lib/subscription-enrollment'
@@ -13,14 +12,11 @@ const handoffOriginRefused = () => Response.json(
   { status: 403, headers: { 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff' } },
 )
 
-const POSTBody = defineRoute(
-  { auth: 'public', origin: 'same-origin-or-desktop', workspace: 'none', onOriginFailure: handoffOriginRefused },
+export const POST = defineRoute(
+  { auth: 'public', origin: 'same-origin-or-desktop', workspace: 'none', freshSession: true, onOriginFailure: handoffOriginRefused },
   ({ request }) => handleHandoff(request),
 )
 export const GET = defineRoute(
   { auth: 'public', origin: 'any', workspace: 'none' },
   ({ request }) => enrollmentHandoffPage(request, enabled()),
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

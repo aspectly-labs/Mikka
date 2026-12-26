@@ -2,7 +2,7 @@ import { SpanKind, SpanStatusCode, TraceFlags, trace, type Attributes, type Cont
 import { SamplingDecision, TraceIdRatioBasedSampler, type ReadableSpan, type Sampler, type SamplingResult, type Span, type SpanProcessor } from '@opentelemetry/sdk-trace-base'
 
 /** Ordinary requests above this duration are retained with their local children. */
-export const SLOW_REQUEST_MS = 1_000
+const SLOW_REQUEST_MS = 1_000
 
 export function criticalRoute(method: string, route: string): boolean {
   return route.includes('/.well-known/workflow/') || route.startsWith('/v1/')

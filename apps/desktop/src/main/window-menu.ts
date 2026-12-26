@@ -116,7 +116,7 @@ export function newWindowMenuItem(openWindow: () => void, locale = 'en'): NewWin
  * Accelerators, as Capy's where Mikka has the command. New Thread is ⇧⌘O as in Capy and
  * ChatGPT, because ⌘N is the Devices page's Add device and ⇧⌘N already opens a new window.
  */
-export const MENU_ACCELERATORS = {
+const MENU_ACCELERATORS = {
   settings: 'CommandOrControl+,',
   newThread: 'CommandOrControl+Shift+O',
   newTab: 'CommandOrControl+T',

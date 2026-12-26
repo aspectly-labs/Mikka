@@ -10,7 +10,7 @@ type Query = Pick<Pool | PoolClient, 'query'>
  * on the machine holds only this; the provider key or Mikka's own gateway
  * credential stays on the server. Only the SHA-256 is stored.
  */
-export type GatewaySource = { kind: 'credits' } | { kind: 'api_key'; keyId: string } | { kind: 'subscription'; deviceId: string }
+type GatewaySource = { kind: 'credits' } | { kind: 'api_key'; keyId: string } | { kind: 'subscription'; deviceId: string }
 export interface GatewayGrant {
   runId: string
   ownerId: string

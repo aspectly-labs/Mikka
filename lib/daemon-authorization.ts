@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { DAEMON_CLIENT_ID } from '@mikka/protocol/auth'
 
 /** What the machine asking to connect says about itself: shown on /device before 允许 (RFC 8628 §5.4). */
-export type DeviceClientInfo = { device_name: string | null; device_platform: string | null; device_arch: string | null; client_version: string | null; expires_at: string | null }
+type DeviceClientInfo = { device_name: string | null; device_platform: string | null; device_arch: string | null; client_version: string | null; expires_at: string | null }
 
 // Shown as plain text: no control characters, bounded. The machine reports these itself, so they identify, not prove;
 // the code the person checks against the terminal is what binds the approval to it.

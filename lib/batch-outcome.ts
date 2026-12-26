@@ -17,7 +17,7 @@ export type ItemOutcome<T, R extends string> =
  * skipped: inviting that address again is how a stale link is renewed, which is
  * what the existing upsert does and what the member list offers.
  */
-export type InvitationSkip = 'alreadyMember' | 'duplicate'
+type InvitationSkip = 'alreadyMember' | 'duplicate'
 
 export type PlannedInvitation = ItemOutcome<string, InvitationSkip>
 

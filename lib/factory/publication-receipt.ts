@@ -28,7 +28,6 @@ export const skillActivationProof = z
     evaluationId: z.uuid(),
   })
   .strict();
-export type SkillActivationProof = z.infer<typeof skillActivationProof>;
 
 export const verifiedPublicationTarget = z
   .object({

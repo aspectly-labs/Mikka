@@ -1,7 +1,7 @@
 export const POINTS_PURCHASE_AMOUNTS = [5, 10, 25, 50] as const
 
 /** Purchased top-up credits expire 12 months after purchase (#3328). */
-export const TOPUP_EXPIRY_MONTHS = 12
+const TOPUP_EXPIRY_MONTHS = 12
 
 /** Computes the UTC expiration timestamp 12 calendar months after purchase, clamping leap-day dates. */
 export function purchasedGrantExpiresAt(purchasedAt: Date): Date {

@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { getComposio } from '@/lib/composio'
 import { pluginActor } from '@/lib/plugins/actor'
 import { pluginBody, pluginResponse } from '@/lib/plugins/http'
@@ -12,7 +11,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
  * login). The values go to Composio only; the response is the new account id,
  * never the values, and nothing about them is logged.
  */
-const POSTBody = defineRoute(
+export const POST = defineRoute(
   {
     route: '/api/integrations/composio/credentials',
     auth: 'session',
@@ -28,6 +27,3 @@ const POSTBody = defineRoute(
     return connectWithCredentials(credentialConnectDeps(client), userId, body)
   }, 201),
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

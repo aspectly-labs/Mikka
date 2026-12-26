@@ -49,8 +49,15 @@ export function repositoryLines(repositories: readonly Repository[], used: reado
   ]
 }
 
+function readOptionalConnection(from: GitHubContextSource, userId: string) {
+  return from.connection(userId).catch(() => {
+    // boundary-fallback: optional GitHub connection metadata read failure omits login hint without blocking the turn
+    return null
+  })
+}
+
 export async function githubContext(userId: string, from: GitHubContextSource = source, timeoutMs = LIST_TIMEOUT_MS, botId?: string): Promise<string> {
-  const connectionRead = from.connection(userId).catch(() => null)
+  const connectionRead = readOptionalConnection(from, userId)
   let timer: ReturnType<typeof setTimeout> | undefined
   const listing = Promise.race([
     from.list(userId).then(value => ({ value }), (error: unknown) => ({ failure: failureCode(error) })),
@@ -69,7 +76,12 @@ export async function githubContext(userId: string, from: GitHubContextSource = 
     // The list itself, so a repository is chosen from it before searching; a failure to read this workspace's use only drops the mark.
     const named = repositories.filter((item): item is Repository => !!item && typeof item === 'object' && typeof (item as Repository).fullName === 'string')
     if (named.length) {
-      const used = botId && from.used ? await from.used(userId, botId).catch(() => []) : []
+      const used = botId && from.used
+        ? await from.used(userId, botId).catch(() => {
+            // boundary-fallback: optional workspace repository-usage query failure only omits workspace-use marks
+            return []
+          })
+        : []
       lines.push(...repositoryLines(named, used))
     }
   }
@@ -83,7 +95,7 @@ export async function githubPromptContext(userId: string, scope?: GitHubPromptSc
   if (!scope?.hosted || scope.readOnly || (scope.effectiveTools && !scope.effectiveTools.includes('find_repository'))) {
     return githubContext(userId, from, timeoutMs, botId)
   }
-  const connection = await from.connection(userId).catch(() => null)
+  const connection = await readOptionalConnection(from, userId)
   const lines = connection ? [`GitHub: the person's connected GitHub account is @${connection.githubLogin}.`] : []
   // A missing connection row may still be a legacy GitHub sign-in. Only the
   // real discovery tool can distinguish that from no usable authorization.

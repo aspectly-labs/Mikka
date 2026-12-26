@@ -9,7 +9,7 @@ import type { ReadableSpan, SpanProcessor } from '@opentelemetry/sdk-trace-base'
 type Sanitizer = (attributes: Attributes) => Attributes
 
 /** No console/pino bridge: only completed stage metadata enters the log exporter. */
-export class SafeLogExporter implements LogRecordExporter {
+class SafeLogExporter implements LogRecordExporter {
   private pausedUntil = 0
   constructor(private readonly inner: LogRecordExporter, private readonly sanitize: Sanitizer, private readonly now: () => number = Date.now) {}
   export(records: ReadableLogRecord[], done: (result: ExportResult) => void): void {

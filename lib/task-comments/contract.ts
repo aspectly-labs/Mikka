@@ -7,12 +7,12 @@ import type { ThreadMessage, ThreadRecord } from '@/lib/task-discussion'
 
 /** What this server supports, so a client can show an action only when it exists. */
 export const TASK_COMMENT_FEATURES = { version: 1, edit: true, delete: true, reactions: true, inlineFiles: true } as const
-export type TaskCommentFeatures = typeof TASK_COMMENT_FEATURES
+type TaskCommentFeatures = typeof TASK_COMMENT_FEATURES
 
 /** Existing discussions can contain historical Linear comments of this length. */
 export const TASK_COMMENT_BODY_MAX = 2000
 /** Files one comment can carry, as GitHub's and Linear's composers allow several. */
-export const TASK_COMMENT_ATTACHMENTS_MAX = 10
+const TASK_COMMENT_ATTACHMENTS_MAX = 10
 
 /** The row of quick reactions, as GitHub's eight; any other single emoji comes from the picker. */
 export const TASK_COMMENT_QUICK_REACTIONS = ['👍', '👎', '😄', '🎉', '😕', '❤️', '🚀', '👀'] as const
@@ -20,7 +20,7 @@ export const TASK_COMMENT_QUICK_REACTIONS = ['👍', '👎', '😄', '🎉', '�
 export const TASK_COMMENT_REACTIONS_MAX = 20
 
 /** A file in a comment: an inline task file (lib/task-attachments, placement `inline`), read with the task's own access. */
-export const taskCommentAttachmentSchema = z.strictObject({
+const taskCommentAttachmentSchema = z.strictObject({
   id: z.uuid(),
   name: z.string().trim().min(1).max(255),
   size: z.number().int().min(1).max(3 * 1024 * 1024),
@@ -42,7 +42,7 @@ export function isReactionEmoji(value: unknown): value is string {
   for (const _ of segmenter.segment(value)) if (++count > 1) return false
   return count === 1
 }
-export const taskCommentEmojiSchema = z.string().refine(isReactionEmoji)
+const taskCommentEmojiSchema = z.string().refine(isReactionEmoji)
 
 /** A comment's address in its task document. */
 export const taskCommentRefSchema = z.strictObject({

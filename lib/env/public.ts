@@ -14,24 +14,19 @@ import { z } from 'zod'
 import {
   DEFAULT_POSTHOG_API_HOST,
   LEGACY_PUBLIC_ENV,
-  legacyPublicName,
   normalizedPublicUrl,
   publicEnv,
-  withLegacyPublicDefines,
-  withLegacyPublicNames,
   type Environment,
   type PublicEnvName,
 } from '../public-env.mjs'
 import { runtimeEnv } from './runtime.mjs'
 
+declare const process: { env: Environment }
+
 export {
   LEGACY_PUBLIC_ENV,
-  legacyPublicName,
   publicEnv,
-  withLegacyPublicDefines,
-  withLegacyPublicNames,
   type Environment,
-  type PublicEnvName,
 }
 
 const optionalTrimmed = z.preprocess(
@@ -44,7 +39,7 @@ const optionalHttpUrl = z.preprocess(
   z.url({ protocol: /^https?$/ }).optional(),
 )
 
-export const publicEnvSchema = z.object({
+const publicEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
   MIKKA_BASE_PATH: z.string().default(''),
   MIKKA_PUBLIC_BUILD: z.string().default(''),
@@ -151,14 +146,6 @@ export function getPublicComputerEnabled(env?: Environment): string | undefined 
   return inlinedOrRuntime(process.env.MIKKA_PUBLIC_COMPUTER_ENABLED, 'MIKKA_PUBLIC_COMPUTER_ENABLED', env)
 }
 
-export function getPublicComputerMock(env?: Environment): string | undefined {
-  return inlinedOrRuntime(process.env.MIKKA_PUBLIC_COMPUTER_MOCK, 'MIKKA_PUBLIC_COMPUTER_MOCK', env)
-}
-
-export function getPublicDaemonPackageName(env?: Environment): string {
-  return inlinedOrRuntime(process.env.MIKKA_DAEMON_PACKAGE_NAME, 'MIKKA_DAEMON_PACKAGE_NAME', env) ?? '@aspectlylabs/mikka'
-}
-
 export function getNodeEnv(env?: Environment): string | undefined {
   if (env !== undefined) return env.NODE_ENV
   return process.env.NODE_ENV
@@ -172,6 +159,3 @@ export function isDevelopmentEnv(env?: Environment): boolean {
   return getNodeEnv(env) === 'development'
 }
 
-export function isTestEnv(env?: Environment): boolean {
-  return getNodeEnv(env) === 'test'
-}

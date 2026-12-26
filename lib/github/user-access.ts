@@ -7,67 +7,20 @@ import { readGitHubAppConfig } from './app-config'
 export { GitHubAccessError, type GitHubAccessCode } from './user-access-error'
 import { GitHubAccessError } from './user-access-error'
 import { noteGitHubRequest } from '@/lib/dispatch-timing'
-import { remainingRequestBudget, requestBudgetSignal, type RequestBudget } from '../request-budget'
+import { remainingRequestBudget, type RequestBudget } from '../request-budget'
 import { githubRepository } from './run-pull-request'
-import { pullRequestDiffText, pullRequestUnifiedPatch, type PullFileEntry } from '../pull-request-diff'
-import { parseUnifiedDiff, type ThreadChanges } from '../thread-changes'
+import { githubGet, githubJsonObject, githubNumericId, githubRequest, type GitHubJsonObject } from './http-json'
+import {
+  readPullRequestFileContentsWithCredential,
+  readPullRequestFilesWithCredential,
+  type PullRequestFileContents,
+  type PullRequestFiles,
+} from './pull-files'
+
+export { githubGet, type PullRequestFileContents, type PullRequestFiles }
 
 export type AuthorizedGitHubRepository = { id: string; installationId: string; fullName: string; htmlUrl: string; private: boolean; description?: string | null; homepage?: string | null; pushedAt?: string | null }
-type Json = Record<string, unknown>
-const API = 'https://api.github.com'
 const REPO_NAME = /^[\w.-]+\/[\w.-]+$/
-
-function object(value: unknown): Json {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new GitHubAccessError('githubUnavailable', 502)
-  return value as Json
-}
-
-function githubId(value: unknown): string {
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
-  if (typeof value === 'string' && /^[1-9]\d*$/.test(value)) return value
-  throw new GitHubAccessError('githubUnavailable', 502)
-}
-
-export async function githubGet(token: string, path: string, budget?: RequestBudget): Promise<{ data: Json; next: boolean }> {
-  const started = Date.now()
-  try {
-    const { data, next } = await githubRequest(token, path, budget)
-    return { data: object(data), next }
-  } finally { noteGitHubRequest(Date.now() - started) }
-}
-
-async function githubRequest(token: string, path: string, budget?: RequestBudget): Promise<{ data: unknown; next: boolean }> {
-  let response: Response
-  try {
-    response = await fetch(`${API}${path}`, {
-      headers: { authorization: `Bearer ${token}`, accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', 'user-agent': 'Mikka' },
-      cache: 'no-store', redirect: 'error', signal: budget ? requestBudgetSignal(budget) : AbortSignal.timeout(10_000),
-    })
-  // error-cause: transport errors may retain the bearer Authorization header.
-  } catch { throw new GitHubAccessError('githubUnavailable', 502) }
-  if (!response.ok) {
-    await response.body?.cancel()
-    if (response.status === 401) throw new GitHubAccessError('githubReconnectRequired', 401)
-    if (response.status === 403 && response.headers.get('x-ratelimit-remaining') !== '0' && !response.headers.has('retry-after')) throw new GitHubAccessError('githubRepositoryForbidden', 403)
-    if (response.status === 404) throw new GitHubAccessError('githubRepositoryForbidden', 403)
-    throw new GitHubAccessError('githubUnavailable', 502)
-  }
-  const reader = response.body?.getReader()
-  if (!reader) throw new GitHubAccessError('githubUnavailable', 502)
-  try {
-    let bytes = 0; const chunks: Uint8Array[] = []
-    while (true) {
-      if (budget) remainingRequestBudget(budget)
-      const part = await reader.read(); if (part.done) break
-      bytes += part.value.byteLength
-      if (bytes > 4 * 1024 * 1024) throw new GitHubAccessError('githubUnavailable', 502)
-      chunks.push(part.value)
-    }
-    return { data: JSON.parse(Buffer.concat(chunks).toString('utf8')), next: /rel="next"/.test(response.headers.get('link') ?? '') }
-  // error-cause: JSON and stream errors can quote private repository or account response bodies.
-  } catch { await reader.cancel().catch(() => {}); throw new GitHubAccessError('githubUnavailable', 502) }
-  finally { reader.releaseLock() }
-}
 
 /** The Plugins → GitHub connection first; a GitHub sign-in account linked before connections existed still works.
  * Without request headers (the Coordinator acts for a user id), the legacy account is read server-side for that user only. */
@@ -116,7 +69,7 @@ async function userToken(userId: string, headers?: Headers, minValidityMs?: numb
  */
 export async function githubTokenForUser(userId: string, options: { minValidityMs?: number; budget?: RequestBudget } = {}): Promise<{ token: string; githubAccountId: string; expiresAt: Date | null }> {
   const credential = await userToken(userId, undefined, options.minValidityMs, options.budget)
-  if (githubId((await githubGet(credential.token, '/user', options.budget)).data.id) !== credential.githubAccountId) throw new GitHubAccessError('githubReconnectRequired', 401)
+  if (githubNumericId((await githubGet(credential.token, '/user', options.budget)).data.id) !== credential.githubAccountId) throw new GitHubAccessError('githubReconnectRequired', 401)
   return credential
 }
 
@@ -125,7 +78,7 @@ export async function githubUserToken(headers: Headers) {
   const session = await auth.api.getSession({ headers })
   if (!session?.user) throw new GitHubAccessError('authRequired', 401)
   const { token, githubAccountId } = await userToken(session.user.id, headers)
-  if (githubId((await githubGet(token, '/user')).data.id) !== githubAccountId) throw new GitHubAccessError('githubReconnectRequired', 401)
+  if (githubNumericId((await githubGet(token, '/user')).data.id) !== githubAccountId) throw new GitHubAccessError('githubReconnectRequired', 401)
   return { userId: session.user.id, githubAccountId, token }
 }
 
@@ -156,7 +109,7 @@ async function repositoriesForUser(userId: string, headers?: Headers, options: {
   ])
   if (identityRead.status === 'rejected') throw identityRead.reason
   const identity = identityRead.value.data
-  if (githubId(identity.id) !== githubAccountId) throw new GitHubAccessError('githubReconnectRequired', 401)
+  if (githubNumericId(identity.id) !== githubAccountId) throw new GitHubAccessError('githubReconnectRequired', 401)
   if (firstPage.status === 'rejected') throw firstPage.reason
   const login = typeof identity.login === 'string' && identity.login ? identity.login : null
   const installationAccounts: string[] = []
@@ -166,22 +119,22 @@ async function repositoriesForUser(userId: string, headers?: Headers, options: {
     const result = page === 1 ? firstPage.value : await get(`/user/installations?per_page=100&page=${page}`)
     if (!Array.isArray(result.data.installations)) throw new GitHubAccessError('githubUnavailable', 502)
     for (const value of result.data.installations) {
-      const installation = object(value)
-      if (githubId(installation.app_id) !== appId || installation.suspended_at != null) continue
-      const installationId = githubId(installation.id)
+      const installation = githubJsonObject(value)
+      if (githubNumericId(installation.app_id) !== appId || installation.suspended_at != null) continue
+      const installationId = githubNumericId(installation.id)
       installations.push(installationId)
-      const owner = installation.account && typeof installation.account === 'object' ? (installation.account as Json).login : null
+      const owner = installation.account && typeof installation.account === 'object' ? (installation.account as GitHubJsonObject).login : null
       if (typeof owner === 'string' && owner) installationAccounts.push(owner)
       for (let repoPage = 1; ; repoPage++) {
         const repos = await get(`/user/installations/${installationId}/repositories?per_page=100&page=${repoPage}`)
         if (!Array.isArray(repos.data.repositories)) throw new GitHubAccessError('githubUnavailable', 502)
         for (const value of repos.data.repositories) {
           if (value == null) continue
-          const repo = object(value)
+          const repo = githubJsonObject(value)
           if (typeof repo.full_name !== 'string' || !REPO_NAME.test(repo.full_name) || typeof repo.private !== 'boolean') throw new GitHubAccessError('githubUnavailable', 502)
           // What the repository says it is, so a name shared by several ("Mikka", mikka-web) can be told apart.
           const text = (field: unknown) => typeof field === 'string' && field.trim() ? field.trim().slice(0, 300) : null
-          repositories.push({ id: githubId(repo.id), installationId, fullName: repo.full_name, htmlUrl: `https://github.com/${repo.full_name}`, private: repo.private, description: text(repo.description), homepage: text(repo.homepage), pushedAt: typeof repo.pushed_at === 'string' ? repo.pushed_at : null })
+          repositories.push({ id: githubNumericId(repo.id), installationId, fullName: repo.full_name, htmlUrl: `https://github.com/${repo.full_name}`, private: repo.private, description: text(repo.description), homepage: text(repo.homepage), pushedAt: typeof repo.pushed_at === 'string' ? repo.pushed_at : null })
         }
         if (!repos.next) break
       }
@@ -215,7 +168,7 @@ export async function githubRepositoryReadCredential(userId: string, remoteKey: 
     token = access.token; installationId = selected.installationId; githubAccountId = access.githubAccountId; expectedId = selected.id
   }
   const current = (await githubGet(token, repo.path, budget)).data
-  const id = githubId(current.id)
+  const id = githubNumericId(current.id)
   if (typeof current.full_name !== 'string' || current.full_name.toLowerCase() !== `${repo.owner}/${repo.repo}`
     || typeof current.private !== 'boolean' || (expectedId !== undefined && expectedId !== id)) throw new GitHubAccessError('githubRepositoryForbidden', 403)
   return { token, repository: { id, installationId, fullName: current.full_name, htmlUrl: `https://github.com/${current.full_name}`, private: current.private },
@@ -231,7 +184,7 @@ export async function readRepositoryBranches(userId: string, fullName: string, p
     const { data, next } = await githubRequest(token, `/repositories/${repository.id}/branches?per_page=100&page=${page}`, budget)
     if (!Array.isArray(data) || data.length > 100) throw new GitHubAccessError('githubUnavailable', 502)
     const branches = data.map(value => {
-      const row = object(value), { sha } = object(row.commit)
+      const row = githubJsonObject(value), { sha } = githubJsonObject(row.commit)
       if (typeof row.name !== 'string' || !row.name.length || row.name.length > 1024
         || typeof sha !== 'string' || !/^[0-9a-f]{40}$/.test(sha)) throw new GitHubAccessError('githubUnavailable', 502)
       return { name: row.name, sha }
@@ -259,7 +212,7 @@ export async function readRepositoryTree(userId: string, fullName: string, ref: 
   const { token, repository } = await githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget)
   const path = `/repositories/${repository.id}`
   const { data: commit } = await githubGet(token, `${path}/commits/${encodeURIComponent(ref)}`, budget)
-  const treeSha = object(object(commit.commit).tree).sha
+  const treeSha = githubJsonObject(githubJsonObject(commit.commit).tree).sha
   if (typeof commit.sha !== 'string' || !/^[0-9a-f]{40}$/.test(commit.sha)
     || typeof treeSha !== 'string' || !/^[0-9a-f]{40}$/.test(treeSha)) throw new GitHubAccessError('githubUnavailable', 502)
   const { data } = await githubGet(token, `${path}/git/trees/${treeSha}?recursive=1`, budget)
@@ -268,44 +221,6 @@ export async function readRepositoryTree(userId: string, fullName: string, ref: 
   const { sha, nodes } = verifiedGitHubTree(data, treeSha)
   const entries = [...nodes.values()].filter(entry => visibleWorkspacePath(entry.path))
   return { repository: repository.fullName, commitSha: commit.sha, treeSha: sha, entries }
-}
-
-/** GitHub serves a pull request's files a hundred at a time; three pages is what one review read draws. */
-const PULL_FILES_PAGES = 3
-/** Past this much patch text the rest of the change is left to the per-file read (R12 「按文件加载」). */
-const PULL_FILES_MAX_PATCH_BYTES = 512 * 1024
-/** A repository-relative path: no leading slash, no backslash (a dotfile like `.github/x` is fine). */
-const PULL_FILE_PATH = /^[^/\\][^\\]{0,1023}$/
-/** The statuses the files endpoint reports, as the diff's own four. */
-const PULL_FILE_STATUS: Record<string, PullFileEntry['status'] | undefined> = {
-  added: 'added', copied: 'added', removed: 'deleted', renamed: 'renamed', modified: 'modified', changed: 'modified',
-}
-
-/** A path GitHub reported; anything else is a provider fault, not a path to draw. */
-function pullFilePathIn(value: unknown): string {
-  if (typeof value !== 'string' || !PULL_FILE_PATH.test(value) || value.includes('\u0000')
-    || value.split('/').some(part => !part || part === '.' || part === '..')) throw new GitHubAccessError('githubUnavailable', 502)
-  return value
-}
-
-/** A pull request's changed files as the review page reads them: the reference, where its diff starts and ends, and the diff. */
-export interface PullRequestFiles {
-  /** The admitted repository, `owner/name`. */
-  repository: string
-  number: number
-  url: string
-  title: string
-  state: 'open' | 'closed' | 'merged'
-  base: { ref: string; sha: string }
-  head: { ref: string; sha: string }
-  /** The diff, parsed by lib/thread-changes.ts. */
-  changes: ThreadChanges
-  /** Raw unified diff text when requested via `?format=patch`. */
-  patch?: string
-  /** GitHub had changed files this read did not reach: the page cap or the patch-byte cap stopped it. */
-  moreFiles: boolean
-  /** Files GitHub sent no patch for — binary, or a diff it truncated — so they list with no lines. */
-  patchUnavailable: number
 }
 
 /**
@@ -321,76 +236,8 @@ export async function readPullRequestFiles(
   budget: RequestBudget,
   options?: { includePatch?: boolean },
 ): Promise<PullRequestFiles> {
-  const { token, repository } = await githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget)
-  const path = `/repositories/${repository.id}/pulls/${number}`
-  const { data: pr } = await githubGet(token, path, budget)
-  const base = object(pr.base), head = object(pr.head)
-  const url = `https://github.com/${repository.fullName}/pull/${number}`
-  // The provider's own URL has to name this repository and this number, or the read is not the one asked for.
-  if (pr.number !== number || githubId(object(base.repo).id) !== repository.id || typeof pr.html_url !== 'string'
-    || pr.html_url.toLowerCase() !== url.toLowerCase() || (pr.state !== 'open' && pr.state !== 'closed') || typeof pr.title !== 'string'
-    || typeof base.sha !== 'string' || !/^[0-9a-f]{40}$/.test(base.sha) || typeof base.ref !== 'string'
-    || typeof head.sha !== 'string' || !/^[0-9a-f]{40}$/.test(head.sha) || typeof head.ref !== 'string') throw new GitHubAccessError('githubUnavailable', 502)
-  const files: PullFileEntry[] = []
-  let moreFiles = false, patchUnavailable = 0, patchBytes = 0, next = false
-  for (let index = 1; index <= PULL_FILES_PAGES; index++) {
-    const { data, next: another } = await githubRequest(token, `${path}/files?per_page=100&page=${index}`, budget)
-    if (!Array.isArray(data) || data.length > 100) throw new GitHubAccessError('githubUnavailable', 502)
-    next = another
-    for (const value of data) {
-      const file = object(value)
-      const status = typeof file.status === 'string' ? PULL_FILE_STATUS[file.status] : undefined
-      const previous = file.previous_filename === undefined ? null : pullFilePathIn(file.previous_filename)
-      if (!status || (file.patch != null && typeof file.patch !== 'string')) throw new GitHubAccessError('githubUnavailable', 502)
-      const patch = typeof file.patch === 'string' ? file.patch : null
-      // GitHub leaves the patch out for binary files and for diffs it truncated itself: the file
-      // still lists, with no lines, which is exactly what the diff draws for both.
-      if (patch) patchBytes += patch.length
-      if (!patch) patchUnavailable++
-      if (patchBytes > PULL_FILES_MAX_PATCH_BYTES) { moreFiles = true; break }
-      files.push({ path: pullFilePathIn(file.filename), previousPath: previous, status, patch })
-    }
-    if (moreFiles || !next) break
-  }
-  // A page cap reached with another page waiting is still a change we did not read.
-  if (next) moreFiles = true
-  const merged = typeof pr.merged_at === 'string' || pr.merged === true
-  return {
-    repository: repository.fullName, number, url, title: pr.title.slice(0, 1000),
-    state: pr.state === 'closed' && merged ? 'merged' : pr.state,
-    base: { ref: base.ref, sha: base.sha }, head: { ref: head.ref, sha: head.sha },
-    changes: parseUnifiedDiff(pullRequestDiffText(files)),
-    ...(options?.includePatch ? { patch: pullRequestUnifiedPatch(files) } : {}),
-    moreFiles, patchUnavailable,
-  }
-}
-
-/** Max decoded text bytes read from GitHub Contents API for hunk context expansion. */
-const PULL_FILE_CONTENTS_MAX_BYTES = 1024 * 1024
-
-export interface PullRequestFileContents {
-  oldFile: { name: string; contents: string } | null
-  newFile: { name: string; contents: string }
-}
-
-async function readRepositoryTextFileAtSha(
-  token: string,
-  repositoryId: string,
-  filePath: string,
-  sha: string,
-  budget: RequestBudget,
-): Promise<string> {
-  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/')
-  const { data } = await githubGet(token, `/repositories/${repositoryId}/contents/${encodedPath}?ref=${sha}`, budget)
-  if (data.type !== 'file' || data.encoding !== 'base64' || typeof data.content !== 'string'
-    || typeof data.size !== 'number' || data.size > PULL_FILE_CONTENTS_MAX_BYTES) {
-    throw new GitHubAccessError('githubUnavailable', 502)
-  }
-  const bytes = Buffer.from(data.content.replace(/\s+/g, ''), 'base64')
-  if (bytes.byteLength > PULL_FILE_CONTENTS_MAX_BYTES || bytes.includes(0)) {
-    throw new GitHubAccessError('githubUnavailable', 502)
-  }
-  return bytes.toString('utf8')
+  const credential = await githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget)
+  return readPullRequestFilesWithCredential(credential, number, budget, options)
 }
 
 /**
@@ -404,25 +251,13 @@ export async function readPullRequestFileContents(
   input: { baseSha: string; headSha: string; path: string; oldPath?: string },
   budget: RequestBudget,
 ): Promise<PullRequestFileContents> {
-  const newPath = pullFilePathIn(input.path)
-  const oldPath = input.oldPath ? pullFilePathIn(input.oldPath) : newPath
-  const { visibleWorkspacePath } = await import('@mikka/protocol/coding-workspace')
-  if (!visibleWorkspacePath(newPath) || !visibleWorkspacePath(oldPath)) {
-    throw new GitHubAccessError('githubRepositoryForbidden', 403)
-  }
-  if (!/^[0-9a-f]{40}$/.test(input.baseSha) || !/^[0-9a-f]{40}$/.test(input.headSha)) {
-    throw new GitHubAccessError('githubUnavailable', 502)
-  }
-  const { token, repository } = await githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget)
-  const [oldContents, newContents] = await Promise.all([
-    readRepositoryTextFileAtSha(token, repository.id, oldPath, input.baseSha, budget),
-    readRepositoryTextFileAtSha(token, repository.id, newPath, input.headSha, budget),
-  ])
-  return {
-    oldFile: { name: oldPath, contents: oldContents },
-    newFile: { name: newPath, contents: newContents },
-  }
+  return readPullRequestFileContentsWithCredential(
+    () => githubRepositoryReadCredential(userId, 'v2/github.com/' + fullName.toLowerCase(), budget),
+    input,
+    budget,
+  )
 }
+
 /** For server code acting for a user id with no browser request (the Coordinator). Never returns the token. */
 export async function listRepositoriesForUser(userId: string) {
   const { token: _token, ...result } = await repositoriesForUser(userId)
@@ -445,8 +280,8 @@ export async function readAuthorizedPullRequest(headers: Headers, url: string) {
   const token = access.token ?? (await (await import('./cloud')).cloudGitHubCredential(access.userId, `v2/github.com/${repo.fullName.toLowerCase()}`))?.token
   if (!token) throw new GitHubAccessError('githubNotConnected', 409)
   const pr = (await githubGet(token, `/repos/${repo.fullName}/pulls/${number}`)).data
-  const baseRepo = object(object(pr.base).repo)
-  if (pr.number !== number || githubId(baseRepo.id) !== repo.id || (pr.state !== 'open' && pr.state !== 'closed') || typeof pr.updated_at !== 'string' || !Number.isFinite(Date.parse(pr.updated_at))) throw new GitHubAccessError('githubUnavailable', 502)
+  const baseRepo = githubJsonObject(githubJsonObject(pr.base).repo)
+  if (pr.number !== number || githubNumericId(baseRepo.id) !== repo.id || (pr.state !== 'open' && pr.state !== 'closed') || typeof pr.updated_at !== 'string' || !Number.isFinite(Date.parse(pr.updated_at))) throw new GitHubAccessError('githubUnavailable', 502)
   const state: 'open' | 'closed' | 'merged' = pr.state === 'closed' && (pr.merged === true || typeof pr.merged_at === 'string') ? 'merged' : pr.state
   // These timestamps are the provider's event times, not the PR's mutable updated_at.
   // Keep them nullable so consumers can omit an event whose source time is unavailable.
@@ -470,7 +305,7 @@ export async function readAuthorizedIssue(headers: Headers, url: string) {
   const canonical = `https://github.com/${repo.fullName}/issues/${number}`
   if (issue.pull_request != null || issue.number !== number || typeof issue.html_url !== 'string' || issue.html_url.toLowerCase() !== canonical.toLowerCase() ||
       (issue.state !== 'open' && issue.state !== 'closed') || typeof issue.updated_at !== 'string' || !Number.isFinite(Date.parse(issue.updated_at))) throw new GitHubAccessError('githubUnavailable', 502)
-  return { userId: access.userId, githubAccountId: access.githubAccountId, repoId: repo.id, installationId: repo.installationId, issueId: githubId(issue.id), number, url: canonical, state: issue.state, updatedAt: issue.updated_at }
+  return { userId: access.userId, githubAccountId: access.githubAccountId, repoId: repo.id, installationId: repo.installationId, issueId: githubNumericId(issue.id), number, url: canonical, state: issue.state, updatedAt: issue.updated_at }
 }
 
 export async function authorizedPullWake(userId: string, repo: string, repositoryId: number, installationId: number,
@@ -482,7 +317,7 @@ export async function authorizedPullWake(userId: string, repo: string, repositor
     if (!conflict) return true
     const { number, head } = conflict
     const { data } = await githubGet(credential.token, `/repositories/${repositoryId}/pulls/${number}`, budget)
-    if (data.state !== 'open' || data.number !== number || object(data.head).sha !== head) return false
+    if (data.state !== 'open' || data.number !== number || githubJsonObject(data.head).sha !== head) return false
     return data.mergeable === null ? null : data.mergeable === false
   } catch (error) {
     if (error instanceof GitHubAccessError && error.status < 500 || error instanceof CloudServiceError && [401, 403].includes(cloudErrorStatus(error.code))) return false

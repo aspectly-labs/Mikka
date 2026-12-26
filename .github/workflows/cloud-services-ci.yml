@@ -33,7 +33,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.1
-      - uses: ./.github/actions/zero-install-protocol
       - name: Prepare the qualification toolchain
         run: |
           corepack enable
@@ -106,6 +105,8 @@ jobs:
         run: node scripts/cloudflare-cloud-ci.mjs build
       - name: Verify the Cloud Services qualification
         run: node scripts/cloudflare-cloud-ci.mjs verify
+      # Only the Registry reader needs the public package in the parent checkout.
+      - uses: ./.github/actions/zero-install-protocol
       - name: Issue a short-lived Registry publication credential
         id: registry
         uses: ./.github/actions/cloudflare-registry-credentials

@@ -250,14 +250,13 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
         await pool.query('UPDATE device_tokens SET "lastUsedAt"=now() WHERE "tokenHash"=$1', [createHash('sha256').update(handoff.credential).digest('hex')])
       }
     } } } as unknown as import('e2b').Sandbox
-    const workerRuntime = runtime
-    await assert.rejects(startCloudWorker(pool, bob, sandbox, 'https://mikka.example/mikka', sha, workerRuntime), /busy or unavailable/)
-    await assert.rejects(startCloudWorker(pool, actor, sandbox, 'https://mikka.example/mikka', 'b'.repeat(40), workerRuntime), /worker_version_mismatch/)
-    const worker = await startCloudWorker(pool, actor, sandbox, 'https://mikka.example/mikka', sha, workerRuntime)
+    await assert.rejects(startCloudWorker(pool, bob, sandbox, 'https://mikka.example/mikka', sha), /busy or unavailable/)
+    await assert.rejects(startCloudWorker(pool, actor, sandbox, 'https://mikka.example/mikka', 'b'.repeat(40)), /worker_version_mismatch/)
+    const worker = await startCloudWorker(pool, actor, sandbox, 'https://mikka.example/mikka', sha)
     assert.equal(worker.deviceId, handoff!.deviceId)
     assert.equal((await pool.query('SELECT "workerLeaseId" FROM cloud_machines WHERE "workspaceId"=$1', [actor.workspaceId])).rows[0].workerLeaseId, null)
     const tokenCount = Number((await pool.query('SELECT count(*) FROM device_tokens WHERE "boundDeviceId"=$1', [worker.deviceId])).rows[0].count)
-    assert.equal((await startCloudWorker(pool, actor, sandbox, 'https://mikka.example/mikka', sha, workerRuntime)).deviceId, worker.deviceId)
+    assert.equal((await startCloudWorker(pool, actor, sandbox, 'https://mikka.example/mikka', sha)).deviceId, worker.deviceId)
     assert.equal(Number((await pool.query('SELECT count(*) FROM device_tokens WHERE "boundDeviceId"=$1', [worker.deviceId])).rows[0].count), tokenCount, 'healthy worker is reused without rotating its token')
     await assert.rejects(provisionCloudDevice(pool, bob, new Date(Date.now() + 60000)), /not found/)
     await assert.rejects(provisionCloudDevice(pool, actor, new Date(Date.now() - 1)), /expiry/)

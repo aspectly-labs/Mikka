@@ -5,10 +5,10 @@ import { pathToFileURL } from 'node:url'
 import { renderJunitXml } from './mergify-junit.mjs'
 import tasks from './tasks.json' with { type: 'json' }
 
-// Older trusted selectors (origin/main before Wave 2 UI pruning and OpenUI
-// removal) still emit these retired tasks.
+// Older trusted selectors may still emit these retired UI tasks.
 const RETIRED_UI_TASKS = new Map([
   ['ci-core-8', 'core'],
+  ['ci-core-12', 'core'],
   ['ci-core-49', 'core'],
   ['ci-core-52', 'core'],
   ['ci-core-57', 'core'],

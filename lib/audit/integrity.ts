@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
 /** Stable JSON for an exported audit payload; it is not a signature or an encryption scheme. */
-export function canonicalAuditJSON(value: unknown): string {
+function canonicalAuditJSON(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonicalAuditJSON).join(',')}]`
   if (value && typeof value === 'object') return `{${Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => `${JSON.stringify(key)}:${canonicalAuditJSON(item)}`).join(',')}}`
   return JSON.stringify(value) ?? 'null'

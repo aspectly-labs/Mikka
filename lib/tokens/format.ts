@@ -2,12 +2,12 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
 
-export const PAT_PREFIX = 'mkp_'
+const PAT_PREFIX = 'mkp_'
 /** mkp_ + 32 random bytes in base64url (43 characters). */
 export const PAT_SHAPE = /^mkp_[A-Za-z0-9_-]{43}$/
 export const PAT_NAME_MAX = 64
 /** Longest allowed lifetime when an expiry is set. */
-export const PAT_MAX_LIFETIME_DAYS = 366
+const PAT_MAX_LIFETIME_DAYS = 366
 /** Active (unrevoked) tokens one person may hold in one workspace. */
 export const PAT_ACTIVE_LIMIT = 50
 
@@ -18,7 +18,7 @@ export const API_SCOPES = ['tasks:read', 'tasks:write', 'runs:read', 'runs:write
 export type ApiScope = typeof API_SCOPES[number]
 /** Internal scope on tokens created before M4. Never selectable in the UI or API. */
 export const LEGACY_SCOPE = 'legacy:full' as const
-export const TOKEN_SCOPES = [...API_SCOPES, LEGACY_SCOPE] as const
+const TOKEN_SCOPES = [...API_SCOPES, LEGACY_SCOPE] as const
 export type TokenScope = typeof TOKEN_SCOPES[number]
 export const DEFAULT_API_SCOPES: readonly ApiScope[] = API_SCOPES
 export const READ_ONLY_API_SCOPES: readonly ApiScope[] = ['tasks:read', 'runs:read', 'threads:read', 'artifacts:read', 'drive:read', 'bots:read', 'grants:read']
@@ -27,7 +27,7 @@ export const READ_ONLY_API_SCOPES: readonly ApiScope[] = ['tasks:read', 'runs:re
  * A token is either legacy-only or public-scope-only; the migration enforces the split. */
 export type ApiAudience = 'legacy' | 'v1'
 
-export const isApiScope = (value: unknown): value is ApiScope => (API_SCOPES as readonly unknown[]).includes(value)
+const isApiScope = (value: unknown): value is ApiScope => (API_SCOPES as readonly unknown[]).includes(value)
 export const isLegacyToken = (scopes: readonly string[]) => scopes.includes(LEGACY_SCOPE)
 export const publicTokenScopes = (scopes: readonly string[]): ApiScope[] => scopes.filter(isApiScope)
 
@@ -51,7 +51,7 @@ export function generatePersonalAccessToken(): { token: string; tokenHash: strin
 }
 
 /** Public scopes a new token may request; legacy:full is never accepted here. */
-export const apiScopesSchema = z.array(z.enum(API_SCOPES)).min(1).max(API_SCOPES.length)
+const apiScopesSchema = z.array(z.enum(API_SCOPES)).min(1).max(API_SCOPES.length)
   .refine(scopes => new Set(scopes).size === scopes.length, 'duplicate scope')
 
 /** `expiresAt` is optional: null/absent means the token does not expire.

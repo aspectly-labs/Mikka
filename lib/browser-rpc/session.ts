@@ -13,7 +13,7 @@ const storage = new AsyncLocalStorage<Scope>()
 export function withBrowserSession<T>(cookie: string, session: unknown, options: SessionOptions, work: () => T): T {
   return storage.run({ cookie, session, ...options }, work)
 }
-export function withoutBrowserSession<T>(work: () => T): T { return storage.exit(work) }
+function withoutBrowserSession<T>(work: () => T): T { return storage.exit(work) }
 
 /** Carry the SDK's post-write session cache back to the browser that made this RPC. */
 export function browserProfileUpdated(input: Headers, output: Headers): void {

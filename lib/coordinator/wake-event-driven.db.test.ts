@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { seedCoordinator } from '../../tests/support/coordinator-bot'
 
 // Commit callbacks and historical turn releases still have distinct delivery contracts.
@@ -17,6 +18,7 @@ const dbTest = databaseUrl ? test : test.skip
 const settle = () => new Promise(resolve => setTimeout(resolve, 50))
 
 dbTest('event-driven Coordinator wakes need no minute sweep', async t => {
+  await ownLiveRuntime(t)
   const [{ createRequestDatabaseScope, db }, store, { recordCoordinatorEvent }, { userMessageEvent }, { sql }, wake] = await Promise.all([
     import('../db'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-event-store'), import('../coordinator-events'), import('drizzle-orm'),
     import('../workflow-wake'),

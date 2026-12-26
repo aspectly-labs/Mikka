@@ -1,6 +1,7 @@
 import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import type { CaptureSource, CaptureView } from '@mikka/protocol/capture'
 import { pool } from '../db'
 import { artifactStorage, deleteArtifactObject, getArtifactObjectStream, putArtifactObject } from '../artifacts/storage'
@@ -26,15 +27,21 @@ const objectStorage: CapturePosterStorage = {
     const reader = (await getArtifactObjectStream(key,signal)).getReader()
     const parts: Uint8Array[] = []
     let size = 0
+    let finished = false
     try {
       for (;;) {
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) { finished = true; break }
         size += value.length
         if (size > maximum) throw new Error('capturePosterObjectTooLarge')
         parts.push(value)
       }
-    } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
+    } finally {
+      if (!finished) {
+        await reader.cancel().catch(error => console.warn('[capture poster] stream cancel failed', { causes: causeFields(error) }))
+      }
+      reader.releaseLock()
+    }
     const bytes = new Uint8Array(size)
     let position = 0
     for (const part of parts) { bytes.set(part,position); position += part.length }
@@ -52,6 +59,10 @@ const objectStorage: CapturePosterStorage = {
  * recordings use the same path; GET never starts a VM or makes a share link. */
 export function createCapturePosters(database: Pool, storage: CapturePosterStorage = objectStorage,
   render: typeof renderCapturePoster = renderCapturePoster) {
+  const removePoster = async (key: string, context: string) => {
+    try { await storage.remove(key) }
+    catch (error) { console.warn(`[capture poster] ${context} cleanup failed`, { causes: causeFields(error) }) }
+  }
   const cached = async (owner: Original) => (await database.query<Poster>(`SELECT p."storageKey",p."inlineContent",p.size,p.sha256
     FROM run_capture_posters p JOIN run_captures c ON c.id=p."captureId" AND c.sha256=p."captureSha256"
     JOIN agent_runs r ON r.id=c."runId" AND r."userId"=c."userId"
@@ -109,12 +120,12 @@ export function createCapturePosters(database: Pool, storage: CapturePosterStora
     } catch (error) { if (!committed) await tx.query('ROLLBACK'); throw error }
     finally {
       tx.release()
-      if (written && !committed) await storage.remove(key).catch(() => undefined)
+      if (written && !committed) await removePoster(key, 'uncommitted')
     }
     const saved = await cached(original)
     // Concurrent generation may use a different decoder release during a
     // rolling deploy. Delete only this loser's distinct object, never the winner.
-    if (written && saved?.storageKey !== key) await storage.remove(key).catch(() => undefined)
+    if (written && saved?.storageKey !== key) await removePoster(key, 'losing concurrent')
     return saved ? file(original,saved,signal) : null
   }
 }

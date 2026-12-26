@@ -91,12 +91,18 @@ function validateZeroInstallSurface(entry, imported) {
   }
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') {
     for (const key of ['publishedActions', 'publishedReadActions', 'rendererActionContract', 'readRendererActions']) assert.equal(typeof imported[key], 'function')
-    assert.equal(typeof imported.readRpcActions, 'object')
     const rendererBuild = 'a'.repeat(64)
-    const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions: ['issues.pollIssue'], modules: { issues: ['pollIssue'] } })
-    assert.deepEqual(contract.usedActions, ['issues.pollIssue'])
-    assert.deepEqual(contract.modules, { issues: ['pollIssue'] })
-    assert.deepEqual(imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.readRpcActions) }), { ...imported.readRpcActions })
+    const modules = {
+      coordinator: ['syncCoordinatorChat'], issues: ['listWorkspaceTaskPage', 'getIssue'],
+      'task-runs': ['listConversations'], agents: ['getIssueThread', 'getOlderIssueThread'],
+    }
+    const usedActions = Object.entries(modules).flatMap(([name, actions]) => actions.map(action => name + '.' + action))
+    const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions, modules })
+    assert.deepEqual(contract.usedActions, usedActions)
+    assert.deepEqual(contract.modules, modules)
+    assert.deepEqual(imported.publishedReadActions(contract), { ...imported.readRpcActions })
+    assert.equal(imported.cacheReadActions.pollIssue, 'issues.pollIssue')
+    assert.throws(() => imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.cacheReadActions) }))
     return
   }
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') {

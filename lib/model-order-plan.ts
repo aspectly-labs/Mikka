@@ -26,7 +26,7 @@ export type RunLocation = 'cloud' | 'local'
  * gateway (decision 2026-11-15-2000). It is never a candidate in 优先使用的模型; a
  * thread gets it only when its chat chose it or someone named it. */
 /** A credential the person connected: what 优先使用的模型 and the candidates list. */
-export type CredentialSource = { kind: 'subscription'; connectionId: string } | { kind: 'api_key'; keyId: string }
+type CredentialSource = { kind: 'subscription'; connectionId: string } | { kind: 'api_key'; keyId: string }
 export type EntrySource = CredentialSource | { kind: 'credits' }
 
 /** The credential an entry names: a subscription connection, an API key, or Mikka 额度. */
@@ -186,6 +186,17 @@ export function effectiveAgentHarness(
   return entries.some(entry => entry.harness === preferred) ? preferred : entries[0]?.harness ?? preferred
 }
 
+type ModelOffer = Pick<OrderCandidate, 'harness' | 'model'>
+
+/** An explicitly selected model may be available outside the saved order. */
+export function threadModelHarness(order: { entries: readonly ModelOffer[]; preferredHarness: OrderHarness },
+  model?: string, candidates: readonly ModelOffer[] = []) {
+  if (!model) return effectiveAgentHarness(order.entries, order.preferredHarness)
+  const selected = order.entries.filter(entry => entry.model === model)
+  return effectiveAgentHarness(selected.length ? selected : candidates.filter(entry => entry.model === model),
+    order.preferredHarness)
+}
+
 export function planDispatch(input: {
   entries: readonly OrderEntry[]
   /** Required Agent scope when dispatching a single-Agent list (decision 2026-11-17-1800). */
@@ -264,7 +275,7 @@ export function planDispatch(input: {
  * untouched list puts Claude Code's opus first. It matches reported model ids
  * and names; a model nothing reported is never added.
  */
-export const DEFAULT_ORDER_PREFERENCE: readonly { harness: OrderHarness; words: readonly string[] }[] = [
+const DEFAULT_ORDER_PREFERENCE: readonly { harness: OrderHarness; words: readonly string[] }[] = [
   { harness: 'claude_code', words: ['opus'] },
 ]
 
@@ -370,8 +381,8 @@ export const entryKey = (entry: Pick<OrderEntry, 'harness' | 'model' | 'source'>
  * Display-only grouping for prompt/catalogue listings: lists the preferred Agent's entries
  * first followed by the other Agent's entries so both configured Agents remain visible.
  * NEVER use this for dispatch fallback — dispatch must use `entriesForAgent` / `planDispatch`
- * with a single Agent (decision 2026-11-17-1800, #4074).
+ * with a single Agent (decision 2026-11-17-1800, ADR 2026-12-25-0600).
  */
-export function dispatchOrder<T extends { harness: OrderHarness }>(entries: readonly T[], preferred: OrderHarness): T[] {
+export function displayModelOrder<T extends { harness: OrderHarness }>(entries: readonly T[], preferred: OrderHarness): T[] {
   return [...entries.filter(entry => entry.harness === preferred), ...entries.filter(entry => entry.harness !== preferred)]
 }

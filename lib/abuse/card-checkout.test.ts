@@ -6,7 +6,8 @@ const workspaceId = '11111111-1111-4111-8111-111111111111'
 // The person's own workspace: verification is theirs, whichever workspace they start it from (C19).
 const teamId = '22222222-2222-4222-8222-222222222222'
 const env = { MIKKA_EDITION: 'cloud', STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_WEBHOOK_SECRET: 'whsec_fixture', BETTER_AUTH_URL: 'https://app.example' }
-let admin = true
+let member = true
+let maySpend = true
 let customerId: string | undefined
 let providerStatus = 200
 let sessionUrl = 'https://checkout.stripe.com/c/pay/fixture'
@@ -23,19 +24,27 @@ mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { p
     return { rows: customerId ? [{ id: customerId }] : [] }
   },
 } } })
-mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports: { workspaceDb: { transaction: async (fn: (tx: unknown) => Promise<void>) => fn({}) } } })
+const unattachedWorkspace = { select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }) }
+mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports: { workspaceDb: {
+  transaction: async (fn: (tx: unknown) => Promise<void>) => fn(unattachedWorkspace),
+} } })
 mock.module(new URL('../personal-workspace.ts', import.meta.url).href, { namedExports: { ensurePersonalWorkspace: async () => workspaceId } })
 mock.module(new URL('../workspace-access.ts', import.meta.url).href, { namedExports: {
   WorkspaceError,
   requireWorkspace: async (...args: unknown[]) => {
     authorizations.push(args.slice(1))
-    if (!admin) throw new WorkspaceError('workspaceAccessDenied')
+    if (!member || (args[3] === true && !maySpend)) throw new WorkspaceError('workspaceAccessDenied')
   },
 } })
 let createCardSetup: typeof import('./card-checkout')['createCardSetup']
-before(async () => { ({ createCardSetup } = await import('./card-checkout')) })
+let pointsPurchaseUrl: typeof import('../billing/points-purchase')['pointsPurchaseUrl']
+before(async () => {
+  ({ createCardSetup } = await import('./card-checkout'));
+  ({ pointsPurchaseUrl } = await import('../billing/points-purchase'))
+})
 beforeEach(() => {
-  admin = true
+  member = true
+  maySpend = true
   customerId = 'cus_existing'
   providerStatus = 200
   sessionUrl = 'https://checkout.stripe.com/c/pay/fixture'
@@ -79,7 +88,7 @@ test('any member, from a team, gets hosted setup Checkout for their own personal
 })
 
 test('someone outside the workspace cannot create a Stripe customer or a verification session', async () => {
-  admin = false
+  member = false
   await assert.rejects(createCardSetup('outsider', teamId, fake, 'en', env), /workspaceAccessDenied/)
   assert.equal(requests.length, 0)
   assert.equal(queries.length, 0)
@@ -123,4 +132,72 @@ test('provider failure or a non-Stripe Checkout URL cannot return a redirect or 
     await assert.rejects(createCardSetup('actor', workspaceId, fake, 'en', env), /billingProviderFailed/)
   }
   assert.equal(queries.some(query => query.sql.includes('INSERT INTO hosted_setup_intents')), false)
+})
+
+test('fresh card setup and payment Checkout complete concurrently with one canonical Stripe Customer', { timeout: 4000 }, async () => {
+  customerId = undefined
+  const bothCustomerRequests = Promise.withResolvers<void>()
+  const posts: { key: string; body: string }[] = []
+  const customers = new Map<string, { id: string; body: string }>()
+  const sessions = new Map<string, URLSearchParams>()
+  const provider: typeof fetch = async (target, init) => {
+    const url = new URL(String(target))
+    assert.equal(url.origin, 'https://api.stripe.com')
+    assert.equal(init?.method, 'POST')
+    const body = String(init?.body)
+    if (url.pathname === '/v1/customers') {
+      const key = new Headers(init?.headers).get('idempotency-key')
+      assert.ok(key)
+      posts.push({ key, body })
+      // The first provider creation has completed, but both callers must get
+      // past their cold local lookup before either can persist the response.
+      const existing = customers.get(key) ?? { id: 'cus_concurrent_fixture', body }
+      customers.set(key, existing)
+      if (posts.length === 2) bothCustomerRequests.resolve()
+      await bothCustomerRequests.promise
+      if (existing.body !== body) return Response.json({ error: { type: 'idempotency_error' } }, { status: 400 })
+      return Response.json({ id: existing.id })
+    }
+    assert.equal(url.pathname, '/v1/checkout/sessions')
+    const form = new URLSearchParams(body), mode = form.get('mode')
+    assert.ok(mode === 'setup' || mode === 'payment')
+    assert.ok(!sessions.has(mode))
+    sessions.set(mode, form)
+    return Response.json({ id: `cs_race_${mode}`, url: `https://checkout.stripe.com/c/pay/race_${mode}` })
+  }
+  const result = await Promise.allSettled([
+    createCardSetup('actor', teamId, provider, 'en', env),
+    pointsPurchaseUrl('actor', workspaceId, 10, 'en', provider, env),
+  ])
+  assert.equal(posts.length, 2)
+  assert.deepEqual(posts[0], posts[1], 'both callers must replay identical Stripe Customer parameters')
+  assert.equal(posts[0]?.key, `points-customer:${workspaceId}`)
+  assert.deepEqual([...new URLSearchParams(posts[0]?.body)], [['metadata[workspaceId]', workspaceId]])
+  assert.equal(customers.size, 1)
+  assert.equal(customerId, 'cus_concurrent_fixture')
+  assert.deepEqual(result, [
+    { status: 'fulfilled', value: { url: 'https://checkout.stripe.com/c/pay/race_setup' } },
+    { status: 'fulfilled', value: { url: 'https://checkout.stripe.com/c/pay/race_payment' } },
+  ])
+  for (const mode of ['setup', 'payment']) {
+    assert.equal(sessions.get(mode)?.get('customer'), customerId)
+    assert.equal(sessions.get(mode)?.get('client_reference_id'), workspaceId)
+  }
+  assert.deepEqual(queries.filter(query => query.sql.includes('INSERT INTO workspace_billing')).map(query => query.values), [
+    [workspaceId, customerId], [workspaceId, customerId],
+  ])
+  assert.deepEqual(queries.filter(query => query.sql.includes('INSERT INTO hosted_setup_intents')).map(query => query.values), [
+    ['cs_race_setup', workspaceId, customerId],
+  ])
+})
+
+test('personal card setup does not grant the caller permission to initiate payments', async () => {
+  maySpend = false
+  await assert.rejects(pointsPurchaseUrl('actor', workspaceId, 10, 'en', fake, env), /workspaceAccessDenied/)
+  assert.equal(requests.length, 0)
+  assert.equal(queries.length, 0)
+  assert.deepEqual(await createCardSetup('actor', teamId, fake, 'en', env), { url: sessionUrl })
+  assert.deepEqual(authorizations, [[workspaceId, 'actor', true, undefined], [teamId, 'actor']])
+  assert.equal(requests[0]?.body.get('mode'), 'setup')
+  assert.equal(requests[0]?.body.get('client_reference_id'), workspaceId)
 })

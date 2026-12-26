@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { CodingWorkspaceError, workspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 import { withDeviceRoute } from '@/lib/device-route'
@@ -12,20 +13,12 @@ async function handlePOST(request: Request, context: { params: Promise<{ deviceI
   const { deviceId, requestId } = await context.params
   if (!z.uuid().safeParse(deviceId).success || !z.uuid().safeParse(requestId).success || !await ownsDevice(deviceId, caller.userId)) return new Response(null, { status: 404 })
   // Bound the byte stream before JSON parsing; content-length is not trusted.
-  const reader = request.body?.getReader()
-  if (!reader) return new Response(null, { status: 400 })
-  const buffers: Uint8Array[] = []
-  let length = 0
+  if (!request.body) return new Response(null, { status: 400 })
   try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      length += value.byteLength
-      if (length > 4 * 1024 * 1024) { await reader.cancel(); return new Response(null, { status: 413 }) }
-      buffers.push(value)
-    }
+    const bytes = await boundedBytes(request.body, 4 * 1024 * 1024)
+    if (!bytes) return new Response(null, { status: 413 })
     let data: unknown
-    try { data = JSON.parse(Buffer.concat(buffers).toString('utf8')) } catch { return new Response(null, { status: 400 }) }
+    try { data = JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) } catch { return new Response(null, { status: 400 }) }
     const parsed = workspaceReadReceipt.safeParse(data)
     if (!parsed.success) return new Response(null, { status: 400 })
     const saved = await finishWorkspaceRead(pool, workspacePool, caller, deviceId, requestId, parsed.data)
@@ -33,7 +26,7 @@ async function handlePOST(request: Request, context: { params: Promise<{ deviceI
   } catch (error) {
     if (error instanceof CodingWorkspaceError) return new Response(null, { status: 409 })
     throw error
-  } finally { reader.releaseLock() }
+  }
 }
 
 export const POST = withDeviceRoute(handlePOST)

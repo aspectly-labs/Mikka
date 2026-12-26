@@ -2,7 +2,7 @@ import 'server-only'
 import type { PoolClient } from 'pg'
 import { taskActivityChanged } from '../factory/activity-live'
 
-export interface ThreadMachineSessionScope {
+interface ThreadMachineSessionScope {
   runId: string
   ownerId: string
   workspaceId: string
@@ -49,7 +49,7 @@ export async function recordCancelledThreadSessionEnd(tx: Pick<PoolClient, 'quer
   return Boolean(rowCount)
 }
 
-export interface FactoryComputerSession {
+interface FactoryComputerSession {
   id: string
   runId: string
   startedAt: string
