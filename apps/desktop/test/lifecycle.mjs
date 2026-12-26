@@ -28,7 +28,7 @@ import { waitForNativeDevice } from './native-device-ready.mjs'
 import { seedHostedAccount, signInBundledAccount } from './bundled-sign-in.mjs'
 import { nativeLifecycleFailure, observeNativeNavigation, waitForBundledDocument } from './native-document.mjs'
 import { createLifecycleQueryCounter, queryCountDelta } from './lifecycle-query-counts.mjs'
-import { observeReads, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
+import { observeReads, offlineReady, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
 import { observeComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
@@ -423,12 +423,17 @@ try {
   await new Promise(resolve => portProbe.close(resolve))
   run = await launch('bundled', [`--proxy-server=http://127.0.0.1:${blockedPort}`, '--proxy-bypass-list=<-loopback>'])
   application = run.app
-  const failure = run.page.getByRole('alert').filter({ hasText: '连接失败，请重试' })
-  await failure.getByRole('button', { name: '重试', exact: true }).waitFor()
+  const retry = await offlineReady(run.page)
+  const started = await run.page.evaluate(() => performance.timeOrigin)
   assert.equal(new URL(run.page.url()).protocol, 'mikka:')
   assert.equal(await run.page.evaluate(async () => (await fetch(location.href)).status), 200)
   await assertNativeViewport(run.page, viewport)
   assertViewportPng(await run.page.screenshot({ path: join(output, 'lifecycle-offline-cold-launch.png'), animations: 'disabled' }), viewport)
+  await Promise.all([
+    run.page.waitForResponse(response => response.url().endsWith('/api/workspace/switcher') && response.status() === 503),
+    retry.click(),
+  ])
+  await offlineReady(run.page)
   await offline(run.app, false)
   const recovered = run.page.waitForResponse(response => response.url().endsWith('/api/desktop/rpc') && response.status() === 200)
   await run.page.evaluate(() => window.dispatchEvent(new Event('online')))
@@ -438,6 +443,7 @@ try {
   await completedThread(run.page)
   await run.page.locator('[data-slot="workspace-tab-bar"]').getByRole('button', { name: 'Coordinator', exact: true }).click()
   await usable(run.page)
+  assert.equal(await run.page.evaluate(() => performance.timeOrigin), started, 'account recovery keeps the same document')
   assert.equal(run.errors.length, 0, 'offline cold launch/recovery has no uncaught renderer exception')
   check('fresh-process offline launch serves installed assets and a meaningful local offline screen, then recovers without a reload')
   await run.page.evaluate(() => window.mikka.bundled.signOut())

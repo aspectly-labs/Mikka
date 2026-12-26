@@ -94,6 +94,16 @@ export async function applicationPlugin(target, { overlay = uiOverlay(repository
       if (serverSpecifier(source)) throw new Error(`FRONTEND_SERVER_IMPORT: ${source}`)
       if (source.startsWith('@/')) return this.resolve(resolve(repository, source.slice(2)), undefined, { skipSelf: true })
     },
+    async transformIndexHtml() {
+      if (target !== 'desktop' || !overlay.dir) return
+      // Only the installed card and its styles cross into the renderer. The
+      // standalone script and its navigation target stay in the file document.
+      const page = await readFile(resolve(repository, 'apps/desktop/src/offline.html'), 'utf8')
+      const [, css, card] = /<style>([\s\S]+?)<\/style>[\s\S]+?<body>([\s\S]+?)<script>/.exec(page)
+      const style = css.replaceAll(':root', ':host').replace('body {', '.screen {')
+      return [{ tag: 'div', attrs: { id: 'desktop-offline', hidden: true }, injectTo: 'body',
+        children: `<template shadowrootmode="open"><style>${style}</style><div class="screen">${card}</div></template>` }]
+    },
     transform(code, id) {
       const filename = id.split('?')[0]
       if (serverFile(filename) || /^\s*['"]use server['"]\s*;?/.test(code)) throw new Error('FRONTEND_SERVER_MODULE')
