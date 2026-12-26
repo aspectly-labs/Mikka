@@ -22,6 +22,9 @@ import {
   safeAvatarUrl,
   safeGitHubUrl,
   type GitHubCommitActor,
+  type GitHubComment,
+  type GitHubIssueComment,
+  type GitHubThreadComment,
   type PullDetailRepository,
   type PullDetailRow,
 } from "./pull-detail-schema";
@@ -144,26 +147,41 @@ function mapCommits(commitList: PullDetailRow["commitList"]) {
   };
 }
 
+function mapComment(comment: GitHubComment, fallback: string) {
+  return {
+    id: comment.id,
+    databaseId: comment.fullDatabaseId ?? null,
+    author: comment.author?.login ?? null,
+    authorAvatar: safeAvatarUrl(comment.author?.avatarUrl),
+    authorType: comment.author?.__typename ?? null,
+    body: boundedText(comment.body ?? comment.bodyText ?? fallback, 65536),
+    bodyText: boundedText(comment.bodyText ?? comment.body ?? fallback, 65536),
+    createdAt: comment.createdAt ?? null,
+    updatedAt: comment.updatedAt ?? null,
+    url: safeGitHubUrl(comment.url),
+  };
+}
+
+export function mapThreadComment(comment: GitHubThreadComment, fallback: string): PullThreadComment {
+  const { diffHunk } = comment;
+  return {
+    ...mapComment(comment, fallback),
+    ...(diffHunk !== undefined ? { diffHunk: diffHunk ? boundedText(diffHunk, 16384) : null } : {}),
+    outdated: Boolean(comment.outdated),
+  };
+}
+
+export function mapIssueComment(comment: GitHubIssueComment): PullIssueComment {
+  return {
+    ...mapComment(comment, ""),
+    authorAssociation: comment.authorAssociation ?? null,
+    isMinimized: Boolean(comment.isMinimized),
+  };
+}
+
 function mapIssueComments(issueComments: PullDetailRow["issueComments"]) {
   if (!issueComments) return undefined;
-  const mapped: PullIssueComment[] = issueComments.nodes.map((comment) => {
-    const bodyText = boundedText(comment.bodyText ?? comment.body ?? "", 65536);
-    const body = boundedText(comment.body ?? comment.bodyText ?? "", 65536);
-    return {
-      id: comment.id,
-      databaseId: comment.fullDatabaseId ?? null,
-      author: comment.author?.login ?? null,
-      authorAvatar: safeAvatarUrl(comment.author?.avatarUrl),
-      authorType: comment.author?.__typename ?? null,
-      authorAssociation: comment.authorAssociation ?? null,
-      body,
-      bodyText,
-      createdAt: comment.createdAt ?? null,
-      updatedAt: comment.updatedAt ?? null,
-      url: safeGitHubUrl(comment.url),
-      isMinimized: Boolean(comment.isMinimized),
-    };
-  });
+  const mapped = issueComments.nodes.map(mapIssueComment);
   return {
     issueComments: mapped,
     issueCommentsCount: issueComments.totalCount ?? mapped.length,
@@ -178,32 +196,7 @@ function mapIssueComments(issueComments: PullDetailRow["issueComments"]) {
 function mapReviewThreads(reviewThreads: PullDetailRow["reviewThreads"]) {
   if (!reviewThreads) return undefined;
   const mapped: PullReviewThread[] = reviewThreads.nodes.map((thread, index) => {
-    const threadComments: PullThreadComment[] = thread.comments.nodes.map(
-      (comment) => {
-        const bodyText = boundedText(comment.bodyText ?? comment.body ?? "", 65536);
-        const body = boundedText(comment.body ?? comment.bodyText ?? "", 65536);
-        const diffHunk =
-          comment.diffHunk !== undefined
-            ? comment.diffHunk
-              ? boundedText(comment.diffHunk, 16384)
-              : null
-            : undefined;
-        return {
-          id: comment.id,
-          databaseId: comment.fullDatabaseId ?? null,
-          author: comment.author?.login ?? null,
-          authorAvatar: safeAvatarUrl(comment.author?.avatarUrl),
-          authorType: comment.author?.__typename ?? null,
-          body,
-          bodyText,
-          ...(diffHunk !== undefined ? { diffHunk } : {}),
-          createdAt: comment.createdAt ?? null,
-          updatedAt: comment.updatedAt ?? null,
-          url: safeGitHubUrl(comment.url),
-          outdated: Boolean(comment.outdated),
-        };
-      },
-    );
+    const threadComments = thread.comments.nodes.map((comment) => mapThreadComment(comment, ""));
     const totalComments = thread.comments.totalCount ?? threadComments.length;
     const hasMoreComments = Boolean(
       thread.comments.pageInfo?.hasNextPage ||

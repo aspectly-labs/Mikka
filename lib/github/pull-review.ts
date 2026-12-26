@@ -1,21 +1,16 @@
 import "server-only";
-import { githubTokenForUser, GitHubAccessError } from "./user-access";
-import { readPullDetail } from "./pull-detail";
+import { GitHubAccessError } from "./user-access";
+import { pullWriteAccess, resolvePullUserToken, type PullWriteAccess } from "./pull-detail";
 import { requestBudgetSignal, type RequestBudget } from "../request-budget";
 import {
   pullReviewInput,
-  type PullDetail,
   type PullReviewEvent,
   type PullReviewInlineComment,
   type PullReviewInput,
   type PullReviewResult,
 } from "../pull-directory";
 
-export type PullReviewDependencies = {
-  /** The admitted-repository read: the same gate as the directory and the PR page. */
-  detail: (userId: string, repo: string, number: number) => Promise<PullDetail>;
-  /** The person's own GitHub user-to-server token: reviews post as them, never as an app. */
-  userToken: (userId: string) => Promise<string>;
+export type PullReviewDependencies = PullWriteAccess & {
   review: (
     token: string,
     repo: string,
@@ -29,8 +24,7 @@ export type PullReviewDependencies = {
 
 export function pullReviewDependencies(budget: RequestBudget): PullReviewDependencies {
   return {
-    detail: (userId, repo, number) => readPullDetail(userId, repo, number, budget),
-    userToken: async (userId) => (await githubTokenForUser(userId, { budget })).token,
+    ...pullWriteAccess(budget),
     review: async (token, repo, number, headSha, body, event, comments) => {
       const inlineComments = comments?.length
         ? comments.map((item) => ({
@@ -140,34 +134,15 @@ export async function requestPullChanges(
     detail.headSha?.toLowerCase() !== input.expectedHeadSha
   )
     return { kind: "refused", code: "githubReviewHeadMoved" };
-  let token: string;
-  try {
-    token = await deps.userToken(userId);
-  } catch (error) {
-    if (error instanceof GitHubAccessError)
-      return { kind: "refused", code: "githubReviewAuthorizationRequired" };
-    throw error;
-  }
+  const token = await resolvePullUserToken(userId, deps);
+  if (token === null)
+    return { kind: "refused", code: "githubReviewAuthorizationRequired" };
   const commitSha = input.expectedHeadSha ?? detail.headSha;
   try {
-    const id = input.comments?.length
-      ? await deps.review(
-          token,
-          detail.repo,
-          input.number,
-          commitSha,
-          input.body,
-          input.event,
-          input.comments,
-        )
-      : await deps.review(
-          token,
-          detail.repo,
-          input.number,
-          commitSha,
-          input.body,
-          input.event,
-        );
+    const id = await deps.review(
+      token, detail.repo, input.number, commitSha, input.body, input.event,
+      input.comments?.length ? input.comments : undefined,
+    );
     return { kind: "submitted", id };
   } catch (error) {
     if (error instanceof ReviewRefused)

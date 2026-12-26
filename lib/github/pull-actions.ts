@@ -1,6 +1,6 @@
 import "server-only";
-import { githubTokenForUser, GitHubAccessError } from "./user-access";
-import { readPullDetail } from "./pull-detail";
+import { GitHubAccessError } from "./user-access";
+import { pullWriteAccess, resolvePullUserToken, type PullWriteAccess } from "./pull-detail";
 import {
   createPullActionsClient,
   PullActionRefused,
@@ -25,34 +25,15 @@ import {
   type PullThreadResolveResult,
 } from "../pull-directory";
 
-export type PullActionsDependencies = ReturnType<typeof createPullActionsClient> & {
-  /** Admitted-repository read gate: verifies repo admission and PR identity before any write. */
-  detail: (userId: string, repo: string, number: number) => Promise<PullDetail>;
-  /** The person's own GitHub user token: every write runs as the human user, never as an app. */
-  userToken: (userId: string) => Promise<string>;
-};
+export type PullActionsDependencies = ReturnType<typeof createPullActionsClient> & PullWriteAccess;
 
 export function pullActionsDependencies(
   budget: RequestBudget,
 ): PullActionsDependencies {
   return {
-    detail: (userId, repo, number) => readPullDetail(userId, repo, number, budget),
-    userToken: async (userId) =>
-      (await githubTokenForUser(userId, { budget })).token,
+    ...pullWriteAccess(budget),
     ...createPullActionsClient(budget),
   };
-}
-
-async function resolveUserToken(
-  userId: string,
-  deps: Pick<PullActionsDependencies, "userToken">,
-): Promise<string | null> {
-  try {
-    return await deps.userToken(userId);
-  } catch (error) {
-    if (error instanceof GitHubAccessError) return null;
-    throw error;
-  }
 }
 
 async function ensureThreadOwnedByPull(
@@ -101,7 +82,7 @@ export async function replyToPullThread(
 ): Promise<PullThreadReplyResult> {
   const input = pullThreadReplyInput.parse(raw);
   const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolveUserToken(userId, deps);
+  const token = await resolvePullUserToken(userId, deps);
   if (!token)
     return { kind: "refused", code: "githubReviewAuthorizationRequired" };
   try {
@@ -122,7 +103,7 @@ export async function setPullThreadResolved(
 ): Promise<PullThreadResolveResult> {
   const input = pullThreadResolveInput.parse(raw);
   const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolveUserToken(userId, deps);
+  const token = await resolvePullUserToken(userId, deps);
   if (!token)
     return { kind: "refused", code: "githubReviewAuthorizationRequired" };
   try {
@@ -148,7 +129,7 @@ export async function postPullIssueComment(
 ): Promise<PullIssueCommentResult> {
   const input = pullIssueCommentInput.parse(raw);
   const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolveUserToken(userId, deps);
+  const token = await resolvePullUserToken(userId, deps);
   if (!token)
     return { kind: "refused", code: "githubReviewAuthorizationRequired" };
   try {
@@ -195,7 +176,7 @@ export async function mutatePullLifecycle(
     return { kind: "updated", action, state: isDraft ? "draft" : "open", isDraft };
   }
 
-  const token = await resolveUserToken(userId, deps);
+  const token = await resolvePullUserToken(userId, deps);
   if (!token)
     return { kind: "refused", code: "githubPullAuthorizationRequired" };
 
@@ -229,7 +210,7 @@ export async function setPullFileViewed(
 ): Promise<PullFileViewedResult> {
   const input = pullFileViewedInput.parse(raw);
   const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolveUserToken(userId, deps);
+  const token = await resolvePullUserToken(userId, deps);
   if (!token)
     return { kind: "refused", code: "githubReviewAuthorizationRequired" };
   try {
