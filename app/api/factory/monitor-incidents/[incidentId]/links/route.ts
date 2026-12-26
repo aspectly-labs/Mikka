@@ -8,13 +8,12 @@ import { GitHubAccessError } from '@/lib/github/user-access'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 const headers={'Cache-Control':'private, no-store'}
-async function respond(request:Request,{params}:{params:Promise<{incidentId:string}>}){
+async function respond(request:Request, incidentId: string){
   const session=await factoryBrowserSession(request, nativeHeaders => auth.api.getSession({headers:nativeHeaders,query:{disableCookieCache:true}}))
   if(!session?.user)return RouteResponse.json({error:'authRequired'},{status:401,headers})
   if(request.method==='POST'&&request.headers.get('origin')!==new URL(request.url).origin)return RouteResponse.json({error:'originRejected'},{status:403,headers})
   return factoryHumanWorkspaceResponse(session.user, async () => {
     try{
-      const {incidentId}=await params
       const result=request.method==='POST'
         ?await factoryMonitorIssueLinks.linkGitHub(session.user.id,incidentId,request.headers,await request.json().catch(()=>null))
         :await factoryMonitorIssueLinks.read(session.user.id,incidentId)
@@ -30,7 +29,7 @@ async function respond(request:Request,{params}:{params:Promise<{incidentId:stri
   });
 
 }
-export const GET = defineRoute<'public','none',{ incidentId: string }>(
+const route = defineRoute<'public','none',{ incidentId: string }>(
   {
     route: '/api/factory/monitor-incidents/[incidentId]/links',
     auth: 'public',
@@ -38,16 +37,8 @@ export const GET = defineRoute<'public','none',{ incidentId: string }>(
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => respond(request, { params: Promise.resolve(params) }),
+  ({ request, params }) => respond(request, params.incidentId),
 )
 
-export const POST = defineRoute<'public','none',{ incidentId: string }>(
-  {
-    route: '/api/factory/monitor-incidents/[incidentId]/links',
-    auth: 'public',
-    origin: 'any',
-    workspace: 'none',
-    freshSession: true,
-  },
-  ({ request, params }) => respond(request, { params: Promise.resolve(params) }),
-)
+export const GET = route
+export const POST = route

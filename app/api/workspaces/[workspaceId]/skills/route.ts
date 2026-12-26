@@ -12,9 +12,6 @@ const handle=createTeamSkillHandler({store:teamSkillStore,assignments:skillAssig
     return session?.user&&apiWorkspaceAllowed(session,workspaceId)?session.user.id:null
   },
 })
-type Context={params:Promise<{workspaceId:string}>}
-const GETBody=async(request:Request,{params}:Context)=>handle(request,(await params).workspaceId)
-const POSTBody=GETBody
 
 export const GET = defineRoute<'public', 'none', { workspaceId: string }>(
   {
@@ -23,7 +20,7 @@ export const GET = defineRoute<'public', 'none', { workspaceId: string }>(
     origin: 'any',
     workspace: 'none',
   },
-  ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
+  ({ request, params }) => handle(request, params.workspaceId),
 )
 
 export const POST = defineRoute<'public', 'none', { workspaceId: string }>(
@@ -33,5 +30,5 @@ export const POST = defineRoute<'public', 'none', { workspaceId: string }>(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
   },
-  ({ request, params }) => POSTBody(request, { params: Promise.resolve(params) }),
+  ({ request, params }) => handle(request, params.workspaceId),
 )

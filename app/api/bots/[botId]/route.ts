@@ -52,7 +52,7 @@ function validWorkspaceIdQuery(request: Request): boolean {
 
 /** The owner's Bot: its look and Captain settings (GET), or a change to them (PATCH). */
 function handle(request: Request, params: { botId: string }, parsedPatch?: BotPatchBody) {
-  return botRoute(request, Promise.resolve(params), async ({ userId, workspaceId, botId }) => {
+  return botRoute(request, params, async ({ userId, workspaceId, botId }) => {
     const owner = { ownerId: userId, workspaceId }
     const store = await import('@/lib/bot-settings-store')
     const access = await import('@/lib/bot-access')
@@ -60,7 +60,6 @@ function handle(request: Request, params: { botId: string }, parsedPatch?: BotPa
     if (request.method === 'PATCH') {
       if (!parsedPatch) throw new ActionFailureError('validationGeneric')
       const { effort, visibility, subscribers, ...fields } = parsedPatch
-      if (!Object.keys(fields).length && effort === undefined && !visibility && !subscribers) throw new ActionFailureError('validationGeneric')
       // One change, one transaction: a refused part leaves the Bot as it was.
       await withTaskWorkspace(userId, workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
         if (Object.keys(fields).length) await updateOwnedBot(owner, { botId, ...fields })

@@ -7,7 +7,6 @@ import { composioConnectRedirect } from '@/lib/composio-accounts'
 import { COMPOSIO_FLOW_COOKIE, composioFlowCookieOptions, encodeComposioFlow } from '@/lib/composio-flow'
 import { claimComposioConnectIntent, linkComposioConnectIntent, linkedComposioConnectIntent, readComposioConnectIntent } from '@/lib/composio-connect-intent'
 import { pool } from '@/lib/db'
-import { withRequestLog } from '@/lib/request-log'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 /**
@@ -75,12 +74,12 @@ async function handleGET(request: Request) {
   }
 }
 
-const unguardedGET = withRequestLog('/api/integrations/composio/connect', handleGET)
 export const GET = defineRoute(
   {
+    route: '/api/integrations/composio/connect',
     auth: 'public',
     origin: 'any',
     workspace: 'none',
   },
-  ({ request }) => unguardedGET(request),
+  ({ request }) => handleGET(request),
 )

@@ -2091,6 +2091,13 @@
     "test": "lib/factory/approval.db.test.ts",
     "suite": "test:factory-approval-db"
   },
+  "lib/factory/server.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Dispatch and reconcile tasks with their stored workspace configuration and existing approval gates.",
+    "test": "tests/factory-runtime-freeze.db.test.ts",
+    "suite": "test:factory-all-dispatch-db"
+  },
   "lib/github/ci-suite-event.ts": {
     "mode": "operator-configured",
     "environment": [],
@@ -4750,5 +4757,33 @@
     "environment": [],
     "behavior": "Canonical HTTP route boundary wrapper enforcing auth, origin, workspace fencing, Stripe request/idempotency/body/deprecation headers, and typed error contracts.",
     "test": "scripts/stripe-api-contract-policy.test.mjs"
+  },
+  "app/api/integrations/github/repositories/request.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Authenticate a human session and validate repository requests before using the existing GitHub connection.",
+    "test": "app/api/integrations/github/repositories/pulls/route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/mutation.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Validate pull request mutations against the existing GitHub connection and write origin.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/cloud-services/endpoint.ts": {
+    "mode": "optional-cloud",
+    "environment": [],
+    "behavior": "Project optional cloud connection responses and validate redirects for the self-hosted administrator.",
+    "test": "tests/stripe-cloud-conn-routes.test.ts",
+    "suite": "test:cloud-services"
+  },
+  "lib/factory/http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use existing routing and lifecycle switches and require same-origin Factory writes.",
+    "test": "lib/factory/dispatch-http.test.ts",
+    "suite": "test:factory-routing"
   }
 }

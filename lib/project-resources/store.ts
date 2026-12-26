@@ -46,53 +46,39 @@ export {
   type EnvironmentRow,
 }
 
-/** Keep the Workspace Project row and its APP content policy locked during the
- * read. Missing and inaccessible Projects have one public result. Deprecated for one release:
- * only the read-only views of the retired Project bindings use it. */
-async function withConfiguredProject<T>(reader: Reader, workspaceId: string, projectId: string,
-  work: (tx: WorkspaceTransaction, project: { revision: number; archivedAt: Date | null }) => Promise<T>) {
-  const { withResourceAccess } = await import('@/lib/resource-access/store')
+/** Workspace configuration stays tenant-scoped. Project bindings also require current Project content access. */
+export async function listProjectResources(reader: Reader, workspaceId: string, projectId?: string) {
   return withTaskWorkspace(reader, workspaceId, async (_workspace, tx) => {
-    // Match the Project lifecycle writer: the APP policy is locked before
-    // the source row. The surrounding Workspace transaction owns both uses.
+    const read = async () => {
+      const policy = await tx.execute<{ mode: string; repositoryKeys: string[]; revision: number }>(sql`select mode,"repositoryKeys",revision from workspace_repository_policies where "workspaceId"=${workspaceId}`)
+      const environments = await tx.execute<EnvironmentRow>(sql`select ${environmentColumns} from workspace_environments
+        where "workspaceId"=${workspaceId} and ${visibleEnvironment(actorId(reader))} order by name,id`)
+      const repositories = projectId ? await tx.execute<z.output<typeof repositoryBindingInput>>(sql`
+        select "repositoryKey","baseBranch","environmentId","isPrimary" from workspace_project_repositories
+        where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "repositoryKey"`) : { rows: [] }
+      const bindings = projectId ? await tx.execute(sql`select "environmentId","isDefault" from workspace_project_environments
+        where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "environmentId"`) : { rows: [] }
+      return {
+        policy: policy.rows[0] ?? { mode: 'inherit', repositoryKeys: [], revision: 0 },
+        environments: environments.rows.map(row => ({ ...row, repositories: environmentRepositoryRows(row) })),
+        repositories: repositories.rows,
+        environmentBindings: bindings.rows,
+      }
+    }
+    if (!projectId) return read()
+    // Legacy read-only bindings. Lock the APP policy before the source row, matching lifecycle writers.
+    const { withResourceAccess } = await import('@/lib/resource-access/store')
     try {
       return await withResourceAccess(reader, { kind: 'project', id: projectId, workspaceId }, 'canReadContent', async () => {
-        const project = (await tx.execute<{ revision: number; archivedAt: Date | null }>(sql`select revision,"archivedAt"
-          from workspace_projects where id=${projectId} and "workspaceId"=${workspaceId} for share`)).rows[0]
-        if (!project) throw new ActionFailureError('projectNotFound')
-        return work(tx, project)
+        const project = await tx.execute(sql`select 1 from workspace_projects where id=${projectId} and "workspaceId"=${workspaceId} for share`)
+        if (!project.rows.length) throw new ActionFailureError('projectNotFound')
+        return read()
       })
     } catch (error) {
       if (error instanceof ActionFailureError && error.code === 'issueNotFound') throw new ActionFailureError('projectNotFound', undefined, undefined, { cause: error })
       throw error
     }
   })
-}
-
-type ProjectRepositoryBinding = z.output<typeof repositoryBindingInput>
-
-async function projectRepositoryBindings(tx: WorkspaceTransaction, workspaceId: string, projectId: string) {
-  const result = await tx.execute<ProjectRepositoryBinding>(sql`select "repositoryKey","baseBranch","environmentId","isPrimary" from workspace_project_repositories
-    where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "repositoryKey"`)
-  return result.rows
-}
-
-/** Workspace configuration stays tenant-scoped. Project bindings also require current Project content access. */
-export async function listProjectResources(reader: Reader, workspaceId: string, projectId?: string) {
-  const read = async (tx: WorkspaceTransaction) => {
-    const policy = await tx.execute<{ mode: string; repositoryKeys: string[]; revision: number }>(sql`select mode,"repositoryKeys",revision from workspace_repository_policies where "workspaceId"=${workspaceId}`)
-    // Someone else's personal environment is not listed, for administrators either.
-    const environments = await tx.execute<EnvironmentRow>(sql`select ${environmentColumns} from workspace_environments
-      where "workspaceId"=${workspaceId} and ${visibleEnvironment(actorId(reader))} order by name,id`)
-    const repositories = projectId ? await projectRepositoryBindings(tx, workspaceId, projectId) : []
-    const bindings = projectId ? await tx.execute(sql`select "environmentId","isDefault" from workspace_project_environments where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "environmentId"`) : { rows: [] }
-    return { policy: policy.rows[0] ?? { mode: 'inherit', repositoryKeys: [], revision: 0 },
-      environments: environments.rows.map(row => ({ ...row, repositories: environmentRepositoryRows(row) })),
-      // Deprecated for one release: the retired Project bindings, read-only. Runs no longer use them.
-      repositories, environmentBindings: bindings.rows }
-  }
-  return projectId ? withConfiguredProject(reader, workspaceId, projectId, read)
-    : withTaskWorkspace(reader, workspaceId, (_workspace, tx) => read(tx))
 }
 
 /** Restricted + an empty list is an explicit deny-all policy; no row means inherit. */

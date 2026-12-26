@@ -76,9 +76,9 @@ export function createPostHogRuntimeConfigAdapter(
       if (!fetcher) return null
 
       const effectiveTimeoutMs = timeoutMs ?? defaultTimeoutMs
-      let response: Response
+      let result: unknown
       try {
-        response = await fetcher(`${apiHost}/flags?v=2`, {
+        const response = await fetcher(`${apiHost}/flags?v=2`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -95,14 +95,7 @@ export function createPostHogRuntimeConfigAdapter(
           redirect: 'manual',
           signal: AbortSignal.timeout(effectiveTimeoutMs),
         })
-      } catch {
-        return null
-      }
-
-      if (!response.ok) return null
-
-      let result: unknown
-      try {
+        if (!response.ok) return null
         result = await response.json()
       } catch {
         return null
@@ -112,24 +105,22 @@ export function createPostHogRuntimeConfigAdapter(
       if (result.errorsWhileComputingFlags !== false) return null
       if (Array.isArray(result.quotaLimited) && result.quotaLimited.includes('feature_flags')) return null
 
-      if (result.flags !== undefined && !isRecord(result.flags)) return null
-      if (result.flagPayloads !== undefined && !isRecord(result.flagPayloads)) return null
-
-      const flagsRecord = isRecord(result.flags) ? result.flags : null
-      const flagPayloadsRecord = isRecord(result.flagPayloads) ? result.flagPayloads : null
-      if (!flagsRecord && !flagPayloadsRecord) return null
+      const { flags: flagsRecord, flagPayloads } = result
+      if (flagsRecord !== undefined && !isRecord(flagsRecord)) return null
+      if (flagPayloads !== undefined && !isRecord(flagPayloads)) return null
+      if (!flagsRecord && !flagPayloads) return null
 
       const payloads: Record<string, unknown> = {}
       for (const flag of flags) {
-        const flagEntry = flagsRecord && isRecord(flagsRecord[flag]) ? flagsRecord[flag] : undefined
+        const entry = flagsRecord?.[flag]
+        const flagEntry = isRecord(entry) ? entry : undefined
         if (flagEntry?.enabled === false) continue
 
-        const metadata = flagEntry && isRecord(flagEntry.metadata) ? flagEntry.metadata : undefined
-        const rawPayload = metadata && Object.hasOwn(metadata, 'payload') && metadata.payload !== undefined
-          ? metadata.payload
-          : flagPayloadsRecord && Object.hasOwn(flagPayloadsRecord, flag) && flagPayloadsRecord[flag] !== undefined
-            ? flagPayloadsRecord[flag]
-            : undefined
+        const metadata = flagEntry?.metadata
+        let rawPayload = isRecord(metadata) && Object.hasOwn(metadata, 'payload') ? metadata.payload : undefined
+        if (rawPayload === undefined && flagPayloads && Object.hasOwn(flagPayloads, flag)) {
+          rawPayload = flagPayloads[flag]
+        }
 
         if (rawPayload === undefined) continue
         const decoded = parseRuntimeConfigJson(rawPayload)
@@ -159,7 +150,7 @@ export function createKeyValueRuntimeConfigAdapter(
       } catch {
         return null
       }
-      if (!raw || !isRecord(raw)) return null
+      if (!isRecord(raw)) return null
 
       const payloads: Record<string, unknown> = {}
       for (const flag of flags) {
@@ -190,33 +181,17 @@ export function createCompositeRuntimeConfigAdapter(
       if (adapters.length === 0) return null
       if (input.flags.length === 0) return {}
 
-      const results = await Promise.all(
-        adapters.map(async adapter => {
-          try {
-            return await adapter.fetchPayloads(input)
-          } catch {
-            return null
-          }
-        }),
-      )
-
-      let anySucceeded = false
-      const merged: Record<string, unknown> = {}
-
+      const results = await Promise.allSettled(adapters.map(async adapter => adapter.fetchPayloads(input)))
+      let merged: Record<string, unknown> | null = null
       for (const result of results) {
-        if (!result || !isRecord(result)) continue
-        anySucceeded = true
+        if (result.status === 'rejected' || !isRecord(result.value)) continue
+        merged ??= {}
         for (const flag of input.flags) {
-          if (!Object.hasOwn(result, flag) || result[flag] === undefined) continue
-          if (!Object.hasOwn(merged, flag)) {
-            merged[flag] = result[flag]
-          } else if (merged[flag] === null && result[flag] !== null) {
-            merged[flag] = result[flag]
-          }
+          if (!Object.hasOwn(result.value, flag) || result.value[flag] === undefined) continue
+          if (!Object.hasOwn(merged, flag) || merged[flag] === null) merged[flag] = result.value[flag]
         }
       }
-
-      return anySucceeded ? merged : null
+      return merged
     },
   }
 }

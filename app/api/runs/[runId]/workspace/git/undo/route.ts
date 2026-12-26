@@ -20,5 +20,5 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
     workspace: 'pat-scoped',
     write: true,
   },
-  ({ request, params }) => gitPost(request, { params: Promise.resolve(params) }),
+  gitPost,
 )

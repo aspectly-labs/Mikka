@@ -1,4 +1,3 @@
-import { withRequestLog } from '@/lib/request-log'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { cookies } from '@/lib/server-runtime/headers'
 import { requireUser } from '@/lib/issue-access'
@@ -29,12 +28,12 @@ async function handleGET(request: Request) {
   }
 }
 
-const unguardedGET = withRequestLog('/api/integrations/linear/callback', handleGET)
 export const GET = defineRoute(
   {
+    route: '/api/integrations/linear/callback',
     auth: 'public',
     origin: 'any',
     workspace: 'none',
   },
-  ({ request }) => unguardedGET(request),
+  ({ request }) => handleGET(request),
 )

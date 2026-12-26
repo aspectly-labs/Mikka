@@ -89,12 +89,7 @@ type MikkaErrorPrimaryAction<K extends MikkaErrorActionKind = MikkaErrorActionKi
     : { readonly kind: K; readonly target?: string }
 
 interface MikkaErrorContractBase {
-  readonly code: MikkaErrorCode
-  readonly category: MikkaErrorCategory
-  readonly httpStatus: MikkaErrorHttpStatus
-  readonly retryable: boolean
   readonly resetAt?: string | null
-  readonly primaryAction: MikkaErrorPrimaryAction
   /**
    * Closed-set legacy/source machine code preserved for diagnostics or
    * localized copy routing. Never carries arbitrary strings, stack traces, or
@@ -110,158 +105,17 @@ interface MikkaErrorContractBase {
   readonly secondaryActions?: never
 }
 
-export type MikkaErrorContract =
-  | (MikkaErrorContractBase & {
-      readonly code: 'QUOTA_EXHAUSTED'
-      readonly category: 'quota'
-      readonly httpStatus: 429 | 403
-      readonly retryable: boolean
-      readonly primaryAction: MikkaErrorPrimaryAction<
-        'switch_model' | 'add_credits' | 'open_billing' | 'upgrade_plan' | 'connect_subscription' | 'none'
-      >
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'CREDITS_EXHAUSTED'
-      readonly category: 'quota'
-      readonly httpStatus: 429 | 403
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<
-        'add_credits' | 'open_billing' | 'upgrade_plan' | 'switch_model' | 'connect_subscription'
-      >
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'USAGE_BUDGET_EXHAUSTED'
-      readonly category: 'quota'
-      readonly httpStatus: 403 | 429
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'open_billing' | 'upgrade_plan' | 'none'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'RATE_LIMITED'
-      readonly category: 'rate_limit'
-      readonly httpStatus: 429
-      readonly retryable: true
-      readonly primaryAction: MikkaErrorPrimaryAction<'retry' | 'upgrade_plan' | 'switch_model'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'MODEL_UNAVAILABLE'
-      readonly category: 'model'
-      readonly httpStatus: 400 | 404 | 503
-      readonly retryable: boolean
-      readonly primaryAction: MikkaErrorPrimaryAction<'switch_model' | 'connect_subscription' | 'retry'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'CONTEXT_WINDOW_EXCEEDED'
-      readonly category: 'model'
-      readonly httpStatus: 413 | 400
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'switch_model' | 'none'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'SUBSCRIPTION_EXPIRED'
-      readonly category: 'auth'
-      readonly httpStatus: 401
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'connect_subscription'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'SUBSCRIPTION_REFUSED'
-      readonly category: 'permission'
-      readonly httpStatus: 403
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'switch_model' | 'connect_subscription' | 'none'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'AUTH_REQUIRED'
-      readonly category: 'auth'
-      readonly httpStatus: 401
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'sign_in'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'SIGNUP_VERIFICATION_UNAVAILABLE'
-      readonly category: 'upstream'
-      readonly httpStatus: 503
-      readonly retryable: true
-      readonly primaryAction: MikkaErrorPrimaryAction<'retry'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'SIGNUP_VERIFICATION_FAILED'
-      readonly category: 'validation'
-      readonly httpStatus: 400
-      readonly retryable: true
-      readonly primaryAction: MikkaErrorPrimaryAction<'retry'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'AUTH_EMAIL_DELIVERY_UNAVAILABLE'
-      readonly category: 'upstream'
-      readonly httpStatus: 503
-      readonly retryable: true
-      readonly primaryAction: MikkaErrorPrimaryAction<'retry'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'WORKSPACE_ACCESS_DENIED'
-      readonly category: 'permission'
-      readonly httpStatus: 403
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'none' | 'open_billing' | 'sign_in'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'WORKSPACE_SUSPENDED'
-      readonly category: 'permission'
-      readonly httpStatus: 403
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'none' | 'open_billing'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'RESOURCE_NOT_FOUND'
-      readonly category: 'validation'
-      readonly httpStatus: 404
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'none'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'RESOURCE_CONFLICT'
-      readonly category: 'validation'
-      readonly httpStatus: 409
-      readonly retryable: boolean
-      readonly primaryAction: MikkaErrorPrimaryAction<'none' | 'retry' | 'sign_in'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'MESSAGE_TOO_LONG'
-      readonly category: 'validation'
-      readonly httpStatus: 413
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'none'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'VALIDATION_ERROR'
-      readonly category: 'validation'
-      readonly httpStatus: 400
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'none' | 'sign_in' | 'retry'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'UPSTREAM_UNAVAILABLE'
-      readonly category: 'upstream'
-      readonly httpStatus: 502 | 503
-      readonly retryable: boolean
-      readonly primaryAction: MikkaErrorPrimaryAction<'retry' | 'connect_subscription' | 'switch_model'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'RUN_EXECUTION_FAILED'
-      readonly category: 'internal'
-      readonly httpStatus: 500
-      readonly retryable: boolean
-      readonly primaryAction: MikkaErrorPrimaryAction<'retry' | 'switch_model' | 'none'>
-    })
-  | (MikkaErrorContractBase & {
-      readonly code: 'INTERNAL_ERROR'
-      readonly category: 'internal'
-      readonly httpStatus: 500
-      readonly retryable: false
-      readonly primaryAction: MikkaErrorPrimaryAction<'none' | 'retry'>
-    })
+type Constraints = typeof CODE_CONSTRAINTS
+
+export type MikkaErrorContract = {
+  [Code in MikkaErrorCode]: MikkaErrorContractBase & {
+    readonly code: Code
+    readonly category: Constraints[Code]['category']
+    readonly httpStatus: Constraints[Code]['statuses'][number]
+    readonly retryable: Constraints[Code] extends { retryable: boolean } ? Constraints[Code]['retryable'] : boolean
+    readonly primaryAction: MikkaErrorPrimaryAction<Constraints[Code]['actions'][number]>
+  }
+}[MikkaErrorCode]
 
 export interface MikkaErrorContractOptions {
   /** Workspace context used to choose a single accurate billing/model CTA. */
@@ -296,12 +150,14 @@ const SAFE_SOURCE_CODE_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
 
 interface CodeConstraint {
   readonly category: MikkaErrorCategory
-  readonly statuses: readonly MikkaErrorHttpStatus[]
-  readonly actions: readonly MikkaErrorActionKind[]
+  readonly statuses: readonly [MikkaErrorHttpStatus, ...MikkaErrorHttpStatus[]]
+  readonly actions: readonly [MikkaErrorActionKind, ...MikkaErrorActionKind[]]
   readonly retryable?: boolean
 }
 
-const CODE_CONSTRAINTS: Record<MikkaErrorCode, CodeConstraint> = {
+// The first status and action are the canonical defaults. Other entries
+// admit explicit status hints and context-specific recovery actions.
+const CODE_CONSTRAINTS = {
   QUOTA_EXHAUSTED: {
     category: 'quota',
     statuses: [429, 403],
@@ -327,7 +183,7 @@ const CODE_CONSTRAINTS: Record<MikkaErrorCode, CodeConstraint> = {
   },
   MODEL_UNAVAILABLE: {
     category: 'model',
-    statuses: [400, 404, 503],
+    statuses: [503, 400, 404],
     actions: ['switch_model', 'connect_subscription', 'retry'],
   },
   CONTEXT_WINDOW_EXCEEDED: {
@@ -409,7 +265,7 @@ const CODE_CONSTRAINTS: Record<MikkaErrorCode, CodeConstraint> = {
   },
   UPSTREAM_UNAVAILABLE: {
     category: 'upstream',
-    statuses: [502, 503],
+    statuses: [503, 502],
     actions: ['retry', 'connect_subscription', 'switch_model'],
   },
   RUN_EXECUTION_FAILED: {
@@ -423,7 +279,7 @@ const CODE_CONSTRAINTS: Record<MikkaErrorCode, CodeConstraint> = {
     actions: ['none', 'retry'],
     retryable: false,
   },
-}
+} as const satisfies Record<MikkaErrorCode, CodeConstraint>
 
 const ALLOWED_CONTRACT_KEYS = new Set([
   'code',
@@ -561,7 +417,7 @@ function withOptionalFields(
     ...contract,
     ...(resetAt !== null ? { resetAt } : {}),
     ...(safeSource ? { sourceCode: safeSource } : {}),
-  } as MikkaErrorContract
+  }
 }
 
 /**
@@ -591,7 +447,7 @@ export function isMikkaErrorContract(value: unknown): value is MikkaErrorContrac
   const param = own(value, 'param')
 
   if (typeof code !== 'string' || !CODE_SET.has(code)) return false
-  const constraint = CODE_CONSTRAINTS[code as MikkaErrorCode]
+  const constraint: CodeConstraint = CODE_CONSTRAINTS[code as MikkaErrorCode]
   if (typeof category !== 'string' || !CATEGORY_SET.has(category)) return false
   if (constraint.category !== category) return false
   if (typeof httpStatus !== 'number' || !HTTP_STATUS_SET.has(httpStatus)) return false
@@ -1058,276 +914,44 @@ function classifyCanonicalCode(
   ctx: ResolvedContext,
   sourceCode?: string,
 ): MikkaErrorContract {
-  const billing = settingsTarget('billing', ctx.workspaceId)
-  const models = settingsTarget('models', ctx.workspaceId)
-  switch (code) {
-    case 'QUOTA_EXHAUSTED': {
-      const action = ctx.upgradeAvailable
-        ? makeAction('upgrade_plan', billing)
-        : ctx.personal === false
-          ? makeAction('open_billing', billing)
-          : makeAction('switch_model', models)
-      return withOptionalFields(
-        {
-          code: 'QUOTA_EXHAUSTED',
-          category: 'quota',
-          httpStatus: ctx.status === 403 ? 403 : 429,
-          retryable: false,
-          primaryAction: action,
-        },
-        ctx.resetAt,
-        sourceCode,
-      )
-    }
-    case 'CREDITS_EXHAUSTED': {
-      const action =
-        ctx.personal === false
-          ? makeAction('open_billing', billing)
-          : makeAction('add_credits', billing)
-      return withOptionalFields(
-        {
-          code: 'CREDITS_EXHAUSTED',
-          category: 'quota',
-          httpStatus: ctx.status === 403 ? 403 : 429,
-          retryable: false,
-          primaryAction: action,
-        },
-        ctx.resetAt,
-        sourceCode,
-      )
-    }
-    case 'USAGE_BUDGET_EXHAUSTED':
-      return withOptionalFields(
-        {
-          code: 'USAGE_BUDGET_EXHAUSTED',
-          category: 'quota',
-          httpStatus: ctx.status === 429 ? 429 : 403,
-          retryable: false,
-          primaryAction: makeAction('open_billing', billing),
-        },
-        ctx.resetAt,
-        sourceCode,
-      )
-    case 'RATE_LIMITED':
-      return withOptionalFields(
-        {
-          code: 'RATE_LIMITED',
-          category: 'rate_limit',
-          httpStatus: 429,
-          retryable: true,
-          primaryAction: ctx.upgradeAvailable ? makeAction('upgrade_plan', billing) : makeAction('retry'),
-        },
-        ctx.resetAt,
-        sourceCode,
-      )
-    case 'MODEL_UNAVAILABLE': {
-      const httpStatus: 400 | 404 | 503 =
-        ctx.status === 404 ? 404 : ctx.status === 400 ? 400 : 503
-      return withOptionalFields(
-        {
-          code: 'MODEL_UNAVAILABLE',
-          category: 'model',
-          httpStatus,
-          retryable: false,
-          primaryAction: makeAction('switch_model', models),
-        },
-        null,
-        sourceCode,
-      )
-    }
-    case 'CONTEXT_WINDOW_EXCEEDED':
-      return withOptionalFields(
-        {
-          code: 'CONTEXT_WINDOW_EXCEEDED',
-          category: 'model',
-          httpStatus: ctx.status === 400 ? 400 : 413,
-          retryable: false,
-          primaryAction: makeAction('switch_model', models),
-        },
-        null,
-        sourceCode,
-      )
-    case 'SUBSCRIPTION_EXPIRED':
-      return withOptionalFields(
-        {
-          code: 'SUBSCRIPTION_EXPIRED',
-          category: 'auth',
-          httpStatus: 401,
-          retryable: false,
-          primaryAction: makeAction('connect_subscription', models),
-        },
-        null,
-        sourceCode,
-      )
-    case 'SUBSCRIPTION_REFUSED':
-      return withOptionalFields(
-        {
-          code: 'SUBSCRIPTION_REFUSED',
-          category: 'permission',
-          httpStatus: 403,
-          retryable: false,
-          primaryAction: makeAction('switch_model', models),
-        },
-        null,
-        sourceCode,
-      )
-    case 'AUTH_REQUIRED':
-      return withOptionalFields(
-        {
-          code: 'AUTH_REQUIRED',
-          category: 'auth',
-          httpStatus: 401,
-          retryable: false,
-          primaryAction: makeAction('sign_in', '/sign-in'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'SIGNUP_VERIFICATION_UNAVAILABLE':
-      return withOptionalFields(
-        {
-          code: 'SIGNUP_VERIFICATION_UNAVAILABLE',
-          category: 'upstream',
-          httpStatus: 503,
-          retryable: true,
-          primaryAction: makeAction('retry'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'SIGNUP_VERIFICATION_FAILED':
-      return withOptionalFields(
-        {
-          code: 'SIGNUP_VERIFICATION_FAILED',
-          category: 'validation',
-          httpStatus: 400,
-          retryable: true,
-          primaryAction: makeAction('retry'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'AUTH_EMAIL_DELIVERY_UNAVAILABLE':
-      return withOptionalFields(
-        {
-          code: 'AUTH_EMAIL_DELIVERY_UNAVAILABLE',
-          category: 'upstream',
-          httpStatus: 503,
-          retryable: true,
-          primaryAction: makeAction('retry'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'WORKSPACE_ACCESS_DENIED':
-      return withOptionalFields(
-        {
-          code: 'WORKSPACE_ACCESS_DENIED',
-          category: 'permission',
-          httpStatus: 403,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'WORKSPACE_SUSPENDED':
-      return withOptionalFields(
-        {
-          code: 'WORKSPACE_SUSPENDED',
-          category: 'permission',
-          httpStatus: 403,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'RESOURCE_NOT_FOUND':
-      return withOptionalFields(
-        {
-          code: 'RESOURCE_NOT_FOUND',
-          category: 'validation',
-          httpStatus: 404,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'RESOURCE_CONFLICT':
-      return withOptionalFields(
-        {
-          code: 'RESOURCE_CONFLICT',
-          category: 'validation',
-          httpStatus: 409,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'MESSAGE_TOO_LONG':
-      return withOptionalFields(
-        {
-          code: 'MESSAGE_TOO_LONG',
-          category: 'validation',
-          httpStatus: 413,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'VALIDATION_ERROR':
-      return withOptionalFields(
-        {
-          code: 'VALIDATION_ERROR',
-          category: 'validation',
-          httpStatus: 400,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'UPSTREAM_UNAVAILABLE':
-      return withOptionalFields(
-        {
-          code: 'UPSTREAM_UNAVAILABLE',
-          category: 'upstream',
-          httpStatus: ctx.status === 502 ? 502 : 503,
-          retryable: true,
-          primaryAction: makeAction('retry'),
-        },
-        ctx.resetAt,
-        sourceCode,
-      )
-    case 'RUN_EXECUTION_FAILED':
-      return withOptionalFields(
-        {
-          code: 'RUN_EXECUTION_FAILED',
-          category: 'internal',
-          httpStatus: 500,
-          retryable: true,
-          primaryAction: makeAction('retry'),
-        },
-        null,
-        sourceCode,
-      )
-    case 'INTERNAL_ERROR':
-      return withOptionalFields(
-        {
-          code: 'INTERNAL_ERROR',
-          category: 'internal',
-          httpStatus: 500,
-          retryable: false,
-          primaryAction: makeAction('none'),
-        },
-        null,
-        sourceCode,
-      )
+  const constraint: CodeConstraint = CODE_CONSTRAINTS[code]
+  const { category, statuses, actions } = constraint
+  const httpStatus = statuses.find(status => status === ctx.status) ?? statuses[0]
+  const retryable = constraint.retryable ?? (code === 'UPSTREAM_UNAVAILABLE' || code === 'RUN_EXECUTION_FAILED')
+  const resetAt = category === 'quota' || code === 'RATE_LIMITED' || code === 'UPSTREAM_UNAVAILABLE'
+    ? ctx.resetAt
+    : null
+
+  let kind = actions[0]
+  if (ctx.upgradeAvailable && (code === 'QUOTA_EXHAUSTED' || code === 'RATE_LIMITED')) {
+    kind = 'upgrade_plan'
+  } else if (ctx.personal === false && (code === 'QUOTA_EXHAUSTED' || code === 'CREDITS_EXHAUSTED')) {
+    kind = 'open_billing'
   }
+
+  let target: string | undefined
+  switch (kind) {
+    case 'upgrade_plan':
+    case 'open_billing':
+    case 'add_credits':
+      target = settingsTarget('billing', ctx.workspaceId)
+      break
+    case 'switch_model':
+    case 'connect_subscription':
+      target = settingsTarget('models', ctx.workspaceId)
+      break
+    case 'sign_in':
+      target = '/sign-in'
+      break
+  }
+
+  // The indexed constraint and its code form one member of the discriminated union.
+  const primaryAction = makeAction(kind, target)
+  return withOptionalFields(
+    { code, category, httpStatus, retryable, primaryAction } as MikkaErrorContract,
+    resetAt,
+    sourceCode,
+  )
 }
 
 function classifyKnownCode(

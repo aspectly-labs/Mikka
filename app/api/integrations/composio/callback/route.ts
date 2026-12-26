@@ -1,4 +1,4 @@
-import { noteLogUser, withRequestLog } from '@/lib/request-log'
+import { noteLogUser } from '@/lib/request-log'
 import { RouteRequest, RouteResponse } from '@/lib/server-runtime/server'
 import { afterJob } from '@/lib/background'
 import { auth, authBaseURL } from '@/lib/auth'
@@ -126,12 +126,12 @@ async function handleGET(request: RouteRequest) {
   }
 }
 
-const unguardedGET = withRequestLog('/api/integrations/composio/callback', handleGET)
 export const GET = defineRoute(
   {
+    route: '/api/integrations/composio/callback',
     auth: 'public',
     origin: 'any',
     workspace: 'none',
   },
-  ({ request }) => unguardedGET(request as RouteRequest),
+  ({ request }) => handleGET(request as RouteRequest),
 )

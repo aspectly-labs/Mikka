@@ -15,8 +15,7 @@ import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { observeFactoryProfileDispatch } from './reconcile'
 import { FactoryError } from './contract'
 import { notifyDeviceWork } from '../device-gateway-notify'
-import type { FactoryTask, createFactoryStore } from './store'
-import { assertRecoveredCheck, type FrozenFactoryCheck } from './check-start-recovery'
+import { assertRecoveredCheck } from './check-start-recovery'
 import { candidateRecheckRound, candidateRecheckDispatchSource, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { withDatabaseClient } from '@/lib/db'
 import { codeReviewConfiguration } from '@/lib/code-review/settings-storage'
@@ -39,8 +38,7 @@ export const factoryAutomaticRuntime = {
 
 /** The host, rather than a model tool call, queues every independent stage. */
 export function automaticFactoryDispatch(pool: Pool) {
-  return observeFactoryProfileDispatch(async (tx: PoolClient, store: ReturnType<typeof createFactoryStore>, prior: FactoryTask, _run: Record<string, any>, initialCheckStart?: FrozenFactoryCheck) => {
-    let task = await store.lockTask(tx, prior.userId, prior.id)
+  return observeFactoryProfileDispatch(async (tx, store, task, _run, initialCheckStart) => {
     const recheck = initialCheckStart ? null : await candidateRecheckRound(tx, task)
     // This Owner request is for new checks on the retained candidate. A real
     // failed check stays failed; only a separate repair action may replace it.
