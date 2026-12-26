@@ -134,7 +134,7 @@ python3 packages/daemon/scripts/prepare-worker-install.py "$mikka_release/source
 mikka_preview_deps=/opt/mikka/runtime/preview-python-3.14.0
 if [[ ! -e "$mikka_preview_deps" ]]; then
   mikka_preview_stage=$(mktemp -d /opt/mikka/runtime/.preview-python-3.14.0-XXXXXXXX)
-  env HOME=/opt/mikka/runtime/bootstrap-home PIP_CACHE_DIR=/opt/mikka/runtime/pip-cache python3 -m pip install --disable-pip-version-check --target "$mikka_preview_stage" 'aiohttp==3.14.0'
+  env HOME=/opt/mikka/runtime/bootstrap-home PIP_CACHE_DIR=/opt/mikka/runtime/pip-cache python3 -m pip install --only-binary :all: --disable-pip-version-check --target "$mikka_preview_stage" 'aiohttp==3.14.0'
   env PYTHONPATH="$mikka_preview_stage" python3 -c 'import aiohttp; assert aiohttp.__version__ == "3.14.0"'
   chmod -R go-w "$mikka_preview_stage"
   mv -T --no-clobber "$mikka_preview_stage" "$mikka_preview_deps"
@@ -245,7 +245,7 @@ mikka_link "$mikka_release/source" /opt/mikka/worker
 mikka_phase_done journal
 if [[ "$mikka_kind" = desktop ]]; then
   mkdir -p /opt/mikka/computer/desktop-config/xfce4/xfconf/xfce-perchannel-xml /opt/mikka/computer/desktop-config/autostart
-  env HOME=/opt/mikka/runtime/bootstrap-home PIP_CACHE_DIR=/opt/mikka/runtime/pip-cache python3 -m pip install --upgrade --target /opt/mikka/computer 'aiohttp==3.13.3'
+  env HOME=/opt/mikka/runtime/bootstrap-home PIP_CACHE_DIR=/opt/mikka/runtime/pip-cache python3 -m pip install --only-binary :all: --upgrade --target /opt/mikka/computer 'aiohttp==3.13.3'
   cp scripts/e2b/start-desktop.sh scripts/e2b/viewer-gateway.py scripts/e2b/lease-driver.py /opt/mikka/computer/
   cp /home/user/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml /opt/mikka/computer/desktop-config/xfce4/xfconf/xfce-perchannel-xml/
   cp /home/user/.config/autostart/screensaver.desktop /opt/mikka/computer/desktop-config/autostart/
