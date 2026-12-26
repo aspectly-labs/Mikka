@@ -56,7 +56,6 @@ mock.module(new URL('../lib/request-log.ts', import.meta.url).href, {
 let freshSessionScopes = 0
 mock.module(new URL('../lib/fresh-session.ts', import.meta.url).href, {
   namedExports: {
-    freshSessionRoute: (handler: unknown) => handler,
     withFreshSession: (fn: () => unknown) => {
       freshSessionScopes += 1
       return fn()

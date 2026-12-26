@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { enrollmentHTTP, enrollmentOperator, EnrollmentClient } from '@/lib/subscription-enrollment'
 import { enrollmentConfiguration } from '@/lib/subscription-enrollment-runtime'
@@ -20,10 +19,7 @@ const enrollmentOriginRefused = () => Response.json(
   { status: 403, headers: { 'cache-control': 'private, no-store', 'referrer-policy': 'no-referrer' } },
 )
 
-const POSTBody = defineRoute(
-  { auth: 'public', origin: 'same-origin-or-desktop', workspace: 'none', onOriginFailure: enrollmentOriginRefused },
+export const POST = defineRoute(
+  { auth: 'public', origin: 'same-origin-or-desktop', workspace: 'none', freshSession: true, onOriginFailure: enrollmentOriginRefused },
   ({ request }) => handleEnrollment(request),
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)
