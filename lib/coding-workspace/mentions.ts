@@ -1,4 +1,5 @@
 import 'server-only'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { z } from 'zod'
@@ -29,17 +30,14 @@ export async function createFileMention(database: Pool, membership: WorkspaceQue
     if (!file.contentSha256 || file.format !== 'text' || file.content === null) throw new CodingWorkspaceError('workspace_unsupported')
     return { path: file.path, range: { startLine: file.startLine, endLine: file.endLine }, expected: { headSha: file.revision.headSha, contentSha256: file.contentSha256 } }
   })
-  const client = await database.connect()
-  try {
-    await client.query('BEGIN')
+  await withPoolTransaction(database, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`coding-mentions:${actor.userId}`])
     await client.query('DELETE FROM coding_workspace_mentions WHERE "ownerId"=$1 AND "expiresAt"<=clock_timestamp()', [actor.userId])
     const count = await client.query('SELECT count(*)::int AS n FROM coding_workspace_mentions WHERE "ownerId"=$1', [actor.userId])
     if (count.rows[0].n >= 100) throw new CodingWorkspaceError('workspace_limit_exceeded')
     await client.query(`INSERT INTO coding_workspace_mentions (id,"ownerId","workspaceId","runId","repoId","bindingId",files,"expiresAt")
       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`, [id, actor.userId, actor.workspaceId, runId, repoId, result.identity.bindingId, JSON.stringify(files), expiresAt])
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  })
   return copyWorkspaceResultMaskPolicy(result, { id, runId, repoId, selection: input, files, revision: result.revision, omitted: result.omitted, expiresAt: expiresAt.toISOString() })
 }
 
