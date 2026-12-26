@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import vm from 'node:vm'
 import { Window } from 'happy-dom'
-import { captureParityReadReceipts, parityBotReadKeys } from './parity-reads.mjs'
+import { captureParityReadReceipts, parityReadKeys } from './parity-reads.mjs'
 import { observeReads, pageReady, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
 import { isolatedCatalogScenario, settingsReadRequirements } from './parity-settings-ready.mjs'
 import { compareImages } from './parity-images.mjs'
 
-const ids = { coordinator: 'coordinator-bot', bot: 'bot', coordinatorUser: 'c1', coordinatorReply: 'c2', botUser: 'b1', botReply: 'b2' }
+const ids = { run: 'run', workspace: 'workspace', thread: 'thread', epoch: '2026-01-01T00:00:00.000Z', coordinator: 'coordinator-bot', bot: 'bot', coordinatorUser: 'c1', coordinatorReply: 'c2', botUser: 'b1', botReply: 'b2' }
 
 for (const restored of [false, true]) test(`workspace capture completes the ${restored ? 'restored' : 'cold'} two-message history through its real button`, async () => {
   const history = Promise.withResolvers()
@@ -55,8 +55,8 @@ function fixture(initial = []) {
     assert.fail('unexpected query')
   } } }
 }
-test('receipt reservation uses actual fresh bot keys, never raw IDs or the shared coordinator label', () => {
-  assert.deepEqual(parityBotReadKeys(ids), ['bot:coordinator-bot', 'bot:bot'])
+test('receipt reservation uses actual fresh Bot and run keys, never raw IDs or the shared coordinator label', () => {
+  assert.deepEqual(parityReadKeys(ids), ['bot:coordinator-bot', 'bot:bot', 'run:run'])
 })
 test('a pre-existing coordinator receipt is refused without any deletion', async () => {
   const { client, state } = fixture([coordinator])
@@ -69,6 +69,28 @@ test('only new receipts for the seeded owner messages and exact positions are re
   state.reads = [coordinator, { conversationId: 'bot:bot', lastReadMessageId: 'b2', lastReadPosition: 2 }]
   await clean(client)
   assert.deepEqual(state.deletes, [['leased-owner', 'coordinator', 'c2', 2], ['leased-owner', 'bot:bot', 'b2', 2]])
+})
+test('a thread receipt needs the seeded run and its exact observed activity', async () => {
+  const receipt = { conversationId: 'run:run', lastReadMessageId: null, lastReadPosition: 0, exactRead: true, activity: ids.epoch }
+  const { client, state } = fixture()
+  const clean = await captureParityReadReceipts(client, 'leased-owner', ids, async tx => {
+    assert.equal(tx, client)
+    return [{ value: state.run }]
+  })
+  state.reads = [coordinator, { ...receipt, exactRead: false }]
+  await assert.rejects(clean(client), /PARITY_READ_OWNERSHIP_UNPROVEN/)
+  assert.deepEqual(state.deletes, [])
+  const run = { id: ids.run, userId: 'leased-owner', workspaceId: ids.workspace, thread_id: ids.thread, lastReplyAt: ids.epoch, finishedAt: ids.epoch }
+  state.reads = [coordinator, receipt]
+  for (const field of Object.keys(run)) {
+    state.run = { ...run, [field]: 'different' }
+    await assert.rejects(clean(client), /PARITY_READ_OWNERSHIP_UNPROVEN/)
+    assert.deepEqual(state.deletes, [])
+  }
+  state.run = run
+  state.reads = [receipt]
+  await clean(client)
+  assert.deepEqual(state.deletes, [['leased-owner', 'run:run', null, 0]])
 })
 test('foreign messages, changed positions and unproven message owners fail before any row deletion', async () => {
   for (const patch of [{ lastReadMessageId: 'foreign-message' }, { lastReadPosition: 3 }, { conversationId: 'bot:foreign' }, null]) {
