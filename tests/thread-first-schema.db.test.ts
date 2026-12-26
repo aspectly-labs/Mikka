@@ -456,7 +456,16 @@ test('historical first Bot runs use the Environment bound by the preceding APP/W
   const unbound = await seedCoordinator(app, removed, userId, null)
   const historical = await seedRun(app, { userId, agentId, workspaceId: removed, botId: unbound })
 
-  await backfillBotEnvironments(app, workspace)
+  const frozen = await seedUser(app, 'deletion-pending')
+  const solo = await seedWorkspace(workspace, frozen, [])
+  const held = [await seedBot(app, workspaceId, frozen), await seedBot(app, solo.id, userId)]
+  const job = randomUUID()
+  await app.query('INSERT INTO account_deletion_guards ("subjectId","jobId") VALUES ($1,$2)', [frozen, job])
+  await workspace.query('INSERT INTO account_deletion_workspace_guards ("workspaceId","jobId") VALUES ($1,$2)', [solo.id, job])
+  assert.deepEqual(await backfillBotEnvironments(app, workspace, { batch: 1 }), { bound: 1, created: 1, skipped: 3 })
+  assert.deepEqual(await backfillBotEnvironments(app, workspace), { bound: 0, created: 0, skipped: 3 })
+  assert.equal((await app.query('SELECT 1 FROM bots WHERE id=ANY($1) AND "environmentId" IS NULL', [held])).rowCount, 2)
+  assert.equal((await workspace.query('SELECT 1 FROM workspace_environments WHERE "workspaceId"=$1', [solo.id])).rowCount, 0)
   const { rows: [env] } = await workspace.query('SELECT id FROM workspace_environments WHERE "workspaceId"=$1', [workspaceId])
   assert.ok(env)
   assert.deepEqual(await backfillRunThreads(app), { threadsCreated: 2, runsLinked: 2 })

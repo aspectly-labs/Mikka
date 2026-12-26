@@ -45,17 +45,20 @@ export async function backfillBotEnvironments(application, workspace, { batch = 
   if (!ready.ready) return { bound: 0, created: 0, skipped: 0 }
   let after = '00000000-0000-0000-0000-000000000000', bound = 0, created = 0, skipped = 0
   for (;;) {
-    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository FROM bots WHERE "environmentId" IS NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
+    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository,
+      EXISTS (SELECT 1 FROM account_deletion_guards WHERE "subjectId"=bots."ownerId") AS frozen
+      FROM bots WHERE "environmentId" IS NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
     if (!rows.length) break
     after = rows.at(-1).id
     for (const bot of rows) {
       const key = legacyRepositoryKey(bot.repository)
-      if (bot.repository != null && !key) { skipped++; continue }
+      if (bot.frozen || (bot.repository != null && !key)) { skipped++; continue }
       const client = await workspace.connect()
       let placed
       try {
         await client.query('BEGIN')
-        const { rows: [exists] } = await client.query('SELECT 1 FROM mikka_workspaces WHERE id=$1', [bot.workspaceId])
+        const { rows: [exists] } = await client.query(`SELECT 1 FROM mikka_workspaces WHERE id=$1
+          AND NOT EXISTS (SELECT 1 FROM account_deletion_workspace_guards WHERE "workspaceId"=$1)`, [bot.workspaceId])
         if (!exists) { await client.query('ROLLBACK'); skipped++; continue }
         // saveEnvironment's lock order: team relations shared, then this workspace's resources.
         await client.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))`)
@@ -67,7 +70,8 @@ export async function backfillBotEnvironments(application, workspace, { batch = 
         throw new Error('bot environment backfill failed', { cause: error })
       } finally { client.release() }
       // A second deploy, or a person who picked an Environment meanwhile, wins.
-      const { rowCount } = await application.query(`UPDATE bots SET "environmentId"=$1 WHERE id=$2 AND "environmentId" IS NULL`, [placed.id, bot.id])
+      const { rowCount } = await application.query(`UPDATE bots SET "environmentId"=$1 WHERE id=$2 AND "environmentId" IS NULL
+        AND NOT EXISTS (SELECT 1 FROM account_deletion_guards WHERE "subjectId"=bots."ownerId")`, [placed.id, bot.id])
       if (rowCount) bound++
       if (placed.created) created++
     }
