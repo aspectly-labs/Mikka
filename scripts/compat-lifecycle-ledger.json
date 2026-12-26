@@ -7,7 +7,7 @@
       "path": "lib/threads/history-sql.ts",
       "owner": "#4066",
       "reason": "Transitional read-path compatibility while historical runs migrate from recursive Run Chain inference to direct run.thread_id ownership.",
-      "retireCondition": "All production runs carry non-null thread_id, the schema prevents null or split bindings, and Stage 4/5 contraction lands.",
+      "retireCondition": "All production runs carry non-null thread_id, all callers in scripts/retired-module-import-baseline.json are migrated, the schema prevents null or split bindings, and Stage 4/5 contraction lands.",
       "verifyDeleteBy": "2027-03-01",
       "canonicalReplacement": "Direct Thread ownership via run.thread_id (ADR 2026-12-06-1325)"
     },
