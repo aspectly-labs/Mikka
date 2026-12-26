@@ -487,7 +487,7 @@ export class BundledAuth {
     if (!this.current) throw new Error('Sign in first / 请先登录')
     // Linking requires the browser's explicit authenticated account confirmation.
     const base = remoteBase(this.serverOf(this.current))
-    const url = new URL(`${base.pathname.replace(/\/$/, '')}/?settings=account`, base.origin)
+    const url = new URL(`${base.pathname.replace(/\/$/, '')}/settings?section=account`, base.origin)
     if (!await openBundledWebPage(url.href, { serverUrl: base.href, auth: this, openExternal: this.options.openExternal })) throw new Error('Invalid account link target')
   }
 

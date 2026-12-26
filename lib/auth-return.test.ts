@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { safeAuthReturn } from './auth-return'
+import { serverPageKind } from './server-pages'
 
 const workspaceId = 'f6a2f5d8-1c08-4f20-9ba5-ffb596f2443c'
 const issueId = 'e98b4c53-dc40-4c49-9d83-3af884c6e00e'
@@ -111,4 +112,11 @@ test('Slack handoff accepts an opaque intent and an optional allowlisted Setting
     path + '!',
     path.replace('slack', 'other'),
   ]) assert.equal(safeAuthReturn(target), '/')
+})
+
+test('authentication returns remain server documents without a workspace session', () => {
+  for (const path of ['/sign-in', '/sign-up', '/device', '/oauth/consent', '/invite/' + 'a'.repeat(64), '/organization-invite/' + 'b'.repeat(64)]) {
+    assert.equal(serverPageKind(new URL('/mikka' + path, 'https://self.example')), 'authentication')
+  }
+  assert.equal(serverPageKind(new URL('https://self.example/mikka/invite/invalid')), null)
 })

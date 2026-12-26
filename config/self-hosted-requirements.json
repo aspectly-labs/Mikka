@@ -2364,7 +2364,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Recognize local authentication documents and valid Workspace and Organization invitations so invitees can sign in even when Workspace bootstrap is unavailable.",
-    "test": "apps/api/runtime/server-page.test.ts"
+    "test": "lib/auth-return.test.ts",
+    "suite": "test:auth-return"
   },
   "lib/settings-navigation.ts": {
     "mode": "built-in",

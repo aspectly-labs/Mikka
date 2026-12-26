@@ -20,13 +20,13 @@ test('the paired Web and desktop builds use one real transport with separate cre
   })
   const body = { version: 1, action: 'preferences.getTimeZoneSetting', args: [] }
   for (const target of ['web', 'desktop']) {
-    const source = 'export { fetchApi } from ' + JSON.stringify(officialUi.application.transport)
+    const source = 'export { request } from ' + JSON.stringify(officialUi.application.transport)
     const { code, inventory } = await compile(source, target, [], officialUi)
     assert.deepEqual(inventory.serverModules, [])
     globalThis.location = new URL(target === 'web' ? 'https://example.test/mikka' : 'mikka://app/mikka')
     globalThis.window = { mikka: { bundled: {} } }
     const client = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64') + '#' + target)
-    await client.fetchApi('rpc', { body })
+    await client.request('rpc', { body })
     const { url, options } = requests.at(-1)
     assert.equal(url, target === 'web' ? '/mikka/api/rpc' : '/mikka/api/desktop/rpc')
     assert.equal(options.credentials, target === 'web' ? 'same-origin' : 'omit')
@@ -35,7 +35,7 @@ test('the paired Web and desktop builds use one real transport with separate cre
     assert.equal(new Headers(options.headers).has('authorization'), false)
     if (target === 'desktop') {
       globalThis.window = {}
-      assert.throws(() => client.fetchApi('rpc', { body }), /desktop_preload_unavailable/)
+      await assert.rejects(() => client.request('rpc', { body }), /desktop_preload_unavailable/)
       assert.equal(requests.length, 2)
     }
   }
