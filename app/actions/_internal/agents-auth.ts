@@ -64,12 +64,6 @@ export interface AgentView {
   deviceName: string | null
 }
 
-export interface SshHostView {
-  alias: string
-  hostName: string | null
-  user: string | null
-}
-
 export interface IssueThreadDetail {
   readReceipts?: Awaited<ReturnType<typeof threadReadReceipts>>
   delivery?: import('@/lib/thread-delivery').ThreadDeliveryView
