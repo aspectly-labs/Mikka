@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 237,
+  "count": 232,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -87,10 +87,6 @@
     "export::lib/primitives/conversation-protocol.ts::MIKKA_TURN_STATUSES",
     "export::lib/primitives/conversation-protocol.ts::normalizeSubagentStatus",
     "export::lib/project-resources/contracts.ts::ENVIRONMENT_NETWORK_ACCESS",
-    "export::lib/pull-directory.ts::initialPullFilters",
-    "export::lib/pull-directory.ts::pullAddressRow",
-    "export::lib/pull-directory.ts::pullGroups",
-    "export::lib/pull-directory.ts::pullSinceRanges",
     "export::lib/rich-text/comments-model.ts::THREAD_CREATE_ORIGIN",
     "export::lib/rich-text/comments-model.ts::THREAD_ORIGIN",
     "export::lib/run-info-view.ts::machineName",
@@ -217,7 +213,6 @@
     "type::lib/primitives/conversation-protocol.ts::SubagentFactsInput",
     "type::lib/primitives/conversation-protocol.ts::ThreadRowInput",
     "type::lib/primitives/conversation-protocol.ts::ThreadStepInput",
-    "type::lib/pull-directory.ts::PullLifecycleAction",
     "type::lib/push-allowed.ts::NotificationChannel",
     "type::lib/rich-text/comments-model.ts::CommentAnchor",
     "type::lib/rich-text/comments-model.ts::ThreadIndex",
