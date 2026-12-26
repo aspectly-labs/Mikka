@@ -4,7 +4,7 @@ import { waitForBundledDocument } from './native-document.mjs'
 import { waitForBundledSession } from './bundled-session.mjs'
 
 /** Exercise one ordinary main-owned PKCE sign-in using this account's browser session. */
-export async function signInBundledAccount({ application, page, browser, account, scope, origin, mark, timeout = 60_000 }) {
+export async function signInBundledAccount({ application, page, browser, account, scope, origin, mark, observeResponse, timeout = 60_000 }) {
   mark('auth-initial-document')
   await waitForBundledDocument(page, { timeout })
   mark('auth-open-browser')
@@ -31,6 +31,7 @@ export async function signInBundledAccount({ application, page, browser, account
   const context = await browser.newContext({ storageState: account.storageStatePath })
   try {
     const browserPage = await context.newPage()
+    if (observeResponse) browserPage.on('response', observeResponse)
     mark('auth-return-navigation')
     const returned = page.waitForEvent('domcontentloaded', { timeout })
     returned.catch(() => {})

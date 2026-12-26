@@ -28,7 +28,7 @@ import { waitForNativeDevice } from './native-device-ready.mjs'
 import { signInBundledAccount } from './bundled-sign-in.mjs'
 import { nativeLifecycleFailure, observeNativeNavigation, waitForBundledDocument } from './native-document.mjs'
 import { createLifecycleQueryCounter, queryCountDelta } from './lifecycle-query-counts.mjs'
-import { selectWorkspaceMenuItem } from './parity-page-ready.mjs'
+import { observeReads, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
 import { observeComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
@@ -47,7 +47,6 @@ const directory = await mkdtemp(join(tmpdir(), 'mikka-lifecycle-'))
 const profiles = { bundled: join(directory, 'profile'), hosted: join(directory, 'profile') }
 const viewport = { width: 1440, height: 900 }
 const message = 'Review the desktop workspace, including conversations, tasks, artifacts and settings.'
-const menuNames = Object.fromEntries(await Promise.all(['zh-CN', 'en'].map(async locale => [locale, JSON.parse(await readFile(join(root, 'messages', `${locale}.json`), 'utf8')).Nav.workspaceMenu])))
 const evidence = {
   version: 1, revision,
   environmentId: environment.id, origin: environment.origin, database: environment.database.name,
@@ -143,11 +142,11 @@ async function recordNativeState(page, phase, mode) {
 }
 
 async function usable(page, draft = '') {
-  await page.getByText(message, { exact: false }).first().waitFor({ state: 'visible' })
-  const input = page.locator('textarea[data-chat-composer]').first()
+  await page.getByRole('region', { name: '聊天消息' }).getByText(message, { exact: false }).waitFor({ state: 'visible' })
+  const input = page.locator('[data-slot="composer"] textarea:visible')
   await input.waitFor({ state: 'visible' })
   await page.waitForFunction(() => {
-    const input = document.querySelector('textarea[data-chat-composer]')
+    const input = document.querySelector('[data-slot="composer"] textarea')
     return input instanceof HTMLTextAreaElement && !input.disabled && !input.readOnly && input.getBoundingClientRect().width > 100
   })
   let readback
@@ -164,13 +163,9 @@ async function usable(page, draft = '') {
 }
 
 async function selectFixture(page) {
-  await page.waitForFunction(() => document.documentElement.lang === 'en' || document.documentElement.lang === 'zh-CN')
-  const locale = await page.evaluate(() => document.documentElement.lang)
-  await page.getByRole('button', { name: menuNames[locale], exact: true }).first().click()
-  const item = page.getByRole('menuitemradio', { name: fixtures.fixture.workspaceName, exact: true })
-  await selectWorkspaceMenuItem(page, item, 60_000)
+  await selectParityWorkspace(page, fixtures.fixture, scope.owner.userId, ownerEmail, 60_000)
   await usable(page)
-  return locale
+  return page.evaluate(() => document.documentElement.lang)
 }
 
 async function nativeSignIn(app, page, account = scope.owner) {
@@ -335,7 +330,7 @@ try {
   evidence.queryCounts.login.comparable = true
   await prepareNativeDevice(run, 'bundled')
   await recordNativeState(run.page, 'authenticated-profile', 'bundled')
-  await run.page.evaluate(() => localStorage.setItem('theme', 'light'))
+  await run.page.evaluate(() => localStorage.setItem('mikka:appearance', 'light'))
   await close(run.app); application = null
 
   run = await launch('hosted')
@@ -345,7 +340,7 @@ try {
   await selectFixture(run.page)
   await prepareNativeDevice(run, 'hosted')
   await recordNativeState(run.page, 'authenticated-profile', 'hosted')
-  await run.page.evaluate(() => localStorage.setItem('theme', 'light'))
+  await run.page.evaluate(() => localStorage.setItem('mikka:appearance', 'light'))
   await run.app.evaluate(async ({ session }) => { await session.fromPartition('persist:mikka-dev').cookies.flushStore() })
   await close(run.app); application = null
   check('one leased account, ordinary native PKCE and hosted cookie profiles select the same real workspace')
@@ -366,7 +361,7 @@ try {
         launchTiming: run.launchTiming, startup: await readNativeStartup(run.app, run.page) })
       await recordNativeState(run.page, `cold-pair-${pair}`, mode)
       assert.equal(run.errors.length, 0, 'cold launch must not produce uncaught renderer errors')
-      await run.page.locator('textarea[data-chat-composer]').first().fill('')
+      await run.page.locator('[data-slot="composer"] textarea:visible').fill('')
       await close(run.app); application = null
       console.log(`COLD ${pair} ${mode} ${milliseconds} ms`)
     }
@@ -382,12 +377,8 @@ try {
   // Both identities were already leased through ordinary server auth. Reuse
   // their real browser sessions through PKCE; do not fake a provider challenge.
   await nativeSignIn(run.app, run.page, scope.peer)
-  mark('multiowner-menu-locale')
-  const menuLocale = await run.page.evaluate(() => document.documentElement.lang)
-  await run.page.getByRole('button', { name: menuNames[menuLocale], exact: true }).first().click()
-  const ownerWorkspace = run.page.getByRole('menuitemradio', { name: fixtures.fixture.workspaceName, exact: true })
-    .and(run.page.locator(`[aria-description=${JSON.stringify(ownerEmail)}]`))
-  await selectWorkspaceMenuItem(run.page, ownerWorkspace, 60_000)
+  mark('multiowner-workspace')
+  await selectParityWorkspace(run.page, fixtures.fixture, scope.owner.userId, ownerEmail, 60_000)
   mark('multiowner-retained-session')
   await waitForBundledSession(run.page, scope.owner.userId)
   await usable(run.page)
@@ -402,7 +393,7 @@ try {
   const failedStatus = await run.page.evaluate(async () => (await fetch('/mikka/api/desktop/rpc', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version: 1, action: 'desktop.bootstrap', args: [] }) })).status)
   assert.equal(failedStatus, 503)
   await run.page.evaluate(() => window.dispatchEvent(new Event('offline')))
-  assert.equal(await run.page.locator('textarea[data-chat-composer]').first().inputValue(), 'Keep this unsent draft during the outage')
+  assert.equal(await run.page.locator('[data-slot="composer"] textarea:visible').inputValue(), 'Keep this unsent draft during the outage')
   await run.page.getByText(message, { exact: false }).first().waitFor({ state: 'visible' })
   assertViewportPng(await run.page.screenshot({ path: join(output, 'lifecycle-offline-retained.png'), animations: 'disabled' }), viewport)
   await offline(run.app, false)
@@ -419,11 +410,18 @@ try {
     Notification.isSupported = () => true
     Notification.prototype.show = function () { globalThis.__mikkaLifecycleNotification = this }
   })
-  await run.page.evaluate(({ issue, thread }) => window.mikka.notifications.show({ id: 'lifecycle-native-click', kind: 'finished', title: 'Desktop acceptance', body: 'Open the review task', href: `/?issue=${issue}&thread=${thread}` }), { issue: fixtures.fixture.issue, thread: fixtures.fixture.run })
+  const { issue, issueTitle, thread } = fixtures.fixture
+  const view = 'thread:' + thread
+  await run.page.evaluate(notification => window.mikka.notifications.show(notification), {
+    id: `run:${issue}:finished:${Date.now()}`, kind: 'finished', title: issueTitle, body: 'Desktop reviewer', href: '/?view=' + view,
+  })
+  const threadLoaded = observeReads(run.page, pageReadRequirements('thread', fixtures.fixture), undefined, environment.basePath)
   await run.app.evaluate(() => { if (!globalThis.__mikkaLifecycleNotification) throw new Error('NATIVE_NOTIFICATION_NOT_CREATED'); globalThis.__mikkaLifecycleNotification.emit('click') })
-  await run.page.waitForURL(url => url.searchParams.get('issue') === fixtures.fixture.issue)
-  await run.page.getByRole('region', { name: fixtures.fixture.issueTitle, exact: true }).waitFor({ state: 'visible' })
-  check('native notification click event follows the real preload bridge to the requested task/thread')
+  await run.page.waitForURL(url => url.searchParams.get('view') === view)
+  await threadLoaded()
+  await run.page.getByRole('region', { name: '线程消息' })
+    .getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
+  check('native notification click follows the preload bridge to the requested persistent thread and task')
 
   mark('native-repository-picker')
   await verifyPickedRepository(run.app, run.page, directory)
@@ -439,9 +437,9 @@ try {
   await new Promise(resolve => portProbe.close(resolve))
   run = await launch('bundled', [`--proxy-server=http://127.0.0.1:${blockedPort}`, '--proxy-bypass-list=<-loopback>'])
   application = run.app
-  await run.page.locator('.desktop-offline').waitFor({ state: 'visible' })
+  const failure = run.page.getByRole('alert').filter({ hasText: '连接失败，请重试' })
+  await failure.getByRole('button', { name: '重试', exact: true }).waitFor()
   assert.equal(new URL(run.page.url()).protocol, 'mikka:')
-  assert.ok((await run.page.locator('.desktop-offline').innerText()).trim().length > 10)
   assert.equal(await run.page.evaluate(async () => (await fetch(location.href)).status), 200)
   await assertNativeViewport(run.page, viewport)
   assertViewportPng(await run.page.screenshot({ path: join(output, 'lifecycle-offline-cold-launch.png'), animations: 'disabled' }), viewport)

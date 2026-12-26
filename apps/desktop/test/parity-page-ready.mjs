@@ -5,22 +5,25 @@ import { expect } from '@playwright/test'
 import { publishedActions } from '@mikka/protocol/renderer-actions'
 import { observedAction, rpcReadResult } from '../../../scripts/acceptance/read-action-transport.mjs'
 
-export async function selectWorkspaceMenuItem(page, item, timeout = 45_000) {
-  // A switch assigns the locale home URL after its action finishes. The old URL
-  // and ready DOM are not proof that the new document has loaded. An already
-  // selected item is a product no-op and only closes its menu.
-  await page.waitForLoadState('domcontentloaded')
-  const moved = await item.getAttribute('aria-checked') === 'true' ? undefined : page.waitForEvent('domcontentloaded', { timeout })
-  void moved?.catch(() => {})
-  await item.click()
-  await moved
-}
-
-export async function selectParityWorkspace(page, { menuName, workspaceName, basePath }) {
-  await page.getByRole('button', { name: menuName, exact: true }).first().click()
-  await selectWorkspaceMenuItem(page, page.getByRole('menuitemradio', { name: workspaceName, exact: true }))
-  await page.waitForURL(url => url.pathname === `${basePath}/en` || url.pathname === `${basePath}/en/`)
-  await page.getByRole('button', { name: menuName, exact: true }).first().waitFor()
+// A switch invalidates the session in place. Only the refreshed switcher can
+// identify the account and workspace when two menu entries share a name.
+export async function selectParityWorkspace(page, { workspace, workspaceName }, ownerId, ownerEmail, timeout = 45_000) {
+  const menu = page.getByRole('button', { name: '切换工作区', exact: true })
+  await menu.click()
+  let item = page.getByRole('menuitem').filter({ has: page.getByText(workspaceName, { exact: true }) })
+  if (ownerEmail) item = item.filter({ has: page.getByText(ownerEmail, { exact: true }) })
+  await item.waitFor({ timeout })
+  if (await item.locator('[aria-label="当前工作区"]').count()) await item.click()
+  else {
+    const [response] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/mikka/api/workspace/switcher', { timeout }),
+      item.click(),
+    ])
+    assert.ok(response.ok(), 'Workspace refresh failed')
+    const account = await response.json()
+    assert.ok(account.currentAccountId === ownerId && account.workspace.id === workspace, 'Wrong workspace or account selected')
+  }
+  await menu.and(page.getByTitle(workspaceName, { exact: true })).waitFor({ timeout })
 }
 
 // The build publishes the exact action name beside its ID. Observe that real
@@ -55,6 +58,12 @@ export function observeReads(page, requirements, actionIds, basePath) {
       if (requirement.action && action?.kind === 'rpc') {
         const result = rpcReadResult(data)
         assert.ok(!result?.error, 'The required RPC read must contain successful application data')
+        if (requirement.thread) {
+          const { thread, issue, run } = requirement
+          assert.ok(response.request().postDataJSON().args[1] === thread, 'The renderer must request the persistent Thread')
+          assert.ok(result.thread?.threadId === thread && result.thread.ownedByCurrentUser &&
+            result.thread.issueId === issue && result.thread.latestRunId === run, 'Unexpected Thread, task or execution')
+        }
       }
       // Preserve the isolated environment's explicit unavailable status and its
       // visible error. This does not permit ignoring any other failed reads.
@@ -77,116 +86,93 @@ export function observeReads(page, requirements, actionIds, basePath) {
   }
 }
 
-export function pageReadRequirements(name) {
-  if (name === 'coordinator-details') return [{ path: '/api/mobile/bots/coordinator' }]
-  if (name === 'plugins') return [{ path: '/api/integrations/composio/catalog' }, { path: '/api/integrations/composio' }, { path: '/api/integrations/linear/status' }]
-  if (name === 'new-task') return [
-    { action: 'coordinator.issueCreationAvailable' }, { action: 'agents.listDevices' },
-    { path: '/api/settings/model-order' }, { path: '/api/settings/e2b-key' },
-    { path: '/api/factory/agent-profiles' },
+export function pageReadRequirements(name, fixture) {
+  if (name === 'thread' || name === 'task-thread' || name.startsWith('artifact-')) return [
+    { action: 'agents.getIssueThread', thread: fixture.thread, issue: fixture.issue, run: fixture.run },
   ]
+  if (name === 'task') return [{ action: 'agents.pollIssueThreads' }]
+  if (name === 'new-task') return [{ action: 'bots.listBotsForWorkspace' }]
+  if (name === 'new-thread') return [{ action: 'model-order.getModelOrder' }]
+  if (name === 'suggestions') return [{ path: '/api/suggestions' }]
+  if (name === 'automations') return [{ action: 'automations.listAutomations' }]
+  if (['pulls', 'all-threads', 'bot-thread-list'].includes(name)) return [{ action: 'task-runs.listConversations' }]
   return []
 }
 
-export async function pageReady(page, name, fixture, messages, observed = {}) {
+export async function pageReady(page, name, fixture) {
   const text = value => page.getByText(value, { exact: true }).first().waitFor()
-  const taskRow = root => root.getByRole('button').filter({ hasText: fixture.issueIdentifier }).filter({ hasText: fixture.issueTitle })
+  const threadRow = root => root.getByRole('button').filter({ hasText: fixture.issueTitle })
   if (name === 'workspace-link') {
-    const nav = page.getByRole('navigation', { name: 'Main menu', exact: true })
-    for (const name of [messages.Nav.coordinator, fixture.botName, fixture.groupName]) {
+    const nav = page.getByRole('navigation', { name: '工作区', exact: true })
+    for (const name of ['Coordinator', fixture.botName]) {
       await nav.getByRole('button', { name, exact: true }).first().waitFor()
     }
-    const conversation = page.getByRole('log', { name: messages.Nav.coordinator, exact: true })
-    const earlier = conversation.getByRole('button', { name: messages.Common.loadMore, exact: true })
+    const conversation = page.getByRole('region', { name: '聊天消息', exact: true })
+    const earlier = conversation.getByRole('button', { name: '加载更早的消息', exact: true })
     if (await earlier.isVisible()) await earlier.click()
     await earlier.waitFor({ state: 'hidden' })
     await conversation.getByText('What should we review today?', { exact: true }).waitFor()
     await conversation.getByText('Review the desktop workspace, including conversations, tasks, artifacts and settings.', { exact: true }).waitFor()
   } else if (name === 'all-threads') {
-    await taskRow(page.getByRole('region', { name: messages.Shell.panel.allTasks, exact: true })).waitFor()
-    await page.waitForURL(url => url.searchParams.get('section') === 'tasks' && !url.searchParams.has('threads'))
+    await threadRow(page.getByRole('region', { name: '线程列表', exact: true })).waitFor()
+    await page.waitForURL(url => url.searchParams.get('view') === 'threads')
   } else if (name === 'bot-thread-list') {
-    await page.getByRole('log', { name: fixture.botName, exact: true }).getByText('The review is complete. The task and its artifacts are ready for you.', { exact: true }).waitFor()
-    await taskRow(page.getByRole('navigation', { name: 'Main menu', exact: true })).waitFor()
-  } else if (name === 'projects' || name === 'team-projects') {
-    await text(messages.Projects.emptyTitle)
-  } else if (name === 'plugins') {
-    const apps = page.getByRole('main').filter({ has: page.getByRole('heading', { name: messages.Nav.plugins, level: 1, exact: true }) }).last()
-    await apps.getByRole('tab', { name: 'All', selected: true, exact: true }).waitFor()
-    await apps.getByRole('heading', { name: messages.Plugins.popular, exact: true }).waitFor()
-    for (const name of [messages.Settings.integrations.github, messages.Settings.linear.title, messages.Settings.telegram.title]) {
-      await apps.getByRole('link', { name: messages.Settings.integrations.openApp.replace('{name}', name), exact: true }).waitFor()
-    }
-    await expect(apps.locator('[data-slot="app-row-pending"]')).toHaveCount(0, { timeout: 45_000 })
-    // An unreadable Linear flag is not a read failure either: no alert in any case.
-    await expect(apps.getByRole('alert')).toHaveCount(0)
+    await page.getByRole('region', { name: '聊天消息', exact: true }).getByText('The review is complete. The task and its artifacts are ready for you.', { exact: true }).waitFor()
+    await threadRow(page.getByRole('navigation', { name: '工作区', exact: true })).waitFor()
+  } else if (name === 'pulls') {
+    await page.getByRole('region', { name: 'PR 列表' }).getByText('暂无关联 PR', { exact: true }).waitFor()
+  } else if (name === 'automations') {
+    await expect(page.locator('[data-slot="automations-empty"]')).toHaveText('暂无自动化')
+  } else if (name === 'new-thread') {
+    await page.getByRole('heading', { name: '新建线程', level: 1 }).waitFor()
+    await expect(page.getByPlaceholder('描述要完成的工作…')).toBeEditable()
+    await expect(page.getByLabel('创建方式')).toBeEnabled()
   } else if (name === 'suggestions') {
-    await page.getByRole('listbox').getByText('Nothing waiting on you', { exact: true }).waitFor()
-    const inbox = page.getByRole('region', { name: messages.Nav.inbox, exact: true })
-    await inbox.getByRole('heading', { name: "You're all caught up", exact: true }).waitFor()
-    await inbox.getByRole('button', { name: 'View tasks', exact: true }).waitFor()
-  } else if (name === 'artifact-library') {
-    await text(fixture.artifactTitle)
-    await text(fixture.htmlTitle)
-  } else if (name === 'artifact-markdown' || name === 'artifact-html') {
-    const dialog = page.getByRole('dialog')
-    if (name === 'artifact-html') await dialog.frameLocator('iframe').getByRole('heading', { name: 'Desktop review', exact: true }).waitFor()
-    const thread = dialog.locator('aside')
-    await thread.getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
-    // The reader's document can finish before the thread's separate artifact
-    // read. That read renders nothing while pending, so skeleton checks miss it.
-    const cards = thread.locator('[data-slot="thread-artifacts"] [data-slot="artifact-card"]')
-    await cards.getByText(fixture.artifactTitle, { exact: true }).waitFor()
-    await cards.getByText(fixture.htmlTitle, { exact: true }).waitFor()
+    await page.getByRole('heading', { name: '今日建议', exact: true }).waitFor()
+    await text('今天暂无建议')
+    await expect(page.getByRole('button', { name: '刷新建议', exact: true })).toBeEnabled()
+  } else if (name === 'thread' || name.startsWith('artifact-')) {
+    await page.getByRole('region', { name: '线程消息' }).getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
+    if (name === 'thread') return
+    const panel = page.locator('[data-slot="context-panel"]')
+    await panel.getByRole('tablist', { name: '线程检查器' }).getByRole('tab', { name: /文件/ }).click()
+    const cards = panel.locator('[data-slot="thread-artifacts-list"] button')
+    const markdown = cards.getByText(fixture.artifactTitle, { exact: true })
+    const html = cards.getByText(fixture.htmlTitle, { exact: true })
+    await markdown.waitFor()
+    await html.waitFor()
+    if (name === 'artifact-library') return
+    const detail = page.locator('[data-slot="artifact-detail"]')
+    if (name === 'artifact-html') {
+      await html.click()
+      await detail.frameLocator('iframe').getByRole('heading', { name: 'Desktop review', exact: true }).waitFor()
+    } else {
+      await markdown.click()
+      await detail.locator('[data-slot="artifact-markdown-preview"]').getByText('The workspace shares its components with the web application.').waitFor()
+    }
   } else if (name === 'task' || name === 'task-thread') {
-    // The nested thread has the same accessible name. Only the task region
-    // contains the editable title, so its independent reads gate this capture.
-    const title = page.getByRole('textbox', { name: messages.Workspace.detail.titleLabel, exact: true })
-    const task = page.getByRole('region', { name: fixture.issueTitle, exact: true }).filter({ has: title })
-    await expect(task).toHaveAttribute('aria-busy', 'false', { timeout: 45_000 })
-    await expect(task.getByRole('textbox', { name: messages.Workspace.detail.titleLabel, exact: true })).toBeEditable({ timeout: 45_000 })
-    await task.getByText('Review conversations, task details, artifacts and workspace settings in the desktop app.', { exact: true }).waitFor()
-    // Activity versions are a separate read from the task's editable fields.
-    // The fixture's creation event must finish rendering before comparison.
-    const activity = task.getByRole('region', { name: messages.Workspace.activity.title, exact: true })
-    // A task with an identifier reads 「created APP-1」. The no-code fallback stays the older sentence.
-    const createdTemplate = messages.Workspace.activity?.created
-    const created = typeof createdTemplate === 'string' && fixture.issueIdentifier
-      ? createdTemplate.replaceAll('{code}', fixture.issueIdentifier)
-      : messages.Workspace.detail.createdTask
-    await activity.getByRole('listitem').filter({ hasText: created }).waitFor()
+    const task = page.getByRole('dialog', { name: '任务详情' }).locator('[data-slot="task-detail"]')
+    await task.getByRole('heading', { name: fixture.issueTitle, exact: true }).waitFor()
+    await task.getByText(fixture.issueIdentifier, { exact: true }).waitFor()
+    await task.getByText('未关联工厂', { exact: true }).waitFor()
+    await task.locator('[data-slot="task-description"]').getByText('Review conversations, task details, artifacts and workspace settings in the desktop app.', { exact: true }).waitFor()
+    await task.getByRole('button', { name: '编辑', exact: true }).click()
+    const title = task.getByLabel('任务标题')
+    await expect(title).toBeEditable()
+    await expect(title).toHaveValue(fixture.issueTitle)
+    await task.getByRole('button', { name: '取消', exact: true }).click()
+    const linked = task.locator('[data-slot="task-thread-item"]').getByRole('button')
+    await linked.waitFor()
     if (name === 'task-thread') {
-      // 活动's Agent rows have no loading placeholder. The selected row, named
-      // after its Agent (one row per Agent stretch), proves that read is
-      // rendered; the scoped reply proves the right pane.
-      await activity.getByRole('button', { name: messages.IssueDetail.frame.openThread.replace('{name}', fixture.agentLabel), exact: true, pressed: true }).waitFor()
-      await task.getByRole('log', { name: fixture.botName, exact: true }).getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
+      await linked.click()
+      await page.waitForURL(url => url.searchParams.get('view') === 'thread:' + fixture.thread)
+      await page.getByRole('region', { name: '线程消息' }).getByText('The review is complete. Conversations, task details and artifacts are ready.', { exact: true }).waitFor()
     }
   } else if (name === 'new-task') {
-    const dialog = page.getByRole('dialog', { name: messages.Shell.newTaskDialog.title, exact: true })
-    const labels = messages.Shell.newTaskDialog
-    await expect(dialog.getByRole('combobox', { name: labels.intent, exact: true })).toContainText(labels.createAndDispatch)
-    const device = dialog.getByRole('button', { name: new RegExp('^' + labels.device + ': ' + labels.workspaceDefault) })
-    await expect(device).toContainText(labels.workspaceDefault + ' ·', { timeout: 45_000 })
-    await dialog.getByRole('button', { name: labels.bot + ': ' + messages.Nav.coordinator, exact: true }).waitFor()
-    await expect(dialog.getByRole('button', { name: messages.Settings.agentProfiles.automaticShort, exact: true })).toBeEnabled({ timeout: 45_000 })
-    await expect(dialog.getByRole('textbox', { name: messages.Shell.newTaskDialog.label, exact: true })).toBeEditable()
+    const dialog = page.getByRole('dialog', { name: '新建任务', exact: true })
+    await expect(dialog.getByLabel('交给 Bot')).toContainText(fixture.botName)
+    await expect(dialog.getByRole('textbox', { name: '标题', exact: true })).toBeEditable()
+    await expect(dialog.getByRole('button', { name: '创建', exact: true })).toBeDisabled()
     await expect(dialog.getByRole('alert')).toHaveCount(0)
-  } else if (/^(?:bot|coordinator)-(?:details|threads|prs|computer)$/.test(name)) {
-    const bot = name.startsWith('bot-')
-    const tab = name.slice(name.indexOf('-') + 1)
-    const panel = page.getByRole('tabpanel', { name: messages.Shell.panel.overview, exact: true }).getByRole('tabpanel', { name: messages.Shell.panel[tab === 'threads' ? 'tasks' : tab], exact: true })
-    if (tab === 'details') {
-      if (bot) {
-        const role = panel.getByRole('region', { name: messages.Shell.panel.publicRole.label, exact: true })
-        await expect(role.getByRole('textbox')).toHaveValue('Reviews application changes and reports results.', { timeout: 45_000 })
-        await panel.getByText(fixture.artifactTitle, { exact: true }).waitFor()
-        await panel.getByText(fixture.htmlTitle, { exact: true }).waitFor()
-      } else await panel.getByText(messages.Shell.panel.noLibrary, { exact: true }).waitFor()
-    } else if (tab === 'threads') {
-      if (bot) await taskRow(panel).waitFor()
-      else await panel.getByText(messages.Shell.panel.noTasks, { exact: true }).waitFor()
-    } else if (tab === 'prs') await panel.getByText(messages.Shell.panel.noPullRequests, { exact: true }).waitFor()
-    else await panel.getByRole('button', { name: messages.Computer.addE2BKey, exact: true }).waitFor()
   }
 }

@@ -4,28 +4,27 @@ import vm from 'node:vm'
 import { installComposerDiagnostics, readComposerDiagnostics } from './composer-diagnostics.mjs'
 
 function renderer() {
-  const listeners = new Map(), windowListeners = new Map(), storage = new Map()
+  const listeners = new Map()
   let current, changed
   class Textarea {
     value = ''; disabled = false; readOnly = false; isConnected = true
-    matches(selector) { return selector === 'textarea[data-chat-composer]' }
+    matches(selector) { return selector === '[data-slot="composer"] textarea' }
   }
   const context = vm.createContext({
-    window: { addEventListener: (name, listener) => windowListeners.set(name, listener) },
+    window: {},
     document: {
       addEventListener: (name, listener) => listeners.set(name, listener),
       querySelector: () => current ?? null, querySelectorAll: () => current ? [current] : [],
     },
     HTMLTextAreaElement: Textarea, MutationObserver: class { constructor(listener) { changed = listener } observe() {} },
     performance: { now: () => 1 }, queueMicrotask,
-    sessionStorage: { get length() { return storage.size }, key: index => [...storage.keys()][index], getItem: key => storage.get(key) },
+    get sessionStorage() { assert.fail('Draft diagnostics must not read browser storage') },
   })
   const evaluate = callback => vm.runInContext(`(${callback.toString()})()`, context)
   return {
-    storage, Textarea, evaluate,
+    Textarea, evaluate,
     mount(node) { current = node; changed?.() },
     input(node) { listeners.get('input')({ target: node }) },
-    clear() { windowListeners.get('mikka:clear-view-state')() },
     install() { evaluate(installComposerDiagnostics) },
     read: async () => JSON.parse(JSON.stringify(await readComposerDiagnostics({ evaluate }))),
   }
@@ -33,8 +32,7 @@ function renderer() {
 
 test('a controlled value rollback is distinguished from an input node replacement without disclosing text or scope', async () => {
   const page = renderer(), first = new page.Textarea()
-  const privateDraft = 'PRIVATE draft and account@example.test', key = 'mikka:view:v1:private-owner:private-workspace:bot-chat:private-bot:main:draft'
-  page.storage.set(key, JSON.stringify(privateDraft))
+  const privateDraft = 'PRIVATE draft and account@example.test'
   page.mount(first); page.install()
   first.value = privateDraft; page.input(first)
   first.value = '' // The observer must retain input-before-controlled-restoration ordering.
@@ -48,23 +46,21 @@ test('a controlled value rollback is distinguished from an input node replacemen
   const second = new page.Textarea(); first.isConnected = false; page.mount(second)
   proof = await page.read()
   assert.notEqual(proof.current.currentNode, input.currentNode)
-  assert.equal(proof.current.drafts[0].cell, input.drafts[0].cell)
+  assert.equal(proof.current.composers, 1)
+  assert.equal(proof.current.length, 0)
   const encoded = JSON.stringify(proof)
-  for (const sensitive of [privateDraft, key, 'private-owner', 'private-workspace', 'private-bot', 'account@example.test']) assert.equal(encoded.includes(sensitive), false)
+  for (const sensitive of [privateDraft, 'account@example.test']) assert.equal(encoded.includes(sensitive), false)
 })
 
-test('input/clear observations retain at most32 closed events and8 anonymous draft cells', async () => {
+test('composer diagnostics retain only the most recent 32 events without draft text', async () => {
   const page = renderer(), node = new page.Textarea(); page.mount(node)
-  for (let index = 0; index < 50; index++) page.storage.set(`mikka:view:v1:owner-${index}:workspace:bot-chat:coordinator:main:draft`, JSON.stringify(`private-${index}`))
   page.install()
   for (let index = 0; index < 40; index++) { node.value = `private-value-${index}`; page.input(node); await Promise.resolve() }
-  page.clear()
   const proof = await page.read()
   assert.equal(proof.events.length, 32)
   assert.ok(proof.dropped > 0)
-  assert.equal(proof.events.at(-1).kind, 'clear-view-state')
-  assert.equal(proof.current.drafts.length, 8)
-  assert.ok(proof.events.every(event => event.drafts.length <= 8))
+  assert.equal(proof.events.at(-1).kind, 'after-input')
+  assert.ok(proof.events.every(event => !Object.hasOwn(event, 'drafts')))
   assert.equal(JSON.stringify(proof).includes('private-'), false)
   assert.equal(JSON.stringify(proof).includes('owner-'), false)
 })

@@ -21,8 +21,6 @@ export async function createParityFixtures(scope, { epoch = process.env.MIKKA_DE
   const fixture = {
     ...ids, epoch, workspaceName: 'Desktop acceptance', teamName: 'Application', botName: 'Ada',
     issueTitle: 'Review the desktop workspace', issueIdentifier: null, artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview',
-    // The address is visible in Settings. Independent baseline/candidate
-    // databases need the same display text; fresh UUIDs still own every row.
     workspaceSlug: 'desktop-review',
     markdownToken: `mks_${randomBytes(24).toString('base64url')}`, htmlToken: `mks_${randomBytes(24).toString('base64url')}`,
   }
