@@ -241,15 +241,22 @@ export class WebServerDirectory {
       for (const name of ['authorization', 'cookie', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
       return this.options.fetch(new Request(source, { headers, credentials: 'omit', redirect: 'error' }))
     }
-    if (!account) {
+    // Share tokens belong to the link origin. Restricted artifacts additionally
+    // need this site's viewer cookie, never the selected server's bearer.
+    const siteShare = localApi && (init?.method ?? (input instanceof Request ? input.method : 'GET')) === 'GET'
+      && /^\/api\/(?:artifacts\/shared\/mks_[\w-]{1,124}(?:\/frame)?|threads\/shared\/mkt_[\w-]{32})$/.test(url.pathname.slice(localBase.length))
+    if (!account || siteShare) {
       if (!localApi || url.pathname.startsWith(`${localBase}/api/auth/`)) return this.options.fetch(input, init)
-      if (this.expiredServer) {
+      if (this.expiredServer && !siteShare) {
         const refusal = Response.json({ error: 'web_auth_session_expired' }, { status: 401, headers: { 'cache-control': 'no-store' } })
         this.responseVersions.set(refusal, { account: this.generation, workspace: this.workspaceGeneration })
         return refusal
       }
       const source = new Request(input instanceof Request ? input : url, init), version = this.generation, workspace = this.workspaceGeneration
-      const response = await this.options.fetch(new Request(source, { signal: AbortSignal.any([source.signal, this.requests.signal]) }))
+      const response = await this.options.fetch(new Request(source, {
+        signal: AbortSignal.any([source.signal, this.requests.signal]),
+        ...(siteShare && { credentials: 'same-origin', redirect: 'error' }),
+      }))
       if (version !== this.generation) { await response.body?.cancel(); throw new WebConnectionError('web_connection_session_changed') }
       this.responseVersions.set(response, { account: version, workspace })
       return response

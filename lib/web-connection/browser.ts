@@ -4,8 +4,7 @@ import { clearPersistentReadCaches } from '../swr/persistent-cache'
 import { canonicalWebServer } from './policy'
 import { WebConnectionError, WebServerDirectory } from './client'
 import { installWebSelection, selectedLiveURLAllowed, selectedWebServer } from './selection'
-import { clearWebServerAssets } from './assets'
-export { downloadServerFile } from './assets'
+import { clearWebServerAssets, openConnectedAsset, readConnectedFrame } from './assets'
 
 const installed = Symbol.for('mikka.web.server-transport')
 
@@ -28,6 +27,8 @@ export function installWebServerTransport(target: Window) {
   // Keep the response ownership check callable. Only publish the directory's
   // public projections and actions, never the directory or pending handoffs.
   state[installed] = Object.assign(directory.isCurrentResponse.bind(directory), {
+    openConnectedAsset: openConnectedAsset.bind(null, directory),
+    readConnectedFrame: readConnectedFrame.bind(null, directory),
     getSnapshot: directory.getSnapshot, subscribe: directory.subscribe,
     getServers: directory.getServers.bind(directory),
     addServer: directory.addServer.bind(directory),

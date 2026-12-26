@@ -495,3 +495,49 @@ test('a site cookie identity retires a conflicting restored remote before anothe
   assert.equal(transport.getSnapshot().expiredServer, 'https://a.test/mikka')
   assert.equal(closed, true)
 })
+
+test('share reads stay on their site with its viewer cookie even after remote expiry', async () => {
+  const f = fixture()
+  await f.signIn()
+  for (const path of ['artifacts/shared/mks_note', 'artifacts/shared/mks_note/frame', 'threads/shared/mkt_' + 'x'.repeat(32)]) {
+    const response = await f.directory.fetch('/mikka/api/' + path)
+    assert.equal(f.directory.isCurrentResponse(response), true)
+    const request = f.calls.at(-1)!
+    assert.equal(request.url, f.directory.app.origin + '/mikka/api/' + path)
+    assert.equal(request.credentials, 'same-origin')
+    assert.equal(request.headers.has('authorization'), false)
+    assert.equal(request.redirect, 'error')
+  }
+  f.respond(() => new Response(null, { status: 401 }))
+  await f.directory.fetch('/mikka/api/workspace')
+  f.respond(() => Response.json({}))
+  assert.equal((await f.directory.fetch('/mikka/api/artifacts/shared/mks_note')).status, 200)
+  assert.equal((await f.directory.fetch('/mikka/api/artifacts/shared/mks_note', { method: 'POST' })).status, 401)
+})
+
+test('installed asset actions read only the chosen account and retire stale frame bodies', async () => {
+  const f = fixture()
+  await f.signIn()
+  const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+  installWebServerTransport(target)
+  const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+  const frame = BASE_PATH + '/api/artifacts/id/versions/1/frame'
+  f.respond(() => new Response('<p>remote</p>'))
+  assert.equal(await transport.readConnectedFrame(frame), '<p>remote</p>')
+  assert.equal(f.calls.at(-1)!.url, 'https://a.test/mikka/api/artifacts/id/versions/1/frame')
+  assert.equal(f.calls.at(-1)!.headers.get('authorization'), 'Bearer ' + session('a').token)
+  const ready = Promise.withResolvers<void>()
+  const body = Promise.withResolvers<string>()
+  f.respond(() => Object.assign(new Response(), { text() { ready.resolve(); return body.promise } }))
+  const pending = transport.readConnectedFrame(frame)
+  await ready.promise
+  await transport.switchServer(null)
+  body.resolve('stale')
+  await assert.rejects(pending, /web_connection_session_changed/)
+  await assert.rejects(transport.readConnectedFrame(frame), /web_connection_session_changed/)
+  await transport.switchServer('https://a.test/mikka', 'a')
+  f.respond(() => new Response(null, { status: 401 }))
+  await assert.rejects(transport.openConnectedAsset(frame.replace('/frame', '/download'), 'download'), /web_connection_download_failed/)
+  assert.equal(transport.getSnapshot().expiredServer, 'https://a.test/mikka')
+  await assert.rejects(transport.readConnectedFrame(frame), /web_connection_session_changed/)
+})
