@@ -1204,7 +1204,6 @@
     "export::lib/slack/automation-notice.ts::SLACK_CUSTOMIZE_SCOPE",
     "export::lib/slack/automation-route.ts::handleSlackAutomations",
     "export::lib/slack/install-provider.ts::SLACK_SCOPES",
-    "export::lib/ssh-target.ts::parseSshTarget",
     "export::lib/state-mark.ts::ISSUE_PRIORITY_MARKS",
     "export::lib/state-mark.ts::ISSUE_STATUS_MARKS",
     "export::lib/state-mark.ts::MARK_SHAPE_NAMES",
