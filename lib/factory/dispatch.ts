@@ -27,7 +27,7 @@ export type FactoryQueueContext = {
   questionOriginRunId?: string
   questionHistoryRunId?: string
   /** Locked source binding only. A repository switch needs a fresh checkout snapshot. */
-  repositoryThread?: { threadId: string | null; environmentId: string | null }
+  repositoryThread?: { threadId: string; environmentId: string | null }
 }
 export type FactoryQueue = (tx: PoolClient, userId: string, input: {
   issueId: string; agentId: string; deviceRepoId: string; note?: string; profileId?: string;

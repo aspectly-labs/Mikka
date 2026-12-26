@@ -1385,9 +1385,9 @@
   "lib/bot-model-menu-view.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Render the selected model while the installation saves the selection and reconcile the acknowledged choice.",
-    "test": "lib/bot-model-menu-view.test.ts",
-    "suite": "test:issues"
+    "behavior": "Group available model routes by model and order subscriptions, personal keys, shared keys and hosted credits.",
+    "test": "lib/model-capabilities.test.ts",
+    "suite": "test:lib-units"
   },
   "lib/browser-rpc/session.ts": {
     "mode": "built-in",
@@ -4293,7 +4293,7 @@
     "environment": [
       "MIKKA_PUBLIC_BUILD"
     ],
-    "behavior": "A page compares the application build inlined at build time with the server's and offers a reload after a deploy; without a build constant it never asks. It requires no external service.",
+    "behavior": "Expose the inlined build and check the minimum desktop version. A removed action stops same-origin application requests while leaving the public version endpoint available.",
     "test": "lib/app-build.test.ts",
     "suite": "test:platform"
   },

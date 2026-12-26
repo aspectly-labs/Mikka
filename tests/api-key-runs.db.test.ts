@@ -199,8 +199,11 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const child = await dispatchToTask(p.id, p.issueId, { note: text, expectedRunId: first.runId, requireContinuation: true,
       start: async (previous, note) => {
         assert.equal(previous?.id, first.runId)
-        return queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a',
+        const queued = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'key-model-a',
           apiKeyId: key.id, threadRunId: previous!.id, note }, p.botId)
+        const { rows: [linked] } = await pool.query('SELECT thread_id,"continuesRunId" FROM agent_runs WHERE id=$1', [queued.runId])
+        assert.deepEqual(linked, { thread_id: sourceRun.thread_id, continuesRunId: first.runId }, 'admission commits the link before dispatch returns')
+        return queued
       } })
     assert.ok('runId' in child, JSON.stringify(child))
     assert.equal(child.thread, 'continued')

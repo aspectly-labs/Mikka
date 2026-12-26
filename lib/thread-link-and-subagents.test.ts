@@ -33,7 +33,7 @@ type FakeRun = {
 
 let state: {
   runs: Map<string, FakeRun>
-  chains: Map<string, { rootRunId: string; latestRunId: string; attempts: { runId: string; attempt: number; status: string; stopRequestedAt: null; createdAt: Date; finishedAt: Date | null }[] }>
+  chains: Map<string, { rootRunId: string; runIds: string[] }>
   allowedTasks: Set<string>
   outsideChecks: Array<{ workspaceId: string | undefined; runId: string }>
   liveEvents: string[]
@@ -63,30 +63,11 @@ function resetState() {
       outcome: 'done', title: 'Audit subagent', sourceMessageId: null,
     }],
   ])
+  const main = { rootRunId: ROOT_RUN, runIds: [ROOT_RUN, CHILD_CONT] }
   const chains = new Map([
-    [ROOT_RUN, {
-      rootRunId: ROOT_RUN,
-      latestRunId: CHILD_CONT,
-      attempts: [
-        { runId: ROOT_RUN, attempt: 1, status: 'succeeded', stopRequestedAt: null, createdAt: now, finishedAt: finished },
-        { runId: CHILD_CONT, attempt: 2, status: 'running', stopRequestedAt: null, createdAt: finished, finishedAt: null },
-      ],
-    }],
-    [CHILD_CONT, {
-      rootRunId: ROOT_RUN,
-      latestRunId: CHILD_CONT,
-      attempts: [
-        { runId: ROOT_RUN, attempt: 1, status: 'succeeded', stopRequestedAt: null, createdAt: now, finishedAt: finished },
-        { runId: CHILD_CONT, attempt: 2, status: 'running', stopRequestedAt: null, createdAt: finished, finishedAt: null },
-      ],
-    }],
-    [SUBAGENT_RUN, {
-      rootRunId: SUBAGENT_RUN,
-      latestRunId: SUBAGENT_RUN,
-      attempts: [
-        { runId: SUBAGENT_RUN, attempt: 1, status: 'succeeded', stopRequestedAt: null, createdAt: now, finishedAt: finished },
-      ],
-    }],
+    [ROOT_RUN, main],
+    [CHILD_CONT, main],
+    [SUBAGENT_RUN, { rootRunId: SUBAGENT_RUN, runIds: [SUBAGENT_RUN] }],
   ])
   state = {
     runs,
@@ -130,10 +111,10 @@ function fakeQuery(sql: string, params: unknown[] = []) {
     const key = `${params[1]}:${params[0]}`
     return { rows: state.allowedTasks.has(key) ? [{ id: params[0] }] : [] }
   }
-  // patchThread atomic recursive chain + Factory lock + root ACL parent update
-  if (normalized.startsWith('WITH RECURSIVE chain AS ( SELECT id FROM "agent_runs" WHERE id=$1')) {
-    assert.match(normalized, /r\."continuesRunId"=chain\.id OR r\."retryOf"=chain\.id/)
-    assert.match(normalized, /questionContinuation/)
+  // patchThread moves the bound members, subject to the Factory lock and root ACL.
+  if (normalized.startsWith('WITH chain AS ( SELECT members.id,root.id AS root FROM agent_runs root')) {
+    assert.match(normalized, /thread_id=root\.thread_id/)
+    assert.match(normalized, /root\."userId"=\$3 AND root\."workspaceId"=\$4/)
     assert.match(normalized, /t\."attemptId"=a\.id AND \(a\.status IN \('pending','running','waiting'\)/)
     assert.match(normalized, /UPDATE resource_access_policies SET "parentKind"=\$5,"parentId"=\$2::uuid/)
     const rootId = String(params[0])
@@ -142,8 +123,7 @@ function fakeQuery(sql: string, params: unknown[] = []) {
     const workspaceId = params[3] as string | null
     const previousIssueId = params[5] as string | null
     assert.equal(params[4], nextIssueId ? 'task' : null)
-    const chain = state.chains.get(rootId)
-    const chainIds = chain ? chain.attempts.map(a => a.runId) : [rootId]
+    const chainIds = state.chains.get(rootId)!.runIds
     const root = state.runs.get(rootId)
     if (!root || root.issueId !== previousIssueId || root.independentCheck) return { rows: [{ moved: false }] }
     state.updatedChains.push({ chainIds, issueId: nextIssueId })
@@ -204,7 +184,10 @@ before(async () => {
   })
   mock.module('@/lib/threads/read', {
     namedExports: {
-      readRunChain: async (_q: unknown, userId: string, runId: string) => {
+      readRunChain: () => assert.fail('Lifecycle reads only the root or member IDs'),
+      readThreadRootRunId: async (_q: unknown, userId: string, runId: string) =>
+        state.runs.get(runId)?.userId === userId ? state.chains.get(runId)?.rootRunId : null,
+      readThreadRunIds: async (_q: unknown, userId: string, runId: string) => {
         const run = state.runs.get(runId)
         if (!run || run.userId !== userId) return null
         return state.chains.get(runId) ?? null

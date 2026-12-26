@@ -1,7 +1,11 @@
 import 'server-only'
-import { pool } from './db'
+import { and, desc, eq, isNotNull, ne, sql } from 'drizzle-orm'
+import { db } from './db'
+import { agentRuns, agents, issues } from './db/schema'
+import type { IssuePullRequest } from './issue-metadata'
+import { issueMetadataSql } from './task-list-filters'
 import type { RequestWorkspaceUser } from './request-workspace'
-import { threadIssueAccess } from './thread-panel'
+import { issueVisibility } from './issue-visibility'
 
 /**
  * The hover card's light read (#2935): enough to name the task and say where
@@ -25,27 +29,24 @@ export interface ThreadPreview {
 }
 
 export async function readThreadPreview(user: RequestWorkspaceUser, issueId: string): Promise<ThreadPreview | null> {
-  if (!(await threadIssueAccess(user, issueId))) return null
-  // The caller's own latest run on the task, exactly canReadThread's rule
-  // (owner only) applied to a hover read.
-  const { rows: [row] } = await pool.query<{
-    title: string | null; issueStatus: string | null; runId: string; status: string;
-    outcome: string | null; lastReply: string | null; lastReplyAt: Date | null; updatedAt: Date;
-    agentName: string | null; pullRequests: { url: string; state: string; title?: string }[] | null
-  }>(`SELECT i.title, i.status AS "issueStatus", r.id AS "runId", r.status,
-      r.outcome, r."lastReply", r."lastReplyAt", greatest(i."updatedAt", r."updatedAt") AS "updatedAt",
-      a.name AS "agentName",
-      coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')->'pullRequests' AS "pullRequests"
-    FROM issues i JOIN agent_runs r ON r."issueId" = i.id AND r."userId" = $2
-    LEFT JOIN agents a ON a.id = r."agentId"
-    WHERE i.id = $1
-    ORDER BY r."createdAt" DESC LIMIT 1`, [issueId, user.id])
+  const { predicate } = await issueVisibility(user)
+  const [row] = await db.select({
+    title: issues.title, issueStatus: issues.status, runId: agentRuns.id, runStatus: agentRuns.status,
+    outcome: agentRuns.outcome, lastReply: agentRuns.lastReply, lastReplyAt: agentRuns.lastReplyAt,
+    updatedAt: sql`greatest(${issues.updatedAt}, ${agentRuns.updatedAt})`.mapWith(agentRuns.updatedAt),
+    agentName: agents.name,
+    pullRequests: sql<IssuePullRequest[] | null>`${issueMetadataSql}->'pullRequests'`,
+  }).from(issues)
+    .innerJoin(agentRuns, and(eq(agentRuns.issueId, issues.id), eq(agentRuns.workspaceId, issues.workspaceId)))
+    .leftJoin(agents, eq(agents.id, agentRuns.agentId))
+    .where(and(predicate, eq(issues.id, issueId), eq(agentRuns.userId, user.id),
+      isNotNull(agentRuns.threadId), ne(agentRuns.kind, 'group_chat')))
+    .orderBy(desc(agentRuns.createdAt)).limit(1)
   if (!row) return null
-  const pullRequest = row.pullRequests?.find(item => item.state === 'open' || item.state === 'draft') ?? row.pullRequests?.[0] ?? null
+  const { pullRequests, lastReplyAt, updatedAt, ...preview } = row
+  const pullRequest = pullRequests?.find(item => item.state === 'open' || item.state === 'draft') ?? pullRequests?.[0] ?? null
   return {
-    issueId, title: row.title, issueStatus: row.issueStatus, runId: row.runId,
-    runStatus: row.status, outcome: row.outcome, lastReply: row.lastReply,
-    lastReplyAt: row.lastReplyAt?.toISOString() ?? null, updatedAt: row.updatedAt.toISOString(),
-    agentName: row.agentName, pullRequest: pullRequest ? { url: pullRequest.url, state: pullRequest.state, title: pullRequest.title ?? null } : null,
+    issueId, ...preview, lastReplyAt: lastReplyAt?.toISOString() ?? null, updatedAt: updatedAt.toISOString(),
+    pullRequest: pullRequest ? { url: pullRequest.url, state: pullRequest.state, title: pullRequest.title ?? null } : null,
   }
 }

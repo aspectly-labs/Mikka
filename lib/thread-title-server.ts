@@ -22,11 +22,6 @@ const READ_RUN = `SELECT r."userId", r."workspaceId", r.title, r."titleSource",
     AND r."workspaceId"=$3`
 const READ_PULL_REQUEST = `SELECT p."pullRequest"->>'title' AS title FROM run_publications p WHERE p."runId"=ANY($1::uuid[]) AND p."pullRequest"->>'title' IS NOT NULL ORDER BY p."updatedAt" DESC LIMIT 1`
 
-async function chainOf(database: Query, ownerId: string, runId: string) {
-  const thread = await readThreadRunIds(database, ownerId, runId)
-  return thread ? thread.runIds : [runId]
-}
-
 async function write(database: Query, ownerId: string, workspaceId: string, runIds: string[], title: string, source: ThreadTitleSource, overManual: boolean, observedManual?: string | null) {
   const { rows } = await database.query(WRITE_THREAD_TITLE, [title, source, runIds, ownerId, overManual, observedManual !== undefined, observedManual ?? null, workspaceId])
   return rows.length > 0
@@ -47,7 +42,8 @@ export async function nameThread(database: Query, runId: string, ownerId: string
     // Capy's "Thread titles" settings: the workspace's and the member's instructions, and when a title is written again.
     const settings = effectiveTitleSettings((await database.query(READ_TITLE_SETTINGS, [tenant, ownerId])).rows as ThreadTitleSettingRow[], ownerId)
     if (!titleTriggerAllows(trigger, settings.triggers)) return null
-    const runIds = await chainOf(database, ownerId, runId)
+    const runIds = (await readThreadRunIds(database, ownerId, runId))?.runIds
+    if (!runIds) return null
     const chain = ((await database.query(READ_CHAIN_TITLE, [runIds, ownerId])).rows[0] ?? { title: null, titleSource: null }) as { title: string | null; titleSource: ThreadTitleSource | null }
     // Protection as it stands before the model runs; the write re-reads it and both must allow
     // the replacement, so a change either way during generation keeps a manual title.
@@ -99,7 +95,8 @@ export async function renameThreadTitle(database: Query, runId: string, ownerId:
     const keys = [runId, ownerId, workspaceId]
     const authorized = 'SELECT title,"titleSource" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3'
     if (!(await database.query(authorized, keys)).rows.length) return null
-    const runIds = await chainOf(database, ownerId, runId)
+    const runIds = (await readThreadRunIds(database, ownerId, runId))?.runIds
+    if (!runIds) return null
     if (await write(database, ownerId, workspaceId, runIds, title, 'manual', true)) return title
     const current = (await database.query(authorized, keys)).rows[0]
     return current?.title === title && current.titleSource === 'manual' ? title : null

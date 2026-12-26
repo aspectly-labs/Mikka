@@ -55,10 +55,6 @@ mock.module(new URL('./project-resources/store.ts', import.meta.url).href, { nam
     assert.deepEqual(target, { userId: owner, workspaceId, repositoryKey: null, runtime: 'cloud', harness: 'codex' })
     assert.deepEqual(snapshot, projectSnapshot)
   },
-  assertFrozenProjectExecution: (frozen: ProjectExecutionSnapshot, admitted: ProjectExecutionSnapshot) => {
-    requireFixtureProjectLease(owner, workspaceId)
-    assert.deepEqual(frozen, projectSnapshot); assert.deepEqual(admitted, projectSnapshot)
-  },
 } })
 const execution = { status: 'running' as const, id: '28700000-0000-4000-8000-000000000016', snapshot: makeSnapshot('28700000-0000-4000-8000-000000000017', 1, { ...DEFAULT_AGENT_DEFINITION, tools: ['mailbox_inbox'] }, 'HOST', { harness: 'ai_sdk', model: 'synthetic' }) }
 let ownedBot = true, botQueries = 0
@@ -139,14 +135,11 @@ test('actual cloud producer pins the existing host-authorized Bot/workspace with
       return { rows: [] }
     }
     if (sql.startsWith('SELECT m."deviceId"')) {
-      assert.deepEqual(params, [botId, owner, workspaceId, agentId, repoId])
-      assert.ok(sql.includes('b."ownerId"=$2 AND b."workspaceId"=$3'))
-      return { rows: [{ deviceId: 'device', harness: 'codex', instructions: 'Fixture', baseBranch: 'main' }] }
-    }
-    if (sql.startsWith('SELECT "repoPath","remoteUrl" FROM device_repos')) {
-      assert.deepEqual(params, [repoId, owner, 'device'])
-      assert.ok(sql.endsWith('FOR SHARE'))
-      return { rows: [cloudRepository] }
+      assert.deepEqual(params, [agentId, repoId, botId, owner, workspaceId])
+      assert.ok(sql.includes('("b"."id" = $3 and "b"."ownerId" = $4 and "b"."workspaceId" = $5 and "b"."archivedAt" is null)'))
+      assert.ok(sql.includes('JOIN "device_repos" repo ON repo.id=$2 AND repo."deviceId"=dev.id AND repo."userId"=b."ownerId"'))
+      assert.ok(sql.endsWith('FOR SHARE OF b,desktop,m,dev,a,runtime,repo'))
+      return { rows: [{ deviceId: 'device', harness: 'codex', instructions: 'Fixture', ...cloudRepository }], rowCount: 1 }
     }
     if (sql === 'SELECT subscriptions FROM workspace_personal_policies WHERE "workspaceId"=$1') {
       assert.deepEqual(params, [workspaceId])
@@ -166,11 +159,6 @@ test('actual cloud producer pins the existing host-authorized Bot/workspace with
       assert.deepEqual(params, [connectionId, owner, 1, 'codex'])
       assert.ok(sql.includes('c."ownerId"=$2') && sql.includes('c.epoch=$3'))
       return { rows: [{}], rowCount: 1 }
-    }
-    if (sql.startsWith('SELECT 1 FROM device_repos')) {
-      assert.deepEqual(params, [repoId, owner])
-      assert.ok(sql.includes('"repoPath" LIKE \'v2/github.com/%\''))
-      return { rows: [], rowCount: 0 }
     }
     const run = cloudRunInsert(sql, params, thread.id)
     if (run) {

@@ -8,7 +8,7 @@ import { ActionFailureError } from '@/lib/action-error'
 import { borrowTaskWorkspaceMembership, requireTaskWorkspace, withTaskWorkspace } from '@/lib/task-workspace'
 import { tokenRevision, tokenWorkspace } from '@/lib/tokens/principal'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
-import { readRunChain } from '@/lib/threads/read'
+import { readThreadRootRunId } from '@/lib/threads/read'
 import { botChatResourceId, lockResourceAccess } from '@/lib/resource-access/store'
 import { SHARING_GRANT_ACTIONS, type ResourceAction, type ResourceKind } from '@/lib/resource-access/contract'
 import { InteropError } from './errors'
@@ -62,9 +62,9 @@ async function target(manager: Manager, rawKind: string, rawId: string): Promise
   if (kind.data === 'thread') {
     const { rows: [run] } = await pool.query<{ userId: string; workspaceId: string | null }>('SELECT "userId","workspaceId" FROM agent_runs WHERE id=$1', [rawId])
     if (!run || run.workspaceId !== manager.workspaceId) notFound()
-    const chain = await readRunChain(pool, run.userId, rawId)
-    if (!chain) notFound()
-    id = chain.rootRunId
+    const root = await readThreadRootRunId(pool, run.userId, rawId)
+    if (!root) notFound()
+    id = root
   }
   if (kind.data === 'chat') {
     const { rows: [bot] } = await pool.query<{ ownerId: string | null; workspaceId: string }>('SELECT "ownerId","workspaceId" FROM bots WHERE id=$1', [rawId])

@@ -24,7 +24,7 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   // Actual migrated source columns, defaults and constraints. LIKE deliberately
   // omits foreign keys to public so every fixture stays in our private schema.
-  for (const table of ['"user"', 'issues', 'agent_runs', 'bots', 'suggestions', 'run_messages', 'factory_tasks', 'factory_attempts', 'factory_questions', 'factory_approvals', 'factory_merges', 'attention_matters', 'coordinator_events', 'mikka_workspaces', 'mikka_workspace_members', 'mikka_teams', 'mikka_team_issues', 'resource_access_policies', 'resource_access_grants', 'run_publications', 'agent_tool_approvals', 'local_computer_reviews', 'factory_candidates', 'factory_deliverable_acceptances', 'devices']) {
+  for (const table of ['"user"', 'issues', 'agent_runs', 'threads', 'bots', 'suggestions', 'run_messages', 'factory_tasks', 'factory_attempts', 'factory_questions', 'factory_approvals', 'factory_merges', 'attention_matters', 'coordinator_events', 'mikka_workspaces', 'mikka_workspace_members', 'mikka_teams', 'mikka_team_issues', 'resource_access_policies', 'resource_access_grants', 'run_publications', 'agent_tool_approvals', 'local_computer_reviews', 'factory_candidates', 'factory_deliverable_acceptances', 'devices']) {
     await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)`)
   }
   // Exercise the function installed by the real ACL migrations against this
@@ -138,9 +138,10 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     await pool.query("UPDATE agent_runs SET status='waiting_input',outcome='needs_input' WHERE id=$1", [run])
   })
   await t.test('task and standalone run attention agree with card state and personal dismissal scope', async () => {
-    const standalone = randomUUID()
-    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status,prompt,"promptTaskStart","promptTaskLength")
-      VALUES($1,$2,$3,$4,'running','System: visible',8,7)`, [standalone, owner, randomUUID(), workspace])
+    const standalone = randomUUID(), thread = randomUUID(), retry = randomUUID(), agent = randomUUID()
+    await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)', [thread, workspace, owner])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status,prompt,"promptTaskStart","promptTaskLength",thread_id)
+      VALUES($1,$2,$3,$4,'running','System: visible',8,7,$5)`, [standalone, owner, agent, workspace, thread])
     const ids = [run, standalone]
     try {
       const cases = [
@@ -187,9 +188,27 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
       await store.command(owner,{ ...request, action:'dismiss' })
       await pool.query("UPDATE agent_runs SET status='failed',outcome='failed' WHERE id=$1",[standalone])
       assert.equal((await list()).items.find(item=>item.id===standalone)?.reason,'failed', 'a new reason requires a new decision')
+      await store.command(owner,{ ...request, action:'dismiss' })
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status,thread_id,"retryOf")
+        VALUES($1,$2,$3,$4,'succeeded',$5,$6)`, [retry, owner, agent, workspace, thread, standalone])
+      await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status,kind)
+        VALUES(gen_random_uuid(),$1,$2,$3,'failed','group_chat'),(gen_random_uuid(),$1,$2,$3,'failed',DEFAULT)`, [owner, agent, workspace])
+      assert.ok(!(await list()).items.some(item => item.type === 'conversation'), 'only current work needs attention')
+      assert.equal((await store.pendingCounts(owner, workspace)).count, initial.count - 1)
+      await assert.rejects(store.command(owner,{ ...request, action:'dismiss' }), {code:'inboxNotFound'})
+      await assert.rejects(store.command(owner,{ ...request, action:'reopen' }), {code:'inboxNotFound'})
+      const receipts = (await list(owner,workspace,'done')).items.filter(item => item.id === standalone)
+      assert.equal(receipts.length, 2, 'both prior dismissals stay in personal history')
+      for (const item of receipts) assert.deepEqual(item.actions, [])
+      await pool.query(`UPDATE agent_runs SET status='failed' WHERE id=$1`, [retry])
+      assert.deepEqual((await list()).items.filter(item => item.type === 'conversation').map(item => item.id), [retry])
+      await pool.query(`UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1`, [standalone])
+      assert.ok(!(await list(owner,workspace,'done')).items.some(item => item.id === standalone))
+      assert.equal((await store.pendingCounts(owner, workspace)).count, initial.count - 1)
     } finally {
       await pool.query('DELETE FROM inbox_dismissals WHERE "itemId"=$1',[standalone])
-      await pool.query('DELETE FROM agent_runs WHERE id=$1',[standalone])
+      await pool.query('DELETE FROM agent_runs WHERE "agentId"=$1',[agent])
+      await pool.query('DELETE FROM threads WHERE id=$1',[thread])
       await pool.query(`UPDATE agent_runs SET status='waiting_input',outcome='needs_input',"pauseReason"=NULL,"stopReason"=NULL,"failureDetails"=NULL WHERE id=$1`,[run])
     }
   })

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { Pool } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { createThread } from '../../threads/store'
 import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspaceReadReceipt, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
@@ -202,17 +204,18 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
         [repoId, owner.id, deviceId, remoteKey(remote), remote])
       await pool.query('INSERT INTO device_tokens(id,"userId","tokenHash","expiresAt") VALUES($1,$2,$3,now()+interval \'1 hour\')',
         [tokenId, owner.id, hash(randomUUID())])
-      await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","deviceTokenId",status,"worktreePath","leaseExpiresAt","agentDefinition") ' +
-        'VALUES($1,$2,$3,$4,$5,$6,$7,\'running\',$8,now()+interval \'10 minutes\',$9)',
+      const { id: threadId } = await createThread(drizzle(pool), { workspaceId: where.id, ownerId: owner.id, issueId: taskId })
+      await pool.query('INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","deviceTokenId",status,"worktreePath","leaseExpiresAt","agentDefinition",thread_id,"workspaceId") ' +
+        'VALUES($1,$2,$3,$4,$5,$6,$7,\'running\',$8,now()+interval \'10 minutes\',$9,$10,$11)',
       [runId, owner.id, taskId, agentId, deviceId, repoId, tokenId, worktree,
-        { executionIdentity: { workspaceId: where.id }, repositoryAdmission: { workspaceId: where.id, remoteKey: remoteKey(remote) } }])
+        { executionIdentity: { workspaceId: where.id }, repositoryAdmission: { workspaceId: where.id, remoteKey: remoteKey(remote) } }, threadId, where.id])
       const who = actor(owner, where.id), viewer = actor(member, where.id)
       const identity = (await resolveRunWorktree(pool, pool, who, runId, repoId)).identity
       const entry: JournalEntry = { assignment: runAssignmentSchema.parse({ runId, issueId: taskId, repoId, deviceId,
         remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Read this exact task.', kind: 'implement' }),
       state: 'running', sessionId: null, worktree, baseCommit: baseSha, lastSeq: 0, error: null, updatedAt: new Date().toISOString() }
       for (const path of ['alpha.txt', 'beta.txt', 'gamma.txt']) await writeFile(join(worktree, path), 'after ' + path + '\nstable\n')
-      return { where, runId, repoId, taskId, deviceId, tokenId, agentId, repository, worktree, baseSha, who, viewer, identity, entry }
+      return { where, runId, threadId, repoId, taskId, deviceId, tokenId, agentId, repository, worktree, baseSha, who, viewer, identity, entry }
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>
     async function checkpoint(f: Fixture) {
@@ -718,25 +721,30 @@ test('Task review reads preserve exact source, tenancy and accepted comments on 
       }
     })
 
-    await t.test('resource locators follow the Task owner source and real continuation root without changing resource access', async () => {
+    await t.test('resource locators follow the Task owner source and persisted thread without changing resource access', async () => {
       const f = await fixture(); await checkpoint(f)
       await extraRun(f, member, 10)
       await factoryCheck(f, 'review', 20)
+      const { threadId } = f
       for (const who of [f.who, f.viewer]) {
         const value = await render<ReviewResources>(await readTaskReviewResources(input(f, {}, who)), who)
         assert.deepEqual(value, { taskId: f.taskId, workspace: { runId: f.runId, repoId: f.repoId, workspaceId: f.where.id },
-          run: { id: f.runId, threadId: f.runId, status: 'running' }, previewUrl: null,
+          run: { id: f.runId, threadId, status: 'running' }, previewUrl: null,
           interactiveTerminalAvailable: false, live: { workspaceId: f.where.id } })
       }
       await assert.rejects(() => readTaskReviewResources(input(f, { runId: randomUUID() })))
       await assert.rejects(() => readTaskReviewResources(input(f, {}, actor(outsider, f.where.id))), code('workspace_not_found'))
       const continued = await extraRun(f, owner, 30)
       await pool.query(`UPDATE agent_runs SET "continuesRunId"=$2,"workspaceId"=$3,"deviceId"=$4,"deviceRepoId"=$5,
-        "agentDefinition"=$6 WHERE id=$1`, [continued, f.runId, f.where.id, f.deviceId, f.repoId,
-        { executionIdentity: { workspaceId: f.where.id }, repositoryAdmission: { workspaceId: f.where.id, remoteKey: remoteKey(remote) } }])
+        "agentDefinition"=$6,thread_id=$7 WHERE id=$1`, [continued, f.runId, f.where.id, f.deviceId, f.repoId,
+        { executionIdentity: { workspaceId: f.where.id }, repositoryAdmission: { workspaceId: f.where.id, remoteKey: remoteKey(remote) } }, threadId])
       const current = await render<ReviewResources>(await readTaskReviewResources(input(f, {})), f.who)
-      assert.equal(current.run?.id, continued); assert.equal(current.run?.threadId, f.runId)
+      assert.equal(current.run?.id, continued); assert.equal(current.run?.threadId, threadId)
       assert.equal(current.workspace?.runId, continued)
+      await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1', [continued])
+      const unbound = await render<ReviewResources>(await readTaskReviewResources(input(f, {})), f.who)
+      assert.equal(unbound.workspace?.runId, continued)
+      assert.equal(unbound.run, null)
     })
 
     await t.test('resource read preserves null, latest-run races and current membership rejection', async () => {
