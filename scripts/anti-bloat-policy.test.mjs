@@ -708,13 +708,99 @@ test('Invariant 4 (boundaryFallbacks shrink-only ratchet) blocks comment-padding
   assert.deepEqual(bootedJson.boundaryFallbacks, { 'lib/adapter.ts': 1 })
   assert.equal(bootedJson.summary.totalProductionLines, 8)
 
-  // Once adopted on origin/main, attempting to strip boundaryFallbacks from baseline FAILS!
+  // Once adopted on origin/main, attempting to strip boundaryFallbacks or summary from baseline FAILS!
   f.commit('adopt boundaryFallbacks')
   f.git('update-ref', 'refs/remotes/origin/main', 'HEAD')
   f.write(BASELINE_PATH, `${JSON.stringify(legacyBaseline, null, 2)}\n`)
   const stripped = f.run(['--base', 'origin/main'])
   assert.equal(stripped.status, 1)
   assert.match(stripped.stderr, /cannot remove boundaryFallbacks section/)
+  assert.match(stripped.stderr, /cannot remove summary section/)
+
+  // Forging summary.totalProductionLines or summary.filesScanned FAILS exact scan parity!
+  const forgedLoc = {
+    ...bootedJson,
+    summary: { filesScanned: bootedJson.summary.filesScanned, totalProductionLines: bootedJson.summary.totalProductionLines + 500 },
+  }
+  f.write(BASELINE_PATH, `${JSON.stringify(forgedLoc, null, 2)}\n`)
+  const forgedLocRun = f.run(['--base', 'origin/main'])
+  assert.equal(forgedLocRun.status, 1)
+  assert.match(forgedLocRun.stderr, /summary\.totalProductionLines .* does not match actual scan/)
+
+  const forgedFiles = {
+    ...bootedJson,
+    summary: { filesScanned: bootedJson.summary.filesScanned + 10, totalProductionLines: bootedJson.summary.totalProductionLines },
+  }
+  f.write(BASELINE_PATH, `${JSON.stringify(forgedFiles, null, 2)}\n`)
+  const forgedFilesRun = f.run(['--base', 'origin/main'])
+  assert.equal(forgedFilesRun.status, 1)
+  assert.match(forgedFilesRun.stderr, /summary\.filesScanned .* does not match actual scan/)
+})
+
+test('Invariant 5 (discardedAllSettled): blocks silent rejection swallowing via discarded Promise.allSettled(...) while allowing inspected/returned settlements', t => {
+  const bad = inspectAntiBloatSource(
+    'lib/discarded-settled.ts',
+    `
+    export async function swallow(tasks: Promise<unknown>[], flag: boolean) {
+      await Promise.allSettled(tasks)
+      void Promise.allSettled(tasks)
+      Promise.allSettled(tasks)
+      if (flag) await Promise.allSettled([tasks[0]])
+      const fn = () => void Promise.allSettled(tasks)
+      return fn
+    }
+    `,
+  )
+  assert.equal(bad.discardedAllSettled.length, 5, `expected 5 discarded Promise.allSettled, got ${bad.discardedAllSettled.length}`)
+
+  const good = inspectAntiBloatSource(
+    'lib/inspected-settled.ts',
+    `
+    export async function handle(tasks: Promise<unknown>[]) {
+      const results = await Promise.allSettled(tasks)
+      const pending = Promise.allSettled(tasks)
+      const tail = () => Promise.allSettled(tasks)
+      // boundary-fallback: external teardown hook explicitly documented
+      await Promise.allSettled(tasks)
+      return { results, pending, tail }
+    }
+    `,
+  )
+  assert.deepEqual(good.discardedAllSettled, [])
+
+  const f = createGitFixture(t)
+  f.write('lib/teardown.ts', 'export async function teardown(ps: Promise<unknown>[]) {\n  await Promise.allSettled(ps)\n}\n')
+  f.write('lib/clean.ts', 'export const ok = 1\n')
+  const wrote = f.run(['--write-baseline'])
+  assert.equal(wrote.status, 0, wrote.stderr)
+  assert.match(wrote.stdout, /1 discarded allSettled across 1 files/)
+  const baseJson = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
+  assert.deepEqual(baseJson.discardedAllSettled, { 'lib/teardown.ts': 1 })
+  f.commit('base with discardedAllSettled')
+  f.git('branch', '-M', 'main')
+  f.git('update-ref', 'refs/remotes/origin/main', 'main')
+
+  // Adding a new discarded Promise.allSettled(...) in a clean file fails immediately!
+  f.write('lib/clean.ts', 'export async function sneak(p: Promise<unknown>) {\n  await Promise.allSettled([p])\n}\n')
+  const sneaked = f.run(['--base', 'origin/main'])
+  assert.equal(sneaked.status, 1)
+  assert.match(sneaked.stderr, /lib\/clean\.ts:2 discarded Promise\.allSettled/)
+
+  // Bumping baseline via --write-baseline still fails git monotonicity!
+  f.run(['--write-baseline'])
+  const bumped = f.run(['--base', 'origin/main'])
+  assert.equal(bumped.status, 1)
+  assert.match(bumped.stderr, /cannot add lib\/clean\.ts to discardedAllSettled; anti-bloat baseline is shrink-only/)
+
+  // Removing discarded Promise.allSettled in teardown.ts triggers downward ratchet and passes after --write-baseline!
+  f.git('checkout', '--', 'lib/clean.ts', BASELINE_PATH)
+  f.write('lib/teardown.ts', 'export async function teardown(ps: Promise<unknown>[]) {\n  const settled = await Promise.allSettled(ps)\n  return settled\n}\n')
+  const stale = f.run(['--base', 'origin/main'])
+  assert.equal(stale.status, 1)
+  assert.match(stale.stderr, /stale discardedAllSettled entry lib\/teardown\.ts shrunk from 1 to 0/)
+  f.run(['--write-baseline'])
+  const pass = f.run(['--base', 'origin/main'])
+  assert.equal(pass.status, 0, pass.stderr)
 })
 
 test('auditAntiBloat and summarizeSubsystemHeatmap report subsystem totals accurately', () => {

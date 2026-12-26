@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2504,
-    "totalProductionLines": 237170
+    "totalProductionLines": 237218
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -23,7 +23,7 @@
     "lib/primitives/define-route.ts": 1101,
     "lib/primitives/error-contract.ts": 2305,
     "lib/run-provider-fallback.ts": 496,
-    "lib/subscription-service.ts": 528
+    "lib/subscription-service.ts": 527
   },
   "functionLines": {
     "app/api/chat/attachments/route.ts::POST(defineRoute)": 134,
@@ -476,5 +476,15 @@
     "lib/thread-delivery-queue.ts": 1,
     "lib/thread-lifecycle-move.ts": 1,
     "lib/thread-lifecycle.ts": 1
+  },
+  "discardedAllSettled": {
+    "lib/audit/export.ts": 1,
+    "lib/audit/retention.ts": 2,
+    "lib/bot-model-menu.ts": 1,
+    "lib/eve/sandbox-filesystem.ts": 1,
+    "lib/plugins/public-fetch.ts": 1,
+    "lib/schedules/runtime.ts": 1,
+    "lib/tracing/flush.ts": 1,
+    "lib/tracing/node.ts": 1
   }
 }

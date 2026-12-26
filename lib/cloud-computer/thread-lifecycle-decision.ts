@@ -5,15 +5,14 @@ import {
   type ThreadLifecycleDecision, type ThreadMachineLifecycleMetadata,
 } from './machine-types'
 
-export const THREAD_MACHINE_IDLE_MS = 2 * 60_000
+export const THREAD_LIFECYCLE_LIMITS = { idleMs: 2 * 60_000, restoreMs: 2 * 60_000 } as const
+const THREAD_MACHINE_IDLE_MS = THREAD_LIFECYCLE_LIMITS.idleMs
 export const THREAD_MACHINE_PROVIDER_MS = 15 * 60_000
 export const THREAD_MACHINE_REFRESH_MS = 5 * 60_000
 export const THREAD_MACHINE_RETENTION_MS = 7 * 24 * 60 * 60_000
 export const CLOSED_TASK_RETENTION_MS = 60 * 60_000
 export const THREAD_MACHINE_STOP_GRACE_MS = 30_000
-/** A restore with no live provisioning lease wakes at this cadence; the
- * persisted operationId lets the same callback recover a lost create ACK. */
-export const THREAD_MACHINE_RESTORE_MS = 2 * 60_000
+const THREAD_MACHINE_RESTORE_MS = THREAD_LIFECYCLE_LIMITS.restoreMs
 
 export type ThreadLifecycleMetadata = ThreadMachineLifecycleMetadata
 export type ThreadLifecycleRow = {

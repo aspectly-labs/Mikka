@@ -20,7 +20,8 @@ import { stepIdentity } from './model-call-timing'
 import { CLEANUP_DUE_SQL, expireSubscriptionAcquisitions } from './subscription-acquire-expiry'
 import { ownerSettingsChanged } from './live/lists'
 import { measureSubscriptionNative } from './subscription-native-timing'
-import { claudeFastSupport, codexDaybreakSupport, codexPrioritySupport, codexUltrafastSupport, subscriptionModelRequestPolicySchema, subscriptionWebSearchSupported, type CodexPrioritySupport, type SubscriptionCatalogueModel, type SubscriptionModelRequestPolicy } from './subscription-service-tier'
+import { approvedSubscriptionPolicyFields, claudeFastSupport, codexDaybreakSupport, codexPrioritySupport, codexUltrafastSupport, subscriptionModelRequestPolicySchema, subscriptionWebSearchSupported } from './subscription-service-tier'
+import type { SubscriptionCatalogueModel, SubscriptionModelRequestPolicy, SubscriptionPrioritySupport } from './subscription-service-tier'
 import { daybreakTierFromProgram } from './model-capabilities'
 
 // Matches modelRequestMaxBytes in the Go worker. The conversation's 100k
@@ -31,10 +32,11 @@ const LEGACY_HOST_CODE_UNIT_LIMIT = 262144
 // Allowlisted upstream OpenAI ChatGPT/Codex quota tier strings (`plan_type`),
 // distinct from Mikka workspace entitlement plans.
 const UPSTREAM_CODEX_QUOTA_TIERS: ReadonlySet<string> = new Set(['plus', 'pro', 'free', 'team', 'business', 'enterprise', 'go'])
-const isUpstreamCodexQuotaTier = (tier: unknown): tier is string => typeof tier === 'string' && UPSTREAM_CODEX_QUOTA_TIERS.has(tier)
+function isUpstreamCodexQuotaTier(tier: unknown): tier is string {
+  return typeof tier === 'string' && UPSTREAM_CODEX_QUOTA_TIERS.has(tier)
+}
 /** A provider's reasoning level name, as the worker passes it on (short lowercase word). */
 const EFFORT_NAME = /^[a-z][a-z0-9_-]{0,15}$/
-type PrioritySupport = { codexPrioritySupport?: CodexPrioritySupport; codexUltrafastSupport?: CodexPrioritySupport; claudeFastSupport?: CodexPrioritySupport; codexDaybreakTiers?: ('blue' | 'red')[] }
 
 export interface SubscriptionCapabilities {
   /** Whether the route runs for this subscription owner (lib/subscription-routes.ts). */
@@ -46,8 +48,12 @@ export interface SubscriptionCapabilities {
 export type SubscriptionChatTransport = (use: SubscriptionUse, modelId: string, payload: string, signal?: AbortSignal) => Promise<Response>
 
 function subscriptionWireError(error: unknown) {
-  if (!error || typeof error !== 'object' || !('type' in error) || error.type !== 'mikka_subscription_failure' || !('code' in error) || typeof error.code !== 'string') return error
-  return GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code) ? new WorkerRefusal(error.code) : error
+  if (!error || typeof error !== 'object' || !('type' in error) || error.type !== 'mikka_subscription_failure') {
+    return error
+  }
+  if (!('code' in error) || typeof error.code !== 'string') return error
+  const known = GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code)
+  return known ? new WorkerRefusal(error.code) : error
 }
 
 export class SubscriptionService {
@@ -68,7 +74,7 @@ export class SubscriptionService {
     this.modelRequestPolicy = modelRequestPolicy === undefined ? undefined : subscriptionModelRequestPolicySchema.parse(modelRequestPolicy)
   }
 
-  async access(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includePrioritySupport = false): Promise<SubscriptionAccess & PrioritySupport> {
+  async access(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includePrioritySupport = false): Promise<SubscriptionAccess & SubscriptionPrioritySupport> {
     const { modelId: boundModelId, ...binding } = await this.repository.binding(use.ownerId, use.bindingId)
     if (binding.workspaceId !== use.workspaceId || binding.consumerId !== use.consumerId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'scope_mismatch' })
     await this.workspace(use.ownerId, binding.workspaceId, binding.consumerId)
@@ -139,14 +145,14 @@ export class SubscriptionService {
           delete payload.access_programs
           if (binding.route === 'codex_cpa') {
             delete payload.service_tier
-            Object.assign(payload, this.approvedPolicyFields('openai', authorized))
+            Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'openai', authorized))
             if (codexTierIntent) {
               const capability = codexTierIntent === 'ultrafast' ? (authorized.codexUltrafastSupport ?? 'unknown') : (authorized.codexPrioritySupport ?? 'unknown')
               await writeSubscriptionLog('info', identity => ({ msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...identity }))
             }
           } else if (binding.route === 'claude_cpa') {
             delete payload.speed
-            Object.assign(payload, this.approvedPolicyFields('anthropic', authorized))
+            Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'anthropic', authorized))
           }
           const prepared = JSON.stringify(payload)
           if (Buffer.byteLength(prepared, 'utf8') > MODEL_REQUEST_MAX_BYTES)
@@ -207,16 +213,6 @@ export class SubscriptionService {
     })
   }
 
-  private approvedPolicyFields(protocol: NativeWebSearchBackend, authorized: PrioritySupport): Record<string, unknown> {
-    if (protocol === 'anthropic') return this.modelRequestPolicy?.claudeSpeed === 'fast' && authorized.claudeFastSupport === 'supported' ? { speed: 'fast' } : {}
-    const tier = this.modelRequestPolicy?.codexServiceTier, daybreak = this.modelRequestPolicy?.codexCyberAccessProgram
-    const cyberTier = daybreakTierFromProgram(daybreak)
-    return {
-      ...(tier === 'ultrafast' && authorized.codexUltrafastSupport === 'supported' ? { service_tier: tier } : tier === 'priority' && authorized.codexPrioritySupport === 'supported' ? { service_tier: tier } : {}),
-      ...(daybreak && cyberTier && authorized.codexDaybreakTiers?.includes(cyberTier) ? { access_programs: { cyber: daybreak } } : {}),
-    }
-  }
-
   async modelSearchBackend(use: SubscriptionUse, refresh = false): Promise<NativeWebSearchBackend | undefined> {
     if (use.execution !== 'model' || use.runId) return
     const binding = await this.repository.binding(use.ownerId, use.bindingId)
@@ -253,7 +249,10 @@ export class SubscriptionService {
       const body: Record<string, unknown> = { ...modelGatewayProtocolBody(protocol, payload), model: modelId }
       delete body.metadata
       delete body.service_tier
-      const approvedFields = { ...(protocol === 'openai' ? { store: false } : {}), ...this.approvedPolicyFields(protocol, authorized) }
+      const approvedFields = {
+        ...(protocol === 'openai' ? { store: false } : {}),
+        ...approvedSubscriptionPolicyFields(this.modelRequestPolicy, protocol, authorized),
+      }
       const request = {
         path: protocol === 'anthropic' ? '/v1/messages' : '/responses',
         body: { ...body, ...approvedFields },

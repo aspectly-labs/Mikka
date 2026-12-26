@@ -677,7 +677,7 @@ test('workspace secrets and E2B key', { skip: !dbUrl }, async t => {
       ]) {
         let caught: unknown
         const { lines } = await captureLogs(async () => { try { await work() } catch (error) { caught = error; console.error(error) } })
-        assert.ok(caught instanceof store.SecretsStoreError, String(caught))
+        assert.ok(caught instanceof Error && caught.name === 'SecretsStoreError', String(caught))
         assert.equal((caught as { cause?: unknown }).cause, undefined)
         const blob = [String((caught as Error).stack), JSON.stringify(caught), ...lines].join('\n')
         assert.ok(!blob.includes(V) && !/params:|insert into|select /i.test(blob), blob.slice(0, 300))

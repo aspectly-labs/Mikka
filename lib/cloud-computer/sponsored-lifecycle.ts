@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { assertRunProjectResources } from '../project-resources/run-lease'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '../computer/store'
@@ -237,17 +238,23 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
     // Revoke before any external release. A lost response leaves the same
     // operation eligible for its durable DO alarm and existing recovery timer.
     await pool.query(`UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "tokenHash"=$1`, [handoff.tokenHash])
-    await Promise.allSettled([releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId)])
+    await releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId).catch(cleanupError => {
+      console.warn('[sponsored-lifecycle] failed to release Cloudflare task machine', { runId, causes: causeFields(cleanupError) })
+    })
     await pool.query(
       `UPDATE thread_machines SET state='error',"workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
       WHERE "runId"=$1 AND "operationId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,
       [runId, handoff.operationId, handoff.leaseId],
     )
     if (handoff.metered) {
-      await Promise.allSettled([
-        failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId),
+      await Promise.all([
+        failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId).catch(cleanupError => {
+          console.warn('[sponsored-lifecycle] failed to mark Cloudflare environment build failed', { runId, causes: causeFields(cleanupError) })
+        }),
         settleCloudflareCompute(pool, { provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
-          runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false),
+          runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false).catch(cleanupError => {
+          console.warn('[sponsored-lifecycle] failed to settle Cloudflare compute on startup failure', { runId, causes: causeFields(cleanupError) })
+        }),
       ])
     }
     throw error

@@ -23,6 +23,10 @@
 //      per-file count of `// boundary-fallback:` annotations across `lib/` & `app/`
 //      is locked shrink-only so agents cannot silence catches by slapping new
 //      annotations onto speculative defensive branches.
+//   5. Ban silent rejection swallowing via discarded `Promise.allSettled(...)`
+//      (`discardedAllSettled`): `await Promise.allSettled(...)`, `void Promise.allSettled(...)`,
+//      or bare statement `Promise.allSettled(...)` whose settlement results are never read
+//      (existing occurrences locked shrink-only; new ones must handle/log rejections).
 //
 // Usage:
 //   node scripts/anti-bloat-policy.mjs                    check against baseline + git ratchet base
@@ -497,9 +501,76 @@ function hasValidBoundaryFallbackForPromiseHandler(sf, source, callNode, handler
   return { documented: false, invalidReason: sawInvalid }
 }
 
+function isPromiseAllSettledCall(node) {
+  if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false
+  if (node.expression.name.text !== 'allSettled') return false
+  const target = unwrapExpression(node.expression.expression)
+  return Boolean(target && ts.isIdentifier(target) && target.text === 'Promise')
+}
+
+function findDiscardedAllSettledContainer(ancestors) {
+  let voidExpr = null
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const parent = ancestors[i]
+    if (
+      ts.isParenthesizedExpression(parent)
+      || ts.isAsExpression(parent)
+      || ts.isSatisfiesExpression(parent)
+      || ts.isTypeAssertionExpression(parent)
+      || ts.isNonNullExpression(parent)
+      || ts.isAwaitExpression(parent)
+    ) {
+      continue
+    }
+    if (ts.isVoidExpression(parent)) {
+      voidExpr = parent
+      continue
+    }
+    if (ts.isExpressionStatement(parent)) return parent
+    return voidExpr
+  }
+  return voidExpr
+}
+
+function hasValidBoundaryFallbackForDiscardedAllSettled(sf, source, callNode, containerNode, comments) {
+  if (comments.length === 0) return { documented: false, invalidReason: false }
+  const callStart = callNode.getStart(sf)
+  const callEnd = callNode.getEnd()
+  const outerStart = containerNode.getStart(sf)
+  const outerEnd = containerNode.getEnd()
+  const outerStartLine = lineNumberAt(sf, outerStart)
+  const outerEndLine = lineNumberAt(sf, Math.max(outerStart, outerEnd - 1))
+  const cleanBeforeOuter = !/[;]/.test(source.slice(lineStartOffset(sf, outerStartLine), outerStart))
+
+  let sawInvalid = false
+  for (const comment of comments) {
+    const insideCall = comment.pos >= callStart && comment.end <= callEnd
+    const trailingAfterOuter =
+      comment.pos >= outerEnd
+      && comment.startLine === outerEndLine
+      && /^[\s;]*$/.test(source.slice(outerEnd, comment.pos))
+    const aboveOuter =
+      cleanBeforeOuter
+      && comment.end <= outerStart
+      && comment.endLine === outerStartLine - 1
+
+    if (!insideCall && !trailingAfterOuter && !aboveOuter) continue
+    if (comment.valid) return { documented: true, invalidReason: false }
+    sawInvalid = true
+  }
+  return { documented: false, invalidReason: sawInvalid }
+}
+
 function needsAstScan(source, lineCount, thresholds) {
   if (lineCount > thresholds.maxFunctionLines) return true
-  if (source.includes('catch') || source.includes('.then') || BOUNDARY_FALLBACK_HINT_RE.test(source)) return true
+  if (
+    source.includes('catch')
+    || source.includes('.then')
+    || source.includes('allSettled')
+    || BOUNDARY_FALLBACK_HINT_RE.test(source)
+  ) {
+    return true
+  }
   CONTROL_FLOW_KEYWORD_RE.lastIndex = 0
   let count = 0
   while (CONTROL_FLOW_KEYWORD_RE.exec(source)) {
@@ -526,7 +597,7 @@ function disambiguateFunctionKeys(file, entries) {
 }
 
 /**
- * Inspects a single production `.ts`/`.tsx`/`.mts`/`.mjs` source file against the four anti-bloat invariants.
+ * Inspects a single production `.ts`/`.tsx`/`.mts`/`.mjs` source file against the five anti-bloat invariants.
  */
 export function inspectAntiBloatSource(file, source, thresholds = DEFAULT_THRESHOLDS) {
   const lineCount = countLines(source)
@@ -539,6 +610,7 @@ export function inspectAntiBloatSource(file, source, thresholds = DEFAULT_THRESH
       deepFunctions: [],
       silentCatches: [],
       boundaryFallbacks: [],
+      discardedAllSettled: [],
     }
   }
 
@@ -548,6 +620,7 @@ export function inspectAntiBloatSource(file, source, thresholds = DEFAULT_THRESH
   const rawLongFunctions = []
   const rawDeepFunctions = []
   const silentCatches = []
+  const discardedAllSettled = []
   const ancestors = []
   const fnNameStack = []
 
@@ -617,6 +690,18 @@ export function inspectAntiBloatSource(file, source, thresholds = DEFAULT_THRESH
             })
           }
         }
+      } else if (isPromiseAllSettledCall(node)) {
+        const container = findDiscardedAllSettledContainer(ancestors)
+        if (container) {
+          const check = hasValidBoundaryFallbackForDiscardedAllSettled(sf, source, node, container, fallbackComments)
+          if (!check.documented) {
+            discardedAllSettled.push({
+              file,
+              line: lineNumberAt(sf, node.getStart(sf)),
+              invalidReason: check.invalidReason,
+            })
+          }
+        }
       }
     }
 
@@ -641,6 +726,7 @@ export function inspectAntiBloatSource(file, source, thresholds = DEFAULT_THRESH
       reason: comment.reason,
       valid: comment.valid,
     })),
+    discardedAllSettled,
   }
 }
 
@@ -668,6 +754,7 @@ export function buildBaselineFromScan(scan, thresholds = scan.thresholds ?? DEFA
   const functionNesting = new Map()
   const silentCatches = new Map()
   const boundaryFallbacks = new Map()
+  const discardedAllSettled = new Map()
   let totalProductionLines = 0
 
   for (const entry of scan.results) {
@@ -678,6 +765,8 @@ export function buildBaselineFromScan(scan, thresholds = scan.thresholds ?? DEFA
     if (entry.silentCatches.length > 0) silentCatches.set(entry.file, entry.silentCatches.length)
     const fallbackCount = entry.boundaryFallbacks?.length ?? 0
     if (fallbackCount > 0) boundaryFallbacks.set(entry.file, fallbackCount)
+    const settledCount = entry.discardedAllSettled?.length ?? 0
+    if (settledCount > 0) discardedAllSettled.set(entry.file, settledCount)
   }
 
   return {
@@ -696,6 +785,7 @@ export function buildBaselineFromScan(scan, thresholds = scan.thresholds ?? DEFA
     functionNesting: sortRecord(functionNesting),
     silentCatches: sortRecord(silentCatches),
     boundaryFallbacks: sortRecord(boundaryFallbacks),
+    discardedAllSettled: sortRecord(discardedAllSettled),
   }
 }
 
@@ -748,7 +838,7 @@ export function validateBaselineSchema(baseline, label = BASELINE_PATH) {
       if (!Number.isInteger(s.totalProductionLines) || s.totalProductionLines < 0) {
         problems.push(`${label}: summary.totalProductionLines must be a non-negative integer (got ${JSON.stringify(s.totalProductionLines)})`)
       }
-      if (Object.hasOwn(s, 'filesScanned') && s.filesScanned !== undefined && (!Number.isInteger(s.filesScanned) || s.filesScanned < 0)) {
+      if (!Number.isInteger(s.filesScanned) || s.filesScanned < 0) {
         problems.push(`${label}: summary.filesScanned must be a non-negative integer (got ${JSON.stringify(s.filesScanned)})`)
       }
     }
@@ -760,9 +850,12 @@ export function validateBaselineSchema(baseline, label = BASELINE_PATH) {
   validateCountMap(baseline.functionLines, 'functionLines', label, t.maxFunctionLines + 1, fnKeyRe, problems)
   validateCountMap(baseline.functionNesting, 'functionNesting', label, t.maxNestingDepth + 1, fnKeyRe, problems)
   validateCountMap(baseline.silentCatches, 'silentCatches', label, 1, fileKeyRe, problems)
-  // Older baselines written before the 4th ratchet omit `boundaryFallbacks`; validate whenever present.
+  // Older baselines written before the 4th/5th ratchets omit `boundaryFallbacks` / `discardedAllSettled`; validate whenever present.
   if (Object.hasOwn(baseline, 'boundaryFallbacks') && baseline.boundaryFallbacks !== undefined) {
     validateCountMap(baseline.boundaryFallbacks, 'boundaryFallbacks', label, 1, fileKeyRe, problems)
+  }
+  if (Object.hasOwn(baseline, 'discardedAllSettled') && baseline.discardedAllSettled !== undefined) {
+    validateCountMap(baseline.discardedAllSettled, 'discardedAllSettled', label, 1, fileKeyRe, problems)
   }
   return problems
 }
@@ -778,14 +871,23 @@ function checkBaselineMonotonicity(baseline, previous, problems) {
       )
     }
   }
-  const sections = ['fileLines', 'functionLines', 'functionNesting', 'silentCatches']
-  if (Object.hasOwn(previous, 'boundaryFallbacks') && previous.boundaryFallbacks !== undefined) {
-    if (!Object.hasOwn(baseline, 'boundaryFallbacks') || baseline.boundaryFallbacks === undefined) {
+  if (Object.hasOwn(previous, 'summary') && previous.summary !== undefined) {
+    if (!Object.hasOwn(baseline, 'summary') || baseline.summary === undefined) {
       problems.push(
-        `${BASELINE_PATH}: cannot remove boundaryFallbacks section; anti-bloat baseline is shrink-only`,
+        `${BASELINE_PATH}: cannot remove summary section; regenerate via \`--write-baseline\``,
       )
-    } else {
-      sections.push('boundaryFallbacks')
+    }
+  }
+  const sections = ['fileLines', 'functionLines', 'functionNesting', 'silentCatches']
+  for (const optionalSection of ['boundaryFallbacks', 'discardedAllSettled']) {
+    if (Object.hasOwn(previous, optionalSection) && previous[optionalSection] !== undefined) {
+      if (!Object.hasOwn(baseline, optionalSection) || baseline[optionalSection] === undefined) {
+        problems.push(
+          `${BASELINE_PATH}: cannot remove ${optionalSection} section; anti-bloat baseline is shrink-only`,
+        )
+      } else {
+        sections.push(optionalSection)
+      }
     }
   }
   for (const section of sections) {
@@ -822,11 +924,28 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
 
   const thresholds = baseline.thresholds
   const enforceBoundaryFallbacks = Object.hasOwn(baseline, 'boundaryFallbacks') && baseline.boundaryFallbacks !== undefined
+  const enforceDiscardedAllSettled = Object.hasOwn(baseline, 'discardedAllSettled') && baseline.discardedAllSettled !== undefined
+  const baselineChanged = Boolean(previous && previous !== baseline && JSON.stringify(baseline) !== JSON.stringify(previous))
+
+  if (baselineChanged && Object.hasOwn(baseline, 'summary') && baseline.summary !== undefined) {
+    if (baseline.summary.totalProductionLines !== scan.totalProductionLines) {
+      problems.push(
+        `${BASELINE_PATH}: summary.totalProductionLines (${baseline.summary.totalProductionLines}) does not match actual scan (${scan.totalProductionLines}); regenerate via \`--write-baseline\``,
+      )
+    }
+    if (baseline.summary.filesScanned !== scan.filesScanned) {
+      problems.push(
+        `${BASELINE_PATH}: summary.filesScanned (${baseline.summary.filesScanned}) does not match actual scan (${scan.filesScanned}); regenerate via \`--write-baseline\``,
+      )
+    }
+  }
+
   const scannedLinesByFile = new Map()
   const actualLongFns = new Map()
   const actualDeepFns = new Map()
   const actualSilentByFile = new Map()
   const actualBoundaryFallbacksByFile = new Map()
+  const actualDiscardedAllSettledByFile = new Map()
 
   for (const entry of scan.results) {
     scannedLinesByFile.set(entry.file, entry.lineCount)
@@ -906,6 +1025,27 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
         }
       }
     }
+
+    const fileDiscardedSettled = entry.discardedAllSettled ?? []
+    if (fileDiscardedSettled.length > 0) {
+      actualDiscardedAllSettledByFile.set(entry.file, fileDiscardedSettled)
+      if (enforceDiscardedAllSettled) {
+        const allowed = baseline.discardedAllSettled[entry.file] ?? 0
+        if (allowed === 0) {
+          for (const item of fileDiscardedSettled) {
+            const reasonHint = item.invalidReason
+              ? 'boundary-fallback comment requires a concrete non-trivial reason (>= 5 chars)'
+              : 'inspect rejected settlements or handle/log per-promise errors instead of discarding Promise.allSettled(...)'
+            problems.push(`${item.file}:${item.line} discarded Promise.allSettled(...); ${reasonHint}`)
+          }
+        } else if (fileDiscardedSettled.length > allowed) {
+          const lines = fileDiscardedSettled.map(item => `L${item.line}`).join(', ')
+          problems.push(
+            `${entry.file}: ${fileDiscardedSettled.length} discarded Promise.allSettled(...) call(s) (${lines}) exceed shrink-only baseline (${allowed}); inspect rejections or log errors explicitly`,
+          )
+        }
+      }
+    }
   }
 
   // Enforce strict downward ratchet: every reduction must shrink scripts/anti-bloat-baseline.json.
@@ -952,6 +1092,16 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
       if (actualCount < allowed) {
         const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
         problems.push(`${BASELINE_PATH}: stale boundaryFallbacks entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
+      }
+    }
+  }
+
+  if (enforceDiscardedAllSettled) {
+    for (const [file, allowed] of Object.entries(baseline.discardedAllSettled)) {
+      const actualCount = actualDiscardedAllSettledByFile.get(file)?.length ?? 0
+      if (actualCount < allowed) {
+        const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
+        problems.push(`${BASELINE_PATH}: stale discardedAllSettled entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
       }
     }
   }
@@ -1093,6 +1243,8 @@ export function summarizeSubsystemHeatmap(baseline) {
         silentCatchFiles: 0,
         boundaryFallbacks: 0,
         boundaryFallbackFiles: 0,
+        discardedAllSettled: 0,
+        discardedAllSettledFiles: 0,
       }
       buckets.set(subsystem, row)
     }
@@ -1123,11 +1275,16 @@ export function summarizeSubsystemHeatmap(baseline) {
     row.boundaryFallbacks += count
     row.boundaryFallbackFiles += 1
   }
+  for (const [file, count] of Object.entries(baseline.discardedAllSettled ?? {})) {
+    const row = ensure(subsystemForFile(file))
+    row.discardedAllSettled += count
+    row.discardedAllSettledFiles += 1
+  }
 
   return [...buckets.values()].sort(
     (a, b) =>
-      (b.monolithFiles * 100 + b.longFunctions * 10 + b.deepFunctions * 25 + b.silentCatches * 3 + b.boundaryFallbacks)
-        - (a.monolithFiles * 100 + a.longFunctions * 10 + a.deepFunctions * 25 + a.silentCatches * 3 + a.boundaryFallbacks)
+      (b.monolithFiles * 100 + b.longFunctions * 10 + b.deepFunctions * 25 + b.silentCatches * 3 + b.discardedAllSettled * 3 + b.boundaryFallbacks)
+        - (a.monolithFiles * 100 + a.longFunctions * 10 + a.deepFunctions * 25 + a.silentCatches * 3 + a.discardedAllSettled * 3 + a.boundaryFallbacks)
       || b.maxFileLines - a.maxFileLines
       || a.subsystem.localeCompare(b.subsystem),
   )
@@ -1204,21 +1361,24 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
   }
 
   let previous = baseline
-  if (base) {
-    const existsInBase = execFileSync('git', ['ls-tree', '--name-only', base, '--', BASELINE_PATH], {
+  const compareRef = base || 'HEAD'
+  try {
+    const existsInRef = execFileSync('git', ['ls-tree', '--name-only', compareRef, '--', BASELINE_PATH], {
       cwd: root,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim()
-    if (existsInBase) {
+    if (existsInRef) {
       previous = JSON.parse(
-        execFileSync('git', ['show', `${base}:${BASELINE_PATH}`], {
+        execFileSync('git', ['show', `${compareRef}:${BASELINE_PATH}`], {
           cwd: root,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],
         }),
       )
     }
+  } catch {
+    // boundary-fallback: non-git or unborn-HEAD fixture directory has no committed baseline
   }
 
   const baselineTotalProductionLines = resolveBaselineProductionLines(baseline, previous)
@@ -1249,6 +1409,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     writeFileSync(outPath, `${JSON.stringify(nextBaseline, null, 2)}\n`, 'utf8')
     const totalSilent = Object.values(nextBaseline.silentCatches).reduce((sum, n) => sum + n, 0)
     const totalFallbacks = Object.values(nextBaseline.boundaryFallbacks).reduce((sum, n) => sum + n, 0)
+    const totalDiscardedSettled = Object.values(nextBaseline.discardedAllSettled).reduce((sum, n) => sum + n, 0)
     process.stdout.write(
       `[anti-bloat-policy] wrote ${BASELINE_PATH}: `
       + `${Object.keys(nextBaseline.fileLines).length} monoliths, `
@@ -1256,6 +1417,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       + `${Object.keys(nextBaseline.functionNesting).length} deep functions, `
       + `${totalSilent} silent catches across ${Object.keys(nextBaseline.silentCatches).length} files, `
       + `${totalFallbacks} boundary-fallbacks across ${Object.keys(nextBaseline.boundaryFallbacks).length} files, `
+      + `${totalDiscardedSettled} discarded allSettled across ${Object.keys(nextBaseline.discardedAllSettled).length} files, `
       + `${nextBaseline.summary.totalProductionLines} total LOC `
       + `(scanned ${scan.filesScanned} files in ${scan.durationMs}ms)\n`,
     )
@@ -1277,6 +1439,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         .filter(entry => (entry.boundaryFallbacks?.length ?? 0) > 0)
         .map(entry => [entry.file, entry.boundaryFallbacks.length])
   const totalFallbacks = boundaryFallbackEntries.reduce((sum, [, count]) => sum + count, 0)
+  const discardedSettledEntries = baseline && Object.hasOwn(baseline, 'discardedAllSettled')
+    ? Object.entries(baseline.discardedAllSettled ?? {})
+    : (scan?.results ?? [])
+        .filter(entry => (entry.discardedAllSettled?.length ?? 0) > 0)
+        .map(entry => [entry.file, entry.discardedAllSettled.length])
+  const totalDiscardedSettled = discardedSettledEntries.reduce((sum, [, count]) => sum + count, 0)
 
   if (argv.includes('--json')) {
     const summary = baseline
@@ -1292,6 +1460,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           silentCatches: Object.values(baseline.silentCatches).reduce((sum, n) => sum + n, 0),
           boundaryFallbackFiles: boundaryFallbackEntries.length,
           boundaryFallbacks: totalFallbacks,
+          discardedAllSettledFiles: discardedSettledEntries.length,
+          discardedAllSettled: totalDiscardedSettled,
         }
       : null
     process.stdout.write(
@@ -1330,6 +1500,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     + `${Object.keys(baseline.functionLines).length} long fns, `
     + `${Object.keys(baseline.functionNesting).length} deep fns, `
     + `${totalSilent} silent catches across ${Object.keys(baseline.silentCatches).length} files, `
-    + `${totalFallbacks} boundary-fallbacks across ${boundaryFallbackEntries.length} files)\n`,
+    + `${totalFallbacks} boundary-fallbacks across ${boundaryFallbackEntries.length} files, `
+    + `${totalDiscardedSettled} discarded allSettled across ${discardedSettledEntries.length} files)\n`,
   )
 }

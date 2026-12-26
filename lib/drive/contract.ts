@@ -39,7 +39,7 @@ export function isUlidBody(value: unknown): value is string {
  * one of exactly two values. The file limit is the one the sandbox and the
  * upload path both enforce, so keep the two in step by importing this constant.
  */
-export const DRIVE_MAX_ENTRIES = 100_000
+const DRIVE_MAX_ENTRIES = 100_000
 export const DRIVE_MAX_FILE_BYTES = 100 * 1024 * 1024
 /** The only two modes a Drive entry may carry: a regular file, or an executable one. */
 const DRIVE_FILE_MODES = [0o644, 0o755] as const
@@ -229,11 +229,6 @@ export function applyDriveChanges(
     byPath.set(change.path, { path: change.path, mode: change.mode, sizeBytes: size, sha256: change.sha256 })
   }
   return { manifest: [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) }
-}
-
-/** The paths a write names, for a conflict report: what the client should re-read. */
-export function driveChangePaths(changes: readonly DriveChange[]): string[] {
-  return [...new Set(changes.map(change => change.path))].sort()
 }
 
 /**

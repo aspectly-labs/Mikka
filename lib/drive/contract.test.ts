@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import {
-  DRIVE_MAX_ENTRIES, DRIVE_MAX_FILE_BYTES, DRIVE_MAX_CHANGES, DRIVE_SCOPES,
-  applyDriveChanges, conflictedDrivePaths, driveChangePaths, driveManifestProblem, drivePathProblem,
+  DRIVE_MAX_FILE_BYTES, DRIVE_MAX_CHANGES, DRIVE_SCOPES,
+  applyDriveChanges, conflictedDrivePaths, driveManifestProblem, drivePathProblem,
   driveScopeProblem, driveWriteProblem, isDrivePath, isDriveScope, isVolumeId, isVolumeVersionId,
   MANIFEST_FIELD_SEPARATOR, manifestCanonicalText, manifestDigest,
   type DriveChange, type DriveManifestEntry,
@@ -68,7 +68,6 @@ test('the three upper bounds are enforced, and a mode is one of exactly two valu
   assert.equal(driveManifestProblem([entry('a'), entry('b', { mode: 0o755 })]), null)
   // entryCount 100 000 is inclusive: a tree exactly at the limit is accepted.
   assert.equal(driveManifestProblem(Array.from({ length: 3 }, (_, i) => entry(`f${i}`))), null)
-  assert.equal(DRIVE_MAX_ENTRIES, 100_000)
   assert.equal(DRIVE_MAX_FILE_BYTES, 100 * 1024 * 1024)
   assert.equal(driveManifestProblem([entry('a'), entry('a')]), 'path_duplicate')
   assert.equal(driveManifestProblem([entry('a', { mode: 0o600 as never })]), 'mode_invalid')
@@ -128,7 +127,6 @@ test('a conflict names the paths to re-read, and only the ones that really diffe
     { op: 'delete', path: 'absent.txt' },                                           // already absent: no conflict
   ]
   assert.deepEqual(conflictedDrivePaths(current, changes), ['deleted.txt', 'theirs.txt'])
-  assert.deepEqual(driveChangePaths(changes), ['absent.txt', 'deleted.txt', 'mine.txt', 'same.txt', 'theirs.txt'])
   // A mode-only change on an otherwise identical blob is still a difference worth reporting.
   assert.deepEqual(conflictedDrivePaths(current, [{ op: 'put', path: 'same.txt', mode: 0o755, sha256: hex('1'), sizeBytes: 3 }]), ['same.txt'])
 })

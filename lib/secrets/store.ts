@@ -89,7 +89,7 @@ const isDbError = (error: unknown): boolean => !!error && typeof error === 'obje
   && ((error as Error).name === 'DrizzleQueryError' || pgCode(error) !== undefined)
 
 /** Generic stand-in for a DB failure. Has no cause, params, query text, ciphertext or iv. */
-export class SecretsStoreError extends Error {
+class SecretsStoreError extends Error {
   constructor(readonly pgCode?: string) { super(`workspace secrets store query failed${pgCode ? ` (${pgCode})` : ''}`); this.name = 'SecretsStoreError' }
 }
 /**

@@ -197,10 +197,16 @@ async function handleProvisionFailure(st: ProvisionContext, error: unknown): Pro
   await client.query('ROLLBACK')
   const teardown: Promise<unknown>[] = []
   if (st.preparingEnvironment) {
-    teardown.push(import('../project-resources/cloudflare-environment-snapshot').then(m => m.failE2BEnvironmentPreparation(client, actor, runId, leaseId)))
+    teardown.push(
+      import('../project-resources/cloudflare-environment-snapshot')
+        .then(m => m.failE2BEnvironmentPreparation(client, actor, runId, leaseId))
+        .catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError)),
+    )
   }
-  if (st.workerBroker) teardown.push(st.workerBroker.close())
-  if (teardown.length) await Promise.allSettled(teardown)
+  if (st.workerBroker) {
+    teardown.push(st.workerBroker.close().catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError)))
+  }
+  if (teardown.length) await Promise.all(teardown)
   if (isProjectExecutionRefusal(error) && !st.reservedStartLease) throw error
   if (st.runtimeRollback) {
     try { await st.runtimeRollback() } catch (rollbackError) { logRuntimeRefreshFailure(runId, 'rollback', rollbackError) }
@@ -215,7 +221,9 @@ async function handleProvisionFailure(st: ProvisionContext, error: unknown): Pro
       : st.retainedSandboxId
         ? pool.query(THREAD_MACHINE_SQL.retainedFailureCleanup, [runId, actor.userId, actor.workspaceId, st.retainedSandboxId, leaseId])
         : null
-  if (leaseCleanup) await Promise.allSettled([leaseCleanup])
+  if (leaseCleanup) {
+    await leaseCleanup.catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
+  }
   if (st.retainedSandboxId && !st.refreshRuntime && !st.exactQuestionMachine) {
     throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
   }

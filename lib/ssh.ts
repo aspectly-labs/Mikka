@@ -2,6 +2,7 @@ import 'server-only'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isSafeTarget } from './ssh-target'
 
 export interface SshHost {
   alias: string
@@ -31,7 +32,7 @@ export async function listSshHosts(): Promise<SshHost[]> {
     const name = key.toLowerCase()
     if (name === 'host') {
       for (const alias of value.split(/\s+/)) {
-        if (!alias || alias.includes('*') || alias.includes('?')) continue
+        if (!alias || alias.includes('*') || alias.includes('?') || !isSafeTarget(alias)) continue
         current = { alias, hostName: null, user: null }
         hosts.push(current)
       }

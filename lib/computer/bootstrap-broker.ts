@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Sandbox, CommandHandle, CommandInputHandle, CommandResult } from 'e2b'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '@mikka/protocol/node-cloud-bootstrap-broker'
 import { quoteShell } from './registration-command'
 
@@ -187,7 +188,7 @@ export async function openWorkerBootstrapBroker(sandbox: Pick<Sandbox, 'commands
     }
   } catch (cause) {
     try { await close() } catch (cleanupError) {
-      console.warn('[bootstrap-broker] cleanup failed during startup abort', cleanupError instanceof Error ? cleanupError.message : 'unknown')
+      console.warn('[bootstrap-broker] cleanup failed during startup abort', { causes: causeFields(cleanupError) })
     }
     throw new Error('Worker broker unavailable', { cause })
   }

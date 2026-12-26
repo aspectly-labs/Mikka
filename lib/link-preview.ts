@@ -103,6 +103,7 @@ async function fetchPreview(raw: string): Promise<LinkPreview | null> {
     }
     return fallback
   } catch {
+    // External URL fetch timeout, network error, or guardedLookup private-IP refusal degrades to bare link card.
     return fallback
   }
 }
