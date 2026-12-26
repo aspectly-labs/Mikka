@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2506,
-    "totalProductionLines": 235692
+    "totalProductionLines": 235531
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -19,7 +19,7 @@
     "lib/factory/questions/store.ts": 1078,
     "lib/factory/store.ts": 1488,
     "lib/model-api-keys.ts": 845,
-    "lib/primitives/conversation-protocol.ts": 2284,
+    "lib/primitives/conversation-protocol.ts": 2160,
     "lib/primitives/define-route.ts": 1101,
     "lib/primitives/error-contract.ts": 2305,
     "lib/run-provider-fallback.ts": 496,
@@ -74,8 +74,8 @@
     "lib/operations/approved-writes.ts::createApprovedWrites": 217,
     "lib/operations/ledger.ts::createOperationLedger": 123,
     "lib/operations/write-transaction.ts::writeTransaction": 130,
-    "lib/primitives/conversation-protocol.ts::normalizeBotHistoryPage": 161,
-    "lib/primitives/conversation-protocol.ts::projectThreadRows": 174,
+    "lib/primitives/conversation-protocol.ts::normalizeBotHistoryPage": 130,
+    "lib/primitives/conversation-protocol.ts::projectThreadRows": 155,
     "lib/primitives/define-route.ts::createRouteGuard": 311,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute": 277,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute": 248,

@@ -1,8 +1,7 @@
-import { deploymentSwitch } from '@/lib/deployment-switches'
-import { FactoryError, type FactoryBinding } from "./contract";
+import { factoryRoutingError, factoryWriteOriginAllowed } from "./http";
+import type { FactoryBinding } from "./contract";
 import { maskFactoryNote } from "./note-mask";
 import type { FactorySnapshot } from "./store";
-import { runtimeEnv, type EnvMap } from '@/lib/env/server';
 
 export type FactoryRouteFn = (userId: string, input: unknown) => Promise<FactorySnapshot>;
 export interface FactoryRouteRequest {
@@ -14,10 +13,7 @@ export interface FactoryRouteRequest {
   enabled: boolean;
 }
 
-/** Issue mutations AND the factoryRouting and factoryLifecycle switches (lib/deployment-switches.ts). */
-export function factoryRouteEnabled(issueMutations: boolean, env: EnvMap = runtimeEnv()): boolean {
-  return issueMutations && deploymentSwitch('factoryRouting', env) && deploymentSwitch('factoryLifecycle', env);
-}
+export { factoryMutationEnabled as factoryRouteEnabled } from "./http";
 
 /** Human text the ledger persists (factory_tasks.route/reason, factory_events.request) is masked first. */
 export function maskRouteText(body: unknown): unknown {
@@ -57,12 +53,8 @@ export async function handleFactoryRoute(
   req: FactoryRouteRequest,
 ): Promise<{ status: number; body: unknown }> {
   if (!req.userId) return { status: 401, body: { error: "authRequired" } };
-  try {
-    const origin = new URL(req.origin ?? "");
-    if (origin.origin !== new URL(req.url).origin || !["http:", "https:"].includes(origin.protocol)) throw new Error("origin");
-  } catch {
+  if (!factoryWriteOriginAllowed(req))
     return { status: 403, body: { error: "originRejected" } };
-  }
   if (!req.enabled) return { status: 404, body: { error: "factoryLifecycleUnavailable" } };
   try {
     const result = await (await route())(req.userId, maskRouteText(req.body));
@@ -71,11 +63,6 @@ export async function handleFactoryRoute(
       body: { taskId: result.task.id, stage: result.task.stage, status: result.task.status, binding: binding(result.task), task: result.task },
     };
   } catch (error) {
-    if (!(error instanceof FactoryError)) throw error;
-    const status =
-      error.code === "factoryNotFound" || error.code === "factoryLifecycleUnavailable" ? 404
-        : error.code === "factoryInvalid" ? 422
-          : 409;
-    return { status, body: { error: error.code } };
+    return factoryRoutingError(error);
   }
 }
