@@ -41,8 +41,3 @@ export async function listSshHosts(): Promise<SshHost[]> {
   }
   return hosts
 }
-
-/** The first line of output worth showing as a step's detail. */
-export function firstLine(text: string): string {
-  return text.trim().split('\n')[0]?.slice(0, 200) ?? ''
-}
