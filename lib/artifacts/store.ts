@@ -8,8 +8,7 @@ import { executionIdentityForRun, type ExecutionIdentity } from '@/lib/execution
 import { artifactShares, artifactVersions, artifacts, type ArtifactKind } from '@/lib/db/schema'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { artifactSubmittedEvent } from '@/lib/coordinator-events'
-import { ARTIFACT_CONTENT_TYPES, ARTIFACT_EXTENSIONS, ARTIFACT_MAX_BYTES, cleanTitle, utf8Bytes } from '@/lib/artifacts/limits'
-import { stripDiffMarkers } from '@/lib/artifacts/diff'
+import { ARTIFACT_CONTENT_TYPES, ARTIFACT_EXTENSIONS, ARTIFACT_MAX_BYTES, cleanTitle, stripDiffMarkers, utf8Bytes } from '@/lib/artifacts/limits'
 import type { ArtifactDetail } from '@/lib/artifacts/types'
 import { artifactStorage, getArtifactObject, putArtifactObject } from '@/lib/artifacts/storage'
 import { artifactChanged } from '@/lib/live/artifacts'
@@ -166,8 +165,7 @@ export async function submitArtifact(submitter: ArtifactSubmitter, input: { titl
 
 /**
  * Saves an inline human edit as a new immutable version (`latestVersion + 1`)
- * on an owned native Markdown artifact. Older versions remain untouched so
- * Markdown diffs across agent and human edits keep working.
+ * on an owned native Markdown artifact. Older versions remain untouched.
  */
 export async function saveArtifactVersion(
   editor: ArtifactEditor,

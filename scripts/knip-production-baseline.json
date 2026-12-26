@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1401,
+  "count": 1397,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -22,8 +22,6 @@
     "dep::package.json::ffmpeg-static",
     "dep::package.json::h3",
     "dep::package.json::hono",
-    "dep::package.json::react-markdown",
-    "dep::package.json::remark-gfm",
     "dep::package.json::srvx",
     "dep::package.json::unstorage",
     "export::apps/desktop/src/main/agent-logins.ts::agentSearchPath",
@@ -108,8 +106,6 @@
     "export::lib/app-build.ts::subscribePageRefresh",
     "export::lib/app-build.ts::watchRemovedActions",
     "export::lib/app-tools.ts::createAppTools",
-    "export::lib/artifacts/diff.ts::markdownDiff",
-    "export::lib/artifacts/diff.ts::remarkDiff",
     "export::lib/artifacts/open-artifact-bridge.ts::classifyOpenArtifactWake",
     "export::lib/artifacts/open-artifact-bridge.ts::evaluateShareGuardPolicy",
     "export::lib/artifacts/open-artifact-bridge.ts::OPEN_ARTIFACT_BRIDGE_MAX_BODY_BYTES",
