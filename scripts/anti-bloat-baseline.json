@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2506,
-    "totalProductionLines": 233496
+    "totalProductionLines": 233434
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -236,7 +236,6 @@
     "lib/eve/factory/sandbox.ts": 5,
     "lib/eve/goal-channel.ts": 1,
     "lib/eve/outcome-delivery.ts": 1,
-    "lib/eve/product-gateway.ts": 1,
     "lib/eve/projection.ts": 1,
     "lib/eve/sandbox-store.ts": 1,
     "lib/eve/streaming-model.ts": 1,
