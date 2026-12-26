@@ -277,6 +277,7 @@ function screens(fixture) {
     route('new-thread', '/?view=new'),
     route('list', '/?view=tasks', page => page.locator('[data-slot="task-row"]')
       .filter({ hasText: fixture.issueIdentifier }).filter({ hasText: fixture.issueTitle }).waitFor()),
+    route('inbox', '/?view=inbox'),
     route('suggestions', '/?view=suggestions'),
     route('new-task', '/?view=tasks', async page => {
       await page.getByRole('button', { name: '新建任务', exact: true }).click()

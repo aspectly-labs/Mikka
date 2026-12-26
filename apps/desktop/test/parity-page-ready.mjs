@@ -36,8 +36,9 @@ export function observeReads(page, requirements, basePath) {
     let timer
     const read = page.waitForResponse(response => {
       const request = response.request()
-      const pathname = new URL(response.url()).pathname
+      const { pathname, searchParams } = new URL(response.url())
       if (requirement.path) return request.method() === 'GET' && pathname === `${basePath}${requirement.path}`
+        && (!requirement.tab || searchParams.get('tab') === requirement.tab)
       return observedAction(request, pathname, basePath)?.action === requirement.action
     }, { timeout: 45_000 }).then(async response => {
       if (requirement.isolatedCatalogBase) {
@@ -104,6 +105,7 @@ export function pageReadRequirements(name, fixture) {
   if (name === 'task') return [{ action: 'agents.pollIssueThreads' }]
   if (name === 'new-task') return [{ action: 'bots.listBotsForWorkspace' }]
   if (name === 'new-thread') return [{ action: 'model-order.getModelOrder' }]
+  if (name === 'inbox') return [{ path: '/api/inbox', tab: 'pending' }]
   if (name === 'suggestions') return [{ path: '/api/suggestions' }]
   if (name === 'automations') return [{ action: 'automations.listAutomations' }]
   if (['pulls', 'all-threads', 'bot-thread-list'].includes(name)) return [{ action: 'task-runs.listConversations' }]
@@ -138,6 +140,10 @@ export async function pageReady(page, name, fixture) {
     await page.getByRole('heading', { name: '新建线程', level: 1 }).waitFor()
     await expect(page.getByPlaceholder('描述要完成的工作…')).toBeEditable()
     await expect(page.getByLabel('创建方式')).toBeEnabled()
+  } else if (name === 'inbox') {
+    await page.getByRole('heading', { name: '收件箱', exact: true }).waitFor()
+    await text('暂无事项')
+    await expect(page.getByRole('button', { name: '查看今日建议', exact: true })).toBeEnabled()
   } else if (name === 'suggestions') {
     await page.getByRole('heading', { name: '今日建议', exact: true }).waitFor()
     await text('今天暂无建议')
