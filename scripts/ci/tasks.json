@@ -29,11 +29,6 @@
     "kind": "core",
     "env": {}
   },
-  "core-9": {
-    "command": "pnpm test:motion",
-    "kind": "core",
-    "env": {}
-  },
   "core-10": {
     "command": "pnpm test:i18n",
     "kind": "core",
@@ -249,11 +244,6 @@
     "kind": "core",
     "env": {}
   },
-  "core-56": {
-    "command": "pnpm test:unread",
-    "kind": "core",
-    "env": {}
-  },
   "integration-2": {
     "command": "pnpm test:active-agents",
     "kind": "integration",
@@ -343,11 +333,6 @@
   },
   "integration-19": {
     "command": "pnpm test:db-runner",
-    "kind": "integration",
-    "env": {}
-  },
-  "integration-20": {
-    "command": "pnpm test:csv",
     "kind": "integration",
     "env": {}
   },

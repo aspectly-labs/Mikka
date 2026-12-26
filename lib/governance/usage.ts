@@ -7,7 +7,7 @@ import { withTaskWorkspace } from '@/lib/task-workspace'
 import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
 import { requireWorkspace } from '@/lib/workspace-access'
 import { readGovernanceLease } from './lease'
-import { requireGovernanceFeature } from './entitlements'
+import { lockWorkspaceEntitlements } from './entitlements'
 import { GovernanceError } from './errors'
 import { csvCell } from './policy'
 import { writeTransaction } from '@/lib/operations/write-transaction'
@@ -162,7 +162,8 @@ export async function exportWorkspaceUsage(workspaceId: string, reader: string |
   const csv = [columns.map(csvCell).join(','), ...usage.hosted.map(row => columns.map(key => csvCell(row[key])).join(','))].join('\r\n') + '\r\n'
   await workspaceDb.transaction(async tx => {
     const { membership } = await requireWorkspace(tx, workspaceId, userId, true, typeof reader === 'string' ? undefined : reader[enterprisePrincipal])
-    await requireGovernanceFeature(tx, workspaceId, 'usageExport')
+    const { entitlements } = await lockWorkspaceEntitlements(tx, workspaceId)
+    if (!entitlements.usageExport) throw new GovernanceError('feature_unavailable')
     await enqueueWorkspaceAudit(tx, { workspaceId, actor: { type: 'user', id: userId, name: membership.name }, action: 'audit.exported', target: { type: 'usage' }, metadata: { count: usage.hosted.length, digest: createHash('sha256').update(csv).digest('hex') } })
   })
   return csv

@@ -1,8 +1,9 @@
+import { botGroups, groupParticipants } from './groups'
 import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import type { workspaceDb } from '../workspace-db'
 import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
+import { publishLiveTargets } from './publish'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { ownerLiveScope } from './owner-scope'
@@ -23,7 +24,7 @@ export async function ownerListTargets(workspaceDatabase: Database, ownerId: str
   return scope ? [target(scope, kinds)] : []
 }
 
-async function workspaceScopes(workspaceDatabase: Database, workspaceId: string, owners: readonly string[] | null = null) {
+export async function workspaceScopes(workspaceDatabase: Database, workspaceId: string, owners: readonly string[] | null = null) {
   const { rows } = await workspaceDatabase.query<LiveScope>(
     `SELECT m."userId" AS "ownerId",w.id AS "workspaceId" FROM mikka_workspaces w
       JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m.status='active'
@@ -46,7 +47,7 @@ export async function runListTargets(database: Database, workspaceDatabase: Data
     previewOnly || !run.issueId ? ['thread_list'] : ['thread_list', 'task_run_list'])] : []
 }
 
-type IssueScope = { id: string; userId: string; scope: string; workspaceId: string | null }
+type IssueScope = { workspaceId: string | null }
 
 async function issueListScopes(workspaceDatabase: Database, issue: IssueScope): Promise<LiveScope[]> {
   return issue.workspaceId ? workspaceScopes(workspaceDatabase, issue.workspaceId) : []
@@ -72,22 +73,9 @@ export async function issueListTargets(database: Database, workspaceDatabase: Da
  * removed participant may receive the same known workspace list key to clear
  * that row; no group ID, new membership or message crosses the channel. */
 export async function groupListTargets(database: Database, workspaceDatabase: Database, conversationId: string, removedUserId: string | null = null) {
-  const { rows: [group] } = await database.query<{ workspaceId: string }>(
-    `SELECT "workspaceId" FROM conversations WHERE id=$1 AND kind='group'`, [conversationId],
-  )
+  const group = await groupParticipants(database, conversationId, removedUserId)
   if (!group) return []
-  const { rows } = await database.query<{ memberId: string }>(
-    `SELECT "memberId" FROM conversation_members WHERE "conversationId"=$1 AND "memberType"='user'
-      AND ("leftAt" IS NULL OR "memberId"=$2)`, [conversationId, removedUserId],
-  )
-  return (await workspaceScopes(workspaceDatabase, group.workspaceId, rows.map(row => row.memberId))).map(scope => target(scope, ['group_list']))
-}
-
-/** The group chats a Bot is an active member of: its look is part of each group's avatar in the chat list (R-36). */
-async function botGroups(database: Database, botId: string) {
-  const { rows } = await database.query<{ conversationId: string }>(
-    `SELECT DISTINCT "conversationId" FROM conversation_members WHERE "memberType"='bot' AND "memberId"=$1 AND "leftAt" IS NULL`, [botId])
-  return rows.map(row => row.conversationId)
+  return (await workspaceScopes(workspaceDatabase, group.workspaceId, group.members)).map(scope => target(scope, ['group_list']))
 }
 
 /** Each group a Bot is in re-reads its list row, for its members only: the row carries the Bot's face (GroupSummary.bots). */
@@ -122,19 +110,9 @@ function mergeTargets(targets: readonly Target[]): Target[] {
 
 type Resolve = (database: Database, workspaceDatabase: Database) => Promise<Target[]>
 
-/** Register at the real writer. A nested savepoint or held query wrapper does
- * not publish before the outer COMMIT, and deferred reads retain its database. */
-async function changed(executor: object, key: string, resolve: Resolve) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive } = await import('./notify')
-  afterDatabaseCommit(executor, `list:${key}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const targets = mergeTargets(await resolve(pool, workspacePool))
-      await (await import('./publish')).sendLiveTargets(pool, targets)
-    })
-  }))
+function changed(executor: object, key: string, resolve: Resolve) {
+  return publishLiveTargets(executor, `list:${key}`, async (database, workspace) =>
+    mergeTargets(await resolve(database, workspace)))
 }
 
 export async function runListChanged(executor: object, runId: string, previewOnly = false) {
@@ -165,10 +143,7 @@ export const threadReadChanged = (executor: object, ownerId: string, workspaceId
     (await workspaceScopes(workspace, workspaceId, [ownerId])).map(scope => target(scope, [kind])))
 /** A personal archive interval affects this reader's directories in each active workspace. */
 export const archivePreferenceChanged = (executor: object, ownerId: string) => changed(executor, `archive-preference:${ownerId}`, async (_db, workspace) => {
-  const { rows } = await workspace.query<LiveScope>(`SELECT m."userId" AS "ownerId", w.id AS "workspaceId"
-    FROM mikka_workspace_members m JOIN mikka_workspaces w ON w.id=m."workspaceId"
-    WHERE m."userId"=$1 AND m.status='active' AND (w.kind='team' OR w."userId"=$1)`, [ownerId])
-  return rows.map(scope => target(scope, ['thread_list', 'group_list']))
+  return (await ownerWorkspaceScopes(workspace, ownerId)).map(scope => target(scope, ['thread_list', 'group_list']))
 })
 /** Workspace defaults affect its members; a scoped personal pin preference affects only that reader. */
 export const threadDirectorySettingsChanged = (executor: object, workspaceId: string, ownerId?: string) =>
@@ -208,7 +183,7 @@ export const ownerProfileListsChanged = (executor: object, ownerId: string) => c
  * The account itself re-reads in every workspace it is an active member of (its subscriptions are its own there).
  * Subscriptions serve their owner only (decision 2026-11-17), so no teammate re-reads. No connection, model or quota crosses.
  */
-async function accountSettingsTargets(workspaceDatabase: Database, ownerId: string, kind: 'model_settings' | 'integration_settings'): Promise<Target[]> {
+async function accountSettingsTargets(workspaceDatabase: Database, ownerId: string, kind: 'model_settings' | 'integration_settings' | 'workspace_settings'): Promise<Target[]> {
   const { rows: memberships } = await workspaceDatabase.query<{ workspaceId: string }>(`SELECT "workspaceId" FROM mikka_workspace_members WHERE "userId"=$1 AND status='active'`, [ownerId])
   return mergeTargets(memberships.map(({ workspaceId }) => target({ ownerId, workspaceId }, [kind])))
 }
@@ -223,20 +198,22 @@ export const ownerIntegrationSettingsChanged = (executor: object, ownerId: strin
 
 /** Account-level keyboard settings refresh only their owner in every active
  * workspace. The existing key contains a workspace ID, never bindings. */
-export async function ownerKeyboardShortcutTargets(database: Database, workspaceDatabase: Database, ownerId: string): Promise<Target[]> {
-  return (await ownerSettingsTargets(database, workspaceDatabase, ownerId)).map(({ scope }) => target(scope, ['workspace_settings']))
-}
+export const ownerKeyboardShortcutTargets = (_database: Database, workspace: Database, ownerId: string) => accountSettingsTargets(workspace, ownerId, 'workspace_settings')
 export const ownerKeyboardShortcutsChanged = (executor: object, ownerId: string) => changed(executor, `owner-shortcuts:${ownerId}`, (database, workspace) => ownerKeyboardShortcutTargets(database, workspace, ownerId))
   .catch(() => console.warn('[live] keyboard settings invalidation unavailable'))
+
+async function ownerWorkspaceScopes(workspace: Database, ownerId: string) {
+  const { rows } = await workspace.query<LiveScope>(`SELECT m."userId" AS "ownerId",w.id AS "workspaceId"
+    FROM mikka_workspaces w JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m.status='active'
+    WHERE m."userId"=$1 AND (w.kind='team' OR w."userId"=$1)`, [ownerId])
+  return rows
+}
 
 /** A Linear connection is owner-specific, but its settings appear in each of
  * that owner's active workspaces. Publish only a content-free settings event
  * to those owner channels after the connection transaction commits. */
 export async function ownerWorkspaceSettingsTargets(_database: Database, workspace: Database, ownerId: string): Promise<Target[]> {
-  const { rows } = await workspace.query<LiveScope>(`SELECT m."userId" AS "ownerId",w.id AS "workspaceId"
-    FROM mikka_workspaces w JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m.status='active'
-    WHERE m."userId"=$1 AND (w.kind='team' OR w."userId"=$1)`, [ownerId])
-  return rows.map(scope => target(scope, ['workspace_settings']))
+  return (await ownerWorkspaceScopes(workspace, ownerId)).map(scope => target(scope, ['workspace_settings']))
 }
 export const ownerWorkspaceSettingsChanged = (executor: object, ownerId: string) => changed(executor, `owner-workspace-settings:${ownerId}`, (database, workspace) => ownerWorkspaceSettingsTargets(database, workspace, ownerId))
   .catch(() => console.warn('[live] workspace settings invalidation unavailable'))

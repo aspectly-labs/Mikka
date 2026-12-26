@@ -10,6 +10,8 @@ import { createHash } from 'node:crypto'
 // capture-retention.yml adds a bounded upload scope at private 7a2e7d5 (mikka-cloud#698).
 // Its runner, manual trigger, permissions and existing source qualification stay the same.
 // Private 53c5e89 and da5d16a only extend the two manual workflows' offline test lists.
+// Private fc773d3 keeps both observers manual and main-only. The inactive scheduled branch
+// is gone and alert enrollment reads its configured recipient. Runner limits are unchanged.
 const approvedWorkflows = Object.freeze({
   '.github/workflows/capture-retention.yml': '1fce2686bee3e91dfa0bb259c9b78219adf4d7c5434a71118d566dbed655fd70',
   '.github/workflows/cloudflare-billing-evidence.yml': 'f9182c2cfaa012a27435f1221d4e5ecb521ddc60e429261a82519e45f4f025ca',
@@ -20,7 +22,7 @@ const approvedWorkflows = Object.freeze({
   '.github/workflows/github-webhook-prepare.yml': '13a8fdc3d450e80d1e91932af28b81faac7263ced5935b243a62cb5f420d2d32',
   '.github/workflows/marketing-cloudflare-release.yml': '8e734ae3a6f8cb2687c5d1b3bd6d5d076e882f4057cffd3322962f283306848b',
   '.github/workflows/migration-drift.yml': '7d9f25946cf3105e794402ec46bc2e4120ca73fd20960d433ff6dcabb6da99e7',
-  '.github/workflows/observe-cloudflare-runtime.yml': '20cb1b0ef2e7f7ab17558f4fc651b5e8e1737b47bd166257f8c52b66e0c19383',
+  '.github/workflows/observe-cloudflare-runtime.yml': '7ee4c87f859e450fdf419b83c31b023ebe9d0c476dcff9095036f3cc8544e6bc',
   '.github/workflows/ops-scheduler-deploy.yml': 'ed18c48f0f10b3ee28b638c224861fd20025f73df90526452ad66ee65739942f',
   '.github/workflows/overlay-source-sync.yml': '22a833b602cf214c20e9cd52a94581d53767b88ccd6dab6b690d59ff0d538dc2',
   '.github/workflows/overlay-sync-tests.yml': '0293a28ddf9905ea8a2af4869871b146068c54c3c4f47e2232296f017d02e42d',
@@ -28,7 +30,7 @@ const approvedWorkflows = Object.freeze({
   '.github/workflows/product-task-canary.yml': '9d65ccc5473d8987f564b39f590223395fcb7e6b918c8c60381fb8cdc9d031cb',
   '.github/workflows/production-daemon-qualification.yml': 'e54873ad25403ae51203eaac9f160ae5d3cd9740e4321b70d2d790dea00b7304',
   '.github/workflows/public-migration-markers.yml': 'ee615e8b4997dee2982868d530b933cb3ac155f35c7fcab37196b683aa9c2ea1',
-  '.github/workflows/runtime-native-alert.yml': '227f374ee4756d4d6767e6c8345b42afaf198a7067cc7ed36274899319f98ede',
+  '.github/workflows/runtime-native-alert.yml': 'aa62189681c42f034e006d2ccc1eec7815f4c8915bea7dbea99c3fdf92b4749a',
   '.github/workflows/runtime-observer-runner-canary.yml': 'be71c2c734859587e894e0da7f960cdac80bd7690853c0d5ad6cd00307d0b53f',
   '.github/workflows/vercel-project-billing.yml': '8a88971d6d6993ecd46d58f91f73374b3bade2692f468864866d6f3c472f64aa',
   '.github/workflows/vercel-workflow-inventory.yml': '361bbecfd13498e131f9c05bb05ba390a6f106bf16e3218b14654f07e91b73cf',

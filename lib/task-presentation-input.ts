@@ -1,10 +1,9 @@
 import { z } from 'zod'
-import { TASK_PRESENTATION_BATCH_LIMIT } from './task-presentation-batch'
 
 /** A transport bound for one visible list, never a limit on stored Tasks. */
 export const taskPresentationsInput = z.strictObject({
   workspaceId: z.uuid(),
-  issueIds: z.array(z.uuid()).max(TASK_PRESENTATION_BATCH_LIMIT),
+  issueIds: z.array(z.uuid()).max(200),
   includeReview: z.literal(true).optional(),
   includeInboxReason: z.literal(true).optional(),
   includeBotDispatches: z.literal(true).optional(),

@@ -15,11 +15,12 @@ mock.module(lib('coordinator/wake.ts'), { namedExports: { wakeCoordinator: async
 mock.module(lib('suggestions/store.ts'), { namedExports: {
   listSuggestions: async () => items,
   recordTimeZone: async () => { effects.push('recordTimeZone') },
-  todaysBriefing: async () => { effects.push('todaysBriefing') },
+  todaysBriefing: async (_user: string, zone: string) => { effects.push('briefing:' + zone) },
 } })
-mock.module(lib('suggestions/time-zone.ts'), { namedExports: { manualTimeZone: async () => null } })
+mock.module(lib('suggestions/time-zone.ts'), { namedExports: { readTimeZoneSetting: async () => ({ timeZone: 'Europe/Paris' }) } })
 let GET: typeof import('./route')['GET']
-before(async () => { ({ GET } = await import('./route')) })
+let POST: typeof import('./route')['POST']
+before(async () => { ({ GET, POST } = await import('./route')) })
 beforeEach(() => { effects.length = 0 })
 
 test('count=1 counts the cards the list shows and has no side effect', async () => {
@@ -29,10 +30,27 @@ test('count=1 counts the cards the list shows and has no side effect', async () 
   assert.deepEqual(effects, [])
 })
 
-test('the list read keeps its briefing write and its saves, and shows the same cards the count counted', async () => {
+test('list reads show the counted cards without scheduling work or waking a bot', async () => {
   const response = await GET(new Request('https://mikka.example/api/suggestions?tz=Asia%2FShanghai&locale=en'))
   const body = await response.json() as { groups: { items: { id: string }[] }[] }
   assert.equal(body.groups.flatMap(group => group.items).length, 2)
-  assert.ok(effects.includes('todaysBriefing'))
-  assert.ok(effects.includes('after:composio-triggers'))
+  assert.deepEqual(effects, [])
+})
+
+test('only an explicit same-origin refresh schedules preferences, trigger repair and briefing delivery', async () => {
+  const refresh = (origin: string) => POST(new Request('https://mikka.example/api/suggestions?tz=Asia%2FShanghai&locale=en', {
+    method: 'POST', headers: { origin },
+  }))
+  assert.equal((await refresh('https://other.example')).status, 403)
+  assert.deepEqual(effects, [])
+  assert.equal((await refresh('https://mikka.example')).status, 204)
+  assert.deepEqual(effects, ['after:composio-triggers', 'recordTimeZone', 'after:remember-locale', 'briefing:Europe/Paris'])
+})
+
+test('a refresh without a new detection uses the saved zone', async () => {
+  const response = await POST(new Request('https://mikka.example/api/suggestions', {
+    method: 'POST', headers: { origin: 'https://mikka.example' },
+  }))
+  assert.equal(response.status, 204)
+  assert.deepEqual(effects, ['after:composio-triggers', 'briefing:Europe/Paris'])
 })

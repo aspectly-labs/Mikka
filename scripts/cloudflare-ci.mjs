@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { actionsMikkaRepository, hasGitHubOrigin, privateMikkaRepository } from './cloudflare-source.mjs'
+import { actionsMikkaRepository, hasGitHubOrigin, frontendRemote, frontendRepository } from './cloudflare-source.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SHA = /^[a-f0-9]{40}$/
@@ -52,31 +52,54 @@ export function childEnvironment(env, publicSha, privateSha) {
   }
 }
 
-export async function withOverlayKey(env, action) {
-  if (!env.HOSTED_UI_READ_KEY) fail('CI_OVERLAY_READ_KEY_REQUIRED')
-  const directory = await mkdtemp(join(tmpdir(), 'mikka-overlay-key-'))
+export function verifyOverlayMain(work, sha, env = process.env) {
+  if (!SHA.test(sha ?? '')) fail('CF_OCI_OVERLAY_SOURCE_REQUIRED')
+  const shallow = git(['rev-parse', '--is-shallow-repository'], work, env)
+  git(['fetch', '--quiet', '--no-tags', '--filter=blob:none', ...(shallow === 'true' ? ['--unshallow'] : []),
+    frontendRemote, 'refs/heads/main'], work, env)
   try {
-    const key = join(directory, 'key')
-    const hosts = join(directory, 'known_hosts')
-    await writeFile(key, env.HOSTED_UI_READ_KEY.trim() + '\n', { mode: 0o600 })
-    // Anonymous API reads share the runner IP's 60 an hour; the job's own read-only token lifts that limit.
-    const response = await fetch('https://api.github.com/meta', { redirect: 'error', signal: AbortSignal.timeout(20000),
-      ...(env.GITHUB_TOKEN ? { headers: { authorization: 'Bearer ' + env.GITHUB_TOKEN } } : {}) })
-    if (!response.ok) fail('CI_GITHUB_HOST_KEYS_UNAVAILABLE')
-    const keys = (await response.json()).ssh_keys
-    if (!Array.isArray(keys) || !keys.length || keys.some(value => !/^(?:ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]+$/.test(value))) fail('CI_GITHUB_HOST_KEYS_INVALID')
-    await writeFile(hosts, keys.map(value => 'github.com ' + value).join('\n') + '\n', { mode: 0o600 })
-    return await action({ ...env, GIT_SSH_COMMAND: `ssh -i '${key}' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='${hosts}'` })
+    git(['merge-base', '--is-ancestor', sha, 'FETCH_HEAD'], work, env)
+  } catch {
+    fail('CF_OCI_STAGE_OVERLAY_MAIN_ANCESTRY_FAILED')
+  }
+}
+
+// A retained manifest may predate the current frontend. Check only the release
+// selected for promotion, using Git history without checking out or rebuilding it.
+export async function verifyReleaseFrontend(manifest, env = process.env) {
+  const { sourceCommit, overlayCommit, services } = manifest
+  if (services?.web?.overlayCommit !== overlayCommit || services?.api?.overlayCommit !== overlayCommit) fail('CI_OVERLAY_SOURCE_MISMATCH')
+  const child = childEnvironment(env, sourceCommit, overlayCommit)
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-frontend-'))
+  try {
+    git(['init', '--quiet', '--bare'], directory, child)
+    verifyOverlayMain(directory, overlayCommit, child)
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
 }
 
-export function validateReceipt(receipt, context, overlayRepository = 'alexj11324/mikka-hosted-ui') {
+export async function checkoutFrontend(env) {
+  const { MIKKA_UI_OVERLAY_SHA: sha, MIKKA_UI_OVERLAY_DIR: directory } = env
+  if (!SHA.test(sha ?? '')) fail('CI_OVERLAY_SOURCE_MISMATCH')
+  // A fresh directory prevents a stale checkout or its Git configuration being reused.
+  await mkdir(directory)
+  const run = (...args) => git(args, directory, env)
+  run('init', '--quiet')
+  run('fetch', '--quiet', '--no-tags', '--depth=1', frontendRemote, sha)
+  run('checkout', '--quiet', '--detach', 'FETCH_HEAD')
+  if (run('rev-parse', '--show-prefix') || run('rev-parse', 'HEAD') !== sha) fail('CI_OVERLAY_SOURCE_MISMATCH')
+  verifyOverlayMain(directory, sha, env)
+  if (JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')).packageManager !== 'pnpm@10.34.3') fail('CI_PNPM_PIN_MISMATCH')
+}
+
+export const frontendInstall = ['pnpm', '--dir', '.hosted-ui', 'install', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile']
+
+export function validateReceipt(receipt, context) {
   if (receipt?.version !== 1 || receipt.publication !== 'none' || receipt.publicSha !== context.publicSha
       || receipt.privateSha !== context.privateSha || receipt.provider !== context.provider) fail('CI_RECEIPT_INVALID')
   for (const [name, value] of Object.entries(context)) if (receipt.context?.[name] !== value) fail('CI_RECEIPT_SOURCE_MISMATCH')
-  if (receipt.overlayCheckout?.repository !== overlayRepository
+  if (receipt.overlayCheckout?.repository !== frontendRepository
       || receipt.overlayCheckout.requestedSha !== context.privateSha
       || receipt.overlayCheckout.actualSha !== context.privateSha) fail('CI_OVERLAY_RECEIPT_MISMATCH')
   if (receipt.target !== 'native-api') fail('CI_BUILD_TARGET_INVALID')
@@ -84,11 +107,13 @@ export function validateReceipt(receipt, context, overlayRepository = 'alexj1132
   return receipt
 }
 
-async function verifyReceipt(context, overlayRepository) {
+async function verifyReceipt(context) {
   const receipt = JSON.parse(await readFile(join(root, '.cloudflare-ci/receipt.json'), 'utf8'))
-  validateReceipt(receipt, context, overlayRepository)
-  if (git(['rev-parse', 'HEAD']) !== receipt.publicSha || git(['rev-parse', 'HEAD'], join(root, '.hosted-ui')) !== context.privateSha) fail('CI_CHECKOUT_CHANGED')
-  for (const directory of [root, join(root, '.hosted-ui')]) git(['diff', '--quiet', 'HEAD', '--'], directory)
+  validateReceipt(receipt, context)
+  for (const [directory, sha] of [[root, receipt.publicSha], [join(root, '.hosted-ui'), context.privateSha]]) {
+    if (git(['rev-parse', '--show-prefix'], directory) || git(['rev-parse', 'HEAD'], directory) !== sha) fail('CI_CHECKOUT_CHANGED')
+    git(['diff', '--quiet', 'HEAD', '--'], directory)
+  }
   console.log('MIKKA_GITHUB_API_SOURCE_RECEIPT=' + JSON.stringify(receipt))
   return receipt
 }
@@ -97,24 +122,15 @@ export async function runCi({ env = process.env, verify = false } = {}) {
   if (Number(process.versions.node.split('.')[0]) < 22) fail('CI_NODE_22_REQUIRED')
   const publicSha = git(['rev-parse', 'HEAD'])
   const context = sourceContext(env, publicSha, env.OVERLAY_SHA)
-  const overlayRepository = privateMikkaRepository('mikka-hosted-ui', env)
-  if (verify) return verifyReceipt(context, overlayRepository)
+  if (verify) return verifyReceipt(context)
   git(['diff', '--quiet', 'HEAD', '--'])
   if (!hasGitHubOrigin(git(['remote', 'get-url', 'origin']), context.repository)) fail('CI_PUBLIC_REPOSITORY_REQUIRED')
-  const overlay = join(root, '.hosted-ui')
-  await withOverlayKey(env, async keyEnv => {
-    command('git', ['init', '--quiet', overlay], { env: keyEnv })
-    command('git', ['fetch', '--quiet', '--depth=1', 'git@github.com:' + overlayRepository + '.git', context.privateSha], { cwd: overlay, env: keyEnv })
-    command('git', ['checkout', '--quiet', '--detach', 'FETCH_HEAD'], { cwd: overlay, env: keyEnv })
-  })
-  if (git(['rev-parse', 'HEAD'], overlay) !== context.privateSha) fail('CI_OVERLAY_SOURCE_MISMATCH')
   const childEnv = childEnvironment(env, publicSha, context.privateSha)
-  for (const directory of [root, overlay]) {
-    if (JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')).packageManager !== 'pnpm@10.34.3') fail('CI_PNPM_PIN_MISMATCH')
-  }
+  await checkoutFrontend(childEnv)
+  if (JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).packageManager !== 'pnpm@10.34.3') fail('CI_PNPM_PIN_MISMATCH')
   const definitions = [
     ['corepack', ['pnpm', 'install', '--frozen-lockfile']],
-    ['corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile']],
+    ['corepack', frontendInstall],
     ['node', ['--test', 'scripts/cloudflare-ci.test.mjs', 'scripts/cloudflare-native-oci.test.mjs', 'scripts/cloudflare-cloud-ci.test.mjs', 'scripts/cloudflare-runtime-release.test.mjs', 'scripts/release/zero-install-protocol.test.mjs']],
   ]
   const stages = []
@@ -125,17 +141,19 @@ export async function runCi({ env = process.env, verify = false } = {}) {
     console.log(JSON.stringify({ stage: BASE_STAGES[index], status: 'passed' }))
   }
   const receipt = { version: 1, context, publicSha, privateSha: context.privateSha, provider: context.provider,
-    overlayCheckout: { repository: overlayRepository, requestedSha: context.privateSha, actualSha: context.privateSha },
+    overlayCheckout: { repository: frontendRepository, requestedSha: context.privateSha, actualSha: context.privateSha },
     workRoot: root, target: 'native-api', stages, node: process.version, packageManager: 'pnpm@10.34.3', publication: 'none' }
   await mkdir(join(root, '.cloudflare-ci'), { recursive: true })
   await writeFile(join(root, '.cloudflare-ci/receipt.json'), JSON.stringify(receipt) + '\n', { mode: 0o600 })
-  return verifyReceipt(context, overlayRepository)
+  return verifyReceipt(context)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    if (!['build', 'verify'].includes(process.argv[2]) || process.argv.length !== 3) fail('CI_ARGUMENT_INVALID')
-    await runCi({ verify: process.argv[2] === 'verify' })
+    const mode = process.argv[2]
+    if (!['build', 'verify', 'verify-frontend'].includes(mode) || process.argv.length !== 3) fail('CI_ARGUMENT_INVALID')
+    if (mode === 'verify-frontend') await verifyReleaseFrontend(JSON.parse(await readFile(process.env.MIKKA_RELEASE_MANIFEST, 'utf8')))
+    else await runCi({ verify: mode === 'verify' })
   } catch (error) {
     console.error(/^CI_[A-Z0-9_]+$/.test(error?.message ?? '') ? error.message : 'CI_BUILD_FAILED')
     process.exitCode = 1

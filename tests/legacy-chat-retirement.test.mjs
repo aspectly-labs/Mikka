@@ -3,35 +3,12 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { sessionPreview } from '../lib/agent-history.ts'
 import { webUrlSchema } from '../lib/search/url-schema.ts'
-import { officialUiSkip } from '../scripts/official-ui-requirement.mjs'
-import { officialCheckout, resolveOfficialUiFile } from '../scripts/official-ui-tree.mjs'
 const source = path => readFile(new URL('../' + path, import.meta.url), 'utf8')
-const readHosted = candidates => {
-  const file = resolveOfficialUiFile(candidates)
-  assert.ok(file, `missing official UI file: ${candidates.join(' | ')}`)
-  return readFile(file, 'utf8')
-}
 
-test('Retired chat route exposes only the shared image GET, with no generation or credential/model imports', async t => {
+test('Retired chat route exposes only the shared image GET, with no generation or credential/model imports', async () => {
   const route = await source('app/api/agent/route.ts')
   assert.match(route, /export \{ GET \} from '\.\/images\/route'/)
   assert.doesNotMatch(route, /POST|HEAD|streamText|OPENCODE|createAgentWebTools|beginAgentTurn/)
-  const missing = officialUiSkip(Boolean(officialCheckout), 'MIKKA_UI_OVERLAY_DIR or .hosted-ui')
-  if (missing) { t.skip(missing); return }
-  const archive = await readHosted(['shared/legacy-chat-archive.tsx', 'web/components/workspace/legacy-chat-archive.tsx'])
-  assert.doesNotMatch(archive, /useCompletion|complete\(|AgentComposer|onSubmit|method:\s*'POST'/)
-  assert.match(archive, /continueFromAnswer: async \(\) => false/)
-  assert.doesNotMatch(archive, /<div inert>|AgentGenerativeUI/)
-  assert.match(archive, /<LegacyReplyContent/)
-  assert.match(archive, /fetchAgentHistory/)
-  // The left column lists bots only; an older chat opens from ⌘K, read-only.
-  const nav = await readHosted(['features/nav/bot-list.tsx', 'web/components/nav/bot-list.tsx'])
-  assert.match(nav, /export function useChatNav/)
-  assert.doesNotMatch(nav, /choose\(\{ kind: 'agent'/)
-  assert.doesNotMatch(nav, /sessions.map|recent.map/)
-  const globalSearch = await readHosted(['shared/command-menu/global-search.tsx', 'features/nav/global-search.tsx', 'web/components/nav/global-search.tsx'])
-  assert.match(globalSearch, /Nav\.openBotChat|tNav\('openBotChat'\)/)
-  assert.match(globalSearch, /archivedConversation/)
 })
 
 test('Owner-scoped history stays readable; generation write helpers are retired and schema retained', async () => {

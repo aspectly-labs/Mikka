@@ -3,9 +3,7 @@ import type { ConversationMessage, ConversationPartMeta } from './model'
 import { runScoped, splitRunScoped } from './ids'
 
 /**
- * The one fold from an Agent run's stored chunks to messages, Mikka's version of LobeHub's shared reducer
- * (re-implemented, never copied). The server's history read and the client's live updates call this same function on
- * the same rows, so a thread reads the same on the phone, in the page after a reload and in the page as it streams.
+ * Fold stored run chunks once for the thread history returned to clients.
  *
  * The AI SDK's `readUIMessageStream` does the folding. Before it, one pure pass makes stored chunks a valid stream:
  * - every id is scoped to its run (`runScoped`), so a second run never collides with or renames the first;
@@ -152,26 +150,12 @@ async function foldBlock(messageId: string, groups: readonly Group[]): Promise<C
   return message?.parts ?? []
 }
 
-/** A block's content in brief: its parts' chunk counts and text lengths, which is all a later chunk can change. */
-function signature(groups: readonly Group[]) {
-  return groups.map(({ chunks, meta }) => `${meta.key}/${chunks.length}/${(chunks.at(-1) as { delta?: string }).delta?.length ?? ''}`).join('|')
-}
-
-type BlockCache = Map<number, { signature: string; parts: Promise<ConversationMessage['parts']> }>
-
-async function foldRun(runId: string, rows: readonly ChunkRow[], cache?: BlockCache): Promise<ConversationMessage> {
+async function foldRun(runId: string, rows: readonly ChunkRow[]): Promise<ConversationMessage> {
   const { groups, payloads, firstAt } = normalize(runId, rows)
   const id = runMessageId(runId)
   const blocks: Promise<ConversationMessage['parts']>[] = []
   for (let start = 0; start < groups.length; start += BLOCK) {
-    const slice = groups.slice(start, start + BLOCK)
-    // A live run grows at its end: the blocks before it fold once.
-    const sig = cache ? signature(slice) : ''
-    const held = cache?.get(start)
-    if (held && held.signature === sig) { blocks.push(held.parts); continue }
-    const parts = foldBlock(id, slice)
-    cache?.set(start, { signature: sig, parts })
-    blocks.push(parts)
+    blocks.push(foldBlock(id, groups.slice(start, start + BLOCK)))
   }
   const parts = (await Promise.all(blocks)).flat().map(part => part.type === 'dynamic-tool' || part.type.startsWith('tool-')
     ? { ...part, ...('input' in part ? { input: restore(part.input, payloads) } : {}), ...('output' in part ? { output: restore(part.output, payloads) } : {}) } as typeof part
@@ -195,22 +179,4 @@ function byRun(rows: readonly ChunkRow[]) {
 /** A thread's stored chunks, across its runs, as one assistant message per run (`run:<runId>`). */
 export async function foldChunks(rows: readonly ChunkRow[]): Promise<ConversationMessage[]> {
   return Promise.all([...byRun(rows)].map(([runId, list]) => foldRun(runId, list)))
-}
-
-/**
- * `foldChunks` that keeps each run it has folded: a run whose rows are the same rows as last time is not folded again,
- * so a live update refolds only the run that grew. The result equals `foldChunks` on the same rows.
- */
-export function createChunkFolder() {
-  const held = new Map<string, { first: ChunkRow['chunk']; last: ChunkRow['chunk']; count: number; message: Promise<ConversationMessage> }>()
-  const blocks = new Map<string, BlockCache>()
-  return (rows: readonly ChunkRow[]): Promise<ConversationMessage[]> => Promise.all([...byRun(rows)].map(([runId, list]) => {
-    const previous = held.get(runId)
-    if (previous && previous.count === list.length && previous.first === list[0].chunk && previous.last === list.at(-1)!.chunk) return previous.message
-    let cache = blocks.get(runId)
-    if (!cache) { cache = new Map(); blocks.set(runId, cache) }
-    const message = foldRun(runId, list, cache)
-    held.set(runId, { first: list[0].chunk, last: list.at(-1)!.chunk, count: list.length, message })
-    return message
-  }))
 }

@@ -190,7 +190,17 @@ export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType
   })
 }
 
+const threadReplyFields = {
+  expectedOwnerId: text(256).optional(), expectedWorkspaceId: uuid.optional(), expectedCodexPlan: bool.optional(),
+  text: text(10_000).min(1), requestId: uuid.optional(), retryOriginalSession: z.literal(true).optional(),
+  questionWakeGeneration: uuid.optional(), modelChoice: threadModelChoice.optional(), delivery: z.enum(['queue','steer','interrupt']).optional(),
+  references: z.array(object({ type: z.enum(['file','task','pr','thread','bot']), id: text(2048).min(1), offset: z.number().int().min(0).optional() })).max(20).optional(),
+  mentions: structuredMentionsSchema.optional(), sendAsText: bool.optional(), goal: codexGoalRequestSchema.optional(),
+}
+
 export const rpcSchemaHelpers = {
+  threadReplyFields,
+  timeZone: tuple(z.string().trim().min(1).max(64)),
   uuid, id, text, bool, positive, count, workspace, bot, version, tuple, object,
   threadGoalActionTarget, oneId, none, inWorkspace, botSettingFields, memoryScope,
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,

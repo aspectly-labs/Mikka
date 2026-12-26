@@ -1,3 +1,4 @@
+import { recordAuthenticationSecrets } from '../../scripts/test-accounts/session.mjs'
 import { test as base, expect, register, app } from './fixtures'
 
 type DeviceGrant = { user_code: string; verification_uri_complete: string }
@@ -17,12 +18,15 @@ const test = base.extend<{ networkFailureGrant: DeviceGrant }>({
 
 test('a device grant is reviewed in the browser and exchanged for a daemon credential', { tag: '@smoke' }, async ({ page, request, networkFailureGrant }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 960 })
-  await register(page, '/settings?section=devices')
+  const { email } = await register(page, '/settings?section=computers', undefined, { onboarding: true })
   await page.getByRole('button', { name: '添加设备', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '添加设备', exact: true })
-  await expect(dialog).toContainText('npm install --global @aspectlylabs/mikka')
-  await expect(dialog).toContainText('mikka daemon login --server')
-  await expect(dialog).toContainText(new URL(page.url()).origin + app('/'))
+  const server = new URL(page.url()).origin + app('/')
+  await expect(dialog.locator('code')).toHaveText([
+    'npm install --global @aspectlylabs/mikka',
+    `mikka daemon login --server '${server}'`,
+    `mikka daemon --server '${server}'`,
+  ])
   await expect(dialog).not.toContainText('pnpm daemon')
   await expect(dialog.getByRole('textbox')).toHaveCount(0)
   await testInfo.attach('connect-device-light', { body: await page.screenshot(), contentType: 'image/png' })
@@ -42,9 +46,29 @@ test('a device grant is reviewed in the browser and exchanged for a daemon crede
   expect(grantResponse.status()).toBe(200)
   const grant = await grantResponse.json()
   expect(new URL(grant.verification_uri).pathname).toBe(app('/device'))
-  await page.goto(grant.verification_uri_complete)
-  await expect(page.getByRole('heading', { name: '连接这台电脑', exact: true })).toBeVisible()
-  await expect(page.getByText(grant.user_code, { exact: true })).toBeVisible()
+  const authorization = page.getByRole('region', { name: '连接这台电脑', exact: true })
+  const decisions: string[] = []
+  const reviews: (string | null)[] = []
+  page.on('request', req => {
+    const url = new URL(req.url())
+    if (url.pathname === app('/api/auth/device')) reviews.push(url.searchParams.get('user_code'))
+    if (url.pathname === app('/api/auth/device/approve') || url.pathname === app('/api/auth/device/deny'))
+      decisions.push(url.pathname)
+  })
+  // The review GET binds an unclaimed code. Opening a link must not claim it.
+  async function reviewLink(link: DeviceGrant) {
+    const count = reviews.length
+    expect(link.verification_uri_complete).toBe(server + '/device?user_code=' + encodeURIComponent(link.user_code))
+    await page.goto(link.verification_uri_complete)
+    await expect(authorization.getByRole('heading', { name: '连接这台电脑', exact: true })).toBeVisible()
+    await expect(authorization.getByText(email, { exact: true })).toBeVisible()
+    await expect(authorization.getByText(link.user_code, { exact: true })).toBeVisible()
+    const review = authorization.getByRole('button', { name: '核对设备', exact: true })
+    await expect(review).toBeVisible()
+    expect(reviews).toHaveLength(count)
+    await review.click()
+  }
+  await reviewLink(grant)
   // RFC 8628 §5.4: the page names the machine asking, and a code that came in the link is checked against the terminal first.
   await expect(page.locator('[data-slot="device-request"]')).toContainText('build-box · Linux · daemon 0.9.1')
   await expect(page.getByRole('button', { name: '允许', exact: true })).toBeDisabled()
@@ -61,10 +85,15 @@ test('a device grant is reviewed in the browser and exchanged for a daemon crede
   const approvalReleased = new Promise<void>(resolve => { releaseApproval = resolve })
   const approvalPath = '**/api/auth/device/approve'
   await page.route(approvalPath, async route => {
+    expect(route.request().method()).toBe('POST')
+    expect(route.request().postDataJSON()).toEqual({ userCode: grant.user_code })
     const actual = await route.fetch()
+    expect(actual.status()).toBe(200)
+    expect(await actual.json()).toEqual({ success: true })
     await approvalReleased
     await route.fulfill({ response: actual })
   })
+  expect(decisions).toEqual([])
   try {
     await page.getByRole('button', { name: '允许', exact: true }).click()
     await expect(page.getByRole('button', { name: '正在批准…', exact: true })).toBeDisabled()
@@ -74,29 +103,37 @@ test('a device grant is reviewed in the browser and exchanged for a daemon crede
   await page.unroute(approvalPath)
   await testInfo.attach('device-code-approved', { body: await page.screenshot(), contentType: 'image/png' })
 
-  const tokenResponse = await request.post(app('/api/auth/device/token'), {
-    data: { client_id: 'mikka-daemon', device_code: grant.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' },
+  const exchange = (device_code: string) => request.post(app('/api/auth/device/token'), {
+    data: { client_id: 'mikka-daemon', device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' },
   })
+  const tokenResponse = await exchange(grant.device_code)
   expect(tokenResponse.status()).toBe(200)
   const credential = await tokenResponse.json()
-  expect(credential.access_token).toMatch(/^orv_[A-Za-z0-9_-]{43}$/)
+  if (process.env.MIKKA_TEST_ENVIRONMENT_FILE) await recordAuthenticationSecrets([credential.access_token])
+  expect(credential.token_type).toBe('Bearer')
+  expect(/^orv_[A-Za-z0-9_-]{43}$/.test(credential.access_token)).toBe(true)
   expect(credential.scope).toBe('device')
   expect((await request.storageState()).cookies).toEqual([])
   const after = await (await page.request.get(app('/api/auth/get-session'))).json()
   expect(after.session.id).toBe(before.session.id)
-  const replay = await request.post(app('/api/auth/device/token'), {
-    data: { client_id: 'mikka-daemon', device_code: grant.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' },
-  })
+  const replay = await exchange(grant.device_code)
   expect(replay.status()).toBe(400)
+  expect((await replay.json()).error).toBe('invalid_grant')
 
   const denied = await (await request.post(app('/api/auth/device/code'), { data: { client_id: 'mikka-daemon' } })).json()
-  await page.goto(denied.verification_uri_complete)
+  await reviewLink(denied)
+  await expect(authorization.getByRole('checkbox')).not.toBeChecked()
+  await expect(authorization.getByRole('button', { name: '允许', exact: true })).toBeDisabled()
+  const denialResponse = page.waitForResponse('**/api/auth/device/deny')
   await page.getByRole('button', { name: '拒绝', exact: true }).click()
+  const refused = await denialResponse
+  expect(refused.status()).toBe(200)
+  expect(refused.request().postDataJSON()).toEqual({ userCode: denied.user_code })
+  expect(await refused.json()).toEqual({ success: true })
   await expect(page.getByRole('heading', { name: '已拒绝', exact: true })).toBeVisible()
   await testInfo.attach('device-code-denied', { body: await page.screenshot(), contentType: 'image/png' })
-  const denial = await request.post(app('/api/auth/device/token'), {
-    data: { client_id: 'mikka-daemon', device_code: denied.device_code, grant_type: 'urn:ietf:params:oauth:grant-type:device_code' },
-  })
+  const denial = await exchange(denied.device_code)
+  expect(denial.status()).toBe(400)
   expect((await denial.json()).error).toBe('access_denied')
 
   await page.goto(app('/device'))
@@ -106,7 +143,7 @@ test('a device grant is reviewed in the browser and exchanged for a daemon crede
   await testInfo.attach('device-code-entry-narrow', { body: await page.screenshot(), contentType: 'image/png' })
   await page.getByRole('textbox', { name: '终端验证码', exact: true }).fill('x')
   await page.getByRole('button', { name: '继续', exact: true }).click()
-  await expect(page.getByRole('region', { name: '连接这台电脑', exact: true }).getByRole('alert')).toHaveText('验证码无效或已过期')
+  await expect(authorization.getByRole('alert')).toHaveText('验证码无效或已过期')
   await testInfo.attach('device-code-invalid-narrow', { body: await page.screenshot(), contentType: 'image/png' })
   await page.getByRole('button', { name: '重新输入', exact: true }).click()
   await expect(page.getByRole('textbox', { name: '终端验证码', exact: true })).toHaveValue('')
@@ -120,8 +157,7 @@ test('a device grant is reviewed in the browser and exchanged for a daemon crede
     failedReviews += 1
     await route.abort('internetdisconnected')
   }, { times: 1 })
-  await page.goto(networkFailureGrant.verification_uri_complete)
-  const authorization = page.getByRole('region', { name: '连接这台电脑', exact: true })
+  await reviewLink(networkFailureGrant)
   await expect(authorization.getByRole('alert')).toHaveText('连接失败')
   const retry = authorization.getByRole('button', { name: '重试', exact: true })
   await expect(retry).toBeEnabled()
@@ -148,4 +184,6 @@ test('a device grant is reviewed in the browser and exchanged for a daemon crede
   await expect(page.locator('[data-slot="device-request"]')).toContainText('mac-mini · macOS')
   await expect(page.getByRole('checkbox')).toHaveCount(0)
   await expect(page.getByRole('button', { name: '允许', exact: true })).toBeEnabled()
+  expect(reviews).toEqual([grant.user_code, denied.user_code, networkFailureGrant.user_code, networkFailureGrant.user_code, typed.user_code])
+  expect(decisions).toEqual([app('/api/auth/device/approve'), app('/api/auth/device/deny')])
 })

@@ -108,7 +108,7 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   const initialStopReason = context.getStopReason()
   const error =
     event.error ??
-    (initialStopReason === "turn_ended"
+    (initialStopReason === "turn_ended" && assignment.issueId !== null
       ? "Session ended without a submission"
       : initialStopReason === "timeout"
         ? "No progress before the watchdog limit"
@@ -140,6 +140,7 @@ export async function verifyAndPublish(context: PublicationContext, event: ExitE
   const policy = runPolicy(assignment.policy)
   const { publisher } = context.deps
   if (
+    assignment.issueId !== null &&
     stopReason === "submitted" &&
     report.verify.status !== "failed" &&
     tree &&
@@ -220,7 +221,9 @@ export function finishRun(
   // A trusted daemon push can hand unverified work in for a draft PR.
   // Without that approved publication, the existing unverified stop stays.
   let state = runStateForStop(stopReason)
-  if (stopReason === "submitted" && report.verify.status !== "passed") {
+  if (entry?.assignment.issueId === null && stopReason === "turn_ended")
+    state = report.verify.status === "failed" ? "failed" : "succeeded"
+  if (entry?.assignment.issueId !== null && stopReason === "submitted" && report.verify.status !== "passed") {
     const failed = report.verify.status === "failed"
     if (!planning && !readOnlyTask) state = failed ? "failed" : report.publish?.pushed === true ? "succeeded" : "stopped"
     // A `plan` run writes no code, so a verify that did not run says
@@ -291,7 +294,7 @@ async function collectReport(
   }
   // A `plan` run writes no code: there is nothing for the issue's verify
   // command to check (ADR ORV-205).
-  if (stopReason !== "submitted" || assignment.kind === "plan" || isReadOnlyTask(assignment) || assignment.factoryExecuteKind === 'deliverable')
+  if (assignment.issueId === null || stopReason !== "submitted" || assignment.kind === "plan" || isReadOnlyTask(assignment) || assignment.factoryExecuteKind === 'deliverable')
     return {
       report: { ...report, filesChanged, verify: { status: "not_run" } },
     }

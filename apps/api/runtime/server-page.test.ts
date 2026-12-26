@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { serverPageResponse } from './server-page'
-import { serverDocumentKind, serverPageKind } from '../../../lib/server-pages'
+import { serverPageKind } from '../../../lib/server-pages'
 
 const html = '<!doctype html><html lang="zh-CN"><body><div id="root"></div><script src="/mikka/assets/app.js"></script></body></html>'
 const request = (path: string, init?: RequestInit) => new Request(`https://self.example${path}`, init)
@@ -34,7 +34,8 @@ test('the retired option cannot select an alternate workbench; cloud serves its 
 test('authentication documents keep their flows and server marker in both locales', async () => {
   for (const cookie of ['mikka-locale=zh-CN', 'mikka-locale=en']) for (const path of ['/sign-in?web=1&web_state=opaque', '/sign-up', '/device?user_code=TEST',
     '/forgot-password', '/reset-password?token=opaque', '/verify-email?token=opaque', '/oauth/consent', '/workspaces/new',
-    '/threads/shared/share-token-abc123', `/invite/${'a'.repeat(64)}`, `/organization-invite/${'b'.repeat(64)}`, '/acme-team']) {
+    '/settings?section=billing&workspace=6a3af5dc-6590-4723-a878-179c459a10a0&topup=success&session_id=cs_test',
+    '/a/shared-fixture', '/threads/shared/share-token-abc123', `/invite/${'a'.repeat(64)}`, `/organization-invite/${'b'.repeat(64)}`, '/acme-team']) {
     const response = await serverPageResponse(request(`/mikka${path}`, { headers: { cookie } }), html, async () => { throw new Error('AUTH_MUST_RETAIN_EXISTING_FORM') }, {})
     assert.equal(response.status, 200, path)
     assert.match(await response.text(), /data-mikka-server-page="authentication"/)
@@ -67,10 +68,10 @@ test('server pages preserve HEAD, refuse writes and never absorb machine endpoin
   const head = await serverPageResponse(request('/mikka', { method: 'HEAD' }), html, info, {})
   assert.equal(head.status, 200); assert.equal(await head.text(), '')
   assert.equal((await serverPageResponse(request('/mikka', { method: 'POST', body: '{}' }), html, info, {})).status, 405)
-  for (const path of ['/mikka/api/version', '/mikka/v1/live/socket', '/.well-known/workflow/v1/flow', '/mikka/%61pi/desktop/discovery']) {
+  for (const path of ['/mikka/api/version', '/mikka/api/desktop/return?state=fixture', '/mikka/api/rpc',
+    '/mikka/v1/devices', '/mikka/.well-known/oauth-authorization-server', '/mikka/v1/live/socket', '/.well-known/workflow/v1/flow', '/mikka/%61pi/desktop/discovery']) {
     assert.equal((await serverPageResponse(request(path), html, info, {})).status, 404)
   }
-  assert.equal(serverDocumentKind(), null, 'no document marker means no renderer restriction')
 })
 
 test('a browser gets the public status and client links from one read; machine clients keep JSON', async () => {

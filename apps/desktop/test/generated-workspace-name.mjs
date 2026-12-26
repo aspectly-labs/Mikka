@@ -16,7 +16,7 @@ const nameState = (name, expected) => ({ en: name === expected.en, zhCN: name ==
  * authenticated read after all native work has drained. No business SQL writes,
  * baseline changes, or credential access. Every check uses the pool fingerprint.
  */
-export async function captureGeneratedWorkspaceName(scope) {
+export async function captureGeneratedWorkspaceName(scope, { includePeerCoordinator = false } = {}) {
   requireTrue(scope?.pool instanceof TestAccountPool, 'WORKSPACE_NAME_SCOPE_REQUIRED')
   const lease = { ...scope.lease }
   const owners = [scope.owner?.userId, scope.peer?.userId]
@@ -24,9 +24,10 @@ export async function captureGeneratedWorkspaceName(scope) {
   const { defaultWorkspaceName } = await tsImport('../../../lib/workspace-name.ts', importOptions)
   const { encode, decode } = await tsImport('../../../lib/desktop-rpc/wire.ts', importOptions)
   const evidence = { captured: false, phase: 'capture', restored: false }
+  const readers = includePeerCoordinator ? ['owner', 'peer'] : ['owner']
   let original
 
-  async function snapshot(projectName) {
+  async function snapshot(projectNames = false) {
     await scope.assertActive()
     requireTrue(scope.lease.id === lease.id && scope.lease.generation === lease.generation, 'WORKSPACE_NAME_SCOPE_REQUIRED')
     return scope.pool.transaction(async client => {
@@ -34,44 +35,51 @@ export async function captureGeneratedWorkspaceName(scope) {
       const accounts = (await client.query('SELECT role,user_id,baseline FROM mikka_test_accounts.accounts WHERE pair_id=$1 ORDER BY role', [lease.pairId])).rows
       requireTrue(accounts.length === 2 && accounts[0].role === 'owner' && accounts[0].user_id === owners[0] && accounts[1].role === 'peer' && accounts[1].user_id === owners[1], 'WORKSPACE_NAME_SCOPE_REQUIRED')
       requireTrue(accounts.every(account => /^[a-f0-9]{64}$/.test(account.baseline)), 'WORKSPACE_NAME_SCOPE_REQUIRED')
-      if (original) requireTrue(accounts[0].baseline === original.ownerBaseline && accounts[1].baseline === original.peerBaseline, 'WORKSPACE_NAME_SCOPE_REQUIRED')
-      const owned = await Promise.all(owners.map(owner => scope.pool.ownedRows(client, owner)))
-      // Apply the pool's exact, immutable cleanup receipts to every digest,
-      // including the hypothetical name projection. Unregistered or modified
-      // events still prevent restoration; no audit history is deleted.
-      const receipts = await Promise.all(owners.map(owner => retainedAuditFingerprints(client, owner)))
-      const users = (owned[0].get('user') ?? []).filter(row => row.value.id === owners[0])
-      const personal = (owned[0].get('mikka_workspaces') ?? []).filter(row => row.value.userId === owners[0] && row.value.kind === 'personal')
-      requireTrue(users.length === 1 && personal.length === 1, 'WORKSPACE_NAME_SCOPE_REQUIRED')
-      const userName = users[0].value.name
-      requireTrue(typeof userName === 'string' && typeof personal[0].value.name === 'string', 'WORKSPACE_NAME_SCOPE_REQUIRED')
-      const workspace = personal[0].value
-      let projected
-      if (projectName !== undefined) {
-        requireTrue(workspace.id === original.id, 'WORKSPACE_NAME_CLEANUP_UNPROVEN')
-        const rows = (await client.query(
-          'SELECT jsonb_set(to_jsonb(w), \'{name}\', to_jsonb($2::text), false)::text AS data FROM public.mikka_workspaces w WHERE id=$1 AND "userId"=$3 AND kind=\'personal\'',
-          [original.id, projectName, owners[0]],
-        )).rows
-        requireTrue(rows.length === 1 && typeof rows[0].data === 'string')
-        requireTrue(isDeepStrictEqual(JSON.parse(rows[0].data), { ...workspace, name: projectName }))
-        projected = fingerprintOwnedRows(owned[0], receipts[0], { id: original.id, text: rows[0].data })
+      const states = {}
+      for (const { role, user_id: userId, baseline } of accounts) {
+        const initial = original?.[role]
+        requireTrue(scope[role].userId === userId && (!initial || initial.baseline === baseline), 'WORKSPACE_NAME_SCOPE_REQUIRED')
+        const owned = await scope.pool.ownedRows(client, userId)
+        // Use only this account's immutable receipts for both real and projected hashes.
+        const receipts = await retainedAuditFingerprints(client, userId)
+        const state = { baseline, matches: fingerprintOwnedRows(owned, receipts) === baseline }
+        states[role] = state
+        if (!readers.includes(role)) continue
+        const users = (owned.get('user') ?? []).filter(row => row.value.id === userId)
+        const personal = (owned.get('mikka_workspaces') ?? []).filter(row => row.value.userId === userId && row.value.kind === 'personal')
+        requireTrue(users.length === 1 && personal.length === 1, 'WORKSPACE_NAME_SCOPE_REQUIRED')
+        const workspace = personal[0].value
+        const userName = users[0].value.name
+        requireTrue(typeof userName === 'string' && typeof workspace.name === 'string', 'WORKSPACE_NAME_SCOPE_REQUIRED')
+        Object.assign(state, { id: workspace.id, name: workspace.name, userName })
+        if (projectNames && !state.matches) {
+          requireTrue(state.id === initial.id)
+          const rows = (await client.query(
+            'SELECT jsonb_set(to_jsonb(w), \'{name}\', to_jsonb($2::text), false)::text AS data FROM public.mikka_workspaces w WHERE id=$1 AND "userId"=$3 AND kind=\'personal\'',
+            [initial.id, initial.name, userId],
+          )).rows
+          requireTrue(rows.length === 1 && typeof rows[0].data === 'string')
+          requireTrue(isDeepStrictEqual(JSON.parse(rows[0].data), { ...workspace, name: initial.name }))
+          state.projected = fingerprintOwnedRows(owned, receipts, { id: initial.id, text: rows[0].data })
+        }
       }
       await scope.pool.current(client, lease, { readOnly: true, requireUnexpired: true })
-      return { userName, workspace, ownerHash: fingerprintOwnedRows(owned[0], receipts[0]), peerHash: fingerprintOwnedRows(owned[1], receipts[1]), ownerBaseline: accounts[0].baseline, peerBaseline: accounts[1].baseline, projected }
+      return states
     }, { readOnly: true })
   }
 
-  const first = await snapshot()
-  const expected = {
-    en: defaultWorkspaceName('en', first.userName).slice(0, 120),
-    'zh-CN': defaultWorkspaceName('zh-CN', first.userName).slice(0, 120),
+  original = await snapshot()
+  for (const role of readers) {
+    const state = original[role]
+    state.expected = {
+      en: defaultWorkspaceName('en', state.userName).slice(0, 120),
+      'zh-CN': defaultWorkspaceName('zh-CN', state.userName).slice(0, 120),
+    }
+    state.locale = ['en', 'zh-CN'].find(value => state.name === state.expected[value])
   }
-  original = { id: first.workspace.id, name: first.workspace.name, userName: first.userName, ownerBaseline: first.ownerBaseline, peerBaseline: first.peerBaseline }
-  const locale = ['en', 'zh-CN'].find(value => original.name === expected[value])
   evidence.captured = true
-  evidence.initialName = nameState(original.name, expected)
-  evidence.initialOwnerMatchesSealedBaseline = first.ownerHash === first.ownerBaseline
+  evidence.initialName = nameState(original.owner.name, original.owner.expected)
+  evidence.initialOwnerMatchesSealedBaseline = original.owner.matches
 
   return {
     read() { return structuredClone(evidence) },
@@ -83,44 +91,56 @@ export async function captureGeneratedWorkspaceName(scope) {
       await scope.assertActive()
       await scope.pool.revokeSessions(scope.lease)
       evidence.phase = 'preflight'
-      const current = await snapshot(original.name)
-      evidence.beforeName = nameState(current.workspace.name, expected)
-      evidence.peerMatchesSealedBaseline = current.peerHash === current.peerBaseline
-      requireTrue(evidence.peerMatchesSealedBaseline)
-      if (current.ownerHash === current.ownerBaseline) {
-        requireTrue(current.workspace.id === original.id && current.workspace.name === original.name && current.userName === original.userName)
-        evidence.afterName = nameState(current.workspace.name, expected)
-        evidence.ownerMatchesSealedBaseline = true
-        evidence.phase = 'unchanged'
-        return structuredClone(evidence)
+      const current = await snapshot(true)
+      evidence.beforeName = nameState(current.owner.name, original.owner.expected)
+      evidence.peerMatchesSealedBaseline = current.peer.matches
+      if (!includePeerCoordinator) requireTrue(current.peer.matches)
+      // Prove both footprints before reauthenticating either account.
+      const changed = []
+      for (const role of readers) {
+        const before = current[role], initial = original[role]
+        requireTrue(before.id === initial.id && before.userName === initial.userName)
+        if (before.matches) {
+          requireTrue(before.name === initial.name)
+          continue
+        }
+        requireTrue(initial.locale && before.name !== initial.name && Object.values(initial.expected).includes(before.name))
+        requireTrue(before.projected === initial.baseline)
+        requireTrue(typeof scope[role].reauthenticate === 'function', 'WORKSPACE_NAME_REAUTH_REQUIRED')
+        changed.push(role)
       }
-      requireTrue(locale && current.workspace.id === original.id && current.userName === original.userName)
-      requireTrue(current.workspace.name !== original.name && Object.values(expected).includes(current.workspace.name))
-      requireTrue(current.projected === current.ownerBaseline)
-      evidence.onlyGeneratedNameDifference = true
-      requireTrue(typeof scope.owner.reauthenticate === 'function', 'WORKSPACE_NAME_REAUTH_REQUIRED')
-      evidence.phase = 'reauthenticate'
-      await scope.owner.reauthenticate()
-      evidence.phase = 'restore'
-      const response = await scope.owner.request('/api/rpc', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1', 'x-mikka-locale': locale },
-        body: JSON.stringify({ version: 1, action: 'workspace-settings.getWorkspaceGeneral', args: encode([original.id]) }),
-      })
-      const body = await response.json()
-      requireTrue(response.status === 200 && body?.version === 1 && body?.ok === true, 'WORKSPACE_NAME_RESTORE_FAILED')
-      const value = decode(body.result)
-      requireTrue(value && !value.error && value.id === original.id && value.name === original.name && value.personal === true && value.canEdit === true, 'WORKSPACE_NAME_RESTORE_FAILED')
-      evidence.restored = true
-      evidence.phase = 'restored-auth-cleanup'
-      await scope.pool.revokeSessions(scope.lease)
+      if (changed.length) evidence.onlyGeneratedNameDifference = true
+      for (const role of changed) {
+        const account = scope[role], initial = original[role]
+        evidence.phase = 'reauthenticate'
+        await account.reauthenticate()
+        evidence.phase = 'restore'
+        const response = await account.request('/api/rpc', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1', 'x-mikka-locale': initial.locale },
+          body: JSON.stringify({ version: 1, action: 'workspace-settings.getWorkspaceGeneral', args: encode([initial.id]) }),
+        })
+        const body = await response.json()
+        requireTrue(response.status === 200 && body?.version === 1 && body?.ok === true, 'WORKSPACE_NAME_RESTORE_FAILED')
+        const value = decode(body.result)
+        requireTrue(value && !value.error && value.id === initial.id && value.name === initial.name && value.personal === true && value.canEdit === true, 'WORKSPACE_NAME_RESTORE_FAILED')
+      }
+      if (changed.length) {
+        evidence.phase = 'restored-auth-cleanup'
+        await scope.pool.revokeSessions(scope.lease)
+      }
       evidence.phase = 'verify'
-      const after = await snapshot()
-      evidence.afterName = nameState(after.workspace.name, expected)
-      evidence.ownerMatchesSealedBaseline = after.ownerHash === after.ownerBaseline
-      evidence.peerMatchesSealedBaseline = after.peerHash === after.peerBaseline
-      requireTrue(after.workspace.id === original.id && after.workspace.name === original.name && after.userName === original.userName && evidence.ownerMatchesSealedBaseline && evidence.peerMatchesSealedBaseline, 'WORKSPACE_NAME_RESTORE_FAILED')
-      evidence.phase = 'restored'
+      const after = changed.length ? await snapshot() : current
+      evidence.afterName = nameState(after.owner.name, original.owner.expected)
+      evidence.ownerMatchesSealedBaseline = after.owner.matches
+      evidence.peerMatchesSealedBaseline = after.peer.matches
+      requireTrue(after.owner.matches && after.peer.matches, 'WORKSPACE_NAME_RESTORE_FAILED')
+      for (const role of readers) {
+        const final = after[role], initial = original[role]
+        requireTrue(final.id === initial.id && final.name === initial.name && final.userName === initial.userName, 'WORKSPACE_NAME_RESTORE_FAILED')
+      }
+      evidence.restored = changed.length > 0
+      evidence.phase = evidence.restored ? 'restored' : 'unchanged'
       return structuredClone(evidence)
     },
   }

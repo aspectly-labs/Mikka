@@ -8,13 +8,28 @@ const bearer = `Bearer ${'s'.repeat(40)}`
 const request = (path: string, options: RequestInit = {}) => new Request(`https://self.test/mikka${path}`, { ...options, headers: { origin, ...options.headers } })
 test('CORS preflight has exact origin/header allowlists and never enables cookie credentials', async () => {
   const prepare = createWebTransport({ env: {}, authenticate: async () => { throw new Error('preflight cannot authenticate') }, scope: (_, work) => work() })
-  const result = await prepare(request('/api/desktop/rpc', { method: 'OPTIONS', headers: { 'access-control-request-method': 'POST', 'access-control-request-headers': 'authorization,content-type,x-mikka-desktop-protocol' } }), '/api/desktop/rpc')
+  const preflight = (path: string, method: string, header: string) => prepare(request(path, { method: 'OPTIONS', headers: {
+    'access-control-request-method': method, 'access-control-request-headers': 'authorization,content-type,' + header,
+  } }), path)
+  const result = await preflight('/api/desktop/rpc', 'POST', 'x-mikka-desktop-protocol,x-mikka-api-version,Idempotency-Key')
   assert.ok(result instanceof Response)
   assert.equal(result.status, 204)
   assert.equal(result.headers.get('access-control-allow-origin'), origin)
   assert.equal(result.headers.has('access-control-allow-credentials'), false)
-  const refused = await prepare(request('/api/desktop/rpc', { method: 'OPTIONS', headers: { 'access-control-request-method': 'POST', 'access-control-request-headers': 'x-mikka-session-cache' } }), '/api/desktop/rpc')
-  assert.ok(refused instanceof Response); assert.equal(refused.status, 403)
+  assert.ok(result.headers.get('access-control-allow-headers')?.split(', ').includes('idempotency-key'))
+  for (const [path, method, header, status] of [
+    ['/api/settings/personal', 'PATCH', 'idempotency-key', 204],
+    ['/api/skills', 'DELETE', 'idempotency-key', 204],
+    ['/api/skills', 'GET', 'idempotency-key', 403],
+    ['/api/web/exchange', 'POST', 'idempotency-key', 403],
+    ['/api/desktop/rpc', 'POST', 'x-mikka-session-cache', 403],
+    ['/api/desktop/rpc', 'POST', 'x-mikka-rpc', 403],
+    ['/api/desktop/rpc', 'POST', 'x-request-id', 403],
+  ] as const) {
+    const response = await preflight(path, method, header)
+    assert.ok(response instanceof Response)
+    assert.equal(response.status, status, method + ' ' + path + ' ' + header)
+  }
   assert.equal(await prepare(request('/api/desktop/rpc', { headers: { origin: 'https://evil.test' } }), '/api/desktop/rpc'), null)
 })
 

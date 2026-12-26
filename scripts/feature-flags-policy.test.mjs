@@ -192,7 +192,7 @@ test('SDK flag reads outside their wrappers and `as FlagKey` casts fail', () => 
   ]
   const problems = flagBypassProblems({ files })
   assert.deepEqual(problems.map(problem => problem.split(':').slice(0, 2).join(':')),
-    ['lib/sneaky.ts:1', 'lib/all.ts:1', 'lib/listen.ts:1', '.hosted-ui/web/hooks/sdk.tsx:1', 'lib/cast.ts:1'])
+    ['lib/analytics/posthog.ts:1', 'lib/sneaky.ts:1', 'lib/all.ts:1', 'lib/listen.ts:1', '.hosted-ui/web/hooks/sdk.tsx:1', 'lib/cast.ts:1'])
   assert.match(problems.at(-1), /as FlagKey/)
   assert.deepEqual(flagBypassProblems(), [], 'shipped code has no bypass')
 })

@@ -360,7 +360,7 @@ export async function readRun(
 }
 
 /** Asks the daemon to stop the run; it repeats until the run has ended. */
-export async function requestRunStop(userId: string, runId: string): Promise<{ stoppedRunIds: string[] }> {
+export async function requestRunStop(userId: string, runId: string, scope: 'chain' | 'exact' = 'chain'): Promise<{ stoppedRunIds: string[] }> {
   const parsed = z.uuid().safeParse(runId)
   if (!parsed.success) throw new ActionFailureError('runNotFound')
   const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId, botId: agentRuns.botId, issueId: agentRuns.issueId }).from(agentRuns)
@@ -371,9 +371,12 @@ export async function requestRunStop(userId: string, runId: string): Promise<{ s
   // (question continuations and retryOf reruns, same owner + issue only; lib/threads/read.ts).
   const target = await resolveStopTargets(pool, userId, parsed.data)
   if (target.kind === 'notFound') throw new ActionFailureError('runNotFound')
+  // A successor may have started since the caller resolved the Thread.
+  // Pin the write to the observed execution even if that race happens again.
+  if (scope === 'exact' && target.latestRunId !== parsed.data) throw new ActionFailureError('threadReplaced')
   if (target.kind === 'chainEnded') throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
   const stoppedRunIds: string[] = []
-  for (const id of target.runIds) {
+  for (const id of scope === 'exact' ? [parsed.data] : target.runIds) {
     try {
       if (await stopOwnedRun(db, userId, id, true)) await afterRunEnded(userId, id)
       else {

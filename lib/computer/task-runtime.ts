@@ -1,6 +1,6 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { botWorkspacePath } from './bot-workspace'
 import { recordBotRuntime } from './bot-runtime'
@@ -8,11 +8,11 @@ import { recordBotRuntime } from './bot-runtime'
 /** Declare the Bot's task identities without allocating or contacting a parent
  * VM. Official task templates supply their own harnesses; these rows are not
  * a claim that a parent worker is online or has installed either harness. */
-export async function ensureBotTaskRuntime(pool: Pool, actor: { userId: string; workspaceId: string }, botId: string) {
+export async function ensureBotTaskRuntime(pool: Pool, actor: { userId: string; workspaceId: string }, botId: string, existing?: PoolClient) {
   z.uuid().parse(botId)
-  const client = await pool.connect()
+  const client = existing ?? await pool.connect()
   try {
-    await client.query('BEGIN')
+    if (!existing) await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`bot-runtime:${botId}`])
     const bot = await client.query(`SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3
       AND "archivedAt" IS NULL FOR SHARE`, [botId, actor.userId, actor.workspaceId])
@@ -48,7 +48,7 @@ export async function ensureBotTaskRuntime(pool: Pool, actor: { userId: string; 
     }
     const rows = await recordBotRuntime(client, actor, botId, deviceId, botWorkspacePath(botId),
       [{ harness: 'claude_code' }, { harness: 'codex' }])
-    await client.query('COMMIT')
+    if (!existing) await client.query('COMMIT')
     return rows
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  } catch (error) { if (!existing) await client.query('ROLLBACK'); throw error } finally { if (!existing) client.release() }
 }

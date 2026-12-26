@@ -1,6 +1,6 @@
 import 'server-only'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { and, asc, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
@@ -25,6 +25,14 @@ const readerOrganization = alias(organizationWorkspaces, 'o')
 type Reader = string | { id: string; [tokenWorkspace]?: string; [enterprisePrincipal]?: EnterprisePrincipal }
 export type WorkspaceTransaction = Parameters<Parameters<typeof workspaceDb.transaction>[0]>[0]
 export type TaskWorkspace = { id: string; kind: 'personal' | 'team' }
+
+/** Callers supply distinct IDs. Membership is unique per workspace and user. */
+export async function allActiveMembers(membership: Pick<WorkspaceTransaction, '$count'>, workspaceId: string, ids: string[]) {
+  if (!ids.length) return true
+  const members = await membership.$count(workspaceMembers,
+    and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.status, 'active'), inArray(workspaceMembers.userId, ids)))
+  return members === ids.length
+}
 
 type HeldTaskWorkspace = {
   reader: Reader;

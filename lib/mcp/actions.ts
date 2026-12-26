@@ -19,9 +19,9 @@ import { forgetNotes, rememberNote } from '@/lib/coordinator/context'
 import { editMemory } from '@/lib/coordinator/store'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
 import { db } from '@/lib/db'
-import { agentRuns, agents, coordinatorSessions, devices, issueMembers, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
+import { agentRuns, agents, coordinatorSessions, devices, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
 import { deviceIsOnline } from '@/lib/device-presence'
-import { readIssueMetadata } from '@/lib/issue-metadata'
+import { issueWithMetadata, readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { getIssue, saveIssue } from '@/app/actions/issues'
 import { updateIssueMetadata, type IssueMetadataPatch } from '@/app/actions/issue-metadata'
@@ -195,15 +195,15 @@ export async function searchIssues(userId: string, input: { query: string; statu
   if (!taskReaderScope(userId).workspaceId) throw new ActionFailureError('workspaceAccessDenied')
   const pattern = `%${input.query.replace(/[\\%_]/g, char => `\\${char}`)}%`
   const rows = await db.selectDistinct({ id: issues.id, title: issues.title, status: issues.status, priority: issues.priority, content: issueAttrsContent, updatedAt: issues.updatedAt })
-    .from(issues).leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
+    .from(issues)
     .where(and(
       (await issueVisibility(userId)).predicate,
       or(sql`${issues.title} ilike ${pattern}`, sql`${issues.content}::text ilike ${pattern}`),
       input.status ? eq(issues.status, input.status) : undefined,
     ))
     .orderBy(desc(issues.updatedAt)).limit(50)
-  return rows.filter(row => !readIssueMetadata(row.content).deletedAt).slice(0, 25).map(({ content, updatedAt, ...row }) => ({
-    ...row, number: readIssueMetadata(content).number ?? null, updatedAt: updatedAt.toISOString(),
+  return rows.map(issueWithMetadata).filter(row => !row.metadata.deletedAt).slice(0, 25).map(({ content: _content, metadata, updatedAt, ...row }) => ({
+    ...row, number: metadata.number ?? null, updatedAt: updatedAt.toISOString(),
   }))
 }
 

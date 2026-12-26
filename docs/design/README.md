@@ -56,7 +56,7 @@ Web and Electron are active this phase. See the [iOS development pause](mobile.m
 | Words | `docs/design/glossary.md` | Whoever changes the model, in the same PR |
 | Backend, product and process decisions | `docs/design/decisions/`, one file each (`decisions.md` is frozen) | Whoever hears the decision, the same day |
 | UI rules, design system, components, copy, brand, UI decisions | `mikka-hosted-ui/docs/design/` | Frontend threads, after Alex decides |
-| Enforced UI rules that run here | `scripts/lint-ui.mjs`, `scripts/*-policy.mjs`, `ui-policy.json` | Frontend threads |
+| Enforced UI rules that run here | `scripts/lint-ui.mjs`, `scripts/*-policy.mjs`, `scripts/no-public-ui.test.mjs` | Frontend threads |
 | UI copy | `messages/zh-CN.json`, `messages/en.json` | The thread that writes the UI |
 | Feature specs | `docs/design/<feature>.md` | The feature's thread |
 | Review and done | `docs/review-checklist.md` | Any thread; Alex decides changes to the definition of done |

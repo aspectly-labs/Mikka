@@ -1,12 +1,5 @@
-// One switch for every public test that needs the official UI checkout (mikka-hosted-ui, mounted at
-// MIKKA_UI_OVERLAY_DIR or .hosted-ui). Without the checkout such a test skips: a public or fork build has no
-// interface to read. The CI lane that mounts the checkout sets MIKKA_REQUIRE_OFFICIAL_UI=1, and then a missing
-// checkout is an error instead of a skip, so a suite that silently skipped cannot report green.
-// Every test that reads the checkout skips through officialUiSkip: the shared `needsOfficialUi`
-// (scripts/official-ui-tree.mjs, apps/desktop/scripts/official-ui.mjs, apps/frontend/scripts/application-test-build.mjs),
-// the UI API route contract (scripts/ui-api-routes.test.mjs, also `test:desktop-release-guard`) and the tests that read
-// one .hosted-ui file directly. scripts/official-ui-requirement.test.mjs fails on a test that skips on its own.
-
+// Public builds can run without Mikka-frontend. Paired CI sets MIKKA_REQUIRE_OFFICIAL_UI=1
+// so a missing checkout fails every suite that needs the application.
 export const REQUIRE_OFFICIAL_UI = 'MIKKA_REQUIRE_OFFICIAL_UI'
 
 /** Whether the environment requires the checkout. Unset, empty or `0` is off, `1` is on; anything else is a typo
@@ -27,5 +20,5 @@ export function officialUiSkip(present, where, env = process.env) {
   if (required) {
     throw new Error(`OFFICIAL_UI_REQUIRED: ${REQUIRE_OFFICIAL_UI}=1 but the official UI checkout (${where}) is missing`)
   }
-  return `needs the official UI checkout (${where}); mikka-hosted-ui CI runs it`
+  return `needs the official UI checkout (${where})`
 }
