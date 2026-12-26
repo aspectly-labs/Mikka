@@ -82,16 +82,7 @@ export async function botDispatchDefaults(query: Query, botId: string): Promise<
 }
 
 /** The Bot Profile's settings, for its owner. */
-export interface OwnedBotSettings {
-  alias: string | null
-  environmentId: string | null
-  crewTarget: TaskDestination | null
-  defaultAgent: 'claude_code' | 'codex' | null
-  defaultProfileId: string | null
-  runsOn: BotRunsOn | null
-  instructions?: string
-  effort: import('@/lib/model-routing').ModelRoutingEffort | null
-}
+export type OwnedBotSettings = ReturnType<typeof projectOwnedBotSettings>
 
 /** Null for a Bot that is not the owner's here. */
 export async function readOwnedBotSettings(query: Query, owner: BotOwnerScope, botId: string): Promise<OwnedBotSettings | null> {
