@@ -85,6 +85,25 @@ after(async () => {
   await Promise.all([pool.end(), workspacePool.end()])
 })
 
+dbTest('personal settings project only the signed-in composer key, even without any registered settings', async () => {
+  const path = `personal?workspaceId=${workspaceId}`
+  const read = async () => (await (await personal.GET(request(path))).json()).values.sendKey
+  as(owner)
+  assert.deepEqual(await read(), { value: 'enter', source: 'default' })
+  const { savePreferences } = await import('@/lib/preferences')
+  await savePreferences(owner, { sendKey: 'modEnter' })
+  const saved = { value: 'modEnter', source: 'personal' }
+  assert.deepEqual(await read(), saved)
+  const workspaceOnly = await (await workspace.GET(request(`workspace/${workspaceId}`), context())).json()
+  assert.equal(Object.hasOwn(workspaceOnly.values, 'sendKey'), false)
+  assert.equal((await personal.PATCH(request(path, 'PATCH', patch({ sendKey: 'enter' })))).status, 400)
+  assert.deepEqual((await (await personal.PATCH(request(path, 'PATCH', patch({ chatFont: 'sans' })))).json()).values.sendKey, saved)
+  const reset = await personalReset.POST(request(`personal/reset?workspaceId=${workspaceId}`, 'POST', { group: 'appearance' }))
+  assert.deepEqual((await reset.json()).values.sendKey, saved)
+  as(member)
+  assert.deepEqual(await read(), { value: 'enter', source: 'default' })
+})
+
 dbTest('every settings route rejects unauthenticated readers and writers', async () => {
   as(null)
   const responses = [
