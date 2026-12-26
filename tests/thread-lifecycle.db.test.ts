@@ -424,7 +424,7 @@ test('queued /compact preserves replay across jsonb key order, blocks Send Now w
     rootId, deviceId, repoId, JSON.stringify({ harness: 'claude_code', model: 'claude-sonnet-4-6' }),
   ])
 
-  const { readRunChain } = await import('../lib/run-chain.js')
+  const { readRunChain } = await import('../lib/threads/read.js')
   const { queueThreadReply, readQueuedReplyReceipt, threadDeliveryView, deliverQueuedThreadReply, editQueuedThreadReply } = await import('../lib/thread-delivery-queue.js')
   const chain = await readRunChain(pool, owner.id, rootId)
   assert.ok(chain)
@@ -467,6 +467,8 @@ test('queued /compact preserves replay across jsonb key order, blocks Send Now w
   const viewAfter = await threadDeliveryView(pool, owner.id, chain.rootRunId, chain.latestRunId)
   assert.equal(viewAfter.queued[0]!.text, 'Summarize open questions')
   assert.equal(viewAfter.queued[0]!.canSendNow, true)
+  assert.deepEqual(await readQueuedReplyReceipt(pool, owner.id, chain, '/compact Keep API decisions', reqId, rootId, reordered), receipt)
+  await assert.rejects(readQueuedReplyReceipt(pool, owner.id, chain, 'Summarize open questions', reqId, rootId), { code: 'submissionConflict' })
 
   // Editing a reply queued with Send as text (`client_composed`) preserves literal delivery even if text starts with `/compact`.
   const literalReqId = randomUUID()
@@ -523,7 +525,7 @@ test('enrichSideNoteEvents resolves pending, answered (lastReply & chunk fallbac
 
 test('forkNote resolves web-submitted user messages by submissionId and cuts off multi-attempt chains accurately', async () => {
   const { forkNote } = await import('@/lib/thread-fork-context')
-  const { readRunChain } = await import('@/lib/run-chain')
+  const { readRunChain } = await import('@/lib/threads/read')
   const { workspace, agentId, issueId, rootId: run1 } = await fixture()
   const msg1Id = randomUUID()
   const req1Id = randomUUID()
@@ -636,7 +638,7 @@ test('deviceWork correlates run_messages to owner coordinator_events without dro
   const side = await spawnThread(owner, rootId, { relation: 'side', question: 'Which port?' })
   assert.ok(side)
   kept.push(side.id)
-  const { listIssueRunChains } = await import('@/lib/run-chain')
+  const { listIssueRunChains } = await import('@/lib/threads/read')
   const chains = await listIssueRunChains(pool, issueId, [owner.id], 20)
   assert.deepEqual(chains.map(c => c.rootRunId), [rootId], 'listIssueRunChains must exclude side threads from task conversation roots')
 })

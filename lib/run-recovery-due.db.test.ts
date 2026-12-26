@@ -15,7 +15,7 @@ const valid = isE2eTarget(target) && target === process.env.MIKKA_DATABASE_URL &
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Run recovery tests require matching isolated loopback _e2e URLs')
 
 const TABLES = ['agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage', 'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns',
-  'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events', 'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'thread_queued_messages']
+  'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events', 'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'thread_queued_messages', 'computer_run_bindings']
 
 test('run-recovery due times match what each sweep selects', { skip: !valid }, async t => {
   const schema = `run_recovery_due_${randomUUID().replaceAll('-', '')}`

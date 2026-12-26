@@ -76,7 +76,7 @@ export interface SessionOptions {
   credential?: RunCredential
   /** Trusted server-issued delivery binding, never model-selected. */
   /** The run owner's own GitHub credential for git and gh; `branch` is the task branch a delivering run pushes. */
-  github?: { endpoint: string; repository: string; branch?: string; subscribePr?: boolean; draft?: boolean; runToken?: string; issueId: string; token?: string; expiresAt?: string | null }
+  github?: { endpoint: string; repository: string; branch?: string; subscribePr?: boolean; draft?: boolean; runToken?: string; issueId: string | null; token?: string; expiresAt?: string | null }
   /** Host-prepared native gh config; credentials renew in the background. */
   githubEnvironment?: Record<string, string>
   /** Trusted cloud runner: use the task machine's ordinary HOME and environment. */
@@ -105,6 +105,7 @@ export interface SessionOptions {
    * is told to write a spec instead of code (ADR ORV-205).
    */
   kind?: RunKind
+  standaloneThread?: boolean
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   verifyCommand?: string
   /** The run's worktree; the CLI child runs here. */

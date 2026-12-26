@@ -156,10 +156,9 @@ export async function getWorkspaceReader() {
   return { id: session.user.id, [tokenWorkspace]: context.workspace.id, [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id } }
 }
 
-export async function linkedThread(ownerId: string, workspaceId: string, runId: string) {
+export async function linkedThread(ownerId: string, workspaceId: string, threadId: string) {
   const { readOwnedThread } = await import('@/lib/thread-lifecycle-owner')
-  const chain = await readOwnedThread(pool, { ownerId, workspaceId, runId })
-  return chain?.threadId === runId.toLowerCase() ? chain : null
+  return readOwnedThread(pool, { ownerId, workspaceId, threadId })
 }
 
 export async function withOwnWorkspaceRun<T>(runId: string, work: (userId: string, target: string) => Promise<T>): Promise<T> {

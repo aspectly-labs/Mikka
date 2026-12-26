@@ -1,4 +1,5 @@
 import 'server-only'
+import { isCloudEdition } from '@/lib/edition'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { connectForCommitEffects } from '../db/commit-effects'
@@ -18,7 +19,7 @@ import {
   type threadMachineProvider,
 } from './thread-machines'
 
-type ThreadSnapshotRow = {
+export type ThreadSnapshotRow = {
   sandboxId: string; epoch: number; issueId: string | null
   snapshotState: string; snapshotOperationId: string | null; filesystemSnapshotId: string | null
 }
@@ -40,8 +41,10 @@ async function tryDeleteSnapshot(ownerId: string, snapshotId: string): Promise<b
  */
 export async function replaceGoneSandbox(query: Pick<Pool, 'query'>, runId: string, template: string, leaseId?: string) {
   const replaced = (await query.query<ThreadMachineRecord>(`UPDATE thread_machines SET "sandboxId"=NULL,"operationId"=$2,"snapshotId"=$4,"templateKind"=$5,state='starting',"restoreStartedAt"=NULL,
-      "environmentSnapshotId"=NULL,${COMPUTE_SECONDS_SQL}
-    WHERE "runId"=$1 AND state<>'ended' AND ($3::uuid IS NULL OR "workerLeaseId"=$3) RETURNING *`, [runId, randomUUID(), leaseId ?? null, template, cloudTemplateOrigin(template)?.kind ?? null])).rows[0]
+      "environmentSnapshotId"=NULL,
+      lifecycle=(lifecycle-'creationProof'-'creationMissingAt')||CASE WHEN $6::boolean THEN '{"creationProof":"lease_v1"}'::jsonb ELSE '{}'::jsonb END,
+      ${COMPUTE_SECONDS_SQL}
+    WHERE "runId"=$1 AND state<>'ended' AND ($3::uuid IS NULL OR "workerLeaseId"=$3) RETURNING *`, [runId, randomUUID(), leaseId ?? null, template, cloudTemplateOrigin(template)?.kind ?? null, isCloudEdition()])).rows[0]
   if (replaced) taskActivityChanged(query, runId)
   return replaced
 }
@@ -209,10 +212,11 @@ export async function restoreThreadMachineFromSnapshot(
     if (!eligible) { await client.query('COMMIT'); return null }
     transition = (await client.query<ThreadMachineRecord & { filesystemSnapshotId: string }>(`UPDATE thread_machines SET state='restore',epoch=epoch+1,"sandboxId"=NULL,"operationId"=$4,
         "workerLeaseId"=$5,"workerLeaseUntil"=now()+interval '15 minutes',"restoreStartedAt"=now(),"lifecycleAt"=now()+interval '2 minutes',${COMPUTE_SECONDS_SQL},
-        lifecycle=(lifecycle-'pausedAt')||jsonb_build_object('phase','restore_requested','owner','run-recovery','failures',0)
+        lifecycle=(lifecycle-'pausedAt'-'creationProof'-'creationMissingAt')||jsonb_build_object('phase','restore_requested','owner','run-recovery','failures',0)
+          ||CASE WHEN $8::boolean THEN '{"creationProof":"lease_v1"}'::jsonb ELSE '{}'::jsonb END
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "workerLeaseId"=$5 AND state<>'ended'
         AND "sandboxId" IS NOT DISTINCT FROM $6::text AND "snapshotState"='ready' AND "filesystemSnapshotId"=$7
-      RETURNING *`, [runId, actor.userId, actor.workspaceId, randomUUID(), leaseId, expected.sandboxId, machine.filesystemSnapshotId])).rows[0]
+      RETURNING *`, [runId, actor.userId, actor.workspaceId, randomUUID(), leaseId, expected.sandboxId, machine.filesystemSnapshotId, isCloudEdition()])).rows[0]
     await client.query('COMMIT')
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
   if (!transition) return null

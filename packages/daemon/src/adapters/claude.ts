@@ -564,6 +564,7 @@ function claudePrewarmOptionsKey(options: SessionOptions) {
   const { cwd, env, credential, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
     kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume } = options
   return JSON.stringify({ cwd, env, credential, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
+    standaloneThread: options.standaloneThread,
     kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume,
     mailbox: options.mailbox?.tools })
 }
@@ -723,6 +724,7 @@ export class ClaudeAdapter implements AgentAdapter {
       mailboxEnabled: Boolean(options.mailbox),
       harness: "claude_code",
       kind: options.kind,
+      standaloneThread: options.standaloneThread,
       factoryCheck: options.factoryCheck,
       verifyCommand: options.verifyCommand,
       worktree: options.cwd,

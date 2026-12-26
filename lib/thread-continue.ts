@@ -8,7 +8,7 @@ import type { TaskThreadRun } from '@/lib/thread-dispatch'
 import { ActionFailureError } from '@/lib/action-error'
 import { ACTION_ERROR_CODES, type ActionErrorCode } from '@/lib/action-result'
 import { addRunMessage, type AccountPeerMessageAdmission } from '@/lib/agent-runs'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain } from '@/lib/threads/read'
 import { linkReplyVersionResult } from '@/lib/thread-reply-versions'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
@@ -84,7 +84,10 @@ export async function sendThreadMessage(
     const receipt = await readQueuedReplyReceipt(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
     if (receipt) return receipt
     assertPlanSelection(planSelection)
-    if (active && !planSelection?.enabled) return queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
+    if (active && !planSelection?.enabled) {
+      const queued = await queueThreadReply(pool, userId, chain, parsed.data.text, requestId, parsed.data.runId, control)
+      if (queued) return queued
+    }
   }
   if (effectiveDelivery && !requestId) throw new ActionFailureError('validationGeneric')
   if (parsed.data.requestId) {
@@ -98,6 +101,7 @@ export async function sendThreadMessage(
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
       requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery: effectiveDelivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan, systemEvent, codexGoal,
+      queueControl: effectiveDelivery === 'queue' ? control : undefined,
       mode: !systemEvent && active ? 'message' : 'continuation', orchestrated },
     sourceEventId => {
       assertThreadSubmissionEligibility({
@@ -295,7 +299,7 @@ async function continueThread(
   if (peerAdmission) throw new ActionFailureError('runNotActive')
   const [run] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, latest.runId), eq(agentRuns.userId, userId))).limit(1)
   if (!run) throw new ActionFailureError('runNotFound')
-  if ((systemEvent && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
+  if (((delivery === 'queue' || delivery === 'afterRun') && (run.stopRequestedAt || run.stopReason === 'cancelled')) ||
     (automatic && run.agentDefinition?.codexGoal && !run.agentDefinition.codexGoalClearedAt))
     throw new ActionFailureError('threadDeliveryUnavailable')
   // An ended run that asked a Factory question is answered there, as before.
@@ -311,7 +315,16 @@ async function continueThread(
   }
   assertPlanSelection(planSelection)
   if (run.status === 'failed' && run.questionContinuation?.requireSessionResume === true) throw new ActionFailureError('threadCannotContinue')
-  if (!run.issueId || !run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
+  if (!run.issueId) {
+    if (systemEvent || codexGoal || modelChoice || planSelection?.enabled || delivery === 'version' ||
+      (control && control.kind !== 'client_composed') ||
+      (source !== 'user' && (typeof source !== 'object' || source.source !== 'human')))
+      throw new ActionFailureError('threadCannotContinue')
+    const { continueStandaloneThread } = await import('@/lib/threads/standalone')
+    const message = await withReferenceNote(userId, run.workspaceId, text, text, isOwnerSource(source))
+    return continueStandaloneThread(run, text, message ?? text, sourceEventId, delivery === 'afterRun')
+  }
   const issueId = run.issueId
   const { dispatchToTask, latestTaskRun } = await import('@/lib/thread-dispatch')
   const isSideThread = run.threadRelation === 'side'

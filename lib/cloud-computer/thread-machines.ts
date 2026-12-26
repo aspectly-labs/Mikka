@@ -24,9 +24,10 @@ import { ensureThreadMachine } from './thread-machine-provision'
 
 export { restoreThreadMachineFromSnapshot } from './thread-machine-snapshots'
 export { parkThreadMachine } from './thread-machine-park'
-export { acknowledgeQueuedThreadStop, retainThreadMachineForHandoff } from './thread-machine-actions'
-export { lockQuestionRuntimeUpgrade } from './thread-machine-bootstrap'
-export { ensureThreadMachine } from './thread-machine-provision'
+export { acknowledgeQueuedThreadStop } from './thread-machine-actions'
+export { canReuseStandaloneMachine, retainThreadMachineForHandoff } from './thread-machine-handoff'
+export { releaseStoppedRegistration, lockQuestionRuntimeUpgrade } from './thread-machine-bootstrap'
+export { ensureThreadMachine, type ThreadMachineStartMode } from './thread-machine-provision'
 
 export const COMPUTE_SECONDS_SQL = `"computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL`
 
@@ -84,7 +85,7 @@ export const budgetUntil = (deadline: number): RuntimeBudget => maximumMs => {
 }
 
 type FailedThreadStart = Readonly<{ userId: string; workspaceId: string; runId: string; leaseId: string }>
-export type ThreadMachineFence = Readonly<{ epoch: number; sandboxId: string | null; requireClosedTask?: boolean; requireArchived?: boolean; suspendAfterStop?: boolean; revokeReview?: boolean }>
+export type ThreadMachineFence = Readonly<{ epoch: number; sandboxId: string | null; workerLeaseId?: string; requireClosedTask?: boolean; requireArchived?: boolean; suspendAfterStop?: boolean; revokeReview?: boolean }>
 
 // Only this module can attest the lease that actually failed. Keep the proof
 // off the original error: callers retain ComputerError semantics, and neither
@@ -162,10 +163,14 @@ export const THREAD_MACHINE_SQL = {
       lifecycle=CASE WHEN $4::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
         WHEN m."sandboxId" IS DISTINCT FROM $2 THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
         ELSE m.lifecycle END
-    FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=$3 AND m.state<>'ended' RETURNING m."runId"`,
-  recordCancelledSandbox: `WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 FOR KEY SHARE)
+    FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=$3 AND m."operationId"=$5 AND m.state<>'ended' RETURNING m."runId"`,
+  recordCancelledSandbox: `WITH parent AS MATERIALIZED (SELECT id,"userId","workspaceId" FROM agent_runs WHERE id=$1 FOR KEY SHARE)
     UPDATE thread_machines m SET "sandboxId"=$2,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
-    FROM parent WHERE m."runId"=parent.id AND m.state='ended' AND m."operationId"=$3 AND m."sandboxId" IS NULL RETURNING m."runId"`,
+    FROM parent WHERE m."runId"=parent.id AND m."ownerId"=parent."userId" AND m."workspaceId"=parent."workspaceId"
+      AND m.state='ended' AND m."operationId"=$3 AND m."sandboxId" IS NULL
+      AND m.lifecycle->>'phase' IS DISTINCT FROM 'transferred' AND m.lifecycle->>'transferredAt' IS NULL
+      AND NOT EXISTS (SELECT 1 FROM thread_machines custodian WHERE custodian."sandboxId"=$2)
+    RETURNING m."runId"`,
   restoreRun: `SELECT r.*,b."workspaceId",repo."repoPath",repo."remoteUrl"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
@@ -175,25 +180,8 @@ export const THREAD_MACHINE_SQL = {
     UNION ALL SELECT 1 FROM agent_runs source WHERE source.id<>$1
       AND ($5::boolean OR (source."userId"=$2 AND source."issueId" IS NOT DISTINCT FROM $3::uuid))
       AND source."deviceId"=$4 AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL
-        OR source."deviceTokenId" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
+        OR source."deviceTokenId" IS NOT NULL OR source."worktreePath" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
     LIMIT 1`,
-  queuedStopCandidate: `SELECT m."snapshotId",m."operationId",m."sandboxId" FROM agent_runs r
-    JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
-    JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=b."workspaceId"
-    WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" AND r.status='queued' AND r."stopRequestedAt" IS NOT NULL
-      AND r."startedAt" IS NULL AND r."sessionId" IS NULL AND r."deviceTokenId" IS NULL AND r."leaseExpiresAt" IS NULL AND r."questionContinuation" IS NULL
-      AND m."sandboxId" IS NOT NULL AND m.state<>'ended' AND m."botId"=b."botId"
-      AND ((m."issueId" IS NOT NULL AND m."issueId"=r."issueId") OR (m."issueId" IS NULL
-        AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
-        AND EXISTS(SELECT 1 FROM devices d JOIN device_repos repo ON repo."deviceId"=d.id AND repo."userId"=d."ownerId"
-          WHERE d.id=m."deviceId" AND d."ownerId"=r."userId" AND d.kind='cloud' AND repo.id=m."repoId")))
-      AND m."workerLeaseId" IS NULL AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now())
-      AND m.lifecycle->>'requiresNativeExit' IS DISTINCT FROM 'true'
-      AND NOT EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=r.id)
-      AND NOT EXISTS(SELECT 1 FROM agent_runs source WHERE source.id<>r.id
-        AND (m."issueId" IS NULL OR (source."userId"=r."userId" AND source."issueId" IS NOT DISTINCT FROM r."issueId")) AND source."deviceId"=m."deviceId"
-        AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL OR source."deviceTokenId" IS NOT NULL
-          OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id)))`,
   lockQueuedStopRun: `SELECT r.*,b."botId" AS "runtimeBotId"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r`,
@@ -298,9 +286,6 @@ export const THREAD_MACHINE_SQL = {
             AND (NOT $6::boolean OR r.id<>$1) AND r.status NOT IN ('succeeded','failed','stopped','cancelled'))`,
   lockRunWithStop: 'SELECT *,"stopRequestedAt"::text AS "registrationStopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
   updateQueuedRunBinding: 'UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"agentDefinition"=COALESCE($5::jsonb,"agentDefinition") WHERE id=$1 AND "userId"=$4 AND status=\'queued\'',
-  retainedFailureCleanup: `UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs r WHERE r.id=m."runId" AND r.status='queued'
-        AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
-        "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND state<>'ended'`,
   lockEndIssue: 'SELECT status,content FROM issues WHERE id=$1 FOR SHARE',
   lockEndRun: 'SELECT status,report FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
   endCheckpoint: 'SELECT "takenAt","unavailableReason" FROM run_checkpoints WHERE "runId"=$1 AND "userId"=$2',
@@ -314,8 +299,8 @@ export function buildBootstrapPublishCommand(handoff: string) {
 }
 
 /** Register only while this provisioning lease still owns a non-ended row. */
-export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, stagePortableWorkspace = false) {
-  const recorded = Boolean((await pool.query(THREAD_MACHINE_SQL.recordThreadSandbox, [runId, sandboxId, leaseId, stagePortableWorkspace])).rowCount)
+export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, operationId: string, stagePortableWorkspace = false) {
+  const recorded = Boolean((await pool.query(THREAD_MACHINE_SQL.recordThreadSandbox, [runId, sandboxId, leaseId, stagePortableWorkspace, operationId])).rowCount)
   if (recorded) taskActivityChanged(pool, runId)
   return recorded
 }

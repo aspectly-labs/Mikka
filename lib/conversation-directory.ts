@@ -8,7 +8,8 @@ import { directoryInput, type DirectoryInput, type DirectoryState, type Director
 import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-read-query'
 import { runBotId } from './run-bot-name'
-import { runChainSql, RUN_CHAIN_MAX_DEPTH, type RunChainQueryable } from './run-chain'
+import { runChainSql, RUN_CHAIN_MAX_DEPTH } from './threads/history-sql'
+import type { ThreadQueryable } from './threads/read'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
@@ -47,20 +48,17 @@ function conversationQuery(groups = false, references?: string) {
     SELECT ${resolvedSettingSql('archiveIdleAfterDays', owner, workspace)} AS days,
       ${resolvedSettingSql('keepPinnedThreadsActive', owner, workspace)} AS "keepPins"
   ), ${runChainSql(scope,depth)}, bindings AS (
-    -- Match readOwnedThread across partially migrated attempts, including
-    -- histories where only a continuation carries the persisted identity.
-    SELECT a.root,min(r.thread_id::text)::uuid AS thread_id
-    FROM assigned a JOIN agent_runs r ON r.id=a.id
-    GROUP BY a.root HAVING count(DISTINCT r.thread_id)<=1 AND NOT bool_or(a."depthExceeded")
+    SELECT root,thread_id FROM assigned
+    GROUP BY root,thread_id HAVING NOT bool_or("depthExceeded")
   ), ambiguous_links AS (
-    SELECT link.id FROM assigned a JOIN agent_runs r ON r.id=a.id
-    CROSS JOIN LATERAL (VALUES (r.id),(r.thread_id)) link(id)
+    SELECT link.id FROM assigned a
+    CROSS JOIN LATERAL (VALUES (a.id),(a.thread_id)) link(id)
     WHERE link.id IS NOT NULL GROUP BY link.id HAVING count(DISTINCT a.root)>1
   ), latest AS (
     SELECT DISTINCT ON (a.root) a.root,r.id,
       max(greatest(r."lastReplyAt",r."updatedAt",r."createdAt")) OVER (PARTITION BY a.root) AS touched
     FROM assigned a JOIN agent_runs r ON r.id=a.id WHERE NOT a."depthExceeded"
-    ORDER BY a.root,r."createdAt" DESC,r.id DESC
+    ORDER BY a.root,(a.id=a.root),r."createdAt" DESC,r.id DESC
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text
@@ -156,7 +154,7 @@ function threadReferenceQuery(userId: string, workspaceId: string, ids: string[]
 
 /** Resolve only coordinates within the citation read's admitted workspaces.
  * The run reader independently authorizes every name or message payload. */
-export async function directoryCitationTargets(database: RunChainQueryable, reader: ConversationReader, workspaceIds: readonly string[], ids: string[]) {
+export async function directoryCitationTargets(database: ThreadQueryable, reader: ConversationReader, workspaceIds: readonly string[], ids: string[]) {
   const { userId, workspaceId } = taskReaderScope(reader)
   if (!workspaceId || !workspaceIds.includes(workspaceId) || !ids.length) return []
   const { statement, values } = threadReferenceQuery(userId, workspaceId, ids, false)
@@ -165,7 +163,7 @@ export async function directoryCitationTargets(database: RunChainQueryable, read
 }
 
 /** Resolve a batch of mentions without paging or doing a history lookup per marker. */
-export async function directoryThreadReferences(database: RunChainQueryable, reader: ConversationReader, workspaceId: string, ids: string[]) {
+export async function directoryThreadReferences(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, ids: string[]) {
   const { userId } = taskReaderScope(reader)
   const result = new Map<string, { runId: string; title: string; status: string }>()
   if (!ids.length) return result
@@ -180,7 +178,7 @@ export async function directoryThreadReferences(database: RunChainQueryable, rea
 }
 
 /** Human device view over the same first-class roots and Task ACL as the thread directory. */
-export async function activeThreadsOnOwnedDevice(database: RunChainQueryable, reader: ConversationReader, workspaceId: string, deviceId: string, after?: string) {
+export async function activeThreadsOnOwnedDevice(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, deviceId: string, after?: string) {
   const { userId } = taskReaderScope(reader)
   return withConversationWorkspace(reader, workspaceId, async () => {
     const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH]
@@ -203,7 +201,7 @@ export async function activeThreadsOnOwnedDevice(database: RunChainQueryable, re
   })
 }
 
-export async function effectiveStandaloneOrganization(database: RunChainQueryable, owner: string, workspace: string, id: string) {
+export async function effectiveStandaloneOrganization(database: ThreadQueryable, owner: string, workspace: string, id: string) {
   requireTaskWorkspaceLease(owner, workspace)
   const result = await database.query(conversationQuery() + ' SELECT archived,pinned FROM named_chats WHERE id=$' + (facts.params.length+4),
     [...facts.params,owner,workspace,RUN_CHAIN_MAX_DEPTH,id])
@@ -211,7 +209,7 @@ export async function effectiveStandaloneOrganization(database: RunChainQueryabl
   return row ? { archived:Boolean(row.archived), pinned:Boolean(row.pinned) } : null
 }
 
-export async function effectiveConversationArchive(database: RunChainQueryable, userId: string, workspaceId: string, rootId: string) {
+export async function effectiveConversationArchive(database: ThreadQueryable, userId: string, workspaceId: string, rootId: string) {
   requireTaskWorkspaceLease(userId, workspaceId)
   const result = await database.query(conversationQuery() + ' SELECT archived FROM visible WHERE id=$' + (facts.params.length+4),
     [...facts.params,userId,workspaceId,RUN_CHAIN_MAX_DEPTH,rootId])
@@ -247,12 +245,12 @@ function item(row: Row, linkedTasks?: DirectoryTaskLink[]) {
 /** `projectIssueIds` is the caller's authorized read of `input.projectId` (projects live in the workspace database). */
 export type DirectoryScope = { projectIssueIds?: string[] }
 
-export async function conversationDirectory(database: RunChainQueryable, reader: ConversationReader, workspaceId: string, raw: DirectoryInput, scope?: DirectoryScope): Promise<ConversationDirectoryPage> {
+export async function conversationDirectory(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, raw: DirectoryInput, scope?: DirectoryScope): Promise<ConversationDirectoryPage> {
   const { userId } = taskReaderScope(reader)
   return await withConversationWorkspace(reader, workspaceId, () => directoryPage(database, userId, workspaceId, raw, scope)) ?? { items: [], cursor: null }
 }
 
-async function directoryPage(database: RunChainQueryable, userId: string, workspaceId: string, raw: DirectoryInput, scope?: DirectoryScope): Promise<ConversationDirectoryPage> {
+async function directoryPage(database: ThreadQueryable, userId: string, workspaceId: string, raw: DirectoryInput, scope?: DirectoryScope): Promise<ConversationDirectoryPage> {
   const input = directoryInput.parse(raw)
   if (input.projectId && !scope?.projectIssueIds) throw new Error('conversationDirectoryProjectUnresolved')
   const param = (i: number) => '$' + (facts.params.length + i)
@@ -283,12 +281,12 @@ async function directoryPage(database: RunChainQueryable, userId: string, worksp
 }
 
 /** A single bounded result per visible Bot, independent of thread-list paging. */
-export async function conversationSidebar(database: RunChainQueryable, reader: ConversationReader, workspaceId: string, botId?: string, options?: { nestChecks?: boolean }) {
+export async function conversationSidebar(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, botId?: string, options?: { nestChecks?: boolean }) {
   const { userId } = taskReaderScope(reader)
   return await withConversationWorkspace(reader, workspaceId, () => sidebarRows(database, userId, workspaceId, botId, options?.nestChecks)) ?? {}
 }
 
-async function sidebarRows(database: RunChainQueryable, userId: string, workspaceId: string, botId?: string, nestChecks?: boolean) {
+async function sidebarRows(database: ThreadQueryable, userId: string, workspaceId: string, botId?: string, nestChecks?: boolean) {
   const values = [...facts.params, userId, workspaceId, RUN_CHAIN_MAX_DEPTH]
   const botFilter = botId ? `AND "botId"=$${values.push(botId)}::uuid` : ''
   const parentFilter = nestChecks ? `WHERE v."issueId" IS NULL OR v."runKind" IN ('implement','plan') OR NOT EXISTS (

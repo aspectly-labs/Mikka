@@ -8,6 +8,7 @@ import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
 import { pullRequestSchema } from '@/lib/issue-metadata'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { conversationDirectory } from '@/lib/conversation-directory'
+import { readThreadRunIds } from './threads/read'
 import type { ThreadReference } from './thread-references'
 
 /** Only PRs attached to readable tasks are candidates. Match the title, URL or number before limiting. */
@@ -58,7 +59,6 @@ async function searchDevices(userId: string, needle: string): Promise<ThreadRefe
 async function searchSubagents(userId: string, workspaceId: string, needle: string, runId?: string): Promise<ThreadReference[]> {
   let chainRunIds: string[] | null = null
   if (runId) {
-    const { readThreadRunIds } = await import('@/lib/threads/read')
     const thread = await readThreadRunIds(pool, userId, runId)
     chainRunIds = thread ? thread.runIds : [runId]
   }

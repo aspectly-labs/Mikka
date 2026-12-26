@@ -215,7 +215,7 @@ export function taskFreeThreadMembers(ownerId: string, bot: { workspaceMemberIds
 
 export function projectIssueThreads(rows: readonly (IssueThreadRow | IssueThreadListRow)[], issueId: string | null, viewerId: string, memberIds: ReadonlySet<string>): IssueThread[] {
   if (!memberIds.has(viewerId)) return []
-  // One row per run here; chains are folded once, by root, on the read path (lib/run-chain.ts).
+  // One row per run here; chains are folded once, by root, on the read path (lib/threads/read.ts).
   return rows.filter(row => row.issueId === issueId && memberIds.has(row.userId))
     .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || b.id.localeCompare(a.id))
     .slice(0, ISSUE_THREAD_LIMIT)

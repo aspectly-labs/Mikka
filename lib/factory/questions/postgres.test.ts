@@ -26,7 +26,7 @@ import { factoryDispatchDatabase } from "../transaction";
 import { insertRunOnce } from "../../run-dispatch";
 import { createFactoryQuestions, questionReference } from "./store";
 import { threadQuestionStates } from "../../issue-thread-questions";
-import { readRunChain } from "../../run-chain";
+import { readRunChain } from "../../threads/read";
 import { createFactoryReconciler } from "../reconcile";
 import { lostRunOutcome } from "../../run-retry";
 import { prepareCloudQuestionRecovery, queueCloudQuestionContinuation } from "./queue-continuation";

@@ -2425,13 +2425,6 @@
     "test": "lib/run-app-mcp.test.ts",
     "suite": "test:integrations"
   },
-  "lib/run-chain.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Search authorized workspace conversations by their own titles, including task-free historical runs. Page by activity after resolving continuation chains in installation PostgreSQL.",
-    "test": "tests/thread-title.db.test.ts",
-    "suite": "test:run-publication-db"
-  },
   "lib/run-completion-effects.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4757,6 +4750,139 @@
     "environment": [],
     "behavior": "Canonical HTTP route boundary wrapper enforcing auth, origin, workspace fencing, Stripe request/idempotency/body/deprecation headers, and typed error contracts.",
     "test": "scripts/stripe-api-contract-policy.test.mjs"
+  },
+  "lib/cloud-computer/e2b-compute-billing.ts": {
+    "mode": "optional-cloud",
+    "environment": [],
+    "behavior": "Only Cloud uses the compute lease to prove that a sandbox creation request has not been sent. Community installations skip that billing check.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/cloud-computer/sandbox-kill-custody.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Record a pending sandbox deletion in PostgreSQL before calling the configured provider. Retry until deletion and any applicable billing settlement are confirmed.",
+    "test": "lib/cloud-computer/e2b-compute-billing.db.test.ts",
+    "suite": "test:cloud-backend-db"
+  },
+  "lib/cloud-computer/thread-machine-actions.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check the owner, workspace and current lease before starting or stopping a queued machine. Preserve the binding while provider cleanup remains uncertain.",
+    "test": "lib/cloud-computer/thread-machine-stop.db.test.ts",
+    "suite": "test:factory-routing-db"
+  },
+  "lib/cloud-computer/thread-machine-bootstrap.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Release a stopped registration only for its current worker lease so a delayed acknowledgement cannot replace an active worker.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/cloud-computer/thread-machine-handoff.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Transfer a retained machine only within its original owner and workspace, preserving the thread across turns and cancellations.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/computer/claim-continuation.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Select the original workspace and session from the installation database. A retry must match the device and execution identity before reusing a native session.",
+    "test": "tests/claim-response.test.ts",
+    "suite": "test:scope-policy"
+  },
+  "lib/computer/queue-run.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Resolve the selected model credentials and bind the admitted machine to its owner and workspace using the existing execution provider.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/computer/registration-command.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the worker epoch on the machine to prevent a delayed or duplicate registration from replacing a newer worker.",
+    "test": "lib/computer/registration-command.test.ts",
+    "suite": "test:cloud-limits"
+  },
+  "lib/run-completion.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Accept completion without a task only for a bound standalone run and retain its queued replies for delivery.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/run-leases-recovery.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "End an incompatible queued run once, revoke its token and notify the owner after commit.",
+    "test": "tests/run-ending-wake.db.test.ts",
+    "suite": "test:run-recovery-db"
+  },
+  "lib/tenant-data/standalone-replies.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Find queued and interrupted replies in PostgreSQL for the same owner and workspace after a successful turn. Exclude stopped or replaced threads.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/tenant-data/thread-bindings.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check ownership and workspace membership of the thread and run before continuing or retrying a standalone turn.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/thread-pull-limits.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Bound the number of published pull requests returned for a thread while preserving owner scoping.",
+    "test": "tests/thread-pulls.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/thread-submission.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Resolve a reply to the current turn of the owned thread even when its history exceeds a single page.",
+    "test": "tests/thread-first-schema.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/queue-cloud.ts": {
+    "mode": "optional-cloud",
+    "environment": [],
+    "behavior": "Queue a standalone turn on the existing cloud machine provider with the selected model and a private thread workspace. Local device threads do not require this provider.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/queue-device-target.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Lock the owned thread and verify the selected device and repository before accepting a local turn.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/queue-device.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Queue a local thread on the selected device in PostgreSQL without creating a task. Keep the original device binding for subsequent turns.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/standalone-input.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Validate the requested owner, workspace, replay key, message and optional execution settings at thread submission.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/standalone.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Create or continue an owned work thread in PostgreSQL. Replaying the same request returns the original run and conflicting input is refused.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
   },
   "app/actions/preferences.ts": {
     "mode": "built-in",

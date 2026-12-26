@@ -14,7 +14,8 @@ test('claim route: the blockQuestionRetry (questions/retry.ts) end fires afterRu
 
 test('lease expiry and device-lost retry both fire afterRunEnded', async () => {
   const leases = await source('./run-leases.ts')
-  const announce = leases.slice(leases.indexOf('async function announceEnd'))
+  const recovery = await source('./run-leases-recovery.ts')
+  const announce = recovery.slice(recovery.indexOf('async function announceEnd'))
   assert.match(announce.slice(0, announce.indexOf('\n}')), /await afterRunEnded\(run\.userId, run\.id\)/)
   assert.match(leases.slice(leases.indexOf('if (retried) {'), leases.indexOf('if (retried) {') + 200), /await afterRunEnded\(run\.userId, run\.id\)/)
 })

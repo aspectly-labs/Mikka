@@ -171,8 +171,7 @@ mock.module(new URL('../lib/agent-runs.ts', import.meta.url).href, {
     readRunMessages: async () => [],
   },
 })
-mock.module(new URL('../lib/run-chain.ts', import.meta.url).href, { namedExports: { readRunChain: async () => null } })
-mock.module(new URL('../lib/threads/read.ts', import.meta.url).href, { namedExports: { readThreadRunIds: async () => null, readThreadRootRunId: async () => null } })
+mock.module(new URL('../lib/threads/read.ts', import.meta.url).href, { namedExports: { readRunChain: async () => null, readThreadRunIds: async () => null, readThreadRootRunId: async () => null } })
 mock.module(new URL('../lib/thread-continue.ts', import.meta.url).href, { namedExports: { sendThreadMessage: async () => ({ runId: RUN_1, continued: false }) } })
 mock.module(new URL('../lib/issue-run-conversation.ts', import.meta.url).href, {
   namedExports: {

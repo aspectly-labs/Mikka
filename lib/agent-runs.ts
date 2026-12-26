@@ -32,7 +32,7 @@ import { runPromptParts } from '@/lib/run-prompt'
 import { dispatchInput, dispatchRequestKey, type DispatchInput, type DispatchResult } from '@/lib/run-dispatch'
 import { agentProfileReferenceSchema, BUILTIN_AGENT_PROFILE_ID } from '@/lib/factory/agent-profile-reference'
 import { stopOwnedRun } from '@/lib/run-control'
-import { resolveStopTargets } from '@/lib/run-chain'
+import { resolveStopTargets } from '@/lib/threads/read'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { runBotName, threadNameHead } from '@/lib/run-bot-name'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
@@ -361,7 +361,7 @@ export async function readRun(
 }
 
 /** Asks the daemon to stop the run; it repeats until the run has ended. */
-export async function requestRunStop(userId: string, runId: string): Promise<{ stoppedRunIds: string[] }> {
+export async function requestRunStop(userId: string, runId: string, scope: 'chain' | 'exact' = 'chain'): Promise<{ stoppedRunIds: string[] }> {
   const parsed = z.uuid().safeParse(runId)
   if (!parsed.success) throw new ActionFailureError('runNotFound')
   const [authorized] = await db.select({ workspaceId: agentRuns.workspaceId, botId: agentRuns.botId, issueId: agentRuns.issueId }).from(agentRuns)
@@ -369,12 +369,15 @@ export async function requestRunStop(userId: string, runId: string): Promise<{ s
   if (!authorized?.workspaceId) throw new ActionFailureError('runNotFound')
   await requireTaskWorkspace(userId, authorized.workspaceId)
   // BE-18 (Tech Lead): stop acts on the requested run and every later attempt of its chain
-  // (question continuations and retryOf reruns, same owner + issue only; lib/run-chain.ts).
+  // (question continuations and retryOf reruns, same owner + issue only; lib/threads/read.ts).
   const target = await resolveStopTargets(pool, userId, parsed.data)
   if (target.kind === 'notFound') throw new ActionFailureError('runNotFound')
+  // A successor may have started since the caller resolved the Thread.
+  // Pin the write to the observed execution even if that race happens again.
+  if (scope === 'exact' && target.latestRunId !== parsed.data) throw new ActionFailureError('threadReplaced')
   if (target.kind === 'chainEnded') throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
   const stoppedRunIds: string[] = []
-  for (const id of target.runIds) {
+  for (const id of scope === 'exact' ? [parsed.data] : target.runIds) {
     try {
       if (await stopOwnedRun(db, userId, id, true)) await afterRunEnded(userId, id)
       else {
