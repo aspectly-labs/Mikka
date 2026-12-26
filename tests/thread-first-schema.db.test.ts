@@ -9,7 +9,7 @@ import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { admitWorkThread, attachRunToThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
 import { ThreadInvariantError } from '../lib/threads/invariants'
-import { backfillRunThreads } from '../scripts/thread-first-backfill.mjs'
+import { backfillRunThreads } from '../scripts/migration-steps.mjs'
 
 // Both top-level tests exercise production operations on the shared pools.
 after(async () => {
