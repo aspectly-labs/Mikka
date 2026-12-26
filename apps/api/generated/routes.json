@@ -234,7 +234,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "a49c4c9d2b384b962725da858c79fcde8e7701c169c222b94e216447090f94ec"
+      "sourceHash": "c35c4c2eb8ca19bee035cc3d31ba3420286d3eb0443a2e451368cf8b4f444fae"
     },
     {
       "path": "/mikka/api/bots",
@@ -473,7 +473,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "5353e9a4651d4285a22e3ee19f9d26acc930c4371121209db4b80cb1bbabd56c"
+      "sourceHash": "0f1d659ddfa2679ba899c4db0b88b40dd0c4ea3c190b3a1b1f4d6e03c0a1cc29"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",

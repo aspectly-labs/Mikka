@@ -1,4 +1,5 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { TerminalError, terminalInputSchema, terminalResizeSchema, TERMINAL_INPUT_BYTES } from '@mikka/protocol/coding-terminal'
@@ -29,21 +30,11 @@ export function origin(request: Request, stream = false) {
 }
 
 export async function body(request: Request): Promise<unknown> {
-  const reader = request.body?.getReader()
-  if (!reader) throw new TerminalError('terminal_invalid_request')
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const value = await reader.read()
-      if (value.done) break
-      size += value.value.byteLength
-      if (size > 100_000) throw new TerminalError('terminal_input_too_large')
-      chunks.push(value.value)
-    }
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) }
-    catch (cause) { throw new TerminalError('terminal_invalid_request', { cause }) }
-  } finally { await reader.cancel(); reader.releaseLock() }
+  if (!request.body) throw new TerminalError('terminal_invalid_request')
+  const bytes = await boundedBytes(request.body, 100_000)
+  if (!bytes) throw new TerminalError('terminal_input_too_large')
+  try { return JSON.parse(Buffer.from(bytes).toString('utf8')) }
+  catch (cause) { throw new TerminalError('terminal_invalid_request', { cause }) }
 }
 
 export function failure(error: unknown) {
