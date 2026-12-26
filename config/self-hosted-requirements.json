@@ -4820,5 +4820,19 @@
     "behavior": "Use existing routing and lifecycle switches and require same-origin Factory writes.",
     "test": "lib/factory/dispatch-http.test.ts",
     "suite": "test:factory-routing"
+  },
+  "lib/factory/task-view.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Read Factory activity and execution from an authorized task snapshot and exclude attempts outside the requesting token's workspace.",
+    "test": "lib/factory/activity.db.test.ts",
+    "suite": "test:factory-activity-db"
+  },
+  "lib/factory/task-view-route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Serve private Factory activity and execution views under the caller's workspace lease with live scope metadata on success.",
+    "test": "tests/factory-activity-http.db.test.ts",
+    "suite": "test:factory-activity-http-db"
   }
 }
