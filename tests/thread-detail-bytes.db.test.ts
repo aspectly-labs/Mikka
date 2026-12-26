@@ -35,7 +35,6 @@ test('an open thread\'s later reads leave its prompt and report in the database 
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats, getThreadInstructions, getThreadName } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
-  const { mergeThreadChunks } = await import('../lib/issue-run-conversation')
   const owner = `thread-detail-${randomUUID()}`
   const agent = randomUUID(), issue = randomUUID(), run = randomUUID()
   // A long prompt whose name is on its third line, and a report with large fields beside its summary.
@@ -95,12 +94,17 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     assert.equal(later.value.thread.prompt, '')
     assert.ok(later.bytes < prompt.length / 10, `a later read leaves the prompt in the database: ${later.bytes} B for a ${prompt.length}-character prompt`)
 
-    // What the panel holds after merging equals a fresh read from the start.
-    const merged = mergeThreadChunks(first.value, later.value)
+    // A delta must account for the entire fresh read except the omitted prompt and changing live metadata.
     const fresh = await as(() => getIssueThread(issue, run))
-    assert.equal(merged.promptOmitted, undefined)
-    assert.deepEqual({ ...merged, live: undefined, chunksAppend: undefined }, { ...fresh, live: undefined, chunksAppend: undefined })
-    assert.equal(merged.thread.detail?.name, 'Fix the checkout rounding')
+    const { prompt: freshPrompt, hasInstructions, ...thread } = fresh.thread
+    assert.equal(freshPrompt, first.value.thread.prompt)
+    assert.equal(hasInstructions, first.value.thread.hasInstructions)
+    assert.equal(fresh.promptOmitted, undefined)
+    assert.deepEqual([...first.value.chunks, ...later.value.chunks], fresh.chunks)
+    assert.deepEqual({ ...later.value, live: undefined }, {
+      ...fresh, thread: { ...thread, prompt: '' }, chunks: later.value.chunks, chunksAppend: true, promptOmitted: true, live: undefined,
+    })
+    assert.equal(later.value.thread.detail?.name, 'Fix the checkout rounding')
 
     // A cursor the server cannot continue from reads everything again, prompt included.
     const stale = await as(() => getIssueThread(issue, run, { ...first.value.chunkCursor!, seq: 999 } as never))

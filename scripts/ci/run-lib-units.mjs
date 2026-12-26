@@ -31,7 +31,7 @@ export const REACT_TEST_FILES = [
   'lib/mcp/reply-wait.test.ts',
   'lib/mcp/reply-signals.test.ts',
   'lib/mcp/reply-completion.test.ts',
-  'lib/run-error-view.test.ts',
+  'lib/run-error-catalog.test.ts',
   'lib/workflow-run-failure.test.ts',
 ]
 
