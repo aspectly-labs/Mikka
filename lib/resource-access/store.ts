@@ -2,6 +2,7 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { db, withDatabaseTransaction } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
@@ -166,6 +167,7 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
           notifyStoppedPolicyRuns(tx, stopped.rows)
         }
       }
+      if (reference.kind === 'task') await (await import('@/lib/live/issue-detail')).issueAccessChanging(captureDatabaseQuery(tx), current)
       await tx.execute(sql`select set_config('mikka.acl_actor',${userId},true),set_config('mikka.acl_source','owner_access_change',true)`)
       await tx.execute(sql`update resource_access_policies set visibility=${value.visibility}
         where kind=${reference.kind} and id=${reference.id}::uuid`)
@@ -173,7 +175,6 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
       for (const grant of value.grants) await tx.execute(sql`insert into resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities,"expiresAt")
         values(${reference.kind},${reference.id}::uuid,'account',${grant.subjectId},${sql.param([...new Set(grant.capabilities)])}::text[],${grant.expiresAt ?? null}::timestamptz)`)
       const { rows: [policy] } = await tx.execute<ResourcePolicy>(sql`select ${columns} from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid`)
-      if (reference.kind === 'task') await (await import('@/lib/live/panels')).documentChanged(tx, reference.id)
       return resourceManagementMetadata(policy)
     }))
   })
