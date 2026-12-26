@@ -1252,6 +1252,13 @@
     "test": "lib/plugins/live-apps.test.ts",
     "suite": "test:plugins"
   },
+  "lib/artifacts/limits.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Strip legacy inline comparison markers from artifact text before storing a version.",
+    "test": "lib/artifacts/artifacts.test.ts",
+    "suite": "test:artifacts"
+  },
   "lib/artifacts/storage.ts": {
     "mode": "operator-configured",
     "environment": [

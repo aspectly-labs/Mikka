@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { before, beforeEach, mock, test } from 'node:test'
 import { ActionFailureError } from '@/lib/action-error'
-import { markdownDiff } from '@/lib/artifacts/diff'
 import { ARTIFACT_MAX_BYTES } from '@/lib/artifacts/limits'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -336,17 +335,13 @@ test('saveArtifactVersion increments immutable version, preserves history, strip
   assert.equal(versions.length, 2, 'v1 stays intact alongside new immutable v2')
   assert.equal(versions[0].version, 1)
   assert.equal(versions[0].authorName, 'Codex')
+  assert.equal(versions[0].inlineContent, '# Initial Agent Draft\n\nFirst paragraph.\n')
   assert.equal(versions[1].version, 2)
   assert.equal(versions[1].authorName, 'Alex Editor')
   assert.equal(versions[1].executionIdentity, null)
   assert.equal(versions[1].inlineContent, '# Initial Agent Draft\n\nFirst paragraph updated by human.\n\nAdded section.\n')
   assert.doesNotMatch(versions[1].inlineContent!, /[\uE000-\uE003]/)
   assert.deepEqual(state.liveEvents, [{ ownerId: OWNER_ID, artifactId: MARKDOWN_ID }])
-
-  // Diff between agent v1 and human v2 works cleanly.
-  const diff = markdownDiff(versions[0].inlineContent!, versions[1].inlineContent!)
-  assert.match(diff, /\uE000updated\uE001 \uE000by\uE001 \uE000human\uE001/)
-  assert.match(diff, /\uE000Added\uE001 \uE000section\.\uE001/)
 })
 
 test('saveArtifactVersion uploads bytes to R2 before DB insert when storage mode is r2', async () => {
