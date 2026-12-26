@@ -225,14 +225,11 @@ test('a transferred public workflow retains the repository and actor pins while 
   assert.throws(() => sourceContext({ ...transferred, GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF }, publicSha, privateSha), /CI_WORKFLOW_REQUIRED/)
 })
 
-test('private UI ownership can move independently of operations during the staged transfer', () => {
-  for (const privateOwner of ['', 'alexj11324', 'aspectly-labs']) {
-    for (const uiOwner of ['', 'alexj11324', 'aspectly-labs']) {
-      const env = { MIKKA_PRIVATE_GITHUB_OWNER: privateOwner, MIKKA_HOSTED_UI_GITHUB_OWNER: uiOwner }
-      assert.equal(privateMikkaRepository('mikka-hosted-ui', env), `${uiOwner || privateOwner || 'alexj11324'}/mikka-hosted-ui`)
-      assert.equal(privateMikkaRepository('mikka-cloud', env), `${privateOwner || 'alexj11324'}/mikka-cloud`)
-    }
+test('only the operations repository can be selected for private checkout', () => {
+  for (const owner of ['', 'alexj11324', 'aspectly-labs']) {
+    const env = { MIKKA_PRIVATE_GITHUB_OWNER: owner }
+    assert.equal(privateMikkaRepository('mikka-cloud', env), `${owner || 'alexj11324'}/mikka-cloud`)
+    assert.throws(() => privateMikkaRepository('mikka-hosted-ui', env), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
   }
-  assert.throws(() => privateMikkaRepository('mikka-hosted-ui', { MIKKA_HOSTED_UI_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
-  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign', MIKKA_HOSTED_UI_GITHUB_OWNER: 'aspectly-labs' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
+  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
 })

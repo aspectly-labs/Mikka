@@ -78,8 +78,6 @@ test('zero-install workflows link runfiles before importing protocol-dependent r
     ['marketing-build.yml', 'scripts/cloudflare-marketing-ci.mjs'],
     ['production-smoke.yml', 'scripts/ops/egress-monitor'],
     ['production-smoke.yml', 'scripts/ops/route-probe.mjs'],
-    ['mobile-next-ios.yml', 'scripts/cloudflare-native-oci'],
-    ['mobile-next-update.yml', 'scripts/cloudflare-native-oci'],
     ['desktop-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
     ['e2b-official-runtime.yml', 'scripts/release/cloudflare-promoted-web.mjs'],
     ['e2b-runtime-release.yml', 'scripts/release/cloudflare-promoted-web.mjs'],

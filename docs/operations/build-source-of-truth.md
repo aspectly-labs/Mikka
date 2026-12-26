@@ -2,7 +2,7 @@
 
 **Current architectural decision (Alex, 2026-11-13): GitHub Actions builds from public Mikka; Cloudflare deploys the verified artifacts.** The repository containing a source file is not necessarily the CI trigger repository, and the CI provider is not the source of truth. This page supersedes conflicting *instructions* in historical notes, but does not rewrite release evidence.
 
-**[Native mobile](../design/mobile.md) is archived.** Its build and OTA workflows remain disabled.
+**[Native mobile](../design/mobile.md) is archived.** Its disabled build and OTA workflows have been removed.
 
 The product Web app at `/mikka/` and the Electron renderer share one interface. Develop both in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). See [shared frontend builds](../ui-overlay.md) for the checkout layout and local verification. The marketing site and documentation live separately in `mikka-web`.
 
@@ -371,7 +371,7 @@ One reviewed file, private `mikka-cloud`
 | Field | Meaning |
 | --- | --- |
 | `autoProduction` (`false` now) | When enabled, a successful staging run from a promoter’s build can promote production and chain Desktop. Otherwise the promoter must use `pipeline-promote` or a [one-button release](#one-button-release). |
-| `mobileProduction` | Historical OTA promotion setting. The archived workflow remains disabled regardless of this value. |
+| `mobileProduction` | Historical OTA promotion setting. The native publication workflow has been removed. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
 
@@ -490,8 +490,6 @@ contract fail instead of skip without the frontend checkout. Then
 every listed Desktop check runs. A product commit without that package script
 cannot be released. Desktop never starts by itself from a deployment dispatch
 (`gateway-observe`, `pipeline-promote`).
-
-The retained iOS publishing procedure is under [Archived mobile OTA](#archived-mobile-ota).
 
 A merge to `main` never publishes the npm daemon. A promoter dispatches
 `publish-daemon.yml` on `main` with `channel=next` and an empty `staged_run`.
@@ -670,38 +668,6 @@ evidence linked in the `mikka-cloud` PR that flips the flag:
 - a held-back automatic promotion (`not-ready`) opens, or updates, one
   "production held back" issue naming the run, the check and the recovery
   dispatch, so it is not visible only in a green run's step summary.
-
-### Archived mobile OTA
-
-**Historical reference only.** These were the three phases of `mobile-next-update.yml`.
-
-| Phase | Who | Needs | Publishes to |
-| --- | --- | --- | --- |
-| `stage` (default) | any repository writer | nothing from the policy | EAS branch `next-staging`, which neither the `next` nor the `production` channel may serve; uploads `mobile-ota-stage-<run>-<attempt>` |
-| `publish` | a promoter | `mobileProduction: true` | `next` users directly |
-| `promote` | a promoter | a readable policy and a promoter's successful `stage` run | republishes that run's exact update group to `next` |
-
-`publish` and `promote` read the policy before any other secret, then re-read it
-(the blob must not have changed) and run the listed mobile checks right before
-`EXPO_TOKEN`. `promote` requires a stage run of this workflow on `main`, started
-and not re-run by others than promoters, whose workflow commit is in main's
-history, whose receipt names the same `hosted_ui_ref`, runtime and platform, and
-whose update group `eas update:view` still shows on `next-staging`. It then
-re-verifies that app revision and runs `eas update:republish --group <staged
-group> --destination-branch <next branch>`.
-
-There is **no build today whose channel maps to `next-staging`**, so a staged OTA
-cannot be run on a device yet. Until one exists, checking a staged update means
-its stage run's own checks plus `eas update:view <group>`. The intended method is
-an EAS build profile (for example `next-staging`, `channel: next-staging`)
-installed through internal TestFlight.
-
-Before setting `mobileProduction` back to `true`, these items must pass:
-
-- an end-to-end mobile smoke test on the release build, run against the staged
-  update before it reaches `next`;
-- a staged OTA rollout channel (`--rollout-percentage` on `next`, or an
-  equivalent staged channel) with a documented stop/rollback step.
 
 ## What current docs are authoritative?
 
