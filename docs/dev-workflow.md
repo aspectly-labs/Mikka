@@ -313,15 +313,15 @@ follow the [current build and release contract](operations/build-source-of-truth
 
 ## 6. Rule IDs and migrations
 
-Before designing a backfill, identify who still needs the data. For fixtures the owner
-has confirmed are disposable, clear the named records and their dependent test history,
-then exercise the current schema on fresh data. Check that the new entry point works.
-Keep this cleanup out of migrations distributed to self-hosted installations.
+For development, start with a disposable local PostgreSQL database. Apply the current
+schema, seed only the cases under test and verify the client against the server. A
+development cutover ends at a verified merge. Leave hosted databases, manual deployment
+workflows and release pins alone unless the owner requests a release.
 
-The current pre-launch decision covers the old Mikka test history only. Preserve
-accounts, credentials, billing, audit events and migration ledgers. An environment name
-or a quiet period never establishes that a dataset is disposable. For real or unclassified
-data and supported client contracts, follow the upgrade procedure below.
+The owner confirmed that Mikka's old pre-launch fixtures can be discarded. Replace them
+instead of building readers or backfills just to preserve them. Keep fixture cleanup
+out of shipped migrations. For real or unclassified data, supported self-hosted installs
+and released client contracts, follow the upgrade procedure below.
 
 The coordinator assigns rule IDs (`R-xx`) when it writes the issue. Migration
 IDs are generated automatically, following the

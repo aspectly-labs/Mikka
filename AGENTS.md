@@ -22,7 +22,7 @@ Every session and every agent follows these across this repository and the sole 
 
 ## Core engineering invariants
 
-- **Disposable test data.** For an owner-confirmed test dataset, remove obsolete fixtures and seed only what the current model needs. Do not add production compatibility paths to preserve those fixtures. [Scope and exceptions](docs/dev-workflow.md#6-rule-ids-and-migrations).
+- **Development cutover.** Wire the new client and server locally, verify on fresh PostgreSQL and merge the code. Discard obsolete test fixtures. Leave hosted data and deployment workflows alone unless the owner asks for a release. [Data scope](docs/dev-workflow.md#6-rule-ids-and-migrations).
 
 - **Docs and decision gates**: `pnpm docs:check` keeps generated facts, banned claims, `docs/decisions/pending.yaml`, and feature-flag waiter metadata synchronized; use `pnpm docs:generate` after editing sources.
 - **Spec Kit & Adopt/Reuse Over Hand-Rolling ([constitution](.specify/memory/constitution.md)):** Use official Spec Kit (`/speckit-*` in `.claude/skills/` and `.agents/skills/`) in **constitution-only** mode (`/specs/` gitignored; enduring decisions promoted to Tier 1–3 docs/ADRs/gates). Before writing any code, audit existing repo primitives (`packages/`, `lib/`, `shared/`) and mature libraries; **never hand-roll capabilities already covered by existing primitives or mature libraries** (enforced via the mandatory **Reuse & Existing Library Audit** table in [`.specify/templates/overrides/plan-template.md`](.specify/templates/overrides/plan-template.md)).
