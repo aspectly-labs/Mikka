@@ -30,7 +30,7 @@ export const ISSUE_PRIORITIES = ISSUE_PRIORITY_CODES.map(value => ({
   tone: stateMarkTone(ISSUE_PRIORITY_MARKS[value]),
 }))
 
-export type { IssuePriority, IssueStatus }
+export type { IssuePriority }
 export type IssueView = 'all' | 'mine' | 'shared' | 'favorites' | 'following' | IssueStatus
 export { WORKSPACE_NAME, WORKSPACE_SLUG } from '@/lib/workspace-defaults'
 

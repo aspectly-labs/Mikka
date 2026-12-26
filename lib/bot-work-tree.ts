@@ -1,4 +1,3 @@
-import { pullRequestsState } from '@/lib/directory-pulls'
 import type { Thread } from '@/app/actions/task-runs'
 import type { listIssues } from '@/app/actions/issues'
 import { threadIndicatorOf, type RunIndicator, type TaskReason, type TaskState } from '@/lib/task-state'
@@ -109,8 +108,9 @@ export function botWorkTree(workspaceId: string | null, botIds: readonly string[
     for (const row of rows.values()) {
       const unreadCount = row.runs.filter(run => unread.has(run.id)).length
       if (unreadCount) row.unreadCount = unreadCount
-      const pulls = row.runs.flatMap(run => { const state = runStates.get(run.id); return state ? [{ state }] : [] })
-      if (pulls.length) row.pullState = pullRequestsState(pulls)
+      const states = row.runs.map(run => runStates.get(run.id))
+      const pullState = (['open', 'draft', 'merged', 'closed'] as const).find(state => states.includes(state))
+      if (pullState) row.pullState = pullState
       const [latest, ...older] = row.runs
       row.runs = [latest, ...older.sort((a, b) => (createdAt.get(b.id) ?? '').localeCompare(createdAt.get(a.id) ?? '') || b.id.localeCompare(a.id))]
     }

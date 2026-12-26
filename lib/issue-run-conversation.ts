@@ -336,7 +336,7 @@ function toolStep(part: ToolLike, where: ConversationPartMeta | undefined): Thre
   return step
 }
 
-/** The conversation layer's messages as a thread's items (the thread's own rows; lib/thread-outline.ts reads them too). */
+/** The conversation layer's messages as a thread's items. */
 export function conversationItems(conversation: readonly ConversationMessage[], expectedRunId?: string): ThreadItem[] {
   const items: ThreadItem[] = []
   for (const message of conversation) {

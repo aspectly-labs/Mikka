@@ -309,13 +309,17 @@ test('the active Vite web entry initializes PostHog after idle', async () => {
     const app = plugin.transform('boot()', fixture.overlay().application.entry)
     assert.match(app.code, /^import 'mikka:frontend-runtime';\nboot\(\)/)
     assert.doesNotMatch(app.code, /openui\.devtools/)
+    const desktop = await applicationPlugin('desktop', { overlay: fixture.overlay() })
+    assert.equal(desktop.transform('boot()', fixture.overlay().application.entry), undefined)
   } finally {
     await fixture.cleanup()
   }
   assert.match(source('apps/frontend/src/web/runtime.ts'), /import '@\/instrumentation-client'/)
   // PostHog starts after first paint: the runtime only schedules it, and posthog-js is never a static client import.
-  assert.match(source('instrumentation-client.ts'), /if \(posthogConfig\.token\) loadPostHogAfterIdle\(window\)/)
-  assert.match(source('lib/analytics/posthog.ts'), /import\('posthog-js'\), import\('\.\/posthog-init'\)/)
+  const startup = source('instrumentation-client.ts')
+  assert.match(startup, /if \(posthogConfig\.token\) \{\s*const start = .*import\('@\/lib\/analytics\/posthog-init'\)/)
+  assert.match(startup, /window\.requestIdleCallback\(start, \{ timeout: 3000 \}\)/)
+  assert.match(startup, /else window\.setTimeout\(start, 1\)/)
   assert.match(source('lib/analytics/posthog-init.ts'), /posthog\.init\(posthogConfig\.token/)
   assert.match(source('lib/analytics/posthog-init.ts'), /capture_pageview: false/)
   assert.match(source('lib/analytics/posthog-init.ts'), /capture_unhandled_errors: true/)

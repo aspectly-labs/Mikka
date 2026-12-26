@@ -407,9 +407,9 @@ test('no-direct-tenant-sql negative probes catch comment insertion, indirect nam
         assert.ok(report.totalFindings >= 1, `${file} must fail closed`)
         assert.equal(report.findings[0].rule, 'no-direct-tenant-sql')
       }
-      fs.writeFileSync(path.join(dir, 'lib/rpc-contract-probe.ts'), "export const schemas = { 'issues.getDispatchedTaskReceipt': true, 'artifacts.getArtifactText': true, 'bots.pollBots': true }\n")
+      fs.writeFileSync(path.join(dir, 'lib/rpc-contract-probe.ts'), "import * as issues from '@/app/actions/issues'\nexport * as bots from '@/app/actions/bots'\nexport const schemas = { 'issues.getDispatchedTaskReceipt': true, 'artifacts.getArtifactText': true, 'bots.pollBots': true }\n")
       const contract = runSemanticLint({ root: path.join(dir, 'lib/rpc-contract-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
-      assert.equal(contract.totalFindings, 0, 'domain nouns in RPC wire action names are not SQL')
+      assert.equal(contract.totalFindings, 0, 'module paths and RPC wire names cannot be SQL expressions')
 
       fs.writeFileSync(path.join(dir, 'lib/builder-argument-probe.ts'), "declare function owner(table: string): string\nexport const clause = owner('agent_runs')\n")
       const builderArgument = runSemanticLint({ root: path.join(dir, 'lib/builder-argument-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })

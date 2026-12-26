@@ -7,9 +7,7 @@ import { DesktopTransportError } from './rpc-error'
 import { isSnapshotReadAction } from './snapshot-reads'
 import { setTransportState } from './transport-state'
 
-export { DesktopTransportError } from './rpc-error'
-
-export async function callRemoteAction<T = unknown>(action: string, args: unknown[], transport: { endpoint: '/api/desktop/rpc' | '/api/rpc'; credentials: 'omit' | 'same-origin'; header: 'x-mikka-desktop-protocol' | 'x-mikka-rpc'; isCurrent?: (response?: Response) => boolean; locale?: Locale; onDispatch?: () => void }): Promise<T> {
+export async function callRemoteAction<T = unknown>(action: string, args: unknown[], transport: { endpoint: '/api/desktop/rpc' | '/api/rpc'; credentials: 'omit' | 'same-origin'; header: 'x-mikka-desktop-protocol' | 'x-mikka-rpc'; isCurrent?: (response?: Response) => boolean; locale?: Locale }): Promise<T> {
   // Web supplies its existing SDK owner generation; bootstrap also fences
   // retired page phases. Native identity authorization remains in main.
   const assertCurrent = (cause?: unknown, response?: Response) => {
@@ -21,9 +19,6 @@ export async function callRemoteAction<T = unknown>(action: string, args: unknow
   // Only this snapshot read (or its batch envelope) supplies a dispatch proof.
   // Other list actions may merge cached data or issue additional reads.
   const prove = transport.endpoint === '/api/desktop/rpc' && (isSnapshotReadAction(action) || action === 'desktop.readBatch') ? captureReadDispatch() : undefined
-  // A pending snapshot may cover the live gap before its response arrives.
-  // Completion still requires that response's existing dispatch proof.
-  if (prove) transport.onDispatch?.()
   try {
     response = await fetch(withBasePath(transport.endpoint), {
       method: 'POST',

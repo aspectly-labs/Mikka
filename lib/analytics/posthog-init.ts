@@ -1,5 +1,3 @@
-// PostHog's configuration and start. lib/analytics/posthog.ts imports this module
-// after the page's first paint; nothing else imports it.
 import posthog from 'posthog-js'
 import { posthogConfig } from '@/lib/posthog-config'
 import { redactReplayRequest, sanitizeAnalyticsEvent } from '@/lib/analytics-policy'

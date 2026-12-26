@@ -1,9 +1,16 @@
 import test from 'node:test'
 import { taskProjectOptions } from '../lib/task-project-options.ts'
 import assert from 'node:assert/strict'
-import { issueWithMetadata, readIssueMetadata, withIssueDeletion, withIssueMetadata, metadataSchema, pullRequestSchema } from '../lib/issue-metadata.ts'
+import { taskWorkOwner, issueWithMetadata, readIssueMetadata, withIssueDeletion, withIssueMetadata, metadataSchema, pullRequestSchema } from '../lib/issue-metadata.ts'
 
 const metadata = { number: 155, assignee: { kind: 'member', id: 'member-1', name: '测试成员', image: null }, project: '任务管理', labels: [{ name: 'Feature', color: 'violet' }], pullRequests: [{ url: 'https://github.com/alexj11324/Orvilo3/pull/81', state: 'open' }] }
+
+test('an assigned member takes precedence over a delegated agent', () => {
+  const agent = { kind: 'agent', id: 'agent-mine', name: 'Builder', image: null }
+  assert.equal(taskWorkOwner({ assignee: null, delegate: agent }), agent)
+  assert.equal(taskWorkOwner({ assignee: metadata.assignee, delegate: agent }), metadata.assignee)
+  assert.equal(taskWorkOwner({ assignee: null, delegate: null }), null)
+})
 
 test('legacy documents have no invented attributes', () => {
   assert.deepEqual(readIssueMetadata({ type: 'doc' }), metadataSchema.parse({}))

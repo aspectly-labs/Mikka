@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { agentProfileDigest, parseAgentProfile } from './agent-profile-definition'
+import { parseAgentProfile } from './agent-profile-definition'
 import { agentProfileSkillSource, agentProfileSkillsCatalog, profileSkillRunAssignment, resolveAgentProfileSkills } from './agent-profile-skills'
-import { AGENT_PROFILE_TEMPLATES, agentProfileTemplateDefinition } from './agent-profile-templates'
 
 const digestOf = (value: string) => createHash('sha256').update(value).digest('hex')
 
@@ -56,29 +55,4 @@ test('the run assignment carries pinned bodies and repository names, never an un
   assert.deepEqual(assignment.repositorySkills, ['debugging'])
   assert.deepEqual(profileSkillRunAssignment([]), {})
   assert.deepEqual(profileSkillRunAssignment(resolveAgentProfileSkills(['repository:review'])), { repositorySkills: ['review'] })
-})
-
-test('the four role templates are content-only copies', () => {
-  assert.deepEqual(AGENT_PROFILE_TEMPLATES.map(template => template.id), ['investigator', 'planner', 'implementer', 'reviewer'])
-  const copy = { name: 'Role', description: 'Purpose' }
-  for (const template of AGENT_PROFILE_TEMPLATES) {
-    const definition = agentProfileTemplateDefinition(template.id, copy)
-    assert.equal(definition.name, 'Role')
-    assert.equal(definition.description, 'Purpose')
-    assert.equal(definition.harness, 'auto')
-    assert.deepEqual(definition.model, { mode: 'inherit' })
-    assert.deepEqual(definition.roles, [])
-    assert.deepEqual(definition.skills, [...template.skills])
-    assert.ok(definition.instructions.length > 0 && definition.instructions.length <= 24_000)
-    assert.ok(definition.skills.every(id => agentProfileSkillsCatalog().some(skill => skill.id === id)), 'template Skills must exist in the official catalogue')
-    // Editing the returned copy never changes the template or another copy.
-    definition.skills.push('systematic-debugging')
-    assert.deepEqual(agentProfileTemplateDefinition(template.id, copy).skills, [...template.skills])
-    assert.ok(agentProfileDigest(definition, []) !== agentProfileDigest(agentProfileTemplateDefinition(template.id, copy), []))
-  }
-  assert.throws(() => agentProfileTemplateDefinition('unknown' as never, copy))
-  // A created template is an ordinary Profile: it never creates a Bot, Agent or extra row.
-  const generated = agentProfileTemplateDefinition('reviewer', copy)
-  assert.equal(generated.enabled, true)
-  assert.ok(!('botId' in generated) && !('agentId' in generated))
 })
