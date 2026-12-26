@@ -99,7 +99,7 @@ const cookie = `better-auth.session_token=${encodeURIComponent(`${token}.${creat
 const prefix = `title-${randomUUID()}`
 const archivedId = randomUUID(), emptyArchiveId = randomUUID(), foreignToken = randomUUID()
 const foreignCookie = `better-auth.session_token=${encodeURIComponent(`${foreignToken}.${createHmac('sha256', secret).update(foreignToken).digest('base64')}`)}`
-const boundary = { issue: randomUUID(), run: randomUUID(), agent: randomUUID(), history: randomUUID(), dm: randomUUID() }
+const boundary = { issue: randomUUID(), thread: randomUUID(), run: randomUUID(), agent: randomUUID(), history: randomUUID(), dm: randomUUID() }
 const execute = promisify(execFile)
 const archivedCompletion = 'root = TextContent("synthetic retained archive body")'
 let groupIds: string[] = []
@@ -141,8 +141,9 @@ test.beforeAll(async () => {
   await pool.query('insert into issues (id,"userId","workspaceId",title,content,status,priority,scope) values ($1,$2,$3,$4,$5,\'todo\',\'normal\',\'workspace\')', [boundary.issue, owner, workspace, `${prefix}-thread-boundary`, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 133 } } })])
   await workspacePool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [boundary.issue, boundaryTeam, workspace, owner])
   await pool.query('insert into agents (id,"userId",harness,name,instructions) values ($1,$2,\'codex\',\'BOUNDARY_PRIVATE_AGENT\',\'BOUNDARY_PRIVATE_INSTRUCTIONS\')', [boundary.agent, outsider])
-  await pool.query(`insert into agent_runs (id,"userId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength",report,"workspaceId")
-    values ($1,$2,$3,$4,'running','BOUNDARY_PRIVATE_PROMPT',0,char_length('BOUNDARY_PRIVATE_PROMPT'),$5,$6)`, [boundary.run, outsider, boundary.issue, boundary.agent, JSON.stringify({ summary: 'BOUNDARY_PRIVATE_REPORT' }), workspace])
+  await pool.query('insert into threads (id,workspace_id,owner_id,issue_id) values ($1,$2,$3,$4)', [boundary.thread, workspace, outsider, boundary.issue])
+  await pool.query(`insert into agent_runs (id,"userId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength",report,"workspaceId",thread_id)
+    values ($1,$2,$3,$4,'running','BOUNDARY_PRIVATE_PROMPT',0,char_length('BOUNDARY_PRIVATE_PROMPT'),$5,$6,$7)`, [boundary.run, outsider, boundary.issue, boundary.agent, JSON.stringify({ summary: 'BOUNDARY_PRIVATE_REPORT' }), workspace, boundary.thread])
   await pool.query('insert into run_chunks (id,"runId",seq,chunk) values ($1,$2,1,$3)', [randomUUID(), boundary.run, JSON.stringify({ type: 'text-delta', delta: 'BOUNDARY_PRIVATE_CHUNK' })])
   await pool.query('insert into agent_sessions (id,"userId",title) values ($1,$2,$3)', [boundary.history, outsider, `${prefix}-thread-boundary`])
   await pool.query('insert into agent_turns (id,"sessionId","userId",prompt,completion,status,"attemptId") values ($1,$2,$3,\'private archive question\',\'BOUNDARY_PRIVATE_ARCHIVE\',\'complete\',$4)', [randomUUID(), boundary.history, outsider, randomUUID()])
@@ -183,7 +184,7 @@ test.beforeAll(async () => {
   }
   const bound = await pool.query('select "workspaceId","ownershipState" from issues where id=$1', [boundary.issue])
   expect(bound.rows).toEqual([{ workspaceId: workspace, ownershipState: 'bound' }])
-  expect((await pool.query('select "workspaceId" from agent_runs where id=$1', [boundary.run])).rows).toEqual([{ workspaceId: workspace }])
+  expect((await pool.query('select "workspaceId",thread_id from agent_runs where id=$1', [boundary.run])).rows).toEqual([{ workspaceId: workspace, thread_id: boundary.thread }])
   if (process.env.SITE_SEARCH_REQUIRE_DUAL_PG === '1') {
     expect((await pool.query('select count(*)::int n from mikka_workspace_members where "userId"=$1', [owner])).rows[0].n).toBe(0)
     expect((await workspacePool.query('select count(*)::int n from agent_sessions where "userId"=$1', [owner])).rows[0].n).toBe(0)
