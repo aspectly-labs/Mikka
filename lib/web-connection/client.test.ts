@@ -575,9 +575,13 @@ test('ordinary pages retain remote sign-in or pinned expiry, while a site link c
   const github = '/?section=plugins&app=github&intent=ghi_' + 'g'.repeat(43)
   const settings = '/settings?section=integrations&app=slack&workspace=' + workspaceA
   const plugin = '/?section=plugins&app=slack&installation='
+  const billing = '/settings?section=billing&workspace=' + workspaceA
   for (const path of ['/', '/settings', '/sign-in?web=1', '/invite/invalid', '/w/x', '/a/mks_share', '/unknown/path',
     settings + '&workspace=' + workspaceB, settings + '&intent=other', settings + '&installation=unknown',
     settings.replace('integrations', 'account'), settings.replace(workspaceA, 'bad'), plugin + 'connected', plugin + 'failed&workspaceId=' + workspaceA,
+    billing, billing + '&billing_return=0', billing + '&topup=failed', billing + '&topup=cancelled&session_id=cs_test',
+    billing + '&billing_return=1&topup=success', billing + '&topup=success&next=/settings', billing + '&topup=success&topup=success',
+    billing.replace(workspaceA, 'bad') + '&billing_return=1', billing.replace('billing', 'account') + '&topup=success',
     github + '&app=github', github + '&unknown=1', github + 'x', github + '&reason=other']) {
     assert.equal(open(path).account.user.id, 'a', path)
   }
@@ -588,7 +592,8 @@ test('ordinary pages retain remote sign-in or pinned expiry, while a site link c
   assert.equal(open('/invite/' + 'b'.repeat(64)).expiredServer, null)
   assert.equal(open('/').expiredServer, null)
   await f.signIn()
-  for (const path of [settings, settings + '&installation=connected', settings + '&installation=cancelled',
+  for (const path of [billing + '&billing_return=1', billing + '&topup=cancelled', billing + '&topup=success',
+    billing + '&topup=success&session_id=cs_test', settings, settings + '&installation=connected', settings + '&installation=cancelled',
     settings.replace('integrations', 'connections') + '&installation=failed', plugin + 'failed', plugin + 'connected&workspaceId=' + workspaceA]) {
     await f.directory.switchServer('https://a.test/mikka', 'a')
     assert.equal(open(path).account, null, path)

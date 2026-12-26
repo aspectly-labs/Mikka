@@ -34,6 +34,7 @@ test('the retired option cannot select an alternate workbench; cloud serves its 
 test('authentication documents keep their flows and server marker in both locales', async () => {
   for (const cookie of ['mikka-locale=zh-CN', 'mikka-locale=en']) for (const path of ['/sign-in?web=1&web_state=opaque', '/sign-up', '/device?user_code=TEST',
     '/forgot-password', '/reset-password?token=opaque', '/verify-email?token=opaque', '/oauth/consent', '/workspaces/new',
+    '/settings?section=billing&workspace=6a3af5dc-6590-4723-a878-179c459a10a0&topup=success&session_id=cs_test',
     '/a/shared-fixture', '/threads/shared/share-token-abc123', `/invite/${'a'.repeat(64)}`, `/organization-invite/${'b'.repeat(64)}`, '/acme-team']) {
     const response = await serverPageResponse(request(`/mikka${path}`, { headers: { cookie } }), html, async () => { throw new Error('AUTH_MUST_RETAIN_EXISTING_FORM') }, {})
     assert.equal(response.status, 200, path)
