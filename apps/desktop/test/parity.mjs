@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { publishedActions } from '@mikka/protocol/renderer-actions'
 import { chromium } from '@playwright/test'
 import { acquireTestAccounts, auditEvidence } from '../../../scripts/test-accounts/session.mjs'
 import { loadEnvironment } from '../../../scripts/test-accounts/environment.mjs'
@@ -19,7 +20,7 @@ import { captureNativeResources } from './native-resources.mjs'
 import { captureGeneratedWorkspaceName } from './generated-workspace-name.mjs'
 import { assertNativeViewport, assertViewportPng, setNativeViewport } from './native-viewport.mjs'
 import { authDiagnosticRoute, nativeDiagnosticFailure, readNativeAuthDiagnostics, startNativeAuthDiagnostics, stopNativeAuthDiagnostics } from './native-auth-diagnostics.mjs'
-import { observeReads, pageReadRequirements, pageReady, readActionIds, selectParityWorkspace } from './parity-page-ready.mjs'
+import { observeReads, pageReadRequirements, pageReady, selectParityWorkspace } from './parity-page-ready.mjs'
 import { settingsReadRequirements, settingsReady, settingsSections } from './parity-settings-ready.mjs'
 import { waitForNativeDevice } from './native-device-ready.mjs'
 
@@ -33,16 +34,24 @@ assert.ok(['desktop', 'web-capture'].includes(mode), 'Unknown parity mode')
 const output = resolve(process.env.MIKKA_DESKTOP_EVIDENCE ?? '.cache/desktop-evidence', 'parity')
 const started = Date.now()
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
-const actionIds = await readActionIds(resolve(process.env.MIKKA_TEST_APP_DIR ?? process.cwd()))
+const manifest = resolve(process.env.MIKKA_TEST_APP_DIR ?? process.cwd(), '.output/public/mikka/renderer-manifest.json')
+const actions = publishedActions(JSON.parse(await readFile(manifest, 'utf8')))
+const harness = createHash('sha256')
+for (const file of [
+  'parity', 'parity-fixtures', 'generated-workspace-name', 'parity-images', 'parity-clock',
+  'native-viewport', 'native-auth-diagnostics', 'parity-reader-defaults', 'parity-reads', 'parity-page-ready',
+  'parity-settings-ready', 'native-device-ready', 'native-document', 'bundled-sign-in', 'bundled-session',
+  'browser-handoff', '../../../scripts/acceptance/read-action-transport',
+]) harness.update(await readFile(new URL(file + '.mjs', import.meta.url)))
 const report = {
   version: 1, mode, appRevision: environment.deploymentSha, harnessRevision: revision,
-  harnessSha256: createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).update(await readFile(new URL('./parity-fixtures.mjs', import.meta.url))).update(await readFile(new URL('./generated-workspace-name.mjs', import.meta.url))).update(await readFile(new URL('./parity-images.mjs', import.meta.url))).update(await readFile(new URL('./parity-clock.mjs', import.meta.url))).update(await readFile(new URL('./native-viewport.mjs', import.meta.url))).update(await readFile(new URL('./native-auth-diagnostics.mjs', import.meta.url))).update(await readFile(new URL('./parity-reader-defaults.mjs', import.meta.url))).update(await readFile(new URL('./parity-page-ready.mjs', import.meta.url))).update(await readFile(new URL('./parity-settings-ready.mjs', import.meta.url))).update(await readFile(new URL('./native-device-ready.mjs', import.meta.url))).update(await readFile(new URL('./native-document.mjs', import.meta.url))).update(await readFile(new URL('./bundled-sign-in.mjs', import.meta.url))).update(await readFile(new URL('../../../scripts/acceptance/read-action-transport.mjs', import.meta.url))).digest('hex'),
+  harnessSha256: harness.digest('hex'),
   environmentId: environment.id, database: environment.database.name, origin: environment.origin,
   viewport: { width: 1440, height: 900 }, colorThreshold: 0, maximumChangedRatio: 0.001,
   timeZone: 'UTC',
   captureClock: createCaptureClock(started, process.env.MIKKA_DESKTOP_CAPTURE_TIME),
   nativeViewports: [],
-  themes: ['light', 'dark'], masksAllowed: ['avatars', 'timestamps'], excludedDesktopOnly: ['data-desktop-only: server row, Settings › 服务器'], startedAt: new Date(started).toISOString(), screens: [],
+  themes: ['light', 'dark'], masksAllowed: ['timestamps'], excludedDesktopOnly: [], startedAt: new Date(started).toISOString(), screens: [],
 }
 await mkdir(output, { recursive: true })
 let scope
@@ -193,10 +202,11 @@ async function offlinePairs(targets) {
         await target.page.reload({ waitUntil: 'domcontentloaded' }).catch(error => {
           if (target.mode !== 'hosted' || !/ERR_(?:PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/.test(error.message)) throw error
         })
-        if (target.mode === 'hosted') await target.page.waitForURL('file:**/offline.html?**')
-        else await target.page.getByRole('alert').filter({ hasText: '连接失败，请重试' })
+        if (target.mode === 'hosted') {
+          await target.page.waitForURL('file:**/offline.html?**')
+          await target.page.getByRole('status').waitFor()
+        } else await target.page.getByRole('alert').filter({ hasText: '连接失败，请重试' })
           .getByRole('button', { name: '重试', exact: true }).waitFor()
-        await target.page.getByRole('status').waitFor()
         assert.equal(new URL(target.page.url()).protocol, target.mode === 'hosted' ? 'file:' : 'mikka:')
       })
     } finally {
@@ -296,7 +306,8 @@ function screens(fixture) {
   return matrix.map(screen => ({ ...screen, open: async target => {
     const section = screen.name.startsWith('settings-') ? screen.name.slice('settings-'.length) : null
     const requirements = section ? settingsReadRequirements(section, fixture) : pageReadRequirements(screen.name, fixture)
-    const readsFinished = observeReads(target.page, requirements, actionIds, environment.basePath)
+    for (const { action } of requirements) if (action) assert.ok(actions.has(action), `Renderer did not publish ${action}`)
+    const readsFinished = observeReads(target.page, requirements, environment.basePath)
     await screen.open(target)
     if (section) await settingsReady(target.page, section, fixture, await readsFinished())
     else {

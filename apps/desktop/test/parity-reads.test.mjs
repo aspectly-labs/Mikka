@@ -94,7 +94,7 @@ function observedResponse({ fixture, args = [], action = 'agents.listDevices', p
     waitForResponse: async predicate => { assert.equal(predicate(response), true); return response },
     evaluate: async () => undefined,
   }
-  return { calls, finish: observeReads(page, [requirement], new Map([[action, action]]), '/mikka') }
+  return { calls, finish: observeReads(page, [requirement], '/mikka') }
 }
 
 test('thread reads bind the requested Thread, task, owner and latest run on both transports', async () => {

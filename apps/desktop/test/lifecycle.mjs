@@ -415,7 +415,7 @@ try {
   await run.page.evaluate(notification => window.mikka.notifications.show(notification), {
     id: `run:${issue}:finished:${Date.now()}`, kind: 'finished', title: issueTitle, body: 'Desktop reviewer', href: '/?view=' + view,
   })
-  const threadLoaded = observeReads(run.page, pageReadRequirements('thread', fixtures.fixture), undefined, environment.basePath)
+  const threadLoaded = observeReads(run.page, pageReadRequirements('thread', fixtures.fixture), environment.basePath)
   await run.app.evaluate(() => { if (!globalThis.__mikkaLifecycleNotification) throw new Error('NATIVE_NOTIFICATION_NOT_CREATED'); globalThis.__mikkaLifecycleNotification.emit('click') })
   await run.page.waitForURL(url => url.searchParams.get('view') === view)
   await threadLoaded()

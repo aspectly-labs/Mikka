@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { join } from 'node:path'
 import { expect } from '@playwright/test'
-import { publishedActions } from '@mikka/protocol/renderer-actions'
 import { observedAction, rpcReadResult } from '../../../scripts/acceptance/read-action-transport.mjs'
 
 // A switch invalidates the session in place. Only the refreshed switcher can
@@ -26,17 +23,7 @@ export async function selectParityWorkspace(page, { workspace, workspaceName }, 
   await menu.and(page.getByTitle(workspaceName, { exact: true })).waitFor({ timeout })
 }
 
-// The build publishes the exact action name beside its ID. Observe that real
-// transport only for reads whose successful empty state has no DOM of its own.
-// No requests, React internals, application state or response routes are added.
-export async function readActionIds(applicationDirectory) {
-  // Only the Nitro application is a tested production build; a directory
-  // without its manifest has no real actions to identify.
-  const manifest = JSON.parse(await readFile(join(applicationDirectory, '.output/public/mikka/renderer-manifest.json'), 'utf8'))
-  return new Map([...publishedActions(manifest)].map(name => [name, name]))
-}
-
-export function observeReads(page, requirements, actionIds, basePath) {
+export function observeReads(page, requirements, basePath) {
   const waits = requirements.map(requirement => {
     let phase = 'response'
     let timer
@@ -44,11 +31,11 @@ export function observeReads(page, requirements, actionIds, basePath) {
       const request = response.request()
       const pathname = new URL(response.url()).pathname
       if (requirement.path) return request.method() === 'GET' && pathname === `${basePath}${requirement.path}`
-      return observedAction(request, pathname, basePath, actionIds)?.action === requirement.action
+      return observedAction(request, pathname, basePath)?.action === requirement.action
     }, { timeout: 45_000 }).then(async response => {
       assert.equal(response.ok(), true, `Read must succeed: ${requirement.path ?? requirement.action}`)
       const headers = response.headers()
-      const action = observedAction(response.request(), new URL(response.url()).pathname, basePath, actionIds)
+      const action = observedAction(response.request(), new URL(response.url()).pathname, basePath)
       assert.ok((headers['content-type'] ?? '').includes('application/json'), 'The observed API/RPC read must return JSON')
       phase = 'body'
       assert.equal(await response.finished(), null, 'Read body must finish before capture')
