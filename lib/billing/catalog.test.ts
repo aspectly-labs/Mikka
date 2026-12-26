@@ -38,6 +38,8 @@ const TEST_ENV = {
   NODE_ENV: 'test',
   MIKKA_EDITION: 'cloud',
   STRIPE_SECRET_KEY: 'sk_test_catalog_synthetic',
+  STRIPE_WEBHOOK_SECRET: 'whsec_fixture',
+  BETTER_AUTH_URL: 'https://app.example',
   STRIPE_TEAM_RESOURCE_PRICE_ID: 'price_resource_pro',
 } as const
 
@@ -217,6 +219,24 @@ test('resolveBillingCatalog parses live Stripe resource price and caches by pric
   assert.equal(seenUrls.length, 2)
 })
 
+test('top-ups need payment fulfillment and a return origin, not a subscription price', async () => {
+  const { fetchImpl, seenUrls } = makeStripeFetch()
+  const ready = { ...TEST_ENV, STRIPE_TEAM_RESOURCE_PRICE_ID: undefined }
+  for (const env of [
+    { ...ready, STRIPE_WEBHOOK_SECRET: undefined },
+    { ...ready, STRIPE_WEBHOOK_SECRET: ' ' },
+    { ...ready, BETTER_AUTH_URL: undefined },
+  ]) {
+    const catalog = await resolveBillingCatalog({ env, fetchImpl, activeOfferOverride: null })
+    assert.equal(catalog.configured, true)
+    assert.deepEqual(catalog.creditConversion, { ...DEFAULT_CREDIT_CONVERSION, topUpAmountsUsd: [] })
+  }
+  const catalog = await resolveBillingCatalog({ env: ready, fetchImpl, activeOfferOverride: null })
+  assert.deepEqual(catalog.plans, [])
+  assert.deepEqual(catalog.creditConversion, DEFAULT_CREDIT_CONVERSION)
+  assert.deepEqual(seenUrls, [])
+})
+
 test('resolveBillingCatalog falls back gracefully without fabricating prices when Stripe is unconfigured or unreachable', async () => {
   clearBillingCatalogCache()
   let called = false
@@ -235,6 +255,7 @@ test('resolveBillingCatalog falls back gracefully without fabricating prices whe
   })
   assert.equal(called, false)
   assert.equal(unconfigured.configured, false)
+  assert.deepEqual(unconfigured.creditConversion.topUpAmountsUsd, [])
   assert.deepEqual(unconfigured.plans, [])
   assert.equal(unconfigured.activeOffer, null)
   assert.equal(unconfigured.machineSkus.length, selectableMachineSizeOptions().length)
