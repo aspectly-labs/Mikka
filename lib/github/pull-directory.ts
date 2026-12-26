@@ -4,6 +4,8 @@ import {
   githubRepositoryReadCredential,
   GitHubAccessError,
 } from "./user-access";
+import { pullSummarySchema, rollupSchema } from "./pull-detail-schema";
+import { mapPullSummary } from "./pull-detail-map";
 import { readBoundedJsonResponse } from "./http-json";
 import { requestBudgetSignal, type RequestBudget } from "../request-budget";
 import { pullPageInput, type PullDirectoryPage } from "../pull-directory";
@@ -17,43 +19,15 @@ const query = `query PullDirectory($owner: String!, $name: String!, $after: Stri
     }
   } }
 }`;
-const date = z.string().datetime({ offset: true });
-const pull = z.object({
-  number: z.number().int().positive().refine(Number.isSafeInteger),
-  title: z.string().max(1000),
-  bodyText: z.string().max(200000),
-  state: z.enum(["OPEN", "CLOSED", "MERGED"]),
-  isDraft: z.boolean(),
-  createdAt: date,
-  updatedAt: date,
-  additions: z.number().int().nonnegative(),
-  deletions: z.number().int().nonnegative(),
-  headRefName: z.string(),
-  baseRefName: z.string(),
-  headRefOid: z.string().regex(/^[0-9a-f]{40}$/),
-  mergeStateStatus: z.string(),
-  reviewDecision: z.string().nullable(),
-  author: z
-    .object({ login: z.string(), avatarUrl: z.string().url() })
-    .nullable(),
-  labels: z.object({ nodes: z.array(z.object({ name: z.string() })).max(100) }),
+const pull = pullSummarySchema.extend({
+  number: pullSummarySchema.shape.number.refine(Number.isSafeInteger),
   commits: z.object({
     nodes: z
       .array(
         z.object({
           commit: z.object({
             oid: z.string(),
-            statusCheckRollup: z
-              .object({
-                state: z.enum([
-                  "SUCCESS",
-                  "PENDING",
-                  "FAILURE",
-                  "ERROR",
-                  "EXPECTED",
-                ]),
-              })
-              .nullable(),
+            statusCheckRollup: z.object({ state: rollupSchema }).nullable(),
           }),
         }),
       )
@@ -77,31 +51,19 @@ const result = z.object({
   }),
 });
 
-/** Same admitted user/App repository intersection as branch browsing. Never read arbitrary GitHub URLs or use a workspace peer's token. */
-export async function repositoryPullDirectory(
-  userId: string,
-  input: z.input<typeof pullPageInput>,
-  budget: RequestBudget,
-): Promise<PullDirectoryPage> {
-  const { repo, view, cursor, since } = pullPageInput.parse(input);
+/** Bind both list and detail responses to the admitted repository's id and full name. */
+export async function readPullRepository<T extends { databaseId: number; nameWithOwner: string }>(
+  userId: string, repo: string, budget: RequestBudget, document: string, variables: Record<string, unknown>,
+  schema: z.ZodType<{ data: { repository: T } }>,
+): Promise<T> {
   const access = await githubRepositoryReadCredential(
     userId,
     "v2/github.com/" + repo.toLowerCase(),
     budget,
   );
   const [owner, name] = access.repository.fullName.split("/");
-  const raw = await githubGraphql(access.token, budget, query, {
-    owner,
-    name,
-    after: cursor,
-    states:
-      view === "merged"
-        ? ["MERGED"]
-        : view === "all"
-          ? ["OPEN", "CLOSED", "MERGED"]
-          : ["OPEN"],
-  });
-  const parsed = result.safeParse(raw);
+  const raw = await githubGraphql(access.token, budget, document, { ...variables, owner, name });
+  const parsed = schema.safeParse(raw);
   if (!parsed.success) throw new GitHubAccessError("githubUnavailable", 502);
   const repository = parsed.data.data.repository;
   if (
@@ -110,6 +72,25 @@ export async function repositoryPullDirectory(
       access.repository.fullName.toLowerCase()
   )
     throw new GitHubAccessError("githubRepositoryForbidden", 403);
+  return repository;
+}
+
+/** Same admitted user/App repository intersection as branch browsing. Never read arbitrary GitHub URLs or use a workspace peer's token. */
+export async function repositoryPullDirectory(
+  userId: string,
+  input: z.input<typeof pullPageInput>,
+  budget: RequestBudget,
+): Promise<PullDirectoryPage> {
+  const { repo, view, cursor, since } = pullPageInput.parse(input);
+  const repository = await readPullRepository(userId, repo, budget, query, {
+    after: cursor,
+    states:
+      view === "merged"
+        ? ["MERGED"]
+        : view === "all"
+          ? ["OPEN", "CLOSED", "MERGED"]
+          : ["OPEN"],
+  }, result);
   const page = repository.pullRequests;
   if (
     page.pageInfo.hasNextPage &&
@@ -128,43 +109,8 @@ export async function repositoryPullDirectory(
       page.pageInfo.hasNextPage && !exhausted ? page.pageInfo.endCursor : null,
     items: page.nodes.filter((row) => floor === null || Date.parse(row.createdAt) >= floor).map((row) => {
       const commit = row.commits.nodes[0]?.commit;
-      const avatar = row.author?.avatarUrl;
-      return {
-        url: `https://github.com/${repository.nameWithOwner}/pull/${row.number}`,
-        repo: repository.nameWithOwner,
-        number: row.number,
-        title: row.title,
-        state:
-          row.state === "MERGED"
-            ? "merged"
-            : row.state === "CLOSED"
-              ? "closed"
-              : row.isDraft
-                ? "draft"
-                : "open",
-        author: row.author?.login ?? null,
-        authorAvatar: avatar?.startsWith(
-          "https://avatars.githubusercontent.com/",
-        )
-          ? avatar
-          : null,
-        updatedAt: row.updatedAt,
-        createdAt: row.createdAt,
-        body: row.bodyText,
-        head: row.headRefName,
-        base: row.baseRefName,
-        headSha: row.headRefOid,
-        checks:
-          commit?.oid === row.headRefOid
-            ? (commit.statusCheckRollup?.state ?? null)
-            : null,
-        mergeState: row.mergeStateStatus,
-        reviewDecision: row.reviewDecision,
-        additions: row.additions,
-        deletions: row.deletions,
-        labels: row.labels.nodes.map((label) => label.name),
-        threads: [],
-      };
+      const checks = commit?.oid === row.headRefOid ? commit.statusCheckRollup?.state ?? null : null;
+      return { ...mapPullSummary(repository.nameWithOwner, row, checks), threads: [] };
     }),
   };
 }

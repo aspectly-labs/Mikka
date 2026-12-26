@@ -94,7 +94,7 @@ export const pullCheckContextSchema = z.union([
   }),
 ]);
 
-const rollupSchema = z.enum(["SUCCESS", "PENDING", "FAILURE", "ERROR", "EXPECTED"]);
+export const rollupSchema = z.enum(["SUCCESS", "PENDING", "FAILURE", "ERROR", "EXPECTED"]);
 const reviewStateSchema = z.enum([
   "APPROVED",
   "CHANGES_REQUESTED",
@@ -113,11 +113,9 @@ const requestedReviewerSchema = z.object({
   avatarUrl: z.string().url().nullable().optional().catch(null),
 });
 
-const pullNodeSchema = z.object({
-  id: z.string().max(256).optional(),
+export const pullSummarySchema = z.object({
   number: z.number().int().positive(),
   title: z.string().max(1000),
-  body: z.string().max(200000).optional(),
   bodyText: z.string().max(200000),
   state: z.enum(["OPEN", "CLOSED", "MERGED"]),
   isDraft: z.boolean(),
@@ -125,13 +123,23 @@ const pullNodeSchema = z.object({
   updatedAt: githubIsoDateSchema,
   additions: z.number().int().nonnegative(),
   deletions: z.number().int().nonnegative(),
-  changedFiles: z.number().int().nonnegative(),
   headRefName: z.string(),
   baseRefName: z.string(),
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/),
   mergeStateStatus: z.string(),
-  mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
   reviewDecision: z.string().nullable(),
+  author: z
+    .object({ login: z.string(), avatarUrl: z.string().url() })
+    .nullable(),
+  labels: z.object({ nodes: z.array(z.object({ name: z.string() })).max(100) }),
+});
+export type GitHubPullSummary = z.infer<typeof pullSummarySchema>;
+
+const pullNodeSchema = pullSummarySchema.extend({
+  id: z.string().max(256).optional(),
+  body: z.string().max(200000).optional(),
+  changedFiles: z.number().int().nonnegative(),
+  mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
   viewerCanUpdateBranch: z.boolean().optional(),
   isInMergeQueue: z.boolean().optional(),
   isMergeQueueEnabled: z.boolean().optional(),
@@ -162,9 +170,6 @@ const pullNodeSchema = z.object({
     .nullable()
     .optional()
     .catch(undefined),
-  author: z
-    .object({ login: z.string(), avatarUrl: z.string().url() })
-    .nullable(),
   labels: z.object({
     totalCount: z.number().int().nonnegative().optional(),
     nodes: z
