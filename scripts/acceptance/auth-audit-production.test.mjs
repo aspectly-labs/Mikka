@@ -88,7 +88,7 @@ function fixture({ leak = false, mixed = false, strictScope = false, missingPers
         data = { ok: true, data: { workspaceId: team, slug: args[0].slug } }; break
       case 'workspace-settings.deleteWorkspace':
         assert.deepEqual(args, [team, teamName]); assert.equal(workspace, personal); teamExists = false; teamDeleted = true
-        data = { ok: true, data: { bots: 1, threads: 0, tasks: 0 } }; break
+        data = { deleted: { bots: 1, threads: 0, tasks: 0, members: 1 }, nextWorkspaceId: personal }; break
       case 'issues.saveIssue': assert.ok([team, personal].includes(args[0].workspaceId)); if (args[0].workspaceId === team) teamIssue = true; data = { ok: true, data: { issue: { id: ownIssue } } }; break
       case 'issues.listWorkspaceIssues': data = args[0] === team ? (teamIssue ? (mixed ? [{ id: otherIssue }, { id: ownIssue }] : [{ id: ownIssue }]) : [])
         : mixed ? [{ id: otherIssue }, { id: ownIssue }] : [{ id: otherIssue }]; break
