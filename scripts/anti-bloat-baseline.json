@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2383,
-    "totalProductionLines": 225971
+    "filesScanned": 2381,
+    "totalProductionLines": 225890
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -287,7 +287,6 @@
     "lib/slack/eve-channel.ts": 1,
     "lib/slack/installation-store.ts": 1,
     "lib/slack/installed-routing.ts": 1,
-    "lib/ssh.ts": 1,
     "lib/subagents/login-needs.ts": 1,
     "lib/subscription-access-ready.ts": 1,
     "lib/subscription-chat-bridge.ts": 1,

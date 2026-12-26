@@ -22,7 +22,6 @@ import { issueThreadListText } from '@/lib/issue-thread-list-projection'
 import { ISSUE_THREAD_LIMIT, projectIssueThreads, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { withDevicePresence } from '@/lib/live/presence-read'
 import { listIssueRunChains, readRunChain, readRunChainCheckpoint } from '@/lib/threads/read'
-import { listSshHosts } from '@/lib/ssh'
 import type { ThreadChangesResult } from '@/lib/thread-changes'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryInput, ThreadHistoryPosition } from '@/lib/thread-history'
@@ -31,7 +30,7 @@ import {
   readHumanControlTarget, readableThread, threadColumns, threadIdentityColumns, threadListColumns,
   threadReviewActor, withOwnWorkspaceRun,
   type AgentView, type DeviceRepoView, type DeviceView, type GoalActionTarget, type IssueThreadDetail,
-  type SendIssueThreadMessageInput, type SendIssueThreadMessageResult, type SshHostView,
+  type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
 } from './_internal/agents-auth'
 import {
   decodeCheckpointDiff, readContextUsage, readIssueThreadImpl, readOlderIssueThreadImpl,
@@ -50,7 +49,7 @@ import {
   openThreadTerminalImpl, retryAllQuotaPausedRunsImpl, setThreadEnvVarImpl, withOwnerThreadMachine,
 } from './_internal/agents-workspace'
 
-export type { AgentView, DeviceRepoView, DeviceView, IssueThreadDetail, SshHostView }
+export type { AgentView, DeviceRepoView, DeviceView, IssueThreadDetail }
 
 const readChain = (userId: string, runId: string) => readRunChain(pool, userId, runId)
 
@@ -163,7 +162,6 @@ export async function setDeviceEnabled(input: { deviceId: string; enabled: boole
 export async function renameDevice(id: string, name: string): Promise<ActionResult<{ id: string; name: string }>> { return runAction(async () => renameOwnedDevice(await getUserId(), id, name)) }
 export async function setDeviceDescription(id: string, description: string): Promise<ActionResult<{ id: string; description: string | null }>> { return runAction(async () => setOwnedDeviceDescription(await getUserId(), id, description)) }
 export async function removeDevice(id: string): Promise<ActionResult<{ id: string; revokedTokens: number; uninstall: 'queued' | 'not_possible' }>> { return runAction(async () => removeOwnedDevice(await getUserId(), id)) }
-export async function listLocalSshHosts(): Promise<SshHostView[]> { await getUserId(); return listSshHosts() }
 export async function listAgents(): Promise<AgentView[]> { return readAgents(await getUserId()) }
 export async function listIssueThreads(issueId: string): Promise<IssueThread[]> { return withDatabaseOperation('/actions/threads/issue-list', async () => (await readIssueThreads(issueId)).threads) }
 
