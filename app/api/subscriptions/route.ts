@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { subscriptionRouteSchema } from '@mikka/protocol/subscription'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { subscriptionHTTP, subscriptionList } from '@/lib/subscription-http'
@@ -49,7 +48,7 @@ function replayValidatedJsonRequest(request: Request, body: SubscriptionActionBo
   })
 }
 
-const POSTBody = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, SubscriptionActionBody>(
+export const POST = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, SubscriptionActionBody>(
   {
     route: '/api/subscriptions',
     auth: 'session',
@@ -99,6 +98,3 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     })
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

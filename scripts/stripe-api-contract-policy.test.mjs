@@ -51,6 +51,7 @@ test('inspectStripeApiRouteSource accepts valid Stripe route specs and rejects i
     hasIdempotency: true,
     hasMaxBodyBytes: true,
     hasBodySchema: true,
+    freshSession: false,
   })
 
   const badIdempotency = inspectStripeApiRouteSource(

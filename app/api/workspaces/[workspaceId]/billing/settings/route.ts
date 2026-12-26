@@ -2,7 +2,7 @@ import { apiWorkspaceAllowed } from '@/lib/api-auth'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { WorkspaceError } from '@/lib/workspace-access'
 import { readWorkspaceBillingSettings, writeWorkspaceAutoRecharge, writeWorkspaceOveragePolicy } from '@/lib/billing/settings'
-import { readRequiredJsonBody, requireDeviceApiSession, wsGJsonResponse } from '@/lib/settings/device-policy-http'
+import { assertCookieMutationOrigin, readRequiredJsonBody, wsGJsonResponse } from '@/lib/settings/device-policy-http'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
@@ -14,11 +14,10 @@ export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string }>
     workspaceId: ({ params }) => params.workspaceId,
     freshSession: true,
   },
-  ({ request, params, session }) =>
+  ({ params, session }) =>
     wsGJsonResponse(async () => {
-      const verified = await requireDeviceApiSession(request, false, session)
-      if (!apiWorkspaceAllowed(verified, params.workspaceId)) throw new WorkspaceError('workspaceAccessDenied')
-      return readWorkspaceBillingSettings(verified.user.id, params.workspaceId, verified.user[enterprisePrincipal])
+      if (!apiWorkspaceAllowed(session, params.workspaceId)) throw new WorkspaceError('workspaceAccessDenied')
+      return readWorkspaceBillingSettings(session.user.id, params.workspaceId, session.user[enterprisePrincipal])
     }),
 )
 
@@ -33,13 +32,13 @@ const mutateSpec = {
 
 const mutateHandler = ({ request, params, session }: { request: Request; params: { workspaceId: string }; session: Parameters<typeof apiWorkspaceAllowed>[0] }) =>
   wsGJsonResponse(async () => {
-    const verified = await requireDeviceApiSession(request, true, session)
-    if (!apiWorkspaceAllowed(verified, params.workspaceId)) throw new WorkspaceError('workspaceAccessDenied')
+    assertCookieMutationOrigin(request, session.tokenId)
+    if (!apiWorkspaceAllowed(session, params.workspaceId)) throw new WorkspaceError('workspaceAccessDenied')
     const body = await readRequiredJsonBody(request)
     if (body && typeof body === 'object' && !Array.isArray(body) && 'overage' in body && Object.keys(body).length === 1) {
-      return writeWorkspaceOveragePolicy(verified.user.id, params.workspaceId, (body as { overage: unknown }).overage, verified.user[enterprisePrincipal])
+      return writeWorkspaceOveragePolicy(session.user.id, params.workspaceId, (body as { overage: unknown }).overage, session.user[enterprisePrincipal])
     }
-    return writeWorkspaceAutoRecharge(verified.user.id, params.workspaceId, body, verified.user[enterprisePrincipal])
+    return writeWorkspaceAutoRecharge(session.user.id, params.workspaceId, body, session.user[enterprisePrincipal])
   })
 
 export const PUT = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(mutateSpec, mutateHandler)

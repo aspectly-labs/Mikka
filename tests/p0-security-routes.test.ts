@@ -79,7 +79,7 @@ function makePatSession(): TestSession {
 
 before(async () => {
   mock.module('@/lib/fresh-session', {
-    namedExports: { freshSessionRoute: (handler: unknown) => handler, withFreshSession: (fn: () => unknown) => fn() },
+    namedExports: { withFreshSession: (fn: () => unknown) => fn() },
   })
   mock.module('@/lib/request-log', {
     namedExports: { withRequestLog: (_: string, handler: unknown) => handler, noteLogUser: () => {}, noteLogRpcAction: () => {} },

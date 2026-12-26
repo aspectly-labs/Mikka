@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { pluginActor } from '@/lib/plugins/actor'
 import { createMcpSchema, deletePluginSchema, updateMcpSchema } from '@/lib/plugins/contracts'
 import { pluginResponse } from '@/lib/plugins/http'
@@ -47,7 +46,7 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
   },
 )
 
-const POSTBody = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, CreateMcpBody>(
+export const POST = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, CreateMcpBody>(
   {
     route: '/api/integrations/mcp',
     auth: 'session',
@@ -64,7 +63,7 @@ const POSTBody = defineRoute<'session', 'pat-scoped', Record<string, string>, un
   }, 201),
 )
 
-const PATCHBody = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, UpdateMcpBody, 'optional'>(
+export const PATCH = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, UpdateMcpBody, 'optional'>(
   {
     route: '/api/integrations/mcp',
     auth: 'session',
@@ -82,7 +81,7 @@ const PATCHBody = defineRoute<'session', 'pat-scoped', Record<string, string>, u
   }),
 )
 
-const DELETEBody = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, DeleteMcpBody>(
+export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, DeleteMcpBody>(
   {
     route: '/api/integrations/mcp',
     auth: 'session',
@@ -99,8 +98,3 @@ const DELETEBody = defineRoute<'session', 'pat-scoped', Record<string, string>, 
     return { deleted: true }
   }),
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)
-export const PATCH = freshSessionRoute(PATCHBody)
-export const DELETE = freshSessionRoute(DELETEBody)

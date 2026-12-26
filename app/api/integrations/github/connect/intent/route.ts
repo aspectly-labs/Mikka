@@ -1,13 +1,10 @@
 import { pool } from '@/lib/db'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { createConnectIntent, loopbackStart, readConnectIntent } from '@/lib/github/connect-intent'
-import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
-import { defineRoute } from '@/lib/primitives/define-route'
-
-const headers = { 'Cache-Control': 'private, no-store' }
+import { connectIntentDenial, hasPatAuthorizationHeader, isPatSession } from '@/lib/http-security'
+import { defineRoute, routeJson } from '@/lib/primitives/define-route'
 
 /** The desktop app's Link GitHub: a one-time token naming the app's own account, for the browser it opens. */
-const POSTBody = defineRoute(
+export const POST = defineRoute(
   {
     route: '/api/integrations/github/connect/intent',
     auth: 'session',
@@ -16,11 +13,11 @@ const POSTBody = defineRoute(
     freshSession: true,
   },
   async ({ request, session }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) return Response.json({ error: 'sessionRequired' }, { status: 403, headers })
-    if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return Response.json({ error: 'originNotAllowed' }, { status: 403, headers })
+    const error = connectIntentDenial(request, session)
+    if (error) return routeJson({ error }, 403)
     // A desktop app with a loopback return sends where to return and S256 of its own verifier; an older one sends nothing.
     const body = await request.json().catch(() => null) as { loopback?: unknown } | null
-    return Response.json(await createConnectIntent(pool, session.user.id, new Date(), loopbackStart(body?.loopback)), { headers })
+    return routeJson(await createConnectIntent(pool, session.user.id, new Date(), loopbackStart(body?.loopback)))
   },
 )
 
@@ -33,11 +30,8 @@ export const GET = defineRoute(
     workspace: 'none',
   },
   async ({ request, session }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) return Response.json({ error: 'sessionRequired' }, { status: 403, headers })
+    if (hasPatAuthorizationHeader(request) || isPatSession(session)) return routeJson({ error: 'sessionRequired' }, 403)
     const token = new URL(request.url).searchParams.get('token') ?? ''
-    return Response.json(await readConnectIntent(pool, token, session.user.id), { headers })
+    return routeJson(await readConnectIntent(pool, token, session.user.id))
   },
 )
-
-// A credential flow: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)
