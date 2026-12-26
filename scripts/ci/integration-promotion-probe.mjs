@@ -366,9 +366,9 @@ function runQuiet(bin, args, { cwd, env, timeoutMs = 300_000 }) {
 }
 
 /**
- * Verifies one exact (integrationDir, mainDir, overlaySha) pairing using two
- * pre-installed independent checkouts (`integrationDir` with `.hosted-ui/` and
- * clean `mainDir` with its own pre-installed `node_modules`). Never runs host
+ * Verifies one exact frontend pairing in a pre-installed integrationDir.
+ * Integration compares diagnostics to an independent mainDir checkout.
+ * Release requires a clean typecheck without a baseline. Never runs host
  * `git checkout` or `pnpm install` after candidate code executes.
  *
  * When `dockerImage` is supplied (a digest-pinned Node 24 + Git image), every
@@ -388,9 +388,9 @@ export function verifyPairingInWorkspace({
     throw new Error('verifyPairingInWorkspace requires a 40-char hex overlaySha')
   }
   const absIntegration = resolve(integrationDir)
-  const absMain = resolve(mainDir)
+  const absMain = mode === 'release' ? null : resolve(mainDir)
   const overlayDir = resolve(absIntegration, '.hosted-ui')
-  if (!existsSync(resolve(overlayDir, 'tsconfig.json')) || !existsSync(absMain)) {
+  if (!existsSync(resolve(overlayDir, 'tsconfig.json')) || (absMain && !existsSync(absMain))) {
     return {
       compatible: false,
       mode,
@@ -475,6 +475,8 @@ export function verifyPairingInWorkspace({
   const integrationErrors = parseOverlayTypeErrors(integrationTypecheck.output)
   if (!integrationTypecheck.ok && integrationErrors.size === 0) {
     newTypeErrorCount = -1
+  } else if (!absMain) {
+    newTypeErrorCount = integrationErrors.size
   } else if (integrationErrors.size > 0) {
     const mainOverlayMountTarget = resolve(absMain, '.hosted-ui')
     let mainTypecheck

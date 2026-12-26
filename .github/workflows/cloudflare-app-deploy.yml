@@ -353,6 +353,7 @@ jobs:
           permission-issues: read
       - name: Mint a short-lived read-only overlay verification token
         id: overlay-token
+        if: inputs.phase != 'pipeline-rollback'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
         with:
           app-id: ${{ env.GITHUB_APP_ID }}
@@ -627,6 +628,7 @@ jobs:
           permission-issues: read
       - name: Mint a short-lived read-only overlay verification token
         id: overlay-token
+        if: inputs.phase != 'pipeline-recover-production'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
         with:
           app-id: ${{ env.GITHUB_APP_ID }}
