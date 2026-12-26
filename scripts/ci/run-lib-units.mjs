@@ -66,8 +66,6 @@ export const STANDARD_EXPLICIT_TEST_FILES = [
   'lib/computer/events.test.ts',
   'lib/agent-history.test.ts',
   'lib/auth-github-profile.test.ts',
-  'lib/status-appearance.test.ts',
-  'lib/state-mark.test.ts',
   'scripts/project-input.test.ts',
   'scripts/node22-test-compat.test.mjs',
   'tests/factory-migration-order.test.mjs',

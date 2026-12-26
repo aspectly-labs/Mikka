@@ -41,7 +41,7 @@ export type IssueSnapshotProjectDeps = {
 
 /**
  * A list row's state: null while the task is in its category's default, which the client resolves itself
- * (lib/issue-states.ts taskIssueState). Keeps the list's egress budget (tests/issue-list-egress.db.test.ts).
+ * (resolveTaskState in Mikka-frontend). Keeps the list's egress budget (tests/issue-list-egress.db.test.ts).
  */
 const listStateId = sql<string | null>`case when exists (select 1 from workspace_issue_states s where s.id = ${issues.stateId} and s.is_default) then null else ${issues.stateId} end`
 
