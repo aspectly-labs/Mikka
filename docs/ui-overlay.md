@@ -1,9 +1,11 @@
-# The official UI checkout
+# Product UI and the legacy build
 
-There is one UI ([decision 2026-11-08-2133](design/decisions/2026-11-08-2133-one-ui.md)), and all of its web and
-desktop code lives in the private `mikka-hosted-ui` repository
-([decision 2026-11-24-1000](design/decisions/2026-11-24-1000-all-ui-in-hosted.md)). This repository is the engine,
-API, runtime and build; it carries no interface of its own (`scripts/no-public-ui.test.mjs`).
+The [browser application](https://app.aspectlylabs.com/mikka) and Electron share [one product UI](design/decisions/2026-11-08-2133-one-ui.md).
+Develop both in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). Electron supplies native capabilities through its platform adapter.
+The [marketing site](https://aspectlylabs.com/mikka) lives in `mikka-web` and links to the application.
+
+Official builds still load the [legacy renderer](design/decisions/2026-11-24-1000-all-ui-in-hosted.md) from frozen `mikka-hosted-ui` until cutover.
+The build steps below describe that dependency.
 
 **Build ownership:** The public Mikka workspace is the source and root of an official build. A trusted release
 environment checks the private repository out read-only at its selected SHA into `.hosted-ui` (git-ignored) and sets
