@@ -12,6 +12,13 @@ import { definitionSchema, ScheduleError, scheduleListInput, webhookBatchListInp
 import type { AutomationHistory, AutomationList, AutomationUsage, AutomationView, CancelledAutomationRun, WebhookBatchClosure, WebhookBatchPage } from '@/lib/schedules/automation-view'
 import { readEnv } from '@/lib/env/server'
 
+async function automationActor(workspaceId?: string) {
+  try { return await currentWorkspaceActor(workspaceId) } catch (error) {
+    if (error instanceof WorkspaceError) throw new ActionFailureError(isActionErrorCode(error.code) ? error.code : 'generic', undefined, undefined, { cause: error })
+    throw error
+  }
+}
+
 /**
  * 自动化: the page's commands. Every one goes through the schedules' one writer, `executeScheduleCommand`, as the
  * signed-in person in the workspace they have open, with that workspace's Coordinator as the chat that gets the run
@@ -22,11 +29,7 @@ async function command<T>(input: Command, workspaceId?: string, finish?: (worksp
     // A Bot acting for the person names their message instead (schedule tools); only a person uses this page.
     if (actingContext.getStore()) throw new ActionFailureError('authRequired')
     if (workspaceId !== undefined && !z.uuid().safeParse(workspaceId).success) throw new ActionFailureError('validationGeneric')
-    let actor
-    try { actor = await currentWorkspaceActor(workspaceId) } catch (error) {
-      if (error instanceof WorkspaceError) throw new ActionFailureError(isActionErrorCode(error.code) ? error.code : 'generic', undefined, undefined, { cause: error })
-      throw error
-    }
+    const actor = await automationActor(workspaceId)
     const [{ chatBotId }, { executeScheduleCommand }] = await Promise.all([import('@/lib/coordinator/coordinator-bot'), import('@/lib/schedules/runtime')])
     const coordinator = await chatBotId(actor.userId, null, actor.workspaceId, { backfill: false })
     try {
@@ -144,11 +147,7 @@ export async function automationRunAsChoices(workspaceId?: string): Promise<Acti
   return runAction(async () => {
     if (actingContext.getStore()) throw new ActionFailureError('authRequired')
     if (workspaceId !== undefined && !z.uuid().safeParse(workspaceId).success) throw new ActionFailureError('validationGeneric')
-    let actor
-    try { actor = await currentWorkspaceActor(workspaceId) } catch (error) {
-      if (error instanceof WorkspaceError) throw new ActionFailureError(isActionErrorCode(error.code) ? error.code : 'generic', undefined, undefined, { cause: error })
-      throw error
-    }
+    const actor = await automationActor(workspaceId)
     const { workspacePool } = await import('@/lib/workspace-db')
     const { rows } = await workspacePool.query<{ id: string; name: string; role: string }>(`SELECT "userId" id,name,role FROM mikka_workspace_members
       WHERE "workspaceId"=$1 AND status='active' ORDER BY lower(name),"userId"`, [actor.workspaceId])
@@ -187,11 +186,7 @@ export async function automationLinearLabels(workspaceId: string): Promise<Actio
   return runAction(async () => {
     if (actingContext.getStore()) throw new ActionFailureError('authRequired')
     if (!z.uuid().safeParse(workspaceId).success) throw new ActionFailureError('validationGeneric')
-    let actor
-    try { actor = await currentWorkspaceActor(workspaceId) } catch (error) {
-      if (error instanceof WorkspaceError) throw new ActionFailureError(isActionErrorCode(error.code) ? error.code : 'generic', undefined, undefined, { cause: error })
-      throw error
-    }
+    const actor = await automationActor(workspaceId)
     const { pool } = await import('@/lib/db')
     if (!(await pool.query('SELECT 1 FROM linear_connections WHERE "userId"=$1 AND "revokedAt" IS NULL', [actor.userId])).rowCount) return { labels: [] }
     const [{ linearAccessToken }, { linearLabelOptions }] = await Promise.all([import('@/lib/linear-sync/tokens'), import('@/lib/linear-sync/client')])
@@ -206,11 +201,7 @@ export async function automationSlackChannels(workspaceId?: string): Promise<Act
   return runAction(async () => {
     if (actingContext.getStore()) throw new ActionFailureError('authRequired')
     const app = readEnv('SLACK_APP_ID')
-    let actor
-    try { actor = await currentWorkspaceActor(workspaceId) } catch (error) {
-      if (error instanceof WorkspaceError) throw new ActionFailureError(isActionErrorCode(error.code) ? error.code : 'generic', undefined, undefined, { cause: error })
-      throw error
-    }
+    const actor = await automationActor(workspaceId)
     if (!app) return { installed: false, channels: [] }
     const { slackInstallationChannels } = await import('@/lib/slack/automation-channels')
     try {
@@ -225,11 +216,7 @@ export async function automationSlackEmojis(workspaceId: string): Promise<Action
   return runAction(async () => {
     if (actingContext.getStore()) throw new ActionFailureError('authRequired')
     if (!z.uuid().safeParse(workspaceId).success) throw new ActionFailureError('validationGeneric')
-    let actor
-    try { actor = await currentWorkspaceActor(workspaceId) } catch (error) {
-      if (error instanceof WorkspaceError) throw new ActionFailureError(isActionErrorCode(error.code) ? error.code : 'generic', undefined, undefined, { cause: error })
-      throw error
-    }
+    const actor = await automationActor(workspaceId)
     const app = readEnv('SLACK_APP_ID')
     if (!app) return { emojis: [] }
     const { slackInstallationEmojis } = await import('@/lib/slack/automation-channels')
@@ -243,11 +230,7 @@ export async function automationSlackAuthors(workspaceId: string, cursor?: strin
   return runAction(async () => {
     if (actingContext.getStore()) throw new ActionFailureError('authRequired')
     if (!z.uuid().safeParse(workspaceId).success || !z.string().min(1).max(512).optional().safeParse(cursor).success) throw new ActionFailureError('validationGeneric')
-    let actor
-    try { actor = await currentWorkspaceActor(workspaceId) } catch (error) {
-      if (error instanceof WorkspaceError) throw new ActionFailureError(isActionErrorCode(error.code) ? error.code : 'generic', undefined, undefined, { cause: error })
-      throw error
-    }
+    const actor = await automationActor(workspaceId)
     const app = readEnv('SLACK_APP_ID')
     if (!app) return { users: [], nextCursor: null }
     const { slackInstallationAuthors } = await import('@/lib/slack/automation-channels')
