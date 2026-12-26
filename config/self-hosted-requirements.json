@@ -4829,6 +4829,13 @@
     "test": "lib/suggestions/briefing-delivery.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
+  "lib/factory/questions/store.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Resume a Factory question with the original task's check or monitor assignment in PostgreSQL.",
+    "test": "lib/factory/questions/postgres.test.ts",
+    "suite": "test:factory"
+  },
   "lib/factory/server.ts": {
     "mode": "built-in",
     "environment": [],
