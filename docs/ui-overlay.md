@@ -1,129 +1,53 @@
-# Product UI and the legacy build
+# Shared Web and Electron frontend
 
-The [browser application](https://app.aspectlylabs.com/mikka) and Electron share [one product UI](design/decisions/2026-11-08-2133-one-ui.md).
-Develop both in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). Electron supplies native capabilities through its platform adapter.
-The [marketing site](https://aspectlylabs.com/mikka) lives in `mikka-web` and links to the application.
-
-Official builds still load the [legacy renderer](design/decisions/2026-11-24-1000-all-ui-in-hosted.md) from frozen `mikka-hosted-ui` until cutover.
-The build steps below describe that dependency.
-
-**Build ownership:** The public Mikka workspace is the source and root of an official build. A trusted release
-environment checks the private repository out read-only at its selected SHA into `.hosted-ui` (git-ignored) and sets
-`MIKKA_UI_OVERLAY_DIR=.hosted-ui` and `MIKKA_UI_OVERLAY_SHA`. See [build source of truth](operations/build-source-of-truth.md).
-Paid component source (BoardUI Pro, affectUI, beUI Pro) lives only in `mikka-hosted-ui`; this repository never imports it.
+Develop the [browser application](https://app.aspectlylabs.com/mikka) and the Electron renderer in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). Both use the same React application. Mikka owns the server, the native shell and the integration build. The [marketing site](https://aspectlylabs.com/mikka) lives separately in `mikka-web`.
 
 ## What the build compiles
 
-| | Build without the checkout | Official Web and Desktop |
-| --- | --- | --- |
-| `MIKKA_UI_OVERLAY_DIR` | unset | the checkout, inside this repository |
-| `mikka:application` | `apps/frontend/src/headless.ts`, a page that says this server has no interface | `core/renderer/index.tsx` in the checkout |
-| `mikka:platform` | not available | `core/renderer/platform.tsx` (desktop), `core/renderer/web/platform.tsx` (web) |
-| stylesheet | none | `core/app/globals.css` and `core/renderer/styles.css` |
-| `@hosted/*` | does not resolve | the checkout's own files |
-| Vite plugin from the checkout | none | `scripts/track-owner/vite-plugin.mjs` (`data-track-owner`), loaded and run when present |
+For an official build, check out the selected Mikka-frontend commit inside Mikka at `.hosted-ui/`. The directory name and the `overlaySource` field are retained build conventions. [Build ownership and release](operations/build-source-of-truth.md) describes how the release selects and verifies the two commits.
 
-`lib/ui-overlay.mjs` decides this once (`OVERLAY_APPLICATION` lists the files an official checkout must carry) and
-`apps/frontend/scripts/application-plugin.mjs` applies it to both Web and Desktop. `apps/frontend/src/index.ts`
-loads the runtime and then `mikka:application`. `apps/frontend/scripts/shared-styles.mjs` names the checkout's
-`core/`, `web/`, `slots/` and `lib/` directories for Tailwind, because a git-ignored directory is skipped by its
-automatic source detection. `@ui-slot/*` is retired for web and desktop; the build refuses it (`UI_SLOT_RETIRED`).
+[The checkout contract](../lib/ui-overlay.mjs) requires these files inside the frontend repository.
 
-The checkout's `core/` holds the interface that used to live here at the same relative paths: `core/components/`,
-`core/hooks/`, `core/app/globals.css` and `core/app/fonts/`, the React pieces of the client runtime under
-`core/lib/`, and the client application under `core/renderer/`. It imports this repository's runtime, API clients
-and contracts through `@/`; nothing here imports it, except the build glue and its tests.
+| File | Role |
+| --- | --- |
+| `apps/web/index.html` | Vite document for both targets |
+| `apps/web/src/main.tsx` | Shared application entry |
+| `packages/ui/src/workspace.css` | Product styles |
+| `packages/client/src/transport.ts` | Client transport |
 
-Only with an explicit `MIKKA_TRACK_OWNER=1` does the build **run** a file from the checkout:
-`apps/frontend/vite.config.mjs` then loads `scripts/track-owner/vite-plugin.mjs` as a Vite plugin
-(`trackOwnerPlugins`), which adds a `data-track-owner` attribute to the checkout's interactive JSX while Vite
-transforms it in memory and writes nothing back. Without that switch (unset, `0` or anything else), no checkout code
-is imported or run in the build process, for a production build and the dev server alike. A build that holds signing
-or release credentials never sets it: the desktop release builds its renderer in a step before any credential is
-exported (`scripts/ci/desktop-release-overlay-guard.test.mjs`). The owners are read only by the owner-click analytics
-allowlist (`lib/track-owner-rule.ts`, `lib/analytics-policy.ts`).
+[The application plugin](../apps/frontend/scripts/application-plugin.mjs) injects Mikka's browser runtime for Web. Electron supplies its preload bridge and uses [the same Vite build](../apps/desktop/scripts/build-renderer.mjs) with the desktop target. The build records the renderer inputs and used RPC actions in `renderer-manifest.json`.
 
-A build without the checkout only has to compile. Its server answers a browser with the headless page; the official
-clients connect to it. A dev-flavour desktop build without the checkout shows the same page so the native shell can
-be accepted in public CI (`apps/desktop/test/bundled-smoke.mjs`); a production desktop build refuses.
+### Local verification
 
-Official release builds pin `MIKKA_UI_OVERLAY_DIR` and the matching 40-character `MIKKA_UI_OVERLAY_SHA`. The
-directory must be inside the public checkout and resolves React and shared application modules from its
-`node_modules`; the checkout installs no second copy of a package the runtime shares (`react`, `swr`, `sonner`).
-A missing application file fails the build.
+With dependencies installed in Mikka and the intended frontend commit checked out at `.hosted-ui`, run from the Mikka root.
 
-## Tests and rules across the two repositories
+```sh
+pnpm --dir .hosted-ui install --frozen-lockfile --ignore-scripts --ignore-pnpmfile
+export MIKKA_UI_OVERLAY_DIR="$PWD/.hosted-ui"
+export MIKKA_UI_OVERLAY_SHA="$(git -C .hosted-ui rev-parse HEAD)"
+export MIKKA_REQUIRE_OFFICIAL_UI=1
+pnpm --filter @mikka/frontend test
+pnpm test:desktop-release-guard
+```
 
-The UI policies here (`pnpm lint:ui`, `pnpm test:ui-policy`) read the checkout's `core/` through
-`scripts/official-ui-tree.mjs`, at the paths the files had here, and skip what they cannot see without it. The web
-and desktop build tests that need the real interface skip without `MIKKA_UI_OVERLAY_DIR`. `mikka-hosted-ui`'s CI
-runs all of them against its own commit (`scripts/core-ui.test.mjs` there), with this repository's branch of the
-same name around it.
+The directory must resolve inside Mikka. Release builds check the full 40-character SHA against the checkout. The requirement switch makes a missing checkout fail tests that need the product UI. The desktop release compiles the renderer before loading signing credentials and packages the prebuilt output.
 
-## Paired changes: merge order
+## Builds without a frontend checkout
 
-A change that touches both repositories ships as two PRs with the same branch
-name: the public PR and the `mikka-hosted-ui` PR. The overlay's CI tests against
-the public branch of the same name while it exists, and against public `main`
-once it is merged.
+Leave both overlay variables unset. [The installation build](../scripts/build-installation.mjs) defaults to the server, including its status and authentication pages. The standalone frontend and development desktop shell use [the headless page](../apps/frontend/src/headless.ts). Public CI can exercise the native shell in this mode. Official production Web and desktop builds require the frontend checkout.
 
-Merge them in this order:
+## Paired changes
 
-1. **Public PR first.** Public `main` must build on its own, so it may not wait for
-   anything in the overlay. Messages, contracts and slot props the overlay uses
-   land here.
-2. **Then the hosted PR.** Its CI now runs against public `main`, which holds the
-   public half.
-3. **Then the pin.** Only now does the `mikka-cloud` PR move `overlaySource` in
-   `deploy-build-inputs.json` to the hosted merge commit. A pin that points at an
-   overlay whose public half is not on `main` fails the release build (as
-   mikka-cloud #447 did before #3188 merged), and its pairing check refuses it.
-4. **Release.** API (with its migrations) before Web, because the new Web calls the
-   new actions and reads the new tables.
+Run the [frontend checks](https://github.com/aspectly-labs/Mikka-frontend/blob/main/CONTRIBUTING.md) in Mikka-frontend. Verify the proposed pair together, including server methods, renderer RPC actions and the relevant browser and desktop journeys. A headless build alone provides no evidence of product UI behavior.
 
-Reverting goes the other way: move the pin back first, then revert the hosted PR,
-then the public one.
+The release planner reads the reviewed frontend SHA from `overlaySource` in the operations repository's `deploy-build-inputs.json`. Keep the original backend and frontend revisions together when interpreting an existing release receipt or reproducing a historical build.
 
 ## Archived iOS client and shared API
 
 The [native iOS client](design/mobile.md) is archived. Its source remains at `mobile-next/apps/mobile` in private `mikka-hosted-ui`. The original public 1.x client was removed in [the 2026-11-25 decision](design/decisions/2026-11-25-0915-delete-legacy-apps-mobile.md).
 
-This repository owns the shared API under `app/api/mobile/**`, its `lib/mobile-*.ts` logic, and its `tests/mobile-*.test.ts` contract checks. Validate active Web and Electron callers and preserve compatibility for existing installations.
+Mikka still owns `app/api/mobile/**`, its `lib/mobile-*.ts` logic and the `tests/mobile-*.test.ts` contracts. Preserve compatibility for active Web and Electron callers and existing installations.
 
-## Rules for the layer
+## Historical renderer
 
-- **Imports.** BoardUI's own source imports its files with `@/` (for example
-  `@/components/base/...`, `@/utils/cx`). Here `@/` is this repository, so
-  inside the layer those imports are written `@hosted/...`. The layer's
-  `pnpm bdui add <name>` rewrites them after each add (see its `CLAUDE.md`).
-  `@/` in the layer means this repository: use it for this app's runtime, types,
-  server actions (`@/app/actions/*`) and API clients.
-  Inside desktop renderer builds (`apps/frontend/scripts/application-plugin.mjs`), `@hosted/web/hooks/use-feature-availability` aliases to `apps/desktop/src/renderer/feature-availability.ts`.
-- **Styles.** The layer has one style entry, `styles/overlay.css`, which its
-  slots import for paid component styles (`layer(components)`). Its utilities sit in the `components` layer, below this app's
-  `utilities`: a class both apps generate (`hidden`, `md:grid`) keeps this
-  app's order. A layer class that must win over one of this app's utilities
-  is marked important (`bg-transparent!`). It holds BoardUI's theme tokens and fonts and an `@source` for
-  the layer's paid component files. Because `.hosted-ui` is gitignored, `apps/frontend/scripts/shared-styles.mjs` injects `@source` directives into the checkout's `core/app/globals.css` and `core/renderer/styles.css` for its `core/`, `web/`, `slots/`, `lib/`, `ui/`, `shared/`, `features/` and `routes/` directories (skipping `.hosted-ui/components` so BoardUI CSS stays in `overlay.css`'s `components` layer). `overlay.css` does not import BoardUI's `globals.css`
-  base reset or the shadcn block of its `globals.css` (whose tokens share this
-  app's names). A few of BoardUI's theme variables share a name with this
-  app's (`--font-sans`, `--color-blue-400`); this app's utilities inline their
-  own values, so pages outside the slots look the same in both builds.
-  Paid blocks in the layer are raw material, edited in place to match the
-  reference product ([2026-11-27-1409](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md)). Because the
-  shadcn token block is left out, affectUI blocks currently resolve shadcn
-  token names to this app's values; that is a fact of the build, not a rule to
-  follow.
-- **Dependencies.** Packages BoardUI needs that this repository lacks are
-  installed in the layer. `react` and `react-dom` come from this repository
-  only.
-- **Source maps.** No public output of an official build may carry the
-  layer's source (issue #1527, item 5).
-
-### Shared chat screen (#2913)
-
-Every chat entrance calls `ThreadScreen`. The `host` identifies its containing surface without selecting a new style. Every chat, a group included, is the one official thread presentation: a group's members and Bots are entries with their own `author` ([decision 2026-11-22-1510](design/decisions/2026-11-22-1510-group-chat-as-bot-chat.md)). The readers still own history, delivery, unread state and callbacks; keyed rows, the scroll container and composer placement belong to the screen. Optional message nodes carry existing event/card contents, not another list.
-
-The optional `transcriptLabel` names the existing native transcript viewport as a region. Coordinator readers supply their existing conversation translation, as they do for embedded transcripts. While the first read is pending, `loadingLabel` gives the existing empty transcript column its waiting status and busy state. A resolved or failed read removes that state; any existing message keeps the column's original log role, conversation name and streaming busy state. Providers add no wrapper or visible content for these labels.
-
-An error part's optional `failure` identifies the current `live` or `welcome` failure. Providers pass it to `data-message-failure` on their existing error line, without adding an element or changing its contents. Historical failures keep the `past` marker in the supplied recovery notice; the surrounding error line does not duplicate it.
+The [frontend decision](design/decisions/2026-12-25-0600-unify-warp-factory-and-stripe-standards.md) froze `mikka-hosted-ui` and `MikkaUI`. The [previous build guide](https://github.com/aspectly-labs/Mikka/blob/fc5e2798a7c4c2cd2a00b6226768e478303bbcd8/docs/ui-overlay.md) records the old renderer, component licenses, paired merge order and chat presentation. Keep private component source out of both public repositories.
