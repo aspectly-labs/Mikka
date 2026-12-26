@@ -2222,6 +2222,13 @@
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },
+  "lib/group-conversations-directory.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check the request origin and lock the current group membership until decision feedback or replay commits or rolls back.",
+    "test": "lib/coordinator/group-decision-quality.db.test.ts",
+    "suite": "test:group-turns"
+  },
   "lib/group-task-links.ts": {
     "mode": "built-in",
     "environment": [],

@@ -7,7 +7,7 @@ import type { ApiSession } from '@/lib/api-auth'
 async function respond(request: Request, id: string, method: ReadRequest['method'], session: ApiSession) {
   if (typeof id === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
     const { respondGroup } = await import('@/lib/group-conversations-route')
-    return respondGroup(request, 'read', id)
+    return respondGroup(request, session, 'read', id)
   }
   const result = await handleRead(pool, {
     // The Coordinator is an ordinary bot (#757): the `coordinator` conversation is the chat of the open workspace's one.
