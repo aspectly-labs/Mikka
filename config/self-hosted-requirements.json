@@ -1,4 +1,11 @@
 {
+  "lib/billing/stripe.ts": {
+    "mode": "optional-cloud",
+    "environment": ["MIKKA_EDITION", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_TEAM_PRICE_ID", "STRIPE_TEAM_RESOURCE_PRICE_ID", "STRIPE_PRO_RESOURCE_PRICE_ID", "STRIPE_ENTERPRISE_RESOURCE_PRICE_ID"],
+    "behavior": "Community installations keep credit conversion metadata without offering Stripe top-ups. Cloud top-ups require payment fulfillment and a return origin, independently of subscription prices.",
+    "test": "lib/billing/catalog.test.ts",
+    "suite": "test:settings-backend"
+  },
   "drizzle/20261120052721_agent_profile_chromatic_colors.sql": {
     "mode": "built-in",
     "environment": [],
