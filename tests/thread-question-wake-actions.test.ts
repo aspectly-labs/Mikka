@@ -140,7 +140,7 @@ before(async () => {
     // #1236: the thread actions read the state together with its next answer deadline.
     readThreadQuestionState: async () => ({ states: questionStates(), deadline: null }),
   })
-  stub('../lib/run-chain.ts', { listIssueRunChains: async () => [fixtureChain()], readRunChain: async () => fixtureChain(), readRunChainCheckpoint: () => assert.fail('checkpoint reads outside wake fixture') })
+  stub('../lib/threads/read.ts', { listIssueRunChains: async () => [fixtureChain()], readRunChain: async () => fixtureChain(), readRunChainCheckpoint: () => assert.fail('checkpoint reads outside wake fixture') })
   stub('../lib/run-quota-view.ts', { threadQuotaView: async () => null, threadModelFallbackState: async () => null })
   stub('../lib/factory/questions/wake.ts', {
     questionWakeFailure: async (...args: unknown[]) => { reads.push(args); return wakeFailure },

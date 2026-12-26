@@ -20,7 +20,7 @@ import {
 } from '@mikka/protocol/slash-commands'
 import { pool as defaultPool } from '@/lib/db'
 import { agentRuns, agents, deviceRepos, runChunks } from '@/lib/db/schema'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain } from '@/lib/threads/read'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { ActionFailureError } from '@/lib/action-error'
 

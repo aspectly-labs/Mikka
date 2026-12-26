@@ -1,13 +1,13 @@
 import { withConversationWorkspace } from './conversation-workspace'
 import { effectiveConversationArchive } from './conversation-directory'
-import { readRunChain, type RunChainQueryable } from './run-chain'
+import { readRunChain, type ThreadQueryable } from './threads/read'
 
 export type ConversationOrganization = { archived: boolean; pinned: boolean }
 export type ConversationOrganizationChange = { field: 'archived' | 'pinned'; value: boolean }
 
 /** Every attempt addresses its root. The persisted owner and the selected workspace fence both reads and writes. */
 export async function conversationOrganization(
-  database: RunChainQueryable,
+  database: ThreadQueryable,
   ownerId: string,
   workspaceId: string,
   runId: string,
@@ -16,7 +16,7 @@ export async function conversationOrganization(
   return withConversationWorkspace(ownerId, workspaceId, () => organize(database, ownerId, workspaceId, runId, change))
 }
 
-async function organize(database: RunChainQueryable, ownerId: string, workspaceId: string, runId: string, change?: ConversationOrganizationChange) {
+async function organize(database: ThreadQueryable, ownerId: string, workspaceId: string, runId: string, change?: ConversationOrganizationChange) {
   const chain = await readRunChain(database, ownerId, runId)
   if (!chain) return null
   const projection = '"conversationArchivedAt" IS NOT NULL AS archived, "conversationPinnedAt" IS NOT NULL AS pinned'

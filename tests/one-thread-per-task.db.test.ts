@@ -29,7 +29,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const steps = await import('../workflows/coordinator/steps')
-  const { readRunChain } = await import('../lib/run-chain')
+  const { readRunChain } = await import('../lib/threads/read')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { chatBotId } = await import('../lib/coordinator/coordinator-bot')

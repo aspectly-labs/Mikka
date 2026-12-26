@@ -8,7 +8,7 @@ import { agentRuns } from '@/lib/db/schema'
 import { withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { threadChanged } from '@/lib/live/panels'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain } from '@/lib/threads/read'
 import { withTaskDispatchLock } from '@/lib/task-dispatch-lock'
 import { readThreadGoal } from '@/lib/thread-goal-view'
 

@@ -20,7 +20,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const lifecycle = await import('../lib/thread-lifecycle-owner')
   const { forkNote } = await import('../lib/thread-fork-context')
-  const { readRunChain } = await import('../lib/run-chain')
+  const { readRunChain } = await import('../lib/threads/read')
   t.after(() => pool.end())
 
   const owner = await seedUser(pool, 'life-owner')

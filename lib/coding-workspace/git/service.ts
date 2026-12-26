@@ -5,7 +5,7 @@ import { CodingWorkspaceError, type RunWorktreeIdentity, type WorkspaceReadReque
 import { diffSnapshot } from '@mikka/protocol/coding-workspace-review'
 import { gitCheckpointList, gitTurnList, type GitCheckpointList, type GitFrozen, type GitHistory, type GitStatus, type GitTurnList } from '@mikka/protocol/coding-workspace-git'
 import { requestWorkspaceRead } from '../requests'
-import { readRunChain } from '../../run-chain'
+import { readRunChain } from '../../threads/read'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
 import type { WorkspaceQuery } from '../identity'
 

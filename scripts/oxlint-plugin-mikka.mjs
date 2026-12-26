@@ -112,9 +112,6 @@ export const RULE_ALLOWLISTS = Object.freeze({
   ]),
   'require-suppression-reason': Object.freeze([]),
   'no-retired-module-import': Object.freeze([
-    'lib/run-chain.ts',
-    'lib/run-chain.test.ts',
-    'lib/run-chain.*.test.ts',
     'app/actions/projects.ts',
     'app/actions/projects.test.ts',
   ]),
@@ -225,7 +222,9 @@ export function suppressionCommentViolation(commentText) {
   return null
 }
 
-export function resolveRetiredModuleTarget(specifier, importerRelPath) {
+const retiredThreadReaders = new Set(['readRunChain', 'readRunChainCheckpoint', 'listIssueRunChains', 'listBotRunRoots', 'resolveStopTargets', 'runChainSql', 'selectedChainSql'])
+
+export function resolveRetiredModuleTarget(specifier, importerRelPath, specifiers = []) {
   if (typeof specifier !== 'string' || !specifier) return null
   let normalized = null
   if (specifier.startsWith('@/')) {
@@ -238,6 +237,14 @@ export function resolveRetiredModuleTarget(specifier, importerRelPath) {
   }
   const withoutExt = normalized.replace(/\.(?:[cm]?[jt]sx?)$/, '')
   const withoutIndex = withoutExt.replace(/\/index$/, '')
+  if (withoutIndex === 'lib/threads/read' || withoutIndex === 'lib/threads/history-sql') {
+    // The canonical reader owns the shared CTE. Opaque imports expose every export.
+    if (importerRelPath === 'lib/threads/read.ts' && withoutIndex === 'lib/threads/history-sql') return null
+    if (!specifiers || specifiers.some(item => {
+      const name = item.imported ?? item.local
+      return item.type === 'ImportNamespaceSpecifier' || retiredThreadReaders.has(name?.name ?? name?.value)
+    })) return withoutIndex
+  }
   if (Object.hasOwn(RETIRED_MODULE_TARGETS, withoutExt)) return withoutExt
   if (Object.hasOwn(RETIRED_MODULE_TARGETS, withoutIndex)) return withoutIndex
   for (const target of Object.keys(RETIRED_MODULE_TARGETS)) {
@@ -1346,22 +1353,30 @@ const noRawMcpRegistrationRule = createRatchetedRule({
 
 const noRetiredModuleImportRule = createRatchetedRule({
   ruleName: 'no-retired-module-import',
-  allowlist: RULE_ALLOWLISTS['no-retired-module-import'],
+  allowlist: [],
   meta: {
     docs: {
       description: 'Disallow new imports of retired legacy modules (R6: lib/run-chain, app/actions/projects).',
     },
   },
-  createVisitors(record, _context, relPath) {
-    const checkSourceNode = sourceNode => {
-      if (!sourceNode || sourceNode.type !== 'Literal' || typeof sourceNode.value !== 'string') return
-      const target = resolveRetiredModuleTarget(sourceNode.value, relPath)
+  createVisitors(record, context, relPath) {
+    let historyCaller = false
+    const checkSourceNode = (sourceNode, specifiers = null) => {
+      const target = resolveRetiredModuleTarget(getStaticStringValue(sourceNode), relPath, specifiers)
       if (!target) return
-      record(sourceNode, `Import of retired module "${target}" is disallowed — ${RETIRED_MODULE_TARGETS[target]}`)
+      if (target === 'lib/run-chain') {
+        context.report({ node: sourceNode, message: RETIRED_MODULE_TARGETS[target] })
+      } else if (target.startsWith('lib/threads/')) {
+        // A lifecycle caller can need both the history reader and its SQL predicate.
+        if (!historyCaller) record(sourceNode, RETIRED_MODULE_TARGETS['lib/run-chain'])
+        historyCaller = true
+      } else if (!isAllowedPath(relPath, RULE_ALLOWLISTS['no-retired-module-import'])) {
+        record(sourceNode, `Import of retired module "${target}" is disallowed — ${RETIRED_MODULE_TARGETS[target]}`)
+      }
     }
     return {
-      ImportDeclaration(node) { checkSourceNode(node.source) },
-      ExportNamedDeclaration(node) { checkSourceNode(node.source) },
+      ImportDeclaration(node) { checkSourceNode(node.source, node.specifiers) },
+      ExportNamedDeclaration(node) { checkSourceNode(node.source, node.specifiers) },
       ExportAllDeclaration(node) { checkSourceNode(node.source) },
       ImportExpression(node) { checkSourceNode(node.source) },
       CallExpression(node) {
