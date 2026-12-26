@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2375,
-    "totalProductionLines": 224479
+    "filesScanned": 2374,
+    "totalProductionLines": 224296
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -322,7 +322,6 @@
     "lib/web-connection/policy.ts": 1,
     "lib/web-connection/selection.ts": 1,
     "lib/workflow-wake.ts": 3,
-    "lib/workspace-admin/bot-threads.ts": 1,
     "lib/workspace-read-budget.ts": 1,
     "lib/workspace-storage/quota.ts": 1
   },

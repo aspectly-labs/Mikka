@@ -363,10 +363,10 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
 
       await nested.test('a genuine provider startup failure retires only the still-unclaimed Fork', async () => {
         const create = threadMachineProvider.create
-        const { listBotThreadsFor } = await import('../lib/workspace-admin/bots')
-        const page = () => listBotThreadsFor(f.actor.userId, f.actor.workspaceId, { botId: f.botId })
+        const { conversationDirectory } = await import('../lib/conversation-directory')
+        const page = () => conversationDirectory(pool, f.actor.userId, f.actor.workspaceId, { botId: f.botId })
         const existing = await page()
-        assert.ok(existing.threads.some(thread => thread.href?.includes(f.issueId)))
+        assert.ok(existing.items.some(thread => thread.issueId === f.issueId && thread.id === sourceRunId))
         const rejected = { ...request, requestId: randomUUID() }
         let childRunId: string | undefined
         threadMachineProvider.create = async (_template, _operationId, metadata) => {

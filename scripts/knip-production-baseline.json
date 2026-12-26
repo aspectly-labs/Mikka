@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1566,
+  "count": 1562,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1211,9 +1211,6 @@
     "export::lib/workflow-run-failure.ts::WorkflowAbortError",
     "export::lib/workflow-run-failure.ts::WorkflowProviderFailureError",
     "export::lib/workflow-wake.ts::wakeWorkflow",
-    "export::lib/workspace-admin/bot-threads.ts::BOT_THREAD_TITLE_MAX",
-    "export::lib/workspace-admin/bot-threads.ts::botThreadPublicId",
-    "export::lib/workspace-admin/bots.ts::listBotThreadsFor",
     "export::lib/workspace-admin/links.ts::readWorkspaceSlug",
     "export::lib/workspace-admin/settings-action.ts::SETTINGS_ACTION_ERROR_CODES",
     "export::lib/workspace-defaults.ts::WORKSPACE_SLUG",
@@ -1564,7 +1561,6 @@
     "type::lib/usage/read.ts::BotUsageRow",
     "type::lib/usage/read.ts::UsageRow",
     "type::lib/workspace-access.ts::WorkspaceSettings",
-    "type::lib/workspace-admin/bots.ts::BotThreadPage",
     "type::lib/workspace-switcher.ts::WorkspaceSwitcher",
     "type::packages/daemon/src/adapters/mock.ts::FixtureLine",
     "type::packages/daemon/src/computer/credential-executor.ts::CredentialIntent",

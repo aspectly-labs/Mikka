@@ -163,7 +163,6 @@ before(async () => {
     saveBotDefaults: respond('saveBotDefaults', { defaultModel: 'claude', defaultRepository: null }),
     repositoryAvailable: async (workspaceId: string, repository: string) => { calls.push(['repositoryAvailable', workspaceId, repository]); return repository === 'acme/app' },
     workspaceBots: respond('workspaceBots', [{ id: 'b', name: 'Bot', status: 'running', runningThreads: 2 }]),
-    listBotThreadsFor: respond('listBotThreadsFor', { threads: [], nextCursor: null }),
     BotDefaultsConflictError: class extends WorkspaceError {},
   } })
   actions = await import('../app/actions/workspace-settings')
