@@ -8,6 +8,7 @@ test('a subscription refusal maps to its notice, never the raw step error', () =
   assert.equal(subscriptionRefusal('reconnect_required'), 'reconnect')
   assert.equal(subscriptionRefusal('quota_exhausted'), 'quotaUsed')
   assert.equal(subscriptionRefusal('backend_unavailable'), 'retry')
+  assert.equal(subscriptionRefusal('backend_unavailable (capability_missing)'), 'retry')
   assert.equal(subscriptionRefusal('quota_unknown'), 'quotaChecking')
   assert.equal(subscriptionRefusal('subscription_rate_limited'), 'rateLimited')
   assert.equal(subscriptionRefusal('provider_access_denied'), 'accessDenied')
