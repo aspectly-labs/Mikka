@@ -6,14 +6,14 @@ import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
 import { readCompactRunFailure, runFailureBrief, type CompactRunFailure } from '../run-failure-projection'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { runChainSql, selectedChainSql, UUID } from './history-sql'
+import { LIVE_ID } from '@mikka/protocol/live'
+import { runChainSql, selectedChainSql } from './history-sql'
 
 export interface ThreadQueryable {
   query(text: string, values?: unknown[]): Promise<{ rows: Record<string, unknown>[] }>
 }
 
 const dialect = new PgDialect()
-const UUID_RE = new RegExp(UUID.slice(1, -1))
 
 /** Read the anchor and its ordered members in one snapshot. */
 export async function readThreadRunIds(
@@ -21,7 +21,7 @@ export async function readThreadRunIds(
   userId: string,
   runId: string,
 ): Promise<{ rootRunId: string; runIds: string[]; threadId: string } | null> {
-  if (!UUID_RE.test(runId)) return null
+  if (!LIVE_ID.test(runId)) return null
   const { rows: [thread] } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
     SELECT a.root AS "rootRunId", a.thread_id AS "threadId",
@@ -36,7 +36,7 @@ export async function readThreadRootRunId(
   userId: string,
   runId: string,
 ): Promise<string | null> {
-  if (!UUID_RE.test(runId)) return null
+  if (!LIVE_ID.test(runId)) return null
   const { rows: [row] } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
     SELECT root FROM assigned WHERE id=$1::uuid`, [runId, userId])
@@ -133,7 +133,7 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
 
 /** The whole chain containing `runId`, if `userId` owns that run; null otherwise. */
 export async function readRunChain(q: ThreadQueryable, userId: string, runId: string): Promise<RunChain | null> {
-  if (!UUID_RE.test(runId)) return null
+  if (!LIVE_ID.test(runId)) return null
   const { rows } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
     SELECT ${selectAttempts(true)}, root."codexPlanEnabled"
@@ -151,7 +151,7 @@ export async function readRunChainCheckpoint(q: ThreadQueryable, userId: string,
   runIds: string[]
   checkpoint: { patch: Buffer; unavailableReason: string | null } | null
 }> {
-  if (!UUID_RE.test(runId)) return { runIds: [], checkpoint: null }
+  if (!LIVE_ID.test(runId)) return { runIds: [], checkpoint: null }
   const { rows: [row] } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}, grouped AS (
       SELECT coalesce(array_agg(id::text ORDER BY id), ARRAY[]::text[]) AS "runIds" FROM assigned

@@ -1,6 +1,6 @@
-export const UUID = `'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'`
-/** The continuation origin as a uuid, only when well-formed, so it compares to the primary key. */
-const ORIGIN = (alias: string) => `(CASE WHEN ${alias}."questionContinuation"->>'originRunId' ~ ${UUID} THEN (${alias}."questionContinuation"->>'originRunId')::uuid END)`
+import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
+
+const ORIGIN = (alias: string) => jsonbSafeUuidSql(`${alias}."questionContinuation"`, 'originRunId')
 // Expose indexed equality for a single thread. Edge joins need the null-safe pairwise comparison.
 const threadIssue = (source: string) =>
   `(r."issueId"=${source}."issueId" OR (r."issueId" IS NULL AND ${source}."issueId" IS NULL))`

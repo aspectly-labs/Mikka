@@ -18,7 +18,7 @@ test('independent delivery prompt carries host execution observations and usable
       producerDefinition: { apiKey: 'private-key-must-not-appear' }, producerReport: { summary: 'Produced the file.' },
     }] }
     if (sql.startsWith('SELECT m."deviceId"')) {
-      assert.deepEqual(args, ['bot', 'owner', 'workspace', 'agent', 'repo'])
+      assert.deepEqual(args, ['agent', 'repo', 'bot', 'owner', 'workspace'])
       return { rows: [{ deviceId: 'device', harness: 'claude_code' }] }
     }
     if (sql.includes(`p."questionContinuation"->>'questionId' IS NOT NULL`)) proofReads++

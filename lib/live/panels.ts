@@ -5,7 +5,8 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, threads } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit, databaseCommitScope } from '../db/commit-effects'
-import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
+import type { LiveInvalidation } from '@mikka/protocol/live'
+import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { batchStreamInvalidation } from './stream-batch'
 import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'
@@ -108,7 +109,7 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
               HAVING count(DISTINCT c."parentRunId")=1)))) AS parents
     FROM ${agentRuns} r LEFT JOIN ${threads} t
       ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
-    CROSS JOIN LATERAL (SELECT substring(r."questionContinuation"->>'originRunId' FROM ${'(?i)' + LIVE_ID.source})::uuid AS origin) q
+    CROSS JOIN LATERAL (SELECT ${jsonbSafeUuid(sql`r."questionContinuation"`, 'originRunId')} AS origin) q
     WHERE r.id=${runId}`)
   const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; threadId: string | null; parents: string[] }>(
     source.sql, source.params,
