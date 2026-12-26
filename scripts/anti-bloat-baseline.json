@@ -6,13 +6,13 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2364,
-    "totalProductionLines": 221922
+    "filesScanned": 2362,
+    "totalProductionLines": 221472
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
     "lib/db/schema.ts": 1841,
-    "lib/factory/approval.ts": 1001,
+    "lib/factory/approval.ts": 988,
     "lib/factory/checks.ts": 796,
     "lib/factory/monitor-probe.ts": 544,
     "lib/factory/monitor.ts": 570,
@@ -45,7 +45,7 @@
     "lib/eve/channel.ts::mikkaEveChannel": 183,
     "lib/eve/submission.ts::acceptEveMessage": 138,
     "lib/factory/activity.ts::projectFactoryActivity": 123,
-    "lib/factory/approval.ts::createFactoryApprovals": 655,
+    "lib/factory/approval.ts::createFactoryApprovals": 641,
     "lib/factory/approval.ts::createFactoryApprovals.publish": 144,
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 210,
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 208,
