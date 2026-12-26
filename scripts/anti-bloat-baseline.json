@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2379,
-    "totalProductionLines": 225433
+    "totalProductionLines": 225307
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -304,7 +304,6 @@
     "lib/task-status-run-start.ts": 1,
     "lib/tenant-data/export-readers.ts": 1,
     "lib/thread-dispatch.ts": 1,
-    "lib/thread-model-choice.ts": 1,
     "lib/thread-references-server.ts": 1,
     "lib/thread-switch.ts": 1,
     "lib/tracing/ai.ts": 1,
