@@ -8,7 +8,7 @@ import { defineRoute, routeError, routeJson } from '@/lib/primitives/define-rout
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { WorkspaceError } from '@/lib/workspace-error'
-import { selectedWorkspaceId } from '@/lib/workspace-selection'
+import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 type CreateBotBody = z.infer<typeof createBotSchema>
 
@@ -31,21 +31,12 @@ function deriveScopedRequestUuid(userId: string, workspaceId: string, key: strin
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
 }
 
-function extractWorkspaceId({ request }: { request: Request }): string | undefined {
-  const all = new URL(request.url).searchParams.getAll('workspaceId')
-  if (all.length !== 1) return undefined
-  return selectedWorkspaceId(all[0]) ?? undefined
-}
-
-function validateQuery(request: Request): { ok: true } | { ok: false; param: string } {
-  const searchParams = new URL(request.url).searchParams
-  for (const key of searchParams.keys()) {
-    if (key !== 'workspaceId') return { ok: false, param: key }
+function invalidQueryParam(request: Request) {
+  const query = new URL(request.url).searchParams
+  for (const key of query.keys()) {
+    if (key !== 'workspaceId') return key
   }
-  const all = searchParams.getAll('workspaceId')
-  if (all.length === 0) return { ok: true }
-  if (all.length > 1 || selectedWorkspaceId(all[0]) === null) return { ok: false, param: 'workspaceId' }
-  return { ok: true }
+  return workspaceIdQuery(query) === null ? 'workspaceId' : undefined
 }
 
 function safeFailureCode(error: unknown): string {
@@ -89,12 +80,12 @@ export const GET = defineRoute<'session', 'member'>(
     auth: 'session',
     origin: 'any',
     workspace: 'member',
-    workspaceId: extractWorkspaceId,
+    workspaceId: workspaceIdQuery,
   },
   async ({ request, user, workspace, requestId }) => {
-    const query = validateQuery(request)
-    if (!query.ok) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: query.param })
+    const param = invalidQueryParam(request)
+    if (param !== undefined) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param })
     }
     try {
       const list = await getStore().listBots({ userId: user.id, workspaceId: workspace.id })
@@ -110,16 +101,16 @@ export const POST = defineRoute<'session', 'member', Record<string, string>, unk
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'member',
-    workspaceId: extractWorkspaceId,
+    workspaceId: workspaceIdQuery,
     write: true,
     idempotency: 'optional',
     maxBodyBytes: 16_384,
     bodySchema: createBotSchema,
   },
   async ({ request, user, workspace, body, requestId, idempotencyKey }) => {
-    const query = validateQuery(request)
-    if (!query.ok) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: query.param })
+    const param = invalidQueryParam(request)
+    if (param !== undefined) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param })
     }
     const actor = { userId: user.id, workspaceId: workspace.id }
     const derivedId = idempotencyKey ? deriveScopedRequestUuid(user.id, workspace.id, idempotencyKey) : undefined
