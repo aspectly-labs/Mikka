@@ -15,16 +15,8 @@ export interface ThreadQueryable {
 const dialect = new PgDialect()
 const UUID_RE = new RegExp(UUID.slice(1, -1))
 
-/**
- * Direct `thread_id`-first lookup for all runs belonging to the caller's thread.
- *
- * - Modern threads carry a persisted `thread_id` on `agent_runs` and resolve via
- *   one indexed query (`WHERE thread_id = $1`) with zero recursive CTE overhead,
- *   fenced to the anchor's owner, workspace, and `"issueId"` parity and ordered
- *   root-first so timestamp ties never flip `rootRunId` to a child continuation.
- * - Pre-migration rows whose `thread_id IS NULL` fall back to a bounded lineage
- *   query shared with lifecycle mutations and full history reads.
- */
+/** Read the anchor and its ordered members in one snapshot. Only unbound
+ * anchors need the historical lineage query, fenced to the original scope. */
 export async function readThreadRunIds(
   q: ThreadQueryable,
   userId: string,
@@ -32,33 +24,26 @@ export async function readThreadRunIds(
 ): Promise<{ rootRunId: string; runIds: string[]; threadId: string | null } | null> {
   if (!UUID_RE.test(runId)) return null
   const normalizedRunId = runId.toLowerCase()
-  const anchorStmt = dialect.sqlToQuery(sql`
-    SELECT thread_id::text AS "threadId", "workspaceId"::text AS "workspaceId", "issueId"::text AS "issueId"
-    FROM ${agentRuns}
-    WHERE id=${normalizedRunId} AND "userId"=${userId}`)
-  const { rows: [anchor] } = await q.query(anchorStmt.sql, anchorStmt.params)
+  const direct = dialect.sqlToQuery(sql`
+    SELECT a.thread_id AS "threadId", a."workspaceId", a."issueId", ARRAY(
+      SELECT r.id FROM ${agentRuns} r WHERE r.thread_id=a.thread_id
+        AND r."userId"=a."userId" AND r."workspaceId"=a."workspaceId"
+        AND r."issueId" IS NOT DISTINCT FROM a."issueId"
+      ORDER BY (r."retryOf" IS NULL AND r."continuesRunId" IS NULL AND (r."questionContinuation"->>'originRunId') IS NULL) DESC, r."createdAt", r.id
+    ) AS ids FROM ${agentRuns} a WHERE a.id=${normalizedRunId} AND a."userId"=${userId}`)
+  const { rows: [anchor] } = await q.query(direct.sql, direct.params)
   if (!anchor || typeof anchor.workspaceId !== 'string') return null
   const threadId = typeof anchor.threadId === 'string' ? anchor.threadId : null
-  const statement = threadId
-    ? dialect.sqlToQuery(sql`
-      SELECT id::text AS id
-      FROM ${agentRuns}
-      WHERE thread_id=${threadId}
-        AND "userId"=${userId}
-        AND "workspaceId"=${anchor.workspaceId}
-        AND "issueId" IS NOT DISTINCT FROM ${anchor.issueId}::uuid
-      ORDER BY ("retryOf" IS NULL AND "continuesRunId" IS NULL AND ("questionContinuation"->>'originRunId') IS NULL) DESC, "createdAt" ASC, id ASC`)
-    : {
-        sql: `WITH RECURSIVE ${selectedChainSql()}
-          SELECT s.id::text AS id, s."depthExceeded"
-          FROM selected s JOIN runs r ON r.id = s.id
-          WHERE r."workspaceId"=$4 AND r."issueId" IS NOT DISTINCT FROM $5::uuid
-          ORDER BY (s.id = s.root) DESC, r."createdAt", s.id`,
-        params: [normalizedRunId, userId, RUN_CHAIN_MAX_DEPTH, anchor.workspaceId, anchor.issueId],
-      }
-  const { rows } = await q.query(statement.sql, statement.params)
-  if (rows.some(row => row.depthExceeded)) throw new Error('runChainDepthExceeded')
-  const runIds = rows.map(row => String(row.id).toLowerCase())
+  let runIds = anchor.ids as string[]
+  if (!threadId) {
+    const { rows } = await q.query(`WITH RECURSIVE ${selectedChainSql()}
+      SELECT s.id, s."depthExceeded" FROM selected s JOIN runs r ON r.id=s.id
+      WHERE r."workspaceId"=$4 AND r."issueId" IS NOT DISTINCT FROM $5::uuid
+      ORDER BY (s.id=s.root) DESC, r."createdAt", s.id`,
+    [normalizedRunId, userId, RUN_CHAIN_MAX_DEPTH, anchor.workspaceId, anchor.issueId])
+    if (rows.some(row => row.depthExceeded)) throw new Error('runChainDepthExceeded')
+    runIds = rows.map(row => String(row.id).toLowerCase())
+  }
   if (!runIds.includes(normalizedRunId)) return null
   return { rootRunId: runIds[0]!, runIds, threadId }
 }
