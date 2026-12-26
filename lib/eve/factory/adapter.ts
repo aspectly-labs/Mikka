@@ -21,48 +21,22 @@ import { DEFAULT_MACHINE_SIZE } from '../../cloud-computer/machine-pricing'
 import { internalEveHeaders } from '../auth'
 import { eveInternalOrigin } from '../server-client'
 import {
-  EVE_FACTORY_CONTRACT_VERSION,
-  EVE_FACTORY_EXECUTOR,
-  eveFactoryRefusal,
-  eveFactoryRouteReceipt,
-  isEveFactoryDefinition,
-  readEveFactoryPlan,
-  type EveFactoryDispatchRole,
-  type EveFactoryPlan,
+  EVE_FACTORY_CONTRACT_VERSION, EVE_FACTORY_EXECUTOR, eveFactoryRefusal, eveFactoryRouteReceipt,
+  isEveFactoryDefinition, readEveFactoryPlan, type EveFactoryDispatchRole, type EveFactoryPlan,
 } from './contract'
 import { admitEveFactoryProvider, assertEveFactoryRoleCapability } from './providers'
 import { eveFactoryRoleInstructions } from './session'
-import { eveFactoryReportFor, eveFactoryResultFromMessages, type EveFactoryReportHost, type EveFactoryRoleResult } from './evidence'
+import { eveFactoryReportFor, eveFactoryResultFromMessages, type EveFactoryReportHost } from './evidence'
 import type { EveTurnSettlement } from '../settlement'
 import type { EveScope } from '../scope'
 
-type Actor = { userId: string; workspaceId: string }
-
-const eveRoleKind: Record<EveFactoryDispatchRole, string> = {
-  analyst: 'plan', implementer: 'implement', reviewer: 'acceptance',
+const eveRoleKind: Record<EveFactoryDispatchRole, string> = { analyst: 'plan', implementer: 'implement', reviewer: 'acceptance' }
+const stageRole: Partial<Record<FactoryStage, EveFactoryDispatchRole>> = {
+  spec: 'analyst', execute: 'implementer', review: 'reviewer', verify: 'reviewer',
 }
 
-/** Stage → dispatched role. `verify` reuses the read-only reviewer principal:
- * the role identity is the independent check executor; the stage and its
- * assignment stay distinct on the attempt. `clarify`/`approval`/`publish`/
- * `monitor` never dispatch an Eve role. */
-function stageDispatchRole(stage: FactoryStage): EveFactoryDispatchRole | null {
-  switch (stage) {
-    case 'spec': return 'analyst'
-    case 'execute': return 'implementer'
-    case 'review':
-    case 'verify': return 'reviewer'
-    default: return null
-  }
-}
-
-/**
- * #3082: the FactoryQueue for `cloud.eve_factory`. Runs inside the dispatch
- * transaction after the attempt exists and before configure/freeze — so the
- * route receipt, role plan, queued Run and machine placement share one commit.
- * A missing/unfit provider or role fails the whole dispatch; there is no
- * fallback to a native harness.
- */
+/** #3082: FactoryQueue for `cloud.eve_factory`. Route receipt, role plan, queued Run
+ * and machine placement share one dispatch commit; no fallback to a native harness. */
 export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _botId, context) => {
   const { rows: [task] } = await tx.query<{
     id: string; userId: string; issueId: string; botId: string | null; stage: FactoryStage; route: unknown; sourceEventId: string
@@ -72,10 +46,9 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     [context.attemptId, userId],
   )
   const stage = context.stage ?? task?.stage
-  const role = stage ? stageDispatchRole(stage) : null
+  const role = stage ? stageRole[stage] : undefined
   if (!task || !role) eveFactoryRefusal('eveFactoryRouteMismatch')
-  const eve = task.route && typeof task.route === 'object'
-    ? (task.route as Record<string, unknown>).eveFactory : undefined
+  const eve = task.route && typeof task.route === 'object' ? (task.route as Record<string, unknown>).eveFactory : undefined
   if (!eve || typeof eve !== 'object') eveFactoryRefusal('eveFactoryProviderUnavailable')
   const selection = eve as Record<string, unknown>
   const { descriptor, model, effort } = admitEveFactoryProvider({
@@ -88,37 +61,21 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   const { rows: [issue] } = await tx.query<{ title: string; content: unknown; workspaceId: string }>(
     `SELECT title,content,"workspaceId" FROM issues WHERE id=$1 AND "userId"=$2`, [task.issueId, userId])
   if (!issue || !task.botId) eveFactoryRefusal('eveFactoryRouteMismatch')
-  const actor: Actor = { userId, workspaceId: issue.workspaceId }
+  const actor = { userId, workspaceId: issue.workspaceId }
   const target = await cloudTaskTarget(tx, actor, { botId: task.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId })
   if (!target?.remoteUrl || !target.repoPath.startsWith('v2/github.com/')) eveFactoryRefusal('eveFactoryComputeUnavailable')
-  // Project/Repository policy admission is the same as a native cloud run:
-  // restricted workspaces, project bindings and Environment eligibility are
-  // frozen into the snapshot the task-machine grant later demands.
   const projectExecution = await (await import('../../project-resources/store')).withProjectExecution(
     { userId, botId: task.botId, workspaceId: actor.workspaceId, issueId: task.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness },
     snapshot => Promise.resolve(snapshot),
   )
-
   const plan: EveFactoryPlan = {
-    version: EVE_FACTORY_CONTRACT_VERSION,
-    role,
-    provider: descriptor.id,
-    model: model ?? descriptor.defaultModel,
-    effort,
-    sessionOpens: 0,
-    sessionId: null,
-    deliveryId: null,
-    capabilityLimitations,
-    releasedWhileWaiting: true,
+    version: EVE_FACTORY_CONTRACT_VERSION, role, provider: descriptor.id, model: model ?? descriptor.defaultModel,
+    effort, sessionOpens: 0, sessionId: null, deliveryId: null, capabilityLimitations, releasedWhileWaiting: true,
   }
   await tx.query(
     `UPDATE factory_attempts SET output = output || $3::jsonb || $4::jsonb WHERE id=$1 AND "taskId"=$2`,
     [context.attemptId, task.id, JSON.stringify({ executionRoute: eveFactoryRouteReceipt(descriptor.id) }), JSON.stringify({ eveFactory: plan })],
   )
-
-  // The implementer's task branch is admitted through the ordinary
-  // publication machinery before the prompt names it: push goes through the
-  // same run_publications/GitHub path, never through Eve.
   const baseBranch = target.baseBranch
   const push = role === 'implementer' ? await (await import('../../computer/cloud-push')).admitCloudPush(tx, {
     userId, issueId: task.issueId, agentId: input.agentId, deviceId: target.deviceId,
@@ -126,18 +83,14 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   }) : null
   if (role === 'implementer' && !push) eveFactoryRefusal('eveFactoryComputeUnavailable')
   const instructions = eveFactoryRoleInstructions(role, {
-    repository: target.remoteUrl,
-    branch: push?.publication.branch ?? null,
-    baseBranch: push?.publication.baseBranch ?? baseBranch,
+    repository: target.remoteUrl, branch: push?.publication.branch ?? null, baseBranch: push?.publication.baseBranch ?? baseBranch,
   })
   const { prompt, taskLength } = runPromptParts(issue.title, tiptapToText(issue.content as never), instructions, input.note)
   const { runId } = cloudTaskIdentity(userId, `factory:${context.attemptId}`)
-  const runBotId = task.botId
   const placeholder = {
     executor: EVE_FACTORY_EXECUTOR, role, provider: descriptor.id,
     eveFactory: { version: EVE_FACTORY_CONTRACT_VERSION, attemptId: context.attemptId },
-    projectExecution,
-    ...(push ? { repositoryAdmission: push.admission } : {}),
+    projectExecution, ...(push ? { repositoryAdmission: push.admission } : {}),
   }
   const db = drizzle(tx)
   const [source] = context.previousRunId ? await db.select({ threadId: agentRuns.threadId }).from(agentRuns)
@@ -145,44 +98,35 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
       eq(agentRuns.issueId, task.issueId), eq(agentRuns.workspaceId, actor.workspaceId), isNull(agentRuns.deletedAt))).for('share') : []
   if (context.previousRunId && !source) eveFactoryRefusal('eveFactoryRouteMismatch')
   const threadId = await admitWorkThread(db, {
-    workspaceId: actor.workspaceId, ownerId: userId, issueId: task.issueId, botId: runBotId,
+    workspaceId: actor.workspaceId, ownerId: userId, issueId: task.issueId, botId: task.botId,
     environmentId: projectExecution?.environment?.id ?? null, source,
   })
   const inserted = await db.insert(agentRuns).values({
     id: runId, userId, issueId: task.issueId, agentId: input.agentId, deviceId: target.deviceId,
     deviceRepoId: input.deviceRepoId, status: 'queued', kind: eveRoleKind[role], threadId, continuesRunId: context.previousRunId,
-    baseBranch: push?.publication.baseBranch ?? baseBranch ?? 'main', prompt, botId: runBotId,
+    baseBranch: push?.publication.baseBranch ?? baseBranch ?? 'main', prompt, botId: task.botId,
     agentDefinition: sql`${JSON.stringify(placeholder)}::jsonb`, promptTaskStart: 0, promptTaskLength: taskLength,
     workspaceId: actor.workspaceId, origin: 'factory',
   }).onConflictDoNothing({ target: agentRuns.id })
   if (!inserted.rowCount) eveFactoryRefusal('eveFactoryRouteMismatch')
-  if (push) await tx.query(
-    `INSERT INTO run_publications ("runId","userId","issueId","scopeVersion","issueTitle","remoteUrl","remoteKey",identifier,branch,"baseBranch","pushApproved")
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true) ON CONFLICT ("runId") DO NOTHING`,
-    [runId, push.publication.userId, push.publication.issueId, push.publication.scopeVersion, push.publication.issueTitle,
-      push.publication.remoteUrl, push.publication.remoteKey, push.publication.identifier, push.publication.branch, push.publication.baseBranch],
-  )
-  await tx.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)',
-    [runId, runBotId, actor.workspaceId, userId])
+  if (push) {
+    const p = push.publication
+    await tx.query(
+      `INSERT INTO run_publications ("runId","userId","issueId","scopeVersion","issueTitle","remoteUrl","remoteKey",identifier,branch,"baseBranch","pushApproved")
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true) ON CONFLICT ("runId") DO NOTHING`,
+      [runId, p.userId, p.issueId, p.scopeVersion, p.issueTitle, p.remoteUrl, p.remoteKey, p.identifier, p.branch, p.baseBranch],
+    )
+  }
+  await tx.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId, task.botId, actor.workspaceId, userId])
   await tx.query(
     `INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","snapshotId","operationId",state,"issueId","deviceId","repoId")
      VALUES ($1,$2,$3,$4,$5,$6,'starting',$7,$8,$9) ON CONFLICT DO NOTHING`,
-    [runId, actor.workspaceId, userId, runBotId, hostedSnapshot, randomUUID(), task.issueId, target.deviceId, input.deviceRepoId],
+    [runId, actor.workspaceId, userId, task.botId, hostedSnapshot, randomUUID(), task.issueId, target.deviceId, input.deviceRepoId],
   )
-  if (context.previousRunId) {
-    await runListChanged(tx, runId)
-    await runChanged(tx, runId)
-  }
+  if (context.previousRunId) { await runListChanged(tx, runId); await runChanged(tx, runId) }
   return { runId }
 }
 
-/**
- * Freeze adapter: writes the full worker definition for the role run —
- * the provider/model receipt, the sponsored task-machine placement and the
- * execution identity. `harness` stays 'eve_factory' so no native claim path
- * can pick the run up; `modelSource` records that the provider/model pair
- * went through Mikka's hosted model metering, not a subscription or API key.
- */
 const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, runId) => {
   const { rows: [row] } = await tx.query<{
     id: string; userId: string; deviceId: string; prompt: string; agentDefinition: Record<string, unknown> | null
@@ -203,26 +147,16 @@ const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, run
   const taskCompute = { provider: 'cloudflare' as const, size: DEFAULT_MACHINE_SIZE }
   const taskMachine = {
     provider: 'cloudflare' as const, payer: 'mikka' as const, ownerId: task.userId, workspaceId: row.workspaceId,
-    taskId: task.issueId, botId: task.botId!, repositoryKey: row.repoPath!, requestEventId: task.sourceEventId,
-    size: taskCompute.size,
+    taskId: task.issueId, botId: task.botId!, repositoryKey: row.repoPath!, requestEventId: task.sourceEventId, size: taskCompute.size,
   }
   const frozen = freezeWorkerDefinition({
-    harness: 'claude_code', // replaced below; 'eve_factory' is outside the Harness union by design.
-    instructions: '', prompt: row.prompt, parent: null, executionId: null,
+    harness: 'claude_code', instructions: '', prompt: row.prompt, parent: null, executionId: null,
     model: plan.model, readOnly: plan.role !== 'implementer',
   })
   const definition: WorkerDefinitionSnapshot & Record<string, unknown> = {
-    ...frozen,
-    harness: EVE_FACTORY_EXECUTOR as WorkerDefinitionSnapshot['harness'],
-    // Mikka model-gateway metering, like `credits`: the role's provider model
-    // never carries a user subscription or API key.
-    modelSource: 'credits',
-    executor: EVE_FACTORY_EXECUTOR,
-    provider: descriptor.id,
-    role: plan.role,
-    eveFactoryVersion: EVE_FACTORY_CONTRACT_VERSION,
-    taskMachine,
-    taskCompute,
+    ...frozen, harness: EVE_FACTORY_EXECUTOR as WorkerDefinitionSnapshot['harness'],
+    modelSource: 'credits', executor: EVE_FACTORY_EXECUTOR, provider: descriptor.id, role: plan.role,
+    eveFactoryVersion: EVE_FACTORY_CONTRACT_VERSION, taskMachine, taskCompute,
     ...(row.agentDefinition?.projectExecution ? { projectExecution: row.agentDefinition.projectExecution as WorkerDefinitionSnapshot['projectExecution'] } : {}),
     ...(row.agentDefinition?.repositoryAdmission ? { repositoryAdmission: row.agentDefinition.repositoryAdmission as WorkerDefinitionSnapshot['repositoryAdmission'] } : {}),
   }
@@ -237,49 +171,27 @@ const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, run
   await tx.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`, [runId, JSON.stringify(definition)])
 }
 
-/** Eve stage configuration shares the Factory's own stage adapters: plan-kind
- * spec runs, the repair brief and the existing independent check. */
 export const eveFactoryDispatchAdapters: FactoryDispatchAdapters = {
-  configure: {
-    spec: defaultFactoryDispatchAdapters.configure.spec,
-    execute: defaultFactoryDispatchAdapters.configure.execute,
-    review: defaultFactoryDispatchAdapters.configure.review,
-    verify: defaultFactoryDispatchAdapters.configure.verify,
-  },
+  configure: { ...defaultFactoryDispatchAdapters.configure },
   freeze: eveFactoryFreeze,
 }
 
-/**
- * Explicit provider intake: a task that selected a third-party provider is
- * routed `cloud.eve_factory`. Provider+model is the caller's only choice;
- * placement is fixed cloud, harness is fixed null, and `selection` records
- * the admitted identity on the task route for every later stage.
- */
 export async function queueFactoryEveRun(pool: Pool, userId: string, input: {
   issueId: string; botId: string; agentId: string; deviceRepoId: string; note?: string
   key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
   provider: string; model?: string; effort?: string
 }) {
   const { descriptor, model, effort } = admitEveFactoryProvider({
-    provider: input.provider,
-    ...(input.model ? { model: input.model } : {}),
-    ...(input.effort ? { effort: input.effort } : {}),
+    provider: input.provider, ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}),
   })
   if (!descriptor.workspaceWrite) eveFactoryRefusal('eveFactoryComputeUnavailable')
   const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../../factory/transaction')
   const tx = await pool.connect()
   try {
     await beginFactoryTransaction(tx)
+    const { provider: _p, model: _m, effort: _e, ...rest } = input
     const result = await queueFactoryTask(pool, userId, {
-      issueId: input.issueId, botId: input.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId,
-      ...(input.note ? { note: input.note } : {}),
-      ...(input.key ? { key: input.key } : {}),
-      ...(input.sourceEventId ? { sourceEventId: input.sourceEventId } : {}),
-      ...(input.previousRunId ? { previousRunId: input.previousRunId } : {}),
-      ...(input.needsSpec ? { needsSpec: input.needsSpec } : {}),
-      ...(input.ownerRequested ? { ownerRequested: input.ownerRequested } : {}),
-      selection: { provider: descriptor.id, model, effort, executor: EVE_FACTORY_EXECUTOR },
-      queue: queueEveFactoryStageRun,
+      ...rest, selection: { provider: descriptor.id, model, effort, executor: EVE_FACTORY_EXECUTOR }, queue: queueEveFactoryStageRun,
     }, {
       client: tx,
       prepareAttempt: async (client, task) => {
@@ -298,9 +210,6 @@ export async function queueFactoryEveRun(pool: Pool, userId: string, input: {
   }
 }
 
-/** An unopened role session leaves the queued run stranded; mark it failed so
- * the ordinary Factory failed-run path (repair/revision, bounded by
- * checkFactoryRepairBudget) owns the next decision rather than a silent hang. */
 export async function failEveFactoryStage(runId: string, code: string) {
   const { pool } = await import('../../db')
   const { rowCount } = await pool.query(
@@ -311,17 +220,11 @@ export async function failEveFactoryStage(runId: string, code: string) {
   return rowCount
 }
 
-/**
- * Stage driver: opens the role's Eve session through the factory-attempts
- * channel. Called after the dispatch commit so a failed open never holds the
- * task lock — the attempt keeps its queued run and a retry re-enters here.
- */
 export async function driveEveFactoryStage(runId: string) {
   const { pool } = await import('../../db')
   const { rows: [run] } = await pool.query<{ userId: string; botId: string | null; workspaceId: string }>(
     `SELECT r."userId",b."botId",b."workspaceId" FROM agent_runs r
-     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" WHERE r.id=$1`,
-    [runId])
+     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId" WHERE r.id=$1`, [runId])
   if (!run?.botId || !run.workspaceId) eveFactoryRefusal('eveFactoryRouteMismatch')
   const scope: EveScope = { ownerId: run.userId, botId: run.botId, workspaceId: run.workspaceId, surface: 'web' }
   const target = new URL(eveInternalOrigin())
@@ -332,24 +235,21 @@ export async function driveEveFactoryStage(runId: string) {
     body: JSON.stringify({ runId }), signal: AbortSignal.timeout(30_000),
   })
   if (!response.ok) {
-    const body = await response.json().catch(() => null) as { code?: string } | null
-    throw new FactoryError(typeof body?.code === 'string' ? body.code : 'eveFactorySessionUnavailable')
+    let code = 'eveFactorySessionUnavailable'
+    try {
+      const body = await response.json() as { code?: unknown }
+      if (typeof body?.code === 'string') code = body.code
+    } catch (cause) { throw new FactoryError(code, { cause }) }
+    throw new FactoryError(code)
   }
   return await response.json() as { ok: true; sessionId: string; deliveryId: string | null }
 }
 
-/**
- * Settlement branch for `surface='factory'` sessions: the role turn's
- * structured result becomes the bound run's completion through the ordinary
- * run/factory reconciliation — the same report shape, the same gates, no Eve
- * authority of its own.
- */
 export async function eveFactorySettleTurn(scope: EveScope, input: EveTurnSettlement): Promise<boolean> {
   const { pool } = await import('../../db')
   const { rows: [bound] } = await pool.query<{
     runId: string; taskId: string; attemptId: string; stage: FactoryStage; candidateRunId: string | null
-    output: Record<string, unknown>; host: Record<string, unknown> | null; check: Record<string, unknown> | null
-    publicationBranch: string | null
+    output: Record<string, unknown>; host: Record<string, unknown> | null; check: Record<string, unknown> | null; publicationBranch: string | null
   }>(
     `SELECT a."runId",a."taskId",a.id AS "attemptId",t.stage,c."runId" AS "candidateRunId",a.output,
       a.output->'eveFactoryHost' AS "host",a.output->'check' AS "check",p.branch AS "publicationBranch"
@@ -363,17 +263,14 @@ export async function eveFactorySettleTurn(scope: EveScope, input: EveTurnSettle
   if (!bound) return false
   const plan = readEveFactoryPlan(bound.output)
   if (!bound.runId || !plan) throw new FactoryError('eveFactoryRouteMismatch')
-  // Self-review is a refusal, not a finding: the reviewer run can never be the
-  // run that produced the candidate under review.
   if (plan.role === 'reviewer' && bound.candidateRunId === bound.runId) eveFactoryRefusal('eveFactoryReviewerUnavailable')
-  const result: EveFactoryRoleResult | null = eveFactoryResultFromMessages(input.messages)
+  const result = eveFactoryResultFromMessages(input.messages)
   const failed = input.outcome !== 'completed' || !result
-  const hostRow = bound.host
-  const host = hostRow ? {
-    headSha: typeof hostRow.headSha === 'string' ? hostRow.headSha : null,
-    branchRefSha: typeof hostRow.branchRefSha === 'string' ? hostRow.branchRefSha : null,
-    filesChanged: Array.isArray(hostRow.filesChanged) ? hostRow.filesChanged.filter((f): f is string => typeof f === 'string').slice(0, 200) : [],
-    verify: hostRow.verify && typeof hostRow.verify === 'object' ? hostRow.verify as EveFactoryReportHost['verify'] : { status: 'not_run' as const },
+  const host = bound.host ? {
+    headSha: typeof bound.host.headSha === 'string' ? bound.host.headSha : null,
+    branchRefSha: typeof bound.host.branchRefSha === 'string' ? bound.host.branchRefSha : null,
+    filesChanged: Array.isArray(bound.host.filesChanged) ? bound.host.filesChanged.filter((f): f is string => typeof f === 'string').slice(0, 200) : [],
+    verify: bound.host.verify && typeof bound.host.verify === 'object' ? bound.host.verify as EveFactoryReportHost['verify'] : { status: 'not_run' as const },
     check: bound.check ? {
       sha: typeof bound.check.sha === 'string' ? bound.check.sha : null,
       command: typeof bound.check.command === 'string' ? bound.check.command : null,

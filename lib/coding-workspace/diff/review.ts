@@ -4,68 +4,71 @@ import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { reviewMutation, reviewComment, WorkspaceReviewError, type ReviewBoard, type ReviewMutation } from '@mikka/protocol/coding-workspace-review'
-import { secretMaskerFor } from '../../secrets/runtime'
 import { maskDeep } from '../../secrets/mask'
 import { runChanged } from '../../live/panels'
 import { LEASED_RUN_STATUSES } from '../../run-retry'
+import { assertBatchMaskPolicy, lockReviewBoard, maskedReviewText, reviewMasks } from './batch-store'
 import { diffDigest, validateReviewAnchor } from './patch'
 import { resolveReviewScope, withReviewTransaction, type ReviewActor } from './authority'
 import { readDiffSnapshot, readStoredDiffFile } from './store'
 import { diffFile, type DiffDependencies } from './service'
 
-const cursorSchema = z.strictObject({ version: z.string().regex(/^[a-f0-9]{64}$/), revision: z.number().int().nonnegative(),
-  at: z.iso.datetime(), id: z.uuid() })
+const cursorSchema = z.strictObject({
+  version: z.string().regex(/^[a-f0-9]{64}$/), revision: z.number().int().nonnegative(), at: z.iso.datetime(), id: z.uuid(),
+})
 
 export async function readReviewBoard(deps: DiffDependencies, actor: ReviewActor, runId: string, repoId: string,
   snapshotId: string, cursor?: string): Promise<ReviewBoard> {
   return withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (client, scope) => {
-  const snapshot = await readDiffSnapshot(client, scope, snapshotId)
-  let after: z.infer<typeof cursorSchema> | undefined
-  if (cursor) {
-    try { after = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))) }
-    catch (cause) { throw new CodingWorkspaceError('workspace_invalid_request', { cause }) }
-    if (after.version !== snapshot.revision.version) throw new WorkspaceReviewError('workspace_snapshot_outdated')
-  }
-  const { rows: [page] } = await client.query<{ revision: number; comments: (Record<string, unknown> & { cursorTime: string; id: string })[] }>(
-    `WITH selected AS (
-      SELECT c.id,c."threadId",c."userId",c.anchor,c.body,c.draft,root.resolved,
-        old.metadata->>'fileVersion' IS DISTINCT FROM current.metadata->>'fileVersion' AS outdated,
-        c."createdAt",c."updatedAt",to_char(c."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
-      FROM coding_workspace_review_comments c JOIN coding_workspace_review_comments root ON root.id=c."threadId" AND root."boardId"=c."boardId"
-      JOIN coding_workspace_snapshot_files old ON old."snapshotId"=c."snapshotId" AND old.path=c.anchor->>'path'
-      LEFT JOIN coding_workspace_snapshot_files current ON current."snapshotId"=$3 AND current.path=c.anchor->>'path'
-      WHERE c."boardId"=$1 AND (NOT c.draft OR c."userId"=$2) AND (NOT root.draft OR root."userId"=$2)
-        AND ($4::timestamptz IS NULL OR (c."createdAt",c.id)>($4::timestamptz,$5::uuid))
-      ORDER BY c."createdAt",c.id LIMIT 101
-    ) SELECT b.revision,coalesce((SELECT jsonb_agg(to_jsonb(selected) ORDER BY "createdAt",id) FROM selected),'[]'::jsonb) AS comments
-      FROM coding_workspace_review_boards b WHERE b.id=$1`, [scope.boardId, actor.userId, snapshotId, after?.at ?? null, after?.id ?? null])
-  if (!page) throw new WorkspaceReviewError('workspace_review_unavailable')
-  if (after && after.revision !== page.revision) throw new WorkspaceReviewError('workspace_review_conflict')
-  const masks = await Promise.all([
-    secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: scope.identity.ownerId }),
-    secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId }),
-  ])
-  // Local collaboration has its own Task ACL even when GitHub access was
-  // removed. It returns no native provider body or source patch, and its
-  // retained source metadata still obeys the current secret policy.
-  if (masks.some(mask => !isDeepStrictEqual(maskDeep(snapshot, mask), snapshot))) throw new CodingWorkspaceError('workspace_path_unavailable')
-  const selected = page.comments.slice(0, 100)
-  const comments = selected.map(row => {
-    const { cursorTime: _cursor, ...value } = row
-    const comment = reviewComment.parse({ ...value, createdAt: new Date(String(value.createdAt)).toISOString(), updatedAt: new Date(String(value.updatedAt)).toISOString() })
-    if (masks.some(mask => !isDeepStrictEqual(maskDeep(comment.anchor, mask), comment.anchor))) throw new CodingWorkspaceError('workspace_path_unavailable')
-    return { ...comment, body: masks.reduce((body, mask) => mask(body), comment.body) }
-  })
-  return { revision: page.revision, snapshot, comments,
-    nextCursor: page.comments.length > 100 ? Buffer.from(JSON.stringify({ version: snapshot.revision.version, revision: page.revision,
-      at: selected.at(-1)!.cursorTime, id: selected.at(-1)!.id })).toString('base64url') : null,
-    permissions: { canComment: actor.credential.kind !== 'device', canSendToAgent: actor.userId === scope.identity.ownerId && actor.credential.kind === 'session',
-      canReadLive: actor.userId === scope.identity.ownerId && !scope.stopped && LEASED_RUN_STATUSES.some(status => status === scope.status) } }
+    const snapshot = await readDiffSnapshot(client, scope, snapshotId)
+    let after: z.infer<typeof cursorSchema> | undefined
+    if (cursor) {
+      try { after = cursorSchema.parse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'))) }
+      catch (cause) { throw new CodingWorkspaceError('workspace_invalid_request', { cause }) }
+      if (after.version !== snapshot.revision.version) throw new WorkspaceReviewError('workspace_snapshot_outdated')
+    }
+    const { rows: [page] } = await client.query<{ revision: number; comments: (Record<string, unknown> & { cursorTime: string; id: string })[] }>(
+      `WITH selected AS (
+        SELECT c.id,c."threadId",c."userId",c.anchor,c.body,c.draft,root.resolved,
+          old.metadata->>'fileVersion' IS DISTINCT FROM current.metadata->>'fileVersion' AS outdated,
+          c."createdAt",c."updatedAt",to_char(c."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "cursorTime"
+        FROM coding_workspace_review_comments c JOIN coding_workspace_review_comments root ON root.id=c."threadId" AND root."boardId"=c."boardId"
+        JOIN coding_workspace_snapshot_files old ON old."snapshotId"=c."snapshotId" AND old.path=c.anchor->>'path'
+        LEFT JOIN coding_workspace_snapshot_files current ON current."snapshotId"=$3 AND current.path=c.anchor->>'path'
+        WHERE c."boardId"=$1 AND (NOT c.draft OR c."userId"=$2) AND (NOT root.draft OR root."userId"=$2)
+          AND ($4::timestamptz IS NULL OR (c."createdAt",c.id)>($4::timestamptz,$5::uuid))
+        ORDER BY c."createdAt",c.id LIMIT 101
+      ) SELECT b.revision,coalesce((SELECT jsonb_agg(to_jsonb(selected) ORDER BY "createdAt",id) FROM selected),'[]'::jsonb) AS comments
+        FROM coding_workspace_review_boards b WHERE b.id=$1`, [scope.boardId, actor.userId, snapshotId, after?.at ?? null, after?.id ?? null])
+    if (!page) throw new WorkspaceReviewError('workspace_review_unavailable')
+    if (after && after.revision !== page.revision) throw new WorkspaceReviewError('workspace_review_conflict')
+    const masks = await reviewMasks(actor, scope)
+    if (masks.some(mask => !isDeepStrictEqual(maskDeep(snapshot, mask), snapshot))) throw new CodingWorkspaceError('workspace_path_unavailable')
+    const selected = page.comments.slice(0, 100)
+    const comments = selected.map(row => {
+      const { cursorTime: _cursor, ...value } = row
+      const comment = reviewComment.parse({ ...value, createdAt: new Date(String(value.createdAt)).toISOString(), updatedAt: new Date(String(value.updatedAt)).toISOString() })
+      if (masks.some(mask => !isDeepStrictEqual(maskDeep(comment.anchor, mask), comment.anchor))) throw new CodingWorkspaceError('workspace_path_unavailable')
+      return { ...comment, body: masks.reduce((body, mask) => mask(body), comment.body) }
+    })
+    return {
+      revision: page.revision, snapshot, comments,
+      nextCursor: page.comments.length > 100 ? Buffer.from(JSON.stringify({
+        version: snapshot.revision.version, revision: page.revision, at: selected.at(-1)!.cursorTime, id: selected.at(-1)!.id,
+      })).toString('base64url') : null,
+      permissions: {
+        canComment: actor.credential.kind !== 'device',
+        canSendToAgent: actor.userId === scope.identity.ownerId && actor.credential.kind === 'session',
+        canReadLive: actor.userId === scope.identity.ownerId && !scope.stopped && LEASED_RUN_STATUSES.some(status => status === scope.status),
+      },
+    }
   })
 }
 
-export type ReviewMutationReceipt = { requestId: string; revision: number; action: ReviewMutation['action'];
-  commentId?: string; threadId?: string; changed?: number; audit?: { before: string | boolean; after: string | boolean } }
+export type ReviewMutationReceipt = {
+  requestId: string; revision: number; action: ReviewMutation['action']
+  commentId?: string; threadId?: string; changed?: number; audit?: { before: string | boolean; after: string | boolean }
+}
 
 export async function mutateReview(deps: DiffDependencies, actor: ReviewActor, runId: string, repoId: string,
   snapshotId: string, raw: unknown, signal?: AbortSignal): Promise<ReviewMutationReceipt> {
@@ -76,28 +79,18 @@ export async function mutateReview(deps: DiffDependencies, actor: ReviewActor, r
   if (input.action === 'create') {
     if (input.anchor.snapshotId !== snapshotId || input.anchor.sourceVersion !== snapshot.revision.version)
       throw new WorkspaceReviewError('workspace_review_anchor_invalid')
-    const patch = await diffFile(deps, actor, runId, repoId, snapshotId, input.anchor.path, signal)
-    validateReviewAnchor(input.anchor, patch)
+    validateReviewAnchor(input.anchor, await diffFile(deps, actor, runId, repoId, snapshotId, input.anchor.path, signal))
   }
   const fingerprint = diffDigest(JSON.stringify([snapshotId, input]))
   return withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (client, fresh) => {
-    const { rows: [board] } = await client.query<{ revision: number }>('SELECT revision FROM coding_workspace_review_boards WHERE id=$1 FOR UPDATE', [fresh.boardId])
-    if (!board) throw new WorkspaceReviewError('workspace_review_unavailable')
+    const board = await lockReviewBoard(client, fresh)
     const { rows: [prior] } = await client.query<{ fingerprint: string; response: ReviewMutationReceipt }>(
       'SELECT fingerprint,response FROM coding_workspace_review_receipts WHERE "boardId"=$1 AND "userId"=$2 AND "requestId"=$3', [fresh.boardId, actor.userId, input.requestId])
     if (prior) {
       if (prior.fingerprint !== fingerprint) throw new WorkspaceReviewError('workspace_review_conflict')
       return prior.response
     }
-    const masks = await Promise.all([
-      secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: fresh.identity.ownerId }),
-      secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId }),
-    ])
-    const maskBody = (body: string) => {
-      const text = masks.reduce((text, mask) => mask(text), body)
-      if (text.length > 4000) throw new CodingWorkspaceError('workspace_limit_exceeded')
-      return text
-    }
+    const masks = await reviewMasks(actor, fresh)
     if (board.revision !== input.expectedRevision) throw new WorkspaceReviewError('workspace_review_conflict')
     const requests = await client.query<{ count: number }>('SELECT count(*)::int AS count FROM coding_workspace_review_receipts WHERE "boardId"=$1', [fresh.boardId])
     if (requests.rows[0]!.count >= 50_000) throw new CodingWorkspaceError('workspace_limit_exceeded')
@@ -109,10 +102,9 @@ export async function mutateReview(deps: DiffDependencies, actor: ReviewActor, r
     if (input.action === 'create') {
       const stored = await readStoredDiffFile(client, fresh, snapshot, input.anchor.path, masks[0]!)
       if (!stored.patch) throw new WorkspaceReviewError('workspace_review_anchor_invalid')
-      const anchor = validateReviewAnchor(input.anchor, stored.patch)
-      const id = randomUUID()
+      const anchor = validateReviewAnchor(input.anchor, stored.patch), id = randomUUID()
       await client.query(`INSERT INTO coding_workspace_review_comments (id,"boardId","threadId","snapshotId","userId",anchor,body,draft)
-        VALUES ($1,$2,$1,$3,$4,$5,$6,$7)`, [id, fresh.boardId, snapshotId, actor.userId, anchor, maskBody(input.body), input.draft])
+        VALUES ($1,$2,$1,$3,$4,$5,$6,$7)`, [id, fresh.boardId, snapshotId, actor.userId, anchor, maskedReviewText(input.body, masks, 4000), input.draft])
       response.commentId = id; response.threadId = id
     } else if (input.action === 'reviewed') {
       if (new Set(input.files.map(file => file.path)).size !== input.files.length) throw new CodingWorkspaceError('workspace_invalid_request')
@@ -135,13 +127,13 @@ export async function mutateReview(deps: DiffDependencies, actor: ReviewActor, r
       if (!comment) throw new WorkspaceReviewError('workspace_review_unavailable')
       if (input.action === 'reply') {
         if (comment.id !== comment.threadId) throw new WorkspaceReviewError('workspace_review_unavailable')
-        const id = randomUUID()
+        const replyId = randomUUID()
         await client.query(`INSERT INTO coding_workspace_review_comments (id,"boardId","threadId","snapshotId","userId",anchor,body,draft)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,false)`, [id, fresh.boardId, comment.threadId, comment.snapshotId, actor.userId, comment.anchor, maskBody(input.body)])
-        response.commentId = id; response.threadId = comment.threadId
+          VALUES ($1,$2,$3,$4,$5,$6,$7,false)`, [replyId, fresh.boardId, comment.threadId, comment.snapshotId, actor.userId, comment.anchor, maskedReviewText(input.body, masks, 4000)])
+        response.commentId = replyId; response.threadId = comment.threadId
       } else if (input.action === 'edit') {
         if (comment.userId !== actor.userId) throw new WorkspaceReviewError('workspace_review_unavailable')
-        const body = maskBody(input.body)
+        const body = maskedReviewText(input.body, masks, 4000)
         await client.query('UPDATE coding_workspace_review_comments SET body=$2,"updatedAt"=clock_timestamp() WHERE id=$1', [comment.id, body])
         response.commentId = comment.id; response.audit = { before: diffDigest(comment.body), after: diffDigest(body) }
       } else {
@@ -155,14 +147,7 @@ export async function mutateReview(deps: DiffDependencies, actor: ReviewActor, r
     await client.query(`INSERT INTO coding_workspace_review_receipts ("boardId","userId","requestId",fingerprint,action,response)
       VALUES ($1,$2,$3,$4,$5,$6)`, [fresh.boardId, actor.userId, input.requestId, fingerprint, input.action, response])
     await runChanged(client, runId)
-    if (input.action === 'create' || input.action === 'reply' || input.action === 'edit') {
-      const currentMasks = await Promise.all([
-        secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: fresh.identity.ownerId }),
-        secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId }),
-      ])
-      if (masks.some((mask, index) => !mask.sourcePolicy || mask.sourcePolicy !== currentMasks[index]!.sourcePolicy))
-        throw new CodingWorkspaceError('workspace_path_unavailable')
-    }
+    if (input.action === 'create' || input.action === 'reply' || input.action === 'edit') await assertBatchMaskPolicy(actor, fresh, masks)
     return response
   }, { signal })
 }

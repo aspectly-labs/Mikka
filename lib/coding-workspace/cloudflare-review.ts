@@ -50,3 +50,15 @@ export async function revokeCloudflareReview(target:{runId:string;ownerId:string
     throw Error('Task review stop unconfirmed')
   return {checkpoint:readReviewCheckpoint({...result.stopped.checkpoint,instanceId:sandboxId},sandboxId)}
 }
+
+/** Shared validator for the E2B pre-worker dual-stack ingress guard receipt. */
+export function isValidIngressReceipt(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const receipt = value as Record<string, unknown>
+  return receipt.ok === true && receipt.version === 1 && receipt.preparedBeforeWorker === true
+    && typeof receipt.sourceSha256 === 'string' && /^[a-f0-9]{64}$/.test(receipt.sourceSha256)
+    && typeof receipt.bootId === 'string' && /^[a-f0-9-]{36}$/.test(receipt.bootId)
+    && Number.isSafeInteger(receipt.installedTicks) && Number(receipt.installedTicks) >= 0
+    && ['[49983]', '[49983,50005]'].includes(JSON.stringify(receipt.providerPorts))
+    && JSON.stringify(receipt.rulesVerified) === '{"ipv4":true,"ipv6":true}'
+}

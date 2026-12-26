@@ -1,11 +1,11 @@
 import 'server-only'
-import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
   matchesWorkspaceResponse, workspaceReadReceipt, type RunWorktreeIdentity,
   type WorkspaceReadRequest, type WorkspaceReadReceipt, type WorkspaceReadResult,
 } from '@mikka/protocol/coding-workspace'
 import { maskDeep, type Masker } from '../secrets/mask'
+import { diffDigest, decodeUtf8Text } from './diff/patch'
 import { validateDiffReceipt } from './diff/receipt'
 import { isWorkspaceGitRequest, validateGitReceipt } from './git/receipt'
 
@@ -31,11 +31,10 @@ export function validateWorkspaceReceipt(request: WorkspaceReadRequest, identity
   for (const file of files) {
     const bytes = Buffer.from(file.base64, 'base64')
     if (bytes.toString('base64') !== file.base64) return null
-    let text: string
-    try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return null }
-    if (text.includes('\0')) return null
+    const text = decodeUtf8Text(bytes)
+    if (text === null) return null
     if (mask(text) !== text) blocked = true
-    sources.set(file.path, { bytes, text, hash: createHash('sha256').update(bytes).digest('hex') })
+    sources.set(file.path, { bytes, text, hash: diffDigest(bytes) })
   }
   for (const file of textFiles) {
     const source = sources.get(file.path)!

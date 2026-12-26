@@ -84,11 +84,14 @@ export function relayTerminal(response: Response, onEnded: () => Promise<void>, 
         controller.enqueue(value.value)
       } catch {
         if (!cancelled) controller.close()
-        await reader.cancel().catch(() => undefined)
         reader.releaseLock()
       }
     },
-    async cancel() { cancelled = true; abort.abort(); await reader.cancel().catch(() => undefined); reader.releaseLock() },
+    async cancel() {
+      cancelled = true
+      try { await reader.cancel() }
+      finally { abort.abort(); reader.releaseLock() }
+    },
   })
 }
 

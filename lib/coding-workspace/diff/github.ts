@@ -198,13 +198,27 @@ export async function readGitHubPullManifest(grant: GitHubPullGrant, repoId: str
     ...(associated.factory ? { factory: associated.factory } : {}) }
 }
 
+export function mapGitHubAccessError(error: unknown): never {
+  if (error instanceof GitHubAccessError) {
+    throw new WorkspaceReviewError(['githubUnavailable', 'githubNotConfigured'].includes(error.code)
+      ? 'workspace_review_github_unavailable' : 'workspace_review_github_forbidden', { cause: error })
+  }
+  if (error instanceof CloudServiceError) {
+    throw new WorkspaceReviewError(error.code === 'cloud_unavailable'
+      ? 'workspace_review_github_unavailable' : 'workspace_review_github_forbidden', { cause: error })
+  }
+  if (error instanceof CodingWorkspaceError || error instanceof WorkspaceReviewError) throw error
+  // error-cause: credential provider failures can contain tokens or raw provider bodies.
+  throw new WorkspaceReviewError('workspace_review_github_unavailable')
+}
+
 /** Each HTTP request creates its own provider bound to the actual viewer.
  * The Run owner is used only for immutable publication lookup, never tokens. */
 export function githubDiffProvider(database: Pool, userId: string, signal?: AbortSignal): ExternalDiffProvider & {
   pullSummaries(scope: ReviewScope, numbers: readonly number[]): Promise<Map<number, GitHubPullSummary>>
 } {
   const budget: RequestBudget = { deadline: Date.now() + 30_000, signal }
-  const credentials = new Map<string, Promise<{ client: GitHubDiffClient; repositoryId: string; path: string; fullName: string }>>()
+  const credentials = new Map<string, Promise<GitHubPullGrant>>()
   const observations = new Map<string, { stale: boolean }>()
   const access = (scope: ReviewScope) => {
     checkBudget(budget)
@@ -217,15 +231,7 @@ export function githubDiffProvider(database: Pool, userId: string, signal?: Abor
           const repo = githubRepository(key)
           return { client: new GitHubDiffClient(credential.token, budget), repositoryId: credential.repository.id,
             path: repo.path, fullName: credential.repository.fullName }
-        } catch (error) {
-          if (error instanceof GitHubAccessError)
-            throw new WorkspaceReviewError(['githubUnavailable', 'githubNotConfigured'].includes(error.code)
-              ? 'workspace_review_github_unavailable' : 'workspace_review_github_forbidden', { cause: error })
-          if (error instanceof CloudServiceError)
-            throw new WorkspaceReviewError(error.code === 'cloud_unavailable' ? 'workspace_review_github_unavailable' : 'workspace_review_github_forbidden', { cause: error })
-          // error-cause: credential provider failures can contain tokens or raw provider bodies.
-          throw new WorkspaceReviewError('workspace_review_github_unavailable')
-        }
+        } catch (error) { mapGitHubAccessError(error) }
       })()
       credentials.set(key, pending)
     }

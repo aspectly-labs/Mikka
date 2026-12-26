@@ -15,7 +15,7 @@ import { auditFailureSummary } from '../audit/failure'
 import { SpanStatusCode, trace } from '@opentelemetry/api'
 
 type Query = Pick<Pool, 'query'>
-export interface EveOutcomeDelivery { sessionId:string; turnId:string; outcome:TurnOutcome }
+interface EveOutcomeDelivery { sessionId:string; turnId:string; outcome:TurnOutcome }
 interface StoredOutcome {
   sourceId:string; kind:InboxEvent['kind']; tier:InboxEvent['tier']; runId:string|null; issueId:string|null
   payload:Record<string,unknown>; message:Record<string,unknown>; issueOwner:string|null
@@ -47,17 +47,13 @@ const receiptConstraints=new Set([
   'eve_outcome_deliveries_chunk_index_check','eve_outcome_deliveries_status_check',
 ])
 function recordReceiptFailure(error:unknown,phase:'claim'|'finish') {
-  try {
-    const failure=auditFailureSummary(error)
-    const span=trace.getActiveSpan()
-    // PostgreSQL DETAIL is arbitrary row/message text, even when it looks
-    // like an identifier. Only the explicitly known constraint supplies detail.
-    span?.setAttributes({'error.type':failure.name,'mikka.eve.receipt_phase':phase,
-      ...(failure.code&&/^[0-9A-Z]{5}$/.test(failure.code)?{'mikka.error.code':failure.code}:{}),
-      ...(failure.constraint&&receiptConstraints.has(failure.constraint)?{'mikka.error.detail':failure.constraint}:{}),
-    })
-    span?.setStatus({code:SpanStatusCode.ERROR})
-  }catch{/* Diagnostics never replace the original receipt failure. */}
+  const failure=auditFailureSummary(error)
+  const span=trace.getActiveSpan()
+  span?.setAttributes({'error.type':failure.name,'mikka.eve.receipt_phase':phase,
+    ...(failure.code&&/^[0-9A-Z]{5}$/.test(failure.code)?{'mikka.error.code':failure.code}:{}),
+    ...(failure.constraint&&receiptConstraints.has(failure.constraint)?{'mikka.error.detail':failure.constraint}:{}),
+  })
+  span?.setStatus({code:SpanStatusCode.ERROR})
 }
 
 /** Product notifications consume a committed native root projection, never run

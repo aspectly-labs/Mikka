@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { structuredPatch } from 'diff'
@@ -9,7 +10,9 @@ import {
 import { maskDeep, type Masker } from '../../secrets/mask'
 
 export const diffDigest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
-const quotePath = (path: string) => /[\s"\\]/u.test(path) ? JSON.stringify(path) : path
+export const quotePath = (path: string) => /[\s"\\]/u.test(path) ? JSON.stringify(path) : path
+export const decodeUtf8Text = (bytes: Buffer | null): string | null =>
+  bytes !== null && isUtf8(bytes) && !bytes.includes(0) ? bytes.toString('utf8') : null
 
 /** Unchanged files retain their Reviewed mark when another working file moves.
  * A new HEAD, path, mode, base or content on either side invalidates that mark. */
@@ -29,10 +32,8 @@ export function sourceText(bytes: Buffer | null, objectId: string | null, mask: 
   }
   if (!bytes || bytes.length > WORKSPACE_DIFF_MAX_BLOB_BYTES || gitBlobHash(bytes, objectId) !== objectId)
     throw new WorkspaceReviewError('workspace_snapshot_unavailable')
-  let text: string
-  try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) }
-  catch { return null }
-  if (text.includes('\0')) return null
+  const text = decodeUtf8Text(bytes)
+  if (text === null) return null
   // Check the complete before/after source, before +/- hunk prefixes split a
   // multiline value or a range omits it. Neither proof is retained or returned.
   assertDiffSourceSafe(text, mask)

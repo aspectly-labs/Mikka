@@ -3,12 +3,12 @@ import { z } from 'zod'
 import type { PoolClient } from 'pg'
 import { CodingWorkspaceError, visibleWorkspacePath } from '@mikka/protocol/coding-workspace'
 import { reviewAnchor, WorkspaceReviewError, type DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
-import { githubTokenForUser, GitHubAccessError } from '../../github/user-access'
+import { githubTokenForUser } from '../../github/user-access'
 import { githubRepository } from '../../github/run-pull-request'
 import type { RequestBudget } from '../../request-budget'
 import { diffDigest } from './patch'
 import { GitHubDiffClient } from './github-api'
-import { readGitHubPull, type GitHubPullGrant } from './github'
+import { mapGitHubAccessError, readGitHubPull, type GitHubPullGrant } from './github'
 import { nativeBatchSource, nativeReviewComment, type NativeBatchSource } from './native-contract'
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
@@ -22,7 +22,7 @@ export const nativeReviewWrite = z.discriminatedUnion('kind', [
 export type NativeReviewWrite = z.infer<typeof nativeReviewWrite>
 export const nativeFeedbackWrite = nativeReviewWrite.options[0].extend({ comments: z.array(nativeReviewComment).max(50) })
 type ReviewWrite = NativeReviewWrite | z.infer<typeof nativeFeedbackWrite>
-export type NativeFeedbackSource = { version: 2; source: NativeBatchSource; sourceVersion: string }
+type NativeFeedbackSource = { version: 2; source: NativeBatchSource; sourceVersion: string }
 export type GitHubReviewSource = DiffSnapshot | NativeFeedbackSource
 export type NativeReviewGrant = GitHubPullGrant & { githubAccountId: string; verifyCredential?: (client: PoolClient) => Promise<void> }
 export type NativeReviewReceipt = { kind: NativeReviewWrite['kind']; id: string; url: string; headSha: string; commitSha: string; outdated?: boolean; evidenceDigest: string }
@@ -61,13 +61,7 @@ export async function nativeReviewUserGrant(userId: string, repositoryKey: strin
         catch { throw new WorkspaceReviewError('workspace_review_github_forbidden') }
         if (token !== credential.token) throw new WorkspaceReviewError('workspace_review_github_forbidden')
       } }
-  } catch (error) {
-    if (error instanceof GitHubAccessError) throw new WorkspaceReviewError(['githubUnavailable', 'githubNotConfigured'].includes(error.code)
-      ? 'workspace_review_github_unavailable' : 'workspace_review_github_forbidden', { cause: error })
-    if (error instanceof CodingWorkspaceError || error instanceof WorkspaceReviewError) throw error
-    // error-cause: credential-provider failures can contain tokens or raw provider bodies.
-    throw unavailable()
-  }
+  } catch (error) { mapGitHubAccessError(error) }
 }
 
 function target(grant: NativeReviewGrant, snapshot: GitHubReviewSource) {
@@ -112,7 +106,7 @@ export function nativeReviewPayload(write: ReviewWrite, snapshot: GitHubReviewSo
     body: `${write.note || `Mikka inline review (${comments.length} comments).`}\n\n${marker}`, comments }
 }
 
-export async function verifyNativeReviewTarget(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite) {
+async function verifyNativeReviewTarget(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite) {
   const bound = target(grant, snapshot), current = await readGitHubPull(grant, bound.number)
   if (current.head.sha !== bound.head || current.base.sha !== bound.base) throw outdated()
   if (write.kind === 'github_review' && (current.state !== 'open' || current.merged)) throw outdated()
@@ -125,29 +119,31 @@ export async function verifyNativeReviewTarget(grant: NativeReviewGrant, snapsho
   }
 }
 
-function receiptFrom(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite, payload: Record<string, unknown>,
-  value: unknown): NativeReviewReceipt {
-  const bound = target(grant, snapshot)
-  const receipt = parse(z.object({ id, body: z.string(), user: z.object({ id }), html_url: z.string(),
-    pull_request_url: z.string(), commit_id: sha, state: z.string().optional(), submitted_at: z.iso.datetime().nullable().optional(),
-    in_reply_to_id: id.nullish() }), value)
+const receiptSchema = z.object({
+  id, body: z.string(), user: z.object({ id }), html_url: z.string(), pull_request_url: z.string(),
+  commit_id: sha, state: z.string().optional(), submitted_at: z.iso.datetime().nullable().optional(), in_reply_to_id: id.nullish(),
+})
+
+function parseReceipt(grant: NativeReviewGrant, bound: ReturnType<typeof target>, write: ReviewWrite, payload: Record<string, unknown>,
+  value: unknown): NativeReviewReceipt | null {
+  const parsed = receiptSchema.safeParse(value)
+  if (!parsed.success) return null
+  const receipt = parsed.data
   const url = `${bound.url}#${write.kind === 'github_review' ? 'pullrequestreview-' : 'discussion_r'}${receipt.id}`
   if (receipt.user.id !== grant.githubAccountId || receipt.body !== payload.body || receipt.html_url.toLowerCase() !== url.toLowerCase()
-    || receipt.pull_request_url.toLowerCase() !== bound.api.toLowerCase()) throw unavailable()
+    || receipt.pull_request_url.toLowerCase() !== bound.api.toLowerCase()) return null
   if (write.kind === 'github_review') {
     const expectedState = { COMMENT: 'COMMENTED', REQUEST_CHANGES: 'CHANGES_REQUESTED', APPROVE: 'APPROVED' }[write.event]
-    if (receipt.state !== expectedState || !receipt.submitted_at || receipt.commit_id !== bound.head) throw unavailable()
-  } else if (receipt.in_reply_to_id !== write.commentId) throw unavailable()
+    if (receipt.state !== expectedState || !receipt.submitted_at || receipt.commit_id !== bound.head) return null
+  } else if (receipt.in_reply_to_id !== write.commentId) return null
   return { kind: write.kind, id: receipt.id, url, headSha: bound.head, commitSha: receipt.commit_id,
     evidenceDigest: diffDigest(JSON.stringify([grant.repositoryId, grant.githubAccountId, bound.number, write.kind, receipt.id, receipt.commit_id, payload])) }
 }
 
 /** A review-level marker proves only the review body. Its complete inline
- * multiset must also match before recovering a batch as delivered. Original
- * coordinates remain the evidence when GitHub relocates a current thread. */
-async function inlineReceiptMatches(grant: NativeReviewGrant, snapshot: GitHubReviewSource, write: ReviewWrite, reviewId: string) {
+ * multiset must also match before recovering a batch as delivered. */
+async function inlineReceiptMatches(grant: NativeReviewGrant, bound: ReturnType<typeof target>, write: ReviewWrite, reviewId: string) {
   if (write.kind !== 'github_review') return true
-  const bound = target(grant, snapshot)
   const expected = write.comments.map(item => JSON.stringify([item.anchor.path, item.body, item.anchor.side,
     item.anchor.lineEnd, item.anchor.lineStart !== item.anchor.lineEnd ? item.anchor.lineStart : null,
     item.anchor.lineStart !== item.anchor.lineEnd ? item.anchor.side : null])).sort()
@@ -157,8 +153,6 @@ async function inlineReceiptMatches(grant: NativeReviewGrant, snapshot: GitHubRe
     original_commit_id: sha, in_reply_to_id: id.nullish() })
   const actual: string[] = [], seen = new Set<string>()
   let complete = false
-  // The PR comments endpoint documents modern original line/side fields.
-  // Review-specific comment listings may expose only legacy positions.
   for (let page = 1; page <= 10; page++) {
     const result = await grant.client.get(`${grant.path}/pulls/${bound.number}/comments?per_page=100&page=${page}`)
     const rows = z.array(z.object({ id, pull_request_review_id: id.nullable(), in_reply_to_id: id.nullish() }).passthrough()).max(100).safeParse(result.value)
@@ -192,10 +186,8 @@ export async function publishNativeGitHubReview(grant: NativeReviewGrant, snapsh
   await verifyNativeReviewTarget(grant, snapshot, write)
   await beforeSend()
   const value = await grant.client.post(`${grant.path}/pulls/${bound.number}/${write.kind === 'github_review' ? 'reviews' : `comments/${write.commentId}/replies`}`, payload)
-  const receipt = receiptFrom(grant, snapshot, write, payload, value)
-  if (!await inlineReceiptMatches(grant, snapshot, write, receipt.id)) throw unavailable()
-  // An accepted review remains attached to its captured commit even if the PR
-  // moved during the call. Failure to read back is not proof of an unchanged head.
+  const receipt = parseReceipt(grant, bound, write, payload, value)
+  if (!receipt || !await inlineReceiptMatches(grant, bound, write, receipt.id)) throw unavailable()
   try {
     const current = await readGitHubPull(grant, bound.number)
     receipt.outdated = current.head.sha !== bound.head || current.base.sha !== bound.base
@@ -213,12 +205,14 @@ export async function reconcileNativeGitHubReview(grant: NativeReviewGrant, snap
     const result = await grant.client.get(`${grant.path}/pulls/${bound.number}/${write.kind === 'github_review' ? 'reviews' : 'comments'}?per_page=100&page=${page}`)
     const rows = parse(z.array(z.object({ body: z.string().nullable() }).passthrough()).max(100), result.value)
     for (const row of rows) if (row.body === payload.body) {
-      try {
-        const receipt = receiptFrom(grant, snapshot, write, payload, row)
-        if (!await inlineReceiptMatches(grant, snapshot, write, receipt.id)) return null
-        matches.push(receipt)
+      const receipt = parseReceipt(grant, bound, write, payload, row)
+      if (!receipt) return null
+      try { if (!await inlineReceiptMatches(grant, bound, write, receipt.id)) return null }
+      catch (error) {
+        if (error instanceof WorkspaceReviewError) return null
+        throw error
       }
-      catch { return null }
+      matches.push(receipt)
     }
     if (matches.length > 1) return null
     if (!result.next) return matches[0] ?? null

@@ -19,8 +19,8 @@ export function subscriptionCommand(auth: AuthResult | null | undefined) {
   if (auth?.authenticator !== 'mikka') return null
   const command = auth.attributes.subscriptionCommand
   if (typeof command !== 'string') return null
-  try { return subscriptionCommandSchema.parse(JSON.parse(command)) }
-  catch { return null }
+  const parsed = subscriptionCommandSchema.safeParse(JSON.parse(command))
+  return parsed.success ? parsed.data : null
 }
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>

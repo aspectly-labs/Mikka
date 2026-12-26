@@ -1,23 +1,13 @@
-import { createHash } from 'node:crypto'
 import { structuredPatch } from 'diff'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import type { DiffFileMetadata, DiffRevision } from '@mikka/protocol/coding-workspace-review'
 import { WORKSPACE_GIT_MAX_PATCH_BYTES, type GitRevertAfter, type GitRevertFile, type GitRevertTarget } from '@mikka/protocol/coding-workspace-git'
-import { assertDiffSourceSafe, gitBlobHash, hunkFingerprint } from '../diff/patch'
+import { assertDiffSourceSafe, decodeUtf8Text as text, diffDigest, gitBlobHash, hunkFingerprint, quotePath } from '../diff/patch'
 import type { Masker } from '../../secrets/mask'
 
-export const gitDigest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex')
-const quotePath = (path: string) => /[\s"\\]/u.test(path) ? JSON.stringify(path) : path
+export const gitDigest = diffDigest
 const unsupported = () => new CodingWorkspaceError('workspace_unsupported')
 const conflict = () => new CodingWorkspaceError('workspace_version_conflict')
-
-function text(bytes: Buffer | null): string | null {
-  if (bytes === null) return null
-  try {
-    const value = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
-    return value.includes('\0') ? null : value
-  } catch { return null }
-}
 
 /** Verify the complete base/current proof pair against the immutable snapshot
  * metadata. The server, not the device, decides the reverted bytes. */

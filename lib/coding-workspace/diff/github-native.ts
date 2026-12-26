@@ -4,14 +4,13 @@ import { z } from 'zod'
 import { CodingWorkspaceError, visibleWorkspacePath, workspacePath } from '@mikka/protocol/coding-workspace'
 import { githubReviewPage, githubReviewQuery, WorkspaceReviewError, type DiffSnapshot, type GitHubReviewPage,
   type GitHubReviewQuery, type GitHubReviewThread } from '@mikka/protocol/coding-workspace-review'
-import { githubRepositoryReadCredential, GitHubAccessError } from '../../github/user-access'
+import { githubRepositoryReadCredential } from '../../github/user-access'
 import { githubRepository } from '../../github/run-pull-request'
-import { CloudServiceError } from '../../cloud-services/errors'
 import { secretMaskerFor } from '../../secrets/runtime'
 import type { Masker } from '../../secrets/mask'
 import type { RequestBudget } from '../../request-budget'
 import { resolveReviewScope, type ReviewActor } from './authority'
-import { associatedGitHubPull } from './github'
+import { associatedGitHubPull, mapGitHubAccessError } from './github'
 import { GitHubDiffClient } from './github-api'
 import type { DiffDependencies } from './service'
 import { readDiffSnapshot } from './store'
@@ -67,7 +66,7 @@ const commentsDocument = `query WorkspaceReviewComments($id:ID!,$after:String) {
   } }
 }`
 
-export type GitHubReviewReadGrant = { client: GitHubDiffClient; owner: string; repo: string; repositoryId: string; number: number }
+type GitHubReviewReadGrant = { client: GitHubDiffClient; owner: string; repo: string; repositoryId: string; number: number }
 
 /** Provider-native thread coordinates are preserved as historical metadata.
  * They are not converted into validated Mikka anchors without blob evidence. */
@@ -136,15 +135,6 @@ export async function readNativeGitHubReview(grant: GitHubReviewReadGrant, snaps
     threads, nextCursor: outer ? cursor(outer, null, entries.length) : null })
 }
 
-function accessError(error: unknown): never {
-  if (error instanceof GitHubAccessError) throw new WorkspaceReviewError(['githubUnavailable', 'githubNotConfigured'].includes(error.code)
-    ? 'workspace_review_github_unavailable' : 'workspace_review_github_forbidden')
-  if (error instanceof CloudServiceError) throw new WorkspaceReviewError(error.code === 'cloud_unavailable'
-    ? 'workspace_review_github_unavailable' : 'workspace_review_github_forbidden')
-  if (error instanceof CodingWorkspaceError || error instanceof WorkspaceReviewError) throw error
-  throw unavailable()
-}
-
 export async function readGitHubReview(deps: DiffDependencies, actor: ReviewActor, runId: string, repoId: string,
   snapshotId: string, raw: unknown, signal?: AbortSignal): Promise<GitHubReviewPage> {
   const query = githubReviewQuery.parse(raw)
@@ -169,5 +159,5 @@ export async function readGitHubReview(deps: DiffDependencies, actor: ReviewActo
     if (masks.some(mask => !mask.sourcePolicy)) throw new CodingWorkspaceError('workspace_path_unavailable')
     Object.defineProperty(result, nativeMaskPolicy, { value: masks.map(mask => mask.sourcePolicy!) })
     return result
-  } catch (error) { return accessError(error) }
+  } catch (error) { mapGitHubAccessError(error) }
 }

@@ -43,14 +43,15 @@ export function cloudflareTaskConnection(binding:TaskWorkspaceBinding, grant:Tas
       const kill = async () => { await handle.kill() }
       const onAbort = () => { void kill().catch(()=>{}) }
       active.add(handle)
-      const done = Promise.resolve(handle.wait()).finally(()=>{
+      const done = Promise.resolve(handle.wait())
+      const cleanup = () => {
         active.delete(handle)
-        signal?.removeEventListener('abort',onAbort)
-      })
-      void done.catch(()=>{})
-      signal?.addEventListener('abort',onAbort,{once:true})
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const doneSettled = done.then(cleanup, cleanup)
+      signal?.addEventListener('abort', onAbort, { once: true })
       if (closed || signal?.aborted) { await kill(); available(signal) }
-      return {...streams,wait:()=>done,kill}
+      return { ...streams, wait: () => doneSettled.then(() => done), kill }
     },
     async readFile({path,signal}) {
       available(signal)

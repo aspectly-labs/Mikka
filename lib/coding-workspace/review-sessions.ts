@@ -7,15 +7,15 @@ import { ReviewAuthorityError, type TaskReviewAuthority } from './review-authori
 import { readIssueMetadata } from '../issue-metadata'
 import { primaryTaskThreadRunPredicate } from '../task-thread-run'
 
-export const REVIEW_SESSION_MS = 5 * 60_000
+const REVIEW_SESSION_MS = 5 * 60_000
 export type ReviewSessionKind = 'terminal' | 'preview'
-export type ReviewSessionLease = { id: string; expiresAt:string; reviewOperationId?:string; reviewKind?:ReviewSessionKind }
-type SponsoredClose = { taskId:string; repositoryKey:string; operationId:string }
-export type ReviewRevokeTarget = { sponsored?:SponsoredClose; runId: string; ownerId: string; workspaceId: string; sandboxId: string }
-export type ReviewSessionTarget = { runIds: readonly string[] } | { userId: string } | { workspaceId: string; ownerId?: string }
+export type ReviewSessionLease = { id: string; expiresAt: string; reviewOperationId?: string; reviewKind?: ReviewSessionKind }
+type SponsoredClose = { taskId: string; repositoryKey: string; operationId: string }
+type ReviewRevokeTarget = { sponsored?: SponsoredClose; runId: string; ownerId: string; workspaceId: string; sandboxId: string }
+type ReviewSessionTarget = { runIds: readonly string[] } | { userId: string } | { workspaceId: string; ownerId?: string }
   | { taskId: string } | { taskIds: readonly string[] } | { credentialKind: 'session' | 'pat'; credentialId: string } | { deviceTokenId: string }
   | { id: string; bindingId: string; ownerId: string; kind: ReviewSessionKind } | { leaseIds: readonly string[] }
-export type ReviewRevokeReason = 'run_control' | 'run_changed' | 'task_changed' | 'credential_revoked'
+type ReviewRevokeReason = 'run_control' | 'run_changed' | 'task_changed' | 'credential_revoked'
   | 'membership_changed' | 'machine_changed' | 'expired'
 type Database = Pick<Pool, 'query'>
 type StoredLease = ReviewRevokeTarget & { id: string; kind: ReviewSessionKind; name: string; taskId: string; deviceId: string; repoId: string
@@ -289,38 +289,31 @@ export async function expireReviewSessions(database: Database) {
   return rows.length ? revokeReviewSessions(database, { leaseIds: rows.map(row => row.id) }, 'expired') : { closed: 0, pending: 0 }
 }
 
-export function reviewSessionsChanged(executor: object, target: ReviewSessionTarget, outerCommit?: object) {
+function scheduleReviewWake(executor: object, key: string, job: (pool: Database) => Promise<unknown>, warning: string, outerCommit?: object) {
   try {
-    const key = `review-authority:${JSON.stringify(target)}`
     const schedule = async () => {
       const [{ pool, withoutDatabaseClient }, { afterJob }] = await Promise.all([import('../db/request-scope'), import('../background')])
-      afterJob('after:device-wake', () => withoutDatabaseClient(() => reconcileReviewSessions(pool, target)), { orRun: true })
+      afterJob('after:device-wake', () => withoutDatabaseClient(() => job(pool)), { orRun: true })
     }
-    afterDatabaseCommit(executor, key, () => {
-      if (outerCommit) afterDatabaseCommit(outerCommit, key, schedule)
-      else return schedule()
-    })
-  } catch { console.warn('Review reconciliation wake unavailable', { code: 'review_commit_observation_unavailable' }) }
+    afterDatabaseCommit(executor, key, () => outerCommit ? afterDatabaseCommit(outerCommit, key, schedule) : schedule())
+  } catch { console.warn(warning, { code: 'review_commit_observation_unavailable' }) }
 }
 
 /** Factory binding's SQL trigger already fences this exact checker's leases.
  * APP rollback sends nothing. If a surrounding Workspace transaction exists,
- * capture its executor now and schedule remote close only after its COMMIT.
- * A failed outer transaction leaves the durable row for the existing due timer. */
+ * capture its executor now and schedule remote close only after its COMMIT. */
 export async function reviewRunBecameChecker(executor: object, runId: string) {
   const { workspacePool } = await import('../workspace-db')
-  reviewSessionsChanged(executor, { runIds: [runId] }, captureDatabaseQuery(workspacePool))
+  const target: ReviewSessionTarget = { runIds: [runId] }
+  scheduleReviewWake(executor, `review-authority:${JSON.stringify(target)}`, pool => reconcileReviewSessions(pool, target),
+    'Review reconciliation wake unavailable', captureDatabaseQuery(workspacePool))
 }
 
 /** Explicit security/control mutations already know they removed authority;
  * never route ordinary output, status or title notifications through here. */
 export function reviewSessionsRevoked(executor: object, target: ReviewSessionTarget, reason: ReviewRevokeReason) {
-  try {
-    afterDatabaseCommit(executor, `review-revoke:${JSON.stringify(target)}`, async () => {
-      const [{ pool, withoutDatabaseClient }, { afterJob }] = await Promise.all([import('../db/request-scope'), import('../background')])
-      afterJob('after:device-wake', () => withoutDatabaseClient(() => revokeReviewSessions(pool, target, reason)), { orRun: true })
-    })
-  } catch { console.warn('Review revocation wake unavailable', { code: 'review_commit_observation_unavailable' }) }
+  scheduleReviewWake(executor, `review-revoke:${JSON.stringify(target)}`, pool => revokeReviewSessions(pool, target, reason),
+    'Review revocation wake unavailable')
 }
 
 type ReviewTaskSnapshot = { id: string; userId: string; status: string; scope?: string; workspaceId?: string | null; ownershipState?: string; content: Parameters<typeof readIssueMetadata>[0] }
