@@ -2689,11 +2689,8 @@
   },
   "lib/workspace-navigation.ts": {
     "fingerprints": {
-      "0f50505ce224077f07404b3e": 2,
-      "1e1436112a4057bf949d73ae": 5,
-      "58e96dd1ebe339128f550f46": 1,
-      "aeb2086c6be500f10625ec0c": 4,
-      "d1a0df8ab5ba4f4e4d42f77c": 2
+      "0f50505ce224077f07404b3e": 1,
+      "1e1436112a4057bf949d73ae": 1
     }
   },
   "packages/config/check-inert-controls.mjs": {
