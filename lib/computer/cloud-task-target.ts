@@ -1,9 +1,17 @@
+import { randomUUID } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import type { PoolClient } from 'pg'
 import type { Harness } from '@mikka/protocol/harness'
 
 type Actor = { userId: string; workspaceId: string }
 type Input = { botId: string; agentId: string; deviceRepoId: string }
 type Target = { deviceId: string; instructions: string; harness: Harness; baseBranch: string }
+
+export function cloudTaskIdentity(userId: string, key?: string) {
+  if (key === undefined) return { digest: undefined, runId: randomUUID() }
+  const { digest, id } = stableIdentity(JSON.stringify([userId, key]))
+  return { digest, runId: id }
+}
 
 /** Task machines use official templates, so parent state and heartbeat are not
  * admission inputs. Only the owner's enabled runtime metadata and repository

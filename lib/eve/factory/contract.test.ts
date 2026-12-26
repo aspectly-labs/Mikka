@@ -8,12 +8,20 @@ import {
 import { admitEveFactoryProvider, assertEveFactoryRoleCapability } from './providers'
 import { eveFactoryReportFor, eveFactoryResultFromMessages } from './evidence'
 import { EVE_FACTORY_ROLE_TOOLS, eveFactorySessionAuth, eveFactoryScopeAuth } from './session'
+import { cloudTaskIdentity } from '../../computer/cloud-task-target'
 import { FactoryError } from '../../factory/contract'
 
 const plan = (overrides: Record<string, unknown> = {}) => ({
   version: EVE_FACTORY_CONTRACT_VERSION, role: 'implementer', provider: 'openrouter',
   model: 'openrouter/anthropic/claude-sonnet-4.5', effort: null, sessionOpens: 0,
   sessionId: null, deliveryId: null, capabilityLimitations: [], releasedWhileWaiting: true, ...overrides,
+})
+
+test('Factory keeps the cloud queue run ID and full advisory lock digest', () => {
+  assert.deepEqual(cloudTaskIdentity('synthetic-owner', 'factory:10000000-0000-4000-8000-000000000003'), {
+    runId: 'bea545c0-7fdd-4cf8-8df7-3b986baf9f6d',
+    digest: 'bea545c07fdd7cf8cdf73b986baf9f6dee014c4db9150d2eb1cda9cd436ec5b3',
+  })
 })
 
 describe('eve factory role/stage mapping', () => {

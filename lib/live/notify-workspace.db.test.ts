@@ -70,7 +70,7 @@ test('relation and PR audiences read bounded sets across independent app and wor
         assert.deepEqual(events.map(event => event.id), scope.workspaceId === home ? [input[0]] : ids.slice(3))
       }
     }
-    assert.deepEqual([relations.statements, pullRequests.statements], [4, 2])
+    assert.deepEqual([relations.statements, pullRequests.statements], [3, 2])
   } finally {
     app.release(true)
     workspace.release(true)
