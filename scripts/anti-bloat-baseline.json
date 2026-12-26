@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2503,
-    "totalProductionLines": 237116
+    "totalProductionLines": 237121
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -206,6 +206,7 @@
     "lib/coding-workspace/terminal/http.ts": 3,
     "lib/coding-workspace/terminal/runtime.ts": 2,
     "lib/coding-workspace/terminal/wire.ts": 1,
+    "lib/composio-accounts.ts": 1,
     "lib/composio-config.ts": 1,
     "lib/composio-flow.ts": 1,
     "lib/conversation-reads.ts": 2,
@@ -218,6 +219,7 @@
     "lib/db/transport-sample.ts": 3,
     "lib/deployment-switches.ts": 2,
     "lib/desktop-auth.ts": 1,
+    "lib/desktop-web-target.ts": 1,
     "lib/device-gateway-notify.ts": 1,
     "lib/device-presence.ts": 1,
     "lib/device-report-body.ts": 2,
