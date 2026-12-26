@@ -1515,7 +1515,6 @@
     "file::lib/board-filters.ts",
     "file::lib/bot-library.ts",
     "file::lib/bot-model-optimistic.ts",
-    "file::lib/bot-work-tree.ts",
     "file::lib/browser-rpc/handler.ts",
     "file::lib/browser/navigation.ts",
     "file::lib/builtin-gateway/request.ts",
