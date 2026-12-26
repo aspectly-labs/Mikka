@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 475,
+  "count": 473,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -106,7 +106,6 @@
     "export::lib/computer/mock.ts::MOCK_SCREEN_URL",
     "export::lib/conversation-directory-input.ts::directoryConversationKey",
     "export::lib/conversation-directory-input.ts::directoryTaskNumbers",
-    "export::lib/conversation-reads-store.ts::markRead",
     "export::lib/conversation-reads.ts::conversationReadSource",
     "export::lib/conversation/fold.ts::createChunkFolder",
     "export::lib/conversation/ids.ts::storedChatMessageId",
@@ -382,7 +381,6 @@
     "type::lib/code-review/contract.ts::ReviewCommentSide",
     "type::lib/code-review/contract.ts::ReviewFileStatus",
     "type::lib/code-review/contract.ts::ReviewSentComment",
-    "type::lib/conversation-reads-store.ts::ConversationRead",
     "type::lib/conversation-reads.ts::ConversationRead",
     "type::lib/conversation/model.ts::ConversationPart",
     "type::lib/coordinator/citation-parts.ts::CitationKind",
