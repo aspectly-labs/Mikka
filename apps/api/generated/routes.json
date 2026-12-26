@@ -722,7 +722,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "bc8db10b21e092a43a207ba56a1e490a4ff72b0b4be36f1b1d9972f613457935"
+      "sourceHash": "60e45bbea63d24d07b427ed874d3289d3d277ba6561936c2c9963959ecdd448a"
     },
     {
       "path": "/mikka/api/credentials/oidc",
