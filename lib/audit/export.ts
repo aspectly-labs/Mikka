@@ -1,7 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { auditDatabases, connectAuditDatabases, requireAuditAdmin } from './database'
+import { auditDatabases, withAuditDatabases, requireAuditAdmin } from './database'
 import { auditWindow, type AuditScope } from './cursor'
 import { recordAudit } from './record'
 import { auditDigest, auditExportRecords, type AuditExportManifest, type AuditExportRecord } from './integrity'
@@ -23,9 +23,7 @@ const view = (row: RawEvent): ExportEvent => ({ ...row, createdAt: row.createdAt
 /** A stable, bounded snapshot. Oversized exports fail explicitly instead of returning a partial CSV. */
 export async function createAuditExport(actorId: string, workspaceId: string, filter: 'all' | 'security', now = new Date(), cap = AUDIT_EXPORT_MAX, database = auditDatabases(), scope: Pick<AuditScope, 'categories' | 'from' | 'until'> = {}) {
   if (!Number.isSafeInteger(cap) || cap < 1 || cap > AUDIT_EXPORT_MAX) throw new RangeError('Invalid audit export limit')
-  const { ws, app } = await connectAuditDatabases(database)
-  try {
-    await ws.query('BEGIN')
+  return withAuditDatabases(database, async (ws, app) => {
     await ws.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))', [`mikka-audit-retention:${workspaceId}`])
     const actor = await requireAuditAdmin(ws, actorId, workspaceId)
     await app.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
@@ -45,12 +43,8 @@ export async function createAuditExport(actorId: string, workspaceId: string, fi
     // A failure here returns no export; the already-recorded preparation event remains truthful.
     await ws.query(`INSERT INTO workspace_audit_exports(id,"workspaceId","createdBy",manifest,records,"expiresAt") VALUES($1,$2,$3,$4,$5,$6)`,
       [manifest.id, workspaceId, actorId, manifest, JSON.stringify(records), manifest.expiresAt])
-    await ws.query('COMMIT')
     return { manifest, events }
-  } catch (error) {
-    await Promise.allSettled([app.query('ROLLBACK'), ws.query('ROLLBACK')])
-    throw error
-  } finally { app.release(); ws.release() }
+  })
 }
 
 /** Resume an export by its immutable ID; every page rechecks admin authority and row digests. */
