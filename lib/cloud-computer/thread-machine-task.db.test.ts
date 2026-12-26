@@ -41,7 +41,12 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
   await createTestDatabase(admin, database, 'template0');
   const target = new URL(url!);
   target.pathname = `/${database}`;
-  const saved = { m: process.env.MIKKA_DATABASE_URL, d: process.env.DATABASE_URL, template: process.env.E2B_CODEX_TEMPLATE };
+  // Cloud admission binds the operation's provider account before calling the fake sandbox.
+  const env = {
+    MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(),
+    E2B_CODEX_TEMPLATE: 'codex', E2B_API_KEY: 'synthetic-only', E2B_TEAM_ID: 'fixture',
+  };
+  const saved = Object.fromEntries(Object.keys(env).map(name => [name, process.env[name]]));
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   let closeWorkspace: (() => Promise<void>) | undefined;
@@ -49,9 +54,8 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     const dir = new URL("../../drizzle/", import.meta.url);
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
       await pool.query(await readFile(new URL(f, dir), "utf8"));
-    process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
+    Object.assign(process.env, env);
     closeWorkspace = await bindFixtureWorkspaceDatabase(pool);
-    process.env.E2B_CODEX_TEMPLATE = 'codex'; // The fixture agent runs Codex (decision 2026-11-01-2335).
     const db = await import("../db");
     appPool = db.pool;
     const { ensureThreadMachine, parkThreadMachine, retainThreadMachineForHandoff, threadMachineAction, threadMachineProvider, RetainedTaskMachineUnavailable } = await import("./thread-machines");
@@ -2137,9 +2141,10 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     });
   } finally {
     await closeWorkspace?.();
-    if (saved.m === undefined) delete process.env.MIKKA_DATABASE_URL; else process.env.MIKKA_DATABASE_URL = saved.m;
-    if (saved.d === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = saved.d;
-    if (saved.template === undefined) delete process.env.E2B_CODEX_TEMPLATE; else process.env.E2B_CODEX_TEMPLATE = saved.template;
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
     await appPool?.end().catch(() => undefined);
     await dropTestDatabase(admin, database, pool);
     await admin.end();
