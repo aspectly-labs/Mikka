@@ -23,10 +23,9 @@ test('Stage 3 anti-cascade-delete contract: agent_runs.issueId uses ON DELETE SE
   assert.match(migration, /ALTER TABLE agent_runs VALIDATE CONSTRAINT "agent_runs_issueId_fkey";/)
 })
 
-test('Stage 3 production wiring: runtime-wiring connects store & invariants into interop and run-dispatch paths', async () => {
+test('Stage 3 production wiring: runtime-wiring connects store & invariants into interop paths', async () => {
   const {
     ensureDirectThreadHome,
-    ensureWorkThreadForRun,
     readThreadMetadataByRunIds,
   } = await import('./runtime-wiring')
   const { ThreadInvariantError } = await import('./invariants')
@@ -45,73 +44,35 @@ test('Stage 3 production wiring: runtime-wiring connects store & invariants into
   const home = await ensureDirectThreadHome(
     fakeDb,
     { workspaceId: wsId, ownerId: 'owner-1', botId },
-    {
-      ensureBotHomeThread: async (_db, input) => {
-        homeCalled = true
-        assert.equal(input.workspaceId, wsId)
-        assert.equal(input.botId, botId)
-        return { id: threadId, kind: 'bot_home', ...baseThread }
-      },
+    async (_db, input) => {
+      homeCalled = true
+      assert.equal(input.workspaceId, wsId)
+      assert.equal(input.botId, botId)
+      return { id: threadId, kind: 'bot_home', ...baseThread }
     },
   )
   assert.equal(homeCalled, true)
   assert.equal(home?.id, threadId)
 
-  // 2. ensureWorkThreadForRun attaches to existing threadId without creating a duplicate
-  let createCalls = 0
-  let attachCalls = 0
-  const attached = await ensureWorkThreadForRun(
-    fakeDb,
-    { runId, workspaceId: wsId, threadId },
-    {
-      createThread: async () => { createCalls += 1; throw new Error('should not create when threadId is provided') },
-      attachRunToThread: async (_db, input) => { attachCalls += 1; assert.deepEqual(input, { runId, workspaceId: wsId, threadId }); return true },
-    },
-  )
-  assert.deepEqual(attached, { threadId, attached: true })
-  assert.equal(createCalls, 0)
-  assert.equal(attachCalls, 1)
-
-  // 3. ensureWorkThreadForRun creates a work thread when createIfMissing=true
-  const createdAndAttached = await ensureWorkThreadForRun(
-    fakeDb,
-    { runId, workspaceId: wsId, ownerId: 'owner-1', botId, environmentId: envId, createIfMissing: true },
-    {
-      createThread: async (_db, input) => {
-        createCalls += 1
-        assert.equal(input.kind, 'work')
-        assert.equal(input.environmentId, envId)
-        return { id: threadId, kind: 'work', ...baseThread }
-      },
-      attachRunToThread: async () => { attachCalls += 1; return true },
-    },
-  )
-  assert.deepEqual(createdAndAttached, { threadId, attached: true })
-  assert.equal(createCalls, 1)
-  assert.equal(attachCalls, 2)
-
-  // 4. Store errors map fail-closed to InteropError while preserving cause
+  // 2. Store errors map fail-closed to InteropError while preserving cause
   await assert.rejects(
     ensureDirectThreadHome(
       fakeDb,
       { workspaceId: wsId, ownerId: 'owner-1', botId },
-      { ensureBotHomeThread: async () => { throw Object.assign(new Error('thread_not_found'), { code: 'thread_not_found' }) } },
+      async () => { throw Object.assign(new Error('thread_not_found'), { code: 'thread_not_found' }) },
     ),
     (error: unknown) => error instanceof InteropError && error.code === 'interop_not_found' && error.cause instanceof Error,
   )
   await assert.rejects(
-    ensureWorkThreadForRun(
+    ensureDirectThreadHome(
       fakeDb,
-      { runId, workspaceId: wsId, threadId },
-      {
-        createThread: async () => { throw new Error('unused') },
-        attachRunToThread: async () => { throw new ThreadInvariantError('thread_environment_mismatch') },
-      },
+      { workspaceId: wsId, ownerId: 'owner-1', botId },
+      async () => { throw new ThreadInvariantError('thread_environment_mismatch') },
     ),
     (error: unknown) => error instanceof InteropError && error.code === 'interop_invalid_request' && error.cause instanceof ThreadInvariantError,
   )
 
-  // 5. readThreadMetadataByRunIds short-circuits empty input and maps batched rows by runId
+  // 3. readThreadMetadataByRunIds short-circuits empty input and maps batched rows by runId
   let selectCalls = 0
   const fakeSelectDb = (rows: Array<Record<string, unknown>>) => ({
     select: () => {
