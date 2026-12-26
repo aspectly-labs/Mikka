@@ -1,4 +1,4 @@
-import { isInvitationPath } from './server-pages'
+import { isInvitationPath, siteLinkKind } from './server-pages'
 import { isSettingsSectionParam } from './settings-sections'
 import { isSlackSettingsSection } from './slack/browser-return'
 import { extractWorkspaceSlug, isValidWorkspaceSlug } from './workspace-slug'
@@ -54,6 +54,7 @@ export function safeAuthReturn(value?: string) {
   if (url.pathname === COMPOSIO_AUTH_CALLBACK_PATH && !url.search) return COMPOSIO_AUTH_CALLBACK_PATH
 
   if (url.pathname === '/') {
+    if (siteLinkKind(url) === 'workspace' && !url.searchParams.has('topup')) return url.pathname + url.search
     // The plugins page and one app's page there (?section=plugins&app=gmail).
     const app = url.searchParams.get('app')
     if (url.searchParams.get('section') === 'plugins' && hasOnlyQueryKeys(url, ['section', 'app'])) {

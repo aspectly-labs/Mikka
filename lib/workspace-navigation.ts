@@ -6,6 +6,7 @@ interface WorkspaceTarget {
   issue?: string | null
   thread?: string | null
   artifact?: string | null
+  automation?: string
 }
 
 /** Server links start at the app root. Callers add their own base path and origin. */
@@ -18,6 +19,7 @@ export function workspaceLink(place: WorkspaceTarget, workspaceId?: string): str
   if (issue) params.set('issue', issue)
   if (thread) params.set('thread', thread)
   if (artifact) params.set('artifact', artifact)
+  if (place.automation) params.set('automation', place.automation)
   if (workspaceId !== undefined) params.set('workspace', workspaceId)
   return params.size ? `/?${params}` : '/'
 }

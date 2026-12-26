@@ -49,6 +49,8 @@ test('rejects external redirects, unsupported settings state, and malformed cont
   assert.equal(safeAuthReturn('/settings/members?invite=0'), '/')
   assert.equal(safeAuthReturn('/settings/members?invite=1&invite=1'), '/')
   assert.equal(safeAuthReturn('/?issue=bad-id'), '/')
+  assert.equal(safeAuthReturn(`/?issue=${issueId}&workspace=bad`), '/')
+  assert.equal(serverPageKind(new URL(`https://example.test/mikka/?issue=${issueId}&workspace=${workspaceId}`)), null)
   assert.equal(safeAuthReturn('/api/integrations/composio/callback/other'), '/')
   assert.equal(safeAuthReturn('https://example.com/api/integrations/composio/callback'), '/')
 })
@@ -59,6 +61,8 @@ test('cold desktop links retain the existing workspace selection through sign-in
     `/?group=${workspaceId}`,
     `/?bot=${workspaceId}&thread=${issueId}`,
     `/?issue=${issueId}&thread=${workspaceId}`,
+    `/?issue=${issueId}&workspace=${workspaceId}`,
+    `/?section=automations&automation=${issueId}&workspace=${workspaceId}`,
     `/?artifact=${issueId}`,
     '/?threads=all',
     `/?threads=${workspaceId}`,
