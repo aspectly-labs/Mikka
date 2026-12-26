@@ -104,7 +104,7 @@ for (const optedIn of [false, true]) test(`real bootstrap keeps masking and natu
   runInNewContext(source, { window: target, process: { env: { NODE_ENV: 'test' } }, getNodeEnv: () => 'test',
     posthogConfig: { token: 'SYNTHETIC_PUBLIC_PROJECT_TOKEN', apiHost: 'https://example.invalid', uiHost: 'https://example.invalid' },
     posthog: { init(_token, value) { config = value } },
-    setLiveTelemetrySink() {}, acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest })
+    acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest })
   assert.equal(config.opt_out_useragent_filter, optedIn)
   assert.equal(typeof target.__mikkaReplayReadiness, 'function')
   assert.equal(config.before_send({ event: 'unknown', properties: { message: CANARY } }), null)

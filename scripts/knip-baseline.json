@@ -94,7 +94,6 @@
     "export::lib/live/list-read.ts::listReadPresence",
     "export::lib/live/list-read.ts::liveListReadOptions",
     "export::lib/live/list-read.ts::UNRESOLVED_LIST_SCOPE",
-    "export::lib/live/telemetry.ts::observeLiveTelemetry",
     "export::lib/loopback.ts::randomKey",
     "export::lib/loopback.ts::s256",
     "export::lib/model-api-key-providers.ts::protocolHarness",

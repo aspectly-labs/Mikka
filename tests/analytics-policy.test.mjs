@@ -117,7 +117,7 @@ test('automatic top-level person mutations are stripped without losing ingestion
 })
 
 test('unknown events never pass the allowlist, and an exception without a usable entry is dropped', () => {
-  for (const event of ['$autocapture', '$exception_steps', 'unknown']) {
+  for (const event of ['$autocapture', '$exception_steps', 'unknown', 'mikka_live_socket', 'mikka_live_received', 'mikka_live_skipped', 'mikka_live_read']) {
     assert.equal(sanitizeAnalyticsEvent({ event, properties: {} }), null)
   }
   for (const properties of [{}, { $exception_list: 'private' }, { $exception_list: ['private'] }, { $exception_list: [null] }]) {

@@ -1995,12 +1995,6 @@
       "c040a7f8dcedb06ae214d5e5": 1
     }
   },
-  "lib/live/telemetry.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 1
-    }
-  },
   "lib/mcp/actions.ts": {
     "fingerprints": {
       "bb5ae9b8137a61f665d32843": 1

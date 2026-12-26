@@ -1,7 +1,6 @@
 import posthog from 'posthog-js'
 import { posthogConfig } from '@/lib/posthog-config'
 import { redactReplayRequest, sanitizeAnalyticsEvent } from '@/lib/analytics-policy'
-import { setLiveTelemetrySink } from '@/lib/live/telemetry'
 import { acceptanceReplayOptIn, installReplayReadiness } from '@/lib/replay-readiness'
 import { getNodeEnv } from '@/lib/env/public'
 
@@ -64,7 +63,6 @@ if (posthogConfig.token) {
     loaded: client => {
       replayReadiness.bind(client)
       client.register({ app: 'mikka', environment: getNodeEnv(), runtime: window.mikka?.app?.runtime === 'electron' ? 'electron' : 'browser' })
-      setLiveTelemetrySink((event, properties) => { client.capture(event, properties) })
     },
   })
 }
