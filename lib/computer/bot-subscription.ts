@@ -1,5 +1,6 @@
 import 'server-only'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 
@@ -12,8 +13,9 @@ export async function bindBotSubscription(pool: Pool, actor: { userId: string; w
   const input = inputSchema.parse(value)
   const route = input.harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
   const provider = input.harness === 'codex' ? 'codex' : 'claude'
-  const hash = input.idempotencyKey && createHash('sha256').update(JSON.stringify(['bot-subscription', actor.userId, input.idempotencyKey])).digest('hex')
-  const id = hash ? `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}` : randomUUID()
+  const id = input.idempotencyKey
+    ? stableIdentity(JSON.stringify(['bot-subscription', actor.userId, input.idempotencyKey])).id
+    : randomUUID()
   const client = await pool.connect()
   try {
     await client.query('BEGIN')

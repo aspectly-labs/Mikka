@@ -1,4 +1,5 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import type { PoolClient } from 'pg'
 import type { Harness } from '@mikka/protocol/harness'
 
@@ -7,9 +8,9 @@ type Input = { botId: string; agentId: string; deviceRepoId: string }
 type Target = { deviceId: string; instructions: string; harness: Harness; baseBranch: string }
 
 export function cloudTaskIdentity(userId: string, key?: string) {
-  const digest = key === undefined ? undefined : createHash('sha256').update(JSON.stringify([userId, key])).digest('hex')
-  const runId = digest ? `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}` : randomUUID()
-  return { digest, runId }
+  if (key === undefined) return { digest: undefined, runId: randomUUID() }
+  const { digest, id } = stableIdentity(JSON.stringify([userId, key]))
+  return { digest, runId: id }
 }
 
 /** Task machines use official templates, so parent state and heartbeat are not
