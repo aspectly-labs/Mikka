@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 283,
+  "count": 282,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -231,7 +231,6 @@
     "type::lib/organization-client.ts::ReceivedOrganizationInvitation",
     "type::lib/organization-client.ts::ResourceApproval",
     "type::lib/organization-client.ts::SharingRule",
-    "type::lib/platform/desktop-notifications.ts::DesktopNotification",
     "type::lib/plugins/app-detail.ts::AppTool",
     "type::lib/primitives/conversation-protocol.ts::BotChatItemInput",
     "type::lib/primitives/conversation-protocol.ts::BotChatToolInput",

@@ -2152,13 +2152,6 @@
     "test": "tests/task-presentation.db.test.ts",
     "suite": "test:task-presentation-db"
   },
-  "lib/group-messages.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the installation's authenticated same-origin group API for reading, sending and voluntarily leaving. A departed member loses message and member caches; a later read remains unauthorized.",
-    "test": "lib/group-messages.test.ts",
-    "suite": "test:issue-search"
-  },
   "lib/group-read-receipts.ts": {
     "mode": "built-in",
     "environment": [],

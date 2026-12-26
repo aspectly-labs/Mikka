@@ -8,7 +8,7 @@ export const entityContracts = [
   { entity: 'Search', sources: [['lib/site-search.ts', 'siteSearchQuery', 'fetchSiteSearchPage']] },
   { entity: 'Project', sources: [['app/actions/projects.ts', 'listProjectEvents', 'updateProjectProperties']] },
   { entity: 'Artifact', sources: [['app/actions/artifacts.ts', 'getArtifact', 'getArtifactText', 'shareArtifact', 'stopSharingArtifact', 'saveArtifactVersion']] },
-  { entity: 'Group conversation', sources: [['lib/group-messages.ts', 'groupMessagesUrl', 'postGroupMessage']] },
+  { entity: 'Group conversation', sources: [['app/api/conversations/[id]/messages/route.ts', 'GET', 'POST']] },
   { entity: 'Bot name', sources: [['app/actions/bots.ts', 'updateBot']] },
   { entity: 'Settings device', sources: [['app/actions/agents.ts', 'renameDevice', 'setDeviceEnabled', 'removeDevice', 'sendDeviceCommand']] },
 ]

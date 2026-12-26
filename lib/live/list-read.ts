@@ -11,7 +11,3 @@ export type ListLiveRead = {
    * fallback can stop. Null explicitly retains it; absent means no dependency. */
   presence?: PresenceProof | null
 }
-
-export class ListReadScopeError extends Error {
-  constructor(readonly kind: 'owner' | 'workspace') { super('List read scope changed'); this.name = 'ListReadScopeError' }
-}

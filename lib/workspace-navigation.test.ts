@@ -94,6 +94,8 @@ test('an address reads back as the place it was written for', () => {
 
 test('links built from nothing and explicit workspace section links', () => {
   assert.equal(workspaceLink({ issue: ISSUE }), `/?issue=${ISSUE}`)
+  assert.equal(workspaceLink({ issue: ISSUE, thread: RUN }), `/?issue=${ISSUE}&thread=${RUN}`)
+  assert.equal(workspaceLink({ issue: ISSUE, thread: RUN }, WORKSPACE), `/?issue=${ISSUE}&thread=${RUN}&workspace=${WORKSPACE}`)
   assert.equal(workspaceLink({ bot: BOT }), `/?bot=${BOT}`)
   assert.equal(workspaceLink({ section: 'coordinator' }), '/')
   assert.equal(workspaceSearch({ section: 'all-issues' }), '?section=all-issues')
