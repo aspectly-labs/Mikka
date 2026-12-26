@@ -31,7 +31,8 @@ export function eveFactoryAttemptsRoute() {
           attemptStatus: string; taskStatus: string; candidateId: string | null; output: Record<string, unknown>
         }>(
           `SELECT r.id AS "runId",r."userId" AS "ownerId",r."issueId",r."botId",r.status,r.prompt,r."agentDefinition",
-            a.id AS "attemptId",a."taskId",a.status AS "attemptStatus",a.output,t.stage,t.status AS "taskStatus",t."candidateId"
+            a.id AS "attemptId",a."taskId",a.status AS "attemptStatus",a.output,
+            t.stage,t.status AS "taskStatus",t."candidateId"
            FROM agent_runs r JOIN factory_attempts a ON a."runId"=r.id
            JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
            JOIN computer_run_bindings b ON b."runId"=r.id AND b."botId"=$3::uuid AND b."workspaceId"=$4::uuid AND b."ownerId"=r."userId"
