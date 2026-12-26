@@ -15,6 +15,8 @@ test('every allowlisted listener exists and says why it is not a re-read', () =>
     assert.ok(reason.length > 10, file)
     assert.ok(existsSync(file), file)
     assert.match(readFileSync(file, 'utf8'), /addEventListener\(\s*['"](?:focus|visibilitychange|pageshow|change)['"]/, file)
+    assert.deepEqual(rules("document.addEventListener('visibilitychange', resync)", file), [])
+    assert.deepEqual(rules("useSWR(key, read, { revalidateOnFocus: true })", file), ['focus/swr-revalidate-on-focus'])
   }
 })
 
@@ -37,9 +39,3 @@ for (const [name, source] of [
   ['explicit polling', "useSWR(key, read, { refreshInterval: 15000 })"],
   ['focus paused by condition', "useSWR(key, read, { revalidateOnFocus: !dragging })"],
 ]) test(`allows ${name}`, () => assert.deepEqual(rules(source), [], source))
-
-test('an allowlisted file may listen, but not turn SWR focus on', () => {
-  const file = 'lib/live/browser-runtime.ts'
-  assert.deepEqual(rules("document.addEventListener('visibilitychange', resync)", file), [])
-  assert.deepEqual(rules("useSWR(key, read, { revalidateOnFocus: true })", file), ['focus/swr-revalidate-on-focus'])
-})

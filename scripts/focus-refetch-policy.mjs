@@ -8,7 +8,6 @@ export const focusListenerAllowlist = {
   ...(rendererRoot && {
     [rendererRoot + '/packages/patterns/src/controls.tsx']: 'reports a changed local time zone only when visible, without refetching on plain focus',
   }),
-  'lib/live/browser-runtime.ts': 'the shared live transport visibility subscription, extracted from use-live-key: closes scoped channels while hidden; on show reconnects and catches up missed revisions (#1212), with no plain focus listener or additional reads',
 }
 
 const rules = [
