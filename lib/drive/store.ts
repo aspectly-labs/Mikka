@@ -285,18 +285,6 @@ const nextVersionId = createUlidFactory()
 // recorded on the row, so the id never encodes them.
 const versionIdFor = () => `vver_${nextVersionId()}`
 
-/** The head tree of a volume, for a read that does not need history. */
-export async function readDriveHead(database: { query: Pool['query'] }, scope: { ownerId: string; volumeId: string }):
-  Promise<{ headVersionId: string; headDigest: string; entries: DriveManifestEntry[] }> {
-  const { rows: [volume] } = await database.query<{ ownerId: string; headVersionId: string; headDigest: string }>(
-    'SELECT "ownerId","headVersionId","headDigest" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL', [scope.volumeId])
-  if (!volume || volume.ownerId !== scope.ownerId) throw new DriveError('drive_not_found', 404)
-  const { rows } = await database.query<{ path: string; mode: number; sizeBytes: number; sha256: string }>(
-    'SELECT path,mode,"sizeBytes",sha256 FROM drive_volume_entries WHERE "volumeId"=$1 ORDER BY path', [scope.volumeId])
-  return { headVersionId: volume.headVersionId, headDigest: volume.headDigest,
-    entries: rows.map(row => ({ path: row.path, mode: row.mode as DriveManifestEntry['mode'], sizeBytes: row.sizeBytes, sha256: row.sha256 })) }
-}
-
 /**
  * A volume's history, newest first (ALE-35).
  *

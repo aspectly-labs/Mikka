@@ -49,18 +49,16 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }
  * `PATCH /api/mobile/bots/<id>` with `{ pinned?, muted?, hidden?, markedUnread? }`: the person's own state for this chat
  * (`coordinator` too): 置顶, 通知, hidden from the home list, marked unread. 409 `pinLimit` when the pins are full.
  */
-export const PATCH = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }>(
+export const PATCH = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }, unknown, z.infer<typeof change>>(
   {
     route: '/api/mobile/bots/[id]',
     auth: 'mobile-or-session',
     origin: 'native-mobile-allowed',
-    workspace: 'pat-scoped', write: true,
+    workspace: 'pat-scoped', write: true, bodySchema: change,
   },
-  async ({ request, user, params: { id } }) => {
-    const body = change.safeParse(await request.json().catch(() => null))
-    if (!body.success) return json({ error: 'invalidChange' }, 400)
+  async ({ body, user, params: { id } }) => {
     if (id !== 'coordinator' && (!z.uuid().safeParse(id).success || await botOutsideToken(user, id))) return json({ error: 'Not found' }, 404)
-    const result = await setChatPreference(user.id, await openChatBotId(user, id === 'coordinator' ? null : id), body.data)
+    const result = await setChatPreference(user.id, await openChatBotId(user, id === 'coordinator' ? null : id), body)
     if (result === 'notFound') return json({ error: 'Not found' }, 404)
     if (result === 'pinLimit') return json({ error: 'pinLimit' }, 409)
     return json({ ok: true })

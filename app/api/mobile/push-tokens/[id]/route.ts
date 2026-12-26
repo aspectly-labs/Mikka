@@ -6,45 +6,32 @@ import { defineRoute } from '@/lib/primitives/define-route'
 
 const changes = z.object({ label: z.string().trim().min(1).max(80) }).strict()
 
-export const PATCH = defineRoute<'mobile-or-session', 'none', { id: string }>(
-  {
-    route: '/api/mobile/push-tokens/[id]',
-    auth: 'mobile-or-session',
-    origin: 'native-mobile-allowed',
-    workspace: 'none', write: true, freshSession: true,
-  },
-  async ({ request, params }) => {
+export const PATCH = defineRoute<'mobile-or-session', 'none', { id: string }, unknown, z.infer<typeof changes>>(
+  { route: '/api/mobile/push-tokens/[id]', auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none', write: true, freshSession: true, bodySchema: changes },
+  async ({ request, params, body }) => {
     const session = await pushSession(request)
     if (!session) return unauthorized()
     if (!writeAllowed(request)) return forbiddenOrigin()
-    const { id } = params
-    const body = changes.safeParse(await request.json().catch(() => null))
-    if (!z.uuid().safeParse(id).success || !body.success) return json({ error: 'invalidRequest' }, 400)
+    if (!z.uuid().safeParse(params.id).success) return json({ error: 'invalidRequest' }, 400)
     return withPushSession(session, async () => {
       const { rows } = await pool.query<{ id: string; label: string }>(
         `UPDATE mobile_push_tokens
             SET label = $4, "updatedAt" = CASE WHEN label IS DISTINCT FROM $4 THEN clock_timestamp() ELSE "updatedAt" END
           WHERE id = $1 AND "userId" = $2 AND "sessionId" = $3
           RETURNING id, label`,
-        [id, session.userId, session.sessionId, body.data.label])
+        [params.id, session.userId, session.sessionId, body.label])
       return rows[0] ? json(rows[0]) : json({ error: 'installationUnavailable' }, 404)
     })
   },
 )
 
 export const DELETE = defineRoute<'mobile-or-session', 'none', { id: string }>(
-  {
-    route: '/api/mobile/push-tokens/[id]',
-    auth: 'mobile-or-session',
-    origin: 'native-mobile-allowed',
-    workspace: 'none', write: true, freshSession: true,
-  },
+  { route: '/api/mobile/push-tokens/[id]', auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none', write: true, freshSession: true },
   async ({ request, params }) => {
     const session = await pushSession(request)
     if (!session) return unauthorized()
     if (!writeAllowed(request)) return forbiddenOrigin()
-    const { id } = params
-    if (!z.uuid().safeParse(id).success) return json({ error: 'invalidRequest' }, 400)
-    return removePushBinding(session, { id })
+    if (!z.uuid().safeParse(params.id).success) return json({ error: 'invalidRequest' }, 400)
+    return removePushBinding(session, { id: params.id })
   },
 )

@@ -7,13 +7,12 @@ const privateHeaders = ['authorization', 'x-mikka-session-cache', 'x-mikka-sessi
  * can expand the browser CSRF boundary. */
 function browserRpcOrigin(request: Request, trustedBaseURL: string | undefined): boolean {
   if (!trustedBaseURL || request.headers.get('x-mikka-rpc') !== '1' || privateHeaders.some(name => request.headers.has(name))) return false
-  try {
-    const expected = new URL(trustedBaseURL)
-    if (!['http:', 'https:'].includes(expected.protocol) || expected.username || expected.password || expected.pathname !== '/' || expected.search || expected.hash) return false
-    if (request.headers.get('origin') !== expected.origin || new URL(request.url).origin !== expected.origin) return false
-    const site = request.headers.get('sec-fetch-site')
-    return site === null || site === 'same-origin'
-  } catch { return false }
+  const expected = URL.parse(trustedBaseURL)
+  if (!expected || !['http:', 'https:'].includes(expected.protocol) || expected.username || expected.password || expected.pathname !== '/' || expected.search || expected.hash) return false
+  const requestUrl = URL.parse(request.url)
+  if (!requestUrl || request.headers.get('origin') !== expected.origin || requestUrl.origin !== expected.origin) return false
+  const site = request.headers.get('sec-fetch-site')
+  return site === null || site === 'same-origin'
 }
 
 export function createBrowserRpc<Session>(options: RpcDispatchOptions<Session> & {

@@ -6,8 +6,8 @@ import { createConfiguredSkillEvaluator, createRegisteredSkillEvaluator } from '
 import { createSkillCandidate,BASELINE } from './regression'
 import { digest } from './contract'
 import { REPORT_BENCHMARK } from './report-benchmark'
-import { registeredComparisonFixture } from './testing/registered-comparison-fixture'
-import { syntheticDecision } from './testing/evaluation-fixture'
+import { registeredComparisonFixture } from '../../tests/support/self-improvement/registered-comparison-fixture'
+import { syntheticDecision } from '../../tests/support/self-improvement/evaluation-fixture'
 
 test('actual registered case contract collects distinct runs, mount receipts and stored Markdown/HTML without fetching document links',async()=>{
   const f=registeredComparisonFixture(),load=createSkillComparisonCollector(f.pool,f.authorize,f.readObject)

@@ -26,11 +26,9 @@ export type ServerInfo = {
 function configuredOrigin(env: Environment): string | null {
   const value = resolveAppOrigin(env)
   if (!value) return null
-  try {
-    const url = new URL(value)
-    return url.origin === value && !url.username && !url.password && !url.hostname.includes('*')
-      && (url.protocol === 'https:' || url.protocol === 'http:' && isLoopbackHost(url.hostname)) ? url.origin : null
-  } catch { return null }
+  const url = URL.parse(value)
+  return url && url.origin === value && !url.username && !url.password && !url.hostname.includes('*')
+    && (url.protocol === 'https:' || url.protocol === 'http:' && isLoopbackHost(url.hostname)) ? url.origin : null
 }
 
 /** One bounded public-state query. It returns no account identity or count and

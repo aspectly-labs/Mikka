@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { wireKeys } from './wire-keys.test-support'
+import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile, readdir } from 'node:fs/promises'

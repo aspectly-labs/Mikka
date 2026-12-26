@@ -7,7 +7,7 @@ import { readFile, writeFile, rename, lstat } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
-import { runtimeEnv } from '../../env/runtime.mjs'
+import { runtimeEnv } from '../../lib/env/runtime.mjs'
 
 const MAX_CACHE_AGE = 50 * 60_000
 

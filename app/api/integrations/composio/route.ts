@@ -27,10 +27,6 @@ const connectSchema = z.union([
 const EMAIL_BACKFILL_TIMEOUT_MS = 3_000
 const disconnectSchema = z.object({ accountId: accountIdSchema })
 
-function sameOrigin(request: Request) {
-  return sameOriginMutationAllowed(request)
-}
-
 type ComposioClient = NonNullable<ReturnType<typeof getComposio>>
 
 /** The person's own account with this id, or undefined. */
@@ -76,35 +72,28 @@ export const GET = defineRoute(
 )
 
 export const POST = defineRoute(
-  {
-    route: '/api/integrations/composio',
-    auth: 'session',
-    origin: 'same-origin-or-desktop',
-    workspace: 'none',
-  },
-  async ({ request, session }) => {
+  { route: '/api/integrations/composio', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', bodySchema: connectSchema },
+  async ({ request, session, body }) => {
     if (isPatSession(session)) return RouteResponse.json({ error: 'sessionRequired' }, { status: 403 })
-    if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
-    const parsed = connectSchema.safeParse(await request.json().catch(() => null))
-    if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
+    if (!sameOriginMutationAllowed(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
     const composio = getComposio()
     if (!composio) return RouteResponse.json({ error: 'composioNotConfigured' }, { status: 503 })
     if (!isComposioCallbackVerifierConfigured(authBaseURL, BASE_PATH)) return RouteResponse.json({ error: 'callbackVerifierNotConfigured' }, { status: 503 })
     try {
       // Reconnect starts a fresh link for the same toolkit (Composio deprecated
       // refreshing an account in place); the callback then retires the old one.
-      const replacing = 'accountId' in parsed.data ? await findOwnAccount(composio, session.user.id, parsed.data.accountId) : undefined
-      if ('accountId' in parsed.data && !replacing) return RouteResponse.json({ error: 'integrationNotFound' }, { status: 404 })
-      const toolkit = 'toolkit' in parsed.data ? parsed.data.toolkit : replacing!.toolkit.slug
+      const replacing = 'accountId' in body ? await findOwnAccount(composio, session.user.id, body.accountId) : undefined
+      if ('accountId' in body && !replacing) return RouteResponse.json({ error: 'integrationNotFound' }, { status: 404 })
+      const toolkit = 'toolkit' in body ? body.toolkit : replacing!.toolkit.slug
       // A new connection must be a store toolkit with Composio-managed auth.
       // Reconnecting an existing account remains possible during catalog outages.
-      if ('toolkit' in parsed.data) await assertCatalogToolkit(composioToolkitLister(composio), toolkit, 'managed', composioToolkitRetriever(composio))
+      if ('toolkit' in body) await assertCatalogToolkit(composioToolkitLister(composio), toolkit, 'managed', composioToolkitRetriever(composio))
       const composioSession = await composio.create(session.user.id)
       const connection = await composioSession.authorize(toolkit)
       if (!connection.redirectUrl) return RouteResponse.json({ error: 'integrationStartFailed' }, { status: 502 })
       const response = RouteResponse.json({ redirectUrl: connection.redirectUrl }, { headers: { 'Cache-Control': 'no-store' } })
       // Bound to this link: the callback acts on `replace` only when it completes `link`.
-      const returnTo = safeReturnPath(parsed.data.returnTo) ?? undefined
+      const returnTo = safeReturnPath(body.returnTo) ?? undefined
       response.cookies.set(COMPOSIO_FLOW_COOKIE, encodeComposioFlow({ link: connection.id, replace: replacing?.id, returnTo }), composioFlowCookieOptions(request.url, 600))
       return response
     } catch (error) {
@@ -115,21 +104,14 @@ export const POST = defineRoute(
 )
 
 export const DELETE = defineRoute(
-  {
-    route: '/api/integrations/composio',
-    auth: 'session',
-    origin: 'same-origin-or-desktop',
-    workspace: 'none',
-  },
-  async ({ request, session }) => {
+  { route: '/api/integrations/composio', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', bodySchema: disconnectSchema },
+  async ({ request, session, body }) => {
     if (isPatSession(session)) return RouteResponse.json({ error: 'sessionRequired' }, { status: 403 })
-    if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
-    const parsed = disconnectSchema.safeParse(await request.json().catch(() => null))
-    if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
+    if (!sameOriginMutationAllowed(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
     const composio = getComposio()
     if (!composio) return RouteResponse.json({ error: 'composioNotConfigured' }, { status: 503 })
     try {
-      const account = await findOwnAccount(composio, session.user.id, parsed.data.accountId)
+      const account = await findOwnAccount(composio, session.user.id, body.accountId)
       if (!account) return RouteResponse.json({ error: 'integrationNotFound' }, { status: 404 })
       await retireComposioAccount(composio, session.user.id, account.id, 'disconnect')
       return new Response(null, { status: 204 })
@@ -149,7 +131,7 @@ export const PATCH = defineRoute(
   },
   async ({ request, session }) => {
     if (isPatSession(session)) return RouteResponse.json({ error: 'sessionRequired' }, { status: 403 })
-    if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
+    if (!sameOriginMutationAllowed(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
     const parsed = accountUpdateSchema.safeParse(await request.json().catch(() => null))
     if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
     const composio = getComposio()

@@ -199,12 +199,8 @@ export function safeReturnPath(value: unknown): string | null {
 /** Connect and reconnect both go to Composio's hosted connect page, over HTTPS. */
 export function composioConnectRedirect(value: unknown): URL | null {
   if (typeof value !== 'string') return null
-  try {
-    const url = new URL(value)
-    return url.protocol === 'https:' && url.hostname === 'connect.composio.dev' ? url : null
-  } catch {
-    return null
-  }
+  const url = URL.parse(value)
+  return url && url.protocol === 'https:' && url.hostname === 'connect.composio.dev' ? url : null
 }
 
 const accountAliasSchema = z.string().trim().min(1).max(60)

@@ -54,21 +54,19 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }
  * the web's own status, priority and assignee changes. Answers the task as GET does;
  * 409 `issueStale` when `revision` is not the task's, 404 when the person may not edit it.
  */
-export const PATCH = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }>(
+export const PATCH = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }, unknown, z.infer<typeof mobileTaskEditInput>>(
   {
     route: '/api/mobile/tasks/[id]',
     auth: 'mobile-or-session',
     origin: 'native-mobile-allowed',
-    workspace: 'pat-scoped', write: true,
+    workspace: 'pat-scoped', write: true, bodySchema: mobileTaskEditInput,
     onWorkspaceError: () => json({ error: 'issueNotFound' }, 404),
   },
-  async ({ request, user, params }) => {
+  async ({ request, body, user, params }) => {
     const id = z.uuid().safeParse(params.id)
     if (!id.success) return json({ error: 'issueNotFound' }, 404)
-    const input = mobileTaskEditInput.safeParse(await request.json().catch(() => null))
-    if (!input.success) return json({ error: 'validationGeneric' }, 400)
     try {
-      const result = await editMobileTask(user, id.data, input.data, await selectedWorkspace(request, user))
+      const result = await editMobileTask(user, id.data, body, await selectedWorkspace(request, user))
       if ('detail' in result) return json(result.detail)
       const { status, error } = mobileTaskWriteError(result.error)
       return json({ error }, status)

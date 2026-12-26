@@ -1,6 +1,6 @@
 import { builtinGateway } from '../lib/builtin-gateway/runtime'
 import { factoryResourceWorkspace } from './helpers/factory-resource-boundary'
-import { wireKeys } from '../lib/live/wire-keys.test-support'
+import { wireKeys } from './support/wire-keys'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'

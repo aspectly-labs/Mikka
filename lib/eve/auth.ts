@@ -80,12 +80,9 @@ export async function authenticateEveRequest(request: Request, readExpectation?:
   }
   if (request.method !== 'GET' && request.method !== 'HEAD' && !request.headers.has('authorization')) {
     if (request.headers.get('sec-fetch-site') === 'cross-site') return null
-    let origin:string, expected:string
-    try {
-      origin = new URL(request.headers.get('origin') ?? '').origin
-      expected = new URL(readEnv('BETTER_AUTH_URL') ?? readEnv('MIKKA_APP_ORIGIN') ?? DEFAULT_LOCAL_APP_ORIGIN).origin
-    } catch { return null }
-    if (origin !== expected) return null
+    const origin = URL.parse(request.headers.get('origin') ?? '')?.origin
+    const expected = URL.parse(readEnv('BETTER_AUTH_URL') ?? readEnv('MIKKA_APP_ORIGIN') ?? DEFAULT_LOCAL_APP_ORIGIN)?.origin
+    if (!origin || !expected || origin !== expected) return null
   }
   const { auth } = await import('../api-auth')
   const credentials = new Headers(request.headers)

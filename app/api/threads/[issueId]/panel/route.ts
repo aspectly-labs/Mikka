@@ -23,16 +23,14 @@ export const GET = defineRoute<'session', 'pat-scoped', P>(
   },
 )
 
-export const PUT = defineRoute<'session', 'pat-scoped', P>(
-  { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'pat-scoped', write: true },
-  async ({ request, params, user }) => {
+export const PUT = defineRoute<'session', 'pat-scoped', P, unknown, ReturnType<typeof threadPanelStateSchema.parse>>(
+  { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'pat-scoped', write: true, bodySchema: threadPanelStateSchema },
+  async ({ request, params, user, body }) => {
     const runId = runIdParam(request)
     if (!runId) return RouteResponse.json({ error: 'invalidInput' }, { status: 400, headers })
-    const parsed = threadPanelStateSchema.safeParse(await request.json().catch(() => null))
-    if (!parsed.success) return RouteResponse.json({ error: 'invalidInput' }, { status: 400, headers })
     const rootRunId = await threadPanelAccess(user, params.issueId, runId)
     if (!rootRunId) return RouteResponse.json({ error: 'threadNotFound' }, { status: 404, headers })
-    await writeThreadPanelState(user.id, rootRunId, parsed.data)
-    return RouteResponse.json(parsed.data, { headers })
+    await writeThreadPanelState(user.id, rootRunId, body)
+    return RouteResponse.json(body, { headers })
   },
 )

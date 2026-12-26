@@ -46,7 +46,8 @@ const PAGE_LIMIT = 1000
 const MAX_PAGES = 5
 const clean = (value: unknown, max: number) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : ''
 function publicUrl(value: unknown) {
-  try { const url = new URL(typeof value === 'string' ? value : ''); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null } catch { return null }
+  const url = typeof value === 'string' ? URL.parse(value) : null
+  return url && url.protocol === 'https:' && !url.username && !url.password ? url.href : null
 }
 
 async function fetchAppDetail(source: AppDetailSource, slug: string): Promise<AppDetail> {

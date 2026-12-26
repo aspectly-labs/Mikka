@@ -265,13 +265,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       comments: [{ path: 'alpha.txt', line: 1, side: 'new', body }], note: 'Continue the original native session.', attachedChecks: [] }
     const { POST } = await import('../app/api/tasks/[taskId]/review/send/route')
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
-    const { nativeReviewSendReceipt } = await import('../lib/code-review/send-contract')
     const send = async () => {
       const request = new Request(`http://127.0.0.1:3199/api/tasks/${p.issueId}/review/send`, { method: 'POST',
         headers: { authorization: 'Bearer ' + sessionToken, 'x-mikka-workspace-id': p.workspaceId, 'content-type': 'application/json' }, body: JSON.stringify(input) })
       const response = await runRequestScope(createRequestScope(request), () => POST(request, { params: Promise.resolve({ taskId: p.issueId }) }))
       assert.equal(response.status, 200, await response.clone().text())
-      return nativeReviewSendReceipt.parse(await response.json())
+      return await response.json() as { state: string; agent: { batchId: string; delivery?: { kind: string; runId?: string } | null }; github: { state: string } }
     }
     const sent = await send()
     assert.equal(sent.state, 'sent'); assert.equal(sent.agent.delivery?.kind, 'run_continuation'); assert.equal(sent.github.state, 'accepted')

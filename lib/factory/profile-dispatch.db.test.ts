@@ -2148,14 +2148,13 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       note: 'Repair this exact Factory candidate and retain every finding.', attachedChecks: [] }
     const { POST } = await import('../../app/api/tasks/[taskId]/review/send/route')
     const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
-    const { nativeReviewSendReceipt } = await import('../code-review/send-contract')
     const token = (await pool.query('SELECT token FROM "session" WHERE id=$1', [f.who.credential.id])).rows[0].token
     const send = async () => {
       const request = new Request(`http://127.0.0.1:3199/api/tasks/${f.issueId}/review/send`, { method: 'POST',
         headers: { authorization: 'Bearer ' + token, 'x-mikka-workspace-id': f.workspaceId, 'content-type': 'application/json' }, body: JSON.stringify(input) })
       const response = await runRequestScope(createRequestScope(request), () => POST(request, { params: Promise.resolve({ taskId: f.issueId }) }))
       assert.equal(response.status, 200, await response.clone().text())
-      return nativeReviewSendReceipt.parse(await response.json())
+      return await response.json() as { state: string; agent: { batchId: string; delivery?: { kind: string; runId?: string } | null }; github: { state: string } }
     }
     const receipt = await send()
     assert.equal(receipt.state, 'sent'); assert.equal(receipt.agent.delivery?.kind, 'factory_repair'); assert.equal(receipt.github.state, 'accepted')

@@ -23,27 +23,25 @@ const postBody = z.object({ action: z.enum(['send', 'start']) }).strict()
  *   (same owning writer as `POST /api/suggestions/:id/start`), using the
  *   mobile origin policy (`writeAllowed`).
  */
-export const POST = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }>(
+export const POST = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }, unknown, z.infer<typeof postBody>>(
   {
     route: '/api/mobile/suggestions/[id]',
     auth: 'mobile-or-session',
     origin: 'native-mobile-allowed',
-    workspace: 'pat-scoped', write: true,
+    workspace: 'pat-scoped',
+    write: true,
+    bodySchema: postBody,
   },
-  async ({ request, user, params }) => {
-
+  async ({ body, user, params }) => {
     const id = z.uuid().safeParse(params.id)
     if (!id.success) return json({ error: 'invalidSuggestion' }, 400)
-
-    const parsed = postBody.safeParse(await request.json().catch(() => null))
-    if (!parsed.success) return json({ error: 'invalidInput' }, 400)
 
     if ((await suggestionsOutsideToken(user, [id.data])).size) {
       return json({ error: 'suggestionNotFound' }, 404)
     }
 
     try {
-      if (parsed.data.action === 'send') {
+      if (body.action === 'send') {
         return json(await handoffSuggestionToCoordinator(user.id, id.data), 202)
       }
       const workspaceId =

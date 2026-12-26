@@ -1,6 +1,6 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
-import { auth, authBaseURL } from '@/lib/auth'
+import { authBaseURL } from '@/lib/auth'
 import { BASE_PATH } from '@/lib/base-path'
 import { pool } from '@/lib/db'
 import { getComposio } from '@/lib/composio'
@@ -10,7 +10,6 @@ import { composioLoopback, createComposioConnectIntent } from '@/lib/composio-co
 import { listComposioPages } from '@/lib/composio-pagination'
 import { assertCatalogToolkit, composioToolkitLister, composioToolkitRetriever } from '@/lib/plugins/catalog'
 import { PluginError } from '@/lib/plugins/contracts'
-import { noteLogUser } from '@/lib/request-log'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 /**
@@ -24,41 +23,6 @@ const intentSchema = z.union([
   z.object({ accountId: z.string().trim().min(1).max(255), loopback: z.unknown() }).strict(),
 ])
 
-function sameOrigin(request: Request) {
-  return request.headers.get('origin') === new URL(request.url).origin
-}
-
-async function handlePOST(request: Request) {
-  const session = await auth.api.getSession({ headers: request.headers })
-  noteLogUser(session?.user?.id)
-  if (!session?.user) return RouteResponse.json({ error: 'authRequired' }, { status: 401 })
-  if (!sameOrigin(request)) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
-  const parsed = intentSchema.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
-  const loopback = composioLoopback(parsed.data.loopback)
-  if (!loopback) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
-  const composio = getComposio()
-  if (!composio) return RouteResponse.json({ error: 'composioNotConfigured' }, { status: 503 })
-  if (!isComposioCallbackVerifierConfigured(authBaseURL, BASE_PATH)) return RouteResponse.json({ error: 'callbackVerifierNotConfigured' }, { status: 503 })
-  try {
-    // Reconnect names the account it replaces, verified as the person's own.
-    const data = parsed.data
-    const replacing = 'accountId' in data
-      ? (await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [session.user.id], cursor }))).find(item => item.id === data.accountId && isToolkitSlug(item.toolkit.slug))
-      : undefined
-    if ('accountId' in data && !replacing) return RouteResponse.json({ error: 'integrationNotFound' }, { status: 404 })
-    const toolkit = 'toolkit' in data ? data.toolkit : replacing!.toolkit.slug
-    if ('toolkit' in parsed.data) await assertCatalogToolkit(composioToolkitLister(composio), toolkit, 'managed', composioToolkitRetriever(composio))
-    const intent = await createComposioConnectIntent(pool, {
-      userId: session.user.id, toolkit, replaceAccountId: replacing?.id ?? null, ...loopback,
-    })
-    return RouteResponse.json(intent, { headers: { 'Cache-Control': 'no-store' } })
-  } catch (error) {
-    if (error instanceof PluginError) return RouteResponse.json({ error: error.code }, { status: error.status })
-    return RouteResponse.json({ error: 'integrationStartFailed' }, { status: 502 })
-  }
-}
-
 // A credential flow: the session is read from the database, not the cookie cache.
 export const POST = defineRoute(
   {
@@ -67,6 +31,30 @@ export const POST = defineRoute(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
+    bodySchema: intentSchema,
   },
-  ({ request }) => handlePOST(request),
+  async ({ request, session, body }) => {
+    if (request.headers.get('origin') !== new URL(request.url).origin) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
+    const loopback = composioLoopback(body.loopback)
+    if (!loopback) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
+    const composio = getComposio()
+    if (!composio) return RouteResponse.json({ error: 'composioNotConfigured' }, { status: 503 })
+    if (!isComposioCallbackVerifierConfigured(authBaseURL, BASE_PATH)) return RouteResponse.json({ error: 'callbackVerifierNotConfigured' }, { status: 503 })
+    try {
+      // Reconnect names the account it replaces, verified as the person's own.
+      const replacing = 'accountId' in body
+        ? (await listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [session.user.id], cursor }))).find(item => item.id === body.accountId && isToolkitSlug(item.toolkit.slug))
+        : undefined
+      if ('accountId' in body && !replacing) return RouteResponse.json({ error: 'integrationNotFound' }, { status: 404 })
+      const toolkit = 'toolkit' in body ? body.toolkit : replacing!.toolkit.slug
+      if ('toolkit' in body) await assertCatalogToolkit(composioToolkitLister(composio), toolkit, 'managed', composioToolkitRetriever(composio))
+      const intent = await createComposioConnectIntent(pool, {
+        userId: session.user.id, toolkit, replaceAccountId: replacing?.id ?? null, ...loopback,
+      })
+      return RouteResponse.json(intent, { headers: { 'Cache-Control': 'no-store' } })
+    } catch (error) {
+      if (error instanceof PluginError) return RouteResponse.json({ error: error.code }, { status: error.status })
+      return RouteResponse.json({ error: 'integrationStartFailed' }, { status: 502 })
+    }
+  },
 )

@@ -16,5 +16,5 @@ export function webAuthConfirmedNavigation(request: Request): boolean {
   const origin = new URL(request.url).origin
   const site = request.headers.get('sec-fetch-site')
   if (site !== null) return site === 'same-origin'
-  try { return new URL(request.headers.get('referer') ?? '').origin === origin } catch { return false }
+  return URL.parse(request.headers.get('referer') ?? '')?.origin === origin
 }

@@ -109,16 +109,15 @@ export type HttpTracePeer = 'github' | 'composio' | 'eve' | 'cloud' | 'litellm' 
 
 /** Closed telemetry labels only; operator/private hosts never leave this boundary. */
 export function httpTracePeer(rawOrigin: string | URL, env: EnvMap = runtimeEnv()): HttpTracePeer {
-  try {
-    const origin = new URL(rawOrigin).origin
-    if (origin === 'https://api.github.com') return 'github'
-    if (origin === 'https://backend.composio.dev') return 'composio'
-    const configured: readonly [HttpTracePeer, string | undefined][] = [
-      ['eve', resolveEveProxyOrigin(env)], ['cloud', env.MIKKA_CLOUD_URL], ['litellm', env.MIKKA_LITELLM_URL],
-    ]
-    for (const [peer, value] of configured) {
-      if (value && URL.parse(value)?.origin === origin) return peer
-    }
-  } catch { /* an unfamiliar transport origin remains private */ }
+  const origin = URL.parse(rawOrigin)?.origin
+  if (!origin) return 'other'
+  if (origin === 'https://api.github.com') return 'github'
+  if (origin === 'https://backend.composio.dev') return 'composio'
+  const configured: readonly [HttpTracePeer, string | undefined][] = [
+    ['eve', resolveEveProxyOrigin(env)], ['cloud', env.MIKKA_CLOUD_URL], ['litellm', env.MIKKA_LITELLM_URL],
+  ]
+  for (const [peer, value] of configured) {
+    if (value && URL.parse(value)?.origin === origin) return peer
+  }
   return 'other'
 }

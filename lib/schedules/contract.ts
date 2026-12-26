@@ -86,8 +86,7 @@ const eventTriggerSchema = z.discriminatedUnion('source', [
 export type EventTrigger = z.infer<typeof eventTriggerSchema>
 export type GitHubEventTrigger = Extract<EventTrigger, { source: 'github' }>
 /** Reasoning effort a run asks its model for; the model's own default when absent. */
-export const AUTOMATION_EFFORTS = MODEL_ROUTING_EFFORTS
-export type AutomationEffort = typeof AUTOMATION_EFFORTS[number]
+const AUTOMATION_EFFORTS = MODEL_ROUTING_EFFORTS
 const machineSizeSchema = z.enum(Object.keys(MACHINE_SIZES) as [MachineSize, ...MachineSize[]])
 /** Organize: applied to the thread each run starts, for the automation's creator. Threads have no folders or tags yet. */
 const runsOrganizeSchema = z.object({ pin: z.literal(true).optional() }).strict()

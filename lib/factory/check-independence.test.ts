@@ -7,7 +7,7 @@ import {
 
 // Pure, explicit persisted-row fixtures: these do not execute SQL or prove a
 // provider run. Integration must use the actual #192 tables/transaction fences.
-import { fixture, uuid } from "./test-support/check-ancestry-fixture";
+import { fixture, uuid } from "../../tests/support/check-ancestry-fixture";
 type Fixture = ReturnType<typeof fixture>;
 async function independent(f: Fixture) {
   const before = structuredClone(f);

@@ -4,7 +4,7 @@ import test from "node:test";
 import type { PoolClient } from "pg";
 import { BASELINE_ARTIFACT } from "./builtin-skill";
 import { digest } from "./contract";
-import { syntheticModelResult } from "./testing/evaluation-result-fixture";
+import { syntheticModelResult } from "../../tests/support/self-improvement/evaluation-result-fixture";
 import { SKILL_PATH } from "./regression";
 import { canonicalSkill } from "./registry";
 import {

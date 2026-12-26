@@ -3,12 +3,10 @@
 import { z } from 'zod'
 
 const origin = z.string().max(2048).refine(value => {
-  try {
-    const url = new URL(value)
-    return value === value.trim() && !value.includes('\\') && url.protocol === 'https:'
-      && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/'
-      && !!url.hostname && !url.hostname.endsWith('.')
-  } catch { return false }
+  const url = URL.parse(value)
+  return Boolean(url && value === value.trim() && !value.includes('\\') && url.protocol === 'https:'
+    && !url.username && !url.password && !url.search && !url.hash && url.pathname === '/'
+    && url.hostname && !url.hostname.endsWith('.'))
 }, 'an HTTPS origin without credentials, path, query or fragment is required').transform(value => new URL(value).origin)
 
 const path = z.string().min(1).max(2048).refine(value => {

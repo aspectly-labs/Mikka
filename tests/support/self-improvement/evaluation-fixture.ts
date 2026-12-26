@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { DECISION_MODEL, decisionRequestInput, type DecisionAnswer } from '../../coordinator/decision'
-import type { invokeDecision } from '../../coordinator/decide'
+import { DECISION_MODEL, decisionRequestInput, type DecisionAnswer } from '../../../lib/coordinator/decision'
+import type { invokeDecision } from '../../../lib/coordinator/decide'
 const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex')
 /** Synthetic transport only, never evidence of an actual provider run. */
 export function syntheticDecision(choice = 'improved', confidence?: number): typeof invokeDecision {

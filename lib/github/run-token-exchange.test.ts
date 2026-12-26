@@ -97,7 +97,7 @@ test('every code the server returns has words the daemon can show', () => {
 // the run's repository; their clone then fails with "could not read Username"
 // (production, 2026-11-02 21:08Z, daemon 0.0.310). The released helper must still work.
 for (const [label, load] of [
-  ['daemon 0.0.310 (released)', () => import('./fixtures/github-credentials-0.0.310.mjs')],
+  ['daemon 0.0.310 (released)', () => import('../../tests/support/github-credentials-0.0.310.mjs')],
   ['current daemon', () => import('@mikka/daemon/github-credentials')],
 ] as const) {
   test(`${label}: its git credential helper gets the owner's token from today's answer`, async () => {

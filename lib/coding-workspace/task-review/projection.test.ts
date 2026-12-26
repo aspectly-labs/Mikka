@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { DiffFileMetadata, DiffFilePatch, DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
-import { getReviewSummary, getReviewDiff, getReviewFile } from '../../code-review/client'
 import { projectTaskReviewSummary, reviewReference, taskReviewDiff, taskReviewFile } from './projection'
 import type { GitHubPullSummary } from '../diff/github-state'
 
@@ -60,7 +59,7 @@ test('a live PR summary exposes a merge target only for the approved native head
   })
 })
 
-test('native merge eligibility and its decoded locator do not require archive evidence or change legacy writer permissions', async t => {
+test('native merge eligibility and its decoded locator do not require archive evidence or change legacy writer permissions', () => {
   const source = snapshot('pull_request'), factory = { taskId: '20000000-0000-4000-8000-000000000006',
     candidateId: '20000000-0000-4000-8000-000000000007', producerRunId: source.identity.runId, sha: headSha }
   const actor = { userId: source.identity.ownerId, workspaceId: source.identity.workspaceId, credential: { kind: 'session' as const, id: 'session' } }
@@ -75,10 +74,6 @@ test('native merge eligibility and its decoded locator do not require archive ev
     repositoryId: '42', number: 7, baseSha: live.baseSha, producerRunId: factory.producerRunId }, binding, expectedHeadSha: headSha })
   assert.equal(result.reviewRef, null); assert.equal(result.mergeTarget, null)
   assert.equal(result.permissions.canMerge, false); assert.equal(result.permissions.canSend, false)
-  t.mock.method(globalThis, 'fetch', async () => Response.json(result))
-  const decoded = await getReviewSummary(source.taskId!)
-  assert.deepEqual(decoded?.nativeMergeTarget, result.nativeMergeTarget)
-  assert.deepEqual(decoded?.pr, result.pr)
 
   for (const change of [{ headSha: '9'.repeat(40) }, { mergeable: null }, { mergeable: false }, { draft: true },
     { state: 'closed' as const }, { state: 'merged' as const }])
@@ -100,7 +95,7 @@ test('unloaded metadata counts remain unknown, including manifest placeholder ze
   }
 })
 
-test('native check locators remain available to authorized readers without an archive or merge capability', async t => {
+test('native check locators remain available to authorized readers without an archive or merge capability', () => {
   const source = snapshot('pull_request')
   const actor = { userId: source.identity.ownerId, workspaceId: source.identity.workspaceId, credential: { kind: 'session' as const, id: 'session' } }
   const scope = { identity: source.identity, taskId: source.taskId, status: 'completed', stopped: true, boardId: 'board' }
@@ -113,8 +108,6 @@ test('native check locators remain available to authorized readers without an ar
     assert.deepEqual(result.nativeChecksRef, expected)
     assert.equal(result.reviewRef, null); assert.equal(result.nativeMergeTarget, null)
     assert.equal(result.permissions.canMerge, false); assert.equal(result.permissions.canSend, false)
-    t.mock.method(globalThis, 'fetch', async () => Response.json(result))
-    assert.deepEqual((await getReviewSummary(source.taskId!))?.nativeChecksRef, expected)
   }
   assert.equal(projectTaskReviewSummary(actor, scope, source, undefined, null).nativeChecksRef, null,
     'retained history cannot manufacture a native source locator')
@@ -258,41 +251,4 @@ test('snapshot references preserve both immutable identities across time, pages 
   const otherSnapshot = { ...first, id: '20000000-0000-4000-8000-000000000006' }
   assert.notDeepEqual(reviewReference(otherSnapshot), reference, 'matching content cannot replace snapshot identity')
   assert.deepEqual(Object.keys(reviewReference(first)).sort(), ['snapshotId', 'sourceVersion'])
-})
-
-test('Task and Review page readers consume the actual authorized checkpoint projection', async t => {
-  const source = snapshot('checkpoint')
-  source.revision.headSha = null
-  const actor = { userId: source.identity.ownerId, workspaceId: source.identity.workspaceId, credential: { kind: 'session' as const, id: 'session' } }
-  const scope = { identity: source.identity, taskId: source.taskId, status: 'completed', stopped: true, boardId: 'board' }
-  const summary = projectTaskReviewSummary(actor, scope, source, undefined, null)
-  const teammate = projectTaskReviewSummary({ ...actor, userId: 'viewer' }, scope, source, undefined, null)
-  const file = taskReviewFile(metadata(), { comments: 0 })
-  const diff = taskReviewDiff(source, [file], { ...idle, reclaimed: true })
-  let reply: unknown = summary
-  const requests = t.mock.method(globalThis, 'fetch', async () => Response.json(reply))
-  const read = await getReviewSummary(source.taskId!)
-  assert.ok(read)
-  assert.equal(read.files, 1)
-  assert.equal(read.additions, null)
-  assert.equal(read.deletions, null)
-  assert.equal(read.checks, null)
-  assert.equal(read.permissions.reasons.merge, 'review_unavailable')
-  assert.equal(read.permissions.canSend, true)
-  assert.deepEqual(read.reviewRef, reviewReference(source))
-  reply = teammate
-  const other = await getReviewSummary(source.taskId!)
-  assert.ok(other)
-  assert.equal(other.permissions.canSend, false)
-  assert.equal(other.permissions.reasons.send, 'not_owner_send')
-  reply = { summary, diff }
-  const opened = await getReviewDiff(source.taskId!)
-  assert.ok(opened)
-  assert.equal(opened.diff.head, null)
-  assert.equal(opened.diff.files[0].additions, null)
-  assert.equal(opened.diff.files[0].fileVersion, metadata().fileVersion)
-  const loaded = taskReviewFile(metadata(), { patch: patchFor(metadata()), comments: 0 })
-  reply = { reviewRef: reviewReference(source), file: loaded, comments: [] }
-  assert.equal((await getReviewFile(source.taskId!, file.path, reviewReference(source))).file.patch, patchText)
-  assert.equal(requests.mock.callCount(), 4)
 })

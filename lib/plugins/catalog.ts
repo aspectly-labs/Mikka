@@ -54,7 +54,8 @@ const CACHE_MS = 60 * 60 * 1000
 const clean = (value: unknown, max: number) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : ''
 
 function publicIcon(value: unknown) {
-  try { const url = new URL(typeof value === 'string' ? value : ''); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null } catch { return null }
+  const url = typeof value === 'string' ? URL.parse(value) : null
+  return url && url.protocol === 'https:' && !url.username && !url.password ? url.href : null
 }
 
 /** Every Composio toolkit is in the store, except local ones and Composio's copies of Mikka's own integrations. */

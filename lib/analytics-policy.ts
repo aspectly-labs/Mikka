@@ -23,12 +23,11 @@ const allowedProperties = new Set([
 /** Replay also uses this callback for its navigation metadata. Keep the
  * sanitized route, while request/response content and credentials stay out. */
 export function redactReplayRequest<T extends { name: string }>(request: T): T | null {
-  try {
-    const url = new URL(request.name.slice(0, ROUTE_INPUT_LIMIT))
-    const sanitized = { ...request, name: `${analyticsOrigin(url)}${analyticsPath(url.pathname)}` }
-    for (const key of ['requestBody', 'responseBody', 'requestHeaders', 'responseHeaders']) Reflect.deleteProperty(sanitized, key)
-    return sanitized
-  } catch { return null }
+  const url = URL.parse(request.name.slice(0, ROUTE_INPUT_LIMIT))
+  if (!url) return null
+  const sanitized = { ...request, name: `${analyticsOrigin(url)}${analyticsPath(url.pathname)}` }
+  for (const key of ['requestBody', 'responseBody', 'requestHeaders', 'responseHeaders']) Reflect.deleteProperty(sanitized, key)
+  return sanitized
 }
 
 /** Error levels an exception event may carry, from a closed set. */
@@ -79,10 +78,8 @@ function browserClassification(properties: Record<string, unknown>) {
  * a document identifier, and never an unparseable URL's raw text. */
 function route(properties: Record<string, unknown>) {
   if (typeof properties.$current_url !== 'string') return {}
-  try {
-    const url = new URL(properties.$current_url.slice(0, ROUTE_INPUT_LIMIT))
-    return { $current_url: `${analyticsOrigin(url)}${analyticsPath(url.pathname)}`, $pathname: analyticsPath(url.pathname) }
-  } catch { return {} }
+  const url = URL.parse(properties.$current_url.slice(0, ROUTE_INPUT_LIMIT))
+  return url ? { $current_url: `${analyticsOrigin(url)}${analyticsPath(url.pathname)}`, $pathname: analyticsPath(url.pathname) } : {}
 }
 
 /** Sanitized acquisition fields: bounded UTM labels and referring domains
@@ -186,11 +183,7 @@ function sanitizeExceptionEvent<T extends { event: string; properties: Record<st
 function sanitizeRumRoute(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined
   let pathname = value.slice(0, ROUTE_INPUT_LIMIT).trim()
-  try {
-    pathname = new URL(pathname, 'https://mikka.invalid').pathname
-  } catch {
-    pathname = pathname.split(/[?#]/, 1)[0] ?? '/'
-  }
+  pathname = URL.parse(pathname, 'https://mikka.invalid')?.pathname ?? pathname.split(/[?#]/, 1)[0] ?? '/'
   if (!pathname.startsWith('/')) pathname = `/${pathname}`
   // Whole segments up to the limit, never a placeholder cut in half, so a second pass leaves the route as it is.
   let normalized = ''
