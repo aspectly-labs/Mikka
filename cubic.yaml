@@ -1,0 +1,3 @@
+version: 1
+pr_descriptions:
+  skip_if_author_description: true
