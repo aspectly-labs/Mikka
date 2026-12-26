@@ -1,5 +1,4 @@
-import { factoryWorkspaceResponse } from '@/lib/factory/workspace-http';
-import { actAs } from "@/lib/acting-user";
+import { factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
 import { RouteResponse } from "@/lib/server-runtime/server";
 import { type ApiSession } from "@/lib/api-auth";
 import { handleFactory } from "@/lib/factory/http";
@@ -14,13 +13,12 @@ import { defineRoute } from '@/lib/primitives/define-route'
 export const maxDuration = 120;
 async function respond(
   request: Request,
-  context: { params: Promise<{ taskId: string }> },
+  taskId: string,
   session: ApiSession,
 ) {
-  const scoped = () => factoryWorkspaceResponse(session?.user?.id, async () => {
-    const { taskId } = await context.params;
+  return factoryHumanWorkspaceResponse(session.user, async () => {
     const result = await handleFactory(factoryHumanStore, {
-      userId: session?.user?.id ?? null,
+      userId: session.user.id,
       method: request.method,
       taskId,
       origin: request.headers.get("origin"),
@@ -31,7 +29,7 @@ async function respond(
           : undefined,
     });
     let liveWorkspaceId: string | null = null;
-    if (result.status === 200 && session?.user) {
+    if (result.status === 200) {
       try { liveWorkspaceId = (await factoryLiveScopes(pool, workspacePool, taskId, session.user.id))?.task.workspaceId ?? null; }
       catch { console.warn('[live] Factory task scope unavailable'); }
     }
@@ -40,7 +38,6 @@ async function respond(
       headers: { "Cache-Control": "private, no-store" },
     });
   });
-  return session?.user ? actAs(session.user, scoped) : scoped();
 }
 export const GET = defineRoute<'session','none',{ taskId: string }>(
   {
@@ -49,7 +46,7 @@ export const GET = defineRoute<'session','none',{ taskId: string }>(
     origin: 'any',
     workspace: 'none',
   },
-  ({ request, params, session }) => respond(request, { params: Promise.resolve(params) }, session),
+  ({ request, params, session }) => respond(request, params.taskId, session),
 )
 
 export const POST = defineRoute<'session','none',{ taskId: string }>(
@@ -60,5 +57,5 @@ export const POST = defineRoute<'session','none',{ taskId: string }>(
     workspace: 'none',
     onOriginFailure: () => RouteResponse.json({ error: 'originRejected' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } }),
   },
-  ({ request, params, session }) => respond(request, { params: Promise.resolve(params) }, session),
+  ({ request, params, session }) => respond(request, params.taskId, session),
 )

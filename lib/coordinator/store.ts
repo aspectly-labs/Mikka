@@ -40,7 +40,7 @@ import type { TaskReviewSummary } from '../coding-workspace/task-review/projecti
 import { taskReviewSourceHint } from '../coding-workspace/task-review/summary-selection'
 import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
-import { chatPrefix, chatPrefixMetadata, chatReadObservation, chatVersion, type ChatReadObservation } from './chat-version-store'
+import { chatPrefix, chatReadObservation, chatVersion, type ChatReadObservation } from './chat-version-store'
 
 export {
   claimTriageAttempt,
@@ -290,7 +290,6 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
     summary: sessionRead.summary, summaryThrough: sessionRead.summaryThrough, rows: storedRead.rows,
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
-  const session = { nativePending: snapshot.nativePending, leaseHolder: snapshot.leaseHolder, leaseUntil: snapshot.leaseUntil, lastError: snapshot.lastError, lastErrorAt: snapshot.lastErrorAt, lastFailure: snapshot.lastFailure }
   const rows = await projectMessageDisplays(db, userId, snapshot.rows.map(row => ({ ...row, createdAt: new Date(row.createdAt) })))
   const hasMore = rows.length > limit
   rows.splice(limit)
@@ -318,11 +317,11 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
     items,
     cursor: last,
     persistedStreamIds: [...new Set(rows.flatMap(({ message }) => message.role === 'assistant' && typeof message.mikkaStreamId === 'string' ? [message.mikkaStreamId] : []))],
-    ...(coordinatorLeaseActive(session) && session?.leaseHolder?.startsWith('wrun_') ? { streamRunId: session.leaseHolder } : {}),
-    ...coordinatorChatState(session, waiting, now, lastMessage),
+    ...(coordinatorLeaseActive(snapshot) && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
+    ...coordinatorChatState(snapshot, waiting, now, lastMessage),
     sources: await citationSources(reader, sourceTexts, sourceThreads),
     artifacts: await artifactSummaries(reader, items.flatMap(item => [...item.artifacts, ...(item.quote ? [item.quote.artifactId] : [])])),
-    continuation: { after, prefix: await chatPrefix(userId, botId, after), cursor: last },
+    continuation: { after, prefix: (await chatPrefix(userId, botId, after)).hash, cursor: last },
     ...(hasMore && rows[0] ? { historyBefore: rows[0].position } : {}),
     // How full this conversation is, in the same estimate the fold uses. Measured
     // over the turns after the last fold, which is what the next prompt carries.
@@ -337,7 +336,7 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
     const current = await chatReader(userId, botId)
     if (current[tokenWorkspace] !== reader[tokenWorkspace]) throw new ActionFailureError('botNotFound')
   }
-  return { chat, ...chatReadObservation(session, waiting, now) }
+  return { chat, ...chatReadObservation([snapshot], waiting, now) }
 }
 
 /** The web chat's first screen: the latest messages, older ones a page at a time
@@ -347,8 +346,7 @@ export const CHAT_FIRST_PAGE = 50
 /** Replay the last rendered item too, so tool results and multi-step replies merge exactly as a full read. */
 export async function chatUpdate(userId: string, botId: string, continuation?: NonNullable<ChatView['continuation']> & { restoreToolMetadata?: true }) {
   const prefix = continuation && continuation.after <= continuation.cursor
-    ? continuation.restoreToolMetadata ? await chatPrefixMetadata(userId, botId, continuation.after, continuation.cursor)
-      : { hash: await chatPrefix(userId, botId, continuation.after), rows: undefined }
+    ? await chatPrefix(userId, botId, continuation.after, continuation.restoreToolMetadata ? continuation.cursor : undefined)
     : undefined
   if (continuation && prefix && prefix.hash === continuation.prefix) {
     const latest = await chatVersion(userId, 200, botId)
@@ -400,10 +398,6 @@ export async function botChatSnapshot(reader: IssueReader) {
   const waiting = await db.select({ botId: coordinatorEvents.botId, kind: coordinatorEvents.kind, tier: coordinatorEvents.tier, wakeAttempts: coordinatorEvents.wakeAttempts, wakeLeaseUntil: coordinatorEvents.wakeLeaseUntil, wakeLastError: coordinatorEvents.wakeLastError })
     .from(coordinatorEvents).where(and(eq(coordinatorEvents.userId, userId), inArray(coordinatorEvents.botId, botIds), isNull(coordinatorEvents.deliveredAt)))
   const now = new Date()
-  const expiries = [
-    ...sessions.flatMap(session => coordinatorLeaseActive(session, now) && session.leaseUntil ? [session.leaseUntil] : []),
-    ...waiting.flatMap(event => event.tier !== 'background' && event.kind !== 'matter_handoff' && event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now ? [event.wakeLeaseUntil] : []),
-  ]
   // The spinner is what the chat's 停止 can stop, input waiting for its turn included (`coordinatorTurnStoppable`).
   const result: Record<string, BotChatSummary> = {}
   const waitingByBot = Map.groupBy(waiting, event => event.botId)
@@ -437,5 +431,5 @@ export async function botChatSnapshot(reader: IssueReader) {
     if (count) result[botId] = { ...(result[botId] ?? { line: null, at: null, working: false }), unreadCount: count }
   }
   for (const [botId, preference] of preferences) result[botId] = { ...(result[botId] ?? { line: null, at: null, working: false }), ...preference }
-  return { items: result, expiries, observedAt: now.getTime() }
+  return { items: result, ...chatReadObservation(sessions, waiting, now) }
 }

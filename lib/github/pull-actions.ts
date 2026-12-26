@@ -15,75 +15,21 @@ import {
   type PullDetail,
   type PullFileViewedInput,
   type PullFileViewedResult,
-  type PullIssueComment,
   type PullIssueCommentInput,
   type PullIssueCommentResult,
   type PullLifecycleInput,
   type PullLifecycleResult,
-  type PullThreadComment,
   type PullThreadReplyInput,
   type PullThreadReplyResult,
   type PullThreadResolveInput,
   type PullThreadResolveResult,
 } from "../pull-directory";
 
-export type PullActionsDependencies = {
+export type PullActionsDependencies = ReturnType<typeof createPullActionsClient> & {
   /** Admitted-repository read gate: verifies repo admission and PR identity before any write. */
   detail: (userId: string, repo: string, number: number) => Promise<PullDetail>;
   /** The person's own GitHub user token: every write runs as the human user, never as an app. */
   userToken: (userId: string) => Promise<string>;
-  /** Confirms a GraphQL review thread ID belongs to the target (repo, number) PR. */
-  verifyThread: (
-    token: string,
-    repo: string,
-    number: number,
-    threadId: string,
-  ) => Promise<boolean>;
-  /** Fallback resolver when PullDetail does not carry `nodeId`. */
-  pullRequestNodeId: (
-    token: string,
-    repo: string,
-    number: number,
-  ) => Promise<string | null>;
-  replyThread: (
-    token: string,
-    threadId: string,
-    body: string,
-  ) => Promise<PullThreadComment>;
-  resolveThread: (
-    token: string,
-    threadId: string,
-    resolved: boolean,
-  ) => Promise<{ threadId: string; isResolved: boolean; resolvedBy: string | null }>;
-  createIssueComment: (
-    token: string,
-    repo: string,
-    number: number,
-    body: string,
-  ) => Promise<PullIssueComment>;
-  setDraft: (
-    token: string,
-    pullRequestId: string,
-    draft: boolean,
-  ) => Promise<{ state: "open" | "draft" | "closed"; isDraft: boolean }>;
-  setState: (
-    token: string,
-    repo: string,
-    number: number,
-    state: "open" | "closed",
-  ) => Promise<{ state: "open" | "draft" | "closed"; isDraft: boolean }>;
-  updateBranch: (
-    token: string,
-    repo: string,
-    number: number,
-    expectedHeadSha: string | null,
-  ) => Promise<{ message: string | null }>;
-  setFileViewed: (
-    token: string,
-    pullRequestId: string,
-    path: string,
-    viewed: boolean,
-  ) => Promise<void>;
 };
 
 export function pullActionsDependencies(
@@ -123,10 +69,14 @@ async function resolvePullNodeId(
   detail: PullDetail,
   token: string,
   deps: Pick<PullActionsDependencies, "pullRequestNodeId">,
-): Promise<string | null> {
-  if (detail.nodeId) return detail.nodeId;
-  return deps.pullRequestNodeId(token, detail.repo, detail.number);
+): Promise<string> {
+  const id = detail.nodeId || await deps.pullRequestNodeId(token, detail.repo, detail.number);
+  if (!id) throw new GitHubAccessError("githubPullRequestInvalid", 404);
+  return id;
 }
+
+const reviewCodes = { forbidden: "githubReviewForbidden", default: "githubReviewRefused" };
+const threadCodes = { ...reviewCodes, notFound: "githubThreadNotFound" };
 
 function refusalResult(
   error: unknown,
@@ -160,11 +110,7 @@ export async function replyToPullThread(
     const comment = await deps.replyThread(token, input.threadId, input.body);
     return { kind: "replied", threadId: input.threadId, comment };
   } catch (error) {
-    return refusalResult(error, {
-      forbidden: "githubReviewForbidden",
-      notFound: "githubThreadNotFound",
-      default: "githubReviewRefused",
-    });
+    return refusalResult(error, threadCodes);
   }
 }
 
@@ -190,11 +136,7 @@ export async function setPullThreadResolved(
       resolvedBy: updated.resolvedBy,
     };
   } catch (error) {
-    return refusalResult(error, {
-      forbidden: "githubReviewForbidden",
-      notFound: "githubThreadNotFound",
-      default: "githubReviewRefused",
-    });
+    return refusalResult(error, threadCodes);
   }
 }
 
@@ -218,44 +160,8 @@ export async function postPullIssueComment(
     );
     return { kind: "commented", comment };
   } catch (error) {
-    return refusalResult(error, {
-      forbidden: "githubReviewForbidden",
-      default: "githubReviewRefused",
-    });
+    return refusalResult(error, reviewCodes);
   }
-}
-
-function precheckLifecycle(
-  detail: PullDetail & { state: "open" | "draft" | "closed" },
-  input: ReturnType<typeof pullLifecycleInput.parse>,
-  currentIsDraft: boolean,
-): PullLifecycleResult | null {
-  if (input.action === "mark_ready") {
-    if (detail.state === "closed")
-      return { kind: "refused", code: "githubPullClosed" };
-    if (!currentIsDraft)
-      return { kind: "updated", action: "mark_ready", state: "open", isDraft: false };
-  } else if (input.action === "convert_to_draft") {
-    if (detail.state === "closed")
-      return { kind: "refused", code: "githubPullClosed" };
-    if (currentIsDraft)
-      return { kind: "updated", action: "convert_to_draft", state: "draft", isDraft: true };
-  } else if (input.action === "close") {
-    if (detail.state === "closed")
-      return { kind: "updated", action: "close", state: "closed", isDraft: currentIsDraft };
-  } else if (input.action === "reopen") {
-    if (detail.state === "open" || detail.state === "draft")
-      return { kind: "updated", action: "reopen", state: detail.state, isDraft: currentIsDraft };
-  } else if (input.action === "update_branch") {
-    if (detail.state === "closed")
-      return { kind: "refused", code: "githubPullClosed" };
-    if (
-      input.expectedHeadSha &&
-      detail.headSha?.toLowerCase() !== input.expectedHeadSha
-    )
-      return { kind: "refused", code: "githubPullHeadMoved" };
-  }
-  return null;
 }
 
 /**
@@ -271,59 +177,42 @@ export async function mutatePullLifecycle(
   const detail = await deps.detail(userId, input.repo, input.number);
   if (detail.state === "merged")
     return { kind: "refused", code: "githubPullAlreadyMerged" };
-  const activeDetail = { ...detail, state: detail.state };
-  const currentIsDraft = activeDetail.state === "draft" || Boolean(activeDetail.isDraft);
-  const early = precheckLifecycle(activeDetail, input, currentIsDraft);
-  if (early) return early;
+  const { action, expectedHeadSha } = input;
+  const { state } = detail;
+  const isDraft = state === "draft" || Boolean(detail.isDraft);
+  const changeState = action === "close" || action === "reopen";
+  const targetDraft = action === "convert_to_draft";
+  if (changeState) {
+    const alreadyClosed = state === "closed";
+    if (action === "close" ? alreadyClosed : !alreadyClosed)
+      return { kind: "updated", action, state, isDraft };
+  } else if (state === "closed") {
+    return { kind: "refused", code: "githubPullClosed" };
+  } else if (action === "update_branch") {
+    if (expectedHeadSha && detail.headSha?.toLowerCase() !== expectedHeadSha)
+      return { kind: "refused", code: "githubPullHeadMoved" };
+  } else if (isDraft === targetDraft) {
+    return { kind: "updated", action, state: isDraft ? "draft" : "open", isDraft };
+  }
 
   const token = await resolveUserToken(userId, deps);
   if (!token)
     return { kind: "refused", code: "githubPullAuthorizationRequired" };
 
   try {
-    if (input.action === "mark_ready" || input.action === "convert_to_draft") {
-      const pullRequestId = await resolvePullNodeId(detail, token, deps);
-      if (!pullRequestId)
-        throw new GitHubAccessError("githubPullRequestInvalid", 404);
-      const updated = await deps.setDraft(
-        token,
-        pullRequestId,
-        input.action === "convert_to_draft",
-      );
-      return {
-        kind: "updated",
-        action: input.action,
-        state: updated.state,
-        isDraft: updated.isDraft,
-      };
-    }
-    if (input.action === "close" || input.action === "reopen") {
-      const updated = await deps.setState(
+    if (action === "update_branch") {
+      const { message } = await deps.updateBranch(
         token,
         detail.repo,
         input.number,
-        input.action === "close" ? "closed" : "open",
+        expectedHeadSha ?? detail.headSha,
       );
-      return {
-        kind: "updated",
-        action: input.action,
-        state: updated.state,
-        isDraft: updated.isDraft,
-      };
+      return { kind: "updated", action, state, isDraft, message };
     }
-    const { message } = await deps.updateBranch(
-      token,
-      detail.repo,
-      input.number,
-      input.expectedHeadSha ?? detail.headSha,
-    );
-    return {
-      kind: "updated",
-      action: "update_branch",
-      state: detail.state,
-      isDraft: currentIsDraft,
-      message,
-    };
+    const updated = changeState
+      ? await deps.setState(token, detail.repo, input.number, action === "close" ? "closed" : "open")
+      : await deps.setDraft(token, await resolvePullNodeId(detail, token, deps), targetDraft);
+    return { kind: "updated", action, state: updated.state, isDraft: updated.isDraft };
   } catch (error) {
     return refusalResult(error, {
       forbidden: "githubPullForbidden",
@@ -345,8 +234,6 @@ export async function setPullFileViewed(
     return { kind: "refused", code: "githubReviewAuthorizationRequired" };
   try {
     const pullRequestId = await resolvePullNodeId(detail, token, deps);
-    if (!pullRequestId)
-      throw new GitHubAccessError("githubPullRequestInvalid", 404);
     await deps.setFileViewed(token, pullRequestId, input.path, input.viewed);
     return {
       kind: "updated",
@@ -355,9 +242,6 @@ export async function setPullFileViewed(
       state: input.viewed ? "VIEWED" : "UNVIEWED",
     };
   } catch (error) {
-    return refusalResult(error, {
-      forbidden: "githubReviewForbidden",
-      default: "githubReviewRefused",
-    });
+    return refusalResult(error, reviewCodes);
   }
 }

@@ -8,11 +8,11 @@ import { deploymentSwitch } from '@/lib/deployment-switches'
 import { createSkillActivationAdapters } from "../self-improvement/activation";
 import { ImprovementError } from "../self-improvement/contract";
 import { FactoryError } from "./contract";
-import { drizzle } from "drizzle-orm/node-postgres";
+import { factoryAuthorize } from "./authorize";
 import { pool, withDatabaseClient } from "@/lib/db";
 import { issueForUser } from "@/lib/issue-access";
 import { issueTeamAccess } from "@/lib/issue-team-access";
-import { activeTaskWorkspaces, taskReaderScope } from "@/lib/task-workspace";
+import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from "@/lib/task-workspace";
 import { factoryWorkspaceReader } from './workspace-reader';
 import { lockCliAgentPolicy, prelockCliRunPolicy } from "@/lib/agent-tool-approval/policy-store";
 import { createFactoryStore } from "./store";
@@ -33,10 +33,11 @@ import { monitorWorkspacePartition } from "./monitor-fingerprint";
 import { createFactoryMonitorIssueLinks } from "./monitor-issue-links";
 
 // Resolve the effective human tenant; background work uses persisted task authority.
-const authorize: FactoryAuthorize = (userId, issueId, tx, lockedIssue) => withDatabaseClient(tx, async () => {
+const authorize: FactoryAuthorize = (userId, issueId, tx, lockedIssue) => {
+  if (!lockedIssue) return factoryAuthorize(userId, issueId, tx);
   // The human entry has already pinned WS/member before this APP transaction.
   // Canonical readers (including Enterprise) must reuse its APP connection.
-  if (lockedIssue) {
+  return withDatabaseClient(tx, async () => {
     const reader = await factoryWorkspaceReader(userId);
     const workspaceId = taskReaderScope(reader).workspaceId;
     if (workspaceId) {
@@ -49,25 +50,19 @@ const authorize: FactoryAuthorize = (userId, issueId, tx, lockedIssue) => withDa
       return allowed.some(workspace => workspace.id === workspaceId)
         && (!link.linked || link.workspaceId === workspaceId);
     }
-    return Boolean(await issueForUser(reader, issueId, false, drizzle(tx)));
-  }
-  // No row lock: a share-mode pin held here conflicts with the issue UPDATE a
-  // sibling task's apply can issue in the same window (both hold, then both
-  // wait — a deadlock). The subsequent issueForUser re-reads the row anyway,
-  // and the UPDATE's own lock serializes concurrent writers.
-  await tx.query("SELECT id FROM issues WHERE id=$1", [issueId]);
-  return Boolean(await issueForUser(await factoryWorkspaceReader(userId), issueId, false, drizzle(tx)));
-});
-const humanGates = {
+    return Boolean(await issueForUser(reader, issueId, false, undefined, { withoutBody: true }));
+  });
+};
+export const factoryGates = {
   ...factoryCheckGates,
   approval: approvalGate,
   publish: publishGate,
   monitor: monitorGate,
 };
-const backgroundWorkspace = factoryTaskWorkspaceBoundary(pool, null);
-export const factoryStore = bindFactoryStoreWorkspace(pool, createFactoryStore(pool, authorize, humanGates, { onTransition: syncFactoryPresentation }), null);
-const humanStoreForBot = (botId: string | null) => createFactoryStore(pool, authorize, botId, { independent: factoryCheckIndependent, gates: humanGates, onTransition: syncFactoryPresentation });
-export const factoryHumanStore = createFactoryHumanStore(pool, humanStoreForBot, automaticFactoryDispatch(pool),
+const humanStoreForBot = (botId: string | null) => createFactoryStore(pool, authorize, botId, { independent: factoryCheckIndependent, gates: factoryGates, onTransition: syncFactoryPresentation });
+export const dispatchCompletedFactoryTask = automaticFactoryDispatch(pool);
+export const factoryStore = bindFactoryStoreWorkspace(pool, humanStoreForBot(null), null);
+export const factoryHumanStore = createFactoryHumanStore(pool, humanStoreForBot, dispatchCompletedFactoryTask,
   createRetainedDeliverableObserver(pool, (tx, scope) => humanStoreForBot(scope.botId).lockTask(tx, scope.ownerId, scope.taskId)));
 // #528: a code candidate is accepted by the person's merge of its PR
 // (factoryMerges); deploy_preview/deploy_production are not Factory steps. Only a
@@ -76,21 +71,15 @@ export const factoryApprovals = createFactoryApprovals(
   pool,
   authorize,
   factoryHumanStore,
-  [
-    ...createSkillActivationAdapters({
-      readRegisteredCandidate: async (...args) =>
-        (
-          await import("../self-improvement/server")
-        ).skillRegistry.readRegisteredCandidate(...args),
-      passingEvaluation: async (...args) =>
-        (
-          await import("../self-improvement/server")
-        ).skillEvaluations.passingEvaluation(...args),
-    }),
-  ],
+  createSkillActivationAdapters({
+    readRegisteredCandidate: async (...args) =>
+      (await import("../self-improvement/server")).skillRegistry.readRegisteredCandidate(...args),
+    passingEvaluation: async (...args) =>
+      (await import("../self-improvement/server")).skillEvaluations.passingEvaluation(...args),
+  }),
   { codeCandidatesMerge: true },
 );
-export const factorySpecApproval = createFactorySpecApproval(pool, factoryHumanStore, automaticFactoryDispatch(pool));
+export const factorySpecApproval = createFactorySpecApproval(pool, factoryHumanStore, dispatchCompletedFactoryTask);
 export const factoryMerges = createFactoryMerges(pool, authorize, factoryHumanStore, githubMergeApi());
 export const factoryMonitorWorkspaceKey: Parameters<typeof createFactoryMonitor>[3] = async (userId, issueId, tx) => {
     const {
@@ -108,32 +97,11 @@ export const factoryMonitorWorkspaceKey: Parameters<typeof createFactoryMonitor>
       linearTeamSyncId: issue.teamSyncId ?? null,
     });
   };
-export const factoryMonitor = createFactoryMonitor(
-  pool,
-  factoryStore,
-  authorize,
-  factoryMonitorWorkspaceKey,
-  appendMonitorEvidence,
-  configuredMonitorProbes(runtimeEnv()),
-  null,
-  backgroundWorkspace,
-);
 export const factoryMonitorIssueLinks = createFactoryMonitorIssueLinks(pool, authorize,
   async (...args) => (await import('../github/user-access')).readAuthorizedIssue(...args));
 
 import { queueFactoryRun } from "@/lib/agent-runs";
-import { createFactoryDispatch, defaultFactoryDispatchAdapters } from "./dispatch";
-const dispatchFactoryRunWithinWorkspace = createFactoryDispatch(
-  pool,
-  factoryStore,
-  async (tx, userId, input, botId, context) => await queueCloudQuestionContinuation(tx,userId,input,botId,context) ?? await queueLocalQuestionContinuation(tx,userId,input,botId,context) ?? queueFactoryRun(tx, userId, input, botId, context),
-  {
-    ...defaultFactoryDispatchAdapters,
-    lockAdmission: async (tx,userId,input) => { await lockCliAgentPolicy(tx,userId,input.agentId,null); },
-  },
-);
-export const dispatchFactoryRun: typeof dispatchFactoryRunWithinWorkspace = (...args) =>
-  backgroundWorkspace(args[0], factoryBackgroundReference(args[1], 'taskId'), () => dispatchFactoryRunWithinWorkspace(...args), args[2]);
+import { createFactoryDispatch, defaultFactoryDispatchAdapters, type FactoryDispatchAdapters } from "./dispatch";
 import { createFactoryQuestions, type QuestionSkillGuards } from "./questions/store";
 export const questionSkillAssignments: QuestionSkillGuards = {
   lockAnswer: async (userId,questionId,tx) => {
@@ -171,6 +139,33 @@ export const questionSkillAssignments: QuestionSkillGuards = {
     }
   },
 };
+import { createFactoryReconciler } from "./reconcile";
+
+export function factoryDispatchForStore(store: typeof factoryStore, botId: string | null, configure?: FactoryDispatchAdapters['configure']) {
+  return createFactoryDispatch(pool, store,
+    async (...args) => await queueCloudQuestionContinuation(...args)
+      ?? await queueLocalQuestionContinuation(...args) ?? queueFactoryRun(...args), {
+      ...defaultFactoryDispatchAdapters,
+      configure: { ...defaultFactoryDispatchAdapters.configure, ...configure },
+      lockAdmission: async (tx, userId, input) => { await lockCliAgentPolicy(tx, userId, input.agentId, botId); },
+    });
+}
+
+const backgroundWorkspace = factoryTaskWorkspaceBoundary(pool, null);
+const dispatchFactoryRunWithinWorkspace = factoryDispatchForStore(factoryStore, null);
+export const dispatchFactoryRun: typeof dispatchFactoryRunWithinWorkspace = (...args) =>
+  backgroundWorkspace(args[0], factoryBackgroundReference(args[1], 'taskId'), () => dispatchFactoryRunWithinWorkspace(...args), args[2]);
+
+export const factoryMonitor = createFactoryMonitor(
+  pool,
+  factoryStore,
+  authorize,
+  factoryMonitorWorkspaceKey,
+  appendMonitorEvidence,
+  configuredMonitorProbes(runtimeEnv()),
+  null,
+  backgroundWorkspace,
+);
 export const factoryQuestions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(
   pool,
   authorize,
@@ -181,7 +176,6 @@ export const factoryQuestions = bindFactoryQuestionsWorkspace(pool, createFactor
   (userId,result)=>wakeCloudQuestionContinuation(pool,userId,result),
   (userId,scope)=>prepareCloudQuestionRecovery(pool,userId,scope),
 ), null);
-import { createFactoryReconciler } from "./reconcile";
 export const reconcileFactoryRuns = createFactoryReconciler(
   pool,
   factoryStore,
@@ -201,7 +195,7 @@ export function factoryForBot(botId: string | null) {
   return bindFactoryStoreWorkspace(pool, createFactoryStore(
     pool,
     async (owner, issue, tx) =>
-      withDatabaseClient(tx, async () => Boolean(await issueForUser(owner, issue))),
+      withDatabaseClient(tx, async () => Boolean(await issueForUser(owner, issue, false, undefined, { withoutBody: true }))),
     botId,
     { onTransition: syncFactoryPresentation },
   ), botId);
@@ -225,8 +219,6 @@ export async function factoryRequestSource(
   );
   const command = rows[0]
   if (command?.commandTaskId) {
-    const { withTaskWorkspace } = await import('../task-workspace')
-    const { issueForUser } = await import('../issue-access')
     const visible = await withTaskWorkspace(userId, command.commandWorkspaceId, () => issueForUser(userId, command.commandTaskId, false, undefined, { withoutBody: true }))
     if (!visible || visible.workspaceId !== command.commandWorkspaceId) throw new FactoryError('factorySourceMismatch')
   }

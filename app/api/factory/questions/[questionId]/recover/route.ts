@@ -9,7 +9,7 @@ import { factoryLifecycleEnabled, factoryRuntimeForBot } from '@/lib/factory/run
 import { questionRecoverySchema } from '@/lib/factory/questions/contract';
 import { defineRoute } from '@/lib/primitives/define-route'
 export const maxDuration = 300;
-async function unguardedPOST(request: Request, {params}: {params:Promise<{questionId:string}>}) {
+async function unguardedPOST(request: Request, questionId: string) {
   if(!factoryLifecycleEnabled()) return RouteResponse.json({error:'factoryLifecycleUnavailable'},{status:404});
   const sessionHeaders=request.headers.has('authorization')?humanSessionHeaders(request):request.headers;
   if(!sessionHeaders) return RouteResponse.json({error:'authRequired'},{status:401});
@@ -18,7 +18,7 @@ async function unguardedPOST(request: Request, {params}: {params:Promise<{questi
   try {
     if(new URL(request.headers.get('origin') ?? '').origin!==new URL(request.url).origin) throw new Error('origin');
   } catch { return RouteResponse.json({error:'originRejected'},{status:403}); }
-  const id=z.uuid().safeParse((await params).questionId);
+  const id=z.uuid().safeParse(questionId);
   const body=questionRecoverySchema.safeParse(await request.json().catch(()=>null));
   if(!id.success || !body.success || body.data.reference.questionId!==id.data.toLowerCase()) return RouteResponse.json({error:'factoryInvalid'},{status:422});
   const humanSessionId = session.session.id;
@@ -42,5 +42,5 @@ export const POST = defineRoute<'public','none',{ questionId: string }>(
     origin: 'any',
     workspace: 'none',
   },
-  ({ request, params }) => unguardedPOST(request, { params: Promise.resolve(params) }),
+  ({ request, params }) => unguardedPOST(request, params.questionId),
 )

@@ -104,7 +104,6 @@ export async function revokeVerifiedSamlSessions(input: VerifiedSamlLogout): Pro
   if (values !== null && (!Array.isArray(values) || values.length === 0 || values.some(value => typeof value !== 'string' || !value))) invalid()
   const indices = values === null ? null : [...new Set(values)].map(hash)
   const tx = await pool.connect()
-  let audited = false
   const revokedUsers = new Set<string>()
   try {
     await tx.query('begin')
@@ -121,12 +120,11 @@ export async function revokeVerifiedSamlSessions(input: VerifiedSamlLogout): Pro
       await tx.query('delete from session where id=$1', [root.id])
       await enqueueIdentityAudit(tx, { organizationId: root.organizationId, actorId: `saml:${input.providerId}`, action: 'sso.signed_out', targetId: root.id,
         metadata: { providerId: input.providerId, reason: 'saml_idp_logout' } })
-      audited = true
       revokedUsers.add(root.userId)
     }
     await tx.query('commit')
   } catch (error) { await tx.query('rollback'); throw error } finally { tx.release() }
-  if (audited) {
+  if (revokedUsers.size) {
     armDueTimerSoon('audit-retention')
     const { scheduleSessionLiveRevocation } = await import('./live-authority')
     for (const userId of revokedUsers) scheduleSessionLiveRevocation(userId)

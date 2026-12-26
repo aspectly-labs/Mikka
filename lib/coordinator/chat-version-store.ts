@@ -12,37 +12,34 @@ import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './tria
 
 export type ChatReadObservation = { expiries: Date[]; observedAt: number }
 
-/** Both full and version reads derive their deadline from the session/inbox they already read. */
+/** The sidebar, full chat and version reads use the same session and inbox deadlines. */
 export function chatReadObservation(
-  session: Parameters<typeof coordinatorChatState>[0],
+  sessions: ReadonlyArray<Parameters<typeof coordinatorLeaseActive>[0]>,
   waiting: Parameters<typeof coordinatorChatState>[1],
   now: Date,
 ): ChatReadObservation {
   return {
     expiries: [
-      ...(coordinatorLeaseActive(session, now) && session?.leaseUntil ? [session.leaseUntil] : []),
+      ...sessions.flatMap(session => coordinatorLeaseActive(session, now) && session?.leaseUntil ? [session.leaseUntil] : []),
       ...waiting.flatMap(event => event.tier !== 'background' && event.kind !== 'matter_handoff' && event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now ? [event.wakeLeaseUntil] : []),
     ],
     observedAt: now.getTime(),
   }
 }
 
-/** Hash only the bounded prefix that preceded the last rendered item; no message body crosses the wire. */
-export async function chatPrefix(userId: string, botId: string, through: number) {
-  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message }).from(coordinatorMessages)
-    .where(and(messagesOf(userId, botId), sql`${coordinatorMessages.position} <= ${through}`)).orderBy(desc(coordinatorMessages.position)).limit(200).as('chat_prefix')
-  const [result] = await db.select({ hash: sql<string>`md5(coalesce(string_agg(${rows.id}::text || ':' || md5(${rows.message}::text), ',' order by ${rows.position}), ''))` }).from(rows)
-  return chatProjectionHash(result.hash)
-}
-
-/** Hash and metadata share one statement snapshot, so a concurrent prefix edit
- * cannot pair an old proof with new tool labels. Only these aggregates leave
- * PostgreSQL; the stored message is read there solely to prove the prefix. */
-export async function chatPrefixMetadata(userId: string, botId: string, through: number, cursor: number) {
-  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message, parts: compactChatToolMetadata.as('parts') })
+/** Only aggregates leave PostgreSQL. Restoring tool labels needs the same
+ * snapshot as the hash. Ordinary reads skip the metadata projection. */
+export async function chatPrefix(userId: string, botId: string, through: number, cursor?: number) {
+  const parts = cursor === undefined ? sql`null` : compactChatToolMetadata
+  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message, parts: parts.as('parts') })
     .from(coordinatorMessages).where(and(messagesOf(userId, botId), sql`${coordinatorMessages.position} <= ${through}`)).orderBy(desc(coordinatorMessages.position)).limit(200).as('chat_prefix')
+  const hash = sql<string>`md5(coalesce(string_agg(${rows.id}::text || ':' || md5(${rows.message}::text), ',' order by ${rows.position}), ''))`
+  if (cursor === undefined) {
+    const [result] = await db.select({ hash }).from(rows)
+    return { hash: chatProjectionHash(result.hash), rows: undefined }
+  }
   const [result] = await db.select({
-    hash: sql<string>`md5(coalesce(string_agg(${rows.id}::text || ':' || md5(${rows.message}::text), ',' order by ${rows.position}), ''))`,
+    hash,
     rows: sql<ChatToolMetadataRow[]>`coalesce(jsonb_agg(jsonb_build_object('position', ${rows.position}, 'parts', ${rows.parts}) order by ${rows.position}) filter (where ${rows.position} >= ${Math.max(0, cursor - 199)} and jsonb_array_length(${rows.parts}) > 0), '[]'::jsonb)`,
   }).from(rows)
   return { ...result, hash: chatProjectionHash(result.hash) }
@@ -91,15 +88,15 @@ export async function chatVersionState(userId: string, limit = 200, botId: strin
     stored: { last: storedRead.last, hash: storedRead.hash, role: storedRead.role, streamId: storedRead.streamId, createdAt: storedRead.createdAt },
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
-  const session = { nativePending: snapshot.nativePending, leaseHolder: snapshot.leaseHolder, leaseUntil: snapshot.leaseUntil, lastError: snapshot.lastError, lastErrorAt: snapshot.lastErrorAt }, stored = snapshot.stored
+  const { stored } = snapshot
   const waiting = snapshot.waiting.map(event => ({ ...event, createdAt: new Date(event.createdAt), wakeLeaseUntil: event.wakeLeaseUntil ? new Date(event.wakeLeaseUntil) : null }))
   const lastMessage = stored.role ? { role: stored.role, ...(stored.streamId ? { streamId: stored.streamId } : {}), ...(stored.createdAt ? { createdAt: new Date(stored.createdAt) } : {}) } : undefined
   const now = new Date()
   return {
     version: chatProjectionHash(`${limit}|${stored.hash}|${snapshot.failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}`),
     cursor: stored.last,
-    ...(coordinatorLeaseActive(session) && session?.leaseHolder?.startsWith('wrun_') ? { streamRunId: session.leaseHolder } : {}),
-    ...coordinatorChatState(session, waiting, now, lastMessage),
-    ...chatReadObservation(session, waiting, now),
+    ...(coordinatorLeaseActive(snapshot) && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
+    ...coordinatorChatState(snapshot, waiting, now, lastMessage),
+    ...chatReadObservation([snapshot], waiting, now),
   }
 }

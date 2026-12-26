@@ -336,7 +336,7 @@ test('workspace task polls keep permission reads bounded and recheck the next re
 
     // Identifier metadata keeps the same ACL and ordered page boundary even
     // when a workspace has more than one 128-link page.
-    const { issueTeamScope } = await import('../lib/issue-team-access')
+    const { issueTeamScope, numberedIssueTeamScope } = await import('../lib/issue-team-access')
     const extraIds = Array.from({ length: 70 }, () => randomUUID())
     ids.push(...extraIds)
     await pool.query('insert into issues(id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") select id,$2,$3,$4,$5,$6,$7,$8,\'bound\' from unnest($1::uuid[]) id',
@@ -344,7 +344,7 @@ test('workspace task polls keep permission reads bounded and recheck the next re
     await pool.query('insert into mikka_team_issues("issueId","teamId","workspaceId","userId") select id,$2,$3,$4 from unnest($1::uuid[]) id',
       [extraIds, teams[0], workspaces[0], owner])
     const plainLinks = await issueTeamScope(peer)
-    const numberedLinks = await issueTeamScope(peer, [], { withTaskNumbers: true })
+    const numberedLinks = (await numberedIssueTeamScope(peer, ids)).allowed.sort((a, b) => a.issueId.localeCompare(b.issueId))
     assert.equal(numberedLinks.length, 150)
     assert.deepEqual(numberedLinks.map(({ key: _key, number: _number, ...link }) => link), plainLinks,
       'number metadata preserves every authorized link and its ordering across pages')

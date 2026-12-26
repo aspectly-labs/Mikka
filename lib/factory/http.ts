@@ -1,3 +1,5 @@
+import { deploymentSwitch } from '@/lib/deployment-switches'
+import { runtimeEnv, type EnvMap } from '@/lib/env/server';
 import { maskFactoryNote } from "./note-mask";
 import { logCodedError } from "@mikka/protocol/coded-error";
 import { z } from "zod";
@@ -13,6 +15,24 @@ export interface FactoryRequest {
   url: string;
   body?: unknown;
 }
+
+export function factoryWriteOriginAllowed(req: Pick<FactoryRequest, "origin" | "url">) {
+  const origin = URL.parse(req.origin ?? "");
+  return (origin?.protocol === "http:" || origin?.protocol === "https:") && origin.origin === URL.parse(req.url)?.origin;
+}
+
+/** Both route and dispatch require issue mutations and the Coordinator's routing and lifecycle switches. */
+export function factoryMutationEnabled(issueMutations: boolean, env: EnvMap = runtimeEnv()): boolean {
+  return issueMutations && deploymentSwitch('factoryRouting', env) && deploymentSwitch('factoryLifecycle', env);
+}
+
+export function factoryRoutingError(error: unknown) {
+  if (!(error instanceof FactoryError)) throw error;
+  const status = error.code === "factoryNotFound" || error.code === "factoryLifecycleUnavailable" ? 404
+    : error.code === "factoryInvalid" ? 422 : 409;
+  return { status, body: { error: error.code } };
+}
+
 const controlSchema = z
   .object({
     binding: revisionBindingSchema,
@@ -62,18 +82,8 @@ export async function handleFactory(
     return { status: 404, body: { error: "factoryNotFound" } };
   if (req.method !== "GET" && req.method !== "POST")
     return { status: 405, body: { error: "methodNotAllowed" } };
-  if (req.method === "POST") {
-    try {
-      const origin = new URL(req.origin ?? "");
-      if (
-        origin.origin !== new URL(req.url).origin ||
-        !["http:", "https:"].includes(origin.protocol)
-      )
-        throw new Error("origin");
-    } catch {
-      return { status: 403, body: { error: "originRejected" } };
-    }
-  }
+  if (req.method === "POST" && !factoryWriteOriginAllowed(req))
+    return { status: 403, body: { error: "originRejected" } };
   try {
     if (req.method === "GET")
       return { status: 200, body: await store.read(req.userId, req.taskId) };
