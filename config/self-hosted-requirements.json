@@ -1856,13 +1856,6 @@
     "test": "lib/device-enrollment.db.test.ts",
     "suite": "test:device-enrollment-db"
   },
-  "lib/directory-pulls.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Groups visible conversation publications by canonical GitHub pull request and filters locally by published state.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/dispatch-delegate.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1966,13 +1959,6 @@
     "behavior": "Native Eve definitions read the configured Bot capabilities. Actual product actions resolve their existing execution audit and authorization on the application host.",
     "test": "lib/eve/product-definitions.test.ts",
     "suite": "test:eve-product-tool"
-  },
-  "lib/named-conversation-model.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The conversation composer uses the existing model selector only for a single responding Bot present in the current owner’s authorized Bot list. It requires no external service.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/eve/product-rpc.ts": {
     "mode": "operator-configured",
@@ -2207,20 +2193,6 @@
     "behavior": "Compute the same scoped message ID on the client and server. Existing PostgreSQL serialization and the current membership grant govern each retry.",
     "test": "lib/group-conversations.test.ts",
     "suite": "test:groups"
-  },
-  "lib/hooks/chat-delivery-state.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Journal immutable browser commands before preflight, retain failed or interrupted sends, and retry the same command without a hosted service.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
-  },
-  "lib/hooks/use-task-continuation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Paged task lists fetch the next authorized cursor on demand and discard previous pages when the current view changes.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/inbox/client.ts": {
     "mode": "built-in",
@@ -2602,8 +2574,8 @@
   "lib/task-create-form.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "The shared task form preserves its create or dispatch intent and accepts the matching server receipt.",
-    "test": "lib/shared-client-contracts.test.ts",
+    "behavior": "Build a backlog draft from the submitted text and task status without a hosted service.",
+    "test": "lib/task-create-form.test.ts",
     "suite": "test:lib-units"
   },
   "lib/task-create-only.ts": {
@@ -2626,13 +2598,6 @@
     "behavior": "PostgreSQL records the task returned for an idempotent create request and returns its original identity on retry.",
     "test": "tests/task-create-only.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
-  },
-  "lib/task-description.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Classifies existing task content locally for display on supported clients.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/task-discussion.ts": {
     "mode": "built-in",
@@ -2675,13 +2640,6 @@
     "behavior": "Cursor pages preserve database precision and traverse each authorized task exactly once.",
     "test": "tests/task-list-pages.db.test.ts",
     "suite": "test:task-presentation-db"
-  },
-  "lib/task-presentation-batch.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Native and Web readers request at most 200 distinct tasks per page and reject a workspace mismatch.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/task-presentation-read.ts": {
     "mode": "built-in",
@@ -2832,13 +2790,6 @@
     "behavior": "Build the next-turn menu from the authorized owner’s ordered candidates, device and existing coding harness.",
     "test": "tests/thread-continue.db.test.ts",
     "suite": "test:bot-threads-db"
-  },
-  "lib/thread-read-client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Post same-origin reader acknowledgements to the installation’s own conversation read endpoint.",
-    "test": "lib/thread-reads.db.test.ts",
-    "suite": "test:conversation-reads"
   },
   "lib/thread-reads.ts": {
     "mode": "built-in",

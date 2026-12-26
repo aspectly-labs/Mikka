@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2433,
-    "totalProductionLines": 234292
+    "filesScanned": 2419,
+    "totalProductionLines": 233382
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -209,7 +209,6 @@
     "lib/composio-config.ts": 1,
     "lib/composio-flow.ts": 1,
     "lib/conversation-reads-store.ts": 1,
-    "lib/conversation-reads.ts": 2,
     "lib/credentials/runtime.ts": 2,
     "lib/daemon-release.ts": 1,
     "lib/db/device-scope.ts": 2,

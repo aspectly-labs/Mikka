@@ -30,13 +30,15 @@ test('botWorkTree builds authorized task and standalone thread rows', () => {
   const a = issue('a'), unused = issue('unused')
   const projected = present(a, ['previous', 'bot'], { state: 'waiting', reason: 'pr_review', group: 'pending' })
   const tree = botWorkTree('workspace', ['previous', 'bot', 'unrelated'], [
-    run('1', 'a'), run('2', 'a'), run('private', 'a', 'unrelated'), run('mcp', 'a', 'bot', 'running', 'z', 'mcp'),
+    { ...run('1', 'a'), pullState: 'draft' }, { ...run('2', 'a'), pullState: 'merged' }, run('private', 'a', 'unrelated'), run('mcp', 'a', 'bot', 'running', 'z', 'mcp'),
     { ...run('standalone', null), pullState: 'open' },
   ], [a, unused], { a: projected, unused: present(unused, []) })
 
   assert.equal(tree.has('unrelated'), false)
   assert.equal(tree.get('bot')?.[0].name, 'MIK-a Task a')
   assert.deepEqual(tree.get('bot')?.[0].runs.map(item => item.id), ['2', '1'])
+  assert.equal(tree.get('bot')?.[0].pullState, 'draft')
+  assert.equal(tree.get('previous')?.[0].pullState, undefined)
   assert.equal(tree.get('bot')?.[1].issueId, null)
   assert.equal(tree.get('bot')?.[1].name, 'Standalone work')
   assert.equal(tree.get('bot')?.[1].pullState, 'open')

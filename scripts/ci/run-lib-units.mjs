@@ -34,7 +34,6 @@ export const REACT_TEST_FILES = [
   'lib/mcp/reply-completion.test.ts',
   'lib/run-error-view.test.ts',
   'lib/workflow-run-failure.test.ts',
-  'lib/shared-client-contracts.test.ts',
 ]
 
 export const STRIP_TYPES_TEST_FILES = [
