@@ -3318,6 +3318,13 @@
     "test": "lib/github/user-access.test.ts",
     "suite": "test:github"
   },
+  "lib/coding-workspace/http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Git and diff requests use the installation's session or scoped PAT and local workspace membership. The server rechecks access before returning repository data.",
+    "test": "lib/coding-workspace/http-daemon.db.test.ts",
+    "suite": "test:coding-workspace-db"
+  },
   "lib/coding-workspace/diff/github-manifest.ts": {
     "mode": "built-in",
     "environment": [],
