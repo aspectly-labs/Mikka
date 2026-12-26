@@ -1,6 +1,10 @@
 import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { and, eq, isNull, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns } from '../../db/schema'
+import { admitWorkThread } from '../../threads/store'
 import { FactoryError, type FactoryStage } from '../../factory/contract'
 import { defaultFactoryDispatchAdapters, type FactoryDispatchAdapters, type FactoryQueue } from '../../factory/dispatch'
 import { queueFactoryTask } from '../../factory/task-dispatch'
@@ -153,13 +157,23 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     projectExecution,
     ...(push ? { repositoryAdmission: push.admission } : {}),
   }
-  await tx.query(
-    `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","promptTaskStart","promptTaskLength","workspaceId",origin,"originRef")
-     VALUES ($1,$2,$3,$4,$5,$6,'queued',$7,$8,$9,$10,$11,0,$12,$13,'factory',NULL)
-     ON CONFLICT (id) DO NOTHING`,
-    [runId, userId, task.issueId, input.agentId, target.deviceId, input.deviceRepoId, eveRoleKind[role],
-      push?.publication.baseBranch ?? baseBranch ?? 'main', prompt, runBotId, JSON.stringify(placeholder), taskLength, actor.workspaceId],
-  )
+  const db = drizzle(tx)
+  const [source] = context.previousRunId ? await db.select({ threadId: agentRuns.threadId }).from(agentRuns)
+    .where(and(eq(agentRuns.id, context.previousRunId), eq(agentRuns.userId, userId),
+      eq(agentRuns.issueId, task.issueId), eq(agentRuns.workspaceId, actor.workspaceId), isNull(agentRuns.deletedAt))).for('share') : []
+  if (context.previousRunId && !source) eveFactoryRefusal('eveFactoryRouteMismatch')
+  const threadId = await admitWorkThread(db, {
+    workspaceId: actor.workspaceId, ownerId: userId, issueId: task.issueId, botId: runBotId,
+    environmentId: projectExecution?.environment?.id ?? null, source,
+  })
+  const inserted = await db.insert(agentRuns).values({
+    id: runId, userId, issueId: task.issueId, agentId: input.agentId, deviceId: target.deviceId,
+    deviceRepoId: input.deviceRepoId, status: 'queued', kind: eveRoleKind[role], threadId,
+    baseBranch: push?.publication.baseBranch ?? baseBranch ?? 'main', prompt, botId: runBotId,
+    agentDefinition: sql`${JSON.stringify(placeholder)}::jsonb`, promptTaskStart: 0, promptTaskLength: taskLength,
+    workspaceId: actor.workspaceId, origin: 'factory',
+  }).onConflictDoNothing({ target: agentRuns.id })
+  if (!inserted.rowCount) eveFactoryRefusal('eveFactoryRouteMismatch')
   if (push) await tx.query(
     `INSERT INTO run_publications ("runId","userId","issueId","scopeVersion","issueTitle","remoteUrl","remoteKey",identifier,branch,"baseBranch","pushApproved")
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,true) ON CONFLICT ("runId") DO NOTHING`,

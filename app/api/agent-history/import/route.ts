@@ -1,4 +1,5 @@
 import { boundedBytes } from '@mikka/protocol/bounded-json'
+import { withTaskWorkspace } from '@/lib/task-workspace'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { importAgentHistoryForUser, parseAgentHistoryImport } from '@/lib/agent-history-import'
 
@@ -31,7 +32,7 @@ export const POST = defineRoute(
     try { json = JSON.parse(body.text) } catch { json = null }
     const transcript = parseAgentHistoryImport(json)
     if (!transcript) return Response.json({ error: 'invalidTranscript' }, { status: 400, headers })
-    const imported = await importAgentHistoryForUser(user.id, workspace.id, transcript)
+    const imported = await withTaskWorkspace(user, workspace.id, () => importAgentHistoryForUser(user.id, workspace.id, transcript))
     return Response.json({ status: 'ok', ...imported }, { headers })
   },
 )
