@@ -118,7 +118,6 @@ const EXCLUDED_PREEXISTING_UNOWNED = new Set([
   'lib/abuse/workflow-model.test.ts',
   'lib/agent-history-import.test.ts',
   'lib/auth-email.test.ts',
-  'lib/bot-work-tree.test.ts',
   'lib/cloud-computer/runtime.test.ts',
   'lib/computer/handler.test.ts',
   'lib/computer/official-runtime.test.ts',
