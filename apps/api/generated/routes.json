@@ -1842,7 +1842,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "a0f8f2086a85ffdcf6f8ecbfc5348910f3b0ae0f3f8d95d31050f562fd2bbcac"
+      "sourceHash": "5b8992b884654277ad6af35d763076910811921570be79751d6736071a4e2107"
     },
     {
       "path": "/mikka/api/integrations/slack/callback",

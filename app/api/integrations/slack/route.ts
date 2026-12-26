@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { and, eq } from 'drizzle-orm'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
-import { RouteResponse } from '@/lib/server-runtime/server'
 import { pool } from '@/lib/db'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { secretsKey } from '@/lib/secrets/crypto'
@@ -18,7 +17,7 @@ import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } fr
 import {
   DEFAULT_MAX_BODY_BYTES,
   defineRoute,
-  NO_STORE_PRIVATE_HEADERS,
+  type RouteContext,
   routeError,
   routeJson,
 } from '@/lib/primitives/define-route'
@@ -45,9 +44,6 @@ const slackMutationBodySchema = z.discriminatedUnion('operation', [
 
 type SlackMutationBody = z.infer<typeof slackMutationBodySchema>
 
-const reply = (value: unknown, status = 200) =>
-  RouteResponse.json(value, { status, headers: NO_STORE_PRIVATE_HEADERS })
-
 function slackUnavailableResponse(
   code: 'slackUnavailable' | 'slackProviderUnavailable',
   requestId: string,
@@ -59,6 +55,119 @@ function slackUnavailableResponse(
   return routeJson(attachErrorContract({ error: code, requestId }, contract), 503)
 }
 
+async function slackSettings(
+  { user, requestId, assertWorkspaceAllowed }: Pick<RouteContext<'session', 'pat-scoped'>, 'user' | 'requestId' | 'assertWorkspaceAllowed'>,
+  input: SlackMutationBody | { operation: 'read'; workspaceId: string; includeChannels: boolean },
+) {
+  const workspace = input.workspaceId
+  assertWorkspaceAllowed(workspace)
+  const platform = installPlatform()
+  const owner = user.id
+  try {
+    return await withTaskWorkspace(user, workspace, async (_, tx) => {
+      if (!platform) {
+        if (input.operation === 'read') {
+          return routeJson({
+            configured: false,
+            installation: null,
+            viewerId: owner,
+            workspaceId: workspace,
+            channels: [],
+          })
+        }
+        return slackUnavailableResponse('slackUnavailable', requestId)
+      }
+      const name = platform.appId
+      const [member] = await tx
+        .select({ role: workspaceMembers.role })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspace),
+            eq(workspaceMembers.userId, owner),
+            eq(workspaceMembers.status, 'active'),
+          ),
+        )
+        .limit(1)
+      if (!member && input.operation !== 'read') {
+        return routeError(toMikkaErrorContract('RESOURCE_NOT_FOUND'), { requestId })
+      }
+      const admin = member?.role === 'admin'
+      const existing = await installationStatus(pool, name, owner, workspace)
+
+      if (input.operation === 'read') {
+        const metadata =
+          input.includeChannels && existing?.slackUserId && !existing.revoking
+            ? await slackChannels(
+                await installationCredential(pool, { app: name, owner, workspace }, { settings: true }),
+                existing.slackUserId,
+              )
+            : []
+        return routeJson({
+          configured: true,
+          viewerId: owner,
+          workspaceId: workspace,
+          installation: existing
+            ? {
+                teamName: existing.teamName,
+                connected: existing.connected,
+                enabled: existing.enabled,
+                watched: existing.watched,
+                canUninstall: existing.canUninstall || admin,
+                revoking: existing.revoking,
+              }
+            : null,
+          channels: metadata,
+        })
+      }
+      if (input.operation === 'connect') {
+        secretsKey()
+        const handoff = await startInstall(pool, owner, workspace, 'handoff')
+        return routeJson({ intent: handoff })
+      }
+      if (input.operation === 'unlink') {
+        await unlinkMember(pool, name, owner, workspace)
+        return routeJson({ ok: true })
+      }
+      if (input.operation === 'uninstall') {
+        const ok = await uninstallForWorkspace(
+          pool,
+          name,
+          owner,
+          workspace,
+          token => uninstallSlack(platform, token),
+          runtimeEnv(),
+          admin,
+        )
+        return ok ? routeJson({ ok: true }) : slackUnavailableResponse('slackProviderUnavailable', requestId)
+      }
+      const watched = [...new Set(input.watched)]
+      const additions = watched.filter(id => !existing?.watched.includes(id))
+      if (additions.length) {
+        if (!existing?.slackUserId) {
+          return routeError(toMikkaErrorContract('RESOURCE_NOT_FOUND'), { requestId })
+        }
+        const available = await slackChannels(
+          await installationCredential(pool, { app: name, owner, workspace }, { settings: true }),
+          existing.slackUserId,
+        )
+        const allowed = new Set(available.map(channel => channel.id))
+        if (additions.some(id => !allowed.has(id))) {
+          return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'watched' })
+        }
+      }
+      await updatePreferences(pool, name, owner, workspace, input.enabled, watched)
+      return routeJson({ ok: true })
+    })
+  } catch (error) {
+    const code = error instanceof Error ? error.message : ''
+    if (code === 'workspaceAccessDenied' || code === 'slackInstallNotAuthorized') {
+      return routeError(toMikkaErrorContract('RESOURCE_NOT_FOUND'), { requestId })
+    }
+    return slackUnavailableResponse('slackUnavailable', requestId)
+  }
+}
+
 export const GET = defineRoute<'session', 'pat-scoped'>(
   {
     route: '/api/integrations/slack',
@@ -66,7 +175,8 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  async ({ request, session, requestId, assertWorkspaceAllowed }) => {
+  async ctx => {
+    const { request, requestId } = ctx
     const searchParams = new URL(request.url).searchParams
     for (const key of searchParams.keys()) {
       if (!ALLOWED_GET_QUERY_KEYS.has(key)) {
@@ -94,67 +204,7 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
       includeChannels = parsedChannels.data === '1'
     }
 
-    const workspace = parsedWorkspace.data
-    assertWorkspaceAllowed(workspace)
-
-    const platform = installPlatform()
-    try {
-      return await withTaskWorkspace(session.user, workspace, async (_, tx) => {
-        if (!platform) {
-          return reply({
-            configured: false,
-            installation: null,
-            viewerId: session.user.id,
-            workspaceId: workspace,
-            channels: [],
-          })
-        }
-        const owner = session.user.id
-        const name = platform.appId
-        const [member] = await tx
-          .select({ role: workspaceMembers.role })
-          .from(workspaceMembers)
-          .where(
-            and(
-              eq(workspaceMembers.workspaceId, workspace),
-              eq(workspaceMembers.userId, owner),
-              eq(workspaceMembers.status, 'active'),
-            ),
-          )
-          .limit(1)
-        const admin = member?.role === 'admin'
-        const existing = await installationStatus(pool, name, owner, workspace)
-        const metadata =
-          includeChannels && existing?.slackUserId && !existing.revoking
-            ? await slackChannels(
-                await installationCredential(pool, { app: name, owner, workspace }, { settings: true }),
-                existing.slackUserId,
-              )
-            : []
-        return reply({
-          configured: true,
-          viewerId: owner,
-          workspaceId: workspace,
-          installation: existing
-            ? {
-                teamName: existing.teamName,
-                connected: existing.connected,
-                enabled: existing.enabled,
-                watched: existing.watched,
-                canUninstall: existing.canUninstall || admin,
-                revoking: existing.revoking,
-              }
-            : null,
-          channels: metadata,
-        })
-      })
-    } catch (error) {
-      const code = error instanceof Error ? error.message : ''
-      if (code === 'workspaceAccessDenied' || code === 'slackInstallNotAuthorized') {
-        return routeError(toMikkaErrorContract('RESOURCE_NOT_FOUND'), { requestId })
-      }
-      return slackUnavailableResponse('slackUnavailable', requestId)
-    }
+    return slackSettings(ctx, { operation: 'read', workspaceId: parsedWorkspace.data, includeChannels })
   },
 )
 
@@ -168,91 +218,17 @@ export const POST = defineRoute<'session', 'pat-scoped', Record<string, string>,
     freshSession: true,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: slackMutationBodySchema,
-    onOriginFailure: () => reply({ error: 'originRejected' }, 403),
+    onOriginFailure: () => routeJson({ error: 'originRejected' }, 403),
   },
-  async ({ request, session, body: operation, requestId, assertWorkspaceAllowed }) => {
+  async ctx => {
+    const { request, session, body, requestId } = ctx
     if (!sameOriginMutationAllowed(request)) {
-      return reply({ error: 'originRejected' }, 403)
+      return routeJson({ error: 'originRejected' }, 403)
     }
-    if (hasPatAuthorizationHeader(request) || isPatSession(session) || operation.viewerId !== session.user.id) {
+    if (hasPatAuthorizationHeader(request) || isPatSession(session) || body.viewerId !== session.user.id) {
       return routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId })
     }
 
-    const workspace = operation.workspaceId
-    assertWorkspaceAllowed(workspace)
-
-    const platform = installPlatform()
-    try {
-      return await withTaskWorkspace(session.user, workspace, async (_, tx) => {
-        if (!platform) {
-          return slackUnavailableResponse('slackUnavailable', requestId)
-        }
-        const owner = session.user.id
-        const name = platform.appId
-        const [member] = await tx
-          .select({ role: workspaceMembers.role })
-          .from(workspaceMembers)
-          .where(
-            and(
-              eq(workspaceMembers.workspaceId, workspace),
-              eq(workspaceMembers.userId, owner),
-              eq(workspaceMembers.status, 'active'),
-            ),
-          )
-          .limit(1)
-        if (!member) {
-          return routeError(toMikkaErrorContract('RESOURCE_NOT_FOUND'), { requestId })
-        }
-        const admin = member.role === 'admin'
-        const existing = await installationStatus(pool, name, owner, workspace)
-
-        if (operation.operation === 'connect') {
-          secretsKey()
-          const handoff = await startInstall(pool, owner, workspace, 'handoff')
-          return reply({ intent: handoff })
-        }
-        if (operation.operation === 'unlink') {
-          await unlinkMember(pool, name, owner, workspace)
-          return reply({ ok: true })
-        }
-        if (operation.operation === 'uninstall') {
-          const ok = await uninstallForWorkspace(
-            pool,
-            name,
-            owner,
-            workspace,
-            token => uninstallSlack(platform, token),
-            runtimeEnv(),
-            admin,
-          )
-          return ok ? reply({ ok: true }) : slackUnavailableResponse('slackProviderUnavailable', requestId)
-        }
-        const watched = [...new Set(operation.watched)]
-        const additions = watched.filter(id => !existing?.watched.includes(id))
-        if (additions.length) {
-          if (!existing?.slackUserId) {
-            return routeError(toMikkaErrorContract('RESOURCE_NOT_FOUND'), { requestId })
-          }
-          const available = await slackChannels(
-            await installationCredential(pool, { app: name, owner, workspace }, { settings: true }),
-            existing.slackUserId,
-          )
-          const allowed = new Set(available.map(channel => channel.id))
-          if (additions.some(id => !allowed.has(id))) {
-            return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'watched' })
-          }
-        }
-        await updatePreferences(pool, name, owner, workspace, operation.enabled, watched)
-        return reply({ ok: true })
-      })
-    } catch (error) {
-      const code = error instanceof Error ? error.message : ''
-      if (code === 'workspaceAccessDenied' || code === 'slackInstallNotAuthorized') {
-        return routeError(toMikkaErrorContract('RESOURCE_NOT_FOUND'), { requestId })
-      }
-      return slackUnavailableResponse('slackUnavailable', requestId)
-    }
+    return slackSettings(ctx, body)
   },
 )
-
-
