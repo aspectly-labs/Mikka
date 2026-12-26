@@ -23,7 +23,7 @@ import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-a
 import { ExecutionIdentityError, rebindExecutionDevice, revalidateExecutionIdentity } from './execution-identity'
 import { machineOwnedRetryPredicate, standaloneRunBinding, standaloneRunBound } from './tenant-data/thread-bindings'
 import { runListChanged } from './live/lists'
-import { runChanged, threadChanged } from './live/panels'
+import { runChanged } from './live/panels'
 import { assertRunProjectResources, isProjectExecutionRefusal } from './project-resources/run-lease'
 import { serverRunFailure } from './run-failure-details'
 import {
@@ -433,9 +433,6 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
     // The terminal row changed even when its durable completion event already exists.
     await runListChanged(tx, ended.id)
     await runChanged(tx, ended.id)
-    if (ended.threadRelation === 'side' && ended.parentRunId) {
-      await threadChanged(tx, ended.parentRunId)
-    }
     return ended
   })
   if (!failed) return false

@@ -140,9 +140,13 @@ function fakeQuery(sql: string, params: unknown[] = []) {
     return { rows: [], rowCount: run ? 1 : 0 }
   }
   // listThreadChildren
-  if (normalized.startsWith('SELECT id,"threadRelation",kind,status,outcome,title,"sourceMessageId","createdAt","finishedAt" FROM agent_runs WHERE "parentRunId"=$1')) {
+  if (normalized.startsWith('SELECT c.id, c."threadRelation", c.kind, latest.status, latest.outcome,')) {
+    assert.match(normalized, /CROSS JOIN LATERAL/)
+    assert.match(normalized, /r\."deletedAt" IS NULL/)
+    assert.match(normalized, /r\.thread_id = c\.thread_id/)
+    assert.match(normalized, /WHERE c\."parentRunId" = \$1 AND c\."userId" = \$2 AND c\."deletedAt" IS NULL/)
     const rows = [...state.runs.values()]
-      .filter(r => r.parentRunId === params[0] && !r.deletedAt)
+      .filter(r => r.parentRunId === params[0] && r.userId === params[1] && !r.deletedAt)
       .map(r => ({
         id: r.id, threadRelation: r.threadRelation, kind: r.kind, status: r.status,
         outcome: r.outcome, title: r.title, sourceMessageId: r.sourceMessageId,

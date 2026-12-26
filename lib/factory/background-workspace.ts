@@ -145,6 +145,12 @@ export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questio
     list: (...args: Parameters<Questions['list']>) => withFactoryBackgroundWorkspace(pool, args[0],
       { kind: 'task', id: args[1], ...(args[2] === 'user' ? {} : { botId }) }, () => questions.list(...args)),
     record: (...args: Parameters<Questions['record']>) => run(args[0], args[1], () => questions.record(...args), args[2]),
+    async settle(userId, runId, existing) {
+      const id = uuid(runId)
+      const { rows: [q] } = await (existing ?? pool).query<{ id: string }>(
+        'SELECT id FROM factory_questions WHERE "continuationRunId"=$1 AND "userId"=$2', [id, userId])
+      return q ? withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id: q.id }, () => questions.settle(userId, id, existing), existing) : null
+    },
     escalate: async (...args: Parameters<Questions['escalate']>) => question(args[0], factoryBackgroundReference(args[1], 'questionId'), () => questions.escalate(...args)),
     answer: async (...args: Parameters<Questions['answer']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.answer(...args)),
     recover: async (...args: Parameters<Questions['recover']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.recover(...args)),

@@ -60,7 +60,9 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       FROM issues i
       LEFT JOIN LATERAL (
         SELECT ${runFacts}
-        FROM agent_runs WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
+        FROM agent_runs
+        WHERE "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"=$1
+          AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
         ORDER BY "createdAt" DESC,id DESC LIMIT 1
       ) r ON true
       -- An authorized teammate may see an explicit request for a reply. Its
@@ -70,6 +72,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         SELECT last.id FROM (
           SELECT id,status,outcome,"threadReplacedBy" FROM agent_runs
           WHERE r.id IS NULL AND "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"<>$1
+            AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')
           ORDER BY "createdAt" DESC,id DESC LIMIT 1
         ) last WHERE last."threadReplacedBy" IS NULL AND (last.status='waiting_input'
           OR (last.status NOT IN ('queued','preparing','running','finishing','paused','failed') AND last.outcome='needs_input'))

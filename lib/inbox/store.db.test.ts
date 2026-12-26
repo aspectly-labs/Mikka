@@ -445,6 +445,21 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal((await list(owner, other, 'done')).items.length, 0)
     await assert.rejects(list(owner, workspace, 'done', 50, 'invalid'), { code: 'inboxInvalid' })
   })
+  await t.test('failed side, fork, subagent, or soft-deleted runs never pollute primary task Inbox attention', async () => {
+    const cleanIssue = randomUUID(), agent = randomUUID()
+    await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState") VALUES($1,$2,'Clean','{"attrs":{"mikka":{}}}','todo','normal','workspace',99,$3,'bound')`, [cleanIssue, owner, workspace])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance) VALUES('task',$1,$2,$3,'shared','created')`, [cleanIssue, workspace, owner])
+    try {
+      await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","workspaceId",status,outcome,"deletedAt","createdAt") VALUES($1,$2,$3,$4,$5,'succeeded','done',NULL,now()-interval '2 minutes'),($6,$2,$3,$4,$5,'failed','failed',now(),now())`, [randomUUID(), owner, cleanIssue, agent, workspace, randomUUID()])
+      for (const rel of ['side', 'fork', 'subagent'] as const)
+        await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","workspaceId",status,outcome,"threadRelation","createdAt") VALUES($1,$2,$3,$4,$5,'failed','failed',$6,now()-interval '1 minute'),($7,$8,$3,$4,$5,'waiting_input','needs_input',$6,now()-interval '30 seconds')`, [randomUUID(), owner, cleanIssue, agent, workspace, rel, randomUUID(), peer])
+      assert.deepEqual([(await readTaskAttention(pool, owner, workspace, [cleanIssue])).has(cleanIssue), (await list(owner, workspace, 'pending')).items.some(i => i.id === cleanIssue), (await list(peer, workspace, 'pending')).items.some(i => i.id === cleanIssue)], [false, false, false])
+    } finally {
+      await pool.query('DELETE FROM agent_runs WHERE "issueId"=$1', [cleanIssue])
+      await pool.query('DELETE FROM resource_access_policies WHERE kind=\'task\' AND id=$1', [cleanIssue])
+      await pool.query('DELETE FROM issues WHERE id=$1', [cleanIssue])
+    }
+  })
   await t.test('HTTP authentication, origin, workspace token scope and validation', async () => {
     const url = `https://mikka.test/api/inbox?workspaceId=${workspace}`
     const get = () => new Request(url)

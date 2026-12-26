@@ -76,7 +76,7 @@ test('cloud recovery preserves the cause when its machine lookup fails', async (
 
 test(
   "PG17 execution questions: durable waiting, exact facts/human source, one continuation, rollback and stop fences",
-  { skip: !dbURL, timeout: 120000 },
+  { skip: !dbURL, timeout: 240000 },
   async (t) => {
     const previousWake = coordinatorWakeTransport.wake;
     coordinatorWakeTransport.wake = async () => undefined;

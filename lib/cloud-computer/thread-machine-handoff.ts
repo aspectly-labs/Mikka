@@ -44,7 +44,7 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
         AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
         AND EXISTS (SELECT 1 FROM ${agentRuns} n JOIN computer_run_bindings b ON b."runId"=n.id
           WHERE n.id=${nextRunId} AND n."userId"=r."userId" AND n."issueId"=r."issueId" AND n.status='queued'
-            AND ${taskMachineContinuationSource(sql`n."continuesRunId"`, sql`n.thread_id`)}
+            AND ${taskMachineContinuationSource(sql`COALESCE(n."continuesRunId", n."retryOf")`, sql`n.thread_id`)}
             AND n."stopRequestedAt" IS NULL AND (n."leaseExpiresAt" IS NULL OR n."leaseExpiresAt"<=now())
             AND b."ownerId"=r."userId" AND b."workspaceId"=${actor.workspaceId})
       FOR UPDATE OF r`)
@@ -65,7 +65,8 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   const nextKind = placement?.targetRemote ? placement.harness === 'claude_code' ? 'claude' : placement.harness === 'codex' ? 'codex' : null : 'desktop'
   const targetCompute = admittedTaskCompute(placement?.agentDefinition)
   const sourceCompute = admittedTaskCompute(run.agentDefinition)
-  if (!placement || placement.threadRelation === 'fork' || placement.threadRelation === 'side' ||
+  const isNewSiblingRoot = (placement?.threadRelation === 'fork' || placement?.threadRelation === 'side') && !placement.retryOf && !placement.continuesRunId
+  if (!placement || isNewSiblingRoot ||
     targetCompute?.provider !== 'e2b' || placement.sourcePath !== placement.targetPath || placement.sourceRemote !== placement.targetRemote || threadMachineTemplateKind(machine) !== nextKind ||
     (targetCompute.sku && sourceCompute?.sku && targetCompute.sku.size !== sourceCompute.sku.size) ||
     (placement.agentDefinition?.taskCompute?.requireVerifiedHardware === true && run.agentDefinition?.taskCompute?.requireVerifiedHardware !== true)) {
@@ -99,10 +100,10 @@ export async function adoptTaskMachine(
   client: PoolClient,
   actor: Actor,
   runId: string,
-  run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null },
+  run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null; retryOf: string | null },
   templateKind: CloudTemplateKind,
 ) {
-  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
+  const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId ?? run.retryOf}`, sql`${run.thread_id}`)
   const db = drizzle(client)
   const pendingReview = await client.query(`SELECT 1 FROM coding_review_sessions s
     WHERE s."taskId"=$1 AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."runId"<>$4 LIMIT 1`,

@@ -183,7 +183,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
     || await e2bCanReplaceOperation(client, actor.userId, machine.operationId)))) {
     const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
-    const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
+    const newThread = (run.threadRelation === 'fork' || run.threadRelation === 'side') && !run.retryOf && !run.continuesRunId
     let adopted
     if (standaloneSource) {
       if (!kind || newThread) throw new RetainedTaskMachineUnavailable()

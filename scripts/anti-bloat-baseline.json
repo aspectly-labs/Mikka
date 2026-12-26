@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2359,
-    "totalProductionLines": 218345
+    "totalProductionLines": 218328
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -16,7 +16,7 @@
     "lib/factory/checks.ts": 796,
     "lib/factory/monitor-probe.ts": 544,
     "lib/factory/monitor.ts": 570,
-    "lib/factory/questions/store.ts": 1049,
+    "lib/factory/questions/store.ts": 1046,
     "lib/factory/store.ts": 1474,
     "lib/model-api-keys.ts": 845,
     "lib/primitives/define-route.ts": 1073,
@@ -53,7 +53,7 @@
     "lib/factory/lifecycle.db-cases.ts::lifecycleCases": 289,
     "lib/factory/merge.ts::createFactoryMerges": 218,
     "lib/factory/questions/execution-continuation.ts::readQuestionContinuation": 122,
-    "lib/factory/questions/store.ts::createFactoryQuestions": 897,
+    "lib/factory/questions/store.ts::createFactoryQuestions": 895,
     "lib/factory/questions/store.ts::createFactoryQuestions.answer": 236,
     "lib/factory/questions/store.ts::createFactoryQuestions.answer.<callback:transaction>": 221,
     "lib/factory/questions/store.ts::createFactoryQuestions.record": 140,

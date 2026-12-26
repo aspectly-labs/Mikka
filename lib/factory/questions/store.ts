@@ -18,7 +18,6 @@ import { withPoolTransaction } from "../../db/pool-transaction";
 import { z } from "zod";
 import { deviceIsOnline } from "../../device-presence";
 import { factoryBinding, FactoryError, type FactoryBinding } from "../contract";
-import { withFactoryBackgroundWorkspace } from "../background-workspace";
 import { factoryEventId } from "../event-id";
 import { admitCloudQuestionContinuation } from "./queue-continuation";
 import { questionPlanContinuation, unclaimedPlanQuestionContinuation } from "./execution-continuation";
@@ -970,12 +969,10 @@ export function createFactoryQuestions(
       }, existing);
     },
     async settle(userId: string, runId: string, existing?: PoolClient) {
-      // The question retains the continuation binding even after its run is removed.
       if (!z.uuid().safeParse(runId).success) fail("factoryInvalid");
-      const identity = await continuationIdentity(existing ?? pool, userId, runId);
-      if (!identity) return null;
-      return withFactoryBackgroundWorkspace(pool, userId, { kind: "question", id: identity.id }, () => transaction(async (tx) => {
-        const current = await ownedContinuation(tx, userId, runId, identity);
+      return transaction(async (tx) => {
+        const identity = await continuationIdentity(tx, userId, runId);
+        const current = identity && await ownedContinuation(tx, userId, runId, identity);
         if (!current) return null;
         const { task, q } = current;
         const [run] = await lockTaskRuns(tx, task, [runId]);
@@ -1043,7 +1040,7 @@ export function createFactoryQuestions(
             );
         }
         return view(updated);
-      }, existing), existing);
+      }, existing);
     },
   };
 }

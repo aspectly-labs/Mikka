@@ -176,7 +176,7 @@ export const THREAD_MACHINE_SQL = {
         AND ($7::text IS NULL OR m."templateKind"=$7 OR (m."templateKind" IS NULL AND m."snapshotId"=$7)) LIMIT 1`,
   handoffPlacement: `SELECT source."repoPath" AS "sourcePath",source."remoteUrl" AS "sourceRemote",
       target."repoPath" AS "targetPath",target."remoteUrl" AS "targetRemote",COALESCE(n."agentDefinition"->>'harness',a.harness) AS harness,
-      n."agentDefinition" AS "agentDefinition",n."threadRelation"
+      n."agentDefinition" AS "agentDefinition",n."threadRelation",n."retryOf",n."continuesRunId"
       FROM agent_runs n JOIN agents a ON a.id=n."agentId" AND a."userId"=n."userId"
       JOIN device_repos target ON target.id=n."deviceRepoId" AND target."userId"=n."userId"
       JOIN device_repos source ON source.id=$3 AND source."userId"=n."userId"

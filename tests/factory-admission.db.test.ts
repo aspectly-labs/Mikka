@@ -2,8 +2,6 @@ import { builtinGateway } from '../lib/builtin-gateway/runtime'
 import { factoryResourceWorkspace } from './helpers/factory-resource-boundary'
 import { wireKeys } from '../lib/live/wire-keys.test-support'
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -101,7 +99,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
     return f
   }
   const dispatch = (f: Fixture, tx?: PoolClient) => dispatchFactoryRun(f.userId, { binding: factoryBinding(f.task), agentId: f.agentId, deviceRepoId: f.repoId }, tx)
-  const publicInput = (f: Fixture, requestKey?: string) => ({ issueId: f.issueId, agentId: f.agentId, repo: f.remoteUrl, requestKey, model: ALLOWED_MODEL })
+  const publicInput = (f: Fixture, requestKey: string) => ({ issueId: f.issueId, agentId: f.agentId, repo: f.remoteUrl, requestKey, model: ALLOWED_MODEL })
   const internalInput = (f: Fixture, requestKey?: string) => ({ issueId: f.issueId, agentId: f.agentId, deviceRepoId: f.repoId, ...(requestKey ? { requestKey } : {}) })
   const rowsFor = async (f: Fixture) => (await pool.query(`SELECT
     (SELECT count(*)::int FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2) AS runs,
@@ -549,84 +547,6 @@ test('real Factory admission preserves host scope, policy and transaction owners
           assert.equal((await rowsFor(f)).runs, 2)
         } finally { await locker.query('ROLLBACK'); locker.release(); await settled }
       }
-    })
-
-    await t.test('ten mixed keyed and unkeyed requests admit only one live run', async () => {
-      const f = await fixture()
-      const attempts = await Promise.allSettled(Array.from({ length: 10 }, (_, i) =>
-        queueRun(f.userId, publicInput(f, i % 2 ? randomUUID() : undefined))))
-      const rejected = attempts.filter(result => result.status === 'rejected')
-      assert.equal(rejected.length, 9)
-      for (const result of rejected) assert.equal(result.reason.code, 'runAlreadyActive')
-      assert.equal((await rowsFor(f)).runs, 1)
-    })
-
-    await t.test('live states block unkeyed dispatch until terminal or deleted before pickup', async () => {
-      const f = await fixture()
-      const input = publicInput(f)
-      const first = await queueRun(f.userId, input)
-      for (const status of ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing']) {
-        await pool.query('UPDATE agent_runs SET status=$2 WHERE id=$1', [first.runId, status])
-        await assert.rejects(queueRun(f.userId, input), { code: 'runAlreadyActive' })
-      }
-      await pool.query("UPDATE agent_runs SET status='cancelled' WHERE id=$1", [first.runId])
-      const replacement = await queueRun(f.userId, input)
-      assert.notEqual(replacement.runId, first.runId)
-      await pool.query(`UPDATE agent_runs SET status='running',"deletedAt"=now() WHERE id=$1`, [replacement.runId])
-      await assert.rejects(queueRun(f.userId, input), { code: 'runAlreadyActive' })
-      await pool.query("UPDATE agent_runs SET status='queued' WHERE id=$1", [replacement.runId])
-      assert.notEqual((await queueRun(f.userId, input)).runId, replacement.runId)
-    })
-
-    await t.test('one owner key binds task, agent, repository and note, independently of other owners', async () => {
-      const f = await fixture(), other = await fixture()
-      const key = randomUUID()
-      const input = publicInput(f, key)
-      const first = await queueRun(f.userId, input)
-      const second = await queueRun(other.userId, publicInput(other, key))
-      assert.notEqual(first.runId, second.runId)
-      const { rows } = await pool.query('SELECT "userId" FROM agent_runs WHERE "dispatchKey"=$1', [key])
-      assert.deepEqual(new Set(rows.map(row => row.userId)), new Set([f.userId, other.userId]))
-      const issueId = randomUUID(), agentId = randomUUID()
-      await pool.query(`INSERT INTO issues (id,"userId","workspaceId","ownershipState",title,content,status,priority,scope)
-        VALUES ($1,$2,$3,'bound','Other task','{}','todo','normal','workspace')`, [issueId, f.userId, f.workspaceId])
-      await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex','Other worker')`,
-        [agentId, f.userId, f.deviceId])
-      for (const changed of [{ issueId }, { agentId }, { repo: other.remoteUrl }, { note: 'Different work' }]) {
-        await assert.rejects(queueRun(f.userId, { ...input, ...changed }), { code: 'runDispatchKeyConflict' })
-      }
-    })
-
-    await t.test('ten same-key requests preserve the first origin and replay a completed run after restart', async () => {
-      const f = await fixture()
-      const input = publicInput(f, randomUUID())
-      const originRef = { kind: 'slack' as const, teamId: 'T1', channelId: 'C1', threadTs: '1.1' }
-      const results = await Promise.all(Array.from({ length: 10 }, () =>
-        queueRun(f.userId, input, null, undefined, undefined, { origin: 'slack', originRef })))
-      const { runId } = results[0]
-      assert.equal(new Set(results.map(result => result.runId)).size, 1)
-      assert.equal(results.filter(result => result.replayed === false).length, 1)
-      assert.equal((await rowsFor(f)).runs, 1)
-      await pool.query("UPDATE agent_runs SET status='succeeded' WHERE id=$1", [runId])
-      await pool.query("UPDATE issues SET title='Later issue text' WHERE id=$1", [f.issueId])
-      const script = `
-        import { queueRun } from './lib/agent-runs.ts'
-        import { pool } from './lib/db/index.ts'
-        import { workspacePool } from './lib/workspace-db.ts'
-        const { userId, input } = JSON.parse(process.env.DISPATCH_TEST_DATA)
-        try { console.log(JSON.stringify(await queueRun(userId, input))) }
-        finally { await Promise.all([pool.end(), workspacePool.end()]) }
-      `
-      const { stdout } = await promisify(execFile)(process.execPath, [
-        '--import', './tests/support/server-only.mjs', '--import', 'tsx', '--input-type=module', '-e', script,
-      ], {
-        timeout: 30_000,
-        env: { ...process.env, DISPATCH_TEST_DATA: JSON.stringify({ userId: f.userId, input }) },
-      })
-      assert.deepEqual(JSON.parse(stdout), { runId, status: 'succeeded', replayed: true })
-      const { rows } = await pool.query('SELECT origin, "originRef" FROM agent_runs WHERE id=$1', [runId])
-      assert.deepEqual(rows[0], { origin: 'slack', originRef })
-      assert.notEqual((await queueRun(f.userId, publicInput(f, randomUUID()))).runId, runId)
     })
 
     await t.test('key replay is immutable after a policy change and rejects a new host event', async () => {

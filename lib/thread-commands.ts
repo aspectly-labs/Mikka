@@ -261,26 +261,19 @@ export async function enrichSideNoteEvents<T extends { systemEvent?: SystemEvent
     error: string | null
     stopReason: string | null
   }>(
-    `WITH RECURSIVE side_chain AS (
-       SELECT r.id AS "rootSideId", r.id AS "runId", r."createdAt", 0 AS depth
+    `SELECT root.id::text AS "rootSideId", latest.id::text AS "latestRunId", latest.status,
+            latest."lastReply", latest.report->>'summary' AS summary, latest.error, latest."stopReason"
+     FROM agent_runs root
+     CROSS JOIN LATERAL (
+       SELECT r.id, r.status, r."lastReply", r.report, r.error, r."stopReason"
        FROM agent_runs r
-       WHERE r.id = ANY($1::uuid[]) AND r."userId" = $2 AND r."deletedAt" IS NULL
-       UNION ALL
-       SELECT sc."rootSideId", child.id AS "runId", child."createdAt", sc.depth + 1
-       FROM side_chain sc
-       JOIN agent_runs child ON child."continuesRunId" = sc."runId"
-         AND child."userId" = $2 AND child."deletedAt" IS NULL
-       WHERE sc.depth < 32
-     ),
-     latest_per_side AS (
-       SELECT DISTINCT ON ("rootSideId") "rootSideId", "runId" AS "latestRunId"
-       FROM side_chain
-       ORDER BY "rootSideId", depth DESC, "createdAt" DESC, "runId" DESC
-     )
-     SELECT l."rootSideId"::text, l."latestRunId"::text, r.status, r."lastReply",
-            r.report->>'summary' AS summary, r.error, r."stopReason"
-     FROM latest_per_side l
-     JOIN agent_runs r ON r.id = l."latestRunId" AND r."userId" = $2`,
+       WHERE r.thread_id = root.thread_id AND r."userId" = root."userId"
+         AND r."workspaceId" IS NOT DISTINCT FROM root."workspaceId"
+         AND r."issueId" IS NOT DISTINCT FROM root."issueId"
+         AND r."deletedAt" IS NULL AND r.kind <> 'group_chat'
+       ORDER BY (r.id = root.id), r."createdAt" DESC, r.id DESC LIMIT 1
+     ) latest
+     WHERE root.id = ANY($1::uuid[]) AND root."userId" = $2 AND root."deletedAt" IS NULL`,
     [sideRunIds, ownerUserId],
   )
   const bySideId = new Map(rows.map(row => [row.rootSideId, row]))
@@ -334,6 +327,7 @@ export async function enrichSideNoteEvents<T extends { systemEvent?: SystemEvent
       systemEvent: {
         ...item.systemEvent,
         status: 'pending' as const,
+        error: undefined,
       },
     }
   })
