@@ -127,7 +127,7 @@ export async function readIssueSnapshotImpl(
   const begun = await beginOwnerListRead(userId, ['issue_list'], [{ kind: 'issue_list', id: context.workspace.id }])
   const live = { ...await ownerListRead(userId, [], Date.now(), begun), selectedWorkspaceId: context.workspace.id }
   const teams = await accessibleTeamScopes(userId, context.workspace.id)
-  const teamIds = teams.map(team => team.id).sort()
+  const teamIds = teams.map(team => team.id).sort((a, b) => a.localeCompare(b, 'en'))
   const linksQuery = workspaceDb.select({ issueId: teamIssues.issueId, teamId: teamIssues.teamId, workspaceId: teamIssues.workspaceId }).from(teamIssues)
     .where(and(eq(teamIssues.workspaceId, context.workspace.id), or(eq(teamIssues.userId, userId), teamIds.length ? inArray(teamIssues.teamId, teamIds) : undefined)))
   const membersQuery = workspaceDb.select({ userId: workspaceMembers.userId, status: workspaceMembers.status }).from(workspaceMembers)
