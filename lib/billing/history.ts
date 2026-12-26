@@ -1,6 +1,7 @@
 import 'server-only'
 import { pool } from '@/lib/db'
-import { FREE_ALLOWANCE_MICRO_USD, MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
+import { FREE_ALLOWANCE_MICRO_USD } from '@/lib/abuse/policy'
+import { MICRO_USD_PER_POINT } from './points'
 import { ensureLegacyVerification, hostedUsage } from '@/lib/abuse/runtime'
 import { requireWorkspace } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'

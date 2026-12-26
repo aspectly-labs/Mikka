@@ -776,9 +776,20 @@ test('subscriptions GET/POST enforce auth, origin, PAT fencing, strict Zod valid
   await assertValidationError(await subscriptionsRoute.POST(makeReq('/api/subscriptions', {
     method: 'POST', body: { action: 'callback', connectionId: CONN_1, state: 'too-short', callbackUrl: `http://localhost:54545/callback?code=${SYNTHETIC_SECRET}` },
   })), 'state', SYNTHETIC_SECRET)
+  await assertValidationError(await subscriptionsRoute.POST(makeReq('/api/subscriptions', {
+    method: 'POST', body: { action: 'pause', connectionId: CONN_1, paused: 'yes' },
+  })), 'paused')
+  await assertValidationError(await subscriptionsRoute.POST(makeReq('/api/subscriptions', {
+    method: 'POST', body: { action: 'reconnect', connectionId: CONN_1, revision: 2, redirect: 'https://evil.test/' },
+  })), 'redirect', 'https://evil.test/')
   await assertPayloadTooLarge(await subscriptionsRoute.POST(makeReq('/api/subscriptions', {
     method: 'POST', body: { action: 'callback', connectionId: CONN_1, state: 'a'.repeat(43), callbackUrl: 'x'.repeat(13_000) },
   })))
+  const pauseBody = JSON.stringify({ action: 'pause', connectionId: CONN_1, paused: true }).padEnd(12_000)
+  await assertPayloadTooLarge(await subscriptionsRoute.POST(makeReq('/api/subscriptions', {
+    method: 'POST', rawBody: pauseBody + ' ',
+  })))
+  assert.equal(actionCalls.length, 0)
 
   // Valid GET and POST pause preserve exact response shapes; POST accepts incoming Idempotency-Key without falsely echoing replay guarantee
   const listOk = await subscriptionsRoute.GET(makeReq(`/api/subscriptions?workspace=${WS_A}`))
@@ -793,7 +804,7 @@ test('subscriptions GET/POST enforce auth, origin, PAT fencing, strict Zod valid
   const pauseOk = await subscriptionsRoute.POST(makeReq('/api/subscriptions', {
     method: 'POST',
     headers: { [IDEMPOTENCY_KEY_HEADER]: 'idem-sub-pause-1' },
-    body: { action: 'pause', connectionId: CONN_1, paused: true },
+    rawBody: pauseBody,
   }))
   assert.equal(pauseOk.status, 200)
   assertStripeHeaders(pauseOk, undefined, null)

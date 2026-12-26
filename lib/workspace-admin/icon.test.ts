@@ -11,6 +11,8 @@ test('accepts small raster images and clears with null or empty', () => {
   assert.equal(parseWorkspaceIcon(jpeg), jpeg)
   const webp = `data:image/webp;base64,${Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP')]).toString('base64')}`
   assert.equal(parseWorkspaceIcon(webp), webp)
+  const gif = `data:image/gif;base64,${Buffer.from('GIF8').toString('base64')}`
+  assert.equal(parseWorkspaceIcon(gif), gif)
   assert.equal(parseWorkspaceIcon(null), null)
   assert.equal(parseWorkspaceIcon(''), null)
 })

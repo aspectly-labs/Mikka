@@ -1,4 +1,39 @@
 {
+  "lib/subscription-http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The subscription HTTP boundary validates actions locally before invoking the installation's configured subscription service.",
+    "test": "lib/subscription-http.test.ts",
+    "suite": "test:byos"
+  },
+  "lib/workspace-selection.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Parses an optional workspace query locally. Bot instructions retain membership and token checks when a request selects a workspace.",
+    "test": "tests/instructions-extension.db.test.ts",
+    "suite": "test:project-resources-db"
+  },
+  "lib/billing/points.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The catalog and server use the same conversion of 100 points per USD for credit balances.",
+    "test": "lib/billing/hosted-usage.test.ts",
+    "suite": "test:hosted-usage"
+  },
+  "lib/tenant-data/export-readers.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Account export pages use the installation database and verify export authorization before and after each read.",
+    "test": "lib/account/export-authorization.db.test.ts",
+    "suite": "test:account-db"
+  },
+  "lib/settings/device-repositories.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Device owners manage repository settings on the local database. Deletion refuses repositories used by unfinished runs or active thread machines.",
+    "test": "tests/settings-ws-g.db.test.ts",
+    "suite": "test:workspace-admin-db"
+  },
   "lib/billing/stripe.ts": {
     "mode": "optional-cloud",
     "environment": [
@@ -1217,6 +1252,13 @@
     "test": "lib/plugins/live-apps.test.ts",
     "suite": "test:plugins"
   },
+  "lib/artifacts/limits.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Strip legacy inline comparison markers from artifact text before storing a version.",
+    "test": "lib/artifacts/artifacts.test.ts",
+    "suite": "test:artifacts"
+  },
   "lib/artifacts/storage.ts": {
     "mode": "operator-configured",
     "environment": [
@@ -1270,19 +1312,19 @@
     "test": "lib/auth-cookies.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/intl/i18n-client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Expose the client translation hooks directly over use-intl instead of a framework package. Messages are bundled, so no installation value is read.",
-    "test": "lib/date-only.test.ts",
-    "suite": "test:issues"
-  },
   "lib/intl/i18n-server.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Translate on the server from the locale of the request in scope, falling back to the default locale when the request carries none.",
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
+  },
+  "lib/rich-text/comments-model.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Store task discussions in the Yjs threads map, preserving explicit message identifiers and assigning stable positional identifiers to new messages.",
+    "test": "lib/task-comments/document.test.ts",
+    "suite": "test:issues"
   },
   "lib/server-only.ts": {
     "mode": "built-in",
@@ -3241,13 +3283,6 @@
     "test": "lib/run-credential-source.test.ts",
     "suite": "test:subscription-usability"
   },
-  "lib/setup-checklist.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Works out the setup checklist from the installation's own data.",
-    "test": "lib/onboarding.db.test.ts",
-    "suite": "test:onboarding-db"
-  },
   "app/api/integrations/github/repositories/pulls/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4817,7 +4852,7 @@
   "lib/factory/resumed-command-observations.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Read command observations for the same task and attempt, respecting the answer time when inheriting a prior command.",
+    "behavior": "Validate the task, candidate SHA, native session and execution times once for command and question observations.",
     "test": "lib/factory/inherited-command-observations.db.test.ts",
     "suite": "test:factory-checks-db"
   },

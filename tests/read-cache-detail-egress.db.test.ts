@@ -614,9 +614,9 @@ test('detail and activity revalidate current access while returning only changed
 })
 
 test('chat readers advertise the authorized bot tenant for live delivery', { skip: !enabled }, async t => {
-  const { pool } = await import('../lib/db')
+  const { db, pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
-  const { getCoordinatorChat, syncCoordinatorChat } = await import('../app/actions/coordinator')
+  const { coordinatorHistory, pollCoordinatorChat, stopCoordinatorTurn, syncCoordinatorChat } = await import('../app/actions/coordinator')
   const { botChatTargets } = await import('../lib/live/chats')
   const owner = `chat-scope-owner-${randomUUID()}`, peer = `chat-scope-peer-${randomUUID()}`
   const home = randomUUID(), team = randomUUID(), peerHome = randomUUID()
@@ -645,7 +645,8 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
     await t.test('team full, cold and unchanged reads match the writer and never the personal home', async () => {
       const [writer] = await botChatTargets(pool, workspacePool, owner, teamBot)
       assert.deepEqual(writer.scope, { ownerId: owner, workspaceId: team })
-      const full = await read(owner, team, () => getCoordinatorChat(teamBot))
+      const full = await read(owner, team, () => pollCoordinatorChat(teamBot))
+      assert.ok('items' in full && full.items.length > 0)
       const cold = successful(await read(owner, team, () => syncCoordinatorChat(teamBot))).chat
       assert.ok(!('unchanged' in cold))
       assert.ok(cold.version)
@@ -660,7 +661,7 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
     await t.test('a personal bot retains its own authorized personal channel', async () => {
       const [writer] = await botChatTargets(pool, workspacePool, owner, personalBot)
       assert.deepEqual(writer.scope, { ownerId: owner, workspaceId: home })
-      const full = await read(owner, home, () => getCoordinatorChat(personalBot))
+      const full = await read(owner, home, () => pollCoordinatorChat(personalBot))
       const incremental = successful(await read(owner, home, () => syncCoordinatorChat(personalBot))).chat
       for (const chat of [full, incremental]) {
         assert.deepEqual({ ownerId: chat.live?.ownerId, workspaceId: chat.live?.workspaceId }, writer.scope)
@@ -672,9 +673,32 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
         const denied = await read(userId, workspaceId, () => syncCoordinatorChat(botId))
         assert.ok(denied.error)
         assert.equal('chat' in denied, false)
-        await assert.rejects(() => read(userId, workspaceId, () => getCoordinatorChat(botId)))
+        await assert.rejects(() => read(userId, workspaceId, () => pollCoordinatorChat(botId)))
       }
       assert.deepEqual(await botChatTargets(pool, workspacePool, peer, teamBot), [])
+    })
+
+    await t.test('only the owner can stop a pending turn and page through the resulting transcript', async () => {
+      const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+      const prompt = 'Review the release notes'
+      await recordPersonalSubmission(db, owner, prompt, { botId: teamBot, submissionId: randomUUID() })
+      const before = successful(await read(owner, team, () => syncCoordinatorChat(teamBot))).chat
+      assert.equal((await read(peer, team, () => stopCoordinatorTurn(teamBot))).error, 'botNotFound')
+      assert.deepEqual(await read(owner, team, () => stopCoordinatorTurn(teamBot)), { stopped: true })
+      const after = successful(await read(owner, team, () => syncCoordinatorChat(teamBot, before.version))).chat
+      assert.ok('items' in after)
+      assert.deepEqual(after.items.map(item => [item.text, !!item.stopped]), [
+        ['Committed fixture reply', false], [prompt, false], ['', true],
+      ])
+      const tail = await read(owner, team, () => coordinatorHistory(teamBot, after.items.at(-1)!.position, 2))
+      assert.deepEqual(tail.items, after.items.slice(1))
+      assert.ok(tail.historyBefore)
+      assert.equal(tail.historyBefore, after.items[1].position)
+      const through = tail.historyBefore - 1
+      await assert.rejects(() => read(peer, team, () => coordinatorHistory(teamBot, through, 2)), { code: 'botNotFound' })
+      const earlier = await read(owner, team, () => coordinatorHistory(teamBot, through, 2))
+      assert.deepEqual(earlier.items, after.items.slice(0, 1))
+      assert.equal(earlier.historyBefore, undefined)
     })
 
     await t.test('membership revocation also rejects a previously valid chat version', async () => {
@@ -684,7 +708,7 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
       const denied = await read(owner, team, () => syncCoordinatorChat(teamBot, before.version))
       assert.ok(denied.error)
       assert.equal('chat' in denied, false)
-      await assert.rejects(() => read(owner, team, () => getCoordinatorChat(teamBot)))
+      await assert.rejects(() => read(owner, team, () => pollCoordinatorChat(teamBot)))
       assert.deepEqual(await botChatTargets(pool, workspacePool, owner, teamBot), [])
     })
   } finally {

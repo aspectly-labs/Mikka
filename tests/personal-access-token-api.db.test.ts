@@ -39,7 +39,7 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
   } } } } })
   const next = await import('@/lib/server-runtime/server')
   mock.module('@/lib/server-runtime/server', { namedExports: { ...next, after: () => {} } })
-  mock.module('@/app/actions/coordinator', { namedExports: Object.fromEntries(['getCoordinatorChat', 'pollCoordinatorChat', 'coordinatorHistory', 'sendCoordinatorMessage'].map(name => [name, async () => { throw new Error('PAT must not use cookie action') }])) })
+  mock.module('@/app/actions/coordinator', { namedExports: Object.fromEntries(['pollCoordinatorChat', 'coordinatorHistory', 'sendCoordinatorMessage'].map(name => [name, async () => { throw new Error('PAT must not use cookie action') }])) })
   const store = await import('../lib/tokens/store')
   const { getApiSession } = await import('../lib/api-auth')
   const workspaceRoute = await import('../app/api/workspace/route')

@@ -536,7 +536,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       const { auth } = await import('../../auth')
       const { actAs } = await import('../../acting-user')
       const { enterprisePrincipal } = await import('../../enterprise/principal')
-      const { chatViewState } = await import('../../coordinator/store')
+      const { chatView } = await import('../../coordinator/store')
       const { pollCoordinatorChat } = await import('../../../app/actions/coordinator')
       const { ActionFailureError } = await import('../../action-error')
       const { WorkspaceError } = await import('../../workspace-error')
@@ -565,7 +565,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
           const known = initial.version
           const held = { ...initial.continuation, sourceIds: Object.keys(initial.sources), artifactIds: [] }
           const invoke = () => request(async () => name === 'chat view'
-            ? await chatViewState(member.id, 200, botId)
+            ? await chatView(member.id, 200, botId)
             : name === 'full poll' ? await pollCoordinatorChat(botId) : await pollCoordinatorChat(botId, known, held))
           const control = await invoke()
           if (name === 'unchanged poll') assert.ok('unchanged' in control && control.unchanged)

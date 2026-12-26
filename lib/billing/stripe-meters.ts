@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
+import { MICRO_USD_PER_POINT } from './points'
 import { stripeGet, stripePost, StripeRequestError, type StripeConfig } from './stripe'
 
 export type StripeBillingErrorCode =

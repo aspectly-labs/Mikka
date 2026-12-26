@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
+import { MICRO_USD_PER_POINT } from './points'
 import { StripeRequestError, type StripeConfig } from './stripe'
 import {
   createStripeCreditGrant,

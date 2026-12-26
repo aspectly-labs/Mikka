@@ -12,7 +12,7 @@ import { botRoute } from '@/lib/bot-route'
 import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeError, routeJson } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { withTaskWorkspace } from '@/lib/task-workspace'
-import { selectedWorkspaceId } from '@/lib/workspace-selection'
+import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 const patchSchema = z.object({
   name: z.string().trim().min(1).max(BOT_NAME_MAX).optional(),
@@ -36,19 +36,6 @@ const patchSchema = z.object({
 type BotPatchBody = z.infer<typeof patchSchema>
 
 const botNotFoundOnWorkspaceError = () => routeJson({ error: 'botNotFound' }, 404)
-
-function extractWorkspaceId({ request }: { request: Request }): string | undefined {
-  const all = new URL(request.url).searchParams.getAll('workspaceId')
-  if (all.length !== 1) return undefined
-  return selectedWorkspaceId(all[0]) ?? undefined
-}
-
-function validWorkspaceIdQuery(request: Request): boolean {
-  const all = new URL(request.url).searchParams.getAll('workspaceId')
-  if (all.length === 0) return true
-  if (all.length > 1) return false
-  return selectedWorkspaceId(all[0]) !== null
-}
 
 /** The owner's Bot: its look and Captain settings (GET), or a change to them (PATCH). */
 function handle(request: Request, params: { botId: string }, parsedPatch?: BotPatchBody) {
@@ -81,11 +68,11 @@ export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
     auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
-    workspaceId: extractWorkspaceId,
+    workspaceId: workspaceIdQuery,
     onWorkspaceError: botNotFoundOnWorkspaceError,
   },
   ({ request, params, requestId }) => {
-    if (!validWorkspaceIdQuery(request)) {
+    if (workspaceIdQuery({ request }) === null) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
     return handle(request, params)
@@ -97,7 +84,7 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unk
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    workspaceId: extractWorkspaceId,
+    workspaceId: workspaceIdQuery,
     onWorkspaceError: botNotFoundOnWorkspaceError,
     freshSession: true,
     write: true,
@@ -106,7 +93,7 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unk
     bodySchema: patchSchema,
   },
   ({ request, params, requestId, body }) => {
-    if (!validWorkspaceIdQuery(request)) {
+    if (workspaceIdQuery({ request }) === null) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
     return handle(request, params, body)

@@ -1,7 +1,7 @@
 import { constants } from 'node:fs'
 import { mkdir, lstat, mkdtemp, open, readFile, realpath, rm, unlink, writeFile, type FileHandle } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execa } from 'execa'
 import {
@@ -21,7 +21,7 @@ import {
 import { remoteKey } from '@mikka/protocol/repository'
 import { buildChildEnv } from '../env'
 import type { JournalEntry } from '../runs/journal'
-import { gitFor, missing, readWorkspaceRevertPreview, statFence } from './diff'
+import { type gitFor, guardedGit, missing, openPinnedRoot, readWorkspaceRevertPreview, statFence } from './diff'
 import { mountId, safeFile, type WorkspaceRoot } from './files'
 import { gitLogArgs, gitText, historyCursor, parseGitLog, parseHistoryCursor, parsePorcelainV2 } from './git-parse'
 
@@ -51,29 +51,6 @@ function failure(command: WorkspaceReadCommand, cause: unknown): WorkspaceReadRe
   return { result: { ok: false, code: Date.parse(command.expiresAt) <= Date.now() ? 'workspace_request_expired'
     : cause instanceof CodingWorkspaceError ? cause.code : 'workspace_checkout_unavailable' }, files: [] }
 }
-
-/** Same journal, token, checkout and remote contract as Files/Diff. */
-async function openPinnedRoot(command: WorkspaceReadCommand, entry: JournalEntry | undefined) {
-  const parsed = workspaceReadCommand.safeParse(command)
-  if (!parsed.success) throw new CodingWorkspaceError('workspace_invalid_request', { cause: parsed.error })
-  const { identity, expiresAt } = parsed.data
-  const remaining = Date.parse(expiresAt) - Date.now()
-  if (remaining <= 0) throw new CodingWorkspaceError('workspace_request_expired')
-  if (!entry?.worktree || entry.assignment.runId !== identity.runId || entry.assignment.repoId !== identity.repoId
-    || entry.assignment.deviceId !== identity.deviceId
-    || remoteKey(entry.assignment.remoteUrl ?? entry.assignment.expectedRepoRemote ?? '') !== identity.repositoryKey)
-    throw unavailable()
-  if (process.platform !== 'linux') throw new CodingWorkspaceError('workspace_unsupported')
-  const path = resolve(entry.worktree)
-  if (await realpath(path) !== path) throw unavailable()
-  const directory = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-  try {
-    const root: WorkspaceRoot = { path, handle: directory, device: (await directory.stat({ bigint: true })).dev,
-      mountId: await mountId(directory), gitPath: `/proc/self/fd/${directory.fd}` }
-    return { parsed: parsed.data, root, directory, remaining }
-  } catch (error) { await directory.close(); throw error }
-}
-const closeRoot = (directory: FileHandle | undefined) => directory ? directory.close() : Promise.resolve()
 
 async function headSha(git: Git) {
   const value = (await git(['rev-parse', '--verify', 'HEAD'])).toString().trim()
@@ -237,44 +214,37 @@ async function observeStatus(git: Git, root: WorkspaceRoot, identity: WorkspaceR
     branch, entries: observed, truncated })
 }
 
-async function guardedGit(repoPath: string, opened: Awaited<ReturnType<typeof openPinnedRoot>>, signal: AbortSignal) {
-  const git = await gitFor(repoPath, opened.root, signal)
-  if (remoteKey((await git(['config', '--get', 'remote.origin.url'])).toString().trim()) !== opened.parsed.identity.repositoryKey)
-    throw unavailable()
-  return git
-}
-
 async function readGitStatus(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
   let directory: FileHandle | undefined
   try {
     const opened = await openPinnedRoot(command, entry); directory = opened.directory
-    if (opened.parsed.request.kind !== 'git_status') throw new CodingWorkspaceError('workspace_invalid_request')
-    const signal = AbortSignal.timeout(opened.remaining), git = await guardedGit(repoPath, opened, signal)
-    const status = await observeStatus(git, opened.root, opened.parsed.identity, entry?.baseCommit ?? null, signal)
+    if (command.request.kind !== 'git_status') throw new CodingWorkspaceError('workspace_invalid_request')
+    const { signal, git } = await guardedGit(repoPath, opened)
+    const status = await observeStatus(git, opened.root, command.identity, entry?.baseCommit ?? null, signal)
     if ((await headSha(git)) !== status.commitSha || await realpath(opened.root.gitPath) !== opened.root.path) throw conflict()
     return { result: status, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await closeRoot(directory) }
+  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
 }
 
 async function readGitHistory(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
   let directory: FileHandle | undefined
   try {
     const opened = await openPinnedRoot(command, entry); directory = opened.directory
-    const request = opened.parsed.request
+    const request = command.request
     if (request.kind !== 'git_history') throw new CodingWorkspaceError('workspace_invalid_request')
-    const signal = AbortSignal.timeout(opened.remaining), git = await guardedGit(repoPath, opened, signal)
-    const status = await observeStatus(git, opened.root, opened.parsed.identity, entry?.baseCommit ?? null, signal)
+    const { signal, git } = await guardedGit(repoPath, opened)
+    const status = await observeStatus(git, opened.root, command.identity, entry?.baseCommit ?? null, signal)
     const offset = parseHistoryCursor(request.cursor, status.commitSha)
     if (offset === null) throw conflict()
     const raw = await git(gitLogArgs(Math.min(request.limit, WORKSPACE_GIT_MAX_COMMITS) + 1, offset), STATUS_BYTES)
     const commits = parseGitLog(raw.toString('utf8'), { headSha: status.commitSha, baseSha: entry?.baseCommit ?? null })
-    const history: GitHistory = gitHistorySchema.parse({ ok: true, identity: opened.parsed.identity, kind: 'git_history',
+    const history: GitHistory = gitHistorySchema.parse({ ok: true, identity: command.identity, kind: 'git_history',
       observedAt: new Date().toISOString(), availability: 'online', revision: status.revision, commitSha: status.commitSha,
       workingTreeVersion: status.workingTreeVersion, branch: status.branch, commits: commits.slice(0, request.limit),
       nextCursor: commits.length > request.limit ? historyCursor(status.commitSha, offset + request.limit) : null })
     if ((await headSha(git)) !== status.commitSha || await realpath(opened.root.gitPath) !== opened.root.path) throw conflict()
     return { result: history, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await closeRoot(directory) }
+  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
 }
 
 function fenceOf(path: string, headSha: string, observed: ObservedFile): GitWorkingFence {
@@ -293,9 +263,9 @@ async function readWorkspaceRevertApply(command: WorkspaceReadCommand, entry: Jo
   let directory: FileHandle | undefined
   try {
     const opened = await openPinnedRoot(command, entry); directory = opened.directory
-    const request = opened.parsed.request
+    const request = command.request
     if (request.kind !== 'git_revert_apply') throw new CodingWorkspaceError('workspace_invalid_request')
-    const signal = AbortSignal.timeout(opened.remaining), git = await guardedGit(repoPath, opened, signal)
+    const { signal, git } = await guardedGit(repoPath, opened)
     const head = await headSha(git)
     if (head !== request.expected.headSha) throw conflict()
     const observed = await observePath(opened.root, request.file.path)
@@ -307,7 +277,7 @@ async function readWorkspaceRevertApply(command: WorkspaceReadCommand, entry: Jo
     // success, not a second write and not a data-loss overwrite.
     if (observed.exists === request.after.exists && observed.contentSha256 === request.after.contentSha256
       && (!observed.exists || observed.mode === request.after.mode)) {
-      const result = workspaceGitRevertApplyResult.parse({ ok: true, identity: opened.parsed.identity, kind: 'git_revert_applied',
+      const result = workspaceGitRevertApplyResult.parse({ ok: true, identity: command.identity, kind: 'git_revert_applied',
         observedAt: new Date().toISOString(), availability: 'online',
         operationId: request.operationId, previewVersion: request.previewVersion, appliedAt: new Date().toISOString(), headSha: head,
         after: fenceOf(request.file.path, head, observed), idempotent: true })
@@ -330,7 +300,7 @@ async function readWorkspaceRevertApply(command: WorkspaceReadCommand, entry: Jo
     if (after.exists !== request.after.exists || after.contentSha256 !== request.after.contentSha256
       || (after.exists && after.mode !== request.after.mode)) throw conflict()
     if ((await headSha(git)) !== head) throw conflict()
-    const result = workspaceGitRevertApplyResult.parse({ ok: true, identity: opened.parsed.identity, kind: 'git_revert_applied',
+    const result = workspaceGitRevertApplyResult.parse({ ok: true, identity: command.identity, kind: 'git_revert_applied',
       observedAt: new Date().toISOString(), availability: 'online',
       operationId: request.operationId, previewVersion: request.previewVersion, appliedAt: new Date().toISOString(), headSha: head,
       after: fenceOf(request.file.path, head, after), idempotent: false })
@@ -338,16 +308,16 @@ async function readWorkspaceRevertApply(command: WorkspaceReadCommand, entry: Jo
       base64: observed.bytes?.toString('base64') ?? '', sha256: observed.contentSha256 ?? digest(''),
       after: { exists: after.exists, contentSha256: after.contentSha256 } }
     return { result, files: [], ...(observed.exists && !observed.bytes ? {} : { gitUndo: { files: [undo] } }) }
-  } catch (cause) { return failure(command, cause) } finally { await closeRoot(directory) }
+  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
 }
 
 async function readWorkspaceUndo(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
   let directory: FileHandle | undefined
   try {
     const opened = await openPinnedRoot(command, entry); directory = opened.directory
-    const request = opened.parsed.request
+    const request = command.request
     if (request.kind !== 'git_undo') throw new CodingWorkspaceError('workspace_invalid_request')
-    const signal = AbortSignal.timeout(opened.remaining), git = await guardedGit(repoPath, opened, signal)
+    const { signal, git } = await guardedGit(repoPath, opened)
     const head = await headSha(git)
     if (head !== request.expected.headSha) throw conflict()
     const planned: { file: typeof request.files.files[number]; observed: ObservedFile; bytes: Buffer | null; done: boolean }[] = []
@@ -374,13 +344,13 @@ async function readWorkspaceUndo(command: WorkspaceReadCommand, entry: JournalEn
       if (after.exists !== file.existed || (bytes && after.contentSha256 !== file.sha256)) throw conflict()
     }
     if ((await headSha(git)) !== head) throw conflict()
-    const result: WorkspaceGitUndoResult = workspaceGitUndoResult.parse({ ok: true, identity: opened.parsed.identity,
+    const result: WorkspaceGitUndoResult = workspaceGitUndoResult.parse({ ok: true, identity: command.identity,
       kind: 'git_undone', operationId: request.operationId, undoOf: request.undoOf, observedAt: new Date().toISOString(),
       availability: 'online', appliedAt: new Date().toISOString(), headSha: head,
       files: planned.map(({ file }) => ({ path: file.path, action: file.existed ? 'restored' as const : 'deleted' as const,
         contentSha256: file.existed ? file.sha256 : null })) })
     return { result, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await closeRoot(directory) }
+  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
 }
 
 type PlanFile = WorkspaceGitCheckpointPreviewResult['files'][number]
@@ -491,32 +461,32 @@ async function checkpointFacts(command: WorkspaceReadCommand, entry: JournalEntr
   kind: 'git_checkpoint_preview' | 'git_checkpoint_restore') {
   const opened = await openPinnedRoot(command, entry)
   try {
-    const request = opened.parsed.request
+    const request = command.request
     if (request.kind !== kind) throw new CodingWorkspaceError('workspace_invalid_request')
-    const signal = AbortSignal.timeout(opened.remaining), git = await guardedGit(repoPath, opened, signal)
+    const { signal, git } = await guardedGit(repoPath, opened)
     const patch = Buffer.from(request.patchBase64, 'base64')
     if (patch.toString('base64') !== request.patchBase64 || digest(patch) !== request.patchSha256) throw conflict()
     // The server observed HEAD/working tree immediately before this request.
     // A change between that observation and the device dry run is a conflict.
-    const current = await observeStatus(git, opened.root, opened.parsed.identity, entry?.baseCommit ?? null, signal)
+    const current = await observeStatus(git, opened.root, command.identity, entry?.baseCommit ?? null, signal)
     if (current.commitSha !== request.expected.headSha || current.workingTreeVersion !== request.expected.workingTreeVersion) throw conflict()
-    const plan = await dryRunCheckpoint(git, opened.root, opened.parsed.identity, entry?.baseCommit ?? null,
+    const plan = await dryRunCheckpoint(git, opened.root, command.identity, entry?.baseCommit ?? null,
       request.revision.baseSha, patch, signal)
     return { opened, git, signal, request, plan, version: checkpointVersion(request, plan) }
-  } catch (error) { await closeRoot(opened.directory); throw error }
+  } catch (error) { await opened.directory.close(); throw error }
 }
 
 async function readCheckpointPreview(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
   let directory: FileHandle | undefined
   try {
     const facts = await checkpointFacts(command, entry, repoPath, 'git_checkpoint_preview'); directory = facts.opened.directory
-    const result = workspaceGitCheckpointPreviewResult.parse({ ok: true, identity: facts.opened.parsed.identity,
+    const result = workspaceGitCheckpointPreviewResult.parse({ ok: true, identity: command.identity,
       kind: 'git_checkpoint_preview', operationId: facts.request.operationId, observedAt: new Date().toISOString(), availability: 'online',
       revision: facts.request.revision, headSha: facts.plan.headSha, workingTreeVersion: facts.plan.workingTreeVersion,
       previewVersion: facts.version, clean: facts.plan.conflicts.length === 0 && facts.plan.files.every(file => !file.conflicts),
       files: facts.plan.files, conflicts: facts.plan.conflicts })
     return { result, files: [] }
-  } catch (cause) { return failure(command, cause) } finally { await closeRoot(directory) }
+  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
 }
 
 async function readCheckpointRestore(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
@@ -573,19 +543,19 @@ async function readCheckpointRestore(command: WorkspaceReadCommand, entry: Journ
           after: { exists: after.exists, contentSha256: after.contentSha256 } })
       }
     }
-    const status = await observeStatus(facts.git, facts.opened.root, facts.opened.parsed.identity, entry?.baseCommit ?? null, facts.signal)
+    const status = await observeStatus(facts.git, facts.opened.root, command.identity, entry?.baseCommit ?? null, facts.signal)
     if (status.commitSha !== facts.plan.headSha) throw conflict()
     const totalUndo = undoFiles.reduce((bytes, file) => bytes + file.base64.length / 4 * 3 -
       (file.base64.endsWith('==') ? 2 : file.base64.endsWith('=') ? 1 : 0), 0)
     const undo = undoPossible && undoFiles.length > 0 && undoFiles.length <= WORKSPACE_GIT_MAX_UNDO_FILES && totalUndo <= WORKSPACE_GIT_MAX_UNDO_BYTES
       ? { files: undoFiles } : undefined
-    const result = workspaceGitCheckpointRestoreResult.parse({ ok: true, identity: facts.opened.parsed.identity,
+    const result = workspaceGitCheckpointRestoreResult.parse({ ok: true, identity: command.identity,
       kind: 'git_checkpoint_restored', operationId: request.operationId, previewVersion: request.previewVersion,
       observedAt: new Date().toISOString(), availability: 'online', appliedAt: new Date().toISOString(),
       headSha: facts.plan.headSha, workingTreeVersion: status.workingTreeVersion, checkpointId: request.checkpointId,
       files: facts.plan.files, idempotent: false })
     return { result, files: [], ...(undo ? { gitUndo: undo } : {}) }
-  } catch (cause) { return failure(command, cause) } finally { await closeRoot(directory) }
+  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
 }
 
 function fileResult(identity: WorkspaceReadCommand['identity'], kind: 'file_saved' | 'file_renamed' | 'file_deleted',
@@ -612,10 +582,10 @@ async function readWorkspaceFileWrite(command: WorkspaceReadCommand, entry: Jour
   let directory: FileHandle | undefined
   try {
     const opened = await openPinnedRoot(command, entry); directory = opened.directory
-    const request = opened.parsed.request
+    const request = command.request
     if (request.kind !== 'file_save' && request.kind !== 'file_rename' && request.kind !== 'file_delete')
       throw new CodingWorkspaceError('workspace_invalid_request')
-    const signal = AbortSignal.timeout(opened.remaining), git = await guardedGit(repoPath, opened, signal)
+    const { signal, git } = await guardedGit(repoPath, opened)
     const head = await headSha(git)
     const observed = await observePath(opened.root, request.path, WORKSPACE_MAX_FILE_BYTES)
     if (observed.unsafe) throw new CodingWorkspaceError('workspace_path_unavailable')
@@ -642,7 +612,7 @@ async function readWorkspaceFileWrite(command: WorkspaceReadCommand, entry: Jour
         base64: observed.bytes?.toString('base64') ?? '', sha256: observed.contentSha256 ?? digest(''),
         after: { exists: true, contentSha256: afterSha } }]
       if ((await headSha(git)) !== head) throw conflict()
-      const result = fileResult(opened.parsed.identity, kind, request.operationId, head, request.path, null, after, applied.idempotent)
+      const result = fileResult(command.identity, kind, request.operationId, head, request.path, null, after, applied.idempotent)
       // A replayed write keeps the first execution's Undo capture: rebuilding
       // it now would store the already-written bytes as the "before" state.
       return { result, files: [], ...(!applied.idempotent && !(observed.exists && !observed.bytes) ? { gitUndo: { files: applied.undo } } : {}) }
@@ -668,7 +638,7 @@ async function readWorkspaceFileWrite(command: WorkspaceReadCommand, entry: Jour
         { path: request.path, existed: true, mode: observed.mode, base64: observed.bytes?.toString('base64') ?? '',
           sha256: observed.contentSha256 ?? digest(''), after: { exists: false, contentSha256: null } }]
       if ((await headSha(git)) !== head) throw conflict()
-      const result = fileResult(opened.parsed.identity, kind, request.operationId, head, request.path, request.newPath, after, applied.idempotent)
+      const result = fileResult(command.identity, kind, request.operationId, head, request.path, request.newPath, after, applied.idempotent)
       return { result, files: [], ...(applied.idempotent ? {} : { gitUndo: { files: applied.undo } }) }
     }
     // file_delete
@@ -683,9 +653,9 @@ async function readWorkspaceFileWrite(command: WorkspaceReadCommand, entry: Jour
       base64: observed.bytes?.toString('base64') ?? '', sha256: observed.contentSha256 ?? digest(''),
       after: { exists: false, contentSha256: null } }]
     if ((await headSha(git)) !== head) throw conflict()
-    const result = fileResult(opened.parsed.identity, kind, request.operationId, head, request.path, null, after, applied.idempotent)
+    const result = fileResult(command.identity, kind, request.operationId, head, request.path, null, after, applied.idempotent)
     return { result, files: [], ...(!applied.idempotent && observed.bytes ? { gitUndo: { files: applied.undo } } : {}) }
-  } catch (cause) { return failure(command, cause) } finally { await closeRoot(directory) }
+  } catch (cause) { return failure(command, cause) } finally { await directory?.close() }
 }
 
 /** One receipt entry point for every Git command on the device. Read kinds
@@ -695,14 +665,14 @@ export async function handleWorkspaceGitRequest(command: WorkspaceReadCommand, e
   const parsed = workspaceReadCommand.safeParse(command)
   if (!parsed.success) return { result: { ok: false, code: 'workspace_invalid_request' }, files: [] }
   switch (parsed.data.request.kind) {
-    case 'git_status': return readGitStatus(command, entry, repoPath)
-    case 'git_history': return readGitHistory(command, entry, repoPath)
-    case 'git_revert_preview': return readWorkspaceRevertPreview(command, entry, repoPath)
-    case 'git_revert_apply': return readWorkspaceRevertApply(command, entry, repoPath)
-    case 'git_undo': return readWorkspaceUndo(command, entry, repoPath)
-    case 'git_checkpoint_preview': return readCheckpointPreview(command, entry, repoPath)
-    case 'git_checkpoint_restore': return readCheckpointRestore(command, entry, repoPath)
-    case 'file_save': case 'file_rename': case 'file_delete': return readWorkspaceFileWrite(command, entry, repoPath)
+    case 'git_status': return readGitStatus(parsed.data, entry, repoPath)
+    case 'git_history': return readGitHistory(parsed.data, entry, repoPath)
+    case 'git_revert_preview': return readWorkspaceRevertPreview(parsed.data, entry, repoPath)
+    case 'git_revert_apply': return readWorkspaceRevertApply(parsed.data, entry, repoPath)
+    case 'git_undo': return readWorkspaceUndo(parsed.data, entry, repoPath)
+    case 'git_checkpoint_preview': return readCheckpointPreview(parsed.data, entry, repoPath)
+    case 'git_checkpoint_restore': return readCheckpointRestore(parsed.data, entry, repoPath)
+    case 'file_save': case 'file_rename': case 'file_delete': return readWorkspaceFileWrite(parsed.data, entry, repoPath)
     default: return { result: { ok: false, code: 'workspace_invalid_request' }, files: [] }
   }
 }
