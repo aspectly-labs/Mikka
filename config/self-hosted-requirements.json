@@ -1,4 +1,11 @@
 {
+  "lib/subscription-http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The subscription HTTP boundary validates actions locally before invoking the installation's configured subscription service.",
+    "test": "lib/subscription-http.test.ts",
+    "suite": "test:byos"
+  },
   "lib/workspace-selection.ts": {
     "mode": "built-in",
     "environment": [],
