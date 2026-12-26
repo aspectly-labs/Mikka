@@ -4,7 +4,7 @@ import { clearChatDrafts } from '../chat-drafts'
 import { clearPersistentReadCaches } from '../swr/persistent-cache'
 import { canonicalWebServer } from './policy'
 import { WebConnectionError, WebServerDirectory } from './client'
-import { installWebSelection, selectedLiveURLAllowed, selectedWebServer } from './selection'
+import { selectedLiveURLAllowed } from './selection'
 import { clearWebServerAssets, openConnectedAsset, readConnectedFrame } from './assets'
 
 const installed = Symbol.for('mikka.web.server-transport')
@@ -27,7 +27,6 @@ export function installWebServerTransport(target: Window) {
       await clearPersistentReadCaches()
     },
   })
-  installWebSelection(directory.getSnapshot)
   // Keep the response ownership check callable. Only publish the directory's
   // public projections and actions, never the directory or pending handoffs.
   state[installed] = Object.assign(directory.isCurrentResponse.bind(directory), {
@@ -41,7 +40,10 @@ export function installWebServerTransport(target: Window) {
     disconnectServer: directory.disconnectServer.bind(directory),
     signInToServer: signInToServer.bind(null, target, directory),
     signOut: directory.signOut.bind(directory),
-    liveAllowed: (url: string) => selectedLiveURLAllowed(url, selectedWebServer()),
+    liveAllowed(url: string) {
+      const { account, expiredServer } = directory.getSnapshot()
+      return selectedLiveURLAllowed(url, account?.server ?? expiredServer)
+    },
   })
   target.fetch = directory.fetch
 }

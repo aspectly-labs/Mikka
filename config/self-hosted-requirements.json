@@ -2315,13 +2315,6 @@
     "test": "lib/legacy-chat-content.test.ts",
     "suite": "test:agent"
   },
-  "lib/platform/public-origin.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Links and daemon commands follow the selected installation's HTTP origin and base path. Unsafe backend addresses and out-of-scope service paths are rejected.",
-    "test": "lib/platform/public-origin.test.ts",
-    "suite": "test:platform"
-  },
   "lib/preferences.ts": {
     "mode": "built-in",
     "environment": [],
@@ -3541,13 +3534,6 @@
     "behavior": "Validates and folds a pull request’s changed-file pages into one bounded summary. Text only: no provider call, no credential and no filesystem access.",
     "test": "lib/pull-request-diff.test.ts",
     "suite": "test:github-pulls"
-  },
-  "lib/state-mark.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The one mark registry: a status, priority, thread group or run indicator in, the shape and tone every surface draws out. Pure data, no installation dependency.",
-    "test": "lib/state-mark.test.ts",
-    "suite": "test:lib-units"
   },
   "drizzle/20261120045013_pull_pins_and_saved_views.sql": {
     "mode": "built-in",

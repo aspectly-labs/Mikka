@@ -413,6 +413,8 @@ test('the installed browser transport selects public identities and signs out on
   target.open = () => null
   await assert.rejects(transport.signInToServer('https://b.test/mikka'), /web_connection_popup_blocked/)
   assert.equal(transport.getSnapshot().account.user.id, 'b')
+  // Installing a second, signed-out window must not change this window's live origin.
+  installWebServerTransport({ location: f.directory.app, fetch: f.fetch } as unknown as Window)
   const live = 'wss://b.test/mikka/v1/live/id/socket'
   const gateway = 'wss://official-gateway.test/live/socket'
   assert.equal(transport.liveAllowed(live), true)
