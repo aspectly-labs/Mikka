@@ -204,19 +204,16 @@ export async function activeThreadsOnOwnedDevice(database: ThreadQueryable, read
   })
 }
 
-export async function effectiveStandaloneOrganization(database: ThreadQueryable, owner: string, workspace: string, id: string) {
+export async function effectiveConversationOrganization(
+  database: ThreadQueryable, owner: string, workspace: string, kind: Row['kind'], id: string,
+) {
   requireTaskWorkspaceLease(owner, workspace)
-  const result = await database.query(conversationQuery() + ' SELECT archived,pinned FROM named_chats WHERE id=$' + (facts.params.length+4),
-    [...facts.params,owner,workspace,RUN_CHAIN_MAX_DEPTH,id])
-  const row=result.rows[0]
-  return row ? { archived:Boolean(row.archived), pinned:Boolean(row.pinned) } : null
-}
-
-export async function effectiveConversationArchive(database: ThreadQueryable, userId: string, workspaceId: string, rootId: string) {
-  requireTaskWorkspaceLease(userId, workspaceId)
-  const result = await database.query(conversationQuery() + ' SELECT archived FROM visible WHERE id=$' + (facts.params.length+4),
-    [...facts.params,userId,workspaceId,RUN_CHAIN_MAX_DEPTH,rootId])
-  return result.rows[0] ? Boolean(result.rows[0].archived) : null
+  const source = kind === 'run' ? 'visible' : 'named_chats'
+  const { rows: [row] } = await database.query(
+    conversationQuery() + ` SELECT archived,pinned FROM ${source} WHERE id=$${facts.params.length + 4}`,
+    [...facts.params, owner, workspace, RUN_CHAIN_MAX_DEPTH, id],
+  )
+  return row ? { archived: Boolean(row.archived), pinned: Boolean(row.pinned) } : null
 }
 
 type ThreadTitleRow = Pick<Row, 'title' | 'asked' | 'taskTitle' | 'agentName'>
