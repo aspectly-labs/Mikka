@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2359,
-    "totalProductionLines": 218428
+    "filesScanned": 2355,
+    "totalProductionLines": 217513
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -351,10 +351,8 @@
     "lib/cloud-computer/thread-terminal.ts": 1,
     "lib/cloud-computer/thread-worker-logs.ts": 2,
     "lib/coordinator/decide.ts": 1,
-    "lib/coordinator/decision-failure.ts": 1,
     "lib/coordinator/execution-context.ts": 1,
     "lib/coordinator/github-context.ts": 2,
-    "lib/coordinator/group-factory.ts": 1,
     "lib/coordinator/group-turn-rounds.ts": 1,
     "lib/coordinator/group-turns.ts": 4,
     "lib/coordinator/message-safety.ts": 2,
@@ -363,8 +361,7 @@
     "lib/coordinator/tool-activity.ts": 1,
     "lib/coordinator/tool-boundary-timing.ts": 1,
     "lib/coordinator/tool-detail.ts": 2,
-    "lib/coordinator/wake-after-commit.ts": 2,
-    "lib/coordinator/wake.ts": 1,
+    "lib/coordinator/wake-after-commit.ts": 1,
     "lib/desktop-rpc/bootstrap.ts": 1,
     "lib/desktop-rpc/handler.ts": 1,
     "lib/desktop-rpc/output-schemas-thread.ts": 1,
