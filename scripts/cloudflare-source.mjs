@@ -37,7 +37,7 @@ export const frontendRepository = 'aspectly-labs/Mikka-frontend'
 export const frontendRemote = 'https://github.com/' + frontendRepository + '.git'
 
 export function privateMikkaRepository(name, env = process.env) {
-  const owner = (name === 'mikka-hosted-ui' && env.MIKKA_HOSTED_UI_GITHUB_OWNER) || env.MIKKA_PRIVATE_GITHUB_OWNER || 'alexj11324'
-  if (!owners.has(owner) || !['mikka-cloud', 'mikka-hosted-ui'].includes(name)) throw new Error('CI_PRIVATE_REPOSITORY_OWNER_REQUIRED')
+  const owner = env.MIKKA_PRIVATE_GITHUB_OWNER || 'alexj11324'
+  if (!owners.has(owner) || name !== 'mikka-cloud') throw new Error('CI_PRIVATE_REPOSITORY_OWNER_REQUIRED')
   return owner + '/' + name
 }
