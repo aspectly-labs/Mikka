@@ -90,6 +90,36 @@ async function serviceOrganizationAllowed(tx: PoolClient, organizationId: string
   }, { kind: 'service' })
 }
 
+function serviceBearer(header: string | null) {
+  const credentials = /^Bearer +(\S+)$/i.exec(header ?? '')?.[1]
+  const bearer = /^mksvc_(org_)?[A-Za-z0-9_-]{43}$/.exec(credentials ?? '')
+  return bearer && { hash: digest(bearer[0]), organizationBound: Boolean(bearer[1]) }
+}
+
+// Both callers keep the Workspace locks through their APP policy and resource reads.
+async function lockServiceIdentity(workspace: WorkspaceTransaction, { hash, organizationBound }: { hash: string; organizationBound: boolean }) {
+  const { rows: [candidate] } = await workspace.execute<{ id: string; workspaceId: string }>(sql`SELECT id,"workspaceId" FROM mikka_workspace_service_identities
+    WHERE "credentialHash"=${hash}`)
+  if (!candidate) return null
+  const { workspaceId, id } = candidate
+  const { rows: [tenant] } = await workspace.execute(sql`SELECT id FROM mikka_workspaces WHERE id=${workspaceId}::uuid AND kind='team' FOR SHARE`)
+  if (!tenant) return null
+  const { rows: [valid] } = await workspace.execute(sql`SELECT id FROM mikka_workspace_service_identities WHERE id=${id}::uuid
+    AND "workspaceId"=${workspaceId}::uuid AND "credentialHash"=${hash} AND enabled
+    AND ("credentialExpiresAt" IS NULL OR "credentialExpiresAt">clock_timestamp()) FOR SHARE`)
+  if (!valid) return null
+  const link = await organizationLink(workspace, workspaceId)
+  if (link?.archived) return null
+  if (organizationBound) {
+    if (!link) return null
+    const binding = await workspace.execute(sql`SELECT 1 FROM mikka_service_key_organization_bindings
+      WHERE "identityId"=${id}::uuid AND "workspaceId"=${workspaceId}::uuid
+        AND "organizationId"=${link.organizationId}::uuid AND "credentialHash"=${hash} FOR SHARE`)
+    if (!binding.rowCount) return null
+  }
+  return { workspaceId, id, link }
+}
+
 /**
  * Authenticate an `mksvc_` bearer as its service identity for the `/api/v1`
  * interop routes (decision 2026-11-19-2200). Same checks as the Project read:
@@ -99,35 +129,15 @@ async function serviceOrganizationAllowed(tx: PoolClient, organizationId: string
  * that service's explicit grant.
  */
 export async function authenticateServiceCredential(header: string | null): Promise<{ workspaceId: string; serviceIdentityId: string } | null> {
-  const credentials = /^Bearer +(\S+)$/i.exec(header ?? '')?.[1]
-  const bearer = /^mksvc_(org_)?[A-Za-z0-9_-]{43}$/.exec(credentials ?? '')
+  const bearer = serviceBearer(header)
   if (!bearer) return null
-  const [token, organizationBound] = bearer
-  const hash = digest(token)
-  const identity = await workspaceDb.transaction(async workspace => {
-    const { rows: [candidate] } = await workspace.execute<{ id: string; workspaceId: string }>(sql`SELECT id,"workspaceId" FROM mikka_workspace_service_identities
-      WHERE "credentialHash"=${hash}`)
-    if (!candidate) return null
-    const { workspaceId, id } = candidate
-    const { rows: [tenant] } = await workspace.execute(sql`SELECT id FROM mikka_workspaces WHERE id=${workspaceId}::uuid AND kind='team' FOR SHARE`)
-    if (!tenant) return null
-    const { rows: [valid] } = await workspace.execute(sql`SELECT id FROM mikka_workspace_service_identities WHERE id=${id}::uuid
-      AND "workspaceId"=${workspaceId}::uuid AND "credentialHash"=${hash} AND enabled
-      AND ("credentialExpiresAt" IS NULL OR "credentialExpiresAt">clock_timestamp()) FOR SHARE`)
-    if (!valid) return null
-    const link = await organizationLink(workspace, workspaceId)
-    if (link?.archived) return null
-    if (organizationBound) {
-      if (!link) return null
-      const binding = await workspace.execute(sql`SELECT 1 FROM mikka_service_key_organization_bindings
-        WHERE "identityId"=${id}::uuid AND "workspaceId"=${workspaceId}::uuid
-          AND "organizationId"=${link.organizationId}::uuid AND "credentialHash"=${hash} FOR SHARE`)
-      if (!binding.rowCount) return null
-    }
+  return workspaceDb.transaction(async workspace => {
+    const identity = await lockServiceIdentity(workspace, bearer)
+    if (!identity) return null
+    const { workspaceId, id, link } = identity
     if (link && !await writeTransaction(pool, app => serviceOrganizationAllowed(app, link.organizationId))) return null
     return { workspaceId, serviceIdentityId: id }
   })
-  return identity
 }
 
 /** The bearer proves only this nonhuman principal. The existing SQL ACL checks its
@@ -135,34 +145,14 @@ export async function authenticateServiceCredential(header: string | null): Prom
 type ProjectRead = { after: string | null } | { projectId: string }
 
 export async function readServiceCredentialProjects(header: string | null, read: ProjectRead) {
-  const credentials = /^Bearer +(\S+)$/i.exec(header ?? '')?.[1]
-  const bearer = /^mksvc_(org_)?[A-Za-z0-9_-]{43}$/.exec(credentials ?? '')
+  const bearer = serviceBearer(header)
   if (!bearer) return null
-  const [token, organizationBound] = bearer
   const cursor = 'after' in read ? z.uuid().nullable().parse(read.after) : null
   const projectId = 'projectId' in read ? z.uuid().parse(read.projectId) : null
-  const hash = digest(token)
   return workspaceDb.transaction(async workspace => {
-    const { rows: [candidate] } = await workspace.execute<{ id: string; workspaceId: string }>(sql`SELECT id,"workspaceId" FROM mikka_workspace_service_identities
-      WHERE "credentialHash"=${hash}`)
-    if (!candidate) return null
-    // Follow the existing Workspace-before-APP lock order throughout the read.
-    const { workspaceId, id } = candidate
-    const { rows: [tenant] } = await workspace.execute(sql`SELECT id FROM mikka_workspaces WHERE id=${workspaceId}::uuid AND kind='team' FOR SHARE`)
-    if (!tenant) return null
-    const { rows: [valid] } = await workspace.execute(sql`SELECT id FROM mikka_workspace_service_identities WHERE id=${id}::uuid
-      AND "workspaceId"=${workspaceId}::uuid AND "credentialHash"=${hash} AND enabled
-      AND ("credentialExpiresAt" IS NULL OR "credentialExpiresAt">clock_timestamp()) FOR SHARE`)
-    if (!valid) return null
-    const link = await organizationLink(workspace, workspaceId)
-    if (link?.archived) return null
-    if (organizationBound) {
-      if (!link) return null
-      const binding = await workspace.execute(sql`SELECT 1 FROM mikka_service_key_organization_bindings
-        WHERE "identityId"=${id}::uuid AND "workspaceId"=${workspaceId}::uuid
-          AND "organizationId"=${link.organizationId}::uuid AND "credentialHash"=${hash} FOR SHARE`)
-      if (!binding.rowCount) return null
-    }
+    const identity = await lockServiceIdentity(workspace, bearer)
+    if (!identity) return null
+    const { workspaceId, id, link } = identity
     return writeTransaction(pool, async app => {
       if (link && !await serviceOrganizationAllowed(app, link.organizationId)) return null
       const grantPage = (after: string | null) => app.query<{ id: string; visibility: string }>(`SELECT p.id,p.visibility FROM resource_access_policies p

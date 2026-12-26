@@ -10,6 +10,7 @@ import { isTrustedFrame, navigationDecision, originOf, trustedIpcSender } from '
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
 import { BundledAuth, sameUrlPath } from './bundled-auth'
+import { trayBridge, windowKindArgument, windowKindFromArgv } from '../window-kind'
 import { notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
 import { startBundledLoopback } from './bundled-loopback'
@@ -42,9 +43,26 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
   assert.equal(trustedIpcSender(null, RENDERER_URL), false)
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: null }, RENDERER_URL), true)
   assert.equal(navigationDecision('https://app.aspectlylabs.com/mikka', RENDERER_URL), 'external')
+  assert.equal(navigationDecision('mikka://other/mikka', RENDERER_URL), 'deny')
+  for (const path of ['/settings?section=models', '/a/shared-fixture', '/w/fixture-workspace', '/fixture-workspace']) {
+    assert.equal(navigationDecision(RENDERER_URL + path, RENDERER_URL), 'allow')
+  }
   assert.equal(navigationDecision('javascript:alert(1)', RENDERER_URL), 'deny')
   assert.equal(navigationDecision('mikka://app/', RENDERER_URL), 'allow')
   assert.equal(isTrustedFrame('mikka://app/', RENDERER_URL), false)
+})
+
+test('only the preview shell is a local page and its child window has no tray authority', () => {
+  const frame = '/artifacts/art_1/versions/2/frame'
+  const preview = RENDERER_URL + '/preview' + frame
+  const api = RENDERER_URL + '/api' + frame
+  assert.equal(navigationDecision(preview, RENDERER_URL), 'allow')
+  assert.equal(navigationDecision(api, RENDERER_URL), 'deny')
+  assert.equal(trustedIpcSender({ url: api, parent: null }, RENDERER_URL), false)
+  assert.equal(trustedIpcSender({ url: api, parent: { url: preview } }, RENDERER_URL), false)
+  const kind = windowKindFromArgv([windowKindArgument('artifact')])
+  assert.equal(kind, 'artifact')
+  assert.equal(trayBridge(kind, async () => {}), undefined)
 })
 
 test('path policy rejects traversal, encoded delimiters and absolute targets', () => {
@@ -167,14 +185,17 @@ test('proxy strips credentials, cookies, redirects and remote policy; preserves 
     assert.equal(headers.get('authorization'), null)
     assert.equal(headers.get('cookie'), null)
     assert.equal(headers.get('x-mikka-stream-key'), null)
+    assert.equal(headers.get('idempotency-key'), 'request-1')
+    assert.equal(headers.get('x-mikka-locale'), 'en')
     const stream = new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: first\n\n')); controller.close() } })
-    return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'set-cookie': `session_token=${secret}`, authorization: secret, 'x-mikka-session-token': secret, 'content-security-policy': "default-src * 'unsafe-eval'", 'x-eve-stream-format': 'ndjson', 'x-eve-stream-version': '27', 'x-eve-stream-tail-index': '1' } })
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream', 'x-request-id': 'trace-1', 'set-cookie': `session_token=${secret}`, authorization: secret, 'x-mikka-session-token': secret, 'content-security-policy': "default-src * 'unsafe-eval'", 'x-eve-stream-format': 'ndjson', 'x-eve-stream-version': '27', 'x-eve-stream-tail-index': '1' } })
   } })
-  const response = await serve(Object.assign(new Request(`${RENDERER_URL}/api/agents/eve/v1/session/wrun_native/stream?startIndex=1`, { headers: { authorization: 'Bearer malicious', cookie: 'session_token=malicious', 'x-mikka-stream-key': 'opaque-replay-cursor' } }), { initiatorOrigin: 'mikka://app' }))
+  const response = await serve(Object.assign(new Request(`${RENDERER_URL}/api/agents/eve/v1/session/wrun_native/stream?startIndex=1`, { headers: { 'idempotency-key': 'request-1', 'x-mikka-locale': 'en', authorization: 'Bearer malicious', cookie: 'session_token=malicious', 'x-mikka-stream-key': 'opaque-replay-cursor' } }), { initiatorOrigin: 'mikka://app' }))
   assert.equal(response.headers.get('set-cookie'), null)
   assert.equal(response.headers.get('authorization'), null)
   assert.equal(response.headers.get('x-mikka-session-token'), null)
   assert.equal(response.headers.get('x-eve-stream-version'), '27')
+  assert.equal(response.headers.get('x-request-id'), 'trace-1')
   assert.equal(response.headers.get('content-security-policy'), PROXIED_CSP)
   assert.match(await response.text(), /data: first/)
   for (const request of [new Request(`${RENDERER_URL}/api/desktop/rpc`, { method: 'POST', headers: { origin: 'https://evil.test' } }), new Request(`${RENDERER_URL}/api/desktop/rpc`, { method: 'POST', headers: { origin: 'null' } }), new Request(`${RENDERER_URL}/api/workspace`, { headers: { 'sec-fetch-site': 'cross-site' } })]) assert.equal((await serve(request)).status, 403)
@@ -227,6 +248,7 @@ test('main bearer never appears in public session and only validated workspace s
     assert.equal(headers.get('authorization'), `Bearer ${secret}`)
     assert.equal(headers.get('cookie'), calls === 0 ? null : `mikka-workspace=${workspace}`)
     assert.equal(headers.get('x-mikka-api-version'), '1')
+    assert.equal(headers.get('x-mikka-desktop-protocol'), '1')
     assert.equal(init?.redirect, 'error')
     calls++
     return calls === 3 ? new Response(null, { status: 401 }) : new Response('{}', { headers: { 'set-cookie': `session_token=never-retain; Path=/, mikka-workspace=${workspace}; Path=/` } })

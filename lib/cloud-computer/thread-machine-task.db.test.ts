@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { Pool } from "pg";
 import type { ApiSession } from '../api-auth';
 import { orderMigrations } from "../../scripts/migration-order.mjs";
+import { E2E_DB_RULE, isE2eTarget } from "../../tests/helpers/e2e-target.mjs";
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database';
 
 type UploadedFile = { path: string; data: string };
@@ -29,11 +30,8 @@ function uploadedBootstrap(path: string | UploadedFile[], body?: unknown): { dev
 }
 
 const url = process.env.E2E_DATABASE_URL;
-if (url) {
-  const u = new URL(url);
-  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(u.hostname), "loopback only");
-  assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
-} else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
+if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
+else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
 test("a task's sandbox serves only that task's runs, parks between them and ends with the task", { skip: !url, timeout: 180000 }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
@@ -41,7 +39,6 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
   await createTestDatabase(admin, database, 'template0');
   const target = new URL(url!);
   target.pathname = `/${database}`;
-  const saved = { m: process.env.MIKKA_DATABASE_URL, d: process.env.DATABASE_URL, template: process.env.E2B_CODEX_TEMPLATE };
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   let closeWorkspace: (() => Promise<void>) | undefined;
@@ -49,9 +46,11 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     const dir = new URL("../../drizzle/", import.meta.url);
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
       await pool.query(await readFile(new URL(f, dir), "utf8"));
-    process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
+    t.mock.property(process, "env", {
+      ...process.env, MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(),
+      E2B_CODEX_TEMPLATE: 'codex', E2B_API_KEY: 'synthetic-only', E2B_TEAM_ID: 'fixture',
+    });
     closeWorkspace = await bindFixtureWorkspaceDatabase(pool);
-    process.env.E2B_CODEX_TEMPLATE = 'codex'; // The fixture agent runs Codex (decision 2026-11-01-2335).
     const db = await import("../db");
     appPool = db.pool;
     const { ensureThreadMachine, parkThreadMachine, retainThreadMachineForHandoff, threadMachineAction, threadMachineProvider, RetainedTaskMachineUnavailable } = await import("./thread-machines");
@@ -2137,9 +2136,6 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     });
   } finally {
     await closeWorkspace?.();
-    if (saved.m === undefined) delete process.env.MIKKA_DATABASE_URL; else process.env.MIKKA_DATABASE_URL = saved.m;
-    if (saved.d === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = saved.d;
-    if (saved.template === undefined) delete process.env.E2B_CODEX_TEMPLATE; else process.env.E2B_CODEX_TEMPLATE = saved.template;
     await appPool?.end().catch(() => undefined);
     await dropTestDatabase(admin, database, pool);
     await admin.end();

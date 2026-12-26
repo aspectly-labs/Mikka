@@ -102,7 +102,7 @@ export async function organizationSummary(organizationId: string, userId: string
     const { organization, membership } = await requireOrganizationAdmin(tx, organizationId, userId, false, true)
     const members = await organizationMemberRows(tx, organizationId, true)
     const workspaces = await getOrganizationWorkspaceIds(tx, organizationId)
-    const activeHumans = (await activeHumanSeats(tx, workspaces[0] ?? organizationId, organizationId)).length
+    const { current: activeHumans } = await activeHumanSeats(tx, null, organizationId)
     const audit = await tx.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, organizationId)).orderBy(desc(organizationAuditEvents.createdAt)).limit(100)
     return { organization, role: membership.role, members, workspaceIds: workspaces, activeHumans, audit }
   })
@@ -120,9 +120,8 @@ export async function attachOrganizationWorkspace(organizationId: string, worksp
     }
     await tx.insert(organizationWorkspaces).values({ workspaceId, organizationId })
     invalidateTaskWorkspaceOrganization(workspaceId)
-    const scope = await lockWorkspaceEntitlements(tx, workspaceId)
-    const seats = await activeHumanSeats(tx, workspaceId, organizationId)
-    if (scope.entitlements.activeHumanLimit !== null && seats.length > scope.entitlements.activeHumanLimit) throw new GovernanceError('seat_limit')
+    const { entitlements: { activeHumanLimit } } = await lockWorkspaceEntitlements(tx, workspaceId)
+    if (activeHumanLimit !== null && (await activeHumanSeats(tx, workspaceId, organizationId)).current > activeHumanLimit) throw new GovernanceError('seat_limit')
     await enqueueOrganizationAudit(tx, { organizationId, actorId: userId, action: 'organization.workspace_attached', targetId: workspaceId })
     await enqueueOrganizationSeatSync(tx, organizationId, userId, [workspaceId])
     await markWorkspaceLiveBinding(workspaceId, organizationId, tx)

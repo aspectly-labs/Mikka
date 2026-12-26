@@ -139,10 +139,6 @@ export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userI
 export class InboxStore {
   constructor(readonly pool: Pool, readonly guard: Guard, readonly changed: Changed, readonly arm: () => Promise<void>, readonly now = () => new Date()) {}
 
-  private async sources(tx: Pick<PoolClient, 'query'>, userId: string, workspaceId: string, scope: Scope, type?: string, id?: string) {
-    return (await tx.query<SourceRow>(sourceQuery(userId, workspaceId, scope, type, id))).rows
-  }
-
   async pendingCounts(reader: InboxReader, workspaceId: string) {
     const userId = typeof reader === 'string' ? reader : reader.id
     return this.guard(reader, workspaceId, async scope => {
@@ -214,46 +210,49 @@ export class InboxStore {
         await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([workspaceId, userId, type, id])])
         if (action === 'reject' || action === 'undo_reject') await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`attention:${userId}`])
         if (type === 'suggestion') await tx.query('SELECT id FROM suggestions WHERE id=$1 AND "userId"=$2 FOR UPDATE', [id, userId])
-        const [item] = await this.sources(tx, userId, workspaceId, scope, type, id)
+        const source = sourceQuery(userId, workspaceId, scope, type, id)
+        const { rows: [item] } = await tx.query<Pick<SourceRow, 'pending' | 'reason' | 'runId' | 'rejectedAt' | 'dismissalId'>>(
+          `SELECT pending,reason,"runId","rejectedAt","dismissalId" FROM (${source.text}) eligible`, source.values)
         if (!item) throw new InboxError('inboxNotFound', 404)
+        const clearSnooze = () => tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4`, [workspaceId, userId, type, id])
         let changed = false
         if (action === 'reject' || action === 'undo_reject') {
           if (type !== 'suggestion') throw new InboxError('inboxInvalid', 422)
           if (action === 'reject') {
             if (!item.pending && !item.rejectedAt) throw new InboxError('inboxConflict', 409)
-            const rejected = await tx.query(`UPDATE suggestions SET "rejectedAt"=$3,"rejectedBy"=$2,"dismissedAt"=$3 WHERE id=$1 AND "userId"=$2 AND "dismissedAt" IS NULL RETURNING id`, [id, userId, this.now()])
+            const rejected = await tx.query(`UPDATE suggestions SET "rejectedAt"=$3,"rejectedBy"=$2,"dismissedAt"=$3 WHERE id=$1 AND "userId"=$2 AND "dismissedAt" IS NULL`, [id, userId, this.now()])
             changed = Boolean(rejected.rowCount)
-            if (changed) await tx.query(`INSERT INTO inbox_history(id,"itemType","itemId","ownerId","actorId",action,"sourceKey") VALUES($1,'suggestion',$2,$3,$3,'rejected',$4)`, [randomUUID(), id, userId, `reject:${randomUUID()}`])
+            if (changed) {
+              await tx.query(`INSERT INTO inbox_history(id,"itemType","itemId","ownerId","actorId",action,"sourceKey") VALUES($1,'suggestion',$2,$3,$3,'rejected',$4)`, [randomUUID(), id, userId, `reject:${randomUUID()}`])
+              // A handoff already queued before rejection must not announce the
+              // rejected item on the Coordinator's next turn. Share its writer lock.
+              await tx.query(`WITH silenced AS (
+                UPDATE attention_matters SET state='quiet',reason='person_rejected_suggestion',"runAt"=NULL,recheck=false,"updatedAt"=now()
+                WHERE "userId"=$1 AND "suggestionId"=$2 RETURNING id::text)
+                UPDATE coordinator_events SET "deliveredAt"=now(),tier='background'
+                WHERE "userId"=$1 AND kind='matter_handoff' AND "deliveredAt" IS NULL AND payload->>'matterId' IN (SELECT id FROM silenced)`, [userId, id])
+            }
+            await clearSnooze()
           } else {
-            const undone = await tx.query(`UPDATE suggestions SET "rejectedAt"=NULL,"rejectedBy"=NULL,"dismissedAt"=NULL WHERE id=$1 AND "userId"=$2 AND "rejectedAt" IS NOT NULL RETURNING id`, [id, userId])
+            const undone = await tx.query(`UPDATE suggestions SET "rejectedAt"=NULL,"rejectedBy"=NULL,"dismissedAt"=NULL WHERE id=$1 AND "userId"=$2 AND "rejectedAt" IS NOT NULL`, [id, userId])
             changed = Boolean(undone.rowCount)
+            if (changed) await tx.query(`UPDATE attention_matters SET state='waiting',reason=NULL,"updatedAt"=now() WHERE "userId"=$1 AND "suggestionId"=$2 AND state='quiet' AND reason='person_rejected_suggestion'`, [userId, id])
           }
-          if (changed && action === 'reject') {
-            // A handoff already queued before rejection must not announce the
-            // rejected item on the Coordinator's next turn. Share its writer lock.
-            const matters = await tx.query<{ id: string }>(`UPDATE attention_matters SET state='quiet',reason='person_rejected_suggestion',"runAt"=NULL,recheck=false,"updatedAt"=now()
-              WHERE "userId"=$1 AND "suggestionId"=$2 RETURNING id`, [userId, id])
-            if (matters.rowCount) await tx.query(`UPDATE coordinator_events SET "deliveredAt"=now(),tier='background'
-              WHERE "userId"=$1 AND kind='matter_handoff' AND "deliveredAt" IS NULL AND payload->>'matterId'=ANY($2::text[])`, [userId, matters.rows.map(m => m.id)])
-          } else if (changed && action === 'undo_reject') {
-            await tx.query(`UPDATE attention_matters SET state='waiting',reason=NULL,"updatedAt"=now() WHERE "userId"=$1 AND "suggestionId"=$2 AND state='quiet' AND reason='person_rejected_suggestion'`, [userId, id])
-          }
-          if (action === 'reject') await tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4`, [workspaceId, userId, type, id])
         } else if (action === 'dismiss') {
           if (type === 'suggestion') throw new InboxError('inboxInvalid', 422)
           if (!item.pending || !item.reason) throw new InboxError('inboxConflict', 409)
           const result = await tx.query(`INSERT INTO inbox_dismissals("workspaceId","userId","itemType","itemId","runId",reason)
-            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`, [workspaceId,userId,type,id,item.runId,item.reason])
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, [workspaceId,userId,type,id,item.runId,item.reason])
           changed = Boolean(result.rowCount)
-          if (changed) await tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4`, [workspaceId,userId,type,id])
+          if (changed) await clearSnooze()
         } else if (action === 'snooze') {
           if (!item.pending || item.dismissalId) throw new InboxError('inboxConflict', 409)
           const saved = await tx.query(`INSERT INTO ${snoozeTable}("workspaceId","userId","itemType","itemId","snoozedUntil") VALUES($1,$2,$3,$4,$5)
-            ON CONFLICT("workspaceId","userId","itemType","itemId") DO UPDATE SET "snoozedUntil"=excluded."snoozedUntil" WHERE ${snoozeTable}."snoozedUntil"<>excluded."snoozedUntil" RETURNING "itemId"`, [workspaceId, userId, type, id, command.until])
+            ON CONFLICT("workspaceId","userId","itemType","itemId") DO UPDATE SET "snoozedUntil"=excluded."snoozedUntil" WHERE ${snoozeTable}."snoozedUntil"<>excluded."snoozedUntil"`, [workspaceId, userId, type, id, command.until])
           changed = Boolean(saved.rowCount)
         } else {
-          const restored = item.dismissalId ? await tx.query('DELETE FROM inbox_dismissals WHERE id=$1 RETURNING id', [item.dismissalId]) : null
-          changed = Boolean((await tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4 RETURNING "itemId"`, [workspaceId, userId, type, id])).rowCount || restored?.rowCount)
+          const restored = item.dismissalId ? await tx.query('DELETE FROM inbox_dismissals WHERE id=$1', [item.dismissalId]) : null
+          changed = Boolean((await clearSnooze()).rowCount || restored?.rowCount)
         }
         await tx.query('COMMIT')
         return { changed }

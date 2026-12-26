@@ -1,4 +1,5 @@
 import 'server-only'
+import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -10,8 +11,10 @@ import { runChanged } from './live/panels'
 import { readRunChain, type RunChain } from './threads/read'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { withFactoryBackgroundWorkspace } from './factory/background-workspace'
-import { jsonbSafeUuidSql, jsonbTextSql } from './primitives/jsonb-predicates'
 import { agentRuns } from './db/schema'
+import { standaloneRunBound } from './tenant-data/thread-bindings'
+import { deferStandaloneReplies, pendingReplyRows, possibleDelivery, queueControlKey, queueSupported, readQueuedControl, replyCapabilities } from './tenant-data/standalone-replies'
+import { StandaloneMachineBusy } from './threads/standalone-input'
 
 type QueueRow = {
   id: string
@@ -31,17 +34,28 @@ type QueueRow = {
 
 const isActive = (status?: string) => UNFINISHED_RUN_STATUSES.some(value => value === status)
 
-const queueSupported = `(r."issueId" IS NOT NULL AND r."deviceRepoId" IS NOT NULL AND NOT EXISTS (
-  SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id AND f.stage IN ('review','verify','monitor')))`
+export function threadRequestIds(userId: string, raw: string) {
+  const requestId = raw.toLowerCase()
+  const key = JSON.stringify([userId, requestId])
+  return { requestId, queueId: factoryEventId('thread-queue', key), dispatchId: factoryEventId('thread-submission', key) }
+}
 
-const queueControlKey = (queueId: string) => `thread-queue-control:${queueId}`
+const queueEventInsert = `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
+  VALUES ($1, $2, $3, $4, 'user_message', $5, $6::jsonb, 'background', now())
+  ON CONFLICT ("dedupeKey") DO`
+const originalQueueKey = (queueId: string) => `thread-queue-original:${queueId}`
+const textDigest = (text: string) => createHash('sha256').update(text).digest('hex')
 
 type QueuedControl = import('./thread-continue').ThreadMessageControl
 
+// Standalone continuations accept text only, including explicit Send as text.
+function canQueueControl(issueId: string | null, control?: QueuedControl) {
+  return issueId !== null || !control || control.kind === 'client_composed'
+}
+
 /** Structural comparison immune to PostgreSQL jsonb key reordering. */
-function sameQueuedControl(a: QueuedControl | undefined, b: QueuedControl | undefined): boolean {
-  if (!a && !b) return true
-  if (!a || !b || a.kind !== b.kind) return false
+export function sameQueuedControl(a: QueuedControl | undefined, b: QueuedControl | undefined): boolean {
+  if (!a || !b) return !a && !b
   if (a.kind === 'compact' && b.kind === 'compact') {
     return (a.instructions ?? null) === (b.instructions ?? null)
   }
@@ -51,58 +65,73 @@ function sameQueuedControl(a: QueuedControl | undefined, b: QueuedControl | unde
   return a.kind === 'client_composed' && b.kind === 'client_composed'
 }
 
-async function readQueuedControl(query: Pick<Pool, 'query'>, userId: string, queueId: string): Promise<QueuedControl | undefined> {
-  const { rows: [row] } = await query.query<{ control: unknown }>(
-    `SELECT payload->'threadQueuedControl' AS control FROM coordinator_events WHERE "userId"=$1 AND "dedupeKey"=$2 LIMIT 1`,
-    [userId, queueControlKey(queueId)],
-  )
-  return row?.control && typeof row.control === 'object' ? (row.control as QueuedControl) : undefined
+// The first edit freezes admission. Read both parts in one snapshot so
+// a concurrent edit cannot pair the original text with the new control.
+async function queuedReceipt(query: Pick<Pool, 'query'>, userId: string, id: string, text: string, control?: QueuedControl) {
+  const { rows: [row] } = await query.query<Pick<QueueRow, 'runId' | 'rootRunId' | 'workspaceId' | 'requestedRunId' | 'text'> & {
+    original: { digest: string; control?: QueuedControl } | null
+    control: QueuedControl | null
+  }>(`SELECT q."runId",q."rootRunId",q."workspaceId",q."requestedRunId",q.text,
+        original.payload AS original, current_control.payload->'threadQueuedControl' AS control
+      FROM thread_queued_messages q
+      LEFT JOIN coordinator_events original ON original."userId"=q."userId" AND original."dedupeKey"=$3
+      LEFT JOIN coordinator_events current_control ON current_control."userId"=q."userId" AND current_control."dedupeKey"=$4
+      WHERE q.id=$1 AND q."userId"=$2`, [id, userId, originalQueueKey(id), queueControlKey(id)])
+  if (!row) return null
+  const matches = row.original
+    ? row.original.digest === textDigest(text) && sameQueuedControl(row.original.control, control)
+    : row.text === text && sameQueuedControl(row.control ?? undefined, control)
+  if (!matches) throw new ActionFailureError('submissionConflict')
+  return row
 }
 
 export async function readQueuedReplyReceipt(pool: Pool, userId: string, chain: RunChain, text: string, requestId: string, requestedRunId: string, control?: QueuedControl) {
-  const id = factoryEventId('thread-queue', JSON.stringify([userId, requestId.toLowerCase()]))
-  const { rows: [row] } = await pool.query<QueueRow>('SELECT * FROM thread_queued_messages WHERE id=$1 AND "userId"=$2', [id, userId])
+  const { queueId: id } = threadRequestIds(userId, requestId)
+  const row = await queuedReceipt(pool, userId, id, text, control)
   if (!row) return null
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: row.runId }, async () => {
-    const savedControl = await readQueuedControl(pool, userId, id)
-    if (row.text !== text || row.rootRunId !== chain.rootRunId || row.requestedRunId !== requestedRunId || !sameQueuedControl(savedControl, control)) throw new ActionFailureError('submissionConflict')
+    if (row.rootRunId !== chain.rootRunId || row.requestedRunId !== requestedRunId) throw new ActionFailureError('submissionConflict')
     return { runId: row.runId, continued: false }
   })
 }
 
 export async function queueThreadReply(pool: Pool, userId: string, chain: RunChain, text: string, requestId: string, requestedRunId: string, control?: QueuedControl) {
-  const id = factoryEventId('thread-queue', JSON.stringify([userId, requestId.toLowerCase()]))
+  const { queueId: id, dispatchId } = threadRequestIds(userId, requestId)
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: chain.latestRunId }, async () => {
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
-      const dispatchId = factoryEventId('thread-submission', JSON.stringify([userId, requestId.toLowerCase()]))
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [dispatchId])
-      const { rows: [run] } = await client.query<{ status: string; workspaceId: string; stopRequestedAt: Date | null; continuable: boolean; issueId: string | null; botId: string | null }>(
-        `SELECT r.status,r."workspaceId",r."stopRequestedAt",r."issueId",r."botId",${queueSupported} AS continuable
-          FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2 FOR UPDATE`, [chain.latestRunId, userId])
+      const { rows: [run] } = await drizzle(client).execute<{ status: string; workspaceId: string; stopRequestedAt: Date | null; continuable: boolean; issueId: string | null; botId: string | null }>(
+        sql`SELECT target.status,target."workspaceId",target."stopRequestedAt",target."issueId",target."botId",${queueSupported} AS continuable
+          FROM ${agentRuns} target WHERE target.id=${chain.latestRunId} AND target."userId"=${userId} FOR UPDATE`)
       if (!run) throw new ActionFailureError('runNotFound')
       // A replay can arrive after the original anchor finished. Match its
       // immutable request first, so it does not start a second execution.
-      const previous = await client.query('SELECT id FROM coordinator_events WHERE id=$1 AND "userId"=$2', [dispatchId, userId])
-      if (previous.rowCount) throw new ActionFailureError('submissionConflict')
-      const { rows: [saved] } = await client.query<QueueRow>(
-        'SELECT * FROM thread_queued_messages WHERE id=$1 AND "userId"=$2', [id, userId])
-      if (saved) {
-        const savedControl = await readQueuedControl(client, userId, id)
-        if (saved.rootRunId !== chain.rootRunId || saved.workspaceId !== run.workspaceId || saved.text !== text || saved.requestedRunId !== requestedRunId || !sameQueuedControl(savedControl, control))
-          throw new ActionFailureError('submissionConflict')
+      const { rows: [previous] } = await client.query<{ delivery: string | null }>(
+        `SELECT payload#>>'{threadSubmission,delivery}' AS delivery FROM coordinator_events WHERE id=$1 AND "userId"=$2`,
+        [dispatchId, userId])
+      if (previous) {
+        if (previous.delivery !== 'queue') throw new ActionFailureError('submissionConflict')
+        // Completion won the original race. Let submitThreadOnce validate
+        // and replay its immutable receipt outside this request lock.
+        await client.query('COMMIT')
+        return null
       }
-      if (!saved && (!run.continuable || requestedRunId !== chain.latestRunId)) throw new ActionFailureError('threadDeliveryUnavailable')
-      if (!saved && (!isActive(run.status) || run.stopRequestedAt)) throw new ActionFailureError('threadStopping')
-      if (!saved) {
+      const saved = await queuedReceipt(client, userId, id, text, control)
+      if (saved) {
+        if (saved.rootRunId !== chain.rootRunId || saved.workspaceId !== run.workspaceId || saved.requestedRunId !== requestedRunId)
+          throw new ActionFailureError('submissionConflict')
+      } else {
+        if (requestedRunId !== chain.latestRunId || !canQueueControl(run.issueId, control) ||
+          (!run.continuable && (run.issueId !== null || !await standaloneRunBound(client, userId, run.workspaceId, chain.latestRunId))))
+          throw new ActionFailureError('threadDeliveryUnavailable')
+        if (!isActive(run.status) || run.stopRequestedAt) throw new ActionFailureError('threadStopping')
         await client.query(`INSERT INTO thread_queued_messages(id,"userId","workspaceId","rootRunId","runId",text,"requestId","requestedRunId")
           VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, [id, userId, run.workspaceId, chain.rootRunId, chain.latestRunId, text, requestId, requestedRunId])
         if (control) {
           await client.query(
-            `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
-             VALUES ($1, $2, $3, $4, 'user_message', $5, $6::jsonb, 'background', now())
-             ON CONFLICT ("dedupeKey") DO NOTHING`,
+            `${queueEventInsert} NOTHING`,
             [crypto.randomUUID(), userId, run.botId ?? null, run.issueId ?? null, queueControlKey(id), JSON.stringify({ threadQueuedControl: control })],
           )
         }
@@ -123,7 +152,7 @@ export async function queueGitHubThreadEvent(pool: Pool, userId: string, rootRun
   const chain = await readRunChain(pool, userId, rootRunId)
   if (!chain || chain.rootRunId !== rootRunId) return
   const requestId = factoryEventId('github-thread-event', JSON.stringify([rootRunId, event.id]))
-  const id = factoryEventId('thread-queue', JSON.stringify([userId, requestId]))
+  const { queueId: id } = threadRequestIds(userId, requestId)
   const text = `GitHub system event (${event.event}) for ${event.pullUrl} at ${event.headSha}. Check the current pull request and required checks before acting. Continue the assigned task.`
   await withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: chain.latestRunId }, async () => {
     const queued = await drizzle(pool).execute(sql`INSERT INTO thread_queued_messages
@@ -142,14 +171,8 @@ export async function queueGitHubThreadEvent(pool: Pool, userId: string, rootRun
 }
 
 export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId: string, latestRunId: string): Promise<import('./thread-delivery').ThreadDeliveryView> {
-  const { rows: [run] } = await pool.query<{ workspaceId: string; status: string; stopRequestedAt: Date | null; harness: string; canSteer: boolean; interrupt: boolean; continuable: boolean }>(
-    `SELECT r."workspaceId",r.status,r."stopRequestedAt",coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,
-       EXISTS (SELECT 1 FROM devices d WHERE d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.harnesses @> '[{"harness":"codex","installed":true,"activeTurnSteer":true}]'::jsonb) AS "canSteer",
-       ${queueSupported} AS continuable,
-       EXISTS (SELECT 1 FROM factory_tasks t JOIN factory_attempts f ON f.id=t."attemptId" WHERE f."runId"=r.id
-         AND t."userId"=r."userId" AND t."workspaceId"=r."workspaceId" AND t."issueId"=r."issueId"
-         AND t.status='running' AND f.status='running' AND f."taskId"=t.id AND NOT (t.stage='spec' AND coalesce(t.route->'flowVersion','1'::jsonb)='2'::jsonb)) AS interrupt
-       FROM agent_runs r JOIN agents a ON a.id=r."agentId" WHERE r.id=$1 AND r."userId"=$2`, [latestRunId, ownerId])
+  const { rows: [run] } = await drizzle(pool).execute<{ workspaceId: string; status: string; stopRequestedAt: Date | null; harness: string; canSteer: boolean; interrupt: boolean; continuable: boolean }>(
+    replyCapabilities(ownerId, latestRunId))
   if (!run?.workspaceId) return { modes: [], queued: [] }
   const modes: import('./thread-delivery').ThreadDeliveryMode[] = []
   if (['preparing','running','finishing','queued'].includes(run.status) && !run.stopRequestedAt) {
@@ -157,24 +180,8 @@ export async function threadDeliveryView(pool: Pool, ownerId: string, rootRunId:
     if (run.status === 'running' && run.harness === 'codex' && run.canSteer) modes.push('steer')
     if (run.interrupt) modes.push('interrupt')
   }
-  const workspaceId = run.workspaceId
   const { rows } = await pool.query<Pick<QueueRow,'id'|'text'|'status'|'failureCode'|'requestId'> & { canSendNow: boolean }>(
-    `SELECT id,text,status,"failureCode","requestId","canSendNow" FROM (
-       SELECT q.id,q.text,q.status,q."failureCode",q."requestId",
-         coalesce(${jsonbTextSql(`ce.payload->'threadQueuedControl'`, 'kind')} <> 'compact', true) AS "canSendNow",
-         q."createdAt"
-       FROM thread_queued_messages q
-       LEFT JOIN coordinator_events ce ON ce."userId"=q."userId" AND ce."dedupeKey"=('thread-queue-control:' || q.id::text)
-       WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3 AND q.status IN ('queued','delivering','failed') AND q."systemEvent" IS NULL
-       UNION ALL
-       SELECT m.id,e.payload->>'text',CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'failed' ELSE 'delivering' END,
-         CASE WHEN m.failure IS NOT NULL OR r.status NOT IN ('running','preparing','waiting_input','finishing') THEN 'threadDeliveryUnavailable' END,
-         ${jsonbSafeUuidSql(`e.payload->'threadSubmission'`, 'requestId')},false AS "canSendNow",m."createdAt"
-       FROM coordinator_events e JOIN run_messages m ON m.id=e.id AND m."userId"=e."userId"
-       JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."userId" AND r."workspaceId"=$2
-       WHERE e."userId"=$1 AND e.payload#>>'{threadSubmission,rootRunId}'=$3::uuid::text
-         AND e.payload#>>'{threadSubmission,delivery}'='steer' AND m."deliveredAt" IS NULL
-     ) pending ORDER BY "createdAt",id`, [ownerId, workspaceId, rootRunId])
+    pendingReplyRows, [ownerId, run.workspaceId, rootRunId])
   return { modes, queued: rows }
 }
 
@@ -184,32 +191,32 @@ async function resolveEditedQueuedControl(
   latestRunId: string,
   text: string,
   existingControl: QueuedControl | undefined,
-): Promise<{ ok: true; control: QueuedControl | undefined } | { ok: false; reason: 'invalid' }> {
+): Promise<QueuedControl | 'invalid' | undefined> {
   if (existingControl?.kind === 'client_composed') {
     // Preserve explicit "Send as text" literal delivery through text edits.
-    return { ok: true, control: existingControl }
+    return existingControl
   }
   const slashProtocol = await import('@mikka/protocol/slash-commands')
   const leadingSlash = slashProtocol.parseLeadingSlashCommand(text)
-  if (!leadingSlash) return { ok: true, control: undefined }
+  if (!leadingSlash) return undefined
   const { readThreadRuntimeCommands } = await import('./thread-commands')
   const runtime = await readThreadRuntimeCommands(client, userId, latestRunId)
-  if (!runtime) return { ok: true, control: undefined }
+  if (!runtime) return undefined
   if (runtime.harness === 'claude_code' && slashProtocol.isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands).blocked) {
-    return { ok: false, reason: 'invalid' }
+    return 'invalid'
   }
   const cmdLower = leadingSlash.name.toLowerCase()
   if (slashProtocol.isNativeThreadPlanHarness(runtime.harness) && cmdLower === 'plan') {
-    return { ok: false, reason: 'invalid' }
+    return 'invalid'
   }
   if (cmdLower === 'compact') {
     const instructions = leadingSlash.args.trim().slice(0, 4_000)
-    return { ok: true, control: { kind: 'compact', ...(instructions ? { instructions } : {}) } }
+    return { kind: 'compact', ...(instructions ? { instructions } : {}) }
   }
   const matched = runtime.commands.find(
     c => c.name.toLowerCase() === cmdLower || c._meta.aliases?.some(a => a.toLowerCase() === cmdLower),
   )
-  return { ok: true, control: matched ? { kind: 'slash', name: matched.name, ...(leadingSlash.args ? { args: leadingSlash.args } : {}) } : undefined }
+  return matched ? { kind: 'slash', name: matched.name, ...(leadingSlash.args ? { args: leadingSlash.args } : {}) } : undefined
 }
 
 /** #2938 (3) + #3333: edit a still-queued message's text and atomically recompute or clear its slash-command control; 'tooLate' once claimed, 'invalid' if edited into a blocked command. */
@@ -220,37 +227,36 @@ export async function editQueuedThreadReply(pool: Pool, userId: string, runId: s
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
-      const { rows: [locked] } = await drizzle(client).execute<{ status: QueueRow['status']; issueId: string | null; botId: string | null }>(
-        sql`SELECT q.status, r."issueId", r."botId"
+      const { rows: [locked] } = await drizzle(client).execute<{ text: string | null; issueId: string | null; botId: string | null }>(
+        sql`SELECT r."issueId", r."botId",
+           CASE WHEN r.id IS NOT NULL AND q."systemEvent" IS NULL AND q.status='queued' THEN q.text END AS text
          FROM thread_queued_messages q
-         JOIN ${agentRuns} r ON r.id=${runId} AND r."userId"=${userId} AND r."workspaceId"=q."workspaceId"
-         WHERE q."rootRunId"=${chain.rootRunId} AND q."userId"=${userId} AND q.id=${messageId} AND q."systemEvent" IS NULL
+         LEFT JOIN ${agentRuns} r ON r.id=${runId} AND r."userId"=${userId} AND r."workspaceId"=q."workspaceId"
+         WHERE q."rootRunId"=${chain.rootRunId} AND q."userId"=${userId} AND q.id=${messageId}
          FOR UPDATE OF q`,
       )
-      if (!locked) {
-        const prior = await client.query('SELECT 1 FROM thread_queued_messages WHERE id=$1 AND "userId"=$2 AND "rootRunId"=$3', [messageId, userId, chain.rootRunId])
-        await client.query('ROLLBACK')
-        if (!prior.rowCount) throw new ActionFailureError('runNotFound')
-        return 'tooLate' as const
-      }
-      if (locked.status !== 'queued') {
+      if (!locked) throw new ActionFailureError('runNotFound')
+      if (locked.text === null) {
         await client.query('ROLLBACK')
         return 'tooLate' as const
       }
       const existingControl = await readQueuedControl(client, userId, messageId)
       const resolved = await resolveEditedQueuedControl(client, userId, chain.latestRunId, text, existingControl)
-      if (!resolved.ok) {
+      if (resolved === 'invalid' || !canQueueControl(locked.issueId, resolved)) {
         await client.query('ROLLBACK')
-        return resolved.reason
+        return 'invalid' as const
       }
+      await client.query(
+        `${queueEventInsert} NOTHING`,
+        [crypto.randomUUID(), userId, locked.botId, locked.issueId, originalQueueKey(messageId),
+          JSON.stringify({ digest: textDigest(locked.text), control: existingControl })],
+      )
       await client.query(`UPDATE thread_queued_messages SET text=$2 WHERE id=$1 AND "userId"=$3 AND status='queued'`, [messageId, text, userId])
       const key = queueControlKey(messageId)
-      if (resolved.control) {
+      if (resolved) {
         await client.query(
-          `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
-           VALUES ($1, $2, $3, $4, 'user_message', $5, $6::jsonb, 'background', now())
-           ON CONFLICT ("dedupeKey") DO UPDATE SET payload = EXCLUDED.payload WHERE coordinator_events."userId" = EXCLUDED."userId"`,
-          [crypto.randomUUID(), userId, locked.botId ?? null, locked.issueId ?? null, key, JSON.stringify({ threadQueuedControl: resolved.control })],
+          `${queueEventInsert} UPDATE SET payload = EXCLUDED.payload WHERE coordinator_events."userId" = EXCLUDED."userId"`,
+          [crypto.randomUUID(), userId, locked.botId ?? null, locked.issueId ?? null, key, JSON.stringify({ threadQueuedControl: resolved })],
         )
       } else {
         await client.query(`DELETE FROM coordinator_events WHERE "userId"=$1 AND "dedupeKey"=$2`, [userId, key])
@@ -282,6 +288,25 @@ export async function cancelQueuedThreadReply(pool: Pool, userId: string, runId:
   })
 }
 
+/** A crash after registration or park can lose the after-commit wake. The
+ * queue itself is the durable intent. Rotate roots on the recovery
+ * sweep so a temporarily unavailable machine cannot starve other threads. */
+export async function recoverStandaloneReplies(pool: Pool) {
+  const { rows } = await drizzle(pool).execute<{ userId: string; rootRunId: string; claimRunId: string | null }>(deferStandaloneReplies)
+  const failures: unknown[] = []
+  for (const row of rows) {
+    try {
+      const target = row.claimRunId ?? (await readRunChain(pool, row.userId, row.rootRunId))?.latestRunId
+      if (target) await deliverQueuedThreadReply(pool, row.userId, target)
+    } catch (error) {
+      // All selected roots were deferred together. Give every root its turn.
+      failures.push(error)
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, 'Standalone reply recovery failed')
+  return rows.length
+}
+
 /** Retry an admitted event after a host crash using the existing run-recovery wake. */
 export async function recoverGitHubThreadEvents(pool: Pool) {
   const { rows } = await drizzle(pool).execute<{ userId: string; rootRunId: string }>(sql`SELECT DISTINCT q."userId",q."rootRunId"
@@ -310,25 +335,25 @@ export async function recoverGitHubThreadEvents(pool: Pool) {
 /** The terminal receipt is the wake. Serializing claims on the root prevents
  * completion replay and concurrent send-now from admitting the same message. */
 export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId: string, sendNowId?: string, systemRoot?: string) {
-  const possible = await drizzle(pool).execute<{ hasClaim: boolean }>(sql`SELECT bool_or(q.status='delivering') AS "hasClaim"
-    FROM thread_queued_messages q JOIN ${agentRuns} r ON r.id=${runId}
-    AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId" WHERE q."userId"=${userId} AND q.status IN ('queued','delivering')
-    AND (q."claimRunId"=${runId} OR q."runId"=${runId} OR (q."systemEvent" IS NOT NULL AND q."rootRunId"=${systemRoot ?? null}) OR EXISTS (SELECT 1 FROM thread_queued_messages previous WHERE previous."rootRunId"=q."rootRunId"
-      AND previous."sentRunId"=${runId})) GROUP BY q."userId"`)
+  const possible = await drizzle(pool).execute<{ hasClaim: boolean }>(possibleDelivery(userId, runId, systemRoot))
   if (!possible.rowCount) return false
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id: runId }, async () => {
     const chain = await readRunChain(pool, userId, runId)
     if (!chain) return false
     if (sendNowId && chain.codexPlanEnabled) return false
     const recoverOnly = !sendNowId && (chain.latestRunId !== runId || isActive(chain.attempts.at(-1)?.status))
-    if (recoverOnly && !possible.rows[0]?.hasClaim) return false
-    if (!sendNowId && !recoverOnly && chain.attempts.at(-1)?.status !== 'succeeded') {
-      // A stopped/revoked run must never restart just because input was queued.
-      // Preserve the user's text and expose the failed prerequisite.
+    // Stop wins even when a delayed success races its acknowledgement.
+    // A later explicit turn can already have queued new input of its own.
+    const failedThrough = !sendNowId && !recoverOnly && chain.attempts.at(-1)?.status !== 'succeeded'
+      ? chain.attempts.length - 1
+      : chain.attempts.findLastIndex(attempt => attempt.stopRequestedAt || attempt.status === 'stopped' || attempt.status === 'cancelled')
+    if (failedThrough >= 0) {
       const held = await pool.query(`UPDATE thread_queued_messages SET status='failed',"failureCode"='threadDeliveryUnavailable'
-        WHERE "userId"=$1 AND "rootRunId"=$2 AND status='queued' AND "systemEvent" IS NULL RETURNING id`, [userId, chain.rootRunId])
+        WHERE "userId"=$1 AND "rootRunId"=$2 AND "runId"=ANY($3::uuid[]) AND status='queued' AND "systemEvent" IS NULL RETURNING id`,
+      [userId, chain.rootRunId, chain.attempts.slice(0, failedThrough + 1).map(attempt => attempt.runId)])
       if (held.rowCount) await runChanged(pool, runId)
     }
+    if (recoverOnly && !possible.rows[0]?.hasClaim) return false
     const client = await pool.connect()
     let claimed: QueueRow | undefined
     try {
@@ -344,16 +369,27 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
            AND status='delivering' ORDER BY "createdAt",id LIMIT 1`, [userId, root.workspaceId, chain.rootRunId])
       if (inFlight && (!sendNowId || inFlight.id === sendNowId)) claimed = inFlight
       else if (!inFlight && !recoverOnly) {
+        // A competing wake can commit a successor and clear its claim while
+        // we wait on the root. Leave the next message for that new turn.
+        const current = await readRunChain(client, userId, chain.rootRunId)
+        if (current?.latestRunId !== chain.latestRunId) {
+          await client.query('ROLLBACK')
+          return false
+        }
         // Compaction cannot run as an active-turn steer; leave it queued for post-turn delivery instead of claiming and failing it.
         if (sendNowId) {
           const pendingControl = await readQueuedControl(client, userId, sendNowId)
           if (pendingControl?.kind === 'compact') throw new ActionFailureError('threadDeliveryUnavailable')
         }
+        // A concurrent explicit restart may have appended input after our
+        // chain read. Only claim owner messages from the observed turns.
+        const eligibleRuns = chain.attempts.slice(failedThrough + 1).map(attempt => attempt.runId)
         const { rows } = await client.query<QueueRow>(`UPDATE thread_queued_messages SET status='delivering',"claimRunId"=$5,"claimMode"=$6
-          WHERE id=(SELECT id FROM thread_queued_messages q WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3
+          WHERE status='queued' AND id=(SELECT id FROM thread_queued_messages q WHERE q."userId"=$1 AND q."workspaceId"=$2 AND q."rootRunId"=$3
             AND q.status='queued' AND ($4::uuid IS NULL OR (q.id=$4 AND q."systemEvent" IS NULL))
+            AND (q."systemEvent" IS NOT NULL OR q."runId"=ANY($8::uuid[]))
             AND ($7::boolean IS NOT TRUE OR q."systemEvent" IS NULL) ORDER BY q."createdAt",q.id LIMIT 1) RETURNING *`,
-          [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId, sendNowId ? 'steer' : 'afterRun', root.codexPlanEnabled])
+          [userId, root.workspaceId, chain.rootRunId, sendNowId ?? null, chain.latestRunId, sendNowId ? 'steer' : 'afterRun', root.codexPlanEnabled, eligibleRuns])
         claimed = rows[0]
       }
       await client.query('COMMIT')
@@ -379,7 +415,10 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       // Another replay can be between admission and writing its outcome.
       // Preserve that in-flight claim until its host receipt can be recovered.
       if (error instanceof Error && error.message === 'threadSubmissionOutcomeUnconfirmed') return false
-      if (claimed.systemEvent && !(error instanceof ActionFailureError)) throw error
+      if (error instanceof StandaloneMachineBusy) return false
+      // A write failure may follow a successful dispatch. Leave the claim
+      // recoverable until its immutable submission outcome can be checked.
+      if (!(error instanceof ActionFailureError) && (claimed.systemEvent || claimed.claimMode === 'afterRun')) throw error
       if (claimed.systemEvent && error instanceof ActionFailureError && error.code === 'threadPlanChanged') {
         // Keep the claim and its admission key. Another worker can be about
         // to confirm this same claim after the owner deselects Plan.
@@ -399,6 +438,7 @@ export async function deliverQueuedThreadReply(pool: Pool, userId: string, runId
       const failure = error instanceof ActionFailureError ? error.code : 'threadRecoveryUnavailable'
       await pool.query(`UPDATE thread_queued_messages SET status='failed',"failureCode"=$2 WHERE id=$1 AND status='delivering'`,
         [claimed.id, failure])
+      if (failure === 'threadReplaced' && claimed.claimMode === 'afterRun' && !claimed.systemEvent) return false
       throw error
     } finally { await runChanged(pool, chain.latestRunId) }
     return true

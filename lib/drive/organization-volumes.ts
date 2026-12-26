@@ -5,7 +5,6 @@ import { withOrganizationDriveRead, type OrganizationDriveProject } from './orga
 import type { DriveScope } from './contract'
 import { listOrganizationVolumeSkills } from './skills'
 import { organizationVolumeSelect, serializeOrganizationVolume, type OrganizationVolumeRow } from './volumes'
-export type { OrganizationDriveVolume } from './volumes'
 
 const optionalId = z.string().min(1).max(200).optional()
 const scopeDirectoryQuery = z.object({

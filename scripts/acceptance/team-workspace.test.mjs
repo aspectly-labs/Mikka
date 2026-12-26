@@ -244,7 +244,7 @@ function temporary(options = {}) {
     assert.equal(body.action, 'workspace-settings.deleteWorkspace')
     if (first === TEAM) { assert.equal(second, state.team); assert.equal(state.current, PERSONAL); state.team = null }
     else { assert.equal(second, stale.name); state.teams = state.teams.filter(team => team.id !== first) }
-    return rpc({ ok: true, data: {} })
+    return rpc({ deleted: { members: 1 }, nextWorkspaceId: PERSONAL })
   }
   return { state, json, run: onSelected => selectTeamWorkspace({ ownerId: OWNER, json, onSelected, policyAdminEmailSha256: undefined, now }) }
 }

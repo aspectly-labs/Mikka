@@ -80,7 +80,7 @@ Bot、Agent、任务、线程与运行的术语定义，请参见[术语表](doc
 
 浏览器和 Electron 桌面端共用一套产品界面，可以连接 Mikka Cloud 或自托管服务器。[原生移动端已归档](docs/design/mobile.md)。
 
-本仓库包含服务端、Daemon 和桌面外壳。共用界面在 [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend) 开发。**官方网页与桌面构建还使用了未在此公开的私有 UI 组件**，因此仅使用公开源码构建，**无法得到完整的官方网页或桌面界面**。自托管镜像提供服务器状态、登录和授权页面。在官方客户端的服务器名称旁选择「更改」，输入自托管状态页显示的 HTTPS 地址，即可连接。
+本仓库包含服务端、Daemon 和桌面外壳。共用界面在 [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend) 开发。官方网页和桌面构建会编译该仓库的指定提交。单独构建 Mikka 可获得服务端和不含产品界面的桌面外壳。自托管镜像提供服务器状态、登录和授权页面。在官方客户端的服务器名称旁选择「更改」，输入自托管状态页显示的 HTTPS 地址，即可连接。
 
 [UI 源码边界](docs/ui-overlay.md)和[自托管指南](docs/self-hosting.md)说明了可以构建、部署和连接的内容。源码实现情况与生产环境可用性需按照[验收规范](docs/acceptance.md)分别核验。
 

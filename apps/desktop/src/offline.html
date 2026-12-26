@@ -24,6 +24,8 @@
     </style>
   </head>
   <body>
+    <template id="en" data-network="No network" data-server="Can't reach Mikka" data-waiting="Waiting for the connection to recover." data-reconnecting="Reconnecting…" data-retry="Retry now"></template>
+    <template id="zh-CN" data-network="没有网络" data-server="无法连接 Mikka" data-waiting="等待连接恢复。" data-reconnecting="正在重新连接…" data-retry="立即重试"></template>
     <main>
       <svg id="icon-network" class="pulse" hidden viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h.01"/><path d="M8.5 16.4a5 5 0 0 1 7 0"/><path d="M5 12.9a10 10 0 0 1 5.2-2.7"/><path d="M19 12.9a10 10 0 0 0-2-1.4"/><path d="M2 8.8a15 15 0 0 1 4.2-2.6"/><path d="M22 8.8A15 15 0 0 0 11 5"/><path d="m2 2 20 20"/></svg>
       <svg id="icon-server" class="pulse" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 2 20 20"/><path d="M5.782 5.782A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.307-.193"/><path d="M21.532 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7.008 7.008 0 0 0 10 5.07"/></svg>
@@ -39,10 +41,8 @@
         const params = new URLSearchParams(location.search);
         const requestedLang = params.get('lang');
         const zh = requestedLang ? /^zh\b/i.test(requestedLang) : /^zh\b/i.test(navigator.language || '');
-        const en = !zh;
-        const copy = en
-          ? { network: 'No network', server: "Can't reach Mikka", waiting: 'Waiting for the connection to recover.', reconnecting: 'Reconnecting…', retry: 'Retry now' }
-          : { network: '没有网络', server: '无法连接 Mikka', waiting: '等待连接恢复。', reconnecting: '正在重新连接…', retry: '立即重试' };
+        const lang = zh ? 'zh-CN' : 'en';
+        const copy = document.getElementById(lang).dataset;
         const app = params.get('app');
         const retry = document.getElementById('retry');
         const status = document.getElementById('status');
@@ -53,7 +53,7 @@
         document.getElementById('icon-network').toggleAttribute('hidden', !network);
         document.getElementById('icon-server').toggleAttribute('hidden', network);
         document.title = 'Mikka · ' + title.textContent;
-        document.documentElement.lang = en ? 'en' : 'zh-CN';
+        document.documentElement.lang = lang;
         retry.textContent = copy.retry;
         if (!app || !/^https?:\/\//.test(app)) { retry.hidden = true; return; }
         retry.href = app;

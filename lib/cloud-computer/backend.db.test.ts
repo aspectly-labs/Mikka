@@ -136,7 +136,7 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
     await pool.query('INSERT INTO device_tokens("boundDeviceId") VALUES ($1)', [cancelledDevice])
     await assert.rejects(threadMachineAction(pool, alice, cancelledRun, 'end'), { status: 409 }, 'do not report cleanup complete while create is in flight')
     await assert.rejects(threadMachineAction(pool, alice, cancelledRun, 'end'), { status: 409 }, 'a retry must remain pending')
-    assert.equal(await recordThreadSandbox(pool, cancelledRun, 'late-sandbox', lease), false, 'late provider completion must not regain an ended lease')
+    assert.equal(await recordThreadSandbox(pool, cancelledRun, 'late-sandbox', lease, operation), false, 'late provider completion must not regain an ended lease')
     const ended = (await pool.query('SELECT state,"sandboxId","workerLeaseId" FROM thread_machines WHERE "runId"=$1', [cancelledRun])).rows[0]
     assert.deepEqual(ended, { state: 'ended', sandboxId: null, workerLeaseId: null })
     assert.ok((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE "boundDeviceId"=$1', [cancelledDevice])).rows[0].revokedAt)

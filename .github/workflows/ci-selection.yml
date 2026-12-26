@@ -23,7 +23,8 @@ on:
       db:
         value: ${{ jobs.select.outputs.db }}
       units:
-        value: ${{ jobs.select.outputs.units }}
+        # Full runs cover the checkout's registry, even when the trusted base predates task additions or removals.
+        value: ${{ jobs.select.outputs.full == 'true' && '["*"]' || jobs.select.outputs.units }}
       db_suites:
         value: ${{ jobs.select.outputs.db_suites }}
       db_matrix:

@@ -77,6 +77,7 @@
       "entry": [
         "src/index.{ts,tsx,js,mjs}!",
         "src/headless.{ts,tsx}!",
+        "src/web/runtime.ts!",
         "src/main/index.{ts,mjs}!",
         "runtime/**/*.{ts,mjs}!",
         "agent/**/*.{ts,mjs}!",

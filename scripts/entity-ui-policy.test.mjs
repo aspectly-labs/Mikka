@@ -1,33 +1,14 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { auditEntityDetail, auditTaskEntry, resolveEntityFile, verifyEntityContracts } from './entity-ui-policy.mjs'
+import { auditEntityDetail, entityContracts, verifyEntityContracts } from './entity-ui-policy.mjs'
 
-const readRepoFile = file => {
-  const resolved = resolveEntityFile(file)
-  return resolved ? readFileSync(resolved, 'utf8') : undefined
-}
-const hosted = '@hosted'
-const entry = 'components/workspace/issue-workspace.tsx'
-const lazy = "const Form = dynamic(() => import('./task-detail').then(module => module.TaskDetail))"
-test('full page and sidebar both render the actual canonical editor', () => {
-  for (const file of [entry, 'components/coordinator/conversation-panels.tsx']) {
-    const source = readRepoFile(file)
-    if (source !== undefined) assert.deepEqual(auditTaskEntry(file, source), [])
-  }
-  assert.deepEqual(auditTaskEntry(entry, lazy + '; function Page(){return <Form/>}'), [])
-  assert.deepEqual(auditTaskEntry(entry, "import { TaskDetail as Editor } from './task-detail'; function Page(){return <Editor/>}"), [])
-  assert.deepEqual(auditTaskEntry('routes/issue-workspace.tsx', `const Form = dynamic(() => import('${hosted}/features/tasks/task-detail').then(module => module.TaskDetail)); function Page(){return <Form/>}`), [])
-  assert.deepEqual(auditTaskEntry('routes/conversation-panels.tsx', `import { TaskDetail } from '${hosted}/features/tasks/task-detail'; export function EmbeddedTaskDetail(){return <TaskDetail/>}`), [])
-})
-test('copied editor, unused import, type-only binding and independent mutation fail', () => {
-  for (const code of [lazy + '; function Page(){return <Other/>}', lazy.replace('./task-detail', './copy') + '; const view = <Form/>',
-    "import type { TaskDetail } from './task-detail'; const view = <TaskDetail/>"]) {
-    assert.equal(auditTaskEntry(entry, code)[0].rule, 'entity/task-editor-entry')
-  }
-  assert.equal(auditTaskEntry('routes/conversation-panels.tsx', `import { TaskDetail } from '${hosted}/features/other/task-detail'; const view = <TaskDetail/>`)[0].rule, 'entity/task-editor-entry')
-  assert.equal(auditTaskEntry(entry, lazy + "; import { saveIssue as update } from '@/app/actions/issues'; const view = <Form/>")[0].rule, 'entity/task-editor-command')
-})
+const readRepoFile = file => readFileSync(file, 'utf8')
+
 test('new public or native entity detail must register, including named re-exports', () => {
   for (const file of ['components/account/widget.tsx', 'apps/mobile/features/example/editor.tsx']) {
     for (const source of ['export function OrderDetail() {}', 'export const InvoiceDetailPanel = () => null', "export { Editor as OrderDetail } from './editor'"]) {
@@ -52,7 +33,7 @@ test('unregistered entity detail routes and controllers cannot bypass registrati
   assert.equal(auditEntityDetail('lib/task-flow.ts', 'function TaskDetailController() {}')[0].rule, 'entity/detail-source')
 })
 
-test('Inbox, Factory question and composer have one registered web hook owner', () => {
+test('Inbox, Factory question and composer hooks stay in the frontend', () => {
   assert.deepEqual(verifyEntityContracts(readRepoFile), [])
   for (const [file, source] of [
     ['components/workspace/inbox-counter.tsx', 'function useInboxCount() {}'],
@@ -63,18 +44,41 @@ test('Inbox, Factory question and composer have one registered web hook owner', 
     const diagnostics = auditEntityDetail(file, source)
     assert.equal(diagnostics[0]?.rule, 'entity/shared-hook-owner', file)
   }
-  assert.deepEqual(auditEntityDetail('hooks/use-inbox-count.ts', 'export function useInboxCount() {}'), [])
-  assert.deepEqual(auditEntityDetail('shared/hooks/use-inbox-count.ts', 'export function useInboxCount() {}'), [])
-  assert.deepEqual(auditEntityDetail('shared/hooks/use-factory-questions.ts', 'export function useFactoryQuestions() {}'), [])
-  assert.deepEqual(auditEntityDetail('shared/hooks/use-chat-composer.ts', 'export function useChatComposer() {}'), [])
-  // Native screens may have platform-specific state adapters, not a second web owner.
-  assert.deepEqual(auditEntityDetail('apps/mobile/features/inbox/use-count.ts', 'export function useInboxCount() {}'), [])
-  for (const [file, name] of [
-    ['hooks/use-inbox-count.ts', 'useInboxCount'],
-    ['hooks/use-factory-questions.ts', 'useFactoryQuestions'],
-    ['hooks/use-chat-composer.ts', 'useChatComposer'],
-  ]) {
-    const missing = verifyEntityContracts(path => path === file ? `export type ${name} = never` : readRepoFile(path))
-    assert.ok(missing.some(d => d.file === file && d.message.includes(name)), file)
+})
+
+test('lint checks entity exports and client actions in the same report', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'mikka-entity-policy-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  execFileSync('git', ['init', '--quiet'], { cwd })
+  const files = new Set()
+  for (const { sources } of entityContracts) {
+    for (const [file, ...names] of sources) {
+      files.add(file)
+      mkdirSync(dirname(join(cwd, file)), { recursive: true })
+      for (const name of names) appendFileSync(join(cwd, file), `export function ${name}() {}\n`)
+    }
   }
+  const screen = 'apps/frontend/src/example.tsx'
+  mkdirSync(dirname(join(cwd, screen)), { recursive: true })
+  writeFileSync(join(cwd, screen), '<Button onClick={save} />')
+  function lint(status) {
+    const script = fileURLToPath(new URL('./lint-ui.mjs', import.meta.url))
+    const result = spawnSync(process.execPath, [script, '--json'], { cwd, encoding: 'utf8', timeout: 15000 })
+    assert.equal(result.status, status, result.stderr || result.stdout)
+    return JSON.parse(result.stdout)
+  }
+  const valid = lint(0)
+  assert.equal(valid.errors, 0)
+  assert.equal(valid.clientInteractionFiles, 1)
+
+  const issues = join(cwd, 'app/actions/issues.ts')
+  writeFileSync(issues, readFileSync(issues, 'utf8').replace('export function saveIssue', 'function saveIssue'))
+  const missing = lint(1)
+  assert.ok(missing.diagnostics.some(d => d.rule === 'entity/contract-export' && d.message.includes('saveIssue')))
+
+  writeFileSync(join(cwd, screen), '<Button onClick={() => {}} />')
+  for (const file of files) unlinkSync(join(cwd, file))
+  const { diagnostics } = lint(1)
+  assert.ok(diagnostics.some(d => d.file === screen && d.rule === 'interaction/no-placeholder-action'))
+  assert.deepEqual(new Set(diagnostics.filter(d => d.rule === 'entity/contract-export').map(d => d.file)), files)
 })

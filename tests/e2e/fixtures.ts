@@ -339,12 +339,12 @@ export async function register(page: Page, next = '/', email = `e2e-${randomUUID
   const password = randomBytes(32).toString('base64url')
   try {
     await page.goto(app(`/sign-up?next=${encodeURIComponent(next)}`))
-    await page.getByLabel('称呼', { exact: true }).fill('回归测试成员')
+    await page.getByLabel('姓名', { exact: true }).fill('回归测试成员')
     await page.getByLabel('邮箱', { exact: true }).fill(email)
     await fillSecretPassword(page, password)
     // Better Auth 的生产规则为同一来源每 10 秒最多注册 3 次；CI 所有浏览器共享来源。
     await delay(4000)
-    await page.getByRole('button', { name: '创建账号并进入', exact: true }).click()
+    await page.getByRole('button', { name: '创建账号', exact: true }).click()
     await expect(page).toHaveURL(url => `${url.pathname}${url.search}` === app(next))
     if (!onboarding) await skipOnboarding(page, email)
     return { email, password }
