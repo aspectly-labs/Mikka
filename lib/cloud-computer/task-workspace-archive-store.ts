@@ -1,6 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { z } from 'zod'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -205,9 +206,7 @@ async function publishThreadArchive(client: PoolClient, hash: string, input: {
 
 /** Delete at most one expired unreachable object per call. Old IDs stay retired. */
 export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  return withPoolTransaction(pool, async client => {
     const { rows: [object] } = await client.query<{ scopeHash: string; id: string }>(`
       SELECT o."scopeHash", o.id FROM task_workspace_archive_objects o
       WHERE o."deletedAt" IS NULL AND (o."expiresAt" <= now() OR o."headRunId" IS NOT NULL)
@@ -230,14 +229,8 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
         deleted = true
       }
     }
-    await client.query('COMMIT')
     return deleted
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  })
 }
 
 type ArchiveHead = {

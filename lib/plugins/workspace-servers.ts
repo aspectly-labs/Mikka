@@ -12,7 +12,7 @@ import {
 import { mcpToolName } from './connection-contracts'
 import { McpOAuthFlow, mcpOAuthTransport, type McpOAuthRow, type McpOAuthSlot } from './mcp-oauth'
 import { mcpFailure, runMcpCommand, type McpDependencies } from './mcp'
-import { withPluginTransaction } from './transaction'
+import { withPoolTransaction } from '../db/pool-transaction'
 
 /**
  * Workspace (organization) MCP servers, as Capy's organization servers
@@ -74,7 +74,7 @@ export class WorkspaceMcpServers {
   /** A write under the server's row lock, with membership checked before and after the lock wait. */
   private async write<T>(userId: string, workspaceId: string, serverId: string, work: (client: PoolClient, row: ServerRow) => Promise<T>) {
     await this.member(userId, workspaceId)
-    return withPluginTransaction(this.pool, async client => {
+    return withPoolTransaction(this.pool, async client => {
       const row = await this.row(client, workspaceId, serverId, 'FOR UPDATE')
       const result = await work(client, row)
       await this.member(userId, workspaceId)
@@ -229,7 +229,7 @@ export class WorkspaceMcpServers {
     await this.environment(workspaceId, input.environmentId)
     const id = randomUUID()
     const credential = this.sealHeader({ workspace_id: workspaceId, id, url: input.url }, input)
-    const created = await withPluginTransaction(this.pool, async client => {
+    const created = await withPoolTransaction(this.pool, async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`workspace-mcp:${workspaceId}`])
       const { rows: existing } = await client.query<{ server_key: string }>('SELECT server_key FROM workspace_mcp_servers WHERE workspace_id=$1', [workspaceId])
       if (existing.length >= MAX_SERVERS) throw new PluginError('mcpLimitReached', 409)
@@ -298,7 +298,7 @@ export class WorkspaceMcpServers {
   async setTool(userId: string, workspaceId: string, serverId: string, name: string, enabled: boolean, options: { expectedEnabled?: boolean } = {}) {
     const toolName = mcpToolName.parse(name)
     await this.member(userId, workspaceId)
-    await withPluginTransaction(this.pool, async client => {
+    await withPoolTransaction(this.pool, async client => {
       await this.row(client, workspaceId, serverId, 'FOR SHARE')
       const { rows: [tool] } = await client.query<{ enabled: boolean }>('SELECT enabled FROM workspace_mcp_server_tools WHERE server_id=$1 AND tool_name=$2 FOR UPDATE', [serverId, toolName])
       if (!tool) throw new PluginError('mcpToolNotFound', 404)
@@ -340,7 +340,7 @@ export class WorkspaceMcpServers {
       if (cursors.has(next) || page === 19) { status = 'check_failed'; failure = 'toolCatalogueIncomplete'; break }
       cursors.add(next); cursor = next
     }
-    await withPluginTransaction(this.pool, async client => {
+    await withPoolTransaction(this.pool, async client => {
       const current = await this.row(client, workspaceId, serverId, 'FOR UPDATE')
       if (current.revision !== row.revision) throw new PluginError('mcpConnectionChanged', 409)
       // A member's own sign-in state is theirs; it does not mark the shared server disconnected.
