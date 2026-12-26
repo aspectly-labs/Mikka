@@ -2504,8 +2504,8 @@
   "lib/swr/keys.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "A confirmed Task status change revalidates the current viewer’s mounted Task presentation reads in its workspace.",
-    "test": "lib/coordinator/chat-read-client.test.ts",
+    "behavior": "A bot chat cache key preserves the continuation while excluding private tool targets from persisted reads.",
+    "test": "lib/coordinator/chat-cache.test.ts",
     "suite": "test:read-cache"
   },
   "lib/swr/read-observer.ts": {
