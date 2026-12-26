@@ -212,10 +212,8 @@ before(async () => {
   })
   mock.module('./live/lists.ts', {
     namedExports: {
+      ...await import('./live/lists'),
       runListChanged: async (_db: unknown, id: string) => { liveInvalidations.push(`runList:${id}`) },
-      ownerListChanged: async () => {},
-      botListChanged: async () => {},
-      workspaceListChanged: async () => {},
     },
   })
   mock.module('./device-repositories.ts', {
