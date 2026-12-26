@@ -27,3 +27,14 @@ Backend tree `532a8adf9a7855307403573c48688c73137b8345` ran against Mikka-fronte
 - The Linux Electron 45 client ran locally with a temporary OS keyring. It signed in, switched workspace, reached the canonical thread from run and thread links, opened a second thread from the tray, restarted and signed out. Another member’s run and an out-of-workspace run returned no history. The first run exceeded the harness timeout during workspace selection. A longer local observation window passed without application changes.
 
 Execution outcomes and the model used fixtures. These checks covered neither macOS nor a hosted deployment. They did not cover changing a pending Factory question while typing a draft.
+
+## Queue fixtures and delayed replies on 26 December 2026
+
+Backend tree `fc174146b9166881cb00bdad6a74f2ba6b596e02` keeps the runtime from `fff13d17cf22008d00550ad2385da2a3977482be`. The queue exposed fixtures that inserted attempts without a work identity. The updated fixtures use persisted workspace and thread bindings. Two raw SQL statements were retired from the tenant SQL baseline. No unbound read path or schema change was introduced.
+
+- Both isolated PostgreSQL 17 HTTP and daemon journeys passed 29 checks, including retry and continuation on the original thread. Review and delivery passed 75 cases. Denied reads, tenant boundaries, stale worktrees and replay checks remained in place.
+- Usage and secret handling passed 95 checks. Two concurrent runs produced distinct usage thread IDs, and subscription receipt replay produced no duplicate charge. Approval and policy checks passed 18 cases, including device loss. The locally seeded mailbox test exercised the business assertions. The restricted CI identity is verified only by the real queue.
+- With admission tree `dc0f37829b23fbc726dce32b3891875e4a971825` and frontend tree `d8ab6dc6fb0a1a6a5a274f723f98723674962d45`, Chromium passed nine timing and navigation scenarios. Natural and early socket connections both performed one link lookup and one completed history read. A new message appended from the recorded cursor.
+- Chromium and Linux Electron 45 both held earlier successful responses until after access was revoked. Neither restored history or controls. A fresh authorized read restored the view after regrant. When question B replaced question A before its response arrived, only B was visible with an empty draft and zero submissions. The desktop also exercised restart, tray navigation and sign-out.
+
+These are isolated local checks with scripted execution outcomes. No production records, paid inference or macOS host were used.
