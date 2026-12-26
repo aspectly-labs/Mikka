@@ -2478,6 +2478,13 @@
     "behavior": "Recognize local authentication documents and valid Workspace and Organization invitations so invitees can sign in even when Workspace bootstrap is unavailable.",
     "test": "apps/frontend/scripts/auth-only-bootstrap.test.mjs"
   },
+  "lib/settings/device-policy-http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Device and billing settings enforce cookie write origins and preserve workspace and device ownership checks on the installation database.",
+    "test": "tests/settings-ws-g.db.test.ts",
+    "suite": "test:workspace-admin-db"
+  },
   "lib/settings-data.ts": {
     "mode": "built-in",
     "environment": [],

@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { defineRoute } from '@/lib/primitives/define-route'
 import {
   deleteDeviceRepository,
@@ -7,74 +6,52 @@ import {
   upsertDeviceRepository,
 } from '@/lib/settings/device-policy'
 import {
+  assertCookieMutationOrigin,
+  workspaceAccessDeniedResponse,
   readOptionalJsonBody,
   readRequiredJsonBody,
   wsGJsonResponse,
 } from '@/lib/settings/device-policy-http'
-import { WorkspaceError } from '@/lib/workspace-access'
 
-function assertCookieMutationOrigin(request: Request, tokenId: string | undefined) {
-  if (!tokenId && request.headers.has('cookie') && !request.headers.has('origin')) {
-    throw new WorkspaceError('workspaceAccessDenied')
-  }
-}
-
-export const GET = freshSessionRoute(defineRoute<'session', 'none', { deviceId: string }>(
+export const GET = defineRoute<'session', 'none', { deviceId: string }>(
   { auth: 'session', origin: 'any', workspace: 'none', freshSession: true, route: '/api/devices/[deviceId]/repositories' },
   async ({ params, session }) =>
     wsGJsonResponse(async () =>
       listDeviceRepositories({ userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId }, params.deviceId),
     ),
-))
-
-const deviceOriginDenied = () => Response.json(
-  { error: 'workspaceAccessDenied' },
-  { status: 403, headers: { 'cache-control': 'private, no-store' } },
 )
 
-export const PUT = freshSessionRoute(defineRoute<'session', 'none', { deviceId: string }>(
-  {
-    auth: 'session',
-    origin: 'same-origin-or-desktop',
-    workspace: 'none',
-    freshSession: true,
-    route: '/api/devices/[deviceId]/repositories',
-    onOriginFailure: deviceOriginDenied,
-  },
+const mutation = {
+  auth: 'session',
+  origin: 'same-origin-or-desktop',
+  workspace: 'none',
+  freshSession: true,
+  route: '/api/devices/[deviceId]/repositories',
+  onOriginFailure: workspaceAccessDeniedResponse,
+} as const
+
+export const PUT = defineRoute<'session', 'none', { deviceId: string }>(
+  mutation,
   async ({ request, params, session }) =>
     wsGJsonResponse(async () => {
       assertCookieMutationOrigin(request, session.tokenId)
       const body = await readRequiredJsonBody(request)
       return upsertDeviceRepository({ userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId }, params.deviceId, body)
     }),
-))
+)
 
-export const PATCH = freshSessionRoute(defineRoute<'session', 'none', { deviceId: string }>(
-  {
-    auth: 'session',
-    origin: 'same-origin-or-desktop',
-    workspace: 'none',
-    freshSession: true,
-    route: '/api/devices/[deviceId]/repositories',
-    onOriginFailure: deviceOriginDenied,
-  },
+export const PATCH = defineRoute<'session', 'none', { deviceId: string }>(
+  mutation,
   async ({ request, params, session }) =>
     wsGJsonResponse(async () => {
       assertCookieMutationOrigin(request, session.tokenId)
       const body = await readRequiredJsonBody(request)
       return patchDeviceRepository({ userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId }, params.deviceId, body)
     }),
-))
+)
 
-export const DELETE = freshSessionRoute(defineRoute<'session', 'none', { deviceId: string }>(
-  {
-    auth: 'session',
-    origin: 'same-origin-or-desktop',
-    workspace: 'none',
-    freshSession: true,
-    route: '/api/devices/[deviceId]/repositories',
-    onOriginFailure: deviceOriginDenied,
-  },
+export const DELETE = defineRoute<'session', 'none', { deviceId: string }>(
+  mutation,
   async ({ request, params, session }) =>
     wsGJsonResponse(async () => {
       assertCookieMutationOrigin(request, session.tokenId)
@@ -88,4 +65,4 @@ export const DELETE = freshSessionRoute(defineRoute<'session', 'none', { deviceI
       }
       return deleteDeviceRepository({ userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId }, params.deviceId, input)
     }),
-))
+)

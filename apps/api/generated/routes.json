@@ -1010,7 +1010,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "729ae995aaf398835e540ec5c986aa7093069778bf45a6110d609bc734c93cdd"
+      "sourceHash": "d5eee4a95de564183434732c3b995ebdec7abca92f1e3dcdf1c77d842b934193"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/repositories",
@@ -1022,7 +1022,7 @@
         "PATCH",
         "PUT"
       ],
-      "sourceHash": "b3db75faf443cc2f00bfb1f23e3c7057715e347233bea5743f5e02e0e4304988"
+      "sourceHash": "5bd38ef184d14170c4ee29ae8ad62b09a9100fdb7f6eecdea2046d2a549fd1f4"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/settings",
@@ -3971,7 +3971,7 @@
         "PATCH",
         "PUT"
       ],
-      "sourceHash": "99f7c10d96e5ac6d06bff606aa9a03a7b2720ea0b23ea5e58075ed5f69b43c95"
+      "sourceHash": "8d1541f0f0aa78bd7c40d36b6961d3f9860974086576a05b066025f27f725003"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/computer-policy",
