@@ -34,16 +34,15 @@ export async function issueRelationTargets(database: Database, workspaceDatabase
 async function relatedIssueIds(database: Database, issueIds: readonly string[]) {
   const ids = [...new Set(issueIds.filter(id => LIVE_ID.test(id)))]
   if (!ids.length) return []
-  const { rows } = await database.query<{ id: string; userId: string; content: unknown }>(
-    `SELECT id,"userId",jsonb_build_object('attrs',content->'attrs') AS content FROM issues WHERE id=ANY($1::uuid[])`, [ids])
-  const owners = [...new Set(rows.map(row => row.userId))]
-  const { rows: naming } = owners.length ? await database.query<{ id: string }>(
-    `SELECT id FROM issues WHERE "userId"=ANY($1::text[]) AND EXISTS (
-       SELECT 1 FROM (VALUES (content->'attrs'->'mikka'),(content->'attrs'->'orvilo')) AS m(metadata)
-       WHERE m.metadata->>'parentId'=ANY($2::text[]) OR m.metadata->>'duplicateOfId'=ANY($2::text[])
-         OR m.metadata->'blockedByIds' ?| $2::text[] OR m.metadata->'relatedIds' ?| $2::text[])
-     LIMIT ${MAX_CONNECTED}`, [owners, ids]) : { rows: [] }
-  return [...new Set([...ids, ...rows.flatMap(row => relationIds(row.content)), ...naming.map(row => row.id)])].slice(0, MAX_CONNECTED)
+  const { rows: [links] } = await database.query<{ contents: unknown[]; naming: string[] }>(
+    `WITH roots AS (SELECT "userId",content->'attrs' AS attrs FROM issues WHERE id=ANY($1::text[]::uuid[]))
+     SELECT ARRAY(SELECT jsonb_build_object('attrs',attrs) FROM roots) AS contents,
+       ARRAY(SELECT id FROM issues WHERE "userId" IN (SELECT "userId" FROM roots) AND EXISTS (
+         SELECT 1 FROM (VALUES (content->'attrs'->'mikka'),(content->'attrs'->'orvilo')) AS m(metadata)
+         WHERE m.metadata->>'parentId'=ANY($1::text[]) OR m.metadata->>'duplicateOfId'=ANY($1::text[])
+           OR m.metadata->'blockedByIds' ?| $1::text[] OR m.metadata->'relatedIds' ?| $1::text[])
+       LIMIT ${MAX_CONNECTED}) AS naming`, [ids])
+  return [...new Set([...ids, ...links.contents.flatMap(relationIds), ...links.naming])].slice(0, MAX_CONNECTED)
 }
 
 // Related tasks have independent readers. Filter the entire batch on the
@@ -71,12 +70,11 @@ export async function issueDeletionChanged(executor: Database, issue: { id: stri
   const previous = await readableTargets(executor, scopes.map(scope => ({ scope, events })))
   if (restore) events.push({ kind: 'issue_relations', id })
   return publishLiveTargets(executor, `issue_document:${id}`, async (database, workspace) => {
-    const { workspaceScopes, mergeTargets } = await import('./lists')
     const related = (await relatedIssueIds(database, [id])).filter(other => other.toLowerCase() !== id)
-    const targets = await issueAudienceTargets(database, workspace, related, 'issue_relations')
-    const active = await workspaceScopes(workspace, workspaceId, previous.map(({ scope }) => scope.ownerId))
-    for (const scope of active) targets.push({ scope, events })
-    return readableTargets(database, mergeTargets(targets))
+    const targets = await issueAudienceTargets(database, workspace, related, 'issue_relations', null, {
+      workspaceId, readers: new Set(previous.map(({ scope }) => scope.ownerId)), events,
+    })
+    return readableTargets(database, targets)
   })
 }
 

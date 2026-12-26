@@ -54,23 +54,23 @@ export async function threadLiveReferences(database: Database, workspaceDatabase
 
 /** Resolve issue ownership in the application DB and its active audience in the workspace DB. */
 export async function issueAudienceTargets(database: Database, workspaceDatabase: Database, issueIds: readonly string[],
-  kind: 'issue_document' | 'issue_relations' | 'pull_request_status', viewerId: string | null = null) {
-  if (!issueIds.length) return []
-  const { rows: issues } = await database.query<{ id: string; workspaceId: string }>(
-    `SELECT id,"workspaceId" FROM issues WHERE id=ANY($1::uuid[]) AND "ownershipState"='bound' AND "workspaceId" IS NOT NULL
-       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`, [issueIds],
-  )
-  const byId = new Map(issues.map(issue => [issue.id, issue.workspaceId]))
-  const workspaceEvents = new Map<string, LiveInvalidation[]>()
-  for (const id of issueIds) {
-    const workspaceId = byId.get(id.toLowerCase())
-    if (!workspaceId) continue
-    const events = workspaceEvents.get(workspaceId)
-    if (events) events.push({ kind, id })
-    else workspaceEvents.set(workspaceId, [{ kind, id }])
-  }
-  const scopes = await documentScopes(workspaceDatabase, [...workspaceEvents.keys()], viewerId)
-  return scopes.map(scope => ({ scope, events: [...workspaceEvents.get(scope.workspaceId)!] }))
+  kind: 'issue_document' | 'issue_relations' | 'pull_request_status', viewerId: string | null = null,
+  previous?: { workspaceId: string; readers: Set<string>; events: LiveInvalidation[] }) {
+  const { rows } = issueIds.length ? await database.query<{ workspaceId: string; ids: string[] }>(
+    `SELECT i."workspaceId", array_agg(k.id ORDER BY k.pos) AS ids
+     FROM unnest($1::text[]) WITH ORDINALITY k(id,pos) JOIN issues i ON i.id=k.id::uuid
+     WHERE i."ownershipState"='bound' AND i."workspaceId" IS NOT NULL
+       AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
+     GROUP BY i."workspaceId"`, [issueIds]) : { rows: [] }
+  const byWorkspace = new Map(rows.map(row => [row.workspaceId, row.ids]))
+  // A deleted task has no visible row. Its previous readers still need the same membership check.
+  if (previous?.readers.size && !byWorkspace.has(previous.workspaceId)) byWorkspace.set(previous.workspaceId, [])
+  const scopes = await documentScopes(workspaceDatabase, [...byWorkspace.keys()], viewerId)
+  return scopes.flatMap(scope => {
+    const events: LiveInvalidation[] = byWorkspace.get(scope.workspaceId)!.map(id => ({ kind, id }))
+    if (scope.workspaceId === previous?.workspaceId && previous.readers.has(scope.ownerId)) events.push(...previous.events)
+    return events.length ? [{ scope, events }] : []
+  })
 }
 
 export function documentLiveTargets(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string | null = null) {
