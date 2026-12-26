@@ -247,7 +247,8 @@ export class WebServerDirectory {
     // This checks the installed official renderer, not the selected backend's
     // independently released revision. Otherwise any self-hosted build would
     // permanently trigger the cloud page's required-refresh guard.
-    if (localApi && url.pathname === `${localBase}/api/version`) {
+    // Browser sign-in also belongs to this origin, even with a remote workspace selected.
+    if (localApi && (url.pathname === `${localBase}/api/version` || url.pathname === `${localBase}/api/desktop/config`)) {
       const source = new Request(input instanceof Request ? input : url, init), headers = new Headers(source.headers)
       for (const name of ['authorization', 'cookie', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
       return this.options.fetch(new Request(source, { headers, credentials: 'omit', redirect: 'error' }))
