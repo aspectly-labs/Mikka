@@ -117,8 +117,8 @@ export async function handleFactory(
   }
 }
 
-export async function handleFactoryTaskView(
-  read: FactoryTaskReader,
+export async function handleFactoryTaskView<T extends object>(
+  read: FactoryTaskReader<T>,
   pool: Pool,
   store: Pick<FactoryStore, "readTask">,
   input: Pick<FactoryRequest, "userId" | "taskId">,
