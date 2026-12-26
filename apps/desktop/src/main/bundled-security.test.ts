@@ -10,6 +10,7 @@ import { isTrustedFrame, navigationDecision, originOf, trustedIpcSender } from '
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
 import { BundledAuth, sameUrlPath } from './bundled-auth'
+import { trayBridge, windowKindArgument, windowKindFromArgv } from '../window-kind'
 import { notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
 import { startBundledLoopback } from './bundled-loopback'
@@ -49,6 +50,19 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
   assert.equal(navigationDecision('javascript:alert(1)', RENDERER_URL), 'deny')
   assert.equal(navigationDecision('mikka://app/', RENDERER_URL), 'allow')
   assert.equal(isTrustedFrame('mikka://app/', RENDERER_URL), false)
+})
+
+test('only the preview shell is a local page and its child window has no tray authority', () => {
+  const frame = '/artifacts/art_1/versions/2/frame'
+  const preview = RENDERER_URL + '/preview' + frame
+  const api = RENDERER_URL + '/api' + frame
+  assert.equal(navigationDecision(preview, RENDERER_URL), 'allow')
+  assert.equal(navigationDecision(api, RENDERER_URL), 'deny')
+  assert.equal(trustedIpcSender({ url: api, parent: null }, RENDERER_URL), false)
+  assert.equal(trustedIpcSender({ url: api, parent: { url: preview } }, RENDERER_URL), false)
+  const kind = windowKindFromArgv([windowKindArgument('artifact')])
+  assert.equal(kind, 'artifact')
+  assert.equal(trayBridge(kind, async () => {}), undefined)
 })
 
 test('path policy rejects traversal, encoded delimiters and absolute targets', () => {
