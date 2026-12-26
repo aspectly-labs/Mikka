@@ -2187,13 +2187,6 @@
     "test": "lib/group-conversations.test.ts",
     "suite": "test:groups"
   },
-  "lib/inbox/client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read the selected workspace Inbox and submit authorized lifecycle commands through the connected installation, preserving the server receipt and opaque pagination cursor.",
-    "test": "lib/inbox/workspace.test.ts",
-    "suite": "test:factory"
-  },
   "lib/inbox/store.ts": {
     "mode": "built-in",
     "environment": [
