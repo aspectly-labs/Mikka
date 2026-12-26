@@ -65,7 +65,7 @@ test('authorized Task collection traverses every threadless issue, including mic
     const foreignBot = await seedBot(pool, foreign, other, 'Private dispatcher')
     const shared = last.items[0].id, laterOnly = last.items[1].id
     for (const [id, botId] of [[shared, firstBot], [shared, laterBot], [laterOnly, laterBot]]) {
-      await seedRun(pool, { userId: user, agentId: agent, workspaceId, botId, issueId: id, status: 'done' })
+      await seedRun(pool, { userId: user, agentId: agent, workspaceId, botId, issueId: id })
     }
     const undispatched = last.items[2].id
     const mcp = await seedRun(pool, { userId: user, agentId: agent, workspaceId, botId: firstBot, issueId: undispatched })
