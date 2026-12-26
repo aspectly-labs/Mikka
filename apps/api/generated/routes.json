@@ -40,7 +40,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "dc435133cd81614dff7913f688f0d39cf8d45b08678160cb29823744721b6d8d"
+      "sourceHash": "1a57fdc3a2aebb41ad33ef16760be4e642c6934197357c6b6476baccfb79fd89"
     },
     {
       "path": "/mikka/api/account/export/[token]",
@@ -722,7 +722,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "7f48fd3cf673bcadac370bddbcc054d9ed548a15a72960ea1488dbe3e93655db"
+      "sourceHash": "bc8db10b21e092a43a207ba56a1e490a4ff72b0b4be36f1b1d9972f613457935"
     },
     {
       "path": "/mikka/api/credentials/oidc",
@@ -732,7 +732,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "0a32e0c48c670fdc2a772b5f1f620e853d8b79d129e24af29f7dce2e0670fb77"
+      "sourceHash": "a180e53e26b83cca08f603040b5fb55d542ef5328c5d85493f2c95026eb9009a"
     },
     {
       "path": "/mikka/api/cron/account-deletions",
@@ -944,7 +944,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "7c70618b2c3adbd846af70bc02efab5535fb81f6c779438ccff17c714448f5e9"
+      "sourceHash": "d7d51e3b74a12dde83660b56f7cc6e088d66d4a16acf3ce448f0ac66dabff5b5"
     },
     {
       "path": "/mikka/api/devices",
@@ -963,7 +963,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "fe2ae2c864b4c1c69b200ba9d41079d98a7a6074f36eee01c032c01b9cf724d0"
+      "sourceHash": "66261d907096b15b9b3b1747c43fdb45525c82b0e1dee7093009c74dca671599"
     },
     {
       "path": "/mikka/api/devices/ssh",
@@ -1000,7 +1000,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "c9f57dc36c3936f34282fb881498482f2ac16e00c3352c0f7db159f063313200"
+      "sourceHash": "99f6259424ebc613f0cf49517b7ddf46ad86edd837ccfb86a5cecaa1a9d5da37"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/policy",
@@ -1010,7 +1010,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "729ae995aaf398835e540ec5c986aa7093069778bf45a6110d609bc734c93cdd"
+      "sourceHash": "d5eee4a95de564183434732c3b995ebdec7abca92f1e3dcdf1c77d842b934193"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/repositories",
@@ -1022,7 +1022,7 @@
         "PATCH",
         "PUT"
       ],
-      "sourceHash": "b3db75faf443cc2f00bfb1f23e3c7057715e347233bea5743f5e02e0e4304988"
+      "sourceHash": "5bd38ef184d14170c4ee29ae8ad62b09a9100fdb7f6eecdea2046d2a549fd1f4"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/settings",
@@ -1031,7 +1031,7 @@
       "methods": [
         "PATCH"
       ],
-      "sourceHash": "e2c3d04162ed73e88f2926fb4bbededd3e1ce672c58ca7ecda9c1abb04952f32"
+      "sourceHash": "f18702d4a5eb5c59db305fbb9cf50ff742cdd879b184f400583a60b47a2cf88c"
     },
     {
       "path": "/mikka/api/drive/scopes",
@@ -1189,7 +1189,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "08fc53fbd80948f0ea5302b21abb8c523f686b1238620d39ce9008ec1aa0e615"
+      "sourceHash": "b8fc81b652ee2129e5212367dcb5a50d0737e7b505ef23425a591cc16d36c7ff"
     },
     {
       "path": "/mikka/api/enterprise/logout-target",
@@ -1198,7 +1198,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "2315c474f1d52462118493b66beb485e81511662604e1b0e52d69758d40015a8"
+      "sourceHash": "f81a3bbfcfeefc4ef846a16fe3511a30f21548a821ad2e3213ceb2bd6f92b111"
     },
     {
       "path": "/mikka/api/factory/agent-profiles",
@@ -1494,7 +1494,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "52fc8b285c21c5d33942bb56e5b106a663512600ba5a8ff973b10efaa5e939a9"
+      "sourceHash": "30adec0aead94b3607f8fcf158bb8656cbc7ff6a0e20074e3a6d5a6783686fd2"
     },
     {
       "path": "/mikka/api/integrations/github",
@@ -1504,7 +1504,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "dd4a296877e1cb14326c2713d54de9a4dfd488b44a7c64b53f0e72a36977ab1c"
+      "sourceHash": "f95c2fe5636650f16f764c5a063ca02c4cb074a2dabf15d1b2e2f2aa3b368493"
     },
     {
       "path": "/mikka/api/integrations/github/connect",
@@ -1523,7 +1523,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "296661ffab791cb000a9dfe5e3847b8e9011442ff6184eb23fa0da0cd90e43f0"
+      "sourceHash": "507c9de4caa93624630713924b3556d0b53ba8b16c237505ca8129b6fa94ac5c"
     },
     {
       "path": "/mikka/api/integrations/github/connect/intent/confirm",
@@ -1532,7 +1532,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "8ffb445b944a26c3336d0a19785f0b5f0a38c8fdf2e1f7290ca38bdaaaaa4cbc"
+      "sourceHash": "213bb596fcaf18d1a7e795ded083a911619b51c1a742d281c836d73698654253"
     },
     {
       "path": "/mikka/api/integrations/github/connection",
@@ -1741,7 +1741,7 @@
         "PATCH",
         "POST"
       ],
-      "sourceHash": "7267e901d1e75cb628685bd1321a670b3f10e07db0a6e10b531efafc34d0acc3"
+      "sourceHash": "f5e6203c6fd2f2e72439c9abc30521f6da12698e3e5f12ff4c7944f94bd0059e"
     },
     {
       "path": "/mikka/api/integrations/mcp/catalog",
@@ -1946,7 +1946,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "d74149c25fe09b393262f06a4a176ec4e171fb5db7397c0282877a683fe3d39b"
+      "sourceHash": "947fab98223548205023fb6404776483253bd3647a8d03f6d179d6c09acd3442"
     },
     {
       "path": "/mikka/api/me/joinable-organizations",
@@ -1955,7 +1955,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "546e8d138ce8a698be52fff5d85777aef524ba29166af468a9ad6882e0a7e567"
+      "sourceHash": "968a574e1b235ec4f018437212308471dea15acc8d1168829d516e3c13fb805d"
     },
     {
       "path": "/mikka/api/me/passkeys",
@@ -1964,7 +1964,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "cce62c22a2320331b9ed5afc217bbbd57b02977ae60093e8a16f8a7212c4345f"
+      "sourceHash": "79e3c81fd87be51772c14471d2887e379a79b097cf5e3e87325f3fcca1d6b4f7"
     },
     {
       "path": "/mikka/api/me/passkeys/[passkeyId]",
@@ -1974,7 +1974,7 @@
         "DELETE",
         "PATCH"
       ],
-      "sourceHash": "f0d4b3ba97036da7e98f3361c1f931bbf61efeb9e724b4dc46a1bb039be99cd6"
+      "sourceHash": "348f0f804d1d2b4eb6360d4ac7b204a3e74648a73997cf43c41daf6120c3815e"
     },
     {
       "path": "/mikka/api/me/security",
@@ -1983,7 +1983,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "ab969d90efa53719aa69fc487fd911a0b49df9aa7fb9397303b86e560c9620b8"
+      "sourceHash": "53d21ad53e060e62741a94271c27ff1b4c54346d0f5f4ab5f7ff7fa7842c7cba"
     },
     {
       "path": "/mikka/api/mentions",
@@ -2387,7 +2387,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "4f528725f103fa7d0b8bda372f8de4fa4ab0eff6b0fd941371904cf3085a85bc"
+      "sourceHash": "62c84101be7e0484e1548d434035674ddb293ecd98289da075e32f653fe8caac"
     },
     {
       "path": "/mikka/api/organization-invitations/[token]",
@@ -3005,7 +3005,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "a957784b3d76933060f56fbcf5f6df6ee6299f13f8e630b70ab5abcf47b11dac"
+      "sourceHash": "15dbd80448824bcf37cb4980b462b250631c44930e976d8bdbaebfb1c3cc2b25"
     },
     {
       "path": "/mikka/api/self-improvement",
@@ -3159,7 +3159,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "7ab4eb003006971fce12a3219156b057fbd7201c871b05ebc129514d6e332bed"
+      "sourceHash": "e6c1dbb24ff020b79e867af299d0ca2ffd86b19f7b7443e4308589114b6ec3dd"
     },
     {
       "path": "/mikka/api/subscriptions/callback",
@@ -3179,7 +3179,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "d70bb3668f8f1795ae6d3ed0016c6ca3ef22a311ea88c4fab158dcecf42fbfb4"
+      "sourceHash": "d08ca6f619bc7d7c79c52605c9f3b9176aeab37f3b49df4586806b754a28de17"
     },
     {
       "path": "/mikka/api/subscriptions/enrollments/bind",
@@ -3190,7 +3190,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "6eda7ec8c9020be6dca93286119b872ffce79b1ec52744895999e8ecf906c5d7"
+      "sourceHash": "feba76773500535f6d5df064c527db6868e85da4b8aaa47cfb04ed0f0751949e"
     },
     {
       "path": "/mikka/api/subscriptions/enrollments/handoff",
@@ -3201,7 +3201,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "2015f5316c991510fbe11c9b900e9f2a3b873d3c6a4b14e14bd95a11a461ba79"
+      "sourceHash": "4be314433bd8a600696bdfce2aee47e48d3c3e7967be680c4ebb498d33c90bb9"
     },
     {
       "path": "/mikka/api/subscriptions/usage",
@@ -3951,7 +3951,7 @@
         "GET",
         "PUT"
       ],
-      "sourceHash": "40030c28cd7010b7350569e6ccdeaa26c3ec230470dbb5295a71df1b5bcace01"
+      "sourceHash": "def5bdfc10668fd450cbcbbfb427c25a27fbfa6476b90a02275592a9bd3add92"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/billing",
@@ -3972,7 +3972,7 @@
         "PATCH",
         "PUT"
       ],
-      "sourceHash": "99f7c10d96e5ac6d06bff606aa9a03a7b2720ea0b23ea5e58075ed5f69b43c95"
+      "sourceHash": "8d1541f0f0aa78bd7c40d36b6961d3f9860974086576a05b066025f27f725003"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/computer-policy",
@@ -3983,7 +3983,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "e32b2cd0406537a2098be4bb93948fdf52e460291caa54f8440ab74b29887dc3"
+      "sourceHash": "5464ae9710036ad7e6bb670e177b09b41336baad81438b5912e1656fb728f411"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/environments/[environmentId]/instructions",
@@ -4079,7 +4079,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "ca039f80e54ad9bd24230b7e9ec4a10afcb975d613f26deea95e3c0cbb38715f"
+      "sourceHash": "0cb28f3c4e81b0a082b4b91e5043f83aaf22296f4d929849d84c6be51519e262"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/ops-metrics",

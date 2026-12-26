@@ -1,5 +1,4 @@
 import { pool } from '@/lib/db'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { confirmLoopbackIntent } from '@/lib/github/connect-intent'
 import { saveSealedGitHubConnection } from '@/lib/github/connection'
 import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
@@ -12,7 +11,7 @@ const headers = { 'Cache-Control': 'private, no-store' }
  * sends the verifier only it holds, and the waiting answer becomes this
  * account's connection.
  */
-const POSTBody = defineRoute(
+export const POST = defineRoute(
   {
     route: '/api/integrations/github/connect/intent/confirm',
     auth: 'session',
@@ -29,6 +28,3 @@ const POSTBody = defineRoute(
     return Response.json(linked, { headers })
   },
 )
-
-// A credential write: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

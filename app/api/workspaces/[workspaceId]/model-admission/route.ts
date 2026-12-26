@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
 import { modelAdmission } from '@/lib/model-admission/runtime'
 import { createModelAdmissionHandler } from '@/lib/model-admission/http'
@@ -25,7 +24,7 @@ export const GET = defineRoute<'public', 'none', { workspaceId: string }>(
   ({ request, params }) => handle(request, params.workspaceId),
 )
 
-const POSTBody = defineRoute<'public', 'none', { workspaceId: string }>(
+export const POST = defineRoute<'public', 'none', { workspaceId: string }>(
   {
     route: '/api/workspaces/[workspaceId]/model-admission',
     auth: 'public',
@@ -35,6 +34,3 @@ const POSTBody = defineRoute<'public', 'none', { workspaceId: string }>(
   },
   ({ request, params }) => handle(request, params.workspaceId),
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

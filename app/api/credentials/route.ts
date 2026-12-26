@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { canonicalOrigin, CredentialError, secretText } from '@mikka/protocol/credential-contracts'
 import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { savedCredentialsRoute } from '@/lib/credentials/route'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
@@ -63,7 +62,7 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
 
 // Naturally idempotent in PostgreSQL (`UPDATE credentials SET revoked_at=now() ... AND revoked_at IS NULL`);
 // always runs full `credentialActor` authorization and never short-circuits re-saved credentials in RAM.
-const DELETEBody = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, DeleteCredentialBody, 'optional'>(
+export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, DeleteCredentialBody, 'optional'>(
   {
     route: '/api/credentials',
     auth: 'session',
@@ -101,6 +100,3 @@ const DELETEBody = defineRoute<'session', 'pat-scoped', Record<string, string>, 
     return savedCredentialsRoute(replayValidatedJsonRequest(request, validatedBody))
   },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const DELETE = freshSessionRoute(DELETEBody)

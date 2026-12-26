@@ -1,5 +1,4 @@
 import { pool } from '@/lib/db'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { createConnectIntent, loopbackStart, readConnectIntent } from '@/lib/github/connect-intent'
 import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
 import { defineRoute } from '@/lib/primitives/define-route'
@@ -7,7 +6,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
 const headers = { 'Cache-Control': 'private, no-store' }
 
 /** The desktop app's Link GitHub: a one-time token naming the app's own account, for the browser it opens. */
-const POSTBody = defineRoute(
+export const POST = defineRoute(
   {
     route: '/api/integrations/github/connect/intent',
     auth: 'session',
@@ -38,6 +37,3 @@ export const GET = defineRoute(
     return Response.json(await readConnectIntent(pool, token, session.user.id), { headers })
   },
 )
-
-// A credential flow: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

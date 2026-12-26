@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { organizationAccountSession } from '@/lib/enterprise/http'
 import { governanceResponse } from '@/lib/governance/http'
 import { listJoinableOrganizations } from '@/lib/governance/organization-join-domains'
@@ -9,10 +8,10 @@ const governanceDenied = () => Response.json(
   { status: 403, headers: { 'cache-control': 'private, no-store' } },
 )
 
-export const GET = freshSessionRoute(defineRoute(
+export const GET = defineRoute(
   { auth: 'session', origin: 'any', workspace: 'none', freshSession: true, onAuthFailure: governanceDenied },
   async ({ request }) => governanceResponse(async () => {
     const session = await organizationAccountSession(request)
     return listJoinableOrganizations(session.user, session.session.id)
   }),
-))
+)

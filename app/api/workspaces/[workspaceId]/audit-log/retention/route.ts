@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { z } from 'zod'
 import { auth } from '@/lib/auth'
 import { WorkspaceError } from '@/lib/workspace-access'
@@ -45,7 +44,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string }>
 )
 
 // Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-const PUTBody = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
+export const PUT = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
   {
     route: '/api/workspaces/[workspaceId]/audit-log/retention',
     auth: 'session',
@@ -56,5 +55,3 @@ const PUTBody = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
   },
   ({ request, params }) => PUTHandler(request, params.workspaceId),
 )
-
-export const PUT = freshSessionRoute(PUTBody)

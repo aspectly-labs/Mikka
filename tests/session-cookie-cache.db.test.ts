@@ -62,13 +62,19 @@ test('a session read uses the 5-minute cookie cache; money, permission and crede
   // Inside withFreshSession every read goes to the database, even with a valid cache cookie.
   const scoped = await fresh.withFreshSession(() => read(auth, headers))
   assert.deepEqual(scoped, { userId: created.user.id, statements: 2 })
-  const route = fresh.freshSessionRoute(async () => read(auth, headers))
-  assert.deepEqual(await route(), { userId: created.user.id, statements: 2 })
+  const { defineRoute } = await import('../lib/primitives/define-route')
+  const route = defineRoute(
+    { auth: 'public', origin: 'any', workspace: 'none', freshSession: true },
+    async ({ request }) => Response.json(await read(auth, request.headers)),
+  )
+  const request = new Request(origin, { headers })
+  assert.deepEqual(await (await route(request)).json(), { userId: created.user.id, statements: 2 })
 
   // A revoked session: a cached read still sees it until the cache expires (the accepted 5 minutes); a fresh read does not.
   await query('DELETE FROM session WHERE "userId"=$1', [created.user.id])
   assert.equal((await read(auth, headers)).userId, created.user.id)
   assert.equal((await fresh.withFreshSession(() => read(auth, headers))).userId, null)
+  assert.equal((await (await route(request)).json()).userId, null)
 
   // Once the cache is older than maxAge the read checks the database again (1 s here instead of 300 s).
   const short = make(1)
@@ -115,8 +121,9 @@ test('the money, permission, credential and deletion entry points read the sessi
     'app/api/workspaces/[workspaceId]/computer-policy/route.ts': ['POST'],
     'app/api/workspaces/[workspaceId]/model-admission/route.ts': ['POST'],
   }
+  const { inspectStripeApiRouteSource } = await import('../scripts/stripe-api-contract-policy.mjs')
   for (const [file, methods] of Object.entries(routes)) {
-    const source = await readFile(file, 'utf8')
-    for (const method of methods) assert.match(source, new RegExp(`export const ${method} = freshSessionRoute\\(${method}Body\\)`), `${file} ${method}`)
+    const { methodContracts } = inspectStripeApiRouteSource(file, await readFile(file, 'utf8'))
+    for (const method of methods) assert.equal(methodContracts.get(method)?.freshSession, true, `${file} ${method}`)
   }
 })

@@ -1,5 +1,4 @@
 import { auth } from '@/lib/auth'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { auditRequestContext } from '@/lib/audit/events'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { secretAuditHook } from '@/lib/secrets/audit'
@@ -38,5 +37,5 @@ const guarded = defineRoute(
 
 // Both metadata reads and credential-delivery changes require a fresh human
 // session. The factory rejects delegated tokens and enforces exact origins.
-export const GET = freshSessionRoute(guarded)
-export const PATCH = freshSessionRoute(guarded)
+export const GET = guarded
+export const PATCH = guarded

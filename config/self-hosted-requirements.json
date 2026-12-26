@@ -2388,6 +2388,13 @@
     "test": "lib/auth-return.test.ts",
     "suite": "test:auth-return"
   },
+  "lib/settings/device-policy-http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Device and billing settings enforce cookie write origins and preserve workspace and device ownership checks on the installation database.",
+    "test": "tests/settings-ws-g.db.test.ts",
+    "suite": "test:workspace-admin-db"
+  },
   "lib/short-title-server.ts": {
     "mode": "built-in",
     "environment": [],

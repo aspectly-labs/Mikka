@@ -128,7 +128,7 @@ function findDefineRouteCall(node, defineRouteNames, declarations, seen = new Se
   if (ts.isCallExpression(unwrapped)) {
     const callee = unwrapExpression(unwrapped.expression)
     if (ts.isIdentifier(callee) && defineRouteNames.has(callee.text)) return unwrapped
-    if (ts.isIdentifier(callee) && (callee.text === 'withRequestLog' || callee.text === 'freshSessionRoute')) {
+    if (ts.isIdentifier(callee) && callee.text === 'withRequestLog') {
       for (const arg of unwrapped.arguments) {
         const nested = findDefineRouteCall(arg, defineRouteNames, declarations, seen)
         if (nested) return nested
@@ -195,7 +195,8 @@ export function inspectStripeApiRouteSource(file, source) {
     const hasMaxBodyBytes = props.has('maxBodyBytes')
     const hasBodySchema = props.has('bodySchema')
 
-    methodContracts.set(method, { hasIdempotency, hasMaxBodyBytes, hasBodySchema })
+    const freshSession = props.get('freshSession')?.kind === ts.SyntaxKind.TrueKeyword && !specObj.properties.some(ts.isSpreadAssignment)
+    methodContracts.set(method, { hasIdempotency, hasMaxBodyBytes, hasBodySchema, freshSession })
 
     if (hasIdempotency) {
       const val = stringLiteralValue(props.get('idempotency'))
