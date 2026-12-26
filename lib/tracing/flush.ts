@@ -9,6 +9,6 @@ export function registerTelemetryFlush(flush: Flush): () => void {
   return () => { hooks.delete(flush) }
 }
 
-export function telemetryFlushes(spans: Flush) {
-  return [spans, ...hooks]
+export function flushTelemetry(spans: Flush) {
+  return [spans, ...hooks].map(flush => Promise.resolve().then(flush))
 }

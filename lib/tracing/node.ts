@@ -14,7 +14,7 @@ import { RouteAttributesProcessor, pgRequestHook, pgResponseHook } from './spans
 import { RunContextPropagator } from './context'
 import { RetainingSpanProcessor, RunSampler } from './sampling'
 import { createLogProvider, StageLogProcessor } from './logs'
-import { registerTelemetryFlush, telemetryFlushes } from './flush'
+import { registerTelemetryFlush, flushTelemetry } from './flush'
 import { HttpClientTracing } from './http-client'
 import type { Logger } from '@opentelemetry/api-logs'
 
@@ -66,7 +66,7 @@ class FlushOnRootEnd implements SpanProcessor {
     // Deferred jobs can outlive an ended local request. Their flush is retained too.
     if (span.parentSpanContext && !span.parentSpanContext.isRemote && !String(span.attributes['mikka.route']).startsWith('after:')) return
     try {
-      const pending = telemetryFlushes(this.flush).map(flush => Promise.resolve().then(flush).catch(() => {}))
+      const pending = flushTelemetry(this.flush).map(task => task.catch(() => {}))
       waitUntil(Promise.all(pending))
     } catch { /* not in a request */ }
   }
