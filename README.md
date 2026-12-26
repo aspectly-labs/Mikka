@@ -23,7 +23,7 @@ Every agent, from laptop to cloud, working as one team.
 
 Mikka runs Claude Code and Codex on isolated cloud machines, connects them with the agents running on your own computers, and keeps every session in one chat with a Coordinator. Bots coordinate the work for Claude Code, Codex and supported Cursor runners; agents execute it.
 
-Describe a task to a bot. Mikka dispatches coding work to agents on your Mac, Linux machine, SSH server or an eligible cloud sandbox, then brings their progress, questions and results back into one place. Use it in the web, macOS or iOS app.
+Describe a task to a bot. Mikka dispatches coding work to agents on your Mac, Linux machine, SSH server or an eligible cloud sandbox, then brings their progress, questions and results back into one place. Use it in a browser or the desktop app.
 
 ## Get started
 
@@ -78,9 +78,9 @@ For definitions of bots, agents, tasks, threads and runs, see the [glossary](doc
 
 ## Client and source availability
 
-Mikka has one official UI across its web, macOS and iOS clients. Those clients can connect to Mikka Cloud or a self-hosted server.
+The browser and Electron desktop clients share one product UI and connect to Mikka Cloud or a self-hosted server. [Native mobile](docs/design/mobile.md) is archived.
 
-This public repository includes the server, daemon, native mobile source and much of the web UI code. **Official web and desktop builds also use private UI components** that are not distributed here. A build from the public source alone is therefore **not the complete official web or desktop UI**. The self-hosted image serves installation status, sign-in and authorization pages. Open the official client, choose **Change** under the server name, and enter the HTTPS address shown by your installation.
+This repository includes the server, daemon and desktop shell. The shared interface is developed in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). **Official web and desktop builds also use private UI components** that are not distributed here. A build from the public source alone is therefore **not the complete official web or desktop UI**. The self-hosted image serves installation status, sign-in and authorization pages. Open the official client, choose **Change** under the server name, and enter the HTTPS address shown by your installation.
 
 Read [UI source boundaries](docs/ui-overlay.md) and [self-hosting](docs/self-hosting.md) for what can be built, deployed and connected. Source implementation and production availability are verified separately under the [acceptance policy](docs/acceptance.md).
 
