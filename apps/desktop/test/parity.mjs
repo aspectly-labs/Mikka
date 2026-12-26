@@ -21,7 +21,7 @@ import { captureGeneratedWorkspaceName } from './generated-workspace-name.mjs'
 import { assertNativeViewport, assertViewportPng, setNativeViewport } from './native-viewport.mjs'
 import { authDiagnosticRoute, nativeDiagnosticFailure, readNativeAuthDiagnostics, startNativeAuthDiagnostics, stopNativeAuthDiagnostics } from './native-auth-diagnostics.mjs'
 import { observeReads, pageReadRequirements, pageReady, selectParityWorkspace } from './parity-page-ready.mjs'
-import { settingsReadRequirements, settingsReady, settingsSections } from './parity-settings-ready.mjs'
+import { isolatedCatalogScenario, settingsReadRequirements, settingsReady, settingsSections } from './parity-settings-ready.mjs'
 import { waitForNativeDevice } from './native-device-ready.mjs'
 
 // A real production backend and one leased dataset serve both modes. These
@@ -31,7 +31,9 @@ const root = fileURLToPath(new URL('../../..', import.meta.url))
 const environment = await loadEnvironment()
 const mode = process.env.MIKKA_DESKTOP_PARITY_MODE ?? 'desktop'
 assert.ok(['desktop', 'web-capture'].includes(mode), 'Unknown parity mode')
-const output = resolve(process.env.MIKKA_DESKTOP_EVIDENCE ?? '.cache/desktop-evidence', 'parity')
+const isolatedCatalog = isolatedCatalogScenario(process.argv.slice(2), environment, mode, process.env)
+const output = resolve(process.env.MIKKA_DESKTOP_EVIDENCE ?? '.cache/desktop-evidence',
+  isolatedCatalog ? 'parity-isolated-no-skills-identity' : 'parity')
 const started = Date.now()
 const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
 const manifest = resolve(process.env.MIKKA_TEST_APP_DIR ?? process.cwd(), '.output/public/mikka/renderer-manifest.json')
@@ -44,6 +46,7 @@ for (const file of [
   'browser-handoff', '../../../scripts/acceptance/read-action-transport',
 ]) harness.update(await readFile(new URL(file + '.mjs', import.meta.url)))
 const report = {
+  ...(isolatedCatalog && { scenario: 'isolated-no-skills-identity' }),
   version: 1, mode, appRevision: environment.deploymentSha, harnessRevision: revision,
   harnessSha256: harness.digest('hex'),
   environmentId: environment.id, database: environment.database.name, origin: environment.origin,
@@ -309,12 +312,15 @@ function screens(fixture) {
   assert.equal(new Set(matrix.map(screen => screen.name)).size, matrix.length, 'Every parity screen needs a unique evidence name')
   return matrix.map(screen => ({ ...screen, open: async target => {
     const section = screen.name.startsWith('settings-') ? screen.name.slice('settings-'.length) : null
-    const requirements = section ? settingsReadRequirements(section, fixture) : pageReadRequirements(screen.name, fixture)
+    const requirements = section ? settingsReadRequirements(section, fixture, isolatedCatalog ? target.base : undefined) : pageReadRequirements(screen.name, fixture)
     for (const { action } of requirements) if (action) assert.ok(actions.has(action), `Renderer did not publish ${action}`)
     const readsFinished = observeReads(target.page, requirements, environment.basePath)
     await screen.open(target)
-    if (section) await settingsReady(target.page, section, fixture, await readsFinished())
-    else {
+    if (section) {
+      const status = await readsFinished()
+      await settingsReady(target.page, section, fixture, status)
+      if (status.catalogUnavailable) (report.catalogReads ??= []).push({ mode: target.mode, ...status.catalogUnavailable })
+    } else {
       await pageReady(target.page, screen.name, fixture)
       await readsFinished()
     }

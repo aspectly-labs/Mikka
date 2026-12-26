@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict'
 import { expect } from '@playwright/test'
 
 export const settingsSections = {
@@ -7,9 +8,20 @@ export const settingsSections = {
   threads: '线程', general: '工作区常规', members: '成员与角色',
 }
 
+// Only after loadEnvironment has validated the local descriptor and deployment.
+export function isolatedCatalogScenario(args, environment, mode, env) {
+  if (!args.length) return false
+  assert.deepEqual(args, ['--isolated-no-skills-identity'], 'Unknown parity scenario')
+  assert.equal(mode, 'desktop')
+  assert.equal(environment.kind, 'isolated-ci')
+  assert.ok(!env.SKILLS_CATALOG_API_TOKEN && !env.SKILLS_SH_TOKEN && !env.VERCEL_OIDC_TOKEN,
+    'The isolated catalog scenario requires an environment without a skills identity')
+  return true
+}
+
 // Observe the renderer's own reads, including successful empty collections
 // which would otherwise be indistinguishable from a pending screenshot.
-export function settingsReadRequirements(id, fixture) {
+export function settingsReadRequirements(id, fixture, isolatedCatalogBase) {
   if (!Object.hasOwn(settingsSections, id)) throw new Error('PARITY_SETTINGS_SECTION_UNKNOWN')
   if (!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(fixture.workspace)) throw new Error('PARITY_SETTINGS_WORKSPACE_INVALID')
   switch (id) {
@@ -26,14 +38,14 @@ export function settingsReadRequirements(id, fixture) {
       { action: 'bots.listArchivedOwnBots' }, { path: '/api/bots/' + fixture.bot }, { path: '/api/factory/agent-profiles' },
     ]
     case 'skills-mcp': return [
-      { path: '/api/skills' }, { path: '/api/skills/search' }, { path: '/api/integrations/mcp' },
+      { path: '/api/skills' }, { path: '/api/skills/search', isolatedCatalogBase }, { path: '/api/integrations/mcp' },
       { path: '/api/integrations/mcp/search' }, { path: '/api/workspaces/' + fixture.workspace + '/mcp-servers' },
     ]
     default: return [{ path: '/api/settings/personal' }]
   }
 }
 
-export async function settingsReady(page, id, fixture, { linearUnavailable }) {
+export async function settingsReady(page, id, fixture, { linearUnavailable, catalogUnavailable }) {
   const body = page.locator('.settings-shell')
   const text = value => body.getByText(value, { exact: true }).waitFor()
   const button = name => body.getByRole('button', { name, exact: true })
@@ -88,6 +100,13 @@ export async function settingsReady(page, id, fixture, { linearUnavailable }) {
     case 'skills-mcp':
       await text('技能目录')
       await expect(body.getByLabel('搜索技能目录')).toBeEditable()
+      if (catalogUnavailable) {
+        await expect(body.getByLabel('搜索技能目录')).toHaveValue('')
+        const alert = body.getByRole('alert')
+        await expect(alert.getByText('技能目录未配置访问凭证', { exact: true })).toBeVisible()
+        await alert.getByRole('button', { name: '重试', exact: true }).click({ trial: true })
+        await button(settingsSections.preferences).click({ trial: true })
+      }
       await text('暂无 MCP 服务器')
       await expect(body.locator('input[name="botInstructions"]')).toBeEditable()
       break
@@ -105,5 +124,5 @@ export async function settingsReady(page, id, fixture, { linearUnavailable }) {
       await expect(body.getByLabel('用量月份')).toBeEnabled()
       break
   }
-  await expect(body.getByRole('alert')).toHaveCount(0)
+  await expect(body.getByRole('alert')).toHaveCount(id === 'skills-mcp' && catalogUnavailable ? 1 : 0)
 }
