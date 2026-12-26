@@ -374,7 +374,9 @@ test('a renewed remote credential survives a late rejection of the previous cred
   await entered.promise
   await f.directory.fetch('/mikka/api/workspace')
   oldResponse.resolve(new Response(null, { status: 401 }))
-  assert.equal((await late).status, 401)
+  const stale = await late
+  assert.equal(stale.status, 401)
+  assert.equal(f.directory.isCurrentResponse(stale), false, 'the previous credential cannot expire the renewed UI session')
   f.respond(() => new Response(null))
   await f.directory.fetch('/mikka/api/workspace')
   assert.equal(new URL(f.calls.at(-1)!.url).origin, 'https://a.test')
@@ -429,13 +431,20 @@ test('the installed browser transport selects public identities and signs out on
   const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
   assert.equal(transport.signInToServer, signInToServer)
   assert.equal(transport.getSnapshot().account.user.id, 'b')
+  const live = 'wss://b.test/mikka/v1/live/id/socket'
+  const gateway = 'wss://official-gateway.test/live/socket'
+  assert.equal(transport.liveAllowed(live), true)
+  assert.equal(transport.liveAllowed(gateway), false)
+  assert.equal(transport.liveAllowed('wss://b.test/other/socket'), false)
   assert.equal(JSON.stringify([transport.getSnapshot(), transport.getServers()]).includes('t'.repeat(40)), false)
   const changes: number[] = []
   const unsubscribe = transport.subscribe(() => changes.push(transport.getSnapshot().version))
   await transport.switchServer(null)
+  assert.equal(transport.liveAllowed(gateway), true)
   assert.equal(transport.getSnapshot().account, null)
   await transport.switchServer('https://a.test/mikka', 'a')
   assert.equal(transport.getSnapshot().account.user.id, 'a')
+  assert.equal(transport.liveAllowed(live), false)
   await transport.signOut()
   assert.equal(f.calls.at(-1)!.url, 'https://a.test/mikka/api/web/revoke')
   assert.equal(transport.getSnapshot().account, null)
@@ -447,6 +456,7 @@ test('the installed browser transport selects public identities and signs out on
   const expired = await target.fetch(`${BASE_PATH}/api/workspace`)
   assert.equal(transport(expired), true)
   assert.equal(transport.getSnapshot().expiredServer, 'https://b.test/mikka')
+  assert.equal(transport.liveAllowed(gateway), false)
   const before = f.calls.length
   await transport.signOut()
   assert.equal(f.calls.length, before, 'clearing an expired remote must not sign out site cookies')

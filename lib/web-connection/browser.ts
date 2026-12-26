@@ -3,7 +3,7 @@ import { clearChatDrafts } from '../chat-drafts'
 import { clearPersistentReadCaches } from '../swr/persistent-cache'
 import { canonicalWebServer } from './policy'
 import { WebConnectionError, WebServerDirectory } from './client'
-import { installWebSelection } from './selection'
+import { installWebSelection, selectedLiveURLAllowed, selectedWebServer } from './selection'
 import { clearWebServerAssets } from './assets'
 export { downloadServerFile } from './assets'
 
@@ -36,6 +36,7 @@ export function installWebServerTransport(target: Window) {
     getSnapshot: directory.getSnapshot, subscribe: directory.subscribe,
     getServers, addServer, switchServer, disconnectServer, signInToServer,
     signOut: directory.signOut.bind(directory),
+    liveAllowed: (url: string) => selectedLiveURLAllowed(url, selectedWebServer()),
   })
   target.fetch = directory.fetch
 }

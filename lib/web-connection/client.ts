@@ -333,18 +333,19 @@ export class WebServerDirectory {
         }
       }
     }
-    if (account.token === requestToken) {
-      const rotated = response.headers.get('x-mikka-session-token')
-      if (response.status === 401) {
-        this.credentials.delete(this.activeId!)
-        this.activeId = null
-        this.expiredServer = account.server
-        await this.changed(response)
-        return response
-      } else if (response.ok && validSessionToken(rotated) && rotated !== requestToken) {
-        account.token = rotated
-        this.persist()
-      }
+    if (response.status === 401) {
+      // Only a rejection of the current credential owns the pinned expiry.
+      if (account.token !== requestToken) return response
+      this.credentials.delete(this.activeId!)
+      this.activeId = null
+      this.expiredServer = account.server
+      await this.changed(response)
+      return response
+    }
+    const rotated = response.headers.get('x-mikka-session-token')
+    if (account.token === requestToken && response.ok && validSessionToken(rotated) && rotated !== requestToken) {
+      account.token = rotated
+      this.persist()
     }
     this.responseVersions.set(response, { account: version, workspace: this.workspaceGeneration })
     return response
