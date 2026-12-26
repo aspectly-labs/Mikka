@@ -389,9 +389,8 @@ export async function queueNextRun(
 }
 
 export async function recordForkDisplayMessage(userId: string, runId: string, requestId: string, text: string) {
-  const { createHash } = await import('node:crypto')
-  const digest = createHash('sha256').update(`fork-message:${runId}:${requestId}`).digest('hex')
-  const messageId = `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}`
+  const { stableIdentity } = await import('@/lib/stable-identity')
+  const { id: messageId } = stableIdentity(`fork-message:${runId}:${requestId}`)
   await db.insert(runMessages).values({ id: messageId, runId, userId, text, origin: 'owner', mailboxWakeDepth: -1, deliveredAt: new Date() }).onConflictDoNothing({ target: runMessages.id })
   await runChanged(db, runId)
   await (await import('@/lib/live/lists')).runListChanged(db, runId)

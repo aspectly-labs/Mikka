@@ -2539,6 +2539,13 @@
     "test": "lib/schedules/slack-events.test.ts",
     "suite": "test:schedules"
   },
+  "lib/stable-identity.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Derive stable identifiers from operation seeds, preserving personal workspace IDs and their collision fallback.",
+    "test": "tests/personal-workspace.db.test.ts",
+    "suite": "test:workspace-admin-db"
+  },
   "lib/standalone-chat-controls.ts": {
     "mode": "built-in",
     "environment": [],

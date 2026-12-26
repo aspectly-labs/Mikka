@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { createHash } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import { createThread } from './threads/store'
 import { WorkspaceError } from './workspace-error'
 import { compactTaskTitle } from './short-title'
@@ -19,10 +20,6 @@ const PROVIDER_NAMES = {
   codex: 'Codex',
 } as const
 
-function stableUuid(seed: string): string {
-  const hex = createHash('sha256').update(seed).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
-}
 function date(value: string | null, fallback: Date): Date {
   if (!value) return fallback
   const parsed = new Date(value)
@@ -83,7 +80,7 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
 
     let agentId: string | null = null
     for (let attempt = 0; attempt < 5 && !agentId; attempt++) {
-      const candidate = stableUuid(`agent-history-agent:${userId}:${transcript.provider}:${attempt}`)
+      const candidate = stableIdentity(`agent-history-agent:${userId}:${transcript.provider}:${attempt}`).id
       await tx.insert(agents).values({
         id: candidate, userId, harness: transcript.provider,
         name: `Imported ${providerName}${attempt ? ` ${attempt + 1}` : ''}`,
