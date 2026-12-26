@@ -2,7 +2,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agentRuns, factoryAttempts, threads } from '../db/schema'
+import { agentRuns, factoryAttempts, issues, threads } from '../db/schema'
 
 /** A retired task can leave a run with a null issue. Only a thread with
  * its own standalone admission receipt can authorize task-free execution. */
@@ -11,10 +11,11 @@ export async function standaloneRunBound(q: Query, userId: string, workspaceId: 
   return (await q.query(statement.sql, statement.params)).rows[0]?.id as string | undefined
 }
 
-export function standaloneRunBinding(userId: string, workspaceId: string, id: string, lock = false) {
+export function standaloneRunBinding(userId: string, workspaceId: string | { workspaceFrom: 'target' }, id: string, lock = false) {
+  const workspace = typeof workspaceId === 'string' ? workspaceId : sql`target."workspaceId"`
   return sql`
     SELECT t.id FROM ${threads} t JOIN ${agentRuns} r ON r.thread_id=t.id
-    WHERE r.id=${id} AND r."userId"=${userId} AND r."workspaceId"=${workspaceId}
+    WHERE r.id=${id} AND r."userId"=${userId} AND r."workspaceId"=${workspace}
       AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.kind='work'
       AND t.bot_id IS NULL AND t.issue_id IS NULL AND t.archived_at IS NULL
       AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL
@@ -98,4 +99,75 @@ export function fenceSupersededFactoryRuns(tx: Pick<PoolClient, 'query'>,
       AND ${and(eq(agentRuns.userId, task.userId), eq(agentRuns.issueId, task.issueId), inArray(agentRuns.status, UNFINISHED_RUN_STATUSES))}
     RETURNING ${agentRuns.id},${agentRuns.status},${agentRuns.workspaceId}`)
   return tx.query<Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'workspaceId'>>(statement.sql, statement.params)
+}
+
+type MachineOwner = { userId: string; workspaceId: string }
+
+export async function stopObservedRun(client: PoolClient, actor: MachineOwner,
+  row: { runId: string; epoch: number; sandboxId: string | null }, cause: string, claimId: string, now: number) {
+  const machine = sql`m."runId"=${row.runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}`
+  const observation = sql`${machine} AND m.epoch=${row.epoch}
+    AND m."sandboxId" IS NOT DISTINCT FROM ${row.sandboxId}::text AND m.lifecycle->>'reconcileId'=${claimId}`
+  // Match retirement's issue → run → machine lock order. A concurrent reopen,
+  // lease renewal or replacement observation wins before the guarded update.
+  if (cause === 'task_closed') {
+    const lock = dialect.sqlToQuery(sql`SELECT i.id FROM ${issues} i JOIN thread_machines m ON m."issueId"=i.id
+      WHERE ${observation} FOR SHARE OF i`)
+    await client.query(lock.sql, lock.params)
+  }
+  const run = dialect.sqlToQuery(sql`SELECT id FROM ${agentRuns} WHERE id=${row.runId}
+    AND "userId"=${actor.userId} AND "workspaceId"=${actor.workspaceId} FOR UPDATE`)
+  await client.query(run.sql, run.params)
+  const bound = dialect.sqlToQuery(sql`SELECT m."runId" FROM thread_machines m WHERE ${machine} FOR UPDATE`)
+  await client.query(bound.sql, bound.params)
+  const stop = dialect.sqlToQuery(sql`UPDATE ${agentRuns} r SET "stopRequestedAt"=now(),"updatedAt"=now()
+    FROM thread_machines m LEFT JOIN ${issues} i ON i.id=m."issueId"
+    WHERE r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND ${observation}
+      AND r.status NOT IN ('succeeded','failed','stopped','cancelled') AND r."stopRequestedAt" IS NULL
+      AND CASE ${cause}::text
+        WHEN 'execution_lease_lost' THEN r.status<>'queued' AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
+          AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=to_timestamp(${now}::double precision/1000))
+        WHEN 'task_closed' THEN m."issueId" IS NOT NULL AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate')
+          OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)
+        WHEN 'provider_paused' THEN m.state='paused' AND r.status<>'queued'
+          AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
+        ELSE false END
+    RETURNING r."deviceId"`)
+  return client.query<{ deviceId: string | null }>(stop.sql, stop.params)
+}
+
+/** The operation is the creation receipt. A cancelled operation can only
+ * record a resource for cleanup, never acquire a new worker lease. */
+export async function attachThreadSandbox(q: Pick<PoolClient, 'query'>, runId: string, sandboxId: string,
+  operationId: string, admission: 'cancelled' | { leaseId: string; stagePortableWorkspace: boolean }) {
+  const changes = admission === 'cancelled'
+    ? sql`"workerLeaseUntil"=NULL,"lifecycleAt"=now()`
+    : sql`"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
+      lifecycle=CASE WHEN ${admission.stagePortableWorkspace}::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
+        WHEN m."sandboxId" IS DISTINCT FROM ${sandboxId} THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
+        ELSE m.lifecycle END`
+  const guard = admission === 'cancelled'
+    ? sql`m.state='ended' AND m."sandboxId" IS NULL
+      AND m.lifecycle->>'phase' IS DISTINCT FROM 'transferred' AND m.lifecycle->>'transferredAt' IS NULL
+      AND NOT EXISTS (SELECT 1 FROM thread_machines custodian WHERE custodian."sandboxId"=${sandboxId})`
+    : sql`m."workerLeaseId"=${admission.leaseId} AND m.state<>'ended'`
+  const statement = dialect.sqlToQuery(sql`WITH parent AS MATERIALIZED (
+      SELECT id,"userId","workspaceId" FROM ${agentRuns} WHERE id=${runId} FOR KEY SHARE)
+    UPDATE thread_machines m SET "sandboxId"=${sandboxId},${changes}
+    FROM parent WHERE m."runId"=parent.id AND m."ownerId"=parent."userId" AND m."workspaceId"=parent."workspaceId"
+      AND m."operationId"=${operationId} AND ${guard} RETURNING m."runId"`)
+  return (await q.query(statement.sql, statement.params)).rowCount === 1
+}
+
+/** A legacy machine has no task binding. Any native use of its device must
+ * block a destructive stop, without revealing the other run's contents. */
+export async function hasNativeMachineHistory(client: PoolClient, actor: MachineOwner, runId: string,
+  issueId: string | null, deviceId: string | null, legacy: boolean) {
+  const statement = dialect.sqlToQuery(sql`SELECT 1 FROM byos_native_runs WHERE "runId"=${runId}
+    UNION ALL SELECT 1 FROM ${agentRuns} source WHERE source.id<>${runId}
+      AND (${legacy}::boolean OR (source."userId"=${actor.userId} AND source."issueId" IS NOT DISTINCT FROM ${issueId}::uuid))
+      AND source."deviceId"=${deviceId} AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL
+        OR source."deviceTokenId" IS NOT NULL OR source."worktreePath" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
+    LIMIT 1`)
+  return Boolean((await client.query(statement.sql, statement.params)).rowCount)
 }

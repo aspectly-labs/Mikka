@@ -5,6 +5,7 @@ import { alias } from 'drizzle-orm/pg-core'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { sql } from 'drizzle-orm'
 import { agentRuns } from '../db/schema'
+import { attachThreadSandbox } from '../tenant-data/thread-bindings'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
 import { afterRunEnded } from '@/lib/run-completion-effects'
@@ -158,30 +159,11 @@ const unconfirmedNativeExitSql = `((m.lifecycle->>'requiresNativeExit' IS NOT DI
 
 export const THREAD_MACHINE_SQL = {
   unconfirmedNativeExitSql,
-  recordThreadSandbox: `WITH parent AS MATERIALIZED (SELECT id FROM agent_runs WHERE id=$1 FOR KEY SHARE)
-    UPDATE thread_machines m SET "sandboxId"=$2,"runningSince"=COALESCE(m."runningSince",clock_timestamp()),"restoreStartedAt"=NULL,
-      lifecycle=CASE WHEN $4::boolean THEN (m.lifecycle-'portableWorkspaceRestore')||'{"portableWorkspaceRestorePending":true}'::jsonb
-        WHEN m."sandboxId" IS DISTINCT FROM $2 THEN m.lifecycle-'portableWorkspaceRestore'-'portableWorkspaceRestorePending'
-        ELSE m.lifecycle END
-    FROM parent WHERE m."runId"=parent.id AND m."workerLeaseId"=$3 AND m."operationId"=$5 AND m.state<>'ended' RETURNING m."runId"`,
-  recordCancelledSandbox: `WITH parent AS MATERIALIZED (SELECT id,"userId","workspaceId" FROM agent_runs WHERE id=$1 FOR KEY SHARE)
-    UPDATE thread_machines m SET "sandboxId"=$2,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
-    FROM parent WHERE m."runId"=parent.id AND m."ownerId"=parent."userId" AND m."workspaceId"=parent."workspaceId"
-      AND m.state='ended' AND m."operationId"=$3 AND m."sandboxId" IS NULL
-      AND m.lifecycle->>'phase' IS DISTINCT FROM 'transferred' AND m.lifecycle->>'transferredAt' IS NULL
-      AND NOT EXISTS (SELECT 1 FROM thread_machines custodian WHERE custodian."sandboxId"=$2)
-    RETURNING m."runId"`,
   restoreRun: `SELECT r.*,b."workspaceId",repo."repoPath",repo."remoteUrl"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId"
       WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 FOR UPDATE OF r`,
   stopQueuedRun: `UPDATE agent_runs SET status='stopped',"finishedAt"=COALESCE("finishedAt",now()),"updatedAt"=now() WHERE id=$1 AND "userId"=$2 AND status='queued' RETURNING id`,
-  nativeHistoryCheck: `SELECT 1 FROM byos_native_runs WHERE "runId"=$1
-    UNION ALL SELECT 1 FROM agent_runs source WHERE source.id<>$1
-      AND ($5::boolean OR (source."userId"=$2 AND source."issueId" IS NOT DISTINCT FROM $3::uuid))
-      AND source."deviceId"=$4 AND (source."sessionId" IS NOT NULL OR source."startedAt" IS NOT NULL
-        OR source."deviceTokenId" IS NOT NULL OR source."worktreePath" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
-    LIMIT 1`,
   lockQueuedStopRun: `SELECT r.*,b."botId" AS "runtimeBotId"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId" FOR UPDATE OF r`,
@@ -300,13 +282,13 @@ export function buildBootstrapPublishCommand(handoff: string) {
 
 /** Register only while this provisioning lease still owns a non-ended row. */
 export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, operationId: string, stagePortableWorkspace = false) {
-  const recorded = Boolean((await pool.query(THREAD_MACHINE_SQL.recordThreadSandbox, [runId, sandboxId, leaseId, stagePortableWorkspace, operationId])).rowCount)
+  const recorded = await attachThreadSandbox(pool, runId, sandboxId, operationId, { leaseId, stagePortableWorkspace })
   if (recorded) taskActivityChanged(pool, runId)
   return recorded
 }
 
 export async function recordCancelledSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, operationId: string) {
-  const recorded = Boolean((await pool.query(THREAD_MACHINE_SQL.recordCancelledSandbox, [runId, sandboxId, operationId])).rowCount)
+  const recorded = await attachThreadSandbox(pool, runId, sandboxId, operationId, 'cancelled')
   if (recorded) taskActivityChanged(pool, runId)
   return recorded
 }

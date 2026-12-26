@@ -8,20 +8,6 @@ import { settleE2BAwakeInterval } from './e2b-compute-billing'
 
 export type KillSandbox = (ownerId: string, sandboxId: string) => Promise<string | void>
 
-async function settleKilledSandbox(database: Pool, row: PendingSandboxKill, endedAt: Date) {
-  const client = await database.connect()
-  try {
-    await client.query('BEGIN')
-    await settleE2BAwakeInterval(row.ownerId, row.sandboxId, endedAt, client)
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined)
-    throw error
-  } finally {
-    client.release()
-  }
-}
-
 /** A kill that keeps failing waits longer each time: 1, 2, 4 … minutes, at most 6 hours. */
 const NEXT_ATTEMPT_SQL = `now() + least(interval '1 minute' * power(2, least(attempts, 20)), interval '6 hours')`
 
@@ -53,7 +39,7 @@ export async function attemptSandboxKill(database: Pool, kill: KillSandbox, row:
     }
   }
   try {
-    await settleKilledSandbox(database, row, new Date())
+    await settleE2BAwakeInterval(row.ownerId, row.sandboxId, new Date(), undefined, undefined, database)
   } catch (error) {
     await recordKillFailure(database, row, error, 'sandbox_kill_settlement_failed')
     return { acknowledged: true, completed: false }

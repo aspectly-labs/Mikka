@@ -158,10 +158,11 @@ export async function settleE2BAwakeInterval(
   endedAt?: Date,
   existingTx?: Pick<PoolClient, 'query'>,
   fence?: E2BAwakeSettleFence,
+  database: Pick<Pool, 'connect'> = pool,
 ): Promise<{ settled: boolean; refundedMicroUsd: number }> {
   if (!isCloudEdition() || !sandboxId) return { settled: false, refundedMicroUsd: 0 }
   if (existingTx) return settleE2BAwakeIntervalInTx(existingTx, ownerId, sandboxId, endedAt, fence)
-  const client = await pool.connect()
+  const client = await database.connect()
   try {
     await client.query('BEGIN')
     const result = await settleE2BAwakeIntervalInTx(client, ownerId, sandboxId, endedAt, fence)

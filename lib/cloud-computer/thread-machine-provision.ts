@@ -221,7 +221,33 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   armDueTimerAfterCommit(client, 'run-recovery')
   await client.query('COMMIT')
   st.reservedStartLease = true
+  st.machine = machine
   return { early: undefined, epoch: reservation.rows[0].epoch, machine, repositoryTask, priorSource, requiresPortableSource, freshTemplate }
+}
+
+async function deferFailedStart(st: ProvisionContext, failedSandboxId: string | null) {
+  const { pool, actor, runId, leaseId } = st
+  let observedClosed = false
+  try {
+    if (st.machine?.issueId) {
+      const [{ issueForUser }, { drizzle }] = await Promise.all([import('../issue-access'), import('drizzle-orm/node-postgres')])
+      const issue = await issueForUser(actor.userId, st.machine.issueId, true, drizzle(pool), { withoutBody: true })
+      observedClosed = !issue || ['done', 'canceled', 'duplicate'].includes(issue.status) || Boolean(issue.content?.attrs?.mikka?.deletedAt)
+    }
+  } finally {
+    // Release this exact lease even if reading the task failed.
+    const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
+    const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
+    await pool.query(`UPDATE thread_machines m SET state=CASE WHEN observer.status='queued'
+      AND (observer."leaseExpiresAt" IS NULL OR observer."leaseExpiresAt"<=now()) THEN 'error' ELSE m.state END,
+      "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
+      lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','startFailures',${startFailures},
+        'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(m."issueId" IS NOT NULL AND $6::boolean)),
+      "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
+      FROM agent_runs observer
+      WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
+      [runId,actor.userId,actor.workspaceId,failedSandboxId,leaseId,observedClosed])
+  }
 }
 
 async function handleProvisionFailure(st: ProvisionContext, error: unknown, startMode?: ThreadMachineStartMode): Promise<never> {
@@ -254,26 +280,8 @@ async function handleProvisionFailure(st: ProvisionContext, error: unknown, star
   if (leaseCleanup) {
     await leaseCleanup.catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
   } else if (st.retainedSandboxId || (typeof startMode === 'object' && st.reservedStartLease)) {
-    const failedSandboxId = st.retainedSandboxId ?? (startMode && typeof startMode === 'object' ? startMode.sandboxId ?? null : null)
-    const observedClosed = await (async () => {
-      const machine = (await pool.query<{ issueId: string | null }>('SELECT "issueId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5',
-        [runId, actor.userId, actor.workspaceId, failedSandboxId, leaseId])).rows[0]
-      if (!machine?.issueId) return false
-      const [{ issueForUser }, { drizzle }] = await Promise.all([import('../issue-access'), import('drizzle-orm/node-postgres')])
-      const issue = await issueForUser(actor.userId, machine.issueId, true, drizzle(pool), { withoutBody: true })
-      return !issue || ['done', 'canceled', 'duplicate'].includes(issue.status) || Boolean(issue.content?.attrs?.mikka?.deletedAt)
-    })().catch(() => false)
-    const startFailures = `LEAST(COALESCE(${jsonbSafeIntSql('m.lifecycle','startFailures')},0)+1,16)`
-    const retryDelay = `LEAST(300000,5000*POWER(2,LEAST((${startFailures})-1,6)))`
-    await pool.query(`UPDATE thread_machines m SET state=CASE WHEN EXISTS(SELECT 1 FROM agent_runs qr WHERE qr.id=m."runId" AND qr.status='queued'
-      AND (qr."leaseExpiresAt" IS NULL OR qr."leaseExpiresAt"<=now())) THEN 'error' ELSE m.state END,
-      "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,
-      lifecycle=(m.lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','start_failed','owner','run-recovery','startFailures',${startFailures},
-        'observedStatus',observer.status,'observedStop',(observer."stopRequestedAt" IS NOT NULL),'observedClosed',(m."issueId" IS NOT NULL AND $6::boolean)),
-      "lifecycleAt"=now()+(${retryDelay})::double precision*interval '1 millisecond'
-      FROM agent_runs observer
-      WHERE observer.id=m."runId" AND m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."sandboxId"=$4 AND m."workerLeaseId"=$5 AND m.state<>'ended'`,
-      [runId,actor.userId,actor.workspaceId,failedSandboxId,leaseId,observedClosed]).catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
+    const failedSandboxId = st.retainedSandboxId ?? (typeof startMode === 'object' ? startMode.sandboxId : null)
+    await deferFailedStart(st, failedSandboxId).catch(cleanupError => logRuntimeRefreshFailure(runId, 'rollback', cleanupError))
     throw Object.assign(new RetainedTaskMachineUnavailable(), { cause: error })
   }
   if (!leaseCleanup && st.reservedStartLease && error && typeof error === 'object') {

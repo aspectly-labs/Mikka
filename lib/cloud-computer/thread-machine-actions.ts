@@ -12,7 +12,7 @@ import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
 import { ComputerError } from '@/lib/computer/store'
 import { afterRunEnded } from '@/lib/run-completion-effects'
-import { standaloneRunBinding, standaloneRunBound } from '../tenant-data/thread-bindings'
+import { hasNativeMachineHistory, standaloneRunBinding, standaloneRunBound, stopObservedRun } from '../tenant-data/thread-bindings'
 import { armDueTimerAfterCommit, armDueTimerSoon } from '@/lib/due-timer'
 import { settleE2BAwakeInterval } from './e2b-compute-billing'
 import { logThreadLifecycle } from './thread-lifecycle-log'
@@ -27,31 +27,7 @@ export async function requestLifecycleStop(pool: Pool, actor: Actor, row: Thread
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
-    // Task closure locks issue→run→machine, as retirement does. A reopen cannot
-    // cross this stop commit after the final closed-task guard has succeeded.
-    if (cause === 'task_closed') await client.query(`SELECT i.id FROM issues i JOIN thread_machines m ON m."issueId"=i.id
-      WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m.epoch=$4
-        AND m."sandboxId" IS NOT DISTINCT FROM $5::text AND m.lifecycle->>'reconcileId'=$6 FOR SHARE OF i`,
-    [row.runId, actor.userId, actor.workspaceId, row.epoch, row.sandboxId, claimId])
-    // A renewed run lease or a replacement reconciliation claim must win
-    // before this snapshot can request a stop.
-    await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [row.runId, actor.userId])
-    await client.query(`SELECT "runId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`,
-      [row.runId, actor.userId, actor.workspaceId])
-    const stopped = await client.query(`UPDATE agent_runs r SET "stopRequestedAt"=now(),"updatedAt"=now()
-      FROM thread_machines m LEFT JOIN issues i ON i.id=m."issueId"
-      WHERE r.id=$1 AND r."userId"=$2 AND m."runId"=r.id AND m."ownerId"=$2 AND m."workspaceId"=$3
-        AND m.epoch=$4 AND m."sandboxId" IS NOT DISTINCT FROM $5::text AND m.lifecycle->>'reconcileId'=$6
-        AND r.status NOT IN ('succeeded','failed','stopped','cancelled') AND r."stopRequestedAt" IS NULL
-        AND CASE $7::text
-          WHEN 'execution_lease_lost' THEN r.status<>'queued' AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
-            AND (r."leaseExpiresAt" IS NULL OR r."leaseExpiresAt"<=to_timestamp($8::double precision/1000))
-          WHEN 'task_closed' THEN m."issueId" IS NOT NULL AND (i.id IS NULL OR i.status IN ('done','canceled','duplicate')
-            OR i.content->'attrs'->'mikka'->>'deletedAt' IS NOT NULL)
-          WHEN 'provider_paused' THEN m.state='paused' AND r.status<>'queued'
-            AND NOT (r.status='paused' AND r."pauseReason" IS NOT DISTINCT FROM 'quota_exhausted')
-          ELSE false END
-      RETURNING r."deviceId"`, [row.runId, actor.userId, actor.workspaceId, row.epoch, row.sandboxId, claimId, cause, now])
+    const stopped = await stopObservedRun(client, actor, row, cause, claimId, now)
     if (!stopped.rowCount) { await client.query('COMMIT'); return false }
     const { notifyDeviceWork, runControlChanged } = await import('@/lib/device-gateway-notify')
     await runChanged(client, row.runId)
@@ -184,8 +160,7 @@ export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: 
     [machine.deviceId, actor.userId, machine.repoId])
     if (!target.rowCount) return false
   }
-  const native = await client.query(THREAD_MACHINE_SQL.nativeHistoryCheck, [run.id, actor.userId, run.issueId, machine?.deviceId ?? null, legacyMachine])
-  return native.rowCount === 0
+  return !await hasNativeMachineHistory(client, actor, run.id, run.issueId, machine?.deviceId ?? null, legacyMachine)
 }
 
 /** A rejected first claim may leave no daemon journal or lifecycle to acknowledge
