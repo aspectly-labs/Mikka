@@ -626,14 +626,14 @@ test('bots POST: stateless durable Postgres Idempotency-Key (scoped deterministi
     body: JSON.stringify(payload),
   })
 
-  const first = await botsRoute.POST(makePost({ name: 'Atlas', visibility: 'private' }))
+  const first = await botsRoute.POST(makePost({ name: ' Atlas ', visibility: 'private' }))
   assert.equal(first.status, 201)
   assert.equal(first.headers.get(IDEMPOTENCY_KEY_HEADER), key)
   const created = await first.json() as { id: string; name: string; ownerId: string; workspaceId: string }
   assert.match(created.id, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
   assert.equal(created.name, 'Atlas')
   assert.equal(createBotCalls.length, 1)
-  assert.equal((createBotCalls[0][2] as { id?: string }).id, created.id)
+  assert.deepEqual(createBotCalls[0], [{ userId: 'user-1', workspaceId: WS_A }, 'Atlas', { id: created.id, visibility: 'private' }])
 
   // Retry hits durable Postgres store with the EXACT same deterministic scoped UUID (zero volatile RAM cache)
   const retry = await botsRoute.POST(makePost({ name: 'Atlas', visibility: 'private' }))
