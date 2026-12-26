@@ -120,7 +120,7 @@ export async function repositoryPullDirectory(
  * coded refusal: provider bodies, parse errors and network errors can carry
  * private source or the credential, so none of them leave as a cause.
  */
-export async function githubGraphql(
+async function githubGraphql(
   token: string,
   budget: RequestBudget,
   graphql: string,
