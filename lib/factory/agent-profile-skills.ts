@@ -97,33 +97,14 @@ export function resolveAgentProfileSkills(ids: readonly string[]): AgentProfileS
 }
 
 type InstalledRow = { id: string; name: string; userId: string; sha256: string; enabled: boolean; body: string; sourceRevision: string }
-type SkillSourceState =
+type SkillSourceState<Row> =
   | { available: true; kind: 'official'; skill: AgentProfileSkill }
   | { available: true; kind: 'repository'; slug: string }
-  | { available: true; kind: 'installed'; source: 'personal' | 'workspace'; row: InstalledRow }
+  | { available: true; kind: 'installed'; source: 'personal' | 'workspace'; row: Row }
   | { available: false; reason: AgentProfileSkillUnavailableReason }
 
-const PERSONAL_COLUMNS = 'id,name,user_id AS "userId",sha256,enabled,body,source_revision AS "sourceRevision"'
-const SHARED_COLUMNS = 's.id,s.name,s.user_id AS "userId",s.sha256,s.enabled,s.body,s.source_revision AS "sourceRevision"'
-
-function splitIds(ids: readonly string[]) {
-  const personal: { raw: string; id: string }[] = [], workspace: { raw: string; id: string }[] = [], repository: { raw: string; slug: string }[] = [], invalid: string[] = []
-  for (const raw of ids) {
-    const match = /^(personal|workspace):(.+)$/i.exec(raw)
-    if (match) {
-      const id = match[2].toLowerCase()
-      if (!UUID.test(id)) { invalid.push(raw); continue }
-      ;(match[1].toLowerCase() === 'personal' ? personal : workspace).push({ raw, id })
-      continue
-    }
-    const repo = REPOSITORY.exec(raw)
-    if (repo) { repository.push({ raw, slug: repo[1].toLowerCase() }); continue }
-    const name = raw.replace(/^official:/, '')
-    if (official.has(name) && AGENT_PROFILE_SKILL_ID.test(raw)) continue
-    invalid.push(raw)
-  }
-  return { personal, workspace, repository, invalid }
-}
+const ACCESS_COLUMNS = 's.id,s.user_id AS "userId",s.enabled'
+const INSTALLED_COLUMNS = `${ACCESS_COLUMNS},s.name,s.sha256,s.body,s.source_revision AS "sourceRevision"`
 
 async function workspaceMembers(workspaceId: string, userIds: readonly string[]): Promise<Set<string>> {
   const { workspacePool } = await import('@/lib/workspace-db')
@@ -158,37 +139,42 @@ async function workspaceSkillsAllowed(workspaceId: string, skills: readonly { id
 
 /** One read of every selected source's current authorization. Content travels
  * only through `resolveAgentProfileSkillsFor`; availability checks stay small. */
-async function agentProfileSkillStates(query: ProfileQuery, scope: AgentProfileScope, ids: readonly string[]): Promise<Map<string, SkillSourceState>> {
-  const states = new Map<string, SkillSourceState>()
-  const { personal, workspace, repository, invalid } = splitIds(ids)
-  for (const raw of invalid) states.set(raw, { available: false, reason: 'invalid' })
-  for (const id of ids) {
-    if (id.includes(':') && !id.startsWith('official:')) continue
-    const name = id.startsWith('official:') ? id.slice('official:'.length) : id
-    const skill = official.get(name)
-    if (skill) states.set(id, { available: true, kind: 'official', skill: { ...skill, id } })
+async function agentProfileSkillStates<C extends typeof ACCESS_COLUMNS | typeof INSTALLED_COLUMNS>(
+  query: ProfileQuery, scope: AgentProfileScope, ids: readonly string[], columns: C,
+) {
+  type Row = C extends typeof INSTALLED_COLUMNS ? InstalledRow : Pick<InstalledRow, 'id' | 'userId' | 'enabled'>
+  const states = new Map<string, SkillSourceState<Row>>()
+  const personal: { raw: string; id: string }[] = [], workspace: typeof personal = []
+  for (const raw of ids) {
+    const match = /^(personal|workspace):(.+)$/i.exec(raw)
+    if (match && UUID.test(match[2])) {
+      const source = match[1].toLowerCase() === 'personal' ? personal : workspace
+      source.push({ raw, id: match[2].toLowerCase() })
+      continue
+    }
+    const repo = REPOSITORY.exec(raw)
+    const skill = official.get(raw.replace(/^official:/, ''))
+    if (repo) states.set(raw, { available: true, kind: 'repository', slug: repo[1].toLowerCase() })
+    else if (skill && AGENT_PROFILE_SKILL_ID.test(raw)) states.set(raw, { available: true, kind: 'official', skill: { ...skill, id: raw } })
+    else states.set(raw, { available: false, reason: 'invalid' })
   }
-  for (const { raw, slug } of repository) states.set(raw, { available: true, kind: 'repository', slug })
   if (personal.length) {
-    const { rows } = await query.query<InstalledRow>(`SELECT ${PERSONAL_COLUMNS} FROM personal_skills WHERE user_id=$1 AND id=ANY($2::uuid[])`, [scope.ownerId, personal.map(item => item.id)])
+    const { rows } = await query.query<Row>(`SELECT ${columns} FROM personal_skills s WHERE s.user_id=$1 AND s.id=ANY($2::uuid[])`, [scope.ownerId, personal.map(item => item.id)])
     for (const { raw, id } of personal) {
       const row = rows.find(item => item.id.toLowerCase() === id)
       states.set(raw, row ? row.enabled ? { available: true, kind: 'installed', source: 'personal', row } : { available: false, reason: 'disabled' } : { available: false, reason: 'missing' })
     }
   }
   if (workspace.length) {
-    const { rows } = await query.query<InstalledRow>(`SELECT ${SHARED_COLUMNS} FROM personal_skill_workspace_shares g
+    const { rows } = await query.query<Row>(`SELECT ${columns} FROM personal_skill_workspace_shares g
       JOIN personal_skills s ON s.id=g.skill_id WHERE g.workspace_id=$1 AND s.id=ANY($2::uuid[])`, [scope.workspaceId, workspace.map(item => item.id)])
-    for (const { raw, id } of workspace) {
-      const row = rows.find(item => item.id.toLowerCase() === id)
-      states.set(raw, row ? { available: true, kind: 'installed', source: 'workspace', row } : { available: false, reason: 'missing' })
-    }
     const members = await workspaceMembers(scope.workspaceId, rows.map(row => row.userId))
     const permitted = await workspaceSkillsAllowed(scope.workspaceId, rows.map(row => ({ id: row.id, ownerId: row.userId })))
-    for (const { raw } of workspace) {
-      const state = states.get(raw)
-      if (!state?.available || state.kind !== 'installed') continue
-      if (!members.has(state.row.userId) || !permitted.has(state.row.id)) states.set(raw, { available: false, reason: 'forbidden' })
+    for (const { raw, id } of workspace) {
+      const row = rows.find(item => item.id.toLowerCase() === id)
+      if (!row) states.set(raw, { available: false, reason: 'missing' })
+      else if (!members.has(row.userId) || !permitted.has(row.id)) states.set(raw, { available: false, reason: 'forbidden' })
+      else states.set(raw, { available: true, kind: 'installed', source: 'workspace', row })
     }
   }
   return states
@@ -210,7 +196,7 @@ function installedSkill(id: string, source: 'personal' | 'workspace', row: Insta
 /** Full resolution for save and dispatch. The owner's current installation is
  * read here once; the returned envelope is frozen with the Profile version. */
 export async function resolveAgentProfileSkillsFor(query: ProfileQuery, scope: AgentProfileScope, ids: readonly string[]): Promise<AgentProfileSkill[]> {
-  const states = await agentProfileSkillStates(query, scope, ids)
+  const states = await agentProfileSkillStates(query, scope, ids, INSTALLED_COLUMNS)
   return ids.map(id => {
     const state = states.get(id)!
     if (state.available) {
@@ -226,7 +212,7 @@ export async function resolveAgentProfileSkillsFor(query: ProfileQuery, scope: A
  * A started or edited Profile keeps its pinned text, but a disabled, revoked or
  * removed source never runs again. */
 export async function agentProfileSkillAvailability(query: ProfileQuery, scope: AgentProfileScope, skills: readonly AgentProfileSkill[]): Promise<Record<string, AgentProfileSkillAvailability>> {
-  const states = await agentProfileSkillStates(query, scope, skills.map(skill => skill.id))
+  const states = await agentProfileSkillStates(query, scope, skills.map(skill => skill.id), ACCESS_COLUMNS)
   return Object.fromEntries(skills.map(skill => {
     const state = states.get(skill.id)!
     return [skill.id, state.available ? { available: true } : { available: false, reason: state.reason }]
