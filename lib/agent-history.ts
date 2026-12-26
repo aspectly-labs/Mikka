@@ -1,4 +1,3 @@
-import { composerDisplay, type MessageReference } from './composer-references'
 import { extractLegacyOpenUIText } from './legacy-chat-content'
 
 export type SavedAgentSession = { id: string; title: string; updatedAt: string; preview?: string }
@@ -44,16 +43,6 @@ export function markdownLine(text: string): string {
 function clip(text: string, max = 120): string {
   const chars = Array.from(text)
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join('').trimEnd()}…`
-}
-
-/**
- * A sidebar row's last-message line: each typed reference by its name
- * (`label`, as the composer shows it; #2924), then the message as plain text
- * (`chatPreview`). A card that shows no words reads as `card`; no message, as null.
- */
-export function chatRowPreview(text: string | null | undefined, label: (reference: MessageReference) => string, card: string): string | null {
-  if (!text?.trim()) return null
-  return chatPreview(composerDisplay(text, label).text) ?? card
 }
 
 /**

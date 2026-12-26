@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2371,
-    "totalProductionLines": 223272
+    "totalProductionLines": 223111
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -169,7 +169,6 @@
     "lib/bot-route.ts": 1,
     "lib/bot-settings-store.ts": 1,
     "lib/browser-rpc/handler.ts": 1,
-    "lib/browser/note.ts": 2,
     "lib/builtin-gateway/hub.ts": 4,
     "lib/builtin-gateway/postgres.ts": 4,
     "lib/builtin-gateway/scheduler.ts": 1,

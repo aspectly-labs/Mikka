@@ -10,7 +10,6 @@
 // origin): only the URL, the box in the frame's viewport and the note are known.
 
 import { MESSAGE_MAX } from '@/lib/message-limits'
-import { isLoopbackHost } from '@/lib/env/hosts'
 
 interface BrowserNoteRect { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number }
 
@@ -32,58 +31,6 @@ export interface BrowserNote {
 
 export const NOTE_MAX = 500
 export const NOTES_MAX = 20
-
-/** Keep numbers unique for the provider's lifetime, including after removal. */
-export interface BrowserNotesState { notes: BrowserNote[]; nextNumber: number }
-export function addBrowserNote(state: BrowserNotesState, note: Omit<BrowserNote, 'n'>): BrowserNotesState {
-  if (state.notes.length >= NOTES_MAX || !Number.isSafeInteger(state.nextNumber)) return state
-  return { notes: [...state.notes, { ...note, n: state.nextNumber }], nextNumber: state.nextNumber + 1 }
-}
-
-/** Remove only the numbers captured by the completed send (or explicitly removed). */
-export function removeBrowserNotes(state: BrowserNotesState, numbers: readonly number[]): BrowserNotesState {
-  return { ...state, notes: state.notes.filter(note => !numbers.includes(note.n)) }
-}
-
-/** The words on a note's chip: 「1 · 周会 · 删除 · 删了，刷新又回来了」. */
-export function noteChipText(note: Pick<BrowserNote, 'n' | 'label' | 'note'>): string {
-  return [String(note.n), note.label, note.note].filter(Boolean).join(' · ')
-}
-
-/** An element note's label: the item it sits in, then its own name (「周会 · 删除」); either may be missing. */
-export function elementLabel(context: string, name: string): string {
-  const parts = [context.trim(), name.trim()].filter(Boolean)
-  return (parts.length === 2 && parts[0] === parts[1] ? [parts[0]] : parts).join(' · ').slice(0, 200)
-}
-
-/** What the address bar typed means: an http(s) URL, or null. A bare host gets https; a path stays on `origin`. */
-export function normalizeAddress(input: string, origin: string): string | null {
-  const value = input.trim()
-  if (!value) return null
-  let url: URL
-  try {
-    if (value.startsWith('/')) url = new URL(value, origin)
-    else if (/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(value)) url = new URL(value)
-    else url = new URL(`https://${value}`)
-  } catch { return null }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-  if (!url.hostname || (!url.hostname.includes('.') && !isLoopbackHost(url.hostname) && url.origin !== new URL(origin).origin)) return null
-  return url.href
-}
-
-/** Whether the page shares the app's origin, so its elements can be picked. */
-export function sameOrigin(url: string, origin: string): boolean {
-  try { return new URL(url).origin === new URL(origin).origin } catch { return false }
-}
-
-/** The page's host and path, as a region note's label. */
-export function pageLabel(url: string): string {
-  try {
-    const parsed = new URL(url)
-    const path = parsed.pathname === '/' ? '' : parsed.pathname
-    return `${parsed.host}${path}`.slice(0, 200)
-  } catch { return url.slice(0, 200) }
-}
 
 const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/\n/g, ' ')
 const escapeBody = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;')
