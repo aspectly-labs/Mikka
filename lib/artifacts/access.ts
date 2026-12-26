@@ -20,7 +20,7 @@ export async function artifactReadAccess(reader: ArtifactReader) {
   return {
     artifactPredicate: and(eq(artifacts.userId, userId), workspaceIds.length
       ? inArray(artifacts.workspaceId, workspaceIds) : sql`false`),
-    taskPredicate: issueVisibilityPredicate(userId, { allowedIds: [], workspaceIds }),
+    taskPredicate: issueVisibilityPredicate(userId, workspaceIds),
   }
 }
 

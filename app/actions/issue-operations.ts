@@ -59,7 +59,7 @@ async function issueConnections(id: string, reach: 'linked' | 'all', known?: Con
   // Only each row's metadata is used: read the body's attrs, never every task's whole body.
   // Reuse the locked task's freshly checked tenant; team links only name rows.
   const rows = await tx.select({ id: issues.id, ownerId: issues.userId, issuedIdentifier: issues.issuedIdentifier, title: issues.title, status: issues.status, priority: issues.priority, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, revision: issues.revision, content: issueAttrsContent, createdAt: issues.createdAt }).from(issues)
-    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [issue.workspaceId!] }))).orderBy(desc(issues.updatedAt))
+    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, [issue.workspaceId!]))).orderBy(desc(issues.updatedAt))
   const live = rows.filter(row => !readIssueMetadata(row.content).deletedAt)
   // The private whole-owner copy consumes structure only; labels belong to the public linked view.
   const identifiers = reach === 'linked'

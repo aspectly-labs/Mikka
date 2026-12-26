@@ -86,7 +86,7 @@ export async function countAssignedWorkspaceTasks(workspaceId: string) {
   return withTaskWorkspace(user, workspaceId, async () => {
     const assignee = sql`coalesce(${issues.content}->'attrs'->'mikka', ${issues.content}->'attrs'->'orvilo')->'assignee'`
     const [row] = await db.select({ count: sql<number>`count(*)::int` }).from(issues).where(and(
-      issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [workspaceId] }),
+      issueVisibilityPredicate(user.id, [workspaceId]),
       sql`${assignee}->>'kind' = 'member' and ${assignee}->>'id' = ${user.id}`,
     ))
     return { count: row.count }

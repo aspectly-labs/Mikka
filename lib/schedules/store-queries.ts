@@ -83,7 +83,7 @@ export async function scheduleHistory(
   // A run remains part of its Workspace's history when the Task it
   // produced or read changes audience. Its stored Task snapshot follows
   // the current content ACL, including for the schedule creator/admin.
-  const taskVisible = issueVisibilityPredicate(actor.ownerId, { allowedIds: [], workspaceIds: row.workspace_id ? [row.workspace_id] : [] })
+  const taskVisible = issueVisibilityPredicate(actor.ownerId, row.workspace_id ? [row.workspace_id] : [])
   const result = privileged ? sql`CASE
     WHEN o.definition#>>'{task,kind}' NOT IN ('dispatch_task','issue_snapshot') THEN o.result
     WHEN EXISTS (SELECT 1 FROM ${issues} WHERE ${issues.id}=CASE
