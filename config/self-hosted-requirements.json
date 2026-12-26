@@ -77,6 +77,13 @@
     "test": "lib/bot-lifecycle.db.test.ts",
     "suite": "test:bot-chats-db"
   },
+  "app/actions/_internal/agents-workspace.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Close a terminal or preview only after confirming the session owner, task permissions and current lease in PostgreSQL.",
+    "test": "lib/coding-workspace/review-authority.db.test.ts",
+    "suite": "test:coding-workspace-db"
+  },
   "app/actions/agents.ts": {
     "mode": "built-in",
     "environment": [],
