@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2503,
-    "totalProductionLines": 237121
+    "filesScanned": 2504,
+    "totalProductionLines": 236494
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -105,8 +105,6 @@
     "app/api/bots/[botId]/computer/subscription/route.ts": 1,
     "app/api/chat/attachments/[id]/route.ts": 1,
     "app/api/chat/attachments/route.ts": 1,
-    "app/api/cloud/callback/route.ts": 1,
-    "app/api/cloud/connect/route.ts": 1,
     "app/api/conversations/read-state/route.ts": 1,
     "app/api/credentials/oidc/route.ts": 2,
     "app/api/credentials/route.ts": 1,
