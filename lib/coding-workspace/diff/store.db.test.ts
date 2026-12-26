@@ -491,6 +491,53 @@ test('retained Diff snapshots, review authority and deletion on PostgreSQL 17', 
       await assert.rejects(() => resolveRunWorktree(pool, pool, f.who, f.runId, f.repoId), code('workspace_not_found'))
     })
 
+    await t.test('latest working snapshot follows the current review board after a Work Thread changes its optional Task', async () => {
+      const f = await fixture(), taskId = f.taskId, threadId = randomUUID()
+      assert.ok(taskId)
+      const { patchThread } = await import('../../thread-lifecycle')
+      const { tokenWorkspace } = await import('../../tokens/principal')
+      const { summarySnapshot } = await import('../task-review/read')
+      const user = { id: f.person.id, [tokenWorkspace]: f.where.id }
+      await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id)
+        SELECT $1,"workspaceId","userId","issueId" FROM agent_runs WHERE id=$2`, [threadId, f.runId])
+      await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, f.runId])
+      const { snapshot: attached } = await capture(f)
+      const initial = await scopeFor(f)
+      assert.equal(initial.taskId, taskId)
+      const summary = () => withReviewTransaction(pool, pool, f.who, f.runId, f.repoId,
+        (client, scope) => summarySnapshot(client, scope))
+      assert.equal((await summary())?.id, attached.id)
+
+      const moved = await patchThread(user, threadId, { taskId: null })
+      assert.ok(moved && moved !== 'forbidden')
+      assert.equal(moved.issueId, null)
+      assert.equal(moved.thread_id, threadId)
+      const standalone = await scopeFor(f)
+      assert.equal(standalone.taskId, null)
+      assert.notEqual(standalone.boardId, initial.boardId)
+      assert.equal(await summary(), null, 'a board without a working snapshot is empty, not unavailable')
+      await assert.rejects(() => read(f, attached.id), code('workspace_snapshot_unavailable'))
+
+      await f.write('alpha.txt', 'a later standalone edit\n')
+      const { snapshot: detached } = await capture(f)
+      assert.notEqual(detached.id, attached.id)
+      assert.equal((await summary())?.id, detached.id)
+      const relinked = await patchThread(user, threadId, { taskId })
+      assert.ok(relinked && relinked !== 'forbidden')
+      assert.equal(relinked.thread_id, threadId)
+      const restored = await scopeFor(f)
+      assert.equal(restored.boardId, initial.boardId)
+      const { rows: [newest] } = await pool.query(`SELECT id FROM coding_workspace_snapshots WHERE "runId"=$1
+        ORDER BY "createdAt" DESC,id DESC LIMIT 1`, [f.runId])
+      assert.equal(newest?.id, detached.id, 'the former board actually owns the globally latest observation')
+      assert.equal((await summary())?.id, attached.id, 'the current board keeps its own snapshot')
+      assert.equal((await latestDiffSnapshot(pool, restored))?.id, attached.id, 'unfiltered latest uses the same board fence')
+      await assert.rejects(() => read(f, detached.id), code('workspace_snapshot_unavailable'))
+      const { rows: retained } = await pool.query('SELECT id,"boardId" FROM coding_workspace_snapshots WHERE "runId"=$1', [f.runId])
+      assert.deepEqual(new Map(retained.map(row => [row.id, row.boardId])),
+        new Map([[attached.id, initial.boardId], [detached.id, standalone.boardId]]))
+    })
+
     await t.test('identical real Git commits from local and GitHub origins, and distinct PRs, retain separate immutable snapshots', async () => {
       const f = await fixture()
       await git(f.worktree, 'add', '--all'); await git(f.worktree, 'commit', '-qm', 'immutable source provenance fixture')
