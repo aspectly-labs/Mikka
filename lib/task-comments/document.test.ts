@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as Y from 'yjs'
-import { addThread, createThreadStore, replyToThread } from '@/lib/rich-text/comments-model'
+import { addThread, replyToThread } from '@/lib/rich-text/comments-model'
 import { readDocumentThreads } from '@/lib/task-activity-wake'
 import { taskDiscussionEvents } from '@/lib/task-activity-timeline'
 import { sniffTaskFileMediaType, taskFileDisplayPath, taskFileDownloadPath, taskInlineFileUploadPath } from '@/lib/task-attachments/contract'
@@ -64,18 +64,16 @@ test('a reply written offline survives concurrent deletion of the only saved com
   const offline = new Y.Doc()
   Y.applyUpdate(offline, Y.encodeStateAsUpdate(server))
   const before = Y.encodeStateVector(offline)
-  const store = createThreadStore(server)
   replyToThread(offline, 'discussion-1', { id: 'reply', author: 'Bo', body: 'Reply', at: LATER })
   deleteThreadMessage(server, findThreadMessage(server, 'discussion-1', 'discussion-1-1')!, 'ann', LATER)
-  assert.equal(store.isOpen('discussion-1'), false)
+  assert.deepEqual(visibleThreadMessages(thread(server)!), [])
   Y.applyUpdate(server, Y.encodeStateAsUpdate(offline, before))
   Y.applyUpdate(offline, Y.encodeStateAsUpdate(server, Y.encodeStateVector(offline)))
   for (const peer of [server, offline]) {
     assert.deepEqual(visibleThreadMessages(thread(peer)!).map(message => [message.id, message.body]),
       [['discussion-1-1', ''], ['reply', 'Reply']])
   }
-  assert.equal(store.isOpen('discussion-1'), true)
-  store.destroy()
+  assert.equal(thread(server)!.resolved, false)
   server.destroy()
   offline.destroy()
 })
@@ -131,6 +129,8 @@ test('reactions take exactly one emoji; edits and reactions validate their input
 test('inline task files: image types come from the bytes, and their paths share the task route', () => {
   assert.equal(sniffTaskFileMediaType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])), 'image/png')
   assert.equal(sniffTaskFileMediaType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg')
+  assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('GIF8')), null)
+  assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('GIF87a')), 'image/gif')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('GIF89a...')), 'image/gif')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 ')), 'image/webp')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>')), null)

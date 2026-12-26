@@ -12,7 +12,7 @@ import { personalRunMessageText } from "../../personal-run-message";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { deviceIsOnline } from "../../device-presence";
-import { FactoryError, type FactoryBinding } from "../contract";
+import { factoryBinding, FactoryError, type FactoryBinding } from "../contract";
 import { factoryEventId } from "../event-id";
 import { admitCloudQuestionContinuation } from "./queue-continuation";
 import { questionPlanContinuation, unclaimedPlanQuestionContinuation } from "./execution-continuation";
@@ -111,13 +111,6 @@ type Dispatch = (
   questionOriginRunId?: string,
   questionHistoryRunId?: string,
 ) => Promise<{ runId: string; task: FactoryTask }>;
-const binding = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
 const stopped = (task: FactoryTask) =>
   ["cancelled", "revoked"].includes(task.status);
 function fail(code: string): never {
@@ -244,7 +237,7 @@ export function createFactoryQuestions(
       questionFingerprint(reference.binding) !==
         questionFingerprint(q.waitingBinding) ||
       reference.questionRevision !== q.revision ||
-      questionFingerprint(binding(task)) !==
+      questionFingerprint(factoryBinding(task)) !==
         questionFingerprint(q.waitingBinding) ||
       task.status !== "waiting"
     )
@@ -304,7 +297,7 @@ export function createFactoryQuestions(
     }
     return { ...view(q), recoverReference:
       q.status === 'blocked' && task.status === 'blocked' && q.answerId && q.continuationRunId && task.candidateId === q.candidateId
-        ? { expectedFailedRunId: q.continuationRunId, reference: { ...questionReference(q), binding: binding(task) } }
+        ? { expectedFailedRunId: q.continuationRunId, reference: { ...questionReference(q), binding: factoryBinding(task) } }
         : null };
   }
   return {
@@ -475,7 +468,7 @@ export function createFactoryQuestions(
         wakeCoordinatorAfterCommit(tx, userId);
         const state = await store.apply(
           userId,
-          binding(task),
+          factoryBinding(task),
           factoryEventId("question-wait", handoff.questionId),
           {
             action: "finish",
@@ -501,7 +494,7 @@ export function createFactoryQuestions(
             runId,
             run.sessionId,
             task.revision,
-            JSON.stringify(binding(state.task)),
+            JSON.stringify(factoryBinding(state.task)),
             handoff.kind,
             handoff.question,
             handoff.context ?? "",
@@ -719,11 +712,11 @@ export function createFactoryQuestions(
         const followUp = questionAnswerPrompt({ questionId: q.id, question: q.question,
           answerId: input.answerId, answerSource: actor.source, answerText: attributedAnswer });
         const next = task.stage === 'execute'
-          ? await store.retryQuestion(actor.userId, binding(task), factoryEventId("question-next-attempt", q.id),
+          ? await store.retryQuestion(actor.userId, factoryBinding(task), factoryEventId("question-next-attempt", q.id),
             `Answer received for question ${q.id}; continue original session`, q.id, tx)
           : await store.apply(
             actor.userId,
-            binding(task),
+            factoryBinding(task),
             factoryEventId("question-next-attempt", q.id),
             { action: "retry", reason: `Answer received for question ${q.id}; continue original session` },
             tx,
@@ -731,7 +724,7 @@ export function createFactoryQuestions(
         const run = await dispatch(
           actor.userId,
           {
-            binding: binding(next.task),
+            binding: factoryBinding(next.task),
             agentId: origin.agentId,
             deviceRepoId: origin.deviceRepoId,
             note: followUp,
@@ -824,7 +817,7 @@ export function createFactoryQuestions(
         if(q.expiresAt && q.expiresAt.getTime()<=Date.now()) fail('factoryQuestionExpired');
         if(q.status!=='blocked' || task.status!=='blocked' || !q.answerId || !q.answerFingerprint || !q.result ||
           q.continuationRunId!==input.expectedFailedRunId || task.candidateId!==q.candidateId ||
-          questionFingerprint(input.reference)!==questionFingerprint({...questionReference(q),binding:binding(task)})) fail('factoryQuestionStale');
+          questionFingerprint(input.reference)!==questionFingerprint({...questionReference(q),binding:factoryBinding(task)})) fail('factoryQuestionStale');
         await skills?.lockOrigin(actor.userId,q.issueId,q.originRunId,tx);
         const {rows:runs}=await tx.query('SELECT * FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "issueId"=$3 ORDER BY id FOR UPDATE',[[q.originRunId,input.expectedFailedRunId],actor.userId,q.issueId]);
         const origin=runs.find(r=>r.id===q.originRunId),failed=runs.find(r=>r.id===input.expectedFailedRunId);
@@ -863,14 +856,14 @@ export function createFactoryQuestions(
         // On any admission/custody failure this entire transition rolls back.
         await tx.query("UPDATE factory_questions SET status='answered' WHERE id=$1",[q.id]);
         const next = task.stage === 'execute'
-          ? await store.retryQuestion(actor.userId, binding(task), factoryEventId('question-recover-attempt', input.requestId),
+          ? await store.retryQuestion(actor.userId, factoryBinding(task), factoryEventId('question-recover-attempt', input.requestId),
             'The owner requested recovery of the failed original-session continuation.', q.id, tx)
-          : await store.apply(actor.userId, binding(task), factoryEventId('question-recover-attempt', input.requestId),
+          : await store.apply(actor.userId, factoryBinding(task), factoryEventId('question-recover-attempt', input.requestId),
             { action: 'retry', reason: 'The owner requested recovery of the failed original-session continuation.' }, tx);
         const followUp=checked.undeliveredAnswer
           ? `${checked.undeliveredAnswer}\n\nRecover the original task after its continuation failed before starting. The accepted answer above has not yet reached the original session. Preserve all existing constraints, inspect the actual current repository state, and do not repeat completed external writes or publication.`
           : 'Recover the failed continuation of the original task. Preserve all existing constraints. Freshly inspect the retained artifact and actual current repository state before continuing; record these current observations for independent review and verification. Keep completed side effects, and do not repeat the original answer or completed external writes or publication. The answer is already in the original session history. This message only requests explicit recovery of that task and grants no new permission.';
-        const queued=await dispatch(actor.userId,{binding:binding(next.task),agentId:failed.agentId,deviceRepoId:failed.deviceRepoId,note:followUp},tx,q.originRunId,failed.id);
+        const queued=await dispatch(actor.userId,{binding:factoryBinding(next.task),agentId:failed.agentId,deviceRepoId:failed.deviceRepoId,note:followUp},tx,q.originRunId,failed.id);
         const {rows:[run]}=await tx.query('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',[queued.runId,actor.userId]);
         if(!run || run.status!=='queued' || run.stopRequestedAt || ['deviceId','deviceRepoId','agentId','baseBranch'].some(k=>run[k]!==failed[k]) ||
           run.agentDefinition?.definitionDigest!==failed.agentDefinition.definitionDigest) fail('factoryQuestionContinuationUnavailable');
@@ -1059,7 +1052,7 @@ export function createFactoryQuestions(
           if (attempt)
             await store.apply(
               userId,
-              binding(task),
+              factoryBinding(task),
               factoryEventId("question-resume-failed", `${q.id}:${runId}`),
               {
                 action: "finish",

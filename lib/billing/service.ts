@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { stripeWebhookEvents, workspaceBilling } from '@/lib/db/schema'
 import { HostedUsageStore } from '@/lib/abuse/store'
-import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
+import { MICRO_USD_PER_POINT, pointsToCreditCents } from './points'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { BILLING_LIVE_STATUSES } from '@/lib/workspace-admin/general'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
@@ -147,7 +147,6 @@ export async function planCheckoutUrl(
     try { price = resourcePrice(configuredPrice, targetPriceId) }
     catch (error) { throw new WorkspaceError('billingResourcePlanUnavailable', { cause: error }) }
     const { billingCatalogPlanId, extractStripeProductId, prepareCheckoutOfferCandidate, resolveEligibleCheckoutOffer } = await import('./catalog')
-    const { pointsToCreditCents } = await import('./hosted-usage')
     const catalogId = billingCatalogPlanId(price.plan, price.seatModel)
     const planEntry = {
       id: catalogId,

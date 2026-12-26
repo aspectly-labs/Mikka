@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '@/lib/db/pool-transaction'
 import { z } from 'zod'
 import { skillArtifactRefSchema, type SkillArtifactRef } from '@mikka/protocol/skill'
 import { bindingSchema } from '../factory/contract'
@@ -89,12 +90,6 @@ export async function currentSkillEligibility(tx: PoolClient, userId: string, ru
 }
 
 type RegistrationRequest = z.infer<typeof requestSchema>
-
-async function runRegistryTransaction<T>(pool: Pool, work: (tx: PoolClient) => Promise<T>) {
-  const tx = await pool.connect()
-  try { await tx.query('BEGIN'); const result = await work(tx); await tx.query('COMMIT'); return result }
-  catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-}
 
 async function loadRegistrationContext(tx: PoolClient, authorize: Authorize, userId: string, input: RegistrationRequest) {
   const { binding } = input
@@ -195,7 +190,7 @@ async function readRegisteredCandidateImpl(authorize: Authorize, tx: PoolClient,
 async function registerCandidateImpl(pool: Pool, authorize: Authorize, userId: string, input: RegistrationRequest, sourceReader: SkillSourceReader = readCommittedSkill) {
   const parsed = requestSchema.safeParse(input)
   if (!parsed.success) throw new ImprovementError('invalid')
-  const before = await runRegistryTransaction(pool, tx => loadRegistrationContext(tx, authorize, userId, parsed.data))
+  const before = await withPoolTransaction(pool, tx => loadRegistrationContext(tx, authorize, userId, parsed.data))
   // Source I/O never holds database locks. The second transaction rechecks every live binding.
   const markdown = await sourceReader(before.source)
   canonicalSkill(markdown)
@@ -205,7 +200,7 @@ async function registerCandidateImpl(pool: Pool, authorize: Authorize, userId: s
     sha256: createHash('sha256').update(markdown, 'utf8').digest('hex'),
   }
   if (artifact.versionId === BASELINE_ARTIFACT.versionId) throw new ImprovementError('conflict')
-  return runRegistryTransaction(pool, async tx => {
+  return withPoolTransaction(pool, async tx => {
     const after = await loadRegistrationContext(tx, authorize, userId, parsed.data)
     if (after.fingerprint !== before.fingerprint) throw new ImprovementError('conflict')
     await resolveSkillVersion(tx, userId, { issueId: after.metadata.issueId, agentId: after.metadata.agentId, deviceRepoId: after.metadata.repoId }, BASELINE_ARTIFACT.versionId)

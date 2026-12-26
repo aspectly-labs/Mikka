@@ -40,7 +40,7 @@ import type { TaskReviewSummary } from '../coding-workspace/task-review/projecti
 import { taskReviewSourceHint } from '../coding-workspace/task-review/summary-selection'
 import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
-import { chatPrefix, chatReadObservation, chatVersion, type ChatReadObservation } from './chat-version-store'
+import { chatPrefix, chatReadObservation, chatVersion } from './chat-version-store'
 
 export {
   claimTriageAttempt,
@@ -260,11 +260,6 @@ export async function citationNames(reader: IssueReader, texts: readonly string[
 
 /** The latest of the conversation for the chat, oldest first. */
 export async function chatView(userId: string, limit = 200, botId: string, window: { after?: number; through?: number } = {}): Promise<ChatView> {
-  return (await chatViewState(userId, limit, botId, window)).chat
-}
-
-/** Full readers sharing the live chat cache need its deadline, without a second version/body read. */
-export async function chatViewState(userId: string, limit = 200, botId: string, window: { after?: number; through?: number } = {}): Promise<{ chat: ChatView } & ChatReadObservation> {
   const reader = await chatReader(userId, botId)
   const sessionRead = db.select({ leaseHolder: coordinatorSessions.leaseHolder, leaseUntil: coordinatorSessions.leaseUntil, lastError: coordinatorSessions.lastError, lastErrorAt: coordinatorSessions.lastErrorAt, lastFailure: coordinatorSessions.lastFailure,
     // Read alongside the session so the context figure measures the same fold boundary the prompt uses.
@@ -336,7 +331,7 @@ export async function chatViewState(userId: string, limit = 200, botId: string, 
     const current = await chatReader(userId, botId)
     if (current[tokenWorkspace] !== reader[tokenWorkspace]) throw new ActionFailureError('botNotFound')
   }
-  return { chat, ...chatReadObservation([snapshot], waiting, now) }
+  return chat
 }
 
 /** The web chat's first screen: the latest messages, older ones a page at a time

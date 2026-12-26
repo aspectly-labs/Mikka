@@ -82,6 +82,12 @@ test('the server schema snapshot matches its serialized spec and validates docum
     assert.deepEqual(readableIssueContentOnServer(content), readIssueContent(serverIssueSchema(), content))
 })
 
+test('a persisted comment mark keeps the discussion anchor after a Yjs round trip', () => {
+  const marks = [{ type: 'comment', attrs: { id: 't1' } }]
+  const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'anchor', marks }] }] }
+  assert.deepEqual(seeded(createDocumentSeed(content, 'task-with-comment')!), content)
+})
+
 test('a description containing an inline task file seeds the collaboration document', () => {
   const attrs = { id: '73c96916-3a07-413a-86b5-61eb6a827cb7', name: 'preview.png', size: 200, mediaType: 'image/png' }
   const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'taskFile', attrs }] }] }

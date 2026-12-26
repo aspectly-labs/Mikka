@@ -57,10 +57,8 @@ let createBotError: unknown = null
 let createBotDelayGate: Promise<void> | null = null
 
 // Credentials route state
-let credentialRouteCalls: Array<{ method: string; body: unknown }> = []
-let credentialRouteStatus = 200
-let credentialRoutePayload: unknown = { status: 'revoked' }
-let credentialDelayGate: Promise<void> | null = null
+const credentialLengths: Array<string | null> = []
+const removals: Array<{ origin: string; username: string }> = []
 
 // Agent sessions state
 let agentHistoryCalls: unknown[][] = []
@@ -255,22 +253,18 @@ before(async () => {
       },
     },
   })
-  mock.module('@/lib/credentials/route', {
+  mock.module('@/lib/credentials/runtime', {
     namedExports: {
-      savedCredentialsRoute: async (request: Request) => {
-        const parsedBody = request.method === 'DELETE' ? await request.json().catch(() => null) : null
-        credentialRouteCalls.push({ method: request.method, body: parsedBody })
-        if (credentialDelayGate) await credentialDelayGate
-        if (request.method === 'GET') {
-          return Response.json(
-            { logins: [{ origin: 'https://github.com', username: 'alice', authKind: 'password', lastUsedAt: null, createdAt: '2026-12-25T00:00:00.000Z' }] },
-            { status: 200, headers: { 'Cache-Control': 'private, no-store', Pragma: 'no-cache', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' } },
-          )
-        }
-        return Response.json(credentialRoutePayload, {
-          status: credentialRouteStatus,
-          headers: { 'Cache-Control': 'private, no-store', Pragma: 'no-cache', 'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff' },
-        })
+      credentialActor: async ({ headers }: Pick<Request, 'headers'>) => {
+        credentialLengths.push(headers.get('content-length'))
+        return { userId: 'user-1', workspaceId: WS_A }
+      },
+      credentialStore: {
+        list: async () => [{ origin: 'https://github.com', username: 'alice', authKind: 'password', lastUsedAt: null, createdAt: '2026-12-25T00:00:00.000Z' }],
+        remove: async (_actor: unknown, origin: string, username: string) => {
+          removals.push({ origin, username })
+          return { status: 'revoked' }
+        },
       },
     },
   })
@@ -400,10 +394,8 @@ beforeEach(() => {
   listBotsError = null
   createBotError = null
   createBotDelayGate = null
-  credentialRouteCalls = []
-  credentialRouteStatus = 200
-  credentialRoutePayload = { status: 'revoked' }
-  credentialDelayGate = null
+  credentialLengths.length = 0
+  removals.length = 0
   agentHistoryCalls = []
   agentHistoryError = null
   activeAgentCalls = []
@@ -626,14 +618,14 @@ test('bots POST: stateless durable Postgres Idempotency-Key (scoped deterministi
     body: JSON.stringify(payload),
   })
 
-  const first = await botsRoute.POST(makePost({ name: 'Atlas', visibility: 'private' }))
+  const first = await botsRoute.POST(makePost({ name: ' Atlas ', visibility: 'private' }))
   assert.equal(first.status, 201)
   assert.equal(first.headers.get(IDEMPOTENCY_KEY_HEADER), key)
   const created = await first.json() as { id: string; name: string; ownerId: string; workspaceId: string }
   assert.match(created.id, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)
   assert.equal(created.name, 'Atlas')
   assert.equal(createBotCalls.length, 1)
-  assert.equal((createBotCalls[0][2] as { id?: string }).id, created.id)
+  assert.deepEqual(createBotCalls[0], [{ userId: 'user-1', workspaceId: WS_A }, 'Atlas', { id: created.id, visibility: 'private' }])
 
   // Retry hits durable Postgres store with the EXACT same deterministic scoped UUID (zero volatile RAM cache)
   const retry = await botsRoute.POST(makePost({ name: 'Atlas', visibility: 'private' }))
@@ -677,12 +669,12 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   currentSession = makeHumanSession()
   const queryLeak = await credentialsRoute.GET(new Request(`${ORIGIN}/api/credentials?username=secret-user`))
   await assertStripeErrorEnvelope(queryLeak, 400, 'VALIDATION_ERROR', 'query')
-  assert.equal(credentialRouteCalls.length, 0)
+  assert.equal(credentialLengths.length, 0)
 
   const okGet = await credentialsRoute.GET(new Request(`${ORIGIN}/api/credentials`))
   assert.equal(okGet.status, 200)
   assertStripeHeaders(okGet)
-  assert.equal(credentialRouteCalls.length, 1)
+  assert.equal(credentialLengths.length, 1)
 
   // DELETE rejects non-HTTPS origin, credentials-in-URL, and extra password field
   const httpOrigin = await credentialsRoute.DELETE(new Request(`${ORIGIN}/api/credentials`, {
@@ -717,36 +709,52 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   assert.equal(nonJson.status, 415)
   assert.deepEqual(await nonJson.json(), { error: 'credential_json_required' })
 
-  // Stateless naturally idempotent DELETE: always executes full savedCredentialsRoute/credentialActor checks (never short-circuits re-saved credentials in RAM)
+  // Stateless naturally idempotent DELETE: always executes full credentialActor checks (never short-circuits re-saved credentials in RAM)
   const key = `idem-cred-${randomUUID()}`
-  const makeDelete = (originValue: string, username: string, idemKey = key) => new Request(`${ORIGIN}/api/credentials`, {
-    method: 'DELETE',
-    headers: {
-      origin: ORIGIN,
-      'content-type': 'application/json',
-      'x-mikka-credential': '1',
-      [IDEMPOTENCY_KEY_HEADER]: idemKey,
-    },
-    body: JSON.stringify({ origin: originValue, username }),
-  })
+  const makeDelete = (origin: string, username: string, idemKey = key) => {
+    const body = JSON.stringify({ origin, username })
+    return new Request(`${ORIGIN}/api/credentials`, {
+      method: 'DELETE',
+      headers: {
+        origin: ORIGIN,
+        'content-type': 'application/json',
+        'content-length': String(Buffer.byteLength(body)),
+        'x-mikka-credential': '1',
+        [IDEMPOTENCY_KEY_HEADER]: idemKey,
+      },
+      body,
+    })
+  }
 
   const badIdem = await credentialsRoute.DELETE(makeDelete('https://github.com', 'alice', '   '))
   await assertStripeErrorEnvelope(badIdem, 400, 'VALIDATION_ERROR', IDEMPOTENCY_KEY_HEADER)
 
-  credentialRouteCalls = []
+  assert.equal(credentialLengths.length, 1)
+  // IDNA expands these inputs only after the raw body has passed validation.
+  const longOrigin = await credentialsRoute.DELETE(makeDelete('https://' + 'é.'.repeat(300) + 'example', 'alice'))
+  assert.equal(longOrigin.status, 400)
+  assert.deepEqual(await longOrigin.json(), { error: 'credential_submission_invalid' })
+  const large = await credentialsRoute.DELETE(makeDelete('https://' + 'é.'.repeat(100) + 'example', '文'.repeat(3900)))
+  assert.equal(large.status, 413)
+  assert.deepEqual(await large.json(), { error: 'credential_body_too_large' })
+  assert.equal(credentialLengths.length, 3)
+  assert.equal(removals.length, 0)
+
+  credentialLengths.length = 0
   const firstDel = await credentialsRoute.DELETE(makeDelete('https://github.com/login', 'alice-secret-user'))
   assert.equal(firstDel.status, 200)
   assert.equal(firstDel.headers.get(IDEMPOTENCY_KEY_HEADER), key)
   assert.deepEqual(await firstDel.json(), { status: 'revoked' })
-  assert.equal(credentialRouteCalls.length, 1)
-  assert.deepEqual(credentialRouteCalls[0].body, { origin: 'https://github.com', username: 'alice-secret-user' })
+  assert.deepEqual(credentialLengths, [null])
+  assert.deepEqual(removals[0], { origin: 'https://github.com', username: 'alice-secret-user' })
 
-  // Retrying with the same Idempotency-Key still reaches savedCredentialsRoute so re-saved credentials are revoked and credentialActor always runs
+  // A retry must resolve the actor and revoke again, even if the login was re-saved.
   const secondDel = await credentialsRoute.DELETE(makeDelete('https://github.com', 'alice-secret-user'))
   assert.equal(secondDel.status, 200)
   assert.equal(secondDel.headers.get(IDEMPOTENCY_KEY_HEADER), key)
   assert.deepEqual(await secondDel.json(), { status: 'revoked' })
-  assert.equal(credentialRouteCalls.length, 2)
+  assert.equal(credentialLengths.length, 2)
+  assert.equal(removals.length, 2)
 })
 
 // ---------------------------------------------------------------------------

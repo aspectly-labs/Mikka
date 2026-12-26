@@ -66,6 +66,16 @@ export const bindingSchema = z
   })
   .strict();
 export type FactoryBinding = z.infer<typeof bindingSchema>;
+export function factoryBinding(task: Omit<FactoryBinding, "taskId"> & { id: string }): FactoryBinding {
+  return {
+    taskId: task.id,
+    issueId: task.issueId,
+    attemptId: task.attemptId,
+    revision: task.revision,
+    candidateId: task.candidateId,
+  };
+}
+
 /** Request fence. taskId identifies the owned task; every lifecycle change
  * increments revision. Legacy display fields are accepted but not authority. */
 export const revisionBindingSchema = z.object({

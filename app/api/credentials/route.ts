@@ -1,34 +1,25 @@
 import { z } from 'zod'
 import { canonicalOrigin, CredentialError, secretText } from '@mikka/protocol/credential-contracts'
 import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
-import { savedCredentialsRoute } from '@/lib/credentials/route'
+import { credentialActor, credentialStore } from '@/lib/credentials/runtime'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
+const MAX_BODY_BYTES = 12_288
+const MAX_ORIGIN_LENGTH = 2048
 const deleteCredentialSchema = z.object({
-  origin: z.string().max(2048).refine(value => {
+  origin: z.string().max(MAX_ORIGIN_LENGTH).transform((value, ctx) => {
     try {
-      canonicalOrigin(value)
-      return true
+      return canonicalOrigin(value)
     } catch {
-      return false
+      ctx.addIssue({ code: 'custom', message: 'Invalid HTTPS origin' })
+      return z.NEVER
     }
-  }, { message: 'Invalid HTTPS origin' }),
+  }),
   username: secretText,
 }).strict()
 
 type DeleteCredentialBody = z.infer<typeof deleteCredentialSchema>
-
-function replayValidatedJsonRequest(request: Request, body: DeleteCredentialBody): Request {
-  const headers = new Headers(request.headers)
-  headers.delete('content-length')
-  return new Request(request.url, {
-    method: request.method,
-    headers,
-    body: JSON.stringify(body),
-    signal: request.signal,
-  })
-}
 
 const credentialAuthRequired = () => Response.json(
   { error: 'credential_auth_required' },
@@ -48,7 +39,7 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     workspace: 'pat-scoped',
     onAuthFailure: credentialAuthRequired,
   },
-  ({ request, requestId }) => {
+  async ({ request, requestId }) => {
     if (new URL(request.url).searchParams.size > 0) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
         requestId,
@@ -56,7 +47,12 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
         headers: privateHeaders,
       })
     }
-    return savedCredentialsRoute(request)
+    try {
+      const actor = await credentialActor(request)
+      return Response.json({ logins: await credentialStore.list(actor) }, { headers: privateHeaders })
+    } catch (error) {
+      return credentialFailure(error)
+    }
   },
 )
 
@@ -71,7 +67,7 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
     freshSession: true,
     write: true,
     idempotency: 'optional',
-    maxBodyBytes: 12_288,
+    maxBodyBytes: MAX_BODY_BYTES,
     bodySchema: deleteCredentialSchema,
     onOriginFailure: credentialCsrfRejected,
     onAuthFailure: credentialAuthRequired,
@@ -89,14 +85,15 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
       if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
         throw new CredentialError('credential_json_required', 415)
       }
+      const headers = new Headers(request.headers)
+      headers.delete('content-length')
+      const actor = await credentialActor({ headers })
+      // IDNA can expand the origin. Bound the canonical payload as well as the wire bytes.
+      if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) throw new CredentialError('credential_body_too_large', 413)
+      if (body.origin.length > MAX_ORIGIN_LENGTH) throw new CredentialError('credential_submission_invalid', 400)
+      return Response.json(await credentialStore.remove(actor, body.origin, body.username), { headers: privateHeaders })
     } catch (error) {
       return credentialFailure(error)
     }
-
-    const validatedBody: DeleteCredentialBody = {
-      origin: canonicalOrigin(body.origin),
-      username: body.username,
-    }
-    return savedCredentialsRoute(replayValidatedJsonRequest(request, validatedBody))
   },
 )

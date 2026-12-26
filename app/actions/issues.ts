@@ -2,7 +2,7 @@
 
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { JSONContent } from '@tiptap/react'
+import type { JSONContent } from '@tiptap/core'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { currentUser } from '@/lib/acting-user'

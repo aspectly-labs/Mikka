@@ -48,6 +48,34 @@ export function missing(error: unknown): boolean {
   return false
 }
 
+/** Pin the authorized checkout for a parsed command. The caller owns the descriptor until all reads or writes finish. */
+export async function openPinnedRoot(command: WorkspaceReadCommand, entry: JournalEntry | undefined) {
+  const { identity, expiresAt } = command
+  const remaining = Date.parse(expiresAt) - Date.now()
+  if (remaining <= 0) throw new CodingWorkspaceError('workspace_request_expired')
+  if (!entry?.worktree || entry.assignment.runId !== identity.runId || entry.assignment.repoId !== identity.repoId
+    || entry.assignment.deviceId !== identity.deviceId
+    || remoteKey(entry.assignment.remoteUrl ?? entry.assignment.expectedRepoRemote ?? '') !== identity.repositoryKey)
+    throw new CodingWorkspaceError('workspace_checkout_unavailable')
+  if (process.platform !== 'linux') throw new CodingWorkspaceError('workspace_unsupported')
+  const path = resolve(entry.worktree)
+  if (await realpath(path) !== path) throw new CodingWorkspaceError('workspace_checkout_unavailable')
+  const directory = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
+  try {
+    const root: WorkspaceRoot = { path, handle: directory, device: (await directory.stat({ bigint: true })).dev,
+      mountId: await mountId(directory), gitPath: `/proc/self/fd/${directory.fd}` }
+    return { command, entry, root, directory, remaining }
+  } catch (error) { await directory.close(); throw error }
+}
+
+export async function guardedGit(repoPath: string, opened: Awaited<ReturnType<typeof openPinnedRoot>>) {
+  const signal = AbortSignal.timeout(opened.remaining)
+  const git = await gitFor(repoPath, opened.root, signal)
+  if (remoteKey((await git(['config', '--get', 'remote.origin.url'])).toString().trim()) !== opened.command.identity.repositoryKey)
+    throw new CodingWorkspaceError('workspace_checkout_unavailable')
+  return { git, signal }
+}
+
 /** Git reads use the daemon's registered clone, never a .git file in source.
  * No status/add/diff against the filesystem: those can invoke clean filters.
  * Only object reads, index path names and ignore-aware untracked names run. */
@@ -372,30 +400,21 @@ async function snapshot(git: Git, root: WorkspaceRoot, entry: JournalEntry, requ
 
 /** A snapshot observes bounded, descriptor-checked source bytes. It never
  * stages files, writes Git objects/indexes, invokes filters or changes refs. */
-export async function readWorkspaceDiffReceipt(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {  let directory: FileHandle | undefined
+export async function readWorkspaceDiffReceipt(command: WorkspaceReadCommand, entry: JournalEntry | undefined, repoPath: string): Promise<WorkspaceReadReceipt> {
+  let directory: FileHandle | undefined
   try {
     const parsed = workspaceReadCommand.safeParse(command)
     if (!parsed.success) throw new CodingWorkspaceError('workspace_invalid_request', { cause: parsed.error })
     const { identity, request, expiresAt } = parsed.data
     if (request.kind !== 'diff_snapshot' && request.kind !== 'diff_file') throw new CodingWorkspaceError('workspace_invalid_request')
-    const remaining = Date.parse(expiresAt) - Date.now()
-    if (remaining <= 0) throw new CodingWorkspaceError('workspace_request_expired')
-    if (!entry?.worktree || entry.assignment.runId !== identity.runId || entry.assignment.repoId !== identity.repoId || entry.assignment.deviceId !== identity.deviceId
-      || remoteKey(entry.assignment.remoteUrl ?? entry.assignment.expectedRepoRemote ?? '') !== identity.repositoryKey)
-      throw new CodingWorkspaceError('workspace_checkout_unavailable')
-    if (process.platform !== 'linux') throw new CodingWorkspaceError('workspace_unsupported')
-    const path = resolve(entry.worktree)
-    if (await realpath(path) !== path) throw new CodingWorkspaceError('workspace_checkout_unavailable')
-    directory = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-    const root: WorkspaceRoot = { path, handle: directory, device: (await directory.stat({ bigint: true })).dev,
-      mountId: await mountId(directory), gitPath: `/proc/self/fd/${directory.fd}` }
-    const signal = AbortSignal.timeout(remaining), git = await gitFor(repoPath, root, signal)
-    if (remoteKey((await git(['config', '--get', 'remote.origin.url'])).toString().trim()) !== identity.repositoryKey)
-      throw new CodingWorkspaceError('workspace_checkout_unavailable')
+    const opened = await openPinnedRoot(parsed.data, entry)
+    directory = opened.directory
+    const { root } = opened
+    const { git, signal } = await guardedGit(repoPath, opened)
     const selection = request.kind === 'diff_snapshot' ? request : request.revision.source === 'working'
       ? { kind: 'diff_snapshot' as const, source: 'working' as const }
       : { kind: 'diff_snapshot' as const, source: 'commit' as const, headSha: request.revision.headSha!, baseSha: request.revision.baseSha! }
-    const value = await snapshot(git, root, entry, selection, signal)
+    const value = await snapshot(git, root, opened.entry, selection, signal)
     if (Date.parse(expiresAt) <= Date.now()) throw new CodingWorkspaceError('workspace_request_expired')
     const observation = { ok: true as const, identity, revision: value.revision, availability: 'online' as const, observedAt: new Date().toISOString() }
     signal.throwIfAborted()
@@ -438,21 +457,11 @@ export async function readWorkspaceRevertPreview(command: WorkspaceReadCommand, 
     if (!parsed.success) throw new CodingWorkspaceError('workspace_invalid_request', { cause: parsed.error })
     const { identity, request, expiresAt } = parsed.data
     if (request.kind !== 'git_revert_preview') throw new CodingWorkspaceError('workspace_invalid_request')
-    const remaining = Date.parse(expiresAt) - Date.now()
-    if (remaining <= 0) throw new CodingWorkspaceError('workspace_request_expired')
-    if (!entry?.worktree || entry.assignment.runId !== identity.runId || entry.assignment.repoId !== identity.repoId || entry.assignment.deviceId !== identity.deviceId
-      || remoteKey(entry.assignment.remoteUrl ?? entry.assignment.expectedRepoRemote ?? '') !== identity.repositoryKey)
-      throw new CodingWorkspaceError('workspace_checkout_unavailable')
-    if (process.platform !== 'linux') throw new CodingWorkspaceError('workspace_unsupported')
-    const path = resolve(entry.worktree)
-    if (await realpath(path) !== path) throw new CodingWorkspaceError('workspace_checkout_unavailable')
-    directory = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW)
-    const root: WorkspaceRoot = { path, handle: directory, device: (await directory.stat({ bigint: true })).dev,
-      mountId: await mountId(directory), gitPath: `/proc/self/fd/${directory.fd}` }
-    const signal = AbortSignal.timeout(remaining), git = await gitFor(repoPath, root, signal)
-    if (remoteKey((await git(['config', '--get', 'remote.origin.url'])).toString().trim()) !== identity.repositoryKey)
-      throw new CodingWorkspaceError('workspace_checkout_unavailable')
-    const value = await snapshot(git, root, entry, { kind: 'diff_snapshot', source: 'working' }, signal)
+    const opened = await openPinnedRoot(parsed.data, entry)
+    directory = opened.directory
+    const { root } = opened
+    const { git, signal } = await guardedGit(repoPath, opened)
+    const value = await snapshot(git, root, opened.entry, { kind: 'diff_snapshot', source: 'working' }, signal)
     if (value.revision.version !== request.revision.version) throw new CodingWorkspaceError('workspace_version_conflict')
     const file = value.files.find(candidate => candidate.path === request.file.path)
     if (!file || file.fileVersion !== request.file.fileVersion || file.path !== request.file.path

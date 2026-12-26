@@ -101,11 +101,10 @@ export async function agentProfileDispatchAvailability(pool: Pool, scope: Dispat
   validateProfileScope(scope)
   const member = await acquireProfileMembership(scope)
   try {
-    const rows = await readProfileRows(pool, scope)
-    const explicit = request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID ? rows.find(row => row.id === request.profileId) : undefined
-    if (request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID && !explicit) return { available: false, reason: 'agentProfileNotFound' }
-    if (explicit && !explicit.definition.enabled) return { available: false, reason: 'agentProfileDisabled' }
-    if (explicit) {
+    if (request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID) {
+      const [explicit] = await readProfileRows(pool, scope, request.profileId)
+      if (!explicit) return { available: false, reason: 'agentProfileNotFound' }
+      if (!explicit.definition.enabled) return { available: false, reason: 'agentProfileDisabled' }
       const { eligible, availability } = await eligibleProfiles(pool, scope, [explicit])
       if (!eligible.length) { await member.check(); return { available: false, reason: availability[explicit.id]?.reason ?? 'agentProfileUnavailable' } }
     }
@@ -219,69 +218,64 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   validateProfileScope(scope)
   if (deps.transaction) (await import('./transaction')).assertFactoryTransaction(deps.transaction)
   const membership = deps.membership ?? acquireProfileMembership
+  const profileId = request.profileId === BUILTIN_AGENT_PROFILE_ID ? undefined : request.profileId
   const initialMember = await membership(scope)
-  let rows: ProfileRow[]
-  try { rows = await readProfileRows(pool, scope); await initialMember.check() }
-  finally { await initialMember.close() }
+  let row: ProfileRow | undefined
+  try {
+    if (profileId) [row] = await readProfileRows(pool, scope, profileId)
+    await initialMember.check()
+  } finally { await initialMember.close() }
   // Catalogue/credential refresh and model routing can outlive the 20-second
   // membership lease. Plan without holding that lease or writing a binding,
   // then acquire current authority again for the short admission transaction.
-  const finalize = async (target: ModelDispatch, agentProfile: AgentProfileSelection | undefined, selectionMode: 'picked' | 'preference'): Promise<AgentProfileDispatchResult> => {
-    const client = deps.transaction ?? await pool.connect()
-    let member: ProfileMembership | undefined
-    try {
-      if (!deps.transaction) await client.query('BEGIN')
-      if (agentProfile) await assertProfileTarget(client, scope, agentProfile)
-      if (target.kind === 'device' && target.entry.source.kind === 'subscription') target = { ...target, subscriptionBindingId: await bindAgentToConnection(client, scope, target.agentId, target.entry.harness, target.entry.source.connectionId, target.entry.model) }
-      // Finish shared-source authorization before taking the Profile lock.
-      // Binding effects remain uncommitted until the current Profile and
-      // fresh membership checks both pass.
-      if (agentProfile) await assertProfileSelection(client, scope, agentProfile)
-      if (deps.transaction) (await import('./transaction')).registerFactoryProfile(client, scope, agentProfile)
-      else {
-        member = await membership(scope)
-        await member.check(client)
-        await client.query('COMMIT')
-      }
-      return { target, ...(agentProfile ? { agentProfile } : {}), selectionMode }
-    } catch (error) {
-      if (!deps.transaction) {
-        await client.query('ROLLBACK').catch(() => {
-          // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
-        })
-      }
-      throw error
-    }
-    finally { if (!deps.transaction) { await member?.close(); client.release() } }
-  }
-  // The model and machine come from the task, never from the Profile.
-  const resolveTarget = async () => {
-    const constraints = await requestConstraints(pool, scope, request)
-    // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
-    // points refuse one without (agentRequired) before reaching this resolver.
-    return (deps.resolve ?? resolveModelDispatch)(pool, scope, request.asked?.model ? request.asked : undefined, request.location, constraints.deviceId, { withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness: constraints.harness ?? request.defaultHarness, agentId: request.agentId, bindSubscription: false })
-  }
   const selectionMode = request.asked?.model ? 'picked' as const : 'preference' as const
-  if (request.defaultOnly && request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID) throw new AgentProfileError('agentProfilePinConflict')
+  if (request.defaultOnly && profileId) throw new AgentProfileError('agentProfilePinConflict')
   // A Profile is used only when someone names it: a person in the task form,
   // or the Coordinator by id. Nothing chooses one automatically.
-  if (request.defaultOnly || !request.profileId || request.profileId === BUILTIN_AGENT_PROFILE_ID) {
-    const target = await resolveTarget()
-    return finalize(target, target.kind === 'none' ? undefined : builtinAgentProfileSelection(scope, target.entry), selectionMode)
+  if (profileId && !row) throw new AgentProfileError('agentProfileNotFound', 404)
+  if (row && !row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
+  if (row && !(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')
+  // The model and machine come from the task, never from the Profile.
+  const constraints = await requestConstraints(pool, scope, request)
+  // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
+  // points refuse one without (agentRequired) before reaching this resolver.
+  let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, request.asked?.model ? request.asked : undefined, request.location, constraints.deviceId, { withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness: constraints.harness ?? request.defaultHarness, agentId: request.agentId, bindSubscription: false })
+  let agentProfile: AgentProfileSelection | undefined
+  if (row) {
+    if (target.kind === 'none') throw new AgentProfileError('agentProfileModelUnavailable')
+    // The stored envelope is the exact pinned version; `eligibleProfiles` has
+    // already rechecked that its sources remain authorized.
+    const definition = parseAgentProfile(row.definition), skills = row.skills
+    agentProfile = {
+      profileId: row.id, version: row.version, digest: row.digest, name: definition.name,
+      source: 'explicit', reason: 'explicit', scope: { ownerId: scope.ownerId, workspaceId: scope.workspaceId }, definition, skills,
+      instructions: agentProfileInstructions(definition, skills), targetEntry: target.entry, contentOnly: true,
+    }
+  } else if (target.kind !== 'none') agentProfile = builtinAgentProfileSelection(scope, target.entry)
+  const client = deps.transaction ?? await pool.connect()
+  let member: ProfileMembership | undefined
+  try {
+    if (!deps.transaction) await client.query('BEGIN')
+    if (agentProfile) await assertProfileTarget(client, scope, agentProfile)
+    if (target.kind === 'device' && target.entry.source.kind === 'subscription') target = { ...target, subscriptionBindingId: await bindAgentToConnection(client, scope, target.agentId, target.entry.harness, target.entry.source.connectionId, target.entry.model) }
+    // Finish shared-source authorization before taking the Profile lock.
+    // Binding effects remain uncommitted until the current Profile and
+    // fresh membership checks both pass.
+    if (agentProfile) await assertProfileSelection(client, scope, agentProfile)
+    if (deps.transaction) (await import('./transaction')).registerFactoryProfile(client, scope, agentProfile)
+    else {
+      member = await membership(scope)
+      await member.check(client)
+      await client.query('COMMIT')
+    }
+    return { target, ...(agentProfile ? { agentProfile } : {}), selectionMode }
+  } catch (error) {
+    if (!deps.transaction) {
+      await client.query('ROLLBACK').catch(() => {
+        // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
+      })
+    }
+    throw error
   }
-  const row = rows.find(item => item.id === request.profileId)
-  if (!row) throw new AgentProfileError('agentProfileNotFound', 404)
-  if (!row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
-  if (!(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')
-  const target = await resolveTarget()
-  if (target.kind === 'none') throw new AgentProfileError('agentProfileModelUnavailable')
-  // The stored envelope is the exact pinned version; `eligibleProfiles` has
-  // already rechecked that its sources remain authorized.
-  const definition = parseAgentProfile(row.definition), skills = row.skills
-  const selection: AgentProfileSelection = {
-    profileId: row.id, version: row.version, digest: row.digest, name: definition.name,
-    source: 'explicit', reason: 'explicit', scope: { ownerId: scope.ownerId, workspaceId: scope.workspaceId }, definition, skills,
-    instructions: agentProfileInstructions(definition, skills), targetEntry: target.entry, contentOnly: true,
-  }
-  return finalize(target, selection, selectionMode)
+  finally { if (!deps.transaction) { await member?.close(); client.release() } }
 }

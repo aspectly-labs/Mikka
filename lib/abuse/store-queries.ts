@@ -2,7 +2,7 @@ import type { PoolClient } from 'pg'
 import { queryMonthlyOverageMicroUsd } from '../billing/overage-window'
 import { resourceBudgetAdmission } from '../billing/resource-budgets'
 import { jsonbSafeBigIntExprSql } from '../primitives/jsonb-predicates'
-import { MICRO_USD_PER_POINT } from './policy'
+import { MICRO_USD_PER_POINT } from '../billing/points'
 
 export type Query = Pick<PoolClient, 'query'>
 
