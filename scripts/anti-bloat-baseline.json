@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2368,
-    "totalProductionLines": 222415
+    "totalProductionLines": 222406
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -17,7 +17,7 @@
     "lib/factory/monitor-probe.ts": 544,
     "lib/factory/monitor.ts": 570,
     "lib/factory/questions/store.ts": 1071,
-    "lib/factory/store.ts": 1483,
+    "lib/factory/store.ts": 1474,
     "lib/model-api-keys.ts": 845,
     "lib/primitives/conversation-protocol.ts": 2091,
     "lib/primitives/define-route.ts": 1073,
@@ -60,7 +60,7 @@
     "lib/factory/questions/store.ts::createFactoryQuestions.record": 145,
     "lib/factory/questions/store.ts::createFactoryQuestions.record.<callback:transaction>": 143,
     "lib/factory/reconcile-check.ts::reconcileFactoryCheck": 233,
-    "lib/factory/store.ts::createFactoryStore": 836,
+    "lib/factory/store.ts::createFactoryStore": 815,
     "lib/factory/vercel-monitor.ts::createVercelMonitorProbe": 297,
     "lib/factory/vercel-monitor.ts::createVercelMonitorProbe.execute": 267,
     "lib/factory/watchdog.ts::sweepFactoryWatchdog": 222,
