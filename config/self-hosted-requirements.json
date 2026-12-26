@@ -4586,6 +4586,13 @@
     "test": "lib/plugins/workspace-servers.db.test.ts",
     "suite": "test:plugins-db"
   },
+  "app/api/threads/[runId]/spawn.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Thread forks and side threads use the installation database and reject mismatched idempotency keys.",
+    "test": "lib/legacy-p0-perf.test.ts",
+    "suite": "test:lib-units"
+  },
   "app/api/workspaces/[workspaceId]/mcp-servers/route.ts": {
     "mode": "built-in",
     "environment": [],
