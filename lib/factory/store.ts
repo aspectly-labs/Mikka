@@ -268,7 +268,6 @@ async function recoveredCheckRun(tx: PoolClient, task: FactoryTask, source: Froz
 
 type RunForFn = (tx: PoolClient, task: FactoryTask, runId: string) => Promise<any>;
 type FreshAttemptFn = (tx: PoolClient, task: FactoryTask, stage: FactoryStage, reason: string) => Promise<void>;
-type SourceAllowedFn = (tx: PoolClient, userId: string, eventId: string, issueId: string, lock?: boolean, sourceBotId?: string | null) => Promise<boolean>;
 type BlockHandoffFn = (tx: PoolClient, task: FactoryTask, eventId: string, action: 'advance' | 'retry' | 'retry_publication' | 'snapshot_recovery', reason: string, completedProducer?: { runId: string; sessionId: string }) => Promise<boolean>;
 type RetryingEvidenceFn = (tx: PoolClient, task: FactoryTask, attempt: FactoryAttempt) => Promise<boolean>;
 
@@ -329,21 +328,34 @@ async function applyCancelOrRevokeChange(
   }
 }
 
+async function allowedSource(
+  tx: PoolClient, userId: string, eventId: string,
+  { issueId, botId }: Pick<FactoryTask, "issueId" | "botId">,
+  { lock = true, withPayload, sinceEventId }: { lock?: boolean; withPayload?: boolean; sinceEventId?: string },
+) {
+  // Coordinator backfill may move a null-Bot source. Keep it pinned through the write.
+  const { rows } = await tx.query(
+    `SELECT e.id${withPayload ? ',e.payload' : ''} FROM coordinator_events e
+      WHERE e.id=$1 AND e."userId"=$2 AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM $3::uuid
+        AND (e."issueId" IS NULL OR e."issueId"=$4)
+        AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=$3 AND b."ownerId"=$2))
+        ${sinceEventId ? 'AND e.id<>$5 AND e."createdAt">=(SELECT "createdAt" FROM coordinator_events WHERE id=$5)' : ''}
+        ${lock && botId === null ? 'FOR SHARE OF e' : ''}`,
+    [eventId, userId, botId, issueId, ...(sinceEventId ? [sinceEventId] : [])],
+  );
+  return rows.length === 1 ? rows[0] : undefined;
+}
+
 async function applyResolveChange(
   tx: PoolClient,
   userId: string,
   task: FactoryTask,
   attempt: FactoryAttempt,
   change: Extract<FactoryChange, { action: "resolve" }>,
-  sourceAllowed: SourceAllowedFn,
   freshAttempt: FreshAttemptFn,
 ) {
   if (task.stage !== "clarify" || task.status !== "waiting") fail("factoryTransition");
-  const { rows: [answer] } = await tx.query(
-    'SELECT id,payload FROM coordinator_events WHERE id=$1 AND "userId"=$2 AND kind=\'user_message\' AND ("issueId" IS NULL OR "issueId"=$3) AND "createdAt">=(SELECT "createdAt" FROM coordinator_events WHERE id=$4)',
-    [change.sourceEventId, userId, task.issueId, task.sourceEventId],
-  );
-  if (!answer || change.sourceEventId === task.sourceEventId || !(await sourceAllowed(tx, userId, change.sourceEventId, task.issueId)))
+  if (!(await allowedSource(tx, userId, change.sourceEventId, task, { sinceEventId: task.sourceEventId })))
     fail("factorySourceMismatch");
   const stage = routeStage({ ...change, outcome: factoryOutcome(task) });
   task.reason = change.rationale;
@@ -674,27 +686,6 @@ export function createFactoryStore(
       forgetFactoryTransaction(tx); tx.release();
     }
   }
-  async function allowedSource(
-    tx: PoolClient,
-    userId: string,
-    eventId: string,
-    issueId: string,
-    lock = true,
-    sourceBotId = botId,
-    withPayload = false,
-  ) {
-    const { rows } = await tx.query(
-      // A null-Bot source can still be considered by Coordinator backfill.
-      // Keep the validated execution scope until this write transaction ends;
-      // a source moved before this lock is acquired must fail the predicate.
-      `SELECT e.id${withPayload ? ',e.payload' : ''} FROM coordinator_events e WHERE e.id=$1 AND e."userId"=$2 AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM $3::uuid AND (e."issueId" IS NULL OR e."issueId"=$4) AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=$3 AND b."ownerId"=$2))${lock && sourceBotId === null ? ' FOR SHARE OF e' : ''}`,
-      [eventId, userId, sourceBotId, issueId],
-    );
-    return rows.length === 1 ? rows[0] : undefined;
-  }
-  async function sourceAllowed(tx: PoolClient, userId: string, eventId: string, issueId: string, lock = true, sourceBotId = botId) {
-    return Boolean(await allowedSource(tx, userId, eventId, issueId, lock, sourceBotId));
-  }
   /** lock=false is the read-only variant for GETs: same ownership/scope checks, no row locks. */
   async function owned(tx: PoolClient, userId: string, taskId: string, lock = true, readScope: "bot" | "user" = "bot") {
     uuid(taskId);
@@ -712,7 +703,7 @@ export function createFactoryStore(
       (task.botId !== botId && (lock || readScope === "bot")) ||
       !factoryScopeAllows(task, issue) ||
       !(await authorize(userId, task.issueId, tx)) ||
-      !(await sourceAllowed(tx, userId, task.sourceEventId, task.issueId, lock, task.botId))
+      !(await allowedSource(tx, userId, task.sourceEventId, task, { lock }))
     )
       fail("factoryNotFound");
     return task;
@@ -978,7 +969,7 @@ export function createFactoryStore(
         const issue = await lockedIssue(tx, route.issueId);
         if (!issue || issue.ownershipState !== 'bound' || !issue.workspaceId || !(await authorize(userId, route.issueId, tx))) fail("factoryNotFound");
         if (prior && !factoryScopeAllows(prior, issue)) fail("factoryNotFound");
-        const source = await allowedSource(tx, userId, route.sourceEventId, route.issueId, true, botId, true);
+        const source = await allowedSource(tx, userId, route.sourceEventId, { issueId: route.issueId, botId }, { withPayload: true });
         if (!source) fail("factorySourceMismatch");
         const sealed = enforceSourceFactoryExecution(source.payload, route.outcome);
         if (prior) {
@@ -1417,7 +1408,7 @@ export function createFactoryStore(
             await applyCancelOrRevokeChange(tx, userId, task, change);
             break;
           case "resolve":
-            await applyResolveChange(tx, userId, task, attempt, change, sourceAllowed, freshAttempt);
+            await applyResolveChange(tx, userId, task, attempt, change, freshAttempt);
             break;
           case "adopt_retry":
             await applyAdoptRetryChange(tx, task, attempt, change, runFor, freshAttempt);
