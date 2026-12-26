@@ -1,6 +1,7 @@
 import { queryMonthlyOverageMicroUsd } from '../billing/overage-window'
 import type { SettledUsageReceipt } from '../billing/stripe-meter-settlement'
-import { abuseLimits, MICRO_USD_PER_POINT, PaidResourceError } from './policy'
+import { abuseLimits, PaidResourceError } from './policy'
+import { MICRO_USD_PER_POINT } from '../billing/points'
 import {
   allocateBucketGrants,
   lockFreeBudget,

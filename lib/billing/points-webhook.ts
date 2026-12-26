@@ -4,7 +4,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { db } from '@/lib/db'
 import { workspaceCreditGrants } from '@/lib/db/schema'
-import { POINTS_PURCHASE_AMOUNTS, purchasedGrantExpiresAt } from './points'
+import { POINTS_PER_USD, POINTS_PURCHASE_AMOUNTS, purchasedGrantExpiresAt } from './points'
 import { stripeConfig, stripeGet } from './stripe'
 import { hostedBillingChanged } from '@/lib/live/billing'
 
@@ -40,7 +40,7 @@ export async function applyPointsEvent(tx: Transaction, type: string, object: Re
     // Managed Payments can add tax. Credit the server-priced product, retain the
     // actual taxed receipt, and never mistake tax for extra purchased points.
     const subtotal = session.amount_subtotal ?? session.amount_total, tax = session.total_details?.amount_tax ?? 0
-    if (!POINTS_PURCHASE_AMOUNTS.some(amount => amount * 100 === points) || subtotal !== points
+    if (!POINTS_PURCHASE_AMOUNTS.some(amount => amount * POINTS_PER_USD === points) || subtotal !== points
       || (session.total_details?.amount_discount ?? 0) !== 0 || (session.total_details?.amount_shipping ?? 0) !== 0
       || ![subtotal, subtotal + tax].includes(session.amount_total)) throw new Error('Invalid points purchase amount')
     const [existing] = await tx.select({ id: workspaceCreditGrants.id }).from(workspaceCreditGrants).where(eq(workspaceCreditGrants.externalId, session.id)).limit(1)
