@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2506,
-    "totalProductionLines": 234669
+    "totalProductionLines": 234469
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
@@ -47,8 +47,8 @@
     "lib/factory/activity.ts::projectFactoryActivity": 129,
     "lib/factory/approval.ts::createFactoryApprovals": 697,
     "lib/factory/approval.ts::createFactoryApprovals.publish": 144,
-    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 211,
-    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 209,
+    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch": 210,
+    "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 208,
     "lib/factory/check-independence.ts::factoryCheckIndependent": 213,
     "lib/factory/evidence.ts::approvalEvidence": 142,
     "lib/factory/inherited-command-observations.ts::legacyInheritedCommandObservations": 129,
@@ -179,7 +179,6 @@
     "lib/bot-settings-store.ts": 1,
     "lib/browser-rpc/handler.ts": 1,
     "lib/browser/note.ts": 2,
-    "lib/builtin-gateway/config.ts": 2,
     "lib/builtin-gateway/hub.ts": 4,
     "lib/builtin-gateway/postgres.ts": 4,
     "lib/builtin-gateway/scheduler.ts": 1,
@@ -278,7 +277,7 @@
     "lib/model-gateway/handler.ts": 2,
     "lib/model-gateway/litellm-client.ts": 1,
     "lib/model-gateway/usage-tap.ts": 1,
-    "lib/model-gateway/usage.ts": 2,
+    "lib/model-gateway/usage.ts": 1,
     "lib/operations/write-transaction.ts": 2,
     "lib/ops/egress-fallback.ts": 2,
     "lib/ops/monitor.ts": 3,
@@ -296,7 +295,7 @@
     "lib/run-message-prompt.ts": 1,
     "lib/run-outcome-judge.ts": 2,
     "lib/run-test-fixture.ts": 1,
-    "lib/runtime-config/adapters.ts": 4,
+    "lib/runtime-config/adapters.ts": 2,
     "lib/runtime-config/index.ts": 3,
     "lib/search/firecrawl.ts": 2,
     "lib/secrets/delivery-http.ts": 1,

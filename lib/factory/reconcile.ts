@@ -54,14 +54,13 @@ const binding = (task: FactoryTask): FactoryBinding => ({
 /** A rejected role Decision blocks only the unstarted independent check.
  * Preserve the complete host tuple, including optional recovery authority. */
 export function observeFactoryProfileDispatch(dispatch: FactoryCompletionDispatch): FactoryCompletionDispatch {
-  return async (...args: Parameters<FactoryCompletionDispatch>) => {
-    const [tx, store, prior] = args;
+  return async (tx, store, prior, run, checkStart) => {
     const before = await store.lockTask(tx, prior.userId, prior.id);
-    if (before.status !== 'pending' || !['review', 'verify'].includes(before.stage)) return dispatch(...args);
+    if (before.status !== 'pending' || !['review', 'verify'].includes(before.stage)) return dispatch(tx, store, before, run, checkStart);
     const restoreAuthority = factoryAuthorizationCheckpoint(tx);
     await tx.query('SAVEPOINT factory_profile_dispatch');
     try {
-      const start = await dispatch(...args);
+      const start = await dispatch(tx, store, before, run, checkStart);
       await tx.query('RELEASE SAVEPOINT factory_profile_dispatch');
       return start;
     } catch (error) {

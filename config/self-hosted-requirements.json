@@ -2091,6 +2091,13 @@
     "test": "lib/factory/approval.db.test.ts",
     "suite": "test:factory-approval-db"
   },
+  "lib/factory/server.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Dispatch and reconcile tasks with their stored workspace configuration and existing approval gates.",
+    "test": "tests/factory-runtime-freeze.db.test.ts",
+    "suite": "test:factory-all-dispatch-db"
+  },
   "lib/github/ci-suite-event.ts": {
     "mode": "operator-configured",
     "environment": [],
