@@ -1,6 +1,7 @@
 import 'server-only'
 import type { SandboxInfo } from 'e2b'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { pool } from '@/lib/db'
 import { isCloudEdition } from '@/lib/edition'
 import { E2BKeyError } from '@/lib/secrets/flag'
@@ -162,18 +163,7 @@ export async function settleE2BAwakeInterval(
 ): Promise<{ settled: boolean; refundedMicroUsd: number }> {
   if (!isCloudEdition() || !sandboxId) return { settled: false, refundedMicroUsd: 0 }
   if (existingTx) return settleE2BAwakeIntervalInTx(existingTx, ownerId, sandboxId, endedAt, fence)
-  const client = await database.connect()
-  try {
-    await client.query('BEGIN')
-    const result = await settleE2BAwakeIntervalInTx(client, ownerId, sandboxId, endedAt, fence)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  return withPoolTransaction(database, client => settleE2BAwakeIntervalInTx(client, ownerId, sandboxId, endedAt, fence))
 }
 
 /** A terminal provider refusal or a killed, unexposed mismatch used no task compute. */

@@ -2,6 +2,7 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import { Sandbox, type SandboxApiOpts, type SandboxInfo } from 'e2b'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { pool } from '@/lib/db'
 import { isCloudEdition } from '@/lib/edition'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
@@ -364,22 +365,14 @@ export async function withE2BProviderTime<T>(ownerId: string, sandboxId: string,
     await intent.begin()
     // The sweeper can skip this row while the SDK request is in flight. The
     // previously committed dispatch marker remains if this transaction fails.
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
+    return await withPoolTransaction(pool, async client => {
       const applied = await intent.apply(client, timeoutMs => {
         sent = true
         return send(timeoutMs)
       })
       if (!applied) throw new E2BKeyError('e2b_limit_reached', 'The paid compute interval is awaiting reconciliation')
-      await client.query('COMMIT')
       return applied.result
-    } catch (error) {
-      await client.query('ROLLBACK')
-      throw error
-    } finally {
-      client.release()
-    }
+    })
   } catch (error) {
     if (!sent || isE2bDefinitiveRefusal(error)) await intent.cancel()
     throw error
