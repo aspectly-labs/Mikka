@@ -1022,7 +1022,7 @@
         "PATCH",
         "PUT"
       ],
-      "sourceHash": "5bd38ef184d14170c4ee29ae8ad62b09a9100fdb7f6eecdea2046d2a549fd1f4"
+      "sourceHash": "04124021b0f4f92d6d27eec6b18640c3a3952dc802a8cae059952f550706a85d"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/settings",
@@ -1523,7 +1523,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "507c9de4caa93624630713924b3556d0b53ba8b16c237505ca8129b6fa94ac5c"
+      "sourceHash": "4376859bdde7800dce147dfc823d66b4721da92c1c3de266fdc0c06967a88588"
     },
     {
       "path": "/mikka/api/integrations/github/connect/intent/confirm",
@@ -1532,7 +1532,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "213bb596fcaf18d1a7e795ded083a911619b51c1a742d281c836d73698654253"
+      "sourceHash": "819ae8970c5dbd2f8b413d693be968b2db41bed78b47b878077532968832466f"
     },
     {
       "path": "/mikka/api/integrations/github/connection",
@@ -4078,7 +4078,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "0cb28f3c4e81b0a082b4b91e5043f83aaf22296f4d929849d84c6be51519e262"
+      "sourceHash": "3a27ffce6eeb00bdb302ed5da2696dcb3541abbba7cbb52297e5e9e28b229840"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/ops-metrics",
@@ -4147,7 +4147,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "a02d8a975288afe7305c0c9644af0dbeaf0d6bc5e0336faa09da1f35cbead7c5"
+      "sourceHash": "c17fc31b2ba97da950bdfdbea605e8c5e4250f3ec7c68d10650d34f603fa6b46"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/storage",

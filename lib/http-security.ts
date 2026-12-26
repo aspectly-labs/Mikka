@@ -35,6 +35,11 @@ export function sameOriginMutationAllowed(
   return true
 }
 
+export function connectIntentDenial(request: Request, session: SessionLike) {
+  if (hasPatAuthorizationHeader(request) || isPatSession(session)) return 'sessionRequired'
+  return sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true }) ? null : 'originNotAllowed'
+}
+
 /** Maps a `WorkspaceError` to its canonical HTTP status (403 for access denial, 409 for policy/state conflicts). */
 export function workspaceErrorStatus(error: WorkspaceError): 403 | 409 {
   return error.code === 'workspaceAccessDenied' ? 403 : 409
