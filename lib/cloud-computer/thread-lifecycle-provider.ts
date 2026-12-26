@@ -11,36 +11,24 @@ import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 import { e2bApiOptions, findUniqueE2bSandbox, isE2bSandboxGone, type E2bCreatedSandbox, type E2bProviderInfo } from './machine-types'
 
 const options = (apiKey: string) => e2bApiOptions(apiKey, { requestTimeoutMs: 15_000 })
-
 export type ThreadProviderInfo = E2bProviderInfo
-type ThreadCreatedSandbox = E2bCreatedSandbox
 type ThreadSnapshotInfo = { snapshotId: string; names: string[] }
 
-/** A kill switch, not a feature flag branch: snapshots become reachable only
- * when the operator opts in, because E2B documents no price or retention. */
 export function threadSnapshotsEnabled(env: EnvMap = runtimeEnv()): boolean {
   return env.MIKKA_THREAD_SNAPSHOTS === '1'
 }
 
-/** Deterministic per-run name. A lost create ACK is reconciled by listing this
- * exact name; the name is never reused by another run or task. */
 export function threadSnapshotName(runId: string): string {
   return `mikka-thread-${runId.replaceAll('-', '')}`
 }
 
 const snapshotIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/
-/** Filesystem-only snapshots can be disabled per team or unsupported by an
- * older node; a full snapshot still works in both documented cases. */
-const filesystemSnapshotUnavailable = (error: unknown) => {
-  const message = error instanceof Error ? error.message : ''
-  return /snapshot_filesystem_only_(disabled|unsupported_node)/.test(message)
-}
+const filesystemSnapshotUnavailable = (error: unknown) =>
+  error instanceof Error && /snapshot_filesystem_only_(disabled|unsupported_node)/.test(error.message)
 
-/** Maintenance must never connect: E2B connect resumes a paused VM. These
- * control-plane operations observe, snapshot or extend an already running
- * machine. Snapshots exist only on the owner's own key. */
+/** Control-plane E2B operations that never connect (connect resumes a paused VM). */
 export const threadLifecycleProvider = {
-  async findCreated(runId: string, workspaceId: string, operationId: string, ownerId: string): Promise<ThreadCreatedSandbox | null> {
+  async findCreated(runId: string, workspaceId: string, operationId: string, ownerId: string): Promise<E2bCreatedSandbox | null> {
     if (await releaseInterruptedE2BCreation(ownerId, operationId)) return null
     if (await e2bCreateOperationUnstarted(ownerId, workspaceId, operationId)) return null
     const account = await e2bResourceAccount(ownerId, 'operation', operationId)
@@ -55,10 +43,8 @@ export const threadLifecycleProvider = {
     let state: 'running' | 'paused' = item.state
     if (await isLegacyE2BThreadAllocation(ownerId, workspaceId, runId, operationId, account.scope, item)) {
       if (state === 'running') {
-        // An installation-owned historical sandbox must stop using compute
-        // until the next duly funded wake. Never debit this old interval.
-        const paused = await Sandbox.pause(item.sandboxId, { ...prepared, retries: 0 })
-        if (!paused) throw new E2BKeyError('e2b_unavailable', 'Historical thread pause was not confirmed')
+        if (!await Sandbox.pause(item.sandboxId, { ...prepared, retries: 0 }))
+          throw new E2BKeyError('e2b_unavailable', 'Historical thread pause was not confirmed')
         state = 'paused'
       }
     } else {
@@ -72,9 +58,7 @@ export const threadLifecycleProvider = {
   async info(sandboxId: string, ownerId: string): Promise<ThreadProviderInfo> {
     try {
       const info = await Sandbox.getInfo(sandboxId, options((await e2bResourceAccount(ownerId, 'sandbox', sandboxId)).apiKey))
-      return info.state === 'paused'
-        ? { state: 'paused', endAt: null }
-        : { state: 'running', endAt: info.endAt.getTime() }
+      return info.state === 'paused' ? { state: 'paused', endAt: null } : { state: 'running', endAt: info.endAt.getTime() }
     } catch (error) {
       if (isE2bSandboxGone(error)) return { state: 'missing', endAt: null }
       throw error

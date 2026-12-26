@@ -13,7 +13,7 @@ export const VOID_HOSTED_USAGE_SET = `state='failed',"costMicroUsd"=0,"purchased
 export const CLEAR_RENEWAL_SQL = `"renewalDispatchId"=NULL,"renewalDispatchUntil"=NULL,"renewalUnchangedAt"=NULL,"renewalBaselineDeadline"=NULL`
 export const e2bBillingUnavailable = () => new E2BKeyError('e2b_unavailable', 'E2B compute billing identity unavailable')
 
-export type E2BAwakeSettleFence = {
+type E2BAwakeSettleFence = {
   runId?: string
   expectedEpoch?: number
   expectedStates?: readonly ('paused' | 'error')[]

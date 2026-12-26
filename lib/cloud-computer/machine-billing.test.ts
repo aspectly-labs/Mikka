@@ -2,27 +2,21 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PaidResourceError } from '@/lib/abuse/policy'
 import {
-  DEFAULT_E2B_MACHINE_SIZE,
   DEFAULT_MACHINE_SIZE,
-  E2B_MICRO_USD_PER_GIB_SECOND,
-  E2B_MICRO_USD_PER_VCPU_SECOND,
   MACHINE_CHUNK_MS,
-  MACHINE_LIST_PRICE_START,
   e2bAwakeSecondsMicroUsd,
-  e2bHourlyMicroUsd,
-  e2bHourlyRateCents,
-  e2bPerSecondMicroUsd,
   machineChunkMicroUsd,
   machineHourlyUsd,
   machineLedgerLabel,
   machineListUsageMicroUsd,
-  machinePriceIsEffective,
   machineSkuGeometry,
   machineSkuListPrice,
   prepaidMachineMicroUsd,
   selectableE2BMachineSizeOptions,
 } from './machine-pricing'
 import { fundMachineChunk, machineChunkId, type MachineBillingDependencies, type MachineChunk } from './machine-billing'
+
+const LIST_PRICE_START = '2026-11-26T00:00:00.000Z'
 
 test('machines are priced by memory at USD 0.025 per GiB-hour; standard-3 is the default', () => {
   assert.deepEqual(['standard-1', 'standard-2', 'standard-3', 'standard-4', 'standard-4-16'].map(size => machineHourlyUsd(size as never)), [0.1, 0.15, 0.2, 0.3, 0.4])
@@ -71,19 +65,16 @@ test('a concurrent charge of the same chunk counts only once it settled; other f
 })
 
 test('provider quotes use effective dates, exact resource prices and five-minute fixed-point rounding', () => {
-  const start = Date.parse(MACHINE_LIST_PRICE_START)
+  const start = Date.parse(LIST_PRICE_START)
   assert.equal(machineSkuListPrice({ provider: 'e2b', size: 'medium' }, start - 1), null)
+  assert.equal(machineSkuListPrice({ provider: 'e2b', size: 'medium' }, Number.NaN), null)
   const e2b = machineSkuListPrice({ provider: 'e2b', size: 'medium' }, start)
-  assert.deepEqual(e2b, { version: '2026-11-26', effectiveFrom: MACHINE_LIST_PRICE_START, effectiveUntil: null,
+  assert.deepEqual(e2b, { version: '2026-11-26', effectiveFrom: LIST_PRICE_START, effectiveUntil: null,
     minimumPrepaidSeconds: 300, basis: 'provisioned_hour', hourlyMicroUsd: 230_400 })
-  const bounded = { effectiveFrom: MACHINE_LIST_PRICE_START, effectiveUntil: '2026-12-01T00:00:00.000Z' }
-  assert.equal(machinePriceIsEffective(bounded, Date.parse(bounded.effectiveUntil) - 1), true)
-  assert.equal(machinePriceIsEffective(bounded, Date.parse(bounded.effectiveUntil)), false)
-  assert.equal(machinePriceIsEffective(bounded, Number.NaN), false)
   const cloudflare = { provider: 'cloudflare', size: 'standard-3' } as const
   assert.deepEqual(machineSkuGeometry(cloudflare), { vcpu: 2, ramGib: 8 })
   assert.deepEqual(machineSkuGeometry({ provider: 'e2b', size: 'medium' }), { vcpu: 2, ramGib: 8 })
-  assert.deepEqual(machineSkuListPrice(cloudflare, start), { version: '2026-11-26', effectiveFrom: MACHINE_LIST_PRICE_START,
+  assert.deepEqual(machineSkuListPrice(cloudflare, start), { version: '2026-11-26', effectiveFrom: LIST_PRICE_START,
     effectiveUntil: null, minimumPrepaidSeconds: 300, basis: 'active_cpu', fixedHourlyMicroUsd: 76_032,
     activeVcpuHourlyMicroUsd: 72_000 })
   const cfRate = machineSkuListPrice(cloudflare, start)!
@@ -101,9 +92,6 @@ test('provider quotes use effective dates, exact resource prices and five-minute
 })
 
 test('E2B tiers price at-cost per awake second with zero cost when paused', () => {
-  assert.equal(E2B_MICRO_USD_PER_VCPU_SECOND, 14)
-  assert.equal(E2B_MICRO_USD_PER_GIB_SECOND, 4.5)
-  assert.equal(DEFAULT_E2B_MACHINE_SIZE, 'medium')
   const options = selectableE2BMachineSizeOptions()
   assert.deepEqual(
     options.map(option => ({
@@ -121,9 +109,11 @@ test('E2B tiers price at-cost per awake second with zero cost when paused', () =
       { id: 'ultra', vcpu: 8, ramGib: 32, hourlyRateCents: 92, perSecondMicroUsd: 256, isDefault: false },
     ],
   )
-  assert.equal(e2bHourlyRateCents('small'), 12)
-  assert.equal(e2bPerSecondMicroUsd('ultra'), 256)
-  assert.equal(e2bAwakeSecondsMicroUsd(e2bHourlyMicroUsd('small'), 0), 0)
-  assert.equal(e2bAwakeSecondsMicroUsd(e2bHourlyMicroUsd('small'), 60), 1_920)
-  assert.equal(e2bAwakeSecondsMicroUsd(e2bHourlyMicroUsd('medium'), 300), 19_200)
+  const smallPrice = machineSkuListPrice({ provider: 'e2b', size: 'small' })!
+  const mediumPrice = machineSkuListPrice({ provider: 'e2b', size: 'medium' })!
+  assert.equal(smallPrice.basis, 'provisioned_hour')
+  assert.equal(mediumPrice.basis, 'provisioned_hour')
+  assert.equal(e2bAwakeSecondsMicroUsd(smallPrice.hourlyMicroUsd, 0), 0)
+  assert.equal(e2bAwakeSecondsMicroUsd(smallPrice.hourlyMicroUsd, 60), 1_920)
+  assert.equal(e2bAwakeSecondsMicroUsd(mediumPrice.hourlyMicroUsd, 300), 19_200)
 })

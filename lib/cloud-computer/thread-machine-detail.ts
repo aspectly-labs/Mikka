@@ -1,6 +1,6 @@
 import 'server-only'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
-import { Sandbox, SandboxNotFoundError } from 'e2b'
+import { Sandbox } from 'e2b'
 import type { Pool } from 'pg'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudMachineState, type ThreadMachineState } from '@/lib/thread-machine'
@@ -11,6 +11,7 @@ import { environmentSecretInjection, remoteRepositoryRef } from '@/lib/secrets/r
 import { createSecretMasker } from '@/lib/secrets/mask'
 import { withTaskEnv } from '@mikka/protocol/task-env'
 import { hostedSnapshot } from './sponsored-task'
+import { isE2bSandboxGone } from './machine-types'
 import type { Actor } from './subagents'
 import { runtimeEnv } from '@/lib/env/server'
 
@@ -20,45 +21,38 @@ type MachineRow = {
   filesystemSnapshotId: string | null; snapshotTakenAt: Date | null; snapshotState: string
   createdAt: Date | null; lastActiveAt: Date | null; templateKind: string | null
 }
-
-type SessionRow = { startedAt: Date; endedAt: Date | null }
-
 type FrozenEnvironment = {
   id?: string; name?: string
   setup?: { command?: string; copyFiles?: string[]; approved?: boolean } | null
   variables?: Record<string, string>; secretIds?: string[]
 }
 
-/** The Setup tab's machine detail for one thread (docs/design/thread-run-right-panel.md):
- * state, provider specs, the last metrics sample, session uptime and snapshot/setup recipe.
- * Everything it reports is read, never fabricated: provider calls that find a gone or paused
- * sandbox degrade that section, not the whole response. */
+/** Setup tab machine detail for one thread; unavailable provider reads degrade only that section. */
 export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: string, signal: AbortSignal) {
-  const machine = (await pool.query<MachineRow>(`SELECT m."runId",m."sandboxId",m."snapshotId",m.state,
+  const [machineRes, sessionsRes, runRes] = await Promise.all([
+    pool.query<MachineRow>(`SELECT m."runId",m."sandboxId",m."snapshotId",m.state,
       m."workerLeaseId",m."workerLeaseUntil",m."filesystemSnapshotId",m."snapshotTakenAt",m."snapshotState",
       m."createdAt",m."lastActiveAt",m."templateKind"
-    FROM thread_machines m WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
+    FROM thread_machines m WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId]),
+    pool.query<{ startedAt: Date; endedAt: Date | null }>(`SELECT "startedAt","endedAt" FROM thread_machine_sessions
+      WHERE "runId"=$1 AND "ownerId"=$2 ORDER BY "startedAt" DESC`, [runId, actor.userId]),
+    pool.query<{ agentDefinition: { projectExecution?: { environment?: FrozenEnvironment } } | null }>(
+      `SELECT "agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId]),
+  ])
+  const machine = machineRes.rows[0]
   if (!machine) throw new ComputerError(404, 'Thread machine unavailable')
-
-  const sessions = (await pool.query<SessionRow>(`SELECT "startedAt","endedAt" FROM thread_machine_sessions
-    WHERE "runId"=$1 AND "ownerId"=$2 ORDER BY "startedAt" DESC`, [runId, actor.userId])).rows
+  const sessions = sessionsRes.rows
   const uptimeSeconds = sessions.reduce((sum, row) => sum + Math.floor(((row.endedAt ?? new Date()).getTime() - new Date(row.startedAt).getTime()) / 1000), 0)
   const runningSession = sessions.find(row => !row.endedAt)
-
-  const run = (await pool.query<{ agentDefinition: { projectExecution?: { environment?: { id?: string; name?: string; setup?: { command?: string; copyFiles?: string[]; approved?: boolean } | null } } } | null }>(
-    `SELECT "agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
-  const environment = run?.agentDefinition?.projectExecution?.environment
-
+  const environment = runRes.rows[0]?.agentDefinition?.projectExecution?.environment
   const state: ThreadMachineState = cloudMachineState(machine.state, { sandboxId: machine.sandboxId, workerLeaseId: machine.workerLeaseId, workerLeaseUntil: machine.workerLeaseUntil })
 
   let sandbox: { state: string; startedAt: string | null; endAt: string | null; cpuCount: number | null; memoryMB: number | null; templateId: string | null } | null = null
   let metrics: { timestamp: string; cpuUsedPct: number; cpuCount: number; memUsed: number; memTotal: number; diskUsed: number; diskTotal: number } | null = null
-  // A Cloudflare-sponsored machine never takes the owner's E2B key: its
-  // provider reads are skipped rather than refused (devin-review).
   const ignoreMissingE2B = async <T>(work: () => Promise<T>): Promise<T | null> => {
     try { return await work() }
     catch (error) {
-      if (error instanceof SandboxNotFoundError || error instanceof E2BKeyError) return null
+      if (isE2bSandboxGone(error) || error instanceof E2BKeyError) return null
       throw error
     }
   }
@@ -83,18 +77,13 @@ export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: s
       diskUsed: latest.diskUsed, diskTotal: latest.diskTotal,
     }
   }
-
   return {
-    runId,
-    kind: 'cloud' as const,
-    state,
+    runId, kind: 'cloud' as const, state,
     sandboxId: machine.sandboxId ? machine.sandboxId.slice(0, 6) : null,
     templateKind: machine.templateKind,
     createdAt: machine.createdAt ? new Date(machine.createdAt).toISOString() : null,
     lastActiveAt: machine.lastActiveAt ? new Date(machine.lastActiveAt).toISOString() : null,
-    sandbox,
-    metrics,
-    uptimeSeconds,
+    sandbox, metrics, uptimeSeconds,
     runningSince: runningSession ? new Date(runningSession.startedAt).toISOString() : null,
     snapshot: { filesystemSnapshotId: machine.filesystemSnapshotId, snapshotTakenAt: machine.snapshotTakenAt ? new Date(machine.snapshotTakenAt).toISOString() : null, state: machine.snapshotState },
     setup: environment?.setup ? { command: environment.setup.command ?? null, copyFiles: environment.setup.copyFiles ?? [], approved: environment.setup.approved === true } : null,

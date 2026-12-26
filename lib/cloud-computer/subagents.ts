@@ -107,12 +107,18 @@ export class SubagentStore {
       throw error
     }
   }
-  async update(actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds: Subagent['needs'] = null) {
+  async update(actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds?: Subagent['needs'], options?: { expectedActionId?: string; ignoreMissing?: false }): Promise<Subagent>
+  async update(actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds: Subagent['needs'], options: { expectedActionId?: string; ignoreMissing: true }): Promise<Subagent | undefined>
+  async update(
+    actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds: Subagent['needs'] = null,
+    options?: { expectedActionId?: string; ignoreMissing?: boolean },
+  ): Promise<Subagent | undefined> {
     // 4e2 item 4: step / needs come from the visual model and page; bot_subagents keeps them masked.
     const { step, needs } = await maskFor({ workspaceId: actor.workspaceId, ownerId: actor.userId }, { step: rawStep, needs: rawNeeds })
     const changed = await withPoolTransaction(this.pool, async client => {
       const row = (await client.query<Subagent>(`UPDATE bot_subagents SET status=$5,step=$6,needs=$7,"activeActionId"=CASE WHEN $5 IN ('running','done','failed','stopped') THEN NULL ELSE "activeActionId" END,"endedAt"=CASE WHEN $5 IN ('done','failed','stopped') THEN now() ELSE NULL END
-        WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "botId"=$4 AND (status IN ('running','needs_you') OR (status='queued' AND $5 IN ('failed','stopped'))) RETURNING *`, [id, actor.userId, actor.workspaceId, botId, status, step.slice(0, 500), needs ? JSON.stringify(needs) : null])).rows[0]
+        WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "botId"=$4 AND (status IN ('running','needs_you') OR (status='queued' AND $5 IN ('failed','stopped')))
+          AND ($8::uuid IS NULL OR "activeActionId"=$8) RETURNING *`, [id, actor.userId, actor.workspaceId, botId, status, step.slice(0, 500), needs ? JSON.stringify(needs) : null, options?.expectedActionId ?? null])).rows[0]
       if (row) {
         if (isTerminalSubagent(status)) await client.query(`UPDATE suggestion_executions SET status=$2,"endedAt"=now() WHERE "subagentId"=$1`, [id, status])
         await this.publish(client, row)
@@ -121,18 +127,19 @@ export class SubagentStore {
     })
     if (changed) notifySubagentEvents({ ownerId: actor.userId, workspaceId: actor.workspaceId })
     if (isTerminalSubagent(status)) await this.cleanup(actor, botId, id)
-    return changed ?? await this.get(actor, botId, id)
+    return changed ?? (options?.ignoreMissing ? undefined : await this.get(actor, botId, id))
+  }
+  private async sandboxId(actor: Actor): Promise<string | undefined> {
+    return (await this.pool.query<{ sandboxId: string | null }>('SELECT "sandboxId" FROM cloud_machines WHERE "workspaceId"=$1 AND "ownerId"=$2', [actor.workspaceId, actor.userId])).rows[0]?.sandboxId ?? undefined
   }
   async cleanup(actor: Actor, botId: string, id: string) {
-    const row = await this.get(actor, botId, id)
-    const machine = (await this.pool.query('SELECT "sandboxId" FROM cloud_machines WHERE "workspaceId"=$1 AND "ownerId"=$2', [actor.workspaceId, actor.userId])).rows[0]
-    if (machine?.sandboxId) await runtimeRequest(machine.sandboxId, row, '/stop', {})
+    const [row, sandboxId] = await Promise.all([this.get(actor, botId, id), this.sandboxId(actor)])
+    if (sandboxId) await runtimeRequest(sandboxId, row, '/stop', {})
   }
   async machine(actor: Actor, botId: string, id: string) {
-    const row = await this.get(actor, botId, id)
-    const machine = (await this.pool.query('SELECT "sandboxId" FROM cloud_machines WHERE "workspaceId"=$1 AND "ownerId"=$2', [actor.workspaceId, actor.userId])).rows[0]
-    if (!machine?.sandboxId) throw new ComputerError(409, 'Browser unavailable')
-    return { row, sandboxId: machine.sandboxId as string }
+    const [row, sandboxId] = await Promise.all([this.get(actor, botId, id), this.sandboxId(actor)])
+    if (!sandboxId) throw new ComputerError(409, 'Browser unavailable')
+    return { row, sandboxId }
   }
   async viewer(actor: Actor, botId: string, id: string) {
     const { row, sandboxId } = await this.machine(actor, botId, id)
@@ -152,9 +159,8 @@ export class SubagentStore {
       if (stopped) { notifySubagentEvents({ ownerId: actor.userId, workspaceId: actor.workspaceId }); return stopped }
     }
     const machine = await this.machine(actor, botId, id)
-    // Cleanup first; failures remain retryable and must not claim a stop succeeded.
     await runtimeRequest(machine.sandboxId, machine.row, '/stop', {})
-    return this.update(actor, botId, id, 'stopped', 'stopped')
+    return (await this.update(actor, botId, id, 'stopped', 'stopped'))!
   }
   async action(actor: Actor, botId: string, id: string, action: Record<string, unknown>) {
     const { row, sandboxId } = await this.machine(actor, botId, id)

@@ -6,7 +6,7 @@ import { causeFields } from '@mikka/protocol/coded-error'
 import { assertRunProjectResources } from '../project-resources/run-lease'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '../computer/store'
-import { connectForCommitEffects } from '../db/commit-effects'
+import { writeTransaction } from '@/lib/operations/write-transaction'
 import { armDueTimerAfterCommit } from '../due-timer'
 import { runChanged } from '../live/panels'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
@@ -179,25 +179,16 @@ export async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachi
 }
 
 export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string) {
-  const reservation = await connectForCommitEffects(pool)
-  let handoff: Handoff | null
-  try {
-    await reservation.query('BEGIN')
-    handoff = await reserve(reservation, actor, runId)
-    if (handoff) armDueTimerAfterCommit(reservation, 'run-recovery')
-    await reservation.query('COMMIT')
-  } catch (error) {
-    await reservation.query('ROLLBACK')
-    throw error
-  } finally {
-    reservation.release()
-  }
+  const handoff = await writeTransaction(pool, async reservation => {
+    const reserved = await reserve(reservation, actor, runId)
+    if (reserved) armDueTimerAfterCommit(reservation, 'run-recovery')
+    return reserved
+  })
   if (!handoff) {
     await (await import('../eve/cloudflare-task-bridge')).confirmOwnedTaskMachine(pool, actor, runId)
     return { runId, state: 'running' }
   }
   try {
-    // Machine time is paid from Mikka 额度 before the machine opens (decision 2026-11-15-1900).
     const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId: handoff.operationId, index: 0, size: handoff.size }
     if (!(handoff.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)))
       throw new PaidResourceError('points_exhausted')
@@ -226,16 +217,13 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
       } finally { registered.release() }
       await runChanged(pool, runId)
       return { runId, state: 'running' }
-    } finally {
-      void cancelQuietly(archive?.stream)
-    }
+    } finally { void cancelQuietly(archive?.stream) }
   } catch (error) {
-    // Revoke before any external release. A lost response leaves the same
-    // operation eligible for its durable DO alarm and existing recovery timer.
+    const warnCleanup = (label: string) => (cleanupError: unknown) => {
+      console.warn(`[sponsored-lifecycle] failed to ${label}`, { runId, causes: causeFields(cleanupError) })
+    }
     await pool.query(`UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "tokenHash"=$1`, [handoff.tokenHash])
-    await releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId).catch(cleanupError => {
-      console.warn('[sponsored-lifecycle] failed to release Cloudflare task machine', { runId, causes: causeFields(cleanupError) })
-    })
+    await releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId).catch(warnCleanup('release Cloudflare task machine'))
     await pool.query(
       `UPDATE thread_machines SET state='error',"workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now()
       WHERE "runId"=$1 AND "operationId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,
@@ -243,13 +231,9 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
     )
     if (handoff.metered) {
       await Promise.all([
-        failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId).catch(cleanupError => {
-          console.warn('[sponsored-lifecycle] failed to mark Cloudflare environment build failed', { runId, causes: causeFields(cleanupError) })
-        }),
+        failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId).catch(warnCleanup('mark Cloudflare environment build failed')),
         settleCloudflareCompute(pool, { provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
-          runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false).catch(cleanupError => {
-          console.warn('[sponsored-lifecycle] failed to settle Cloudflare compute on startup failure', { runId, causes: causeFields(cleanupError) })
-        }),
+          runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false).catch(warnCleanup('settle Cloudflare compute on startup failure')),
       ])
     }
     throw error

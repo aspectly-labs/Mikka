@@ -1,4 +1,4 @@
-import type { PoolClient, QueryResult } from 'pg'
+import type { PoolClient } from 'pg'
 
 // A new token is not handed off until its insertion commits; lastUsedAt is null.
 export const THREAD_CREDENTIAL_SQL = "INSERT INTO device_tokens (id,\"userId\",name,\"tokenHash\",\"boundDeviceId\",\"boundWorkspaceId\",\"expiresAt\") VALUES ($1,$2,$3,$4,$5,$6,now()+interval '24 hours') RETURNING clock_timestamp() AS now"
@@ -68,40 +68,18 @@ export async function finishThreadRegistration(client: Pick<PoolClient, 'query'>
 }
 
 export type ThreadRegistrationPreparation = {
-  runId: string
-  deviceId: string
-  repoId: string
-  ownerId: string
-  workspaceId: string
-  repoPath: string
-  baseBranch: string | null | undefined
-  verifyCommand: string | null | undefined
-  remoteUrl: string | null | undefined
-  tokenId: string
-  tokenSha256: string
+  runId: string; deviceId: string; repoId: string; ownerId: string; workspaceId: string; repoPath: string
+  baseBranch: string | null | undefined; verifyCommand: string | null | undefined; remoteUrl: string | null | undefined
+  tokenId: string; tokenSha256: string
 }
 
-type PreparationStatement = { text: string; values: (string | null | undefined)[] }
-
-function preparationStatements(p: ThreadRegistrationPreparation): PreparationStatement[] {
-  return [
-    { text: 'INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,$3,\'cloud\',true) ON CONFLICT(id) DO UPDATE SET "removedAt"=NULL', values: [p.deviceId,p.ownerId,'Thread computer'] },
-    { text: 'INSERT INTO device_repos (id,"deviceId","userId","repoPath","baseBranch","verifyCommand","remoteUrl") VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING', values: [p.repoId,p.deviceId,p.ownerId,p.repoPath,p.baseBranch,p.verifyCommand,p.remoteUrl] },
-    { text: 'UPDATE thread_machines SET "deviceId"=$2,"repoId"=$3 WHERE "runId"=$1', values: [p.runId,p.deviceId,p.repoId] },
-    { text: 'UPDATE device_tokens SET "revokedAt"=now() WHERE "boundDeviceId"=$1', values: [p.deviceId] },
-    { text: THREAD_CREDENTIAL_SQL, values: [p.tokenId,p.ownerId,'Thread worker',p.tokenSha256,p.deviceId,p.workspaceId] },
-  ]
-}
-
-/**
- * Five parameterized DML statements executed in order inside the caller's
- * transaction while preserving run/machine locks and later fresh rebind.
- */
-export async function prepareThreadRegistration(client: Pick<PoolClient, 'query'>, input: ThreadRegistrationPreparation): Promise<{ now: Date }> {
-  let last: QueryResult<{ now: Date }> | undefined
-  for (const statement of preparationStatements(input)) {
-    last = await client.query<{ now: Date }>(statement.text, statement.values)
-  }
+/** Five parameterized DML statements executed in order inside the caller's transaction. */
+export async function prepareThreadRegistration(client: Pick<PoolClient, 'query'>, p: ThreadRegistrationPreparation): Promise<{ now: Date }> {
+  await client.query('INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,$3,\'cloud\',true) ON CONFLICT(id) DO UPDATE SET "removedAt"=NULL', [p.deviceId, p.ownerId, 'Thread computer'])
+  await client.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","baseBranch","verifyCommand","remoteUrl") VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING', [p.repoId, p.deviceId, p.ownerId, p.repoPath, p.baseBranch, p.verifyCommand, p.remoteUrl])
+  await client.query('UPDATE thread_machines SET "deviceId"=$2,"repoId"=$3 WHERE "runId"=$1', [p.runId, p.deviceId, p.repoId])
+  await client.query('UPDATE device_tokens SET "revokedAt"=now() WHERE "boundDeviceId"=$1', [p.deviceId])
+  const last = await client.query<{ now: Date }>(THREAD_CREDENTIAL_SQL, [p.tokenId, p.ownerId, 'Thread worker', p.tokenSha256, p.deviceId, p.workspaceId])
   const issued = last?.rows[0]
   if (!(issued?.now instanceof Date) || !Number.isFinite(issued.now.getTime())) {
     throw new TypeError('Invalid thread credential preparation clock')

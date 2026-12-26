@@ -9,7 +9,7 @@ import type { Pool, PoolClient } from 'pg'
 import type { Sandbox } from 'e2b'
 import { anonymousStartupHint, firstAnonymousTask } from '../computer/anonymous-startup-hint'
 import { runChanged } from '../live/panels'
-import { connectForCommitEffects } from '../db/commit-effects'
+import { writeTransaction } from '@/lib/operations/write-transaction'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
 import { taskActivityChanged } from '../factory/activity-live'
 import { captureTraceContext } from '@/lib/tracing/context'
@@ -83,6 +83,7 @@ export type ProvisionContext = {
 export async function abortStoppedQueuedRun(st: ProvisionContext, operationId: string | undefined): Promise<never> {
   const retain = st.standalone && await isTransferredStandaloneMachine(st.client, st.actor, st.runId)
   const stale = await endStopRequestedRun(st.client, st.actor, st.runId, undefined, retain)
+  await st.client.query('COMMIT')
   st.retainedStopAcknowledged = retain
   await afterRunEnded(st.actor.userId, st.runId)
   if (stale) {
@@ -102,22 +103,17 @@ export async function lockPolicyAndQuestions(st: ProvisionContext, opts: { recov
     await lockQuestionRuntimeUpgrade(st.client, st.actor, st.runId, opts.upgradeQuestionId, st.questionRuntimeUpgrade)
 }
 
-/** Display :1 and its driver lease, published under the workspace policy lock so a
- * concurrent policy change (ComputerStore.setPolicy) cannot be overwritten with an older version.
- * No person can watch or take over a thread desktop (decision 1050): the lease is never controlled. */
+/** Display :1 and its driver lease, published under the workspace policy lock. */
 export async function startThreadDesktop(pool: Pool, actor: Actor, runId: string, leaseId: string, sandbox: Sandbox, runtime: typeof threadDesktop, budget?: RuntimeBudget) {
   await runtime.startDesktop(sandbox, 1, true, budget)
-  const client = await connectForCommitEffects(pool)
-  try {
-    await client.query('BEGIN')
+  await writeTransaction(pool, async client => {
     await client.query("SET LOCAL lock_timeout = '5s'")
     await lockPolicy(client, actor.workspaceId)
     const machine = (await client.query('SELECT "botId",epoch FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\'', [runId, leaseId])).rows[0]
     if (!machine) throw new ComputerError(409, 'Thread provisioning cancelled')
     const policy = (await client.query('SELECT permission,version FROM workspace_computer_policies WHERE "workspaceId"=$1', [actor.workspaceId])).rows[0]
     await runtime.syncDesktopLease(sandbox, { botId: machine.botId, ownerId: actor.userId, display: 1, epoch: machine.epoch, controlledBy: null, controlUntil: 0, computerAllowed: computerPermission(policy?.permission) === 'allow', policyVersion: Number(policy?.version ?? 0) }, budget)
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  })
 }
 
 /** Maintenance uses the existing answer/recovery receipt for every stage. Lock
@@ -352,8 +348,7 @@ async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: 
   ctx.registrationWaiting = true
   ctx.refreshPhase = ctx.timings.next('worker_register')
   const deadline = Math.min(Date.now() + 30_000, ctx.refreshDeadline ?? Infinity)
-  // boundary-fallback: PostgreSQL LISTEN channel is optional; fall back to 500ms polling loop until registration deadline
-  const registration = await subscribeShared(pool, DEVICE_REGISTRATION_CHANNEL, [deviceId]).catch(() => null)
+  const registration = await subscribeShared(pool, DEVICE_REGISTRATION_CHANNEL, [deviceId])
   let ready = false
   try {
     do {

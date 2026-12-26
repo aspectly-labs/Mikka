@@ -26,23 +26,31 @@ const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, use
 export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, receipt: z.infer<typeof receiptSchema>, mask: Masker) {
   const reader = source.getReader()
   const validation = new PassThrough()
-  const checked = verifyTaskArchive(validation, mask)
-  const rejected = checked.then(() => new Promise<never>(() => {}))
-  // boundary-fallback: prevent unhandled rejection on auxiliary race promise when stream aborts before verifyTaskArchive settles
-  void rejected.catch(() => undefined)
+  let verifyError: unknown, verifyFailed = false, rejectPending: ((error: unknown) => void) | undefined
+  const checked = verifyTaskArchive(validation, mask).then(
+    () => undefined,
+    error => { verifyFailed = true; verifyError = error; rejectPending?.(error) },
+  )
+  const raceVerify = <T>(pending: Promise<T>): Promise<T> =>
+    verifyFailed ? Promise.reject(verifyError)
+      : new Promise<T>((resolve, reject) => {
+        rejectPending = reject
+        pending.then(
+          value => { rejectPending = undefined; resolve(value) },
+          error => { rejectPending = undefined; reject(error) },
+        )
+      })
   const digest = createHash('sha256')
   let size = 0
-  const abort = async () => {
-    validation.destroy()
-    await cancelQuietly(reader)
-  }
+  const abort = async () => { validation.destroy(); await cancelQuietly(reader) }
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        const { done, value } = await Promise.race([reader.read(), rejected])
+        const { done, value } = await raceVerify(reader.read())
         if (done) {
           validation.end()
           await checked
+          if (verifyFailed) throw verifyError
           if (size !== receipt.size || digest.digest('hex') !== receipt.sha256) throw new Error('Portable task workspace checksum mismatch')
           controller.close()
           return
@@ -50,7 +58,7 @@ export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, recei
         size += value.length
         if (size > receipt.size) throw new Error('Portable task workspace size mismatch')
         digest.update(value)
-        if (!validation.write(value)) await Promise.race([once(validation, 'drain'), rejected])
+        if (!validation.write(value)) await raceVerify(once(validation, 'drain'))
         controller.enqueue(value)
       } catch (error) {
         await abort()
