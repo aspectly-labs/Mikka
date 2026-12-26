@@ -58,6 +58,7 @@ test('only the existing explicit public configuration is defined for the web gra
 test('the web graph still takes a public setting from its legacy name, and the new name wins', async () => environment({ ...Object.fromEntries(PUBLIC_KEYS.flatMap(key => [[key, undefined], [LEGACY_PUBLIC_ENV[key], undefined]])), [LEGACY_PUBLIC_ENV.MIKKA_PUBLIC_POSTHOG_KEY]: 'legacy-analytics', [LEGACY_PUBLIC_ENV.MIKKA_PUBLIC_TURNSTILE_SITE_KEY]: 'legacy-widget', MIKKA_PUBLIC_TURNSTILE_SITE_KEY: 'current-widget' }, async () => {
   const config = await frontendConfig()
   assert.equal(config.define['process.env.MIKKA_PUBLIC_POSTHOG_KEY'], '"legacy-analytics"')
+  assert.equal(config.define.__MIKKA_TURNSTILE_SITE_KEY__, '"current-widget"')
   assert.equal(config.define['process.env.MIKKA_PUBLIC_TURNSTILE_SITE_KEY'], '"current-widget"')
   assert.equal(config.define[`process.env.${LEGACY_PUBLIC_ENV.MIKKA_PUBLIC_TURNSTILE_SITE_KEY}`], '"current-widget"')
   assert.equal(config.define['process.env.MIKKA_DAEMON_PACKAGE_NAME'], '"@aspectlylabs/mikka"')

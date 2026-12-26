@@ -42,6 +42,7 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
     await installationBuild({ ...env, MIKKA_UI_OVERLAY_DIR: directory && resolve(repository, directory) })
   }
   const overlay = uiOverlay(repository)
+  const turnstileKey = JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_TURNSTILE_SITE_KEY', env, '') : '')
   const deploymentId = target === 'web' && !development ? configuredDeploymentId() ?? '' : ''
   return {
     configFile: false,
@@ -57,6 +58,7 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
     // counts as unset. Each is also inlined under the legacy name until
     // phase 2 of the rename.
     define: {
+      __MIKKA_TURNSTILE_SITE_KEY__: turnstileKey,
       ...withLegacyPublicDefines({
         'process.env.NODE_ENV': JSON.stringify(development ? 'development' : 'production'),
         'process.env.MIKKA_BASE_PATH': '"/mikka"',
@@ -65,7 +67,7 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
         // This is the existing explicitly public anti-bot widget key. Desktop
         // never imports its browser auth forms or third-party script loader.
         'process.env.MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY', env, '') : ''),
-        'process.env.MIKKA_PUBLIC_TURNSTILE_SITE_KEY': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_TURNSTILE_SITE_KEY', env, '') : ''),
+        'process.env.MIKKA_PUBLIC_TURNSTILE_SITE_KEY': turnstileKey,
         'process.env.POSTHOG_HOST': JSON.stringify(target === 'web' ? publicEnv('POSTHOG_HOST', env, '') : ''),
         'process.env.MIKKA_PUBLIC_POSTHOG_KEY': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_POSTHOG_KEY', env, '') : ''),
         'process.env.MIKKA_PUBLIC_COMPUTER_ACCEPTANCE': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_COMPUTER_ACCEPTANCE', env, '') : ''),
