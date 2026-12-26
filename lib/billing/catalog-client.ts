@@ -1,12 +1,11 @@
 /**
- * T3 — Client-safe Billing Catalog contracts, Zod schemas, formatters, and fetch helper.
+ * T3 — Client-safe Billing Catalog contracts and Zod schemas.
  *
  * Strictly free of `server-only`, database, or Node-only imports so Web,
  * Desktop, and native clients can consume server-issued pricing and offers
  * without hardcoding amounts, credit rates, or machine SKU prices.
  */
 import { z } from 'zod'
-import { withBasePath } from '@/lib/base-path'
 import {
   E2B_MACHINE_SIZES,
   MACHINE_SIZES,
@@ -135,143 +134,4 @@ export function deriveE2BMachineSkuCatalog(): E2BMachineSkuCatalogEntry[] {
     isDefault: option.isDefault,
     provider: 'e2b' as const,
   }))
-}
-
-export interface FormatCatalogCurrencyOptions {
-  minimumFractionDigits?: number
-  maximumFractionDigits?: number
-}
-
-/** Formats integer currency cents with locale-appropriate currency formatting. */
-export function formatCatalogCurrency(
-  amountCents: number,
-  currency = 'usd',
-  locale = 'en',
-  options: FormatCatalogCurrencyOptions = {},
-): string {
-  const safeCents = Number.isFinite(amountCents) ? amountCents : 0
-  const wholeUnit = safeCents % 100 === 0
-  const minDigits = options.minimumFractionDigits ?? (wholeUnit ? 0 : 2)
-  const maxDigits = options.maximumFractionDigits ?? (wholeUnit ? 0 : 2)
-  const normalizedCurrency = /^[a-z]{3}$/i.test(currency.trim()) ? currency.trim().toUpperCase() : 'USD'
-  try {
-    return new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency: normalizedCurrency,
-      minimumFractionDigits: minDigits,
-      maximumFractionDigits: maxDigits,
-    }).format(safeCents / 100)
-  } catch {
-    return new Intl.NumberFormat('en', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: minDigits,
-      maximumFractionDigits: maxDigits,
-    }).format(safeCents / 100)
-  }
-}
-
-/** Builds structured i18n interpolation parameters for a plan catalog entry. */
-export function formatPlanSummaryParams(plan: BillingPlanCatalogEntry, locale = 'en') {
-  return {
-    id: plan.id,
-    plan: plan.plan,
-    name: plan.name,
-    price: formatCatalogCurrency(plan.amountCents, plan.currency, locale),
-    amountCents: plan.amountCents,
-    currency: plan.currency.toUpperCase(),
-    interval: plan.interval,
-    includedCredits: formatCatalogCurrency(plan.includedCreditCents, plan.currency, locale),
-    includedCreditCents: plan.includedCreditCents,
-    includedPoints: plan.includedPoints,
-    formattedPoints: new Intl.NumberFormat(locale).format(plan.includedPoints),
-    seatModel: plan.seatModel,
-    active: plan.active,
-  }
-}
-
-/** Builds structured i18n interpolation parameters for a cloud machine SKU entry. */
-export function formatMachineSkuParams(
-  sku: MachineSkuCatalogEntry,
-  currency = 'usd',
-  locale = 'en',
-) {
-  return {
-    id: sku.id,
-    vcpu: sku.vcpu,
-    memoryGib: sku.memoryGib,
-    hourlyRateCents: sku.hourlyRateCents,
-    hourlyUsd: sku.hourlyUsd,
-    hourlyPrice: formatCatalogCurrency(sku.hourlyRateCents, currency, locale, {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }),
-    isDefault: sku.isDefault,
-    provider: sku.provider,
-  }
-}
-
-/** Builds structured i18n interpolation parameters for credit-to-USD conversion display. */
-export function formatCreditRateParams(
-  conversion: CreditConversionMetadata,
-  locale = 'en',
-) {
-  return {
-    points: conversion.displayPoints,
-    formattedPoints: new Intl.NumberFormat(locale).format(conversion.displayPoints),
-    amount: formatCatalogCurrency(conversion.displayAmountCents, conversion.currency, locale),
-    amountCents: conversion.displayAmountCents,
-    pointsPerUsd: conversion.pointsPerUsd,
-    microUsdPerPoint: conversion.microUsdPerPoint,
-    currency: conversion.currency.toUpperCase(),
-    topUpAmounts: conversion.topUpAmountsUsd.map(usd => ({
-      usd,
-      points: Math.round(usd * conversion.pointsPerUsd),
-      formattedAmount: formatCatalogCurrency(Math.round(usd * 100), conversion.currency, locale),
-    })),
-  }
-}
-
-/** Shared API path for reading the server-resolved billing catalog. */
-export function billingCatalogPath(workspaceId?: string | null): string {
-  const trimmed = workspaceId?.trim()
-  if (!trimmed) return '/api/billing/catalog'
-  const query = new URLSearchParams({ workspace: trimmed })
-  return `/api/billing/catalog?${query}`
-}
-
-/** Shared SWR / read-cache key for the billing catalog. */
-export function billingCatalogKey(workspaceId?: string | null): readonly ['billing:catalog', string] {
-  return ['billing:catalog', workspaceId?.trim() ?? ''] as const
-}
-
-export class BillingCatalogError extends Error {
-  constructor(readonly code: string, readonly status: number, options?: ErrorOptions) {
-    super(code, options)
-    this.name = 'BillingCatalogError'
-  }
-}
-
-/** Fetches and validates the billing catalog from `/api/billing/catalog`. */
-export async function fetchBillingCatalog(
-  workspaceId?: string | null,
-  fetchImpl: typeof fetch = fetch,
-): Promise<BillingCatalogView> {
-  const response = await fetchImpl(withBasePath(billingCatalogPath(workspaceId)), {
-    method: 'GET',
-    credentials: 'same-origin',
-    cache: 'no-store',
-  })
-  if (!response.ok) {
-    const payload = await response.json().catch(() => {
-      // boundary-fallback: non-OK HTTP proxy/gateway error responses may have non-JSON or empty bodies
-      return null
-    })
-    const code = typeof (payload as { error?: unknown } | null)?.error === 'string'
-      ? (payload as { error: string }).error
-      : 'generic'
-    throw new BillingCatalogError(code, response.status)
-  }
-  const payload: unknown = await response.json()
-  return billingCatalogViewSchema.parse(payload)
 }
