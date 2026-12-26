@@ -614,9 +614,9 @@ test('detail and activity revalidate current access while returning only changed
 })
 
 test('chat readers advertise the authorized bot tenant for live delivery', { skip: !enabled }, async t => {
-  const { pool } = await import('../lib/db')
+  const { db, pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
-  const { pollCoordinatorChat, syncCoordinatorChat } = await import('../app/actions/coordinator')
+  const { coordinatorHistory, pollCoordinatorChat, stopCoordinatorTurn, syncCoordinatorChat } = await import('../app/actions/coordinator')
   const { botChatTargets } = await import('../lib/live/chats')
   const owner = `chat-scope-owner-${randomUUID()}`, peer = `chat-scope-peer-${randomUUID()}`
   const home = randomUUID(), team = randomUUID(), peerHome = randomUUID()
@@ -676,6 +676,29 @@ test('chat readers advertise the authorized bot tenant for live delivery', { ski
         await assert.rejects(() => read(userId, workspaceId, () => pollCoordinatorChat(botId)))
       }
       assert.deepEqual(await botChatTargets(pool, workspacePool, peer, teamBot), [])
+    })
+
+    await t.test('only the owner can stop a pending turn and page through the resulting transcript', async () => {
+      const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+      const prompt = 'Review the release notes'
+      await recordPersonalSubmission(db, owner, prompt, { botId: teamBot, submissionId: randomUUID() })
+      const before = successful(await read(owner, team, () => syncCoordinatorChat(teamBot))).chat
+      assert.equal((await read(peer, team, () => stopCoordinatorTurn(teamBot))).error, 'botNotFound')
+      assert.deepEqual(await read(owner, team, () => stopCoordinatorTurn(teamBot)), { stopped: true })
+      const after = successful(await read(owner, team, () => syncCoordinatorChat(teamBot, before.version))).chat
+      assert.ok('items' in after)
+      assert.deepEqual(after.items.map(item => [item.text, !!item.stopped]), [
+        ['Committed fixture reply', false], [prompt, false], ['', true],
+      ])
+      const tail = await read(owner, team, () => coordinatorHistory(teamBot, after.items.at(-1)!.position, 2))
+      assert.deepEqual(tail.items, after.items.slice(1))
+      assert.ok(tail.historyBefore)
+      assert.equal(tail.historyBefore, after.items[1].position)
+      const through = tail.historyBefore - 1
+      await assert.rejects(() => read(peer, team, () => coordinatorHistory(teamBot, through, 2)), { code: 'botNotFound' })
+      const earlier = await read(owner, team, () => coordinatorHistory(teamBot, through, 2))
+      assert.deepEqual(earlier.items, after.items.slice(0, 1))
+      assert.equal(earlier.historyBefore, undefined)
     })
 
     await t.test('membership revocation also rejects a previously valid chat version', async () => {
