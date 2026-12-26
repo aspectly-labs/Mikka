@@ -1,7 +1,10 @@
 import 'server-only'
 
 import { createHash } from 'node:crypto'
-import { and, eq } from 'drizzle-orm'
+import { createThread } from './threads/store'
+import { WorkspaceError } from './workspace-error'
+import { compactTaskTitle } from './short-title'
+import { and, eq, sql } from 'drizzle-orm'
 import { agentHistoryTranscript, type AgentHistoryTranscript } from '@mikka/protocol/bridge'
 import { db } from '@/lib/db'
 import { agentRuns, agents, runChunks, runMessages } from '@/lib/db/schema'
@@ -58,11 +61,13 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
     })),
   }
   const dispatchKey = `agent-history:${transcript.provider}:${transcript.sourceId}`
-  const [existing] = await db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns)
-    .where(and(eq(agentRuns.userId, userId), eq(agentRuns.dispatchKey, dispatchKey))).limit(1)
-  if (existing) return { runId: existing.id, issueId: existing.issueId, reused: true }
-
   return db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([userId, dispatchKey])}, 0))`)
+    const [existing] = await tx.select({ id: agentRuns.id, issueId: agentRuns.issueId, workspaceId: agentRuns.workspaceId }).from(agentRuns)
+      .where(and(eq(agentRuns.userId, userId), eq(agentRuns.dispatchKey, dispatchKey))).limit(1)
+    if (existing && existing.workspaceId !== workspaceId) throw new WorkspaceError('workspaceAccessDenied')
+    if (existing) return { runId: existing.id, issueId: existing.issueId, reused: true }
+
     const providerName = PROVIDER_NAMES[transcript.provider]
     const firstUser = transcript.messages.find(message => message.role === 'user')?.text ?? providerName
     const title = safeTitle(transcript.title, `${providerName} history`)
@@ -79,20 +84,14 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
     let agentId: string | null = null
     for (let attempt = 0; attempt < 5 && !agentId; attempt++) {
       const candidate = stableUuid(`agent-history-agent:${userId}:${transcript.provider}:${attempt}`)
-      const [existing] = await tx.select({ id: agents.id }).from(agents).where(eq(agents.id, candidate)).limit(1)
-      if (existing) { agentId = candidate; break }
-      try {
-        await tx.insert(agents).values({
-          id: candidate,
-          userId,
-          harness: transcript.provider,
-          name: `Imported ${providerName}${attempt ? ` ${attempt + 1}` : ''}`,
-          description: `Read-only ${providerName} history imports`,
-        })
-        agentId = candidate
-      } catch (error) {
-        if ((error as { code?: string }).code !== '23505') throw error
-      }
+      await tx.insert(agents).values({
+        id: candidate, userId, harness: transcript.provider,
+        name: `Imported ${providerName}${attempt ? ` ${attempt + 1}` : ''}`,
+        description: `Read-only ${providerName} history imports`,
+      }).onConflictDoNothing()
+      const [owned] = await tx.select({ id: agents.id }).from(agents)
+        .where(and(eq(agents.id, candidate), eq(agents.userId, userId)))
+      agentId = owned?.id ?? null
     }
     if (!agentId) throw new Error('agent_create_failed')
 
@@ -100,21 +99,25 @@ export async function importAgentHistoryForUser(userId: string, workspaceId: str
     const createdAt = date(transcript.createdAt, new Date())
     const updatedAt = date(transcript.updatedAt, createdAt)
     const lastAssistant = [...transcript.messages].reverse().find(message => message.role === 'assistant')?.text ?? null
+    const thread = await createThread(tx, {
+      id: runId, ownerId: userId, workspaceId, issueId: issue.id, title: compactTaskTitle({ title }),
+      createdAt, updatedAt: updatedAt < createdAt ? createdAt : updatedAt,
+    })
     await tx.insert(agentRuns).values({
       id: runId,
+      threadId: thread.id,
       userId,
       workspaceId,
       issueId: issue.id,
       agentId,
       status: 'succeeded',
-      kind: 'implement',
       origin: 'web',
-      originRef: null,
       prompt: firstUser,
       dispatchKey,
       dispatchFingerprint: createHash('sha256').update(JSON.stringify([transcript.sessionId, transcript.messages.length])).digest('hex'),
       sessionId: transcript.sessionId,
-      title: title.slice(0, 60),
+      title: thread.title,
+      titleSource: 'generated',
       outcome: 'done',
       report: {
         summary: lastAssistant?.slice(0, 500) ?? null,
