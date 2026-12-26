@@ -463,7 +463,7 @@ test('checkWorkspaceOfferEligibility enforces org billing scope, checkout histor
   assert.match(cleanAppPool.calls[0].sql, /billing_checkout_requests/)
   assert.match(cleanAppPool.calls[0].sql, /"closedAt" IS NULL/)
   assert.match(cleanAppPool.calls[0].sql, /mikka_offer_id/)
-  assert.deepEqual(cleanAppPool.calls[0].params, [WORKSPACE_ID, null])
+  assert.deepEqual(cleanAppPool.calls[0].params, [WORKSPACE_ID, WORKSPACE_ID, WORKSPACE_ID, null, null, WORKSPACE_ID, WORKSPACE_ID])
 
   // Designated org billing account itself remains eligible when clean.
   assert.equal(
@@ -929,7 +929,7 @@ test('resolveBillingCatalog and resolveEligibleCheckoutOffer require verified St
     }),
     true,
   )
-  assert.deepEqual(parityPool.calls[0].params, [WORKSPACE_ID, 'intro-month-1'])
+  assert.deepEqual(parityPool.calls[0].params, [WORKSPACE_ID, WORKSPACE_ID, WORKSPACE_ID, 'intro-month-1', 'intro-month-1', WORKSPACE_ID, WORKSPACE_ID])
 
   // Ineligible workspace or expired/soon-expiring (<31m) offer returns null in both catalog and checkout.
   assert.equal(

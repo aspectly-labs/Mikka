@@ -3,11 +3,12 @@ import 'server-only'
  * Server-side workspace eligibility checks for promotional billing offers.
  */
 import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { Pool } from 'pg'
 import { z } from 'zod'
 import { abuseLimits } from '@/lib/abuse/policy'
 import { runtimeEnv, type EnvMap } from '@/lib/env'
-import { PLAN_CHECKOUT_RECEIPT_PREDICATE_SQL, planCheckoutReceiptPredicate } from './plan-checkout-receipt'
+import { planCheckoutReceiptPredicate } from './plan-checkout-receipt'
 
 interface OrganizationBillingScopeRow {
   organizationArchived: boolean
@@ -65,51 +66,11 @@ async function queryOfferEligibilityRow(
   matchingOfferId: string | null,
   options: WorkspaceOfferEligibilityOptions,
 ): Promise<OfferEligibilityRow | undefined> {
-  if (options.queryTx) {
-    const result = await options.queryTx.execute(sql`
-      SELECT
-        EXISTS(
-          SELECT 1 FROM workspace_billing
-          WHERE "workspaceId"=${billingWorkspaceId}
-            AND ("stripeSubscriptionId" IS NOT NULL
-              OR "billingInvoiceId" IS NOT NULL
-              OR "billingRevision">0
-              OR COALESCE(status,'')<>'')
-        ) AS "hasPriorSubscription",
-        EXISTS(
-          SELECT 1 FROM workspace_credit_grants
-          WHERE "workspaceId"=${billingWorkspaceId}
-            AND (bucket='plan' OR reason IN ('subscription','intro_offer','intro_period'))
-        ) AS "hasPriorGrant",
-        EXISTS(
-          SELECT 1 FROM billing_checkout_requests
-          WHERE "workspaceId"=${billingWorkspaceId}
-            AND "closedAt" IS NULL
-            AND "expiresAt" > now()
-            AND ${planCheckoutReceiptPredicate}
-            AND (${matchingOfferId}::text IS NULL OR COALESCE(params->'metadata'->>'mikka_offer_id', '') <> ${matchingOfferId})
-        ) AS "hasCheckoutRequest",
-        EXISTS(
-          SELECT 1 FROM hosted_verifications v
-          JOIN hosted_card_claims c ON c.fingerprint=v.fingerprint
-          WHERE v."workspaceId"=${billingWorkspaceId}
-            AND v.fingerprint IS NOT NULL
-            AND c."workspaceId"<>${billingWorkspaceId}
-        ) AS "cardClaimedElsewhere",
-        COALESCE((
-          SELECT sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END)
-          FROM hosted_usage
-          WHERE "createdAt">now()-interval '24 hours'
-        ),0)::float8 AS "unpaid24hMicroUsd"
-    `)
-    return result.rows[0] as OfferEligibilityRow | undefined
-  }
-  const targetPool = options.queryPool ?? (await import('@/lib/db')).pool
-  const { rows } = await targetPool.query<OfferEligibilityRow>(
-    `SELECT
+  const statement = sql`
+    SELECT
       EXISTS(
         SELECT 1 FROM workspace_billing
-        WHERE "workspaceId"=$1
+        WHERE "workspaceId"=${billingWorkspaceId}
           AND ("stripeSubscriptionId" IS NOT NULL
             OR "billingInvoiceId" IS NOT NULL
             OR "billingRevision">0
@@ -117,31 +78,37 @@ async function queryOfferEligibilityRow(
       ) AS "hasPriorSubscription",
       EXISTS(
         SELECT 1 FROM workspace_credit_grants
-        WHERE "workspaceId"=$1
+        WHERE "workspaceId"=${billingWorkspaceId}
           AND (bucket='plan' OR reason IN ('subscription','intro_offer','intro_period'))
       ) AS "hasPriorGrant",
       EXISTS(
         SELECT 1 FROM billing_checkout_requests
-        WHERE "workspaceId"=$1
+        WHERE "workspaceId"=${billingWorkspaceId}
           AND "closedAt" IS NULL
           AND "expiresAt" > now()
-          AND ${PLAN_CHECKOUT_RECEIPT_PREDICATE_SQL}
-          AND ($2::text IS NULL OR COALESCE(params->'metadata'->>'mikka_offer_id', '') <> $2)
+          AND ${planCheckoutReceiptPredicate}
+          AND (${matchingOfferId}::text IS NULL OR COALESCE(params->'metadata'->>'mikka_offer_id', '') <> ${matchingOfferId})
       ) AS "hasCheckoutRequest",
       EXISTS(
         SELECT 1 FROM hosted_verifications v
         JOIN hosted_card_claims c ON c.fingerprint=v.fingerprint
-        WHERE v."workspaceId"=$1
+        WHERE v."workspaceId"=${billingWorkspaceId}
           AND v.fingerprint IS NOT NULL
-          AND c."workspaceId"<>$1
+          AND c."workspaceId"<>${billingWorkspaceId}
       ) AS "cardClaimedElsewhere",
       COALESCE((
         SELECT sum("unpaidMicroUsd"+CASE WHEN state IN ('pending','unknown') THEN "reservedUnpaid" ELSE 0 END)
         FROM hosted_usage
         WHERE "createdAt">now()-interval '24 hours'
-      ),0)::float8 AS "unpaid24hMicroUsd"`,
-    [billingWorkspaceId, matchingOfferId],
-  )
+      ),0)::float8 AS "unpaid24hMicroUsd"
+  `
+  if (options.queryTx) {
+    const result = await options.queryTx.execute(statement)
+    return result.rows[0] as OfferEligibilityRow | undefined
+  }
+  const targetPool = options.queryPool ?? (await import('@/lib/db')).pool
+  const { sql: text, params } = new PgDialect().sqlToQuery(statement)
+  const { rows } = await targetPool.query<OfferEligibilityRow>(text, params)
   return rows[0]
 }
 
