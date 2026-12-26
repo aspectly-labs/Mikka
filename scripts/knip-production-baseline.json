@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1370,
+  "count": 1367,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -375,7 +375,6 @@
     "export::lib/coordinator/store.ts::loadConversation",
     "export::lib/coordinator/store.ts::loadProductPromptContext",
     "export::lib/coordinator/store.ts::saveSummary",
-    "export::lib/coordinator/tool-boundary-timing.ts::withCoordinatorStopTiming",
     "export::lib/coordinator/tool-boundary-timing.ts::withCoordinatorWebSearchTiming",
     "export::lib/coordinator/tool-call-read.ts::TOOL_CALL_CHARS",
     "export::lib/coordinator/tool-metadata.ts::withToolDisplayNames",
@@ -569,7 +568,6 @@
     "export::lib/factory/server.ts::factoryForBot",
     "export::lib/factory/server.ts::factoryRequestSource",
     "export::lib/factory/server.ts::factoryRoutingEnabled",
-    "export::lib/factory/server.ts::reconcileFactoryRuns",
     "export::lib/factory/spec-artifact.ts::factorySpecMarkdown",
     "export::lib/factory/spec-artifact.ts::parseFactorySpecArtifactRef",
     "export::lib/factory/task-detail.ts::factoryCriteria",
@@ -1253,7 +1251,6 @@
     "type::lib/coordinator/repository-resolution.ts::RepositoryContext",
     "type::lib/coordinator/repository-resolution.ts::RepositoryContextSource",
     "type::lib/coordinator/repository-resolution.ts::RepositoryLister",
-    "type::lib/coordinator/tool-boundary-timing.ts::CoordinatorStopTiming",
     "type::lib/coordinator/tool-boundary-timing.ts::CoordinatorWebSearchTiming",
     "type::lib/deployment-switches.ts::PersonSwitch",
     "type::lib/deployment-switches.ts::SwitchLookup",
