@@ -4,7 +4,6 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { rebuildGateExpression } from './rebuild-provenance.mjs'
 import {
   breakGlassGateExpression, checkedReleasePolicy, committedPromoters, isPromoter, MANDATORY_CHECKS, policyFromContents, promoterGateExpression,
   publicPolicy, readReleasePolicy, requireCommittedPromoters, requirePromoters,
@@ -74,25 +73,20 @@ test('the committed public gate list must equal the authoritative private list',
 
 test('every promotion job carries exactly the committed promoter gate before any secret', () => {
   const gate = promoterGateExpression()
-  const jobs = [['cloudflare-app-deploy.yml', 'deploy-application'], ['cloudflare-app-deploy.yml', 'pipeline'], ['cloudflare-app-deploy.yml', 'pipeline-production'],
+  const jobs = [['cloudflare-api-image.yml', 'service-plan'], ['cloudflare-app-deploy.yml', 'deploy-application'], ['cloudflare-app-deploy.yml', 'pipeline'], ['cloudflare-app-deploy.yml', 'pipeline-production'],
     ['desktop-release.yml', 'preflight'], ['mobile-next-update.yml', 'update'], ['publish-daemon.yml', 'publish']]
   for (const [file, job] of jobs) {
     const condition = String(workflow(file).jobs[job].if)
     assert.equal(condition.split(gate).length - 1, 1, `${file}:${job}`)
-    // No other promoter list may appear in a job condition; staging also admits the completion of a
-    // rebuild by exactly the committed rebuild dispatchers (promoters plus the release bot), once.
-    const rebuilds = condition.split(rebuildGateExpression()).length - 1
-    assert.equal(rebuilds, job === 'pipeline' ? 1 : 0, `${file}:${job}`)
-    assert.equal((condition.match(/fromJSON\(/g) ?? []).length, 3 + 3 * rebuilds, `${file}:${job}`)
+    assert.equal((condition.match(/fromJSON\(/g) ?? []).length, 3, `${file}:${job}`)
   }
   for (const file of ['desktop-release.yml', 'mobile-next-update.yml', 'publish-daemon.yml'])
     assert.doesNotMatch(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'), /github\.actor_id == '183887963'/, file)
-  // The deployment workflow keeps the owner id only as the automatic merge-push identity, never for a dispatch.
   const deploy = workflow('cloudflare-app-deploy.yml')
   assert.doesNotMatch(deploy.jobs['pipeline-production'].if, /actor_id == '183887963'/)
   // Break-glass phases keep the owner-only gate, exactly once, on the deploy-application job.
   assert.equal(deploy.jobs['deploy-application'].if.split(breakGlassGateExpression()).length - 1, 1)
-  assert.match(deploy.jobs.pipeline.if, /github\.event_name == 'workflow_run' && \(github\.actor_id == '183887963' \|\|/)
+  assert.doesNotMatch(deploy.jobs.pipeline.if, /actor_id == '183887963'/)
   // Where the gate sits: Desktop gates only a hand dispatch, mobile everything but staging, npm only the latest dispatch.
   assert.match(workflow('desktop-release.yml').jobs.preflight.if, /\(github\.event_name != 'workflow_dispatch' \|\| \(contains/)
   assert.match(workflow('mobile-next-update.yml').jobs.update.if, /\(inputs\.phase == 'stage' \|\| inputs\.phase == '' \|\| \(contains/)

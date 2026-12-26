@@ -36,21 +36,14 @@ Backend-only work (Eve / Task) should not import paid UI source unless a reviewe
 
 ## Service builds and release manifests
 
-`cloudflare-api-image.yml` is the public content-addressed producer for an actual
-`push` to `main` by the release owner or the pinned GitHub merge queue/Mergify
-bot identity. The bot's stable ID and login must match; a Mergify attempt may be
-re-run only by that bot or the release owner. Automatic staging verifies the
-same provenance and the complete original artifacts. An authorized promoter
-can promote a Mergify staging run through a separate manual dispatch. A source-only
-run with no release manifest remains unusable. It does not manufacture a manual-dispatch
-event. The existing `cloudflare-runtime-release` protection rejects PR merge
-refs, including the owner's same-repository PRs. That rule remains intact: PRs
-run the existing credential-free image qualifications, and Registry publication
-starts after merging into main. Pre-merge Registry publication is therefore
-blocked by the current environment policy, not verified acceptance. Forks
-receive no Registry, Cloudflare or private UI credentials. The old
-manual publishers remain available for release-owner operations already in
-progress; they are not the automatic build path.
+`cloudflare-api-image.yml` runs credential-free source checks on pull requests
+and pushes to `main`. A merge leaves the registry, hosted applications and
+databases untouched. To publish a manifest, a promoter explicitly requests a
+[build of the current main commit](#rebuild-main-with-the-current-overlay-pin).
+Staging requires a successful first attempt. A rerun cannot start staging.
+Both workflows check the repository, branch and promoter. Release consumers still
+verify the original source and artifacts of any reused service, including
+older builds produced by a push.
 
 The producer reads `docs/operations/releases/deploy-build-inputs.json` from a
 fixed read-only operations checkout. Its exact schema is `version: 1` and
@@ -357,20 +350,18 @@ and promotion remain with #2897/#1954.
 
 ## Production promotion switch
 
-**Paused: production promotion, Desktop publication, the production mobile OTA
-and npm `latest` need an explicit promoter (Alex, 2026-11-27).** Staging still
-deploys every merge to `main`, and the daemon still publishes to npm `next`.
-Promotion is gated on evidence, not on who triggers it: the owner and agents may
-promote, but only through an explicit dispatch whose evidence holds. A merge
-never promotes by itself.
+For [development merges](../dev-workflow.md#5-ownership-and-merging), the
+application workflow stops after source checks. The production switch applies
+only after a promoter requests the build. The daemon’s npm `next` channel has
+a separate publication workflow. The mobile client is archived.
 
-Why: from about 18:00 UTC on 2026-11-26, every merge to `main` staged, then
+From about 18:00 UTC on 2026-11-26, every merge to `main` staged, then
 promoted production (`pipeline-production`), and that promotion started a
 Desktop release by itself; the overlay-sync bot also moved the hosted UI build
 pin off the frozen `2ca0b543`. The gates did not catch a broken Desktop: hosted
 CI became browser-free (hosted #385) and the Desktop route-allowlist guard skips
 when it has no hosted checkout. Desktop `2026.10000.1939` shipped broken to every
-user. Continuous deployment comes back once the gates listed below exist.
+user. The checks below apply to explicit releases.
 
 ### The policy
 
@@ -379,7 +370,7 @@ One reviewed file, private `mikka-cloud`
 
 | Field | Meaning |
 | --- | --- |
-| `autoProduction` (`false` now) | `true`: an eligible merge-triggered staging run promotes production and then chains Desktop. Mergify staging always requires a promoter dispatch. `false`: only a promoter's `pipeline-promote` dispatch, or a promoter's [one-button release](#one-button-release), promotes. |
+| `autoProduction` (`false` now) | When enabled, a successful staging run from a promoter’s build can promote production and chain Desktop. Otherwise the promoter must use `pipeline-promote` or a [one-button release](#one-button-release). |
 | `mobileProduction` | Historical OTA promotion setting. The archived workflow remains disabled regardless of this value. |
 | `promoters` | `{id, login, note}` per GitHub identity allowed to dispatch a promotion. Both the stable id and the login must match. Missing or empty: nobody promotes. `github-merge-queue[bot]`, `mergify[bot]` and `github-actions[bot]` are refused even if listed. |
 | `requiredChecks` | Per target (`production`, `desktop`, `mobile`), extra evidence checks: `{name, kind: "builtin"}` (implemented in `scripts/release/release-checks.mjs`) or `{name, kind: "check-run", repository: "public", checkRun, workflow}` (a successful check run of that name on the released public commit, created by GitHub Actions (app id 15368) for a job of that name that itself succeeded, in a successful `push` run on `main` of exactly that workflow file in this repository; a `pull_request` run, even from a branch or fork named `main`, never counts). The Desktop route guard is mandatory in code whatever the list says. An unknown check fails the release. |
@@ -437,7 +428,7 @@ workflow as able to read the same secrets. The order of secrets is:
 
 Production (`pipeline-promote`): this run's real actor and re-run actor are
 promoters on current private `main`; the named staging run is a successful
-merge-triggered (`workflow_run`) run, or a `pipeline-stage` a promoter (actor and
+producer-triggered (`workflow_run`) run, or a `pipeline-stage` a promoter (actor and
 re-run actor) dispatched on `main` that staged the CI build of exactly the commit
 it was dispatched at, whose `pipeline` job deployed and uploaded
 receipts, passed, was not rolled back, and is **still the current staging
@@ -545,20 +536,17 @@ by itself (not Desktop). Use them only for recovery, and record why.
 
 ### Rebuild main with the current overlay pin
 
-A build's UI overlay is fixed when it is built, and staging admits only a build
-whose overlay equals the current `deploy-build-inputs.json` `overlaySource`. To
-build current `main` with the current pin without waiting for a merge, a promoter
-or the release bot (`mikka-aspectly-labs[bot]`) dispatches the build workflow on
-`main` with no overlay input:
+A build fixes its frontend source at build time. Staging requires a match
+with `deploy-build-inputs.json` at the reviewed operations revision. To
+release current `main`, a promoter dispatches the build without an overlay input.
 
 ```sh
 gh workflow run cloudflare-api-image.yml --repo aspectly-labs/Mikka --ref main
 ```
 
-It builds `main` HEAD (it refuses if `main` moved before planning), and its
-completion starts staging like a merge. A promoter's rebuild then follows
-`autoProduction` (or, with `-f release=production`, is a [one-button release](#one-button-release)); the release bot's only stages (production waits for a
-promoter's `pipeline-promote`). Never re-run a build: a re-run deletes
+Planning stops if `main` moved. A successful build starts staging, which
+follows `autoProduction` unless the promoter explicitly requested a
+[one-button release](#one-button-release). Re-running a build deletes
 the earlier attempt's artifacts, and a re-run attempt of a rebuild is not
 accepted. Decision
 [2026-12-01-1200](../design/decisions/2026-12-01-1200-rebuild-main-with-current-pin.md).
@@ -580,7 +568,7 @@ with a `release-summary` job: what staging and production did, what
 `/mikka/api/version` serves, and whether Desktop starts. A candidate that is not ready
 yet is held back and stays promotable with `pipeline-promote`. Only a promoter, in the
 committed list and the private policy, as dispatcher and re-run actor, gets
-production; the release bot's rebuild only stages whatever it asks for. Decision
+production. Decision
 [2026-12-01-1500](../design/decisions/2026-12-01-1500-one-button-release-main.md).
 
 The Desktop workflow retains the verified, notarized installer candidate for
