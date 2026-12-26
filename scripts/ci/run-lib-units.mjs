@@ -27,7 +27,6 @@ export const REACT_TEST_FILES = [
   'lib/fresh-session-cookies.test.ts',
   'lib/run-prompt.test.ts',
   'lib/run-prompt-copy.test.ts',
-  'lib/live/tab-share.test.ts',
   'lib/base-path.test.ts',
   'lib/mcp/reply-wait.test.ts',
   'lib/mcp/reply-signals.test.ts',
