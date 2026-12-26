@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1440,
+  "count": 1437,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1109,9 +1109,6 @@
     "export::lib/tracing/labels.ts::workflowStepRoute",
     "export::lib/usage-turn-ref.ts::runTurnRef",
     "export::lib/usage/month.ts::recentMonths",
-    "export::lib/web-connection/auth.ts::webAuthFlow",
-    "export::lib/web-connection/auth.ts::webAuthQuery",
-    "export::lib/web-connection/auth.ts::webAuthReturnPath",
     "export::lib/web-connection/policy.ts::OFFICIAL_WEB_URL",
     "export::lib/workflow-run-failure.ts::WorkflowAbortError",
     "export::lib/workflow-run-failure.ts::WorkflowProviderFailureError",

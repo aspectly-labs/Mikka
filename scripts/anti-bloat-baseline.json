@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2368,
-    "totalProductionLines": 222411
+    "totalProductionLines": 222391
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -313,7 +313,6 @@
     "lib/tracing/node.ts": 4,
     "lib/tracing/spans.ts": 5,
     "lib/web-connection/auth-server.ts": 1,
-    "lib/web-connection/auth.ts": 1,
     "lib/web-connection/browser.ts": 2,
     "lib/web-connection/client.ts": 6,
     "lib/web-connection/discovery.ts": 2,
