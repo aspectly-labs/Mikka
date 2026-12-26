@@ -4841,5 +4841,12 @@
     "behavior": "Run live notifications after the enclosing database transaction commits and discard rolled-back notifications.",
     "test": "lib/live/lists.db.test.ts",
     "suite": "test:live-db"
+  },
+  "lib/factory/check-start-recovery.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Classify blocked check attempts under task and run locks and verify queued replacements against the original check.",
+    "test": "lib/factory/profile-dispatch.db.test.ts",
+    "suite": "test:factory-checks-db"
   }
 }

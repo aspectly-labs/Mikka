@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { completeFactoryExecution } from './completed-execution'
 import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
-import { unstartedCheckForRecovery, unsubmittedCheckForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
+import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
 import { candidateRecheckForRecovery, candidateRecheckRound, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { retainedDeliverableForRecovery, type ObserveRetainedDeliverable, type ObservedRetainedDeliverable } from './deliverable-recovery'
 import { snapshotMatchesScope } from './deliverable-snapshot'
@@ -239,6 +239,14 @@ function parseRetryInput(rawBinding: FactoryBindingInput, eventId: string, reaso
   const change = changeSchema.parse({ action: 'retry', reason }) as Extract<FactoryChange, { action: 'retry' }>;
   uuid(eventId);
   return { binding, change };
+}
+
+async function recoveredCheckRun(tx: PoolClient, task: FactoryTask, source: FrozenFactoryCheck) {
+  const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
+    JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND a.status='running'`, [task.attemptId, task.id]);
+  if (!queued) fail('factoryCheckBindingMismatch');
+  assertRecoveredCheck(source, queued, queued.checkAssignment);
+  return queued;
 }
 
 type RunForFn = (tx: PoolClient, task: FactoryTask, runId: string) => Promise<any>;
@@ -1019,14 +1027,18 @@ export function createFactoryStore(
         const task = await owned(tx, userId, taskId, false);
         const value = await snapshot(tx, task);
         const dispatchRecovery = await checkDispatchRecovery(tx, value);
+        const detail = await factoryTaskDetail(tx, task);
+        const completion = await completedRunForRecovery(tx, task) || await retainedDeliverableForRecovery(tx, task);
+        const check = await checkStartForRecovery(tx, task);
+        const binding = { taskId: task.id, revision: task.revision };
         return {
           ...value,
-          ...(await factoryTaskDetail(tx, task)),
-          ...((await completedRunForRecovery(tx, task)) || (await retainedDeliverableForRecovery(tx, task)) ? { completionRecovery: { binding: { taskId: task.id, revision: task.revision } } } : {}),
-          ...(await unstartedCheckForRecovery(tx, task) ? { checkStartRecovery: { binding: { taskId: task.id, revision: task.revision } } } : {}),
-          ...(await unsubmittedCheckForRecovery(tx, task) ? { checkSubmissionRecovery: { binding: { taskId: task.id, revision: task.revision } } } : {}),
+          ...detail,
+          ...(completion ? { completionRecovery: { binding } } : {}),
+          ...(check?.kind === 'unstarted' ? { checkStartRecovery: { binding } } : {}),
+          ...(check?.kind === 'unsubmitted' ? { checkSubmissionRecovery: { binding } } : {}),
           ...(dispatchRecovery ? { checkDispatchRecovery: dispatchRecovery } : {}),
-          ...(await candidateRecheckForRecovery(tx, task) ? { candidateRecheck: { binding: { taskId: task.id, revision: task.revision } } } : {}),
+          ...(await candidateRecheckForRecovery(tx, task) ? { candidateRecheck: { binding } } : {}),
         };
       });
     },
@@ -1093,10 +1105,7 @@ export function createFactoryStore(
         const final = await owned(tx, userId, task.id);
         if (!start || final.stage !== 'review' || final.status !== 'running' || final.revision !== binding.revision + 2 ||
             final.candidateId !== candidateId || final.sourceEventId !== sourceEventId || final.attemptId !== task.attemptId) fail('factoryCheckBindingMismatch');
-        const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
-          JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND a.status='running'`, [final.attemptId,task.id]);
-        if (!queued) fail('factoryCheckBindingMismatch');
-        assertRecoveredCheck(recovery.review, queued, queued.checkAssignment);
+        const queued = await recoveredCheckRun(tx, final, recovery.review);
         const result = await save(tx, final, eventId, { kind: 'owner_candidate_recheck', input: { binding, change }, sourceEventId, candidateId,
           reviewAttemptId: final.attemptId, reviewRunId: queued.id,
           sources: { review: { attemptId: recovery.review.attemptId, runId: recovery.review.run.id }, verify: { attemptId: recovery.verify.attemptId, runId: recovery.verify.run.id } },
@@ -1131,7 +1140,7 @@ export function createFactoryStore(
         const other = await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id,eventId]);
         if (other.rowCount) return null;
         if (task.revision !== binding.revision) fail('factoryStale');
-        const recovery = await unstartedCheckForRecovery(tx, task) ?? await unsubmittedCheckForRecovery(tx, task);
+        const recovery = await checkStartForRecovery(tx, task);
         return recovery ? { recovery } : null;
       });
       if (!prepared) return null;
@@ -1150,7 +1159,7 @@ export function createFactoryStore(
         const replayed = await receiptFor(tx, task);
         if (replayed) return { result: replayed };
         if (task.revision !== binding.revision) fail('factoryStale');
-        const recovery = await unstartedCheckForRecovery(tx, task, true) ?? await unsubmittedCheckForRecovery(tx, task, true);
+        const recovery = await checkStartForRecovery(tx, task, true);
         if (!recovery || recovery.kind !== observed.kind || recovery.run.id !== observed.run.id) fail('factoryCheckBindingMismatch');
         await runFor(tx, task, recovery.run.id);
         // Frozen selection skips the resolver, but still participates in the
@@ -1164,10 +1173,7 @@ export function createFactoryStore(
         const final = await owned(tx, userId, task.id);
         if (!start || final.stage !== task.stage || final.status !== 'running' || final.revision !== binding.revision + 2 ||
             final.candidateId !== task.candidateId || final.sourceEventId !== task.sourceEventId || final.attemptId === task.attemptId) fail('factoryCheckBindingMismatch');
-        const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
-          JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND a.status='running'`, [final.attemptId,task.id]);
-        if (!queued) fail('factoryCheckBindingMismatch');
-        assertRecoveredCheck(recovery, queued, queued.checkAssignment);
+        await recoveredCheckRun(tx, final, recovery);
         const result = await save(tx, final, eventId, { kind: recovery.kind === 'unsubmitted' ? 'owner_check_submission_recovery' : 'owner_check_start_recovery', input: { binding, change },
           sourceEventId: task.sourceEventId, attemptId: authority.attemptId, candidateId: task.candidateId, runId: recovery.run.id });
         return { result, start };
