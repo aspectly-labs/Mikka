@@ -6,6 +6,7 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { validateHistoricalReleaseManifest, validateReleaseManifest } from './service-builds.mjs'
 import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId, publicRepositoryId } from '../cloudflare-source.mjs'
+import { verifyPublicReceipt, verifyPublishedArtifact } from '../cloudflare-cloud-ci.mjs'
 import { checkedReleasePolicy, committedPromoters, isPromoter, policyFromContents, POLICY_PATH, requireCommittedPromoters, requirePromoters } from './release-policy.mjs'
 import { runReleaseChecks } from './release-checks.mjs'
 import { isRebuildDispatcher, isReleaseBot, productionReleaseRun, rebuildDispatchers, RELEASE_BOT, trustedRebuildRun } from './rebuild-provenance.mjs'
@@ -24,8 +25,10 @@ export const repository = 'alexj11324/Mikka'
 const producer = '.github/workflows/cloudflare-api-image.yml'
 const deployment = '.github/workflows/cloudflare-app-deploy.yml'
 const qualification = '.github/workflows/cloud-services-ci.yml'
+const qualificationFirstAttempt = 1
 const number = /^[1-9][0-9]{0,15}$/
 const sha = /^[a-f0-9]{40}$/
+const commitSha = value => typeof value === 'string' && sha.test(value)
 const archiveDigest = /^sha256:[a-f0-9]{64}$/
 const apiRoot = 'https://api.github.com/repositories/'
 
@@ -39,10 +42,14 @@ function checkedRunScope(run, path) {
   assert.equal(run.head_branch, 'main', 'pipeline_run_branch_required')
 }
 
-function checkedRunMetadata(run, { event, successful = true } = {}) {
-  assert.match(run.head_sha ?? '', sha, 'pipeline_run_sha_required')
+function checkedRunReference(run) {
+  assert.ok(commitSha(run.head_sha), 'pipeline_run_sha_required')
   assert.match(String(run.id), number, 'pipeline_run_id_required')
   assert.match(String(run.run_attempt), number, 'pipeline_run_attempt_required')
+}
+
+function checkedRunMetadata(run, { event, successful = true } = {}) {
+  checkedRunReference(run)
   assert.equal(run.status, 'completed', 'pipeline_run_incomplete')
   if (successful) assert.equal(run.conclusion, 'success', 'pipeline_run_unsuccessful')
   if (event) assert.equal(run.event, event, 'pipeline_run_event_mismatch')
@@ -108,7 +115,10 @@ export function artifactFor(run, artifacts, prefix) {
   const expected = `${prefix}-${run.id}-${run.run_attempt}`
   const matching = artifacts.filter(artifact => artifact.name === expected && !artifact.expired)
   assert.equal(matching.length, 1, 'pipeline_original_artifact_required')
-  const artifact = matching[0]
+  return checkedArtifactIdentity(run, matching[0])
+}
+
+function checkedArtifactIdentity(run, artifact) {
   assert.match(String(artifact.id), number, 'pipeline_artifact_id_required')
   assert.equal(artifact.workflow_run?.id, run.id, 'pipeline_artifact_run_mismatch')
   assert.equal(artifact.workflow_run?.head_sha, run.head_sha, 'pipeline_artifact_sha_mismatch')
@@ -153,11 +163,26 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
   }
 }
 
-async function pages(api, path, key) {
+async function pages(api, path, key, { completeQualification = false } = {}) {
   const result = []
+  const ids = completeQualification ? new Set() : null
+  let total
   for (let page = 1; ; page++) {
     const value = await api(`${repository}/${path}${path.includes('?') ? '&' : '?'}per_page=100&page=${page}`)
-    assert.ok(Array.isArray(value[key]), 'pipeline_inventory_response_invalid')
+    assert.ok(Array.isArray(value?.[key]), 'pipeline_inventory_response_invalid')
+    if (completeQualification) {
+      const code = 'pipeline_operations_qualification_inventory_unproven'
+      const reported = value.total_count
+      assert.ok(Number.isSafeInteger(reported) && reported >= 0 && (total === undefined || total === reported), code)
+      total = reported
+      assert.equal(value[key].length, Math.min(100, total - result.length), code)
+      for (const row of value[key]) {
+        const id = qualificationId(row?.id)
+        assert.ok(id && !ids.has(id), code)
+        if (key === 'artifacts' || key === 'jobs') assert.ok(qualificationName(row.name), code)
+        ids.add(id)
+      }
+    }
     result.push(...value[key])
     if (result.length >= value.total_count || value[key].length < 100) return result
     assert.ok(page < 100, 'pipeline_inventory_too_large')
@@ -410,14 +435,255 @@ async function mainRelease(api, commit) {
   return selected
 }
 
-async function qualificationOrigin(api) {
-  const runs = await pages(api, 'actions/workflows/cloud-services-ci.yml/runs?branch=main&status=success', 'workflow_runs')
+const qualificationSteps = ['Qualify the pinned Cloud Services source', 'Verify the Cloud Services qualification',
+  'Publish the qualified Cloud Services artifact', 'Upload the qualification receipt']
+
+function qualificationId(id) {
+  if (Number.isSafeInteger(id) && id > 0) return String(id)
+  if (typeof id === 'string' && number.test(id)) return id
+}
+
+function qualificationName(name) {
+  return typeof name === 'string' && name.length > 0 && name === name.trim() && !/[\p{Cc}\p{Cf}]/u.test(name)
+}
+
+function qualificationActorId(actor) {
+  if (actor && typeof actor === 'object' && !Array.isArray(actor)) return qualificationId(actor.id)
+}
+
+function ownerQualification(run) {
+  const actor = qualificationActorId(run.actor), trigger = qualificationActorId(run.triggering_actor)
+  assert.ok(actor && trigger, 'pipeline_operations_qualification_owner_unproven')
+  const owner = actor === trustedActors.owner.id
+  // Mixed identities cannot disqualify attempt one on the list. Require the
+  // exact attempt to agree on the original actors before using either result.
+  if (owner !== (trigger === trustedActors.owner.id)) return undefined
+  return owner
+}
+
+function qualificationArtifactFor(run, artifacts) {
+  const name = `cloud-services-ci-receipt-${run.id}-${run.run_attempt}`
+  const matching = artifacts.filter(artifact => artifact?.name === name)
+  assert.equal(matching.length, 1, 'pipeline_operations_qualification_original_archive_unproven')
+  const [artifact] = matching
+  assert.equal(typeof artifact.expired, 'boolean', 'pipeline_operations_qualification_freshness_unproven')
+  assert.ok(qualificationId(artifact.id), 'pipeline_artifact_id_required')
+  assert.ok(Number.isSafeInteger(artifact.size_in_bytes), 'pipeline_artifact_size_invalid')
+  // A retained, positively identified expired artifact is ineligible. A
+  // missing artifact or contradictory metadata is not evidence of expiry.
+  return checkedArtifactIdentity(run, artifact)
+}
+
+function checkedQualificationReceipt(files, run) {
+  const code = 'pipeline_operations_qualification_receipt_invalid'
+  assert.deepEqual(Object.keys(files), ['receipt.json'], code)
+  const packet = files['receipt.json']
+  assert.ok(packet?.version === 1 && packet.publication === 'registry-only', code)
+  const keys = Object.keys(packet), expected = ['cloudArtifact', 'context', 'publication', 'receipt', 'version']
+  assert.ok(keys.length === expected.length && expected.every(key => keys.includes(key)), code)
+  // The original receipt keeps its repository name even after an ownership transfer.
+  const { repository: receiptRepo, privateSource } = packet.context ?? {}
+  assert.ok(officialMikkaRepository(receiptRepo, String(run.repository.id)), code)
+  assert.ok(commitSha(privateSource), code)
+  const context = {
+    provider: 'github-actions', repository: receiptRepo, publicSource: run.head_sha, privateSource,
+    branch: 'main', ref: 'refs/heads/main', workflowRef: `${receiptRepo}/${qualification}@refs/heads/main`, workflowSha: run.head_sha,
+    runId: String(run.id), runAttempt: String(run.run_attempt), actorId: String(run.actor.id), buildId: `${run.id}-${run.run_attempt}`,
+  }
+  assert.deepEqual(packet.context, context, code)
+  try {
+    verifyPublicReceipt(packet.receipt, context)
+    verifyPublishedArtifact(packet.cloudArtifact, packet.receipt, context)
+  } catch { throw new Error(code) }
+  return packet
+}
+
+function checkQualificationUpload(log, artifact) {
+  const code = 'pipeline_operations_qualification_upload_unproven'
+  const prefix = 'Artifact ', finalization = '.zip successfully finalized.', id = ` Artifact ID ${artifact.id}`
+  const zipDigest = /(?:^|\s)SHA256 digest of uploaded artifact zip is(?:\s+(.*))?$/
+  const uploadPhases = [
+    { line: /(?:^|\s)##\[group\]Run actions\/upload-artifact@/ },
+    { line: /(?:^|\s)With the provided path, there will be (?<files>[0-9]+ files?) uploaded$/, beforeTransfer: true },
+    { line: /(?:^|\s)Beginning upload of artifact content to blob storage$/, beforeTransfer: true },
+    { line: /(?:^|\s)Finished uploading artifact content to blob storage!$/ },
+  ]
+  let digests = [], progress = []
+  let selected
+  for (const [index, raw] of log.entries()) {
+    const line = raw.trimEnd()
+    const phase = uploadPhases.findIndex(value => value.line.test(line))
+    if (phase !== -1) {
+      const files = uploadPhases[phase].line.exec(line).groups?.files
+      progress.push({ phase, index, files })
+      continue
+    }
+    const digest = zipDigest.exec(line)
+    if (digest) { digests.push({ value: digest[1], index }); continue }
+    let start = line.indexOf(prefix)
+    while (start > 0 && line[start - 1].trim() !== '') start = line.indexOf(prefix, start + prefix.length)
+    const nameStart = start + prefix.length, nameEnd = start < 0 ? -1 : line.indexOf(finalization, nameStart + 1)
+    if (nameEnd < 0) continue
+    const name = line.slice(nameStart, nameEnd), tail = line.slice(nameEnd + finalization.length)
+    if (name === artifact.name || tail === id) {
+      // A declared count must agree with the workflow's single receipt.json path.
+      assert.ok(selected === undefined && name === artifact.name && tail === id &&
+        digests.length === 1 && digests[0].value === artifact.digest.slice(7) &&
+        progress.some(step => uploadPhases[step.phase].beforeTransfer) &&
+        progress.every((step, order) => (step.files === undefined || step.files === '1 file') &&
+          step.index < digests[0].index && (order === 0 || progress[order - 1].phase < step.phase)), code)
+      // The digest is printed after transfer, not at the start.
+      selected = progress[0].index
+    }
+    // Never borrow chronology or digest evidence from a different upload.
+    digests = []
+    progress = []
+  }
+  assert.ok(selected !== undefined, code)
+  return selected
+}
+
+function checkedQualificationRunReference(run) {
+  assert.ok(run && typeof run === 'object' && !Array.isArray(run), 'pipeline_operations_qualification_attempt_unproven')
+  const mainPath = `${qualification}@main`
+  // GitHub attempt metadata can include an @main suffix. The shared scope
+  // check still independently binds the exact workflow, repository and branch.
+  checkedRunScope(run, run.path === mainPath ? mainPath : qualification)
+  checkedRunReference(run)
+  assert.equal(run.event, 'workflow_dispatch', 'pipeline_run_event_mismatch')
+  return run
+}
+
+const unsuccessfulQualification = new Set(['action_required', 'cancelled', 'failure', 'neutral', 'skipped', 'stale', 'startup_failure', 'timed_out'])
+const unsettledQualification = new Set(['in_progress', 'queued', 'requested', 'waiting', 'pending'])
+
+function originalQualificationSucceeded(run) {
+  if (run.status === 'completed') {
+    if (run.conclusion === 'success') return true
+    if (unsuccessfulQualification.has(run.conclusion)) return false
+  }
+  if (unsettledQualification.has(run.status) && run.conclusion === null)
+    throw new Error('pipeline_operations_qualification_original_unsettled')
+  throw new Error('pipeline_operations_qualification_original_outcome_unproven')
+}
+
+async function originalQualificationRun(api, listed) {
+  const attempt = `actions/runs/${listed.id}/attempts/${qualificationFirstAttempt}`
+  const run = checkedQualificationRunReference(await api(`${repository}/${attempt}`))
+  for (const field of ['id', 'run_number', 'head_sha'])
+    assert.equal(run[field], listed[field], 'pipeline_operations_qualification_attempt_mismatch')
+  assert.equal(run.run_attempt, qualificationFirstAttempt, 'pipeline_operations_qualification_attempt_mismatch')
+  // GitHub retains the original actor across reruns; the triggering actor is
+  // attempt-specific and only the first attempt may prove this qualification.
+  const listedActor = qualificationActorId(listed.actor)
+  const originalActor = qualificationActorId(run.actor)
+  assert.ok(listedActor && originalActor, 'pipeline_operations_qualification_owner_unproven')
+  assert.equal(originalActor, listedActor, 'pipeline_operations_qualification_attempt_mismatch')
+  if (listed.run_attempt === qualificationFirstAttempt) {
+    const trigger = qualificationActorId(run.triggering_actor)
+    assert.ok(trigger, 'pipeline_operations_qualification_owner_unproven')
+    assert.equal(trigger, qualificationActorId(listed.triggering_actor), 'pipeline_operations_qualification_owner_required')
+    // Only a listed terminal original makes an immutable outcome claim.
+    if (listed.status === 'completed')
+      assert.ok(run.status === 'completed' && run.conclusion === listed.conclusion,
+        'pipeline_operations_qualification_original_outcome_unproven')
+  }
+  return run
+}
+
+async function verifiedQualificationSource(api, run, artifact) {
+  const attempt = `actions/runs/${run.id}/attempts/${run.run_attempt}`
+  const jobs = (await pages(api, `${attempt}/jobs`, 'jobs', { completeQualification: true })).filter(job => job.name === 'qualify')
+  assert.equal(jobs.length, 1, 'pipeline_operations_qualification_job_required')
+  const [job] = jobs
+  assert.ok(qualificationId(job.id) && job.run_id === run.id && job.run_attempt === run.run_attempt &&
+    job.head_sha === run.head_sha && job.status === 'completed' && job.conclusion === 'success',
+  'pipeline_operations_qualification_job_required')
+  const steps = job.steps
+  assert.ok(Array.isArray(steps) && steps.every(step => qualificationName(step?.name)),
+    'pipeline_operations_qualification_job_required')
+  let previous = -1
+  for (const name of qualificationSteps) {
+    const index = steps.findIndex(step => step?.name === name)
+    assert.ok(index > previous && steps[index].status === 'completed' && steps[index].conclusion === 'success' &&
+      steps.filter(step => step?.name === name).length === 1, 'pipeline_operations_qualification_job_required')
+    previous = index
+  }
+  const log = (await api(`${repository}/actions/jobs/${job.id}/logs`, { bytes: true })).toString('utf8').split(/\r?\n/)
+  const uploadStart = checkQualificationUpload(log, artifact)
+  const marker = 'MIKKA_GITHUB_CLOUD_CI_RECEIPT='
+  const original = log.flatMap((line, index) => /(?:^|\s)MIKKA_GITHUB_CLOUD_CI_RECEIPT=/.test(line) ? [index] : [])
+  assert.ok(original.length === 1 && original[0] < uploadStart, 'pipeline_operations_qualification_log_mismatch')
+  const receiptLine = log[original[0]]
+  let logged
+  try { logged = JSON.parse(receiptLine.slice(receiptLine.indexOf(marker) + marker.length)) }
+  catch { throw new Error('pipeline_operations_qualification_log_mismatch') }
+  if (artifact.expired) {
+    // GitHub cannot return expired archive bytes. Its metadata can only
+    // disqualify this candidate after the retained exact original job proves
+    // what it uploaded and binds the receipt to the original attempt/source.
+    checkedQualificationReceipt({ 'receipt.json': logged }, run)
+  } else {
+    const bytes = await api(`${repository}/actions/artifacts/${artifact.id}/zip`, { bytes: true })
+    const packet = checkedQualificationReceipt(readArtifactMembers(bytes, artifact), run)
+    assert.deepEqual(logged, packet, 'pipeline_operations_qualification_log_mismatch')
+  }
+  return logged.context.privateSource
+}
+
+async function qualificationOnOperationsMain(api, qualified, operations) {
+  const code = 'pipeline_operations_qualification_ancestry_unproven'
+  assert.ok(commitSha(qualified) && commitSha(operations), code)
+  if (qualified === operations) return true
+  let comparison
+  // Do not print a comparison URL or the qualification's private-source metadata on error.
+  try { comparison = await api(`alexj11324/mikka-cloud/compare/${qualified}...${operations}?per_page=1`) }
+  catch { throw new Error(code) }
+  const { status, ahead_by: ahead, behind_by: behind, base_commit: base, merge_base_commit: mergeBase } = comparison ?? {}
+  const fork = mergeBase?.sha
+  assert.ok(commitSha(base?.sha) && base.sha === qualified && commitSha(fork) && Number.isSafeInteger(ahead) && Number.isSafeInteger(behind), code)
+  if (status === 'ahead' && fork === qualified && ahead > 0 && behind === 0) return true
+  // Only a positively established negative lineage permits looking at an older original.
+  if (status === 'behind' && fork === operations && ahead === 0 && behind > 0) return false
+  if (status === 'diverged' && fork !== qualified && fork !== operations && ahead > 0 && behind > 0) return false
+  throw new Error(code)
+}
+
+async function qualificationOrigin(api, operations) {
+  assert.ok(commitSha(operations), 'pipeline_operations_sha_required')
+  // The dispatch event is immutable; unlike it, the status filter would act
+  // on the latest attempt rather than the original.
+  const runs = await pages(api, 'actions/workflows/cloud-services-ci.yml/runs?branch=main&event=workflow_dispatch', 'workflow_runs', { completeQualification: true })
+  // A branch-filtered GitHub search is capped at 1000 rows; a capped history is not proved complete.
+  assert.ok(runs.length < 1000, 'pipeline_operations_qualification_inventory_unproven')
+  const ranks = new Set()
   for (const run of runs) {
-    checkedRun(run, qualification, { event: 'workflow_dispatch' })
-    const artifacts = await pages(api, `actions/runs/${run.id}/artifacts`, 'artifacts')
-    if (!artifacts.some(artifact => !artifact.expired && artifact.name === `cloud-services-ci-receipt-${run.id}-${run.run_attempt}`)) continue
-    const artifact = artifactFor(run, artifacts, 'cloud-services-ci-receipt')
-    return { runId: String(run.id), runAttempt: String(run.run_attempt), artifactId: String(artifact.id) }
+    checkedQualificationRunReference(run)
+    assert.ok(qualificationId(run.id) && Number.isSafeInteger(run.run_attempt) && run.run_attempt >= qualificationFirstAttempt,
+      'pipeline_operations_qualification_attempt_unproven')
+    assert.ok(Number.isSafeInteger(run.run_number) && run.run_number > 0 && !ranks.has(run.run_number),
+      'pipeline_operations_qualification_rank_unproven')
+    ranks.add(run.run_number)
+  }
+  // A workflow run number is stable across reruns. Neither page order nor a
+  // rerun's update time proves which owner-original qualification is newest.
+  for (const listed of runs.sort((a, b) => b.run_number - a.run_number)) {
+    const listedOriginal = listed.run_attempt === qualificationFirstAttempt
+    if (listedOriginal && ownerQualification(listed) === false) continue
+    const run = await originalQualificationRun(api, listed)
+    const owner = ownerQualification(run)
+    assert.notEqual(owner, undefined, 'pipeline_operations_qualification_owner_required')
+    if (!owner) {
+      assert.ok(!listedOriginal, 'pipeline_operations_qualification_owner_required')
+      continue
+    }
+    if (!originalQualificationSucceeded(run)) continue
+    const artifacts = await pages(api, `actions/runs/${run.id}/artifacts`, 'artifacts', { completeQualification: true })
+    const artifact = qualificationArtifactFor(run, artifacts)
+    const qualified = await verifiedQualificationSource(api, run, artifact)
+    if (artifact.expired) continue
+    if (await qualificationOnOperationsMain(api, qualified, operations))
+      return { runId: String(run.id), runAttempt: String(run.run_attempt), artifactId: String(artifact.id) }
   }
   throw new Error('pipeline_operations_qualification_required')
 }
@@ -472,7 +738,7 @@ export async function selectPipeline({ env = process.env, api = github } = {}) {
   const cloud = await api('alexj11324/mikka-cloud/git/ref/heads/main')
   assert.match(cloud.object?.sha ?? '', sha, 'pipeline_operations_sha_required')
   if (env.INPUT_CLOUD_SOURCE) assert.equal(env.INPUT_CLOUD_SOURCE, cloud.object.sha, 'pipeline_operations_source_must_be_current_main')
-  const ops = await qualificationOrigin(api)
+  const ops = await qualificationOrigin(api, cloud.object.sha)
   const manifestPath = resolve(report, 'release-manifest.json')
   await writeFile(manifestPath, JSON.stringify(selected.manifest, null, 2) + '\n', { mode: 0o600 })
   const variables = { MIKKA_RELEASE_MANIFEST: manifestPath, MIKKA_RELEASE_RUN_ID: selected.origin.runId,
@@ -684,7 +950,7 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
     const compared = await api(`${repository}/compare/${previous.manifest.sourceCommit}...${selected.manifest.sourceCommit}`)
     assert.ok(['identical', 'ahead'].includes(compared?.status), 'pipeline_promotion_downgrade_rejected')
   }
-  const qualification = await qualificationOrigin(api)
+  const qualification = await qualificationOrigin(api, operations)
   const report = resolve(env.RUNNER_TEMP, 'deploy-production')
   await mkdir(report, { recursive: true, mode: 0o700 })
   const variables = { MIKKA_RELEASE_MANIFEST: resolve(report, 'release-manifest.json'),
@@ -780,7 +1046,7 @@ async function selectRecovery(api, env) {
     'pipeline_recovery_release_mismatch')
   assert.ok(previous.origin.artifactId === String(summary.previousOrigin.artifactId)
     && previous.manifest.sourceCommit === summary.previousSourceCommit, 'pipeline_recovery_release_mismatch')
-  const qualification = await qualificationOrigin(api)
+  const qualification = await qualificationOrigin(api, operations)
   const report = resolve(env.RUNNER_TEMP, 'deploy-production')
   await mkdir(report, { recursive: true, mode: 0o700 })
   const variables = { MIKKA_RELEASE_MANIFEST: resolve(report, 'release-manifest.json'),

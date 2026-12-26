@@ -463,19 +463,25 @@ async function dispatchedStaging(t, change = {}) {
     GITHUB_REF: 'refs/heads/main', GITHUB_SHA: source, GITHUB_ACTOR_ID: '183887963', GITHUB_ACTOR: 'alexj11324',
     GITHUB_TRIGGERING_ACTOR: 'alexj11324', GITHUB_EVENT_NAME: 'workflow_dispatch', MIKKA_DEPLOYMENT_PHASE: 'pipeline-stage',
     GITHUB_ENV: join(directory, 'env'), RUNNER_TEMP: directory, GITHUB_RUN_ID: '201', GITHUB_RUN_ATTEMPT: '1', ...change.env }
+  const mergify = { id: 37929162, login: 'mergify[bot]' }
+  const producer = { ...run(), ...(change.automatic && { actor: mergify, triggering_actor: mergify }), ...change.producerRun }
+  if (change.automatic) {
+    Object.assign(env, { GITHUB_EVENT_NAME: 'workflow_run', GITHUB_EVENT_PATH: join(directory, 'event.json'),
+      GITHUB_ACTOR_ID: String(mergify.id), GITHUB_ACTOR: mergify.login, GITHUB_TRIGGERING_ACTOR: mergify.login })
+    await writeFile(env.GITHUB_EVENT_PATH, JSON.stringify(event(producer)))
+  }
   await writeFile(env.GITHUB_ENV, '')
   const bytes = zipped({ 'release-manifest.json': manifestFixture() })
   const artifact = { id: 301, name: 'release-manifest-101-2', expired: false, size_in_bytes: bytes.length,
     digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'),
     workflow_run: { id: 101, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } }
-  const qualified = { ...run(), id: 501, run_attempt: 1, path: '.github/workflows/cloud-services-ci.yml', event: 'workflow_dispatch' }
+  const readQualification = qualificationRequests(change.qualifications ?? [qualificationFixture()], change.comparisons,
+    change.qualificationRunTotal, change.qualificationHistoryPage)
   // A rebuild of the same commit with the current overlay pin, dispatched by the release bot.
   const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
   const rebuild = { ...run(), id: 102, run_attempt: 1, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot, ...change.rebuild }
   const rebuildArtifact = { ...artifact, id: 302, name: `release-manifest-102-${rebuild.run_attempt}`, workflow_run: { ...artifact.workflow_run, id: 102 } }
-  const receipt = { id: 601, name: 'cloud-services-ci-receipt-501-1', expired: false, size_in_bytes: 1, digest: 'sha256:' + 'f'.repeat(64),
-    workflow_run: { id: 501, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } }
-  const current = { ...run(), id: 201, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_dispatch',
+  const current = { ...run(), id: 201, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: env.GITHUB_EVENT_NAME,
     status: 'in_progress', conclusion: null }
   const calls = []
   const api = async path => {
@@ -486,7 +492,7 @@ async function dispatchedStaging(t, change = {}) {
       const runs = change.builds ?? [run()]
       return { total_count: runs.length, workflow_runs: runs }
     }
-    if (path.endsWith('/runs/101/attempts/2')) return { ...run(), ...change.producerRun }
+    if (path.endsWith('/runs/101/attempts/2') || path.endsWith('/runs/101')) return producer
     if (path.includes('/runs/101/artifacts?')) return { total_count: 1, artifacts: [artifact] }
     if (path.endsWith('/artifacts/301/zip')) return bytes
     if (path.endsWith(`/runs/102/attempts/${rebuild.run_attempt}`)) return rebuild
@@ -494,8 +500,8 @@ async function dispatchedStaging(t, change = {}) {
     if (path.endsWith('/artifacts/302/zip')) return bytes
     if (path.includes('workflows/cloudflare-app-deploy.yml/runs?')) return { total_count: 1, workflow_runs: [current] }
     if (path.endsWith('mikka-cloud/git/ref/heads/main')) return { object: { sha: 'f'.repeat(40) } }
-    if (path.includes('workflows/cloud-services-ci.yml/runs?')) return { total_count: 1, workflow_runs: [qualified] }
-    if (path.includes('/runs/501/artifacts?')) return { total_count: 1, artifacts: [receipt] }
+    const qualified = readQualification(path)
+    if (qualified !== undefined) return qualified
     assert.fail('Unexpected dispatched staging request: ' + path)
   }
   return { env, api, calls, read: () => readFile(env.GITHUB_ENV, 'utf8') }
@@ -518,6 +524,214 @@ test('a dispatched pipeline-stage without release_run selects the CI build of th
   assert.deepEqual(await selectPipeline({ env: moved.env, api: moved.api }), { status: 'superseded', source })
   assert.equal(moved.calls.some(path => path.includes('cloudflare-api-image.yml')), false)
   assert.equal(await moved.read(), '')
+})
+
+const pinnedOperations = 'f'.repeat(40), offOps = 'b'.repeat(40), ancestorOps = 'c'.repeat(40), forkOps = 'd'.repeat(40)
+const qualificationCompare = sha => `alexj11324/mikka-cloud/compare/${sha}...${pinnedOperations}?per_page=1`
+const compare = (status, sha, fork, ahead_by, behind_by) => ({ status, base_commit: { sha }, merge_base_commit: { sha: fork }, ahead_by, behind_by })
+const divergence = { [qualificationCompare(offOps)]: compare('diverged', offOps, forkOps, 14, 1) }
+const uploadStart = 'With the provided path, there will be 1 file uploaded', multiFile = uploadStart.replace('1 file', '2 files')
+const uploadGroup = ['##[group]Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', '##[endgroup]']
+const timestamped = lines => lines.map(line => '2026-12-01T10:00:00.0000000Z ' + line).join('\n')
+const latestQualification = (options = {}) => qualificationFixture({ id: 502, artifactId: 602, ...options })
+const listed = (q, patch) => ({ ...q.original, ...patch })
+const running = { status: 'in_progress', conclusion: null }, qualificationOwner = { id: 183887963 }, outsider = { id: 17 }
+const firstAttempt = /\/runs\/502\/attempts\/1$/, checkedArchive = /\/runs\/502\/artifacts\?/, expiredZip = /\/artifacts\/602\/zip$/
+const olderRun = /\/runs\/501\//, artifactInventory = /\/runs\/(501|502)\/artifacts\?/
+const rankRows = Array.from({ length: 100 }, (_, i) => ({ id: 7000 + i, name: `unrelated-${i}`, expired: false }))
+const page = (key, total_count, rows) => ({ total_count, [key]: rows })
+const filteredHistory = rows => (_page, path) => {
+  const query = new URL(path, 'https://api.github.com').searchParams
+  const visible = rows.filter(row => (!query.has('event') || row.event === query.get('event')) &&
+    (!query.has('status') || row.conclusion === query.get('status')))
+  return page('workflow_runs', visible.length, visible)
+}
+const code = reason => reason.startsWith('pipeline_') ? reason : 'pipeline_operations_qualification_' + reason
+
+async function checkQualification(t, latest, { reason, chosen = 502, reads = [], unread = [],
+  qualifications = [latest, qualificationFixture()], ...change } = {}) {
+  const f = await dispatchedStaging(t, { qualifications, ...change })
+  const selection = selectPipeline({ env: f.env, api: f.api })
+  const result = reason ? await assert.rejects(selection, typeof reason === 'string' ? err => selectionDiagnostic(err) === code(reason) : reason) : await selection
+  if (reason) assert.equal(await f.read(), '')
+  else {
+    assert.equal(result.status, 'selected')
+    assert.match(await f.read(), new RegExp(`^MIKKA_OPERATIONS_CI_RUN_ID=${chosen}\nMIKKA_OPERATIONS_CI_RUN_ATTEMPT=1\nMIKKA_OPERATIONS_CI_ARTIFACT_ID=${chosen + 100}$`, 'm'))
+  }
+  for (const pattern of reads) assert.ok(f.calls.some(path => pattern.test(path)), `missing expected read ${pattern}`)
+  for (const pattern of reason ? [olderRun, ...unread] : unread) assert.ok(!f.calls.some(path => pattern.test(path)), `unexpected read ${pattern}`)
+  return { ...f, result }
+}
+
+const stockUploadLog = ({ id, name, digest }) => [uploadStart, 'Beginning upload of artifact content to blob storage', 'Finished uploading artifact content to blob storage!',
+    `SHA256 digest of uploaded artifact zip is ${digest.slice(7)}`, `Artifact ${name}.zip successfully finalized. Artifact ID ${id}`, ''].join('\n')
+
+test('stock staging selects the verified ancestor, not off-lineage or unresolved qualifications', async t => {
+  const off = latestQualification({ privateSource: offOps }), older = qualificationFixture({ privateSource: ancestorOps })
+  const comparisons = { ...divergence, [qualificationCompare(ancestorOps)]: compare('ahead', ancestorOps, ancestorOps, 100, 0) }
+  const f = await checkQualification(t, off, { automatic: true, qualifications: [off, older], comparisons, chosen: 501 })
+  const vars = Object.fromEntries((await f.read()).trim().split('\n').map(line => line.split('=')))
+  assert.equal(vars.MIKKA_CF_OPERATIONS_SHA, pinnedOperations)
+  assert.ok(f.calls.indexOf(qualificationCompare(offOps)) < f.calls.indexOf(qualificationCompare(ancestorOps)))
+  assert.ok(!Object.values(vars).includes(offOps) && !Object.values(vars).includes(ancestorOps))
+  await checkQualification(t, off, { automatic: true, qualifications: [off], comparisons, reason: 'required' })
+  for (const [answer, reason, change = () => {}] of [
+    [compare('ahead', offOps, forkOps, 1, 0), 'ancestry_unproven'], [null, 'ancestry_unproven'],
+    [compare('diverged', offOps, [forkOps], 14, 1), 'ancestry_unproven'],
+    [divergence[qualificationCompare(offOps)], 'upload_unproven', q => { q.log += stockUploadLog({ ...q.artifact, id: 603, digest: 'sha256:' + '2'.repeat(64) }) }],
+  ]) {
+    const q = latestQualification({ privateSource: offOps }); change(q)
+    const held = await checkQualification(t, q, { reason, comparisons: { [qualificationCompare(offOps)]: answer } })
+    if (reason === 'upload_unproven') assert.ok(!held.calls.includes(qualificationCompare(offOps)))
+  }
+})
+
+test('unproven qualification metadata, inventory and archive hold before an older selection', async t => {
+  const expiredCase = edit => q => { q.artifact.expired = true; edit(q) }
+  const peer = (q, kind, name) => { q[kind + 's'] = [q[kind], { ...q[kind], id: q[kind].id + 1, name, expired: false }] }
+  for (const [reason, variants, unread = []] of [
+    ['owner_unproven', [q => { delete q.original.triggering_actor }, ...[null, {}, { id: 'unknown' }, { id: [183887963] }]
+      .map(value => q => { q.original.triggering_actor = value }), q => { q.original.actor = { id: 0 } }]],
+    ['original_archive_unproven', [q => { q.artifacts = [] }, q => { q.artifact.name += '-unrelated' },
+      q => { q.artifacts = [q.artifact, { ...q.artifact, id: 612, expired: true }] }]],
+    ['freshness_unproven', [q => { delete q.artifact.expired }, ...['true', 'false', 0].map(value => q => { q.artifact.expired = value })]],
+    ['pipeline_artifact_run_mismatch', [expiredCase(q => { q.artifact.workflow_run.id = 999 })]],
+    ['inventory_unproven', [expiredCase(q => { q.artifact.id = [602] }),
+      ...[undefined, ' '].map(name => expiredCase(q => peer(q, 'artifact', name))),
+      ...[undefined, ['unrelated']].map(name => q => peer(q, 'job', name)),
+      expiredCase(q => { q.artifactPage = () => page('artifacts', 2, [q.artifact]) }),
+      ...[true, false].map(changed => expiredCase(q => { q.artifactPage = n => n === 1 ?
+        page('artifacts', 101, [q.artifact, ...rankRows.slice(0, 99)]) : page('artifacts', changed ? 100 : 101, [changed ? { id: 7999, name: 'other', expired: false } : rankRows[0]]) }))]],
+    ['job_required', [q => { q.job.run_attempt = 2 }, expiredCase(q => { q.job.steps[1].status = 'pending' })]],
+    ['upload_unproven', [q => { q.log = q.log.replace('Artifact ID 602', 'Artifact ID 6029') }]],
+    ['log_mismatch', [q => { q.log += q.log.split('\n', 1)[0] + '\n' }]],
+    ['pipeline_artifact_digest_mismatch', [q => { q.bytes[4] ^= 1 }]],
+    ['owner_required', [expiredCase(q => { q.attemptRun = listed(q, { triggering_actor: { id: 7 } }) })], [expiredZip]],
+    ['attempt_mismatch', [expiredCase(q => { q.attemptRun = listed(q, { head_sha: offOps }) })], [expiredZip]],
+    ['upload_unproven', [expiredCase(q => { q.log = '' }), expiredCase(q => { q.log = q.log.replace('Artifact ID 602', 'Artifact ID 603') }),
+      expiredCase(q => { q.log = q.log.replace(q.artifact.digest.slice(7), '3'.repeat(64)) })], [expiredZip]],
+    ['log_mismatch', [expiredCase(q => { q.log = q.log.split('\n').slice(1).join('\n') })], [expiredZip]],
+    ['receipt_invalid', [expiredCase(q => { q.log = q.log.replace(`"publicSource":"${source}"`, `"publicSource":"${offOps}"`) }),
+      expiredCase(q => { q.log = q.log.replace('"receipt":', '"extra":') })], [expiredZip]],
+  ]) for (const [i, change] of variants.entries()) await t.test(`${reason} ${i + 1}`, async sub => {
+    const q = latestQualification(); change(q)
+    await checkQualification(sub, q, { reason, unread })
+  })
+  await checkQualification(t, null, { qualifications: [qualificationFixture()], qualificationRunTotal: 2, reason: 'inventory_unproven' })
+})
+
+test('exact upload order, digest and stock single-member count apply even when bytes expire', async t => {
+  const q = latestQualification(), [marker, prep, transfer, finish, digest, final] = q.log.trimEnd().split('\n')
+  for (const [reason, log] of [
+    ['log_mismatch', [uploadGroup[0], marker, uploadGroup[1], prep, transfer, finish, digest, final]],
+    ['log_mismatch', [...uploadGroup, prep, transfer, finish, digest, final, marker]],
+    ['upload_unproven', [...uploadGroup, marker, ...uploadGroup, prep, transfer, finish, digest, final]],
+  ]) await checkQualification(t, { ...q, artifact: { ...q.artifact, expired: true }, log: timestamped(log) }, { reason })
+  for (const expired of [false, true]) for (const [name, reason, log] of [
+    ['after transfer', 'log_mismatch', [transfer, finish, marker, digest, final]], ['digest only', 'upload_unproven', [marker, digest, final]],
+    ['retrograde start', 'upload_unproven', [transfer, marker, prep, finish, digest, final]],
+    ['transfer without a count', null, [marker, transfer, finish, digest, final]],
+    ...(expired ? [['explicit single file', null, [marker, prep, transfer, finish, digest, final]],
+      ['explicit multiple files', 'upload_unproven', [marker, multiFile, transfer, finish, digest, final]],
+      ['conflicting counts', 'upload_unproven', [marker, prep, multiFile, transfer, finish, digest, final]]] : []),
+  ]) await t.test(`${expired ? 'expired' : 'active'}: ${name}`, sub => checkQualification(sub,
+    { ...q, artifact: { ...q.artifact, expired }, log: timestamped(log) },
+    { reason, chosen: expired ? 501 : 502, reads: !expired && !reason ? [expiredZip] : [], unread: expired || reason ? [expiredZip] : [] }))
+  const wrongDigest = 'sha256:' + '2'.repeat(64), log = stockUploadLog({ ...q.artifact, id: 699, name: 'unrelated-output' })
+  await checkQualification(t, q, { qualifications: [{ ...q, log: log + q.log }] })
+  await checkQualification(t, { ...q, log: marker + '\n' + log + stockUploadLog({ ...q.artifact, digest: wrongDigest }) }, { reason: 'upload_unproven' })
+  const duplicate = { ...q, log: q.log + stockUploadLog({ ...q.artifact, id: 603, digest: wrongDigest }) }
+  const held = await checkQualification(t, duplicate, { reason: 'upload_unproven', comparisons: divergence })
+  assert.ok(!held.calls.includes(qualificationCompare(offOps)))
+  await checkQualification(t, { ...q, log: q.log + stockUploadLog({ ...q.artifact, name: 'unrelated-output' }) }, { reason: 'upload_unproven' })
+})
+
+test('known non-owner, retained expiry and named unrelated upload records preserve normal choices', async t => {
+  const outsiderRun = qualificationFixture({ id: 503, artifactId: 603 }), expired = latestQualification()
+  outsiderRun.original.actor = outsiderRun.original.triggering_actor = outsider
+  expired.artifact.expired = true
+  const [marker, ...transfer] = expired.log.trimEnd().split('\n')
+  expired.log = timestamped([marker, ...uploadGroup, ...transfer])
+  await checkQualification(t, expired, { qualifications: [outsiderRun, expired, qualificationFixture()], chosen: 501,
+    reads: [firstAttempt, /\/jobs\/5502\/logs$/], unread: [/\/runs\/503\/attempts\//, expiredZip] })
+  const q = latestQualification({ privateSource: offOps })
+  q.artifacts = [q.artifact, { ...q.artifact, id: 603, name: 'unrelated archive' }]
+  q.jobs = [q.job, { ...q.job, id: 5503, name: 'unrelated job (Linux)' }]
+  const f = await checkQualification(t, q, { automatic: true, qualifications: [q],
+    comparisons: { [qualificationCompare(offOps)]: compare('ahead', offOps, offOps, 3, 0) } })
+  assert.ok(f.calls.includes(qualificationCompare(offOps)))
+})
+
+test('complete pages and immutable run rank select the original, never mutable rerun provenance', async t => {
+  const older = qualificationFixture({ id: 901, artifactId: 601, runNumber: 20 }), q = latestQualification({ runNumber: 200 })
+  const padding = rankRows.slice(0, 99).map((row, i) => ({ ...older.original, id: row.id, run_number: 21 + i, actor: outsider, triggering_actor: outsider }))
+  const both = { automatic: true, qualifications: [older, q], unread: [/\/runs\/901\/artifacts\?/] }
+  await checkQualification(t, q, { ...both, qualificationHistoryPage: n => page('workflow_runs', 101, n === 1 ? [older.original, ...padding] : [q.original]) })
+  older.listed = listed(older, { run_attempt: 9, updated_at: '2030-05-12T12:34:56Z' })
+  q.listed = listed(q, { run_attempt: 2, triggering_actor: outsider, updated_at: '2026-12-05T12:34:56Z' })
+  const rerun = { ...q.artifact, id: 603, name: 'cloud-services-ci-receipt-502-2' }
+  q.artifacts = [rerun, q.artifact]
+  await checkQualification(t, q, { ...both, reads: [firstAttempt], unread: [/runs\/(901\/attempts\/9|502\/attempts\/2)|artifacts\/603\/zip/] })
+  q.artifacts = [rerun]
+  await checkQualification(t, q, { qualifications: [older, q], unread: both.unread, reason: 'original_archive_unproven' })
+  for (const rank of [undefined, 502, '501', 'exact-conflict']) {
+    const first = qualificationFixture(), newest = latestQualification()
+    if (rank === undefined) delete first.original.run_number
+    else if (rank === 'exact-conflict') newest.attemptRun = listed(newest, { run_number: 505 })
+    else first.original.run_number = rank
+    await checkQualification(t, newest, { qualifications: [first, newest], unread: [artifactInventory],
+      reason: rank === 'exact-conflict' ? 'attempt_mismatch' : 'rank_unproven' })
+  }
+  const p = latestQualification()
+  p.artifactPage = n => page('artifacts', 101, n === 1 ? rankRows : [p.artifact])
+  await checkQualification(t, p, { reads: [/\/runs\/502\/artifacts\?.*page=2$/], unread: [olderRun] })
+})
+
+test('dispatch selection follows the exact first-attempt outcome even after reruns', async t => {
+  const q = latestQualification(), older = qualificationFixture(), reads = [firstAttempt], unread = [/\/runs\/502\/attempts\/2/]
+  for (const state of [{ conclusion: 'failure' }, { conclusion: 'cancelled' }, running]) {
+    q.listed = listed(q, { run_attempt: 2, ...state })
+    await checkQualification(t, q, { qualifications: [older, q], qualificationHistoryPage: filteredHistory([older.original, q.listed]), reads, unread })
+  }
+  const push = listed(older, { event: 'push' })
+  q.listed = listed(q, { run_attempt: 2, conclusion: 'failure' })
+  const filter = { qualifications: [q], qualificationHistoryPage: filteredHistory([push, q.listed]) }
+  await checkQualification(t, q, { ...filter, reads, unread: [olderRun, ...unread] })
+  q.attemptRun = listed(q, { event: 'push' })
+  await checkQualification(t, q, { ...filter, reason: 'pipeline_run_event_mismatch', unread: [checkedArchive] })
+  delete q.attemptRun; q.listed = listed(q, running)
+  await checkQualification(t, q)
+  for (const [conclusion, rerun] of [['failure', true], ['cancelled', true], ['startup_failure', false], ['startup_failure', true]]) {
+    const later = latestQualification(); later.original.conclusion = conclusion
+    if (rerun) later.listed = listed(later, { run_attempt: 2, conclusion: 'success' })
+    await checkQualification(t, later, { chosen: 501, reads, unread: [...unread, checkedArchive, /\/runs\/502\/attempts\/1\/jobs\?/] })
+  }
+})
+
+test('original attempt conflicts, malformed outcomes and invalid main refs hold', async t => {
+  const q = latestQualification(), path = q.original.path, unread = [checkedArchive]
+  const onMain = { ...q, attemptRun: listed(q, { path: path + '@main' }) }
+  await checkQualification(t, onMain, { qualifications: [onMain] })
+  for (const [reason, fixture] of [
+    ...['@refs/tags/main', '@other', false].map(suffix => ['pipeline_run_workflow_mismatch', { attemptRun: listed(q, { path: suffix ? path + suffix : '.github/workflows/other.yml@main' }) }]),
+    ['pipeline_run_branch_required', { attemptRun: listed(q, { path: path + '@main', head_branch: 'other' }) }],
+    ['attempt_unproven', { attemptRun: null }], ['original_unsettled', { original: listed(q, running) }],
+    ['original_outcome_unproven', { original: listed(q, { ...running, conclusion: 'success' }) }],
+    ['original_outcome_unproven', { original: listed(q, { conclusion: 'unknown-outcome' }) }],
+    ['attempt_mismatch', { attemptRun: listed(q, { head_sha: offOps, conclusion: 'failure' }) }],
+    ...[['success', 'failure'], ['failure', 'success'], ['cancelled', 'timed_out']].map(([a, b]) =>
+      ['original_outcome_unproven', { listed: listed(q, { conclusion: a }), attemptRun: listed(q, { conclusion: b }) }]),
+    ...[[qualificationOwner, outsider, 'mixed'], [outsider, qualificationOwner, 'mixed'], [qualificationOwner, outsider, 'owner'], [qualificationOwner, outsider, 'rerun']].map(([actor, triggering_actor, kind]) =>
+      [/qualification_owner_(?:required|unproven)/, { listed: listed(q, { actor, triggering_actor, run_attempt: kind === 'rerun' ? 2 : 1 }),
+        attemptRun: kind === 'owner' ? q.original : listed(q, { actor, triggering_actor }) }]),
+  ]) await checkQualification(t, { ...q, ...fixture }, { reason, unread, reads: [firstAttempt] })
+})
+
+test('manual staging keeps the explicit build and pin without a same-commit comparison', async t => {
+  const f = await checkQualification(t, null, { qualifications: [qualificationFixture()], chosen: 501,
+    env: { INPUT_RELEASE_RUN: '101', INPUT_CLOUD_SOURCE: pinnedOperations }, unread: [/mikka-cloud\/compare\//] })
+  assert.equal(f.result.releaseRun, '101')
+  assert.equal(f.result.operations, pinnedOperations)
 })
 
 test('a dispatched pipeline-stage takes the newest build of the commit: a trusted rebuild, else the push build', async t => {
@@ -583,7 +797,7 @@ async function automaticPromotion(t, change = {}) {
   const current = { ...run(), id: 201, run_attempt: 1, path: '.github/workflows/cloudflare-app-deploy.yml', event: 'workflow_run' }
   const bot = { id: 118344674, login: 'github-merge-queue[bot]' }
   const earlier = { ...current, id: 199, actor: bot, triggering_actor: bot }
-  const qualified = { ...run(), id: 501, run_attempt: 1, path: '.github/workflows/cloud-services-ci.yml', event: 'workflow_dispatch' }
+  const readQualification = qualificationRequests([qualificationFixture()])
   function packet(origin, id, prefix, files) {
     const bytes = execFileSync('python3', ['-c',
       'import io,json,sys,zipfile\nb=io.BytesIO()\nwith zipfile.ZipFile(b,"w") as z:\n for name,value in json.loads(sys.argv[1]).items(): z.writestr(name,json.dumps(value))\nsys.stdout.buffer.write(b.getvalue())', JSON.stringify(files)])
@@ -594,7 +808,6 @@ async function automaticPromotion(t, change = {}) {
   const release = packet(producer, 301, 'release-manifest', { 'release-manifest.json': manifest })
   const stage = packet(current, 401, 'deploy-pipeline', { 'release-manifest.json': manifest,
     'pipeline-summary.json': { status: 'passed', target: 'staging' } })
-  const qualification = packet(qualified, 601, 'cloud-services-ci-receipt', { 'receipt.json': {} })
   // The operations commit the staging switch read: automatic production is on.
   const policy = 'policy' in change ? change.policy : { version: 1, autoProduction: true, mobileProduction: false,
     promoters: [{ id: 183887963, login: 'alexj11324', note: 'owner' }, { id: 158243242, login: 'devin-ai-integration[bot]', note: 'Devin' }],
@@ -607,7 +820,7 @@ async function automaticPromotion(t, change = {}) {
     state.calls.push(path)
     if (path.endsWith(`/runs/101/attempts/${producer.run_attempt}`)) return producer
     if (path.endsWith('/runs/201/attempts/1')) return current
-    for (const [id, value] of [[101, release], [201, stage], [501, qualification]]) {
+    for (const [id, value] of [[101, release], [201, stage]]) {
       if (path.includes(`/runs/${id}/artifacts?`)) return { total_count: 1, artifacts: [value.artifact] }
       if (path.endsWith(`/artifacts/${value.artifact.id}/zip`)) return value.bytes
     }
@@ -622,7 +835,8 @@ async function automaticPromotion(t, change = {}) {
       const jobs = [{ name: 'pipeline', status: 'completed', conclusion: 'success' }, ...(change.production ? [change.production] : [])]
       return { total_count: jobs.length, jobs }
     }
-    if (path.includes('workflows/cloud-services-ci.yml/runs?')) return { total_count: 1, workflow_runs: [qualified] }
+    const qualified = readQualification(path)
+    if (qualified !== undefined) return qualified
     if (path.endsWith(`/contents/packages/protocol/src/device.ts?ref=${source}`))
       return { encoding: 'base64', content: Buffer.from("// export const MIN_DAEMON_VERSION = '9.9.9'\nimport { MIN_DAEMON_VERSION as minDaemonVersion } from './version-constants.mjs'\nexport const MIN_DAEMON_VERSION = minDaemonVersion\n").toString('base64') }
     if (path.endsWith(`/contents/packages/protocol/src/version-constants.mjs?ref=${source}`))
@@ -1113,6 +1327,60 @@ function zipped(files) {
     'import io,json,sys,zipfile\nb=io.BytesIO()\nwith zipfile.ZipFile(b,"w") as z:\n for name,value in json.loads(sys.argv[1]).items(): z.writestr(name,json.dumps(value))\nsys.stdout.buffer.write(b.getvalue())', JSON.stringify(files)])
 }
 
+function qualificationFixture({ id = 501, artifactId = 601, privateSource = 'f'.repeat(40), runNumber = id } = {}) {
+  const original = { ...run(), id, run_number: runNumber, run_attempt: 1, path: '.github/workflows/cloud-services-ci.yml', event: 'workflow_dispatch' }
+  const context = { provider: 'github-actions', repository: repo.full_name, publicSource: original.head_sha, privateSource,
+    branch: 'main', ref: 'refs/heads/main', workflowRef: `${repo.full_name}/${original.path}@refs/heads/main`,
+    workflowSha: original.head_sha, runId: String(id), runAttempt: '1', actorId: '183887963', buildId: `${id}-1` }
+  const qualifiedArtifact = { privateSource, modelSource: 'e'.repeat(40), publicSource: context.publicSource,
+    runId: context.runId, runAttempt: context.runAttempt, localImageId: 'sha256:' + 'f'.repeat(64),
+    workerDigest: '1'.repeat(64), githubWebhookDigest: '3'.repeat(64), manifestSha256: '2'.repeat(64) }
+  const stages = [
+    'platform', 'github-source-download', 'submodule', 'install-private', 'install-public', 'browser-install', 'browser-platform',
+    'ops-python', 'ops-contracts', 'typecheck-core', 'typecheck-models', 'typecheck-ui', 'postgres17-core-models-and-eve', 'vercel-build',
+    'vercel-startup', 'browser-capture', 'node-build', 'artifact-check', 'worker-dry-run', 'docker-build', 'image-postgres-runtime',
+    'current-public-postgres17',
+  ].map(name => ({ name, exit: 0 }))
+  const { privateSource: pinnedSource, ...publicContext } = context
+  const receipt = { version: 1, context: { ...publicContext, sha: pinnedSource }, qualifiedArtifact, stages,
+    publicMainCompatibilitySha: 'c'.repeat(40), artifactSha256: 'd'.repeat(64),
+    databaseIntegration: 'isolated-postgresql-17-core-models-and-eve', imageRuntimeExecutor: 'image-files-node24', publication: 'none' }
+  const registryDigest = 'sha256:' + '1'.repeat(64)
+  const reference = 'registry.cloudflare.com/d8f6630c7869111a5139bc5ed4d24ace/mikka-cloud-services@' + registryDigest
+  const packet = { version: 1, publication: 'registry-only', context, receipt,
+    cloudArtifact: { ...qualifiedArtifact, image: reference, reference, registryDigest } }
+  const bytes = zipped({ 'receipt.json': packet })
+  const artifact = { id: artifactId, name: `cloud-services-ci-receipt-${id}-1`, expired: false, size_in_bytes: bytes.length,
+    digest: 'sha256:' + createHash('sha256').update(bytes).digest('hex'), workflow_run: {
+      id, head_sha: source, head_branch: 'main', repository_id: repo.id, head_repository_id: repo.id } }
+  const job = { id: id + 5000, run_id: id, run_attempt: 1, name: 'qualify', head_sha: source, status: 'completed', conclusion: 'success',
+    steps: ['Qualify the pinned Cloud Services source', 'Verify the Cloud Services qualification',
+      'Publish the qualified Cloud Services artifact', 'Upload the qualification receipt'].map(name => ({ name, status: 'completed', conclusion: 'success' })) }
+  const log = `MIKKA_GITHUB_CLOUD_CI_RECEIPT=${JSON.stringify(packet)}\n` + stockUploadLog(artifact)
+  return { original, artifact, bytes, job, log }
+}
+
+function qualificationRequests(evidence, comparisons = {}, reportedRuns = evidence.length, historyPage) {
+  return path => {
+    if (path.includes('workflows/cloud-services-ci.yml/runs?')) return historyPage
+      ? historyPage(Number(/(?:\?|&)page=(\d+)$/.exec(path)?.[1]), path)
+      : { total_count: reportedRuns, workflow_runs: evidence.map(value => value.listed ?? value.original) }
+    for (const { original, attemptRun = original, artifact, artifacts = [artifact],
+      artifactPage, bytes, job, jobs = [job], log } of evidence) {
+      const attempt = `/runs/${original.id}/attempts/${original.run_attempt}`
+      if (path.endsWith(attempt)) return attemptRun
+      if (path.includes(attempt + '/jobs?')) return { total_count: jobs.length, jobs }
+      if (path.includes(`/runs/${original.id}/artifacts?`)) {
+        if (artifactPage) return artifactPage(Number(/(?:\?|&)page=(\d+)$/.exec(path)?.[1]))
+        return { total_count: artifacts.length, artifacts }
+      }
+      if (path.endsWith(`/artifacts/${artifact.id}/zip`)) return bytes
+      if (path.endsWith(`/jobs/${job.id}/logs`)) return Buffer.from(log)
+    }
+    return comparisons[path]
+  }
+}
+
 // A paused production: the owner dispatches pipeline-promote naming staging run 199 and its commit.
 async function manualPromotion(t, change = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-manual-promotion-'))
@@ -1138,7 +1406,7 @@ async function manualPromotion(t, change = {}) {
   const policyBytes = Buffer.from(typeof policy === 'string' ? policy : JSON.stringify(policy))
   const policyRecord = { type: 'file', path: 'docs/operations/releases/deploy-pipeline.json', encoding: 'base64', size: policyBytes.length,
     content: policyBytes.toString('base64'), sha: createHash('sha1').update('blob ' + policyBytes.length + '\0').update(policyBytes).digest('hex') }
-  const qualified = { ...run(), id: 501, run_attempt: 1, path: '.github/workflows/cloud-services-ci.yml', event: 'workflow_dispatch' }
+  const readQualification = qualificationRequests([qualificationFixture()])
   const packet = (origin, id, prefix, files, sha = source) => {
     const bytes = zipped(files)
     return { bytes, artifact: { id, name: `${prefix}-${origin.id}-${origin.run_attempt}`, expired: false, size_in_bytes: bytes.length,
@@ -1150,8 +1418,7 @@ async function manualPromotion(t, change = {}) {
     origin: { source, runId: '101', runAttempt: '2', artifactId: '301', event: 'push', archiveSha256: 'e'.repeat(64) }, ...change.summary }
   const packets = { 101: packet(run(), 301, 'release-manifest', { 'release-manifest.json': manifest }),
     199: packet(stageRun, 401, 'deploy-pipeline', { 'release-manifest.json': change.stagedManifest ?? manifest, 'pipeline-summary.json': summary },
-      stageRun.head_sha),
-    501: packet(qualified, 601, 'cloud-services-ci-receipt', { 'receipt.json': {} }) }
+      stageRun.head_sha) }
   // The serving production baseline: an earlier automatic promotion of an older commit.
   const older = 'c'.repeat(40)
   const oldRelease = { ...run(), id: 90, run_attempt: 1, head_sha: older }
@@ -1210,7 +1477,8 @@ async function manualPromotion(t, change = {}) {
       conclusion: 'success', steps: [{ ...execution(), name: 'Promote and verify the staged service manifest', conclusion: 'success' }] }] }
     if (path.endsWith('/jobs/7150/logs')) return Buffer.from('Artifact deploy-production-150-1.zip successfully finalized.\nArtifact ID 450\n')
     if (path.endsWith(`/compare/${older}...${source}`)) return { status: change.compare ?? 'ahead' }
-    if (path.includes('workflows/cloud-services-ci.yml/runs?')) return { total_count: 1, workflow_runs: [qualified] }
+    const qualified = readQualification(path)
+    if (qualified !== undefined) return qualified
     assert.fail('Unexpected manual promotion request: ' + path)
   }
   return { env, api, calls, read: () => readFile(env.GITHUB_ENV, 'utf8'), npmLatest: async () => ('npmLatest' in change ? change.npmLatest : '0.0.500') }
@@ -1728,7 +1996,7 @@ async function productionRecovery(t, change = {}) {
   const policyBytes = Buffer.from(JSON.stringify(policy))
   const policyRecord = { type: 'file', path: 'docs/operations/releases/deploy-pipeline.json', encoding: 'base64', size: policyBytes.length,
     content: policyBytes.toString('base64'), sha: createHash('sha1').update('blob ' + policyBytes.length + '\0').update(policyBytes).digest('hex') }
-  const qualified = { ...run(), id: 501, run_attempt: 1, path: '.github/workflows/cloud-services-ci.yml', event: 'workflow_dispatch' }
+  const readQualification = qualificationRequests([qualificationFixture()])
   const packet = (origin, id, prefix, files, sha = source) => {
     const bytes = zipped(files)
     return { bytes, artifact: { id, name: `${prefix}-${origin.id}-${origin.run_attempt}`, expired: false, size_in_bytes: bytes.length,
@@ -1753,7 +2021,6 @@ async function productionRecovery(t, change = {}) {
     101: packet(run(), 301, 'release-manifest', { 'release-manifest.json': manifestFixture() }),
     90: packet(oldRelease, 290, 'release-manifest', { 'release-manifest.json': manifestFixture(older) }, older),
     160: packet(failed, 460, 'deploy-production', { 'release-manifest.json': manifestFixture(), 'pipeline-summary.json': summary }, 'e'.repeat(40)),
-    501: packet(qualified, 601, 'cloud-services-ci-receipt', { 'receipt.json': {} }),
   }
   // A later production writer (an automatic promotion that passed) makes run 160 no longer the one to recover.
   const later = { ...run(), id: 170, run_attempt: 1, path: deploy, event: 'workflow_dispatch', head_sha: 'e'.repeat(40), actor: owner, triggering_actor: owner }
@@ -1783,7 +2050,8 @@ async function productionRecovery(t, change = {}) {
       const runs = [current, ...(change.later ? [later] : []), failed]
       return { total_count: runs.length, workflow_runs: runs }
     }
-    if (path.includes('workflows/cloud-services-ci.yml/runs?')) return { total_count: 1, workflow_runs: [qualified] }
+    const qualified = readQualification(path)
+    if (qualified !== undefined) return qualified
     assert.fail('Unexpected production recovery request: ' + path)
   }
   return { env, api, calls, summary, read: () => readFile(env.GITHUB_ENV, 'utf8') }
