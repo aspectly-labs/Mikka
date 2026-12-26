@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { publishLiveTargets } from './publish'
+import { liveIdKey, publishLiveTargets } from './publish'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import type { LiveScope } from './scope'
 
@@ -21,6 +21,6 @@ export async function pullRequestStatusTargets(database: Database, workspaceData
 /** A GitHub webhook committed a delivered PR's state. Sent after COMMIT; a failed write sends nothing. */
 export async function pullRequestStatusChanged(executor: object, issueIds: readonly string[]) {
   if (!issueIds.length) return
-  return publishLiveTargets(executor, `pull_request_status:${[...new Set(issueIds)].sort().join(',')}`,
+  return publishLiveTargets(executor, `pull_request_status:${liveIdKey(issueIds)}`,
     (database, workspace) => pullRequestStatusTargets(database, workspace, issueIds))
 }

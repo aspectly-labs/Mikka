@@ -53,7 +53,7 @@ export type WorkspaceControl = {
 }
 
 /** No acquire command was sent and the waiting child has closed. */
-export class WorkspaceWaitCancelled extends CodedError {
+export class WorkspaceWaitCancelledError extends CodedError {
   constructor(cause: unknown) {
     super('terminal_control_unavailable', { detail: 'wait_cancelled', cause })
   }
@@ -63,7 +63,7 @@ export class WorkspaceWaitCancelled extends CodedError {
 export async function acquireCloudWorkspaceControl(input: {
   runId: string; deviceId: string; signal: AbortSignal; onLost: () => void
 }, root = CLOUD_WORKSPACE_CONTROL_ROOT): Promise<WorkspaceControl> {
-  if (input.signal.aborted) throw new WorkspaceWaitCancelled(input.signal.reason)
+  if (input.signal.aborted) throw new WorkspaceWaitCancelledError(input.signal.reason)
   const child = spawn('python3', ['-I', '-u', '-c', HOLD, root, input.runId, input.deviceId], {
     env: { ...buildChildEnv(), NODE_ENV: process.env.NODE_ENV ?? 'production' }, stdio: ['pipe', 'pipe', 'ignore'],
   })
@@ -108,7 +108,7 @@ export async function acquireCloudWorkspaceControl(input: {
       input.signal.removeEventListener('abort', abort)
       finished(!failure && releasing && code === 0 && output === 'released\n')
       if (!committed && cancelled && !failure && signal === 'SIGTERM' && (!output || output === 'locked\n'))
-        reject(new WorkspaceWaitCancelled(input.signal.reason))
+        reject(new WorkspaceWaitCancelledError(input.signal.reason))
       else if (!acquired) fail(failure)
       else if (!releasing) input.onLost()
     })

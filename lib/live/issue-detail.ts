@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { publishLiveTargets } from './publish'
+import { liveIdKey, publishLiveTargets } from './publish'
 import { readIssueMetadata } from '../issue-metadata'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import type { LiveScope } from './scope'
@@ -46,4 +46,4 @@ export async function issueRelationTargets(database: Database, workspaceDatabase
 export const issueMembersChanged = (executor: object, issueId: string) => publishLiveTargets(executor, `issue-detail:members:${issueId}`, (database, workspace) => issueMemberTargets(database, workspace, issueId))
 /** These tasks' relations, title, status, priority or deletion changed. Pass a
  * task an edit disconnected too: after COMMIT its metadata no longer names it. */
-export const issueRelationsChanged = (executor: object, issueIds: readonly string[]) => publishLiveTargets(executor, `issue-detail:relations:${[...new Set(issueIds)].sort().join(',')}`, (database, workspace) => issueRelationTargets(database, workspace, issueIds))
+export const issueRelationsChanged = (executor: object, issueIds: readonly string[]) => publishLiveTargets(executor, `issue-detail:relations:${liveIdKey(issueIds)}`, (database, workspace) => issueRelationTargets(database, workspace, issueIds))

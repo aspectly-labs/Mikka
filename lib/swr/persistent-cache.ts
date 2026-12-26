@@ -9,12 +9,10 @@ export async function clearPersistentReadCaches() {
   }
   if (typeof indexedDB === 'undefined') return
   try {
-    await new Promise<void>((resolve, reject) => {
+    await new Promise<void>(resolve => {
       const request = indexedDB.deleteDatabase(name)
-      request.onsuccess = () => resolve()
-      request.onerror = () => reject(request.error)
       // A suspended tab can hold a connection. Deletion remains queued until it closes.
-      request.onblocked = () => resolve()
+      request.onsuccess = request.onerror = request.onblocked = () => resolve()
     })
   } catch { /* Browser storage can be unavailable. */ }
 }
