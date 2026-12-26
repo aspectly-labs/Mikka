@@ -185,9 +185,8 @@ export const slackUserId = (value: unknown) => typeof value === 'string' && /^[U
  */
 export function safeReturnPath(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 512 || !value.startsWith('/') || value.startsWith('//') || value.includes('\\') || [...value].some(char => char.charCodeAt(0) < 0x20)) return null
-  let url: URL
-  try { url = new URL(value, 'https://mikka.invalid') } catch { return null }
-  if (url.origin !== 'https://mikka.invalid' || /^\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?api(?:\/|$)/.test(url.pathname)) return null
+  const url = URL.parse(value, 'https://mikka.invalid')
+  if (url?.origin !== 'https://mikka.invalid' || /^\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?api(?:\/|$)/.test(url.pathname)) return null
   return `${url.pathname}${url.search}`
 }
 

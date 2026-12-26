@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 477,
+  "count": 476,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -278,7 +278,6 @@
     "export::lib/settings-navigation.ts::takeShellSearchRequest",
     "export::lib/settings-sections.ts::TEAM_ONLY_SECTIONS",
     "export::lib/setup-checklist.ts::readSetupChecklist",
-    "export::lib/ssh.ts::firstLine",
     "export::lib/stream-markdown.ts::STREAM_TAIL_HANDLERS",
     "export::lib/subagent-card.ts::agentName",
     "export::lib/subscription-quota.ts::quotaResetsAt",
