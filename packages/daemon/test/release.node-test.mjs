@@ -17,7 +17,7 @@ test('run versions are unique, retry-stable and newer than the initial 0.0.1', (
   for (const input of [undefined, '0', '-1', '1.1', '01', 'NaN', '9007199254740991']) assert.throws(() => releaseVersion(input))
 })
 
-test('automatic releases go to next only; a promotion advances latest and never downgrades it', async () => {
+test('staging publishes to next and promotion advances latest without downgrading it', async () => {
   assert.deepEqual(await releasePlan({ ...options, fetchRegistry: registry({ next: { version: '0.0.3' }, latest: { version: '0.0.1' } }) }), { published: false, tag: 'next' })
   assert.deepEqual(await releasePlan({ ...options, fetchRegistry: registry({ next: { version: '0.0.9' } }) }), { published: false, tag: 'build-0.0.4' })
   assert.deepEqual(await releasePlan({ ...options, fetchRegistry: registry({}) }), { published: false, tag: 'next' })
@@ -68,7 +68,7 @@ test('CI stamps the runtime manifest and exports the same version and tag', asyn
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
   const { execFileSync } = await import('node:child_process')
-  // Each case names its channel; undefined is an automatic push with no channel set.
+  // Each case names its channel; undefined exercises the local CLI default.
   for (const [channel, tag] of [[undefined, 'next'], ['next', 'next'], ['latest', 'latest']]) {
     const temporary = await mkdtemp(join(tmpdir(), 'mikka-release-test-'))
     try {

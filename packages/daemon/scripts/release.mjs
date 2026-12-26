@@ -7,8 +7,7 @@ export function releaseVersion(runNumber) {
   return `0.0.${Number(runNumber) + 1}`
 }
 
-/** An automatic main push publishes to the `next` dist-tag only; installed daemons follow `latest`, which
- * moves only when a promoter dispatches publish-daemon.yml for a staged build (scripts/release/daemon-promotion.mjs). */
+// The dispatch policy in scripts/release/daemon-promotion.mjs checks both channels.
 export const releaseChannel = value => value === 'latest' ? 'latest' : 'next'
 
 export async function releasePlan({ packageName, version, sha, channel = 'next', fetchRegistry = fetch }) {
@@ -30,7 +29,7 @@ export async function releasePlan({ packageName, version, sha, channel = 'next',
   // shortcut: automated releases use 0.0.N; choose a new version line before changing that scheme.
   if (current && !/^0\.0\.(0|[1-9]\d*)$/.test(current.version)) throw new Error(`Unexpected npm ${channel} version; review automatic version scheme`)
   const newer = current && Number(current.version.split('.')[2]) > Number(version.split('.')[2])
-  // A promotion never moves latest backwards; an older automatic build keeps its own tag.
+  // A promotion never moves latest backwards; an older next build keeps its own tag.
   if (newer && channel === 'latest') throw new Error('npm latest is newer than this promotion; refusing to downgrade')
   return { published: false, tag: newer ? `build-${version}` : channel }
 }

@@ -493,14 +493,17 @@ cannot be released. Desktop never starts by itself from a deployment dispatch
 
 The retained iOS publishing procedure is under [Archived mobile OTA](#archived-mobile-ota).
 
-npm daemon (`publish-daemon.yml`): a main push publishes to the `next` dist-tag
-only. A promoter dispatch with `staged_run` publishes current main to `latest`
-only if that run is a successful push run of this workflow that published, is in
-main's history, and no daemon input path changed since
-(`scripts/release/daemon-promotion.mjs`), and the dispatcher and re-run actor
-are promoters on the private `main` list (read with the read-only token, which
-must equal the public copy); the package checks run again, and `latest` never
-moves backwards. **`latest` must move before production:** a production
+A merge to `main` never publishes the npm daemon. A promoter dispatches
+`publish-daemon.yml` on `main` with `channel=next` and an empty `staged_run`.
+For `channel=latest`, supply that successful run ID in `staged_run`.
+Both dispatches check the dispatcher and rerun actor against the private
+promoter list and require it to match the public copy. Promotion requires
+an actual `next` publication on main's history with unchanged package inputs
+(`scripts/release/daemon-promotion.mjs`). A skipped publish, a build tag or
+an old push run cannot qualify. Package checks run again before moving
+`latest` forward.
+
+**`latest` must move before production:** a production
 candidate whose `MIN_DAEMON_VERSION` (`packages/protocol/src/device.ts`) is above
 npm `latest` would refuse every installed daemon, so `pipeline-promote` refuses
 it (`pipeline_daemon_latest_behind`); promote the daemon to `latest` first. This applies to every promotion, automatic

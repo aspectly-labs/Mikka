@@ -122,12 +122,11 @@ No global `tsx` or separate `@mikka/protocol` package is needed. The MCP
 connection-check client and its JavaScript dependencies are also bundled;
 the build appends their complete upstream licenses to `THIRD_PARTY_NOTICES.md`.
 SDKs that need native binaries or runtime assets remain external dependencies.
-A push to `main`
-that changes the daemon, the protocol, shared config, the lockfile or the
-release scripts publishes through `.github/workflows/publish-daemon.yml` after
-daemon checks and the installed-package runtime test pass. The workflow uses npm
-trusted publishing and provenance; its npm trust configuration must authorize
-this exact repository and workflow filename.
+A promoter starts [.github/workflows/publish-daemon.yml](../../.github/workflows/publish-daemon.yml)
+on `main` with `channel=next`. To release to installed daemons, dispatch
+`channel=latest` with the successful `next` run ID in `staged_run`.
+Both channels require daemon checks and the installed-package runtime test.
+npm trusted publishing and provenance rely on the exact repository and workflow filename.
 
 CI stamps `0.0.<workflow run number + 1>` into the source manifest before the
 build, so the npm package and runtime report the same version. Source commits
@@ -140,9 +139,8 @@ serves 404 while the published version becomes available, CI checks up to 31
 times with 10-second waits. Exhausting that wait reports registry verification
 as incomplete; it does not claim that npm rejected publication.
 Releases queue without cancellation (up to GitHub's 100 pending-run limit).
-An older run can publish under its own `build-<version>` tag, preserving the
-newer `latest` version. Manual dispatch remains available on `main` and gets
-a new run version. Running local tests or builds does not publish anything.
+An older `next` run can publish under `build-<version>` but cannot qualify for
+promotion. Merging, building and testing leave npm unchanged.
 
 `test:package` installs the actual tarball into a new directory with public
 registry dependencies, without workspace symlinks or install scripts. Plain
