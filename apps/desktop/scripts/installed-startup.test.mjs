@@ -63,15 +63,15 @@ test('sign-in, registration and logout stay on the native bridge', { skip: needs
     signIn: t.mock.fn(async () => {}),
     signOut: t.mock.fn(async () => {}),
   }
-  const { api, registerFromDesktop, onDesktopSessionChanged } = await installedClient(t, host)
+  const { api, browserSignIn, onSessionChanged } = await installedClient(t, host)
   const listener = t.mock.fn()
-  const stop = onDesktopSessionChanged(listener)
+  const stop = onSessionChanged(listener)
   assert.deepEqual(host.onSessionChanged.mock.calls[0].arguments, [listener])
   stop()
   assert.equal(unsubscribe.mock.callCount(), 1)
   assert.equal(await api.authenticate('owner@example.test', 'fixture'), owner)
   assert.deepEqual(host.signInEmail.mock.calls[0].arguments, [{ email: 'owner@example.test', password: 'fixture' }])
-  await registerFromDesktop(true)
+  await browserSignIn('sign-up', true)
   assert.deepEqual(host.signIn.mock.calls[0].arguments, [{ mode: 'sign-up', next: '/', addAccount: true }])
   await api.signOut()
   assert.equal(host.signOut.mock.callCount(), 1)

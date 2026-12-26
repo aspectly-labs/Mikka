@@ -8,7 +8,7 @@ export { needsOfficialUi, officialUi }
 let client
 async function loadClient() {
   const { code } = await compileApplication(`
-    export { api, onDesktopSessionChanged, registerFromDesktop, watchWorkspace } from ${JSON.stringify(join(officialUi.dir, 'packages/client/src/index.ts'))}
+    export { api, onSessionChanged, browserSignIn, watchWorkspace } from ${JSON.stringify(join(officialUi.dir, 'packages/client/src/index.ts'))}
     export { createSessionClient } from ${JSON.stringify(join(officialUi.dir, 'apps/web/src/session.ts'))}
   `, 'desktop', [], officialUi)
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`)
