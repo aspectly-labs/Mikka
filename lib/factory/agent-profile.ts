@@ -101,11 +101,10 @@ export async function agentProfileDispatchAvailability(pool: Pool, scope: Dispat
   validateProfileScope(scope)
   const member = await acquireProfileMembership(scope)
   try {
-    const rows = await readProfileRows(pool, scope)
-    const explicit = request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID ? rows.find(row => row.id === request.profileId) : undefined
-    if (request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID && !explicit) return { available: false, reason: 'agentProfileNotFound' }
-    if (explicit && !explicit.definition.enabled) return { available: false, reason: 'agentProfileDisabled' }
-    if (explicit) {
+    if (request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID) {
+      const [explicit] = await readProfileRows(pool, scope, request.profileId)
+      if (!explicit) return { available: false, reason: 'agentProfileNotFound' }
+      if (!explicit.definition.enabled) return { available: false, reason: 'agentProfileDisabled' }
       const { eligible, availability } = await eligibleProfiles(pool, scope, [explicit])
       if (!eligible.length) { await member.check(); return { available: false, reason: availability[explicit.id]?.reason ?? 'agentProfileUnavailable' } }
     }
@@ -219,10 +218,13 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   validateProfileScope(scope)
   if (deps.transaction) (await import('./transaction')).assertFactoryTransaction(deps.transaction)
   const membership = deps.membership ?? acquireProfileMembership
+  const profileId = request.profileId === BUILTIN_AGENT_PROFILE_ID ? undefined : request.profileId
   const initialMember = await membership(scope)
-  let rows: ProfileRow[]
-  try { rows = await readProfileRows(pool, scope); await initialMember.check() }
-  finally { await initialMember.close() }
+  let row: ProfileRow | undefined
+  try {
+    if (profileId) [row] = await readProfileRows(pool, scope, profileId)
+    await initialMember.check()
+  } finally { await initialMember.close() }
   // Catalogue/credential refresh and model routing can outlive the 20-second
   // membership lease. Plan without holding that lease or writing a binding,
   // then acquire current authority again for the short admission transaction.
@@ -262,14 +264,13 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
     return (deps.resolve ?? resolveModelDispatch)(pool, scope, request.asked?.model ? request.asked : undefined, request.location, constraints.deviceId, { withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness: constraints.harness ?? request.defaultHarness, agentId: request.agentId, bindSubscription: false })
   }
   const selectionMode = request.asked?.model ? 'picked' as const : 'preference' as const
-  if (request.defaultOnly && request.profileId && request.profileId !== BUILTIN_AGENT_PROFILE_ID) throw new AgentProfileError('agentProfilePinConflict')
+  if (request.defaultOnly && profileId) throw new AgentProfileError('agentProfilePinConflict')
   // A Profile is used only when someone names it: a person in the task form,
   // or the Coordinator by id. Nothing chooses one automatically.
-  if (request.defaultOnly || !request.profileId || request.profileId === BUILTIN_AGENT_PROFILE_ID) {
+  if (!profileId) {
     const target = await resolveTarget()
     return finalize(target, target.kind === 'none' ? undefined : builtinAgentProfileSelection(scope, target.entry), selectionMode)
   }
-  const row = rows.find(item => item.id === request.profileId)
   if (!row) throw new AgentProfileError('agentProfileNotFound', 404)
   if (!row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
   if (!(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')

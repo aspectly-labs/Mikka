@@ -38,9 +38,14 @@ export function profileView(row: ProfileRow): AgentProfile {
   const definition = parseAgentProfile(row.definition)
   return { ...definition, ...resolveProfileMark(definition, row), id: row.id, version: row.version, digest: row.digest, createdAt: iso(row.createdAt), updatedAt: iso(row.updatedAt), archivedAt: row.archivedAt ? iso(row.archivedAt) : null }
 }
-export async function readProfileRows(query: ProfileQuery, scope: AgentProfileScope) {
+const activeProfiles = 'FROM factory_agent_profiles WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL ORDER BY "createdAt",id'
+const profileWindow = `SELECT * ${activeProfiles} LIMIT 101`
+export async function readProfileRows(query: ProfileQuery, scope: AgentProfileScope, id?: string) {
   validateProfileScope(scope)
-  const { rows } = await query.query<ProfileRow>('SELECT * FROM factory_agent_profiles WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "archivedAt" IS NULL ORDER BY "createdAt",id LIMIT 101', [scope.ownerId, scope.workspaceId])
+  const keys = [scope.ownerId, scope.workspaceId]
+  // Match only inside the visible window, with the same exact text identity as the list.
+  const { rows } = id === undefined ? await query.query<ProfileRow>(profileWindow, keys)
+    : await query.query<ProfileRow>(`SELECT * FROM (${profileWindow}) profiles WHERE id::text=$3`, [...keys, id])
   return rows
 }
 export async function readProfileRow(query: ProfileQuery, scope: AgentProfileScope, id: string, lock?: 'share' | 'update') {
@@ -106,7 +111,8 @@ export class AgentProfileStore {
       // unshare/disable cannot race a Profile into pinning content the owner
       // is no longer entitled to.
       const skills = await resolveAgentProfileSkillsFor(client, scope, definition.skills), hash = agentProfileDigest(definition, skills)
-      if ((await readProfileRows(client, scope)).length >= 100) throw new AgentProfileError('agentProfileLimit', 400)
+      const full = await client.query(`SELECT 1 ${activeProfiles} OFFSET 99 LIMIT 1`, [scope.ownerId, scope.workspaceId])
+      if (full.rowCount) throw new AgentProfileError('agentProfileLimit', 400)
       const { rows: [row] } = await client.query<ProfileRow>('INSERT INTO factory_agent_profiles (id,"ownerId","workspaceId",version,definition,skills,digest,icon,color) VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8) RETURNING *', [id, scope.ownerId, scope.workspaceId, JSON.stringify(definition), JSON.stringify(skills), hash, mark.icon, mark.color])
       await this.insertVersion(client, row, 'create'); return profileView(row)
     })
