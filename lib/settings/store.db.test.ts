@@ -310,8 +310,9 @@ dbTest('account shortcut invalidation reaches only the owner in active workspace
 dbTest('a committed shortcut PATCH publishes to every active workspace of the owner', async () => {
   const home = homes.get(owner)!
   const published: unknown[] = []
-  const transport = mock.module('@/lib/live/publish', { namedExports: {
-    sendLiveTargets: async (_database: unknown, targets: unknown[]) => { published.push(...targets) },
+  const transport = mock.module('@/lib/live/notify', { namedExports: {
+    ...await import('@/lib/live/notify'),
+    sendLiveInvalidations: async (scope: unknown, events: unknown[]) => { published.push({ scope, events }) },
   } })
   try {
     scheduledLive.length = 0

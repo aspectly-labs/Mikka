@@ -1,7 +1,6 @@
 import type { PoolClient } from 'pg'
-import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
-import { liveGatewayConfig, type LiveScope } from './scope'
+import { afterLiveCommit } from './publish'
+import type { LiveScope } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { bumpLiveRevisions, liveRevisionKey, withLiveRevisions, type LiveRevisions } from './revisions'
 
@@ -76,14 +75,8 @@ async function publish(database: Database, workspace: Database, reference: Refer
     } while (cursor)
   }
 }
-async function changed(executor: object, reference: Reference) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive } = await import('./notify')
-  afterDatabaseCommit(executor, 'project-map:' + JSON.stringify(reference), () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(() => publish(pool, workspacePool, reference))
-  }))
+function changed(executor: object, reference: Reference) {
+  return afterLiveCommit(executor, 'project-map:' + JSON.stringify(reference), (db, workspace) => publish(db, workspace, reference))
 }
 export const projectMapChanged = (executor: object, projectId: string) => changed(executor, { projectId })
 export const projectMapIssueChanged = (executor: object, issueId: string) => changed(executor, { issueId })

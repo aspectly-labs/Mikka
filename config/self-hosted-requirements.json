@@ -4862,5 +4862,26 @@
     "behavior": "Read command observations for the same task and attempt, respecting the answer time when inheriting a prior command.",
     "test": "lib/factory/inherited-command-observations.db.test.ts",
     "suite": "test:factory-checks-db"
+  },
+  "lib/live/groups.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Read group participants and bot groups with workspace membership checks before publishing live updates.",
+    "test": "lib/live/groups.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "lib/live/publish.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Run live notifications after the enclosing database transaction commits and discard rolled-back notifications.",
+    "test": "lib/live/lists.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "lib/factory/check-start-recovery.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Classify blocked check attempts under task and run locks and verify queued replacements against the original check.",
+    "test": "lib/factory/profile-dispatch.db.test.ts",
+    "suite": "test:factory-checks-db"
   }
 }
