@@ -1783,6 +1783,13 @@
     "test": "tests/organization-invitations.db.test.ts",
     "suite": "test:organization-invitations-db"
   },
+  "lib/db/pool-transaction.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Commit successful changes and roll back refused writes on the same pooled PostgreSQL connection before releasing it.",
+    "test": "lib/plugins/workspace-servers.db.test.ts",
+    "suite": "test:plugins-db"
+  },
   "lib/db/request-scope.ts": {
     "mode": "built-in",
     "environment": [

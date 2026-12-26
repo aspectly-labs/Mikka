@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { assertRunProjectResources } from '../project-resources/run-lease'
 import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution-identity'
@@ -150,9 +151,7 @@ export async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachi
   fence: Pick<Handoff, 'operationId' | 'leaseId'>, instanceId: string,
   portableWorkspace?: Awaited<ReturnType<typeof openOwnedCloudflareTaskMachine>>['portableWorkspace'],
 ) {
-  const allocation = await pool.connect()
-  try {
-    await allocation.query('BEGIN')
+  await withPoolTransaction(pool, async allocation => {
     const { rows: [current] } = await allocation.query<{ issueId: string }>(`SELECT "issueId" FROM thread_machines
       WHERE "runId"=$1 AND "operationId"=$2 AND "workerLeaseId"=$3 AND state='starting'
       AND "ownerId"=$4 AND "workspaceId"=$5 AND "snapshotId"=$6 FOR UPDATE`,
@@ -176,11 +175,7 @@ export async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachi
       WHERE "runId"=$1 AND NOT EXISTS (SELECT 1 FROM thread_machines owner WHERE owner."sandboxId"=$2 AND owner."runId"<>$1)`,
     [runId, instanceId, portableWorkspace ? JSON.stringify(portableWorkspace) : null])
     if (!registered.rowCount) throw new ComputerError(409, 'Thread provisioning in progress')
-    await allocation.query('COMMIT')
-  } catch (error) {
-    await allocation.query('ROLLBACK')
-    throw error
-  } finally { allocation.release() }
+  })
 }
 
 export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string) {
@@ -265,9 +260,7 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
  * transfers custody. Hosted images are immutable. Prepare that exact failed
  * continuation's checkpoint without starting its VM or issuing credentials. */
 export async function prepareSponsoredQuestionRecovery(pool: Pool, actor: TaskMachineActor, runId: string) {
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN')
+  return withPoolTransaction(pool, async tx => {
     const {rows:[m]} = await tx.query(`SELECT m."operationId",m.lifecycle,r."questionContinuation" AS question
       FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
       JOIN factory_questions q ON q."continuationRunId"=r.id AND q."userId"=r."userId" AND q."issueId"=r."issueId"
@@ -277,7 +270,7 @@ export async function prepareSponsoredQuestionRecovery(pool: Pool, actor: TaskMa
         AND r.status='failed' AND r."stopRequestedAt" IS NULL AND q.status='blocked' AND t.status='blocked'
         AND q."answerId" IS NOT NULL AND r."questionContinuation"->>'requireSessionResume'='true'
       FOR UPDATE OF m FOR SHARE OF r`, [runId,actor.userId,actor.workspaceId,hostedSnapshot])
-    if (!m) { await tx.query('COMMIT'); return false }
+    if (!m) return false
     const prior = m.lifecycle.sponsoredUntil
       ? {runId, operationId:m.operationId}
       : {runId:m.lifecycle.sponsoredPreviousRun, operationId:m.lifecycle.sponsoredPreviousOperation}
@@ -287,12 +280,8 @@ export async function prepareSponsoredQuestionRecovery(pool: Pool, actor: TaskMa
         checkpoint.instanceId !== m.lifecycle.sponsoredInstanceId) throw unavailable()
     await tx.query(`UPDATE thread_machines SET lifecycle=lifecycle||jsonb_build_object('sponsoredPreparedCheckpoint',$3::jsonb)
       WHERE "runId"=$1 AND "operationId"=$2`, [runId,m.operationId,JSON.stringify(checkpoint)])
-    await tx.query('COMMIT')
     return true
-  } catch (error) {
-    await tx.query('ROLLBACK')
-    throw error
-  } finally { tx.release() }
+  })
 }
 
 export async function reconcileSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string, row: SponsoredReconciliation, now: number): Promise<false | number> {
