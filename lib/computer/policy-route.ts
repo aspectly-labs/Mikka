@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import type { ComputerStore } from './store'
 import { computerPermissions, type ComputerPermission } from './permission'
@@ -7,19 +8,8 @@ const input = z.object({ permission: z.enum(computerPermissions) }).strict()
 
 async function readPermission(request: Request): Promise<ComputerPermission | null> {
   if (!request.headers.get('content-type')?.startsWith('application/json')) return null
-  const reader = request.body?.getReader()
-  if (!reader) return null
-  const chunks: Uint8Array[] = []; let size = 0
-  try {
-    for (;;) {
-      const part = await reader.read(); if (part.done) break
-      size += part.value.length
-      if (size > 200) { await reader.cancel(); return null }
-      chunks.push(part.value)
-    }
-  } finally { reader.releaseLock() }
-  const bytes = new Uint8Array(size); let offset = 0
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+  const bytes = request.body && await boundedBytes(request.body, 200)
+  if (!bytes) return null
   let body: unknown
   try { body = JSON.parse(new TextDecoder().decode(bytes)) }
   catch (error) { if (error instanceof SyntaxError) return null; throw error }
