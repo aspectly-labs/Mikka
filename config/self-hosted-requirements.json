@@ -4702,6 +4702,13 @@
     "test": "tests/claim-response.test.ts",
     "suite": "test:scope-policy"
   },
+  "lib/computer/cloud-task-target.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Derive queue run IDs locally and resolve owned task machines in the existing PostgreSQL database.",
+    "test": "lib/eve/factory/contract.test.ts",
+    "suite": "test:eve"
+  },
   "lib/computer/queue-run.ts": {
     "mode": "built-in",
     "environment": [],
