@@ -290,7 +290,9 @@ async function verifyPair(path) {
   try {
     git(['checkout-index', '--all', '--prefix=' + directory + '/'])
     await install('frontend-pair', context, directory)
-    const result = verifyPairingInWorkspace({ integrationDir: directory, overlaySha: context.overlayCommit, mode: 'release', dockerImage })
+    const result = verifyPairingInWorkspace({
+      integrationDir: directory, sourceCommit: revision, overlaySha: context.overlayCommit, mode: 'release', dockerImage,
+    })
     assert.equal(result.compatible, true, 'Selected frontend pair failed verification')
   } finally {
     await rm(directory, { recursive: true, force: true })

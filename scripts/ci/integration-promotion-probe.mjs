@@ -378,6 +378,7 @@ function runQuiet(bin, args, { cwd, env, timeoutMs = 300_000 }) {
  */
 export function verifyPairingInWorkspace({
   integrationDir,
+  sourceCommit,
   mainDir,
   overlaySha,
   mode,
@@ -406,6 +407,7 @@ export function verifyPairingInWorkspace({
   const integrationProbeVars = {
     HOME: '/tmp',
     TMPDIR: '/tmp',
+    ...(sourceCommit && { MIKKA_BUILD_REVISION: sourceCommit, MIKKA_PUBLIC_BUILD: sourceCommit }),
     MIKKA_UI_OVERLAY_DIR: overlayDir,
     MIKKA_UI_OVERLAY_SHA: overlaySha,
     MIKKA_DEPLOYMENT_STAGE: 'preview',

@@ -189,7 +189,7 @@ test('read-only migration admission precedes candidate preparation and deploymen
     assert.equal(overlayMint.with.repositories, 'Mikka-frontend')
     assert.equal(overlayMint.with['permission-contents'], 'read')
     assert.equal(overlayMint.with['permission-actions'], 'read')
-    assert.equal(overlayMint.with['permission-checks'], 'read')
+    assert.equal(overlayMint.with['permission-checks'], undefined)
     const clearStep = job.steps.findIndex(step => step.name === 'Remove App credentials before loading private operations code')
     assert.ok(clearStep > job.steps.indexOf(overlayMint), name + ' must clear App credentials after minting overlay token')
     const frontend = job.steps.find(step => step.run === 'node scripts/cloudflare-ci.mjs verify-frontend')
