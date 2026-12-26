@@ -27,9 +27,9 @@ const query = pg.Client.prototype.query
 pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) {
   const argument = args[0]
   const sql = typeof argument === 'string' ? argument : argument && typeof argument === 'object' && 'text' in argument ? String(argument.text) : ''
-  // Only the outer payload SELECT has this predicate; manifest/version/auth
-  // queries must remain free to complete while the leader's rows are held.
-  const payload = sql.includes('"task_list" where "task_list"."id" in (')
+  // Only the payload projects permissions for the changed IDs. Keep the
+  // manifest, version and authorization reads free to complete.
+  const payload = sql.includes('as "canSteer"') && sql.includes('where ("issues"."id" in (')
   if (payload) payloadQueries++
   const barrier = payload && listRowsBarrier?.armed ? listRowsBarrier : undefined
   if (barrier) barrier.armed = false
