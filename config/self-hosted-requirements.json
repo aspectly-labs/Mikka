@@ -2222,6 +2222,13 @@
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },
+  "lib/group-conversations-directory.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check the request origin and lock the current group membership until decision feedback or replay commits or rolls back.",
+    "test": "lib/coordinator/group-decision-quality.db.test.ts",
+    "suite": "test:group-turns"
+  },
   "lib/group-task-links.ts": {
     "mode": "built-in",
     "environment": [],
@@ -3806,6 +3813,20 @@
     "environment": [],
     "behavior": "A signed-in person reads one pull request of a repository their GitHub connection admits: summary, checks on its current head and reviews. Uses the installation's own GitHub connection; without one it returns a GitHub authorization error and changes nothing.",
     "test": "lib/github/pull-detail.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/github/pull-detail-map.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Project GitHub thread comments consistently for detail reads and replies on the connected installation.",
+    "test": "lib/github/pull-actions.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/github/pull-detail-schema.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Parse comment fields using the same wire contract for GitHub detail reads and replies.",
+    "test": "lib/github/pull-actions.test.ts",
     "suite": "test:github-pulls"
   },
   "lib/github/pull-detail.ts": {
