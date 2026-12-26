@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2400,
-    "totalProductionLines": 229116
+    "filesScanned": 2396,
+    "totalProductionLines": 228276
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -306,7 +306,7 @@
     "lib/suggestions/github-redelivery.ts": 1,
     "lib/suggestions/reconcile.ts": 1,
     "lib/suggestions/store.ts": 1,
-    "lib/swr/persistent-cache.ts": 8,
+    "lib/swr/persistent-cache.ts": 1,
     "lib/swr/read-observer.ts": 1,
     "lib/task-status-run-start.ts": 1,
     "lib/tenant-data/export-readers.ts": 1,

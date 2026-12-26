@@ -5,7 +5,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
 import { CASES, fixtureTask, ORIGIN } from './run-observability.mjs'
-import { ACCEPTANCE_REPLAY_MARKER } from '../../lib/replay-readiness.ts'
+import { ACCEPTANCE_REPLAY_MARKER } from '../../lib/analytics-policy.ts'
 
 const REPORT = 'production-run-observability-report/browser-actor.receipt.json'
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

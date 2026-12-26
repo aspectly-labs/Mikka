@@ -4,6 +4,7 @@ import { isTrackOwner } from './track-owner-rule.ts'
 import { analyticsOrigin, analyticsPath, analyticsTextPaths } from './analytics-path.ts'
 
 export { analyticsPath }
+export const ACCEPTANCE_REPLAY_MARKER = '__mikkaAcceptanceReplayUntil'
 
 /** A route or URL longer than this is cut before it is parsed: no route the app
  * serves comes near it, and a hostile page cannot make the sanitizer slow. */

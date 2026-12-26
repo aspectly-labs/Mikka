@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 309,
+  "count": 304,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -202,10 +202,6 @@
     "export::lib/ui-preferences.ts::themeById",
     "export::lib/ui-preferences.ts::UI_THEMES",
     "export::lib/ui-preferences.ts::writeLocalUiPreferences",
-    "export::lib/web-connection/assets.ts::downloadServerFile",
-    "export::lib/web-connection/assets.ts::openConnectedAsset",
-    "export::lib/web-connection/browser.ts::downloadServerFile",
-    "export::lib/web-connection/selection.ts::selectedWebWorkspace",
     "export::lib/workspace-defaults.ts::WORKSPACE_SLUG",
     "export::lib/workspace-navigation.ts::INBOX_SECTION_ALIAS",
     "export::lib/workspace-navigation.ts::LEGACY_TASKS_SECTION",
