@@ -4611,7 +4611,7 @@
   "lib/threads/runtime-wiring.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Wires first-class threads persistence, run attachment, reparenting, and metadata reads into production interop and run-dispatch paths.",
+    "behavior": "Ensures the canonical Bot Home before interop wake and reads workspace thread metadata in batches.",
     "test": "lib/interop/interop.test.ts",
     "suite": "test:interop"
   },
