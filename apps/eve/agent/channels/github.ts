@@ -1,7 +1,7 @@
 import { githubChannel } from 'eve/channels/github'
 import { describeGitHubEvent } from 'eve/experimental/channels/github'
 import { z } from 'zod'
-import { subscriptionCommand } from '../../../../lib/eve/subscription-command'
+import { threadPrSubscription } from '../thread-pr-subscription'
 import { canSubscribeGitHub } from '../../../../lib/eve/github-subscription-access'
 
 const githubDelivery = z.object({ payload: z.object({
@@ -27,20 +27,14 @@ export default githubChannel({
   experimental: {
     subscriptions: {
       events: ['check_suite.completed', 'pull_request', 'pull_request_review.submitted', 'pull_request_review_comment.created'],
-      async onSubscribe({ auth, sessionId, subscription }) {
-        const { authorizedThreadPrSubscription } = await import('../../../../lib/eve/thread-pr-subscriptions')
-        const accepted = subscriptionCommand(auth)
-          ? await authorizedThreadPrSubscription(auth, sessionId, subscription.input)
-          : await canSubscribeGitHub(auth, sessionId, subscription.input)
+      async onSubscribe(context) {
+        const accepted = await threadPrSubscription(context)
+          ?? await canSubscribeGitHub(context.auth, context.sessionId, context.subscription.input)
         if (!accepted) throw new Error('githubRepositoryForbidden')
       },
-      async onEvent({ auth, sessionId, event, subscription }) {
-        if (subscriptionCommand(auth)) {
-          const { authorizedThreadPrSubscription, deliverThreadPrSubscription } = await import('../../../../lib/eve/thread-pr-subscriptions')
-          const binding = await authorizedThreadPrSubscription(auth, sessionId, subscription.input)
-          if (binding) await deliverThreadPrSubscription(binding, event)
-          return null
-        }
+      async onEvent(context) {
+        if (await threadPrSubscription(context) !== undefined) return null
+        const { auth, sessionId, event, subscription } = context
         const delivery = githubDelivery.safeParse(event.data)
         if (!delivery.success) return null
         const { repository, installation } = delivery.data.payload

@@ -723,6 +723,13 @@
     "behavior": "Package the Node server and verified runtime resources for self-hosted operation. Official builds additionally record deployment and UI source identity.",
     "test": "apps/api/scripts/finalize-build.test.mjs"
   },
+  "apps/eve/agent/thread-pr-subscription.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check private pull request subscriptions against the local run and session binding before delivery. Revoked subscriptions never fall through to ordinary channel events.",
+    "test": "lib/eve/scope.db.test.ts",
+    "suite": "test:eve-db"
+  },
   "apps/eve/agent/agent.ts": {
     "mode": "optional-cloud",
     "environment": [

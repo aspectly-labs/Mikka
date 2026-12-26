@@ -191,9 +191,7 @@ export async function stopThreadPullRequest(run: WorkerRun) {
   return { status: 'stopped' as const }
 }
 
-export async function authorizedThreadPrSubscription(auth: AuthResult | null | undefined, sessionId: string, input: unknown) {
-  const command = subscriptionCommand(auth)
-  if (!command) return null
+export async function authorizedThreadPrSubscription(auth: AuthResult | null | undefined, command: SubscriptionCommand, sessionId: string, input: unknown) {
   let binding: Binding | null
   try {
     binding = await healthyBinding(scopeFromAuth(auth), command)

@@ -20,6 +20,33 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
     for(const owner of [ownerId,other])await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)VALUES($1,$2,'Owner',$3,'admin')`,[workspaceId,owner,owner+'@example.invalid'])
     for(const [id,owner]of [[botId,ownerId],[otherBot,other]])await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,\'Eve bot fixture\')',[id,owner,workspaceId])
     await registerSession(scope,sessionId)
+    await t.test('private pull subscriptions keep revoked events out of regular channels', async () => {
+      const { threadPrSubscription } = await import('../../apps/eve/agent/thread-pr-subscription')
+      const { scopeAuth } = await import('./scope')
+      const { seedAgent, seedIssue, seedRun } = await import('../../tests/support/workspace-admin-db')
+      const agentId = await seedAgent(pool, ownerId), issueId = await seedIssue(pool, ownerId, workspaceId)
+      const rootRunId = await seedRun(pool, { userId: ownerId, agentId, botId, issueId, workspaceId })
+      const generation = randomUUID()
+      const input = { owner: 'example', repo: 'project', number: 4 }
+      const subscription = { channelName: 'github', event: 'pull_request.closed', input }
+      const command = { rootRunId, generation, commandId: randomUUID(), calls: [
+        { name: 'eve__subscribe', input: { source: subscription.channelName, event: subscription.event, input, ttlMs: null } },
+      ] }
+      const auth = scopeAuth(scope)
+      const context = { sessionId, subscription, auth: { ...auth, attributes: { ...auth.attributes, subscriptionCommand: JSON.stringify(command) } } }
+      await pool.query(`INSERT INTO eve_thread_pr_bindings(root_run_id, owner_id, workspace_id, bot_id, issue_id, remote_key,
+        repository_id, installation_id, pull_number, pull_url, branch, head_sha, session_id, generation, source)
+        VALUES($1,$2,$3,$4,$5,'v2/github.com/example/project','1','2',4,'https://github.com/example/project/pull/4',
+          'main',$6,$7,$8,'github')`, [rootRunId, ownerId, workspaceId, botId, issueId, 'a'.repeat(40), sessionId, generation])
+      assert.equal(await threadPrSubscription({ ...context, auth }), undefined)
+      assert.equal(await threadPrSubscription(context), true)
+      assert.equal(await threadPrSubscription(context, false), false)
+      assert.equal(await threadPrSubscription({ ...context, sessionId: 'other' }), false)
+      const event = { name: subscription.event, id: randomUUID(), data: { payload: {} } }
+      assert.equal(await threadPrSubscription({ ...context, event }), true)
+      await pool.query('UPDATE eve_thread_pr_bindings SET stopped_at=now() WHERE root_run_id=$1', [rootRunId])
+      assert.equal(await threadPrSubscription({ ...context, event }), false)
+    })
     await t.test('replayed registrations keep the original physical row while concurrent initial registrations arbitrate ownership', async () => {
       const physical = async (id: string) => (await pool.query('SELECT xmin::text AS revision FROM eve_sessions WHERE session_id=$1', [id])).rows[0].revision
       const before = await physical(sessionId)
