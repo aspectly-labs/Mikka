@@ -42,9 +42,6 @@ test('no source file imports a Next.js module or next-intl', () => {
       ':!**/*.test.ts',
       ':!**/*.test.tsx',
       ':!**/*.test.mjs',
-      // Lint policy fixtures: these strings are the rejected input, not imports.
-      ':!scripts/ui-policy.mjs',
-      ':!scripts/base-path-policy.mjs',
       // Sandbox acceptance scripts launch a third-party Next fixture that
       // installs the framework itself; the product no longer ships it.
       ':!scripts/acceptance/task-review-preview.mjs',

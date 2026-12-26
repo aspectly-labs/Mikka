@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { auditEntityDetail, verifyEntityContracts } from './entity-ui-policy.mjs'
+import { auditEntityDetail, entityContracts, verifyEntityContracts } from './entity-ui-policy.mjs'
 
 const readRepoFile = file => readFileSync(file, 'utf8')
 
@@ -40,4 +44,41 @@ test('Inbox, Factory question and composer hooks stay in the frontend', () => {
     const diagnostics = auditEntityDetail(file, source)
     assert.equal(diagnostics[0]?.rule, 'entity/shared-hook-owner', file)
   }
+})
+
+test('lint checks entity exports and client actions in the same report', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'mikka-entity-policy-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  execFileSync('git', ['init', '--quiet'], { cwd })
+  const files = new Set()
+  for (const { sources } of entityContracts) {
+    for (const [file, ...names] of sources) {
+      files.add(file)
+      mkdirSync(dirname(join(cwd, file)), { recursive: true })
+      for (const name of names) appendFileSync(join(cwd, file), `export function ${name}() {}\n`)
+    }
+  }
+  const screen = 'apps/frontend/src/example.tsx'
+  mkdirSync(dirname(join(cwd, screen)), { recursive: true })
+  writeFileSync(join(cwd, screen), '<Button onClick={save} />')
+  function lint(status) {
+    const script = fileURLToPath(new URL('./lint-ui.mjs', import.meta.url))
+    const result = spawnSync(process.execPath, [script, '--json'], { cwd, encoding: 'utf8', timeout: 15000 })
+    assert.equal(result.status, status, result.stderr || result.stdout)
+    return JSON.parse(result.stdout)
+  }
+  const valid = lint(0)
+  assert.equal(valid.errors, 0)
+  assert.equal(valid.clientInteractionFiles, 1)
+
+  const issues = join(cwd, 'app/actions/issues.ts')
+  writeFileSync(issues, readFileSync(issues, 'utf8').replace('export function saveIssue', 'function saveIssue'))
+  const missing = lint(1)
+  assert.ok(missing.diagnostics.some(d => d.rule === 'entity/contract-export' && d.message.includes('saveIssue')))
+
+  writeFileSync(join(cwd, screen), '<Button onClick={() => {}} />')
+  for (const file of files) unlinkSync(join(cwd, file))
+  const { diagnostics } = lint(1)
+  assert.ok(diagnostics.some(d => d.file === screen && d.rule === 'interaction/no-placeholder-action'))
+  assert.deepEqual(new Set(diagnostics.filter(d => d.rule === 'entity/contract-export').map(d => d.file)), files)
 })
