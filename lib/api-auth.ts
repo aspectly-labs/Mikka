@@ -1,4 +1,5 @@
 import 'server-only'
+import { humanSessionHeaders } from '@/lib/desktop-rpc/handler'
 import { auth as sessionAuth } from '@/lib/auth'
 import { tokenRevision, tokenWorkspace } from '@/lib/tokens/principal'
 import { audienceAllows, type ApiAudience, type TokenScope } from '@/lib/tokens/format'
@@ -63,3 +64,9 @@ export function apiWorkspaceAllowed(session: ApiSession, workspaceId: string) {
  * lib/auth directly and continues to require a real browser session. */
 export const auth = { api: { getSession: getApiSession } }
 
+export async function humanWorkspacePrincipal(request: Request, workspaceId: string) {
+  const headers = humanSessionHeaders(request)
+  if (!headers) return null
+  const session = await getApiSession({ headers, query: { disableCookieCache: true } })
+  return session?.user && apiWorkspaceAllowed(session, workspaceId) ? session.user.id : null
+}

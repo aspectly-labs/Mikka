@@ -10,7 +10,7 @@ import { ACTION_ERROR_CODES } from '@/lib/action-result'
 import * as cronAuth from '@/lib/cron-auth'
 import * as desktopAuth from '@/lib/desktop-auth'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
-import * as freshSessionModule from '@/lib/fresh-session'
+import { withFreshSession } from '@/lib/fresh-session'
 import { isMikkaErrorContract, type MikkaErrorContract } from './error-contract'
 import * as requestLog from '@/lib/request-log'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -1047,11 +1047,7 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
     }
 
     const withFreshness: PublicRouteHandler<P> = spec.freshSession
-      ? (request, context) => (
-          typeof freshSessionModule.withFreshSession === 'function'
-            ? freshSessionModule.withFreshSession(() => execute(request, context))
-            : execute(request, context)
-        )
+      ? (request, context) => withFreshSession(() => execute(request, context))
       : execute
 
     return (
