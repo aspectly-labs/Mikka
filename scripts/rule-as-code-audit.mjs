@@ -19,7 +19,7 @@ export const DOCS_INDEX = 'docs/README.md'
 export const FROZEN_DECISIONS_DOC = 'docs/design/decisions.md'
 export const FROZEN_DECISIONS_CUTOFF = '2026-10-31'
 export const REQUIRED_LAYERS = [1, 2, 3, 4, 5, 6, 7]
-export const CROSS_REPO_PREFIXES = ['Mikka-frontend/', 'mikka-cloud/']
+export const CROSS_REPO_PREFIXES = ['Mikka-frontend/', 'mikka-hosted-ui/', 'mikka-cloud/']
 
 const DEFAULT_LOCAL_DIRS = new Set([
   '.agents',
