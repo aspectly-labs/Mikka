@@ -10,7 +10,7 @@ const allowedHeaders = [
   WORKSPACE_SELECTION_HEADER,
 ]
 const exposedHeaders = [
-  'content-disposition', 'content-length', 'content-range', 'etag', 'x-mikka-session-token',
+  'content-disposition', 'content-length', 'content-range', 'etag', 'x-request-id', 'x-mikka-session-token',
   'x-mikka-stream-key', 'x-mikka-stream-reset', 'x-mikka-stream-run', 'x-mikka-observed-at', 'x-mikka-viewer',
   WORKSPACE_SELECTION_HEADER,
 ]
@@ -84,8 +84,9 @@ export function createWebTransport(options: {
     if (method === 'OPTIONS') {
       const requestedMethod = request.headers.get('access-control-request-method')
       const requestedHeaders = (request.headers.get('access-control-request-headers') ?? '').toLowerCase().split(',').map(value => value.trim()).filter(Boolean)
-      // Eve uses this immutable key to recognize a retried chat turn.
-      const headers = route.startsWith('/api/agents/') ? [...allowedHeaders, 'x-mikka-submission-id'] : allowedHeaders
+      const headers = [...allowedHeaders]
+      if (!publicPaths.has(route) && (requestedMethod === 'POST' || requestedMethod === 'PATCH' || requestedMethod === 'DELETE')) headers.push('idempotency-key')
+      if (route.startsWith('/api/agents/')) headers.push('x-mikka-submission-id')
       if (!requestedMethod || !methods.includes(requestedMethod) || requestedHeaders.some(value => !headers.includes(value))) return corsResponse(rejected(403, 'web_connection_preflight_refused'), origin)
       return corsResponse(new Response(null, { status: 204, headers: {
         'access-control-allow-methods': methods.join(', '), 'access-control-allow-headers': headers.join(', '),
