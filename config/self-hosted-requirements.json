@@ -1318,13 +1318,6 @@
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/auth-error.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Map OAuth account-linking and single sign-on refusals to the installation sign-in flow.",
-    "test": "lib/auth-error.test.ts",
-    "suite": "test:auth-composio"
-  },
   "lib/bot-model-menu-view.ts": {
     "mode": "built-in",
     "environment": [],

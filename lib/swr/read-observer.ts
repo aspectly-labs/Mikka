@@ -12,13 +12,6 @@ type Read = {
 }
 const latest = new WeakMap<Cache, Map<string, Read>>()
 
-const snapshotFetchers = new WeakSet<object>()
-export function snapshotReadFetcher<T extends (...args: never[]) => unknown>(fetcher: T): T {
-  snapshotFetchers.add(fetcher)
-  return fetcher
-}
-export const isSnapshotReadFetcher = (fetcher: unknown) => typeof fetcher === 'function' && snapshotFetchers.has(fetcher)
-
 let order = 0
 
 /** A same-realm ordering barrier, not a transport timestamp. Fetcher entry is

@@ -92,9 +92,11 @@ export class WebServerDirectory {
     return this.cloudUsers.has(userId) || [...this.credentials.values()].some(item => item.user.id === userId && item.server !== server)
   }
   private updateSnapshot() { const active = this.active(); this.snapshot = { version: this.generation, account: active ? safeSession(active) : null, expiredServer: this.expiredServer } }
-  private async changed() {
+  private async changed(expired?: Response) {
     this.generation++
     this.workspaceGeneration++
+    // The 401 belongs to the pinned expiry, even if selection changes during cleanup.
+    if (expired) this.responseVersions.set(expired, { account: this.generation, workspace: this.workspaceGeneration })
     this.workspaceIntent = ++this.requestSequence
     // A server/account/session transition cannot inherit another context's choice.
     for (const credential of this.credentials.values()) delete credential.workspaceId
@@ -336,7 +338,8 @@ export class WebServerDirectory {
         this.credentials.delete(this.activeId!)
         this.activeId = null
         this.expiredServer = account.server
-        await this.changed()
+        await this.changed(response)
+        return response
       } else if (response.ok && validSessionToken(rotated) && rotated !== requestToken) {
         account.token = rotated
         this.persist()
