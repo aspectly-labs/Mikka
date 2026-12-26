@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import test from 'node:test'
+import test, { mock } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { devPackageEnvironment } from './package-dev.mjs'
 
@@ -47,10 +47,16 @@ test('ad-hoc library validation exception is confined to Dev and inherited accep
   assert.match(devEntitlements, /<key>com\.apple\.security\.cs\.disable-library-validation<\/key>\s*<true\/>/)
 })
 
+const root = fileURLToPath(new URL('..', import.meta.url))
+const builderRequire = createRequire(createRequire(import.meta.url).resolve('electron-builder/package.json'))
+const { getConfig } = builderRequire('app-builder-lib/out/util/config/config.js')
+const { getNodeModuleFileMatcher } = builderRequire('app-builder-lib/out/fileMatcher.js')
+// Node 24 multiplexes serialized test events on stdout. Keep builder diagnostics on stderr.
+const { Logger, log } = builderRequire('builder-util')
+const diagnostics = new Logger(process.stderr)
+mock.method(log, 'info', diagnostics.info.bind(diagnostics))
+
 test('each flavor declares only its own sign-in link scheme after electron-builder merges extends', async () => {
-  const builderRequire = createRequire(createRequire(import.meta.url).resolve('electron-builder/package.json'))
-  const { getConfig } = builderRequire('app-builder-lib/out/util/config/config.js')
-  const root = fileURLToPath(new URL('..', import.meta.url))
   const schemes = async file => {
     const { protocols } = await getConfig(root, join(root, file), null)
     return [protocols].flat().flatMap(protocol => protocol.schemes)
@@ -61,10 +67,6 @@ test('each flavor declares only its own sign-in link scheme after electron-build
 })
 
 test('every packaged flavor excludes workspace dependencies through the actual node-module matcher', async () => {
-  const builderRequire = createRequire(createRequire(import.meta.url).resolve('electron-builder/package.json'))
-  const { getConfig } = builderRequire('app-builder-lib/out/util/config/config.js')
-  const { getNodeModuleFileMatcher } = builderRequire('app-builder-lib/out/fileMatcher.js')
-  const root = fileURLToPath(new URL('..', import.meta.url))
   const file = { isDirectory: () => false }
   for (const name of ['electron-builder.yml', 'electron-builder.dev.yml', 'electron-builder.acceptance.yml']) {
     const config = await getConfig(root, join(root, name), null)
