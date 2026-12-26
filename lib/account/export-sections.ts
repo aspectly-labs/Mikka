@@ -6,69 +6,15 @@ import {
   scopedAccountExportThreadMessages,
   scopedAccountExportThreads,
   type ExportAuthorization,
+  type OwnedPaginator,
 } from '@/lib/tenant-data/export-readers'
-import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-files'
+import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-page'
 
 export type ExportRow = Record<string, unknown>
 type ExportCursor = readonly unknown[]
-type KeysetSpec = { select: string; from: string; where: string; order: [string, string] | [string] }
 
 const encoder = new TextEncoder()
 export const encodeExport = (text: string) => encoder.encode(text)
-
-/**
- * Stable keyset pagination. The cursor never goes backwards, so rows inserted
- * or deleted while the export runs cannot duplicate or reorder output: a row
- * created mid-export may appear when its key passes the cursor, a deleted row
- * simply never does. Each page re-reads the tenant set.
- */
-async function* exportPages<T extends ExportRow>(
-  query: (cursor: ExportCursor | null) => Promise<T[]>,
-  cursorOf: (row: T) => ExportCursor,
-  signal: AbortSignal,
-  checkpoint?: () => Promise<void>,
-): AsyncGenerator<T> {
-  let cursor: ExportCursor | null = null
-  for (;;) {
-    signal.throwIfAborted()
-    await checkpoint?.()
-    const rows = await query(cursor)
-    await checkpoint?.()
-    for (const row of rows) yield row
-    if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return
-    cursor = cursorOf(rows[rows.length - 1]!)
-  }
-}
-
-/** Assemble one keyset page. $1 is the user, $2 the tenant ids, then cursor values. */
-function keysetText(spec: KeysetSpec, cursor: ExportCursor | null, firstCursorParam: number): { text: string; cursorValues: unknown[] } {
-  let text = `SELECT ${spec.select} FROM ${spec.from} WHERE ${spec.where}`
-  const cursorValues: unknown[] = []
-  if (cursor) {
-    const [first, second] = spec.order
-    text += second
-      ? ` AND (${first},${second}) > (($${firstCursorParam}),($${firstCursorParam + 1}))`
-      : ` AND ${first} > ($${firstCursorParam})`
-    cursorValues.push(...cursor)
-  }
-  text += ` ORDER BY ${spec.order.join(',')} LIMIT ${ACCOUNT_EXPORT_PAGE_SIZE}`
-  return { text, cursorValues }
-}
-
-export type OwnedPaginator = (spec: KeysetSpec, cursorOf: (row: ExportRow) => ExportCursor) => AsyncGenerator<ExportRow>
-
-export function createOwnedPaginator(
-  userId: string,
-  rows: (text: string, values: unknown[]) => Promise<ExportRow[]>,
-  signal: AbortSignal,
-  checkpoint: () => Promise<void>,
-): OwnedPaginator {
-  return (spec, cursorOf) =>
-    exportPages<ExportRow>(async cursor => {
-      const query = keysetText(spec, cursor, 2)
-      return rows(query.text, [userId, ...query.cursorValues])
-    }, cursorOf, signal, checkpoint)
-}
 
 async function* streamArrayItems(source: AsyncGenerator<ExportRow>, omit: readonly string[] = []) {
   let first = true

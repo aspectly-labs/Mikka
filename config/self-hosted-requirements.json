@@ -1,4 +1,11 @@
 {
+  "lib/tenant-data/export-readers.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Account export pages use the installation database and verify export authorization before and after each read.",
+    "test": "lib/account/export-authorization.db.test.ts",
+    "suite": "test:account-db"
+  },
   "drizzle/20261120052721_agent_profile_chromatic_colors.sql": {
     "mode": "built-in",
     "environment": [],

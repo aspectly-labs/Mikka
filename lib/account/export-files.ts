@@ -4,9 +4,6 @@ import type { Pool } from 'pg'
 import { getArtifactObjectStream } from '@/lib/artifacts/storage'
 import { readAccountExportFileState, scopedAccountExportFileRows, type ExportAuthorization } from '@/lib/tenant-data/export-readers'
 import type { TenantScope } from '@/lib/tenant-scope'
-import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-page'
-
-export { ACCOUNT_EXPORT_PAGE_SIZE }
 
 type FileKind = 'artifact' | 'capture' | 'checkpoint' | 'attachment'
 export interface ExportFile {

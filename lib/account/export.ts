@@ -8,11 +8,10 @@ import { readBoundedPostgres } from '@/lib/workspace-read-budget'
 import type { TenantScope } from '@/lib/tenant-scope'
 import {
   scopedAccountExportArtifacts, scopedAccountExportBotMessages, scopedAccountExportBots, scopedAccountExportTasks,
-  startExportAuthorization,
+  createOwnedPaginator, startExportAuthorization,
 } from '@/lib/tenant-data/export-readers'
 import { streamExportFiles } from './export-files'
 import {
-  createOwnedPaginator,
   encodeExport,
   streamConnectionsSection,
   streamJsonSection,
