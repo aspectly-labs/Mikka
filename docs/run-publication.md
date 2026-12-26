@@ -142,3 +142,23 @@ production database. Its R-66 frame and item-6 handoff are historical.
 `RunSource.pullRequests` supplies owner-filtered output data. New UI evidence
 follows [the design source order](design/README.md), and new GitHub publication
 acceptance follows [the acceptance guide](acceptance.md).
+
+## Existing receipts before Thread ownership (#4072)
+
+Today there is one receipt per Run. Five paths insert it: device claim
+(`lib/run-publications.ts`), ordinary admission (`lib/run-admission-store.ts`),
+cloud dispatch (`lib/computer/queue-run.ts`), Factory continuation
+(`lib/factory/questions/queue-continuation.ts`) and its Eve adapter
+(`lib/eve/factory/adapter.ts`). Each still pins a Task. The publication worker,
+GitHub token issuance, Thread pulls/merge intents, and Factory evidence read that
+receipt. A Thread merely showing a PR does not prove it can publish one.
+
+To inspect an **authorized, read-only snapshot** of the application database,
+run [the attribution SELECT](../scripts/ops/publication-thread-inventory.sql).
+It emits one row per receipt. Only a stored Run → Thread link matching the
+receipt's actor, workspace and Task yields a candidate. It does not assume the
+Run ID is a Thread ID or infer ownership from a shared Task. An archived Thread
+can still have attributable history. A changed Task link or uncertain owner
+stays unresolved; do not create a placeholder Task or rewrite the receipt.
+A candidate is historical provenance only, not current membership or permission
+to call GitHub. This is an operator query, not a release check.
