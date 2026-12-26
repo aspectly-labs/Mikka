@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2424,
-    "totalProductionLines": 231120
+    "filesScanned": 2413,
+    "totalProductionLines": 230506
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -231,7 +231,6 @@
     "lib/eve/factory/sandbox.ts": 5,
     "lib/eve/goal-channel.ts": 1,
     "lib/eve/outcome-delivery.ts": 1,
-    "lib/eve/product-gateway.ts": 1,
     "lib/eve/projection.ts": 1,
     "lib/eve/sandbox-store.ts": 1,
     "lib/eve/streaming-model.ts": 1,
@@ -354,7 +353,6 @@
     "lib/artifacts/storage.ts": 2,
     "lib/billing/catalog-client.ts": 1,
     "lib/billing/seat-sync-lock.ts": 1,
-    "lib/chat-attachments/client.ts": 4,
     "lib/chat-attachments/store.ts": 1,
     "lib/chat-attachments/upload.ts": 1,
     "lib/cloud-computer/action-reviews.ts": 1,
