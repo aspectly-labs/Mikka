@@ -48,7 +48,7 @@ async function relatedIssueIds(database: Database, issueIds: readonly string[]) 
 
 // A tombstone is invisible to ordinary document reads. Only prior readers who
 // remain active and authorized after commit may receive the known ID.
-export async function issueDeletionChanged(executor: object, issue: { id: string; userId: string; scope: string; workspaceId: string | null }, restore: boolean) {
+export async function issueDeletionChanged(executor: Database, issue: { id: string; userId: string; scope: string; workspaceId: string | null }, restore: boolean) {
   const { id, workspaceId } = issue
   if (!workspaceId) return
   const { documentScopesBeforeChange, issueAudienceTargets } = await import('./panels')
@@ -60,23 +60,17 @@ export async function issueDeletionChanged(executor: object, issue: { id: string
       [scopes.map(scope => scope.ownerId), workspaceId, id])
     return rows.map(row => row.ownerId)
   }
-  const { pool } = await import('../db/request-scope')
-  const previous = await readers(pool, await documentScopesBeforeChange(issue))
+  const previous = await readers(executor, await documentScopesBeforeChange(issue))
   return publishLiveTargets(executor, `issue_document:${id}`, async (database, workspace) => {
-    const { workspaceScopes } = await import('./lists')
+    const { workspaceScopes, mergeTargets } = await import('./lists')
     const related = (await relatedIssueIds(database, [id])).filter(other => other.toLowerCase() !== id)
     const targets = await issueAudienceTargets(database, workspace, related, 'issue_relations')
     if (!previous.length) return targets
     const active = await workspaceScopes(workspace, workspaceId, previous)
-    const byOwner = new Map(targets.filter(t => t.scope.workspaceId === workspaceId).map(t => [t.scope.ownerId, t]))
-    for (const ownerId of await readers(database, active)) {
-      const events: LiveInvalidation[] = [{ kind: 'issue_document', id }]
-      if (restore) events.push({ kind: 'issue_relations', id })
-      const target = byOwner.get(ownerId)
-      if (target) target.events.push(...events)
-      else targets.push({ scope: { ownerId, workspaceId }, events })
-    }
-    return targets
+    const events: LiveInvalidation[] = [{ kind: 'issue_document', id }]
+    if (restore) events.push({ kind: 'issue_relations', id })
+    for (const ownerId of await readers(database, active)) targets.push({ scope: { ownerId, workspaceId }, events })
+    return mergeTargets(targets)
   })
 }
 

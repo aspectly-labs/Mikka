@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { db } from '@/lib/db'
+import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { issueListChanged } from '@/lib/live/lists'
 import { reviewTaskChanged } from '@/lib/coding-workspace/review-sessions'
 import { issueDeletionChanged, issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
@@ -330,7 +331,7 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         if (!latest || (!input.restore && latest.revision !== input.revision)) return { error: 'issueOutdated' }
         const metadata = readIssueMetadata(latest.content)
         if (input.restore && metadata.deletedAt && Date.now() > issueRestoreDeadline(metadata.deletedAt)) return { error: 'issueRestoreWindow' }
-        if (!input.restore || metadata.deletedAt) await issueDeletionChanged(tx, latest, Boolean(input.restore))
+        if (!input.restore || metadata.deletedAt) await issueDeletionChanged(captureDatabaseQuery(tx), latest, Boolean(input.restore))
         const content = withIssueDeletion(latest.content, input.restore ? null : new Date().toISOString())
         const [saved] = await tx.update(issues).set({ content, revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
         reviewTaskChanged(tx, latest, saved)
