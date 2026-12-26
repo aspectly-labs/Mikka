@@ -131,6 +131,8 @@ test('reactions take exactly one emoji; edits and reactions validate their input
 test('inline task files: image types come from the bytes, and their paths share the task route', () => {
   assert.equal(sniffTaskFileMediaType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])), 'image/png')
   assert.equal(sniffTaskFileMediaType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg')
+  assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('GIF8')), null)
+  assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('GIF87a')), 'image/gif')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('GIF89a...')), 'image/gif')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 ')), 'image/webp')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>')), null)
