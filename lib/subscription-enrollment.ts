@@ -1,4 +1,5 @@
 // Server custody only. No model, native runner, SQL or execution-reader import.
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { spawn } from 'node:child_process'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
@@ -91,12 +92,8 @@ export function enrollmentHTTP(deps: { authorize(request: Request): Promise<stri
       const principal = await deps.authorize(request)
       if (!principal) return Response.json({ error: 'auth_required' }, { status: 401, headers })
       if (!request.headers.get('content-type')?.startsWith('application/json')) return Response.json({ error: 'invalid_request' }, { status: 415, headers })
-      const reader = request.body?.getReader()
-      if (!reader) throw new Error()
-      const chunks: Uint8Array[] = []; let size = 0
-      try { for (;;) { const { done, value } = await reader.read(); if (done) break; size += value.length; if (size > 12000) { await reader.cancel(); throw new Error() }; chunks.push(value) } } finally { reader.releaseLock() }
-      const bytes = new Uint8Array(size); let offset = 0
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
+      const bytes = request.body && await boundedBytes(request.body, 12000)
+      if (!bytes) throw new Error()
       const body = input.parse(JSON.parse(new TextDecoder().decode(bytes)))
       return Response.json(await deps.client().call(principal, body), { headers })
     } catch { return Response.json({ error: 'subscription_enrollment_unavailable' }, { status: 409, headers }) }

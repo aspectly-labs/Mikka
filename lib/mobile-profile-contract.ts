@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '@/lib/account/avatar-file'
 
@@ -37,33 +38,10 @@ async function readBoundedBody(request: Request, maxBytes: number): Promise<Uint
     throw new MobileAvatarError('avatarTooLarge', 413)
   }
 
-  const reader = request.body?.getReader()
-  if (!reader) throw new MobileAvatarError('avatarInvalidType', 400)
-
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) break
-      size += next.value.byteLength
-      if (size > maxBytes) {
-        await reader.cancel()
-        throw new MobileAvatarError('avatarTooLarge', 413)
-      }
-      chunks.push(next.value)
-    }
-  } finally {
-    reader.releaseLock()
-  }
-
-  const out = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) {
-    out.set(chunk, offset)
-    offset += chunk.byteLength
-  }
-  return out
+  if (!request.body) throw new MobileAvatarError('avatarInvalidType', 400)
+  const bytes = await boundedBytes(request.body, maxBytes)
+  if (!bytes) throw new MobileAvatarError('avatarTooLarge', 413)
+  return bytes
 }
 
 /**

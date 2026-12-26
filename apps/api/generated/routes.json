@@ -76,7 +76,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "abb54b62e082ac67131ff03c76fc7905ceaa4bb9486267d349f75d05c66be3cf"
+      "sourceHash": "c7631b427263ab2840ebdb9b215f410252053261fbfb3a7508e5b981f70398c8"
     },
     {
       "path": "/mikka/api/agent/images",
@@ -234,7 +234,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "a49c4c9d2b384b962725da858c79fcde8e7701c169c222b94e216447090f94ec"
+      "sourceHash": "c35c4c2eb8ca19bee035cc3d31ba3420286d3eb0443a2e451368cf8b4f444fae"
     },
     {
       "path": "/mikka/api/bots",
@@ -473,7 +473,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "5353e9a4651d4285a22e3ee19f9d26acc930c4371121209db4b80cb1bbabd56c"
+      "sourceHash": "0f1d659ddfa2679ba899c4db0b88b40dd0c4ea3c190b3a1b1f4d6e03c0a1cc29"
     },
     {
       "path": "/mikka/api/chat/attachments/[id]",
@@ -2212,7 +2212,7 @@
         "POST"
       ],
       "maxDuration": 90,
-      "sourceHash": "d052b8ffe8e542dd5b65076faca98d21a62bfc2f852be4734c358ee800141799"
+      "sourceHash": "8dd9c1df3120d4600972f733ebc1445399c4ed44ed7eda3a8ffa9d471a50e933"
     },
     {
       "path": "/mikka/api/mobile/reactions",
@@ -2259,7 +2259,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "0a8ffde31bc25ce05d64ed4437a2e9c24e5e886b37d999a7f21e4f8ff7044b9d"
+      "sourceHash": "ada72b1b6e4f1029dc59bd32d7a6a8afc3d3f1164a16cd1974092879c1b8ab8e"
     },
     {
       "path": "/mikka/api/mobile/tasks",
@@ -4369,7 +4369,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "9b62e1b1ce56df81649246aa4e04fcfac4e3daabcf31d1d4837afa1a6065c815"
+      "sourceHash": "eaeb399d9136f770c7d14b10aa8cc4d7fd08acfe62d24cfb731b7a4657084764"
     },
     {
       "path": "/mikka/v1/internal/device-sessions/[deviceId]",
@@ -4415,7 +4415,7 @@
         "POST",
         "PUT"
       ],
-      "sourceHash": "6245f4caf0184f5f35b4a8e71ea3c7a5c713a3456206186af52db6c727413fc0"
+      "sourceHash": "6aab18e72c133ea6005147cee457511f5b8e70ca6fc55222d2d03945602a652d"
     },
     {
       "path": "/mikka/v1/runs/[runId]/captures/[captureId]/complete",
