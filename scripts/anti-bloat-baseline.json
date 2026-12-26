@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2374,
-    "totalProductionLines": 223931
+    "totalProductionLines": 223791
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -339,7 +339,6 @@
     "lib/account/export-files.ts": 1,
     "lib/agent-runs-dispatch.ts": 1,
     "lib/artifacts/storage.ts": 2,
-    "lib/billing/catalog-client.ts": 1,
     "lib/billing/seat-sync-lock.ts": 1,
     "lib/chat-attachments/store.ts": 1,
     "lib/chat-attachments/upload.ts": 1,
