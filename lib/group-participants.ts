@@ -12,16 +12,9 @@ export interface GroupParticipant {
  * source workspace, never a guessed alias to an internal execution agent.
  */
 export async function groupParticipants(client: PoolClient, conversationId: string, ownerId: string, workspaceId: string): Promise<GroupParticipant[]> {
-  const members = (await client.query<{ memberType: string; memberId: string }>(`SELECT "memberType","memberId" FROM conversation_members
-    WHERE "conversationId"=$1 AND "memberType" IN ('agent','bot') AND "leftAt" IS NULL ORDER BY "memberId"`, [conversationId])).rows
-  const agents = members.filter(m => m.memberType === 'agent').map(m => m.memberId)
-  const bots = members.filter(m => m.memberType === 'bot').map(m => m.memberId)
-  const found: GroupParticipant[] = []
-  if (agents.length) found.push(...(await client.query<GroupParticipant>(`SELECT id,name,harness,NULL AS "avatarUrl" FROM agents WHERE "userId"=$1 AND id=ANY($2::uuid[])`, [ownerId, agents])).rows)
-  if (bots.length) found.push(...(await client.query<GroupParticipant & { isCoordinator: boolean }>(`SELECT id,name,'ai_sdk' AS harness,NULL AS "avatarUrl",'bot' AS "memberType",color,shape,"publicRole",
-    EXISTS (SELECT 1 FROM coordinator_bots cb WHERE cb."botId"=bots.id AND cb."ownerId"=bots."ownerId") AS "isCoordinator"
-    FROM bots WHERE "ownerId"=$1 AND "workspaceId"=$2 AND id=ANY($3::uuid[])`, [ownerId, workspaceId, bots])).rows.map(({ isCoordinator, ...row }) => isCoordinator ? { ...row, coordinator: true as const } : row))
-  return members.flatMap(member => { const row = found.find(p => p.id === member.memberId && (p.memberType ?? 'agent') === member.memberType); return row ? [row] : [] })
+  const groups = await groupParticipantsMany(client, [conversationId], ownerId, workspaceId)
+  const [participants = []] = groups.values()
+  return participants
 }
 
 /** groupParticipants for many conversations in three queries total (delta reads emit

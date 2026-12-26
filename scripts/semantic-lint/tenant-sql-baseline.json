@@ -1862,7 +1862,7 @@
   "lib/group-participants.ts": {
     "fingerprints": {
       "55f6e7ca2770eb2472ef4a9c": 1,
-      "98364109661718464643bfae": 2
+      "98364109661718464643bfae": 1
     }
   },
   "lib/inbox/live.ts": {
