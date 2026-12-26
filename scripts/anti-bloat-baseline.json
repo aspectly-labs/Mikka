@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2381,
-    "totalProductionLines": 225877
+    "filesScanned": 2380,
+    "totalProductionLines": 225746
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -212,7 +212,6 @@
     "lib/dispatch-timing.ts": 2,
     "lib/enterprise/execution-authority.ts": 1,
     "lib/enterprise/live-authority.ts": 1,
-    "lib/enterprise/logout-client.ts": 4,
     "lib/enterprise/management.ts": 1,
     "lib/enterprise/saml-signing.ts": 1,
     "lib/enterprise/sso-plugin.ts": 1,
