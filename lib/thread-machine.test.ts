@@ -1,12 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { cloudMachineState, cloudShortId, deviceMachineKind, machineDot, machineStateWord, systemLabel } from './thread-machine'
+import { cloudMachineState, deviceMachineKind } from './thread-machine'
 import { readThreadMachine } from './thread-machine-view'
 import type { Pool } from 'pg'
-
-test('a cloud machine is named by the first six characters of its sandbox ID', () => {
-  assert.equal(cloudShortId('i8k2m3n4p5q6r7s8t9u0'), 'i8k2m3')
-})
 
 test('a device is a server when its daemon says so, a laptop on macOS or Windows', () => {
   assert.equal(deviceMachineKind({ kind: 'cloud', deviceType: 'laptop', platform: 'linux' }), 'cloud')
@@ -16,22 +12,9 @@ test('a device is a server when its daemon says so, a laptop on macOS or Windows
   assert.equal(deviceMachineKind({ kind: 'local', deviceType: 'laptop', platform: null }), 'laptop')
 })
 
-test('the dot is green while the machine can work, red on error, grey otherwise', () => {
-  assert.equal(machineDot('online'), 'running')
-  assert.equal(machineDot('running'), 'running')
-  assert.equal(machineDot('restore'), 'running')
-  assert.equal(machineDot('paused'), 'idle')
-  assert.equal(machineDot('ended'), 'idle')
-  assert.equal(machineDot('offline'), 'idle')
-  assert.equal(machineDot('error'), 'failed')
+test('unknown cloud states fail and restore remains distinct', () => {
   assert.equal(cloudMachineState('surprise'), 'error')
   assert.equal(cloudMachineState('restore'), 'restore')
-})
-
-test('the system line reads as the OS and its architecture', () => {
-  assert.equal(systemLabel('darwin', 'arm64'), 'macOS · arm64')
-  assert.equal(systemLabel('linux', 'x64'), 'Linux · x64')
-  assert.equal(systemLabel(null, null), null)
 })
 
 test('an ended write is not a confirmed retirement while its sandbox or provisioning receipt remains', () => {
@@ -77,11 +60,4 @@ test('confirmed retirement with cleared resource references displays ended', asy
   const machine = await readThreadMachine(readMachines([machineRow({ sandboxId: null, workerLeaseId: null, workerLeaseUntil: null })]), 'owner', ['run'])
   assert.equal(machine?.state, 'ended')
   assert.equal(machine?.cloud, null)
-})
-
-test('a computer whose daemon never reported in is never online, not offline', () => {
-  assert.equal(machineStateWord({ kind: 'laptop', state: 'offline', lastSeenAt: null }), 'never')
-  assert.equal(machineStateWord({ kind: 'server', state: 'offline', lastSeenAt: '2026-11-08T07:00:00.000Z' }), 'offline')
-  assert.equal(machineStateWord({ kind: 'laptop', state: 'online', lastSeenAt: null }), 'online')
-  assert.equal(machineStateWord({ kind: 'cloud', state: 'ended', lastSeenAt: null }), 'ended')
 })

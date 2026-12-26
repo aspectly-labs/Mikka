@@ -4,23 +4,20 @@ import { isTrackOwner } from './track-owner-rule.ts'
 import { analyticsOrigin, analyticsPath, analyticsTextPaths } from './analytics-path.ts'
 
 export { analyticsPath }
+export const ACCEPTANCE_REPLAY_MARKER = '__mikkaAcceptanceReplayUntil'
 
 /** A route or URL longer than this is cut before it is parsed: no route the app
  * serves comes near it, and a hostile page cannot make the sanitizer slow. */
 const ROUTE_INPUT_LIMIT = 2048
 const RUM_ROUTE_LIMIT = 160
 
-const allowedEvents = new Set(['$pageview', '$identify', '$feature_flag_called', 'mikka_team_created', 'mikka_team_updated', 'mikka_live_socket', 'mikka_live_received', 'mikka_live_skipped', 'mikka_live_read'])
+const allowedEvents = new Set(['$pageview', '$identify', '$feature_flag_called', 'mikka_team_created', 'mikka_team_updated'])
 const allowedProperties = new Set([
   'token', 'distinct_id', '$device_id', '$user_id', '$session_id', '$window_id',
   '$lib', '$lib_version', '$browser', '$browser_version', '$os', '$os_version', '$device_type',
   '$screen_width', '$screen_height', '$viewport_width', '$viewport_height', '$is_identified', '$process_person_profile',
   '$feature_flag', '$feature_flag_response', '$feature_flag_request_id', '$feature_flag_reason', '$feature_flag_error', '$active_feature_flags',
   'app', 'environment', 'runtime', 'section', 'test_account',
-  'live_state', 'live_reason', 'live_kind', 'live_entity_id', 'live_revision', 'read_key', 'read_key_hash',
-  // A heartbeat's round trip in whole milliseconds: a bounded integer from a
-  // monotonic clock, carrying no user data, message text or identifier.
-  'live_rtt_ms',
 ])
 
 /** Replay also uses this callback for its navigation metadata. Keep the

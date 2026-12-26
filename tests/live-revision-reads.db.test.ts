@@ -5,7 +5,7 @@ import test from 'node:test'
 import pg from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
-import type { LiveInvalidation } from '@mikka/protocol/live'
+import { liveInvalidations, withoutRevisions, type LiveInvalidation } from '@mikka/protocol/live'
 
 // Only a disposable loopback *_e2e database is admissible; required in CI.
 const required = process.env.REQUIRE_DB === '1'
@@ -24,58 +24,9 @@ let queries = 0
 const query = pg.Client.prototype.query
 pg.Client.prototype.query = function (this: pg.Client, ...args: unknown[]) { queries++; return Reflect.apply(query, this, args) } as typeof pg.Client.prototype.query
 
-type Fake = { onopen: ((event: unknown) => void) | null; onmessage: ((event: { data: string }) => void) | null; onclose: unknown; onerror: unknown; readyState: 0 | 1 | 2 | 3; send(): void; close(): void }
-
-/** One browser tab or device: a real LiveChannel whose key's read is the real list reader. */
-async function client(ownerId: string, workspaceId: string, version: 1 | 2) {
-  const { LiveChannel } = await import('../lib/live/channel')
+test('five issue-list snapshots: v2 proves the writer and repeated delivery are already covered', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pollIssues } = await import('../app/actions/issues')
-  const { actAs } = await import('../lib/acting-user')
   const { heldRevision } = await import('../lib/live/revisions')
-  const { LIVE_KINDS, LIVE_REVISION_KINDS } = await import('@mikka/protocol/live')
-  let now = 0, socket: Fake | null = null
-  const timers = new Map<number, { at: number; callback: () => void }>()
-  let next = 0, reads = 0, known: string | undefined
-  const channel = new LiveChannel({
-    ticket: async () => ({ url: 'wss://gateway.test/socket', protocol: 'ticket', expiresAt: Date.now() + 600_000 }),
-    socket: () => (socket = { onopen: null, onmessage: null, onclose: null, onerror: null, readyState: 0, send() {}, close() {} }),
-    visible: () => true, watchVisibility: () => () => {}, now: () => Date.now(), monotonicNow: () => now,
-    later: (callback, ms) => { timers.set(++next, { at: now + ms, callback }); return next },
-    cancel: id => { timers.delete(id as number) },
-  })
-  let inflight = 0
-  const read = async () => {
-    reads++; inflight++
-    try { const data = await withActivitySession(ownerId, () => actAs(ownerId, () => pollIssues(known)), workspaceId)
-    known = data.version
-    subscription.update({ revisions: { list: heldRevision(data, 'issue_list', workspaceId) } }) } finally { inflight-- }
-  }
-  const subscription = channel.subscribe('issue_list', workspaceId, ['list'], read)
-  // A read is a real database round trip: wait for it, not a fixed number of turns.
-  const settle = async () => { do { for (let i = 0; i < 20; i++) await new Promise(resolve => setImmediate(resolve)) } while (inflight) }
-  const advance = async (ms: number) => {
-    const until = now + ms
-    for (;;) {
-      const due = [...timers].sort((a, b) => a[1].at - b[1].at)[0]
-      if (!due || due[1].at > until) break
-      now = due[1].at; timers.delete(due[0]); due[1].callback(); await settle()
-    }
-    now = until; await settle()
-  }
-  await settle()
-  socket!.readyState = 1; socket!.onopen?.({})
-  socket!.onmessage?.({ data: JSON.stringify(version === 2
-    ? { type: 'live_ready', version: 2, kinds: LIVE_KINDS, revisions: LIVE_REVISION_KINDS }
-    : { type: 'live_ready', version: 1, kinds: LIVE_KINDS }) })
-  await advance(200)
-  return {
-    // What the Worker sends this socket: a version 1 socket gets the plain key.
-    push: (events: LiveInvalidation[]) => { for (const event of events) socket!.onmessage?.({ data: JSON.stringify(version === 2 ? event : { kind: event.kind, id: event.id }) }) },
-    read, advance, reads: () => reads, reset: () => { reads = 0 }, dispose: () => channel.dispose(),
-  }
-}
-
-test('one write seen by 3 tabs and 2 devices: the echo and a duplicate push read nothing again', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   const { actAs } = await import('../lib/acting-user')
@@ -105,34 +56,40 @@ test('one write seen by 3 tabs and 2 devices: the echo and a duplicate push read
       assert.ok('issue' in first && first.issue)
       const home = await ownerLiveScope(workspacePool, owner)
       assert.ok(home, 'the owner has a personal home')
-      const clients = await Promise.all(Array.from({ length: 5 }, () => client(owner, home.workspaceId, version)))
-      for (const value of clients) value.reset()
+      // Measure the public pollIssues response contract, not a browser cache policy.
+      const read = (known?: string) => withActivitySession(owner, () => actAs(owner, () => pollIssues(known)), home.workspaceId)
+      const snapshots = await Promise.all(Array.from({ length: 5 }, () => read()))
       queries = 0; const before = received()
-      // Tab 1 writes. The post-commit publisher runs right after the write's response: the same
-      // targets and revision raise the after-commit job runs. Tab 1's own refresh (SWR after a
-      // write) is a new request, so it arrives after that raise.
+      // The writer's own refresh occurs after the committed publisher raises the revision.
       const saved = await withActivitySession(owner, () => actAs(owner, () => saveIssue({ title: `Write ${version}`, content: { type: 'doc', content: [] }, status: 'todo', priority: 'normal' })))
       assert.ok('issue' in saved && saved.issue)
       pushed.length = 0
       await sendLiveTargets(pool, await issueListTargets(pool, workspacePool, saved.issue.id))
-      await clients[0].read()
+      snapshots[0] = await read(snapshots[0].version)
       const writeQueries = queries, writeBytes = received() - before
       const events = pushed.flat().filter(event => event.kind === 'issue_list' && event.id === home.workspaceId)
       assert.equal(events.length, 1)
       assert.ok(typeof events[0].rev === 'number' && events[0].rev > 0, 'the push carries its revision')
       queries = 0; const pushBefore = received()
-      for (const value of clients) value.push(events)
-      await Promise.all(clients.map(value => value.advance(3_000)))
-      // A retry or a second publisher for the same commit delivers the same key again.
-      for (const value of clients) value.push(events)
-      await Promise.all(clients.map(value => value.advance(3_000)))
-      results[`v${version}`] = { reads: clients.reduce((sum, value) => sum + value.reads(), 0) - 1, queries, bytes: received() - pushBefore }
-      t.diagnostic(JSON.stringify({ version, perClient: clients.map(value => value.reads()) }))
+      const wire = liveInvalidations(version === 1 ? withoutRevisions(events) : events, version === 2)
+      assert.ok(wire && wire.length === 1)
+      const [key] = wire
+      const reads = snapshots.map(() => 0)
+      for (const delivery of [1, 2]) {
+        const uncovered = snapshots.flatMap((snapshot, index) => {
+          const held = heldRevision(snapshot, key.kind, key.id)
+          return key.rev && held && held >= key.rev ? [] : [index]
+        })
+        assert.deepEqual(uncovered, version === 1 ? [0, 1, 2, 3, 4] : delivery === 1 ? [1, 2, 3, 4] : [])
+        await Promise.all(uncovered.map(async index => {
+          snapshots[index] = await read(snapshots[index].version)
+          reads[index]++
+        }))
+      }
+      results[`v${version}`] = { reads: reads.reduce((sum, count) => sum + count, 0), queries, bytes: received() - pushBefore }
+      t.diagnostic(JSON.stringify({ version, perSnapshot: reads }))
       t.diagnostic(JSON.stringify({ version, writeAndOwnRefresh: { queries: writeQueries, bytes: writeBytes }, afterPush: results[`v${version}`] }))
-      for (const value of clients) value.dispose()
     }
-    // Version 1: every client reads on each delivery. Version 2: the writer's tab skips its echo
-    // and nobody reads the duplicate.
     assert.equal(results.v1.reads, 10)
     assert.equal(results.v2.reads, 4)
     assert.ok(results.v2.queries < results.v1.queries && results.v2.bytes < results.v1.bytes, JSON.stringify(results))

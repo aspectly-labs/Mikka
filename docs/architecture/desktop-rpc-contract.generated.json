@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 60,
-  "schemaDigest": "fe36072e9f53e19b79bca6d67e28a559bbb0f6202619fcb5e5a8d1b449afe762",
+  "frozenActionCount": 64,
+  "schemaDigest": "d4d725d4f28d4512de1443d5cd56552dcf310837d7cd592d01d16c5438d0d6f3",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -2172,6 +2172,150 @@
         ]
       }
     },
+    "agents.replyToThread": {
+      "schemaDigest": "35160a901e74f6ac737fad1f92c6caedd92a262225dc7f841e80b8bf23183e1e",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "continued": {
+                "type": "boolean"
+              },
+              "runId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "sent": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "sent",
+              "runId",
+              "continued"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "blocked": {
+                "additionalProperties": false,
+                "properties": {
+                  "command": {
+                    "maxLength": 160,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "originalText": {
+                    "maxLength": 10000,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "reason": {
+                    "enum": [
+                      "dangerous_passthrough",
+                      "terminal_only",
+                      "host_owned"
+                    ],
+                    "type": "string"
+                  },
+                  "validCommands": {
+                    "items": {
+                      "maxLength": 160,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "maxItems": 500,
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "command",
+                  "originalText",
+                  "validCommands",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "continued": {
+                "const": false,
+                "type": "boolean"
+              },
+              "runId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "sent": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "sent",
+              "runId",
+              "continued",
+              "blocked"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "agentHarnessMissing",
+                  "agentNoDevice",
+                  "agentRepoMissing",
+                  "authRequired",
+                  "executionAccountUnavailable",
+                  "issueNotFound",
+                  "messageRequired",
+                  "planTaskRequired",
+                  "referenceBroken",
+                  "runInvalid",
+                  "runNotActive",
+                  "runNotFound",
+                  "submissionConflict",
+                  "threadCannotContinue",
+                  "threadDeliveryUnavailable",
+                  "threadModelUnavailable",
+                  "threadPlanChanged",
+                  "threadRecoveryUnavailable",
+                  "threadReplaced",
+                  "threadStopping",
+                  "threadSubmissionOutcomeUnconfirmed",
+                  "validationGeneric",
+                  "workspaceAccessDenied"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
     "agents.sendIssueThreadReply": {
       "schemaDigest": "35160a901e74f6ac737fad1f92c6caedd92a262225dc7f841e80b8bf23183e1e",
       "outputSchema": {
@@ -2316,6 +2460,28 @@
         ]
       }
     },
+    "agents.startThread": {
+      "schemaDigest": "cf719ead09d90506aa4c17a0b3a00f2627132d9703da8af95962d6f3d17e4d3a",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "duplicate": {
+            "type": "boolean"
+          },
+          "threadId": {
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "threadId",
+          "duplicate"
+        ],
+        "type": "object"
+      }
+    },
     "agents.stopRun": {
       "schemaDigest": "928235b32ee1e5bcf18dc786f6983971632a0852bd92af1a9de460a603ea5f37",
       "outputSchema": {
@@ -2329,6 +2495,29 @@
               "type": "string"
             },
             "maxItems": 500,
+            "type": "array"
+          }
+        },
+        "required": [
+          "stoppedRunIds"
+        ],
+        "type": "object"
+      }
+    },
+    "agents.stopThread": {
+      "schemaDigest": "5105a1e77280c35594910604a459253fb88b6fe9d45ee65e5a29a8424de2a761",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "additionalProperties": false,
+        "properties": {
+          "stoppedRunIds": {
+            "items": {
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+              "type": "string"
+            },
+            "maxItems": 1,
+            "minItems": 1,
             "type": "array"
           }
         },
@@ -5462,6 +5651,85 @@
       }
     },
     "preferences.getTimeZoneSetting": {
+      "schemaDigest": "9e2fb66e5d20765e993e70061892bfc083fef2ac3123c3e4a053e9051ab64ccb",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "detected": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "source": {
+                "enum": [
+                  "auto",
+                  "manual"
+                ],
+                "type": "string"
+              },
+              "timeZone": {
+                "anyOf": [
+                  {
+                    "maxLength": 64,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "timeZone",
+              "source",
+              "detected"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "authRequired",
+                  "timeZoneInvalid",
+                  "generic"
+                ],
+                "type": "string"
+              },
+              "params": {
+                "additionalProperties": false,
+                "properties": {
+                  "$mikka": {
+                    "const": "undefined"
+                  }
+                },
+                "required": [
+                  "$mikka"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "preferences.reportTimeZone": {
       "schemaDigest": "9e2fb66e5d20765e993e70061892bfc083fef2ac3123c3e4a053e9051ab64ccb",
       "outputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -1,11 +1,11 @@
-import { privateMikkaRepository } from './cloudflare-source.mjs'
+import { frontendRepository } from './cloudflare-source.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { buildDeploymentId } from '@mikka/protocol/deployment-id'
-import { childEnvironment, sourceContext, validateReceipt, withOverlayKey } from './cloudflare-ci.mjs'
+import { childEnvironment, sourceContext, validateReceipt } from './cloudflare-ci.mjs'
 import { legacyPublicName } from '../lib/public-env.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -27,7 +27,7 @@ export function releaseId(publicSha, runId, runAttempt) {
 
 export function releaseSelection(env, receipt) {
   const context = sourceContext(env, env.GITHUB_SHA, env.OVERLAY_SHA)
-  validateReceipt(receipt, context, privateMikkaRepository('mikka-hosted-ui', env))
+  validateReceipt(receipt, context)
   return { context, publicSha: context.publicSha, privateSha: context.privateSha,
     id: releaseId(context.publicSha, context.runId, context.runAttempt) }
 }
@@ -209,25 +209,15 @@ async function prepareArtifacts(work, selected, env, webRenderer) {
 export async function readSelection(env) {
   const receipt = JSON.parse(await readFile(join(root, '.cloudflare-ci/receipt.json'), 'utf8'))
   const selected = releaseSelection(env, receipt)
-  validateReceipt(receipt, selected.context, privateMikkaRepository('mikka-hosted-ui', env))
   if (git(root, 'rev-parse', 'HEAD') !== selected.publicSha
       || git(join(root, '.hosted-ui'), 'rev-parse', 'HEAD') !== selected.privateSha) fail('CF_OCI_CHECKOUT_DRIFT')
   return { receipt, selected }
 }
 
-export function verifyOverlayMain(work, privateSha, env = process.env) {
-  if (!SHA.test(privateSha ?? '')) fail('CF_OCI_OVERLAY_SOURCE_REQUIRED')
-  const shallow = stdout('git', ['rev-parse', '--is-shallow-repository'], {cwd:work,env,stage:'OVERLAY_HISTORY'})
-  command('git', ['fetch','--quiet','--no-tags','--filter=blob:none',...(shallow === 'true' ? ['--unshallow'] : []),
-    'git@github.com:' + privateMikkaRepository('mikka-hosted-ui', env) + '.git','refs/heads/main'], {cwd:work,env,stage:'OVERLAY_MAIN_FETCH'})
-  command('git', ['merge-base','--is-ancestor',privateSha,'FETCH_HEAD'], {cwd:work,env,stage:'OVERLAY_MAIN_ANCESTRY'})
-}
+export { verifyOverlayMain } from './cloudflare-ci.mjs'
 
 async function prepare() {
   const { selected } = await readSelection(process.env)
-  // The genuine main dispatch authenticates the public source. Verify the
-  // pinned overlay belongs to main without selecting newer bytes for this run.
-  await withOverlayKey(process.env, env => verifyOverlayMain(join(root,'.hosted-ui'),selected.privateSha,env))
   const env = buildEnvironment(process.env, selected.publicSha, selected.privateSha, selected.id)
   const publicBuildSettings = { publicSha: selected.publicSha, privateSha: selected.privateSha, publication: 'registry-only',
     MIKKA_PUBLIC_POSTHOG_KEY: env.MIKKA_PUBLIC_POSTHOG_KEY, MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY: env.MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY,
@@ -322,7 +312,7 @@ async function publish() {
     const broker = digestFromRepoDigests(brokerRefs, process.env.CLOUDFLARE_ACCOUNT_ID, selected.id, 'mikka-credential-broker')
     await readSelection(process.env)
     const receipt = { version: 1, ...selected.context, ...verified,
-      overlayCheckout: { repository: privateMikkaRepository('mikka-hosted-ui'), requestedSha: selected.privateSha, actualSha: selected.privateSha },
+      overlayCheckout: { repository: frontendRepository, requestedSha: selected.privateSha, actualSha: selected.privateSha },
       localImageId: record.localImageId, webRenderer: record.webRenderer,
       brokerImage: broker.image, brokerDigest: broker.digest, brokerLocalImageId: record.brokerLocalImageId,
       brokerOfflineVerification: record.brokerOfflineVerification,

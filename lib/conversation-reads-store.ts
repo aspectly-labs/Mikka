@@ -21,7 +21,7 @@ export interface Queryable {
   query<R extends Record<string, unknown> = Record<string, unknown>>(text: string, values?: unknown[]): Promise<{ rows: R[] }>
 }
 
-export interface ConversationRead {
+interface ConversationRead {
   lastReadMessageId: string | null
   lastReadPosition: number | null
   unreadCount: number
@@ -29,24 +29,11 @@ export interface ConversationRead {
 
 export type ReadResult = { status: 200; body: ConversationRead } | { status: 401 | 403 | 404 | 422; body: { error: string } }
 
-const COORDINATOR_CONVERSATION = 'coordinator'
 /** A bot's chat: `bot:<bots.id>`. Every bot chats on the Coordinator harness, in its own rows (`botId`). */
 const BOT_CONVERSATION = /^bot:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const POSITION = /^[1-9]\d{0,9}$/
-
-/** The owner whose coordinator_messages back `conversationId`, or null when `userId` is not a member. */
-function conversationOwner(conversationId: string, userId: string): string | null {
-  // The person's own Coordinator chat or one of their bots' (checked in
-  // handleRead). Group chats (MIK-11) will add a membership lookup here.
-  return conversationId === COORDINATOR_CONVERSATION || BOT_CONVERSATION.test(conversationId) ? userId : null
-}
-
-/** The bot a conversation id names; null for the Coordinator. */
-function conversationBot(conversationId: string): string | null {
-  return BOT_CONVERSATION.exec(conversationId)?.[1].toLowerCase() ?? null
-}
 
 /** The host the browser addressed: the first x-forwarded-host value when a proxy set one, else Host. */
 export function requestHost(forwardedHost: string | null, host: string | null): string | null {
@@ -80,7 +67,7 @@ async function unreadCount(q: Queryable, ownerId: string, after: number, botId: 
   return Number(rows[0]?.n ?? 0)
 }
 
-async function current(q: Queryable, userId: string, conversationId: string, ownerId: string, botId: string | null): Promise<ConversationRead> {
+async function current(q: Queryable, userId: string, conversationId: string, botId: string | null): Promise<ConversationRead> {
   const { rows } = await q.query<{ lastReadPosition: number; lastReadMessageId: string | null }>(
     `select "lastReadPosition", "lastReadMessageId" from conversation_reads
       where "userId"=$1 and ("conversationId"=$2 or
@@ -89,14 +76,14 @@ async function current(q: Queryable, userId: string, conversationId: string, own
       order by "lastReadPosition" desc limit 1`, [userId, conversationId, botId])
   const row = rows[0]
   const position = row ? Number(row.lastReadPosition) : null
-  return { lastReadMessageId: row?.lastReadMessageId ?? null, lastReadPosition: position, unreadCount: await unreadCount(q, ownerId, position ?? 0, botId) }
+  return { lastReadMessageId: row?.lastReadMessageId ?? null, lastReadPosition: position, unreadCount: await unreadCount(q, userId, position ?? 0, botId) }
 }
 
 /**
  * Forward-only upsert in one statement: the position only rises, and the
  * message id and updatedAt change only when it does.
  */
-export async function markRead(q: Queryable, userId: string, conversationId: string, ownerId: string, messageId: string, position: number, botId: string | null = conversationBot(conversationId)): Promise<ConversationRead> {
+async function markRead(q: Queryable, userId: string, conversationId: string, botId: string | null, message: { id: string; position: number }) {
   const { rows } = await q.query(`
     insert into conversation_reads as r ("userId", "conversationId", "lastReadPosition", "lastReadMessageId", "updatedAt")
     values ($1, $2, $3, $4, now())
@@ -105,12 +92,11 @@ export async function markRead(q: Queryable, userId: string, conversationId: str
       "lastReadMessageId" = excluded."lastReadMessageId",
       "updatedAt" = now()
     where excluded."lastReadPosition" > r."lastReadPosition"
-    returning 1`, [userId, conversationId, position, messageId])
+    returning 1`, [userId, conversationId, message.position, message.id])
   if (botId) {
     const cleared = await q.query('UPDATE chat_preferences SET "markedUnread"=false, "updatedAt"=now() WHERE "userId"=$1 AND "chatKey"=$2 AND "markedUnread" RETURNING 1', [userId, botId])
     if (rows.length || cleared.rows.length) await (await import('./live/lists')).ownerListChanged(q, userId, ['bot_chat_list'])
   }
-  return current(q, userId, conversationId, ownerId, botId)
 }
 
 export interface ReadRequest {
@@ -129,31 +115,29 @@ export interface ReadRequest {
 
 /** The whole route, minus Next: status codes in the order 401, 403, 404, 422. */
 export async function handleRead(q: Queryable, request: ReadRequest): Promise<ReadResult> {
-  if (!request.userId) return { status: 401, body: { error: 'authRequired' } }
+  const { userId, conversationId } = request
+  if (!userId) return { status: 401, body: { error: 'authRequired' } }
   if (!originAllowed(request.origin, request.host)) return { status: 403, body: { error: 'originNotAllowed' } }
-  const ownerId = conversationOwner(request.conversationId, request.userId)
-  if (!ownerId) return { status: 404, body: { error: 'conversationNotFound' } }
-  const botId = conversationBot(request.conversationId) ?? (request.conversationId === COORDINATOR_CONVERSATION && request.coordinatorBot ? await request.coordinatorBot() : null)
-  if (botId && !(await q.query('select 1 from bots where id = $1::uuid and "ownerId" = $2', [botId, ownerId])).rows.length) return { status: 404, body: { error: 'conversationNotFound' } }
-  // The Coordinator alias resolves to a different bot in each workspace.
-  const key = botId ? `bot:${botId}` : request.conversationId
-  if (request.method === 'GET') return { status: 200, body: await current(q, request.userId, key, ownerId, botId) }
-  let messageId: unknown
-  try {
-    messageId = (JSON.parse(request.body ?? '') as { messageId?: unknown } | null)?.messageId
-  } catch {
-    messageId = undefined
+  // The Coordinator alias can name a workspace bot or the legacy bot-less chat.
+  const botId = conversationId === 'coordinator'
+    ? await request.coordinatorBot?.() ?? null
+    : BOT_CONVERSATION.exec(conversationId)?.[1].toLowerCase()
+  if (botId === undefined || (botId && !(await q.query('select 1 from bots where id = $1::uuid and "ownerId" = $2', [botId, userId])).rows.length)) {
+    return { status: 404, body: { error: 'conversationNotFound' } }
   }
-  const message = await resolveMessage(q, ownerId, messageId, botId)
-  if (!message) return { status: 422, body: { error: 'messageNotFound' } }
-  return { status: 200, body: await markRead(q, request.userId, key, ownerId, message.id, message.position, botId) }
-}
-
-/** Read every visible bot's own chat without one request per sidebar row. As
- * in unreadCount, consecutive assistant rows count as one reply. A legacy
- * Coordinator cursor belongs only to the bot that actually owns its message. */
-export async function botUnreadCounts(q: Queryable, userId: string, botIds: string[]) {
-  return (await botReadState(q, userId, botIds)).counts
+  const key = botId ? `bot:${botId}` : conversationId
+  if (request.method !== 'GET') {
+    let messageId: unknown
+    try {
+      messageId = (JSON.parse(request.body ?? '') as { messageId?: unknown } | null)?.messageId
+    } catch {
+      messageId = undefined
+    }
+    const message = await resolveMessage(q, userId, messageId, botId)
+    if (!message) return { status: 422, body: { error: 'messageNotFound' } }
+    await markRead(q, userId, key, botId, message)
+  }
+  return { status: 200, body: await current(q, userId, key, botId) }
 }
 
 /** A bot's own 置顶 / 通知 / 隐藏 (lib/chat-preferences.ts), for the bot list. */

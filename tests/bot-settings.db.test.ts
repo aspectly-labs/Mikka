@@ -161,6 +161,20 @@ test('bot settings', { skip: !dbUrl }, async t => {
     assert.equal(await store.readOwnedBotSettings(pool, { ownerId: member, workspaceId: ws.id }, bot), null)
   })
 
+  await t.test('a mixed subscriber batch cannot partially replace existing followers', async () => {
+    const denied = await seedUser(pool, 'denied')
+    const team = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' },
+      { userId: member, role: 'member' }, { userId: outsider, role: 'member' }, { userId: denied, role: 'member' }])
+    const bot = await seedBot(pool, team.id, owner)
+    const admin = { userId: owner, workspaceId: team.id }
+    await pool.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+      SELECT 'bot',$1,'account',unnest($2::text[]),'{canDiscover}'`, [bot, [member, outsider]])
+    const original = await access.setBotSubscribers(admin, bot, [member, owner, member, outsider])
+    assert.deepEqual(original.subscribers, [member, outsider].sort())
+    await rejects(access.setBotSubscribers(admin, bot, [member, denied]), 'botSubscriberNoAccess')
+    assert.deepEqual(await access.botAccess(admin, bot), original)
+  })
+
   await t.test('access, followers and the Coordinator', async () => {
     const bot = (await createOwnedBot(me, { name: 'Shared', color: 'encre', shape: 'cercle' })).id
     const memberActor = { userId: member, workspaceId: ws.id }

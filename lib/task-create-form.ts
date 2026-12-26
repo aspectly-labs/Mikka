@@ -16,11 +16,3 @@ export function backlogTaskDraft(title: string, description: string, status: Iss
     status: ISSUE_STATUS_CODES.includes(status) ? status : 'todo', priority: 'normal',
   }
 }
-
-/** An acknowledged Eve message only needs its receipt read again. A lost send
- * response retries with the same identity and Eve resolves the original event. */
-export async function acceptTaskDelivery(operation: { id: string; delivered?: true }, send: (id: string) => Promise<unknown>) {
-  if (operation.delivered) return
-  await send(operation.id)
-  operation.delivered = true
-}

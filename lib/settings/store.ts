@@ -36,7 +36,7 @@ function pack(field: SettingDefinition, raw: SettingValue | null): StoredSetting
 async function readValues(context: SettingsContext, workspace: { kind: 'personal' | 'team'; requireTwoFactor: boolean | null }, database: Reader = db, scope: SettingScope = 'personal'): Promise<SettingsView> {
   const keys = Object.values(SETTINGS_REGISTRY).filter(field => scope === 'personal' || field.scope.includes(scope)).map(field => field.key as SettingKey)
   const values = await readRuntimeSettings(database, keys,
-    { workspaceId: context.workspaceId, ...(scope === 'personal' ? { userId: context.userId } : {}) })
+    { workspaceId: context.workspaceId, ...(scope === 'personal' ? { userId: context.userId, includeSendKey: true } : {}) })
   values.requireTwoFactor = workspace.requireTwoFactor == null
     ? { value: false, source: 'default' } : { value: workspace.requireTwoFactor, source: 'workspace' }
   return { workspaceId: context.workspaceId, values, workCreation: workCreationView(workspace.kind, values.newWorkVisibility, values.allowPrivateNewWork.value) }

@@ -958,9 +958,7 @@
   },
   "lib/conversation-organization.ts": {
     "fingerprints": {
-      "7c2e614b7b7bb3c25a67ae88": 1,
-      "7ddba15fab8001d627ebe89e": 1,
-      "8a7258fb18d672d37d643820": 1
+      "7ddba15fab8001d627ebe89e": 1
     }
   },
   "lib/conversation-reads-store.ts": {
@@ -1047,11 +1045,6 @@
       "83d9b06a257da648d88e62af": 1,
       "843716dae5daadff44dfa14b": 1,
       "93aa2c63e34691dea46dd424": 1
-    }
-  },
-  "lib/coordinator/tool-detail.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
     }
   },
   "lib/coordinator/turn-revisions.ts": {
@@ -1928,11 +1921,6 @@
       "6b39f928f68949523f887d8c": 1
     }
   },
-  "lib/kanban-board-data.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
-    }
-  },
   "lib/live/artifacts.ts": {
     "fingerprints": {
       "c226c41f1f0dfc487c78ba3d": 1
@@ -1993,12 +1981,6 @@
     "fingerprints": {
       "2263b86689aa5b77200e599f": 1,
       "c040a7f8dcedb06ae214d5e5": 1
-    }
-  },
-  "lib/live/telemetry.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 1
     }
   },
   "lib/mcp/actions.ts": {
@@ -2374,12 +2356,6 @@
       "5546d05cd03d24612bba5188": 1
     }
   },
-  "lib/settings-read.ts": {
-    "fingerprints": {
-      "10b8ecc0d7ffa69355fc2ad9": 1,
-      "85170608d41b8bc1c3f52d2c": 1
-    }
-  },
   "lib/slack/eve-channel.ts": {
     "fingerprints": {
       "a355c8e2376194bf4cf2de3f": 1,
@@ -2430,21 +2406,9 @@
       "10b8ecc0d7ffa69355fc2ad9": 1
     }
   },
-  "lib/swr/keys.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 2,
-      "6db6c8d58f55d38797d85e4b": 1
-    }
-  },
   "lib/task-attachments/store.ts": {
     "fingerprints": {
       "c6adb81bbe40d81030b0865d": 1
-    }
-  },
-  "lib/task-collection.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
     }
   },
   "lib/task-status-advance.ts": {
@@ -2723,11 +2687,8 @@
   },
   "lib/workspace-navigation.ts": {
     "fingerprints": {
-      "0f50505ce224077f07404b3e": 2,
-      "1e1436112a4057bf949d73ae": 5,
-      "58e96dd1ebe339128f550f46": 1,
-      "aeb2086c6be500f10625ec0c": 4,
-      "d1a0df8ab5ba4f4e4d42f77c": 2
+      "0f50505ce224077f07404b3e": 1,
+      "1e1436112a4057bf949d73ae": 1
     }
   },
   "packages/config/check-inert-controls.mjs": {

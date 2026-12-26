@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { needsOfficialUi } from "./official-ui-tree.mjs";
+import { rendererRoot } from "./official-ui-tree.mjs";
 import {
   auditPolling,
   auditRepository,
@@ -320,8 +320,7 @@ test("Cloudflare, API, subscription worker, all packages and scripts belong to s
     );
   const files = pollingPolicyFiles();
   assert.ok(files.includes("cloudflare/eve-runtime/runtime/config.mjs"));
-  // The interface is scanned in the official UI checkout's core/ when it is mounted (official-ui-tree.mjs).
-  if (!needsOfficialUi) assert.ok(files.includes("components/plugins/github-settings.tsx"));
+  if (rendererRoot) assert.ok(files.includes(rendererRoot + "/packages/client/src/transport.ts"));
   assert.ok(files.includes("scripts/acceptance/wake-consumer-closeout.mjs"));
   assert.ok(files.includes("scripts/test-subscription-worker.mjs"));
 });

@@ -2,11 +2,11 @@
 /** Production HTTP read-path acceptance. It does not run a browser or create fixtures. */
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
+import { cacheReadActions } from '@mikka/protocol/renderer-actions'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { changedListIds, heldListPositions, mergeList, readListPositions } from '../../lib/list-poll.ts'
 import { mergeChat } from '../../lib/coordinator/chat-poll.ts'
 import { persistentReadData } from '../../lib/swr/cache-policy.ts'
-import { chatKeys, issueKeys, settingsKeys, threadKeys } from '../../lib/swr/keys.ts'
 import { ORIGIN, REPOSITORY, successfulRelease } from './project-decisions.mjs'
 import { attestReadiness, ReadinessError, triggerGuard } from './production-readiness.mjs'
 import { createReadClient, discoverReadActions, requestAllowed as readRequestAllowed } from './read-cache.mjs'
@@ -235,7 +235,7 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     cookies.receive(url, response.headers)
     return response
   }
-  // After discovery every business read goes to the release that published the reads.
+  // After discovery every business read goes to the release whose renderer was verified.
   const request = (path, init = {}) => {
     check(productionRequestAllowed(path, init, refs), 'request_denied')
     const pinned = releaseHeaders(path, release.deploymentId)
@@ -288,7 +288,7 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     let discovered
     try { discovered = await discoverReadActions(request, environment) }
     catch (error) { throw new ProductionReadCacheError('action_discovery_failed', { cause: error }) }
-    Object.assign(refs, discovered.refs)
+    Object.assign(refs, cacheReadActions)
     release.deploymentId = discovered.deploymentId
     report.discovery = { pagesRead: discovered.diagnostics.pagesRead, manifestsRead: discovered.diagnostics.manifestsRead, readActions: discovered.diagnostics.found.length }
     const first = (await action('syncIssueList', [], 'task-list', 'cold')).snapshot
@@ -298,16 +298,16 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     const issueId = held.issues.items[0].id
     report.existingVisibleTasks = held.issues.items.length
     for (const scenario of SCENARIOS) {
-      // Restore the same allowed read models as the browser. A rejected record
+      // Restore the historical cache protocol’s allowed read models. A rejected record
       // has no proof; redacted tool labels request a prefix metadata repair.
       // This still does not exercise IndexedDB, first paint, or a focus event.
       if (scenario === 'reload-restored') held = {
-        issues: restoreRead(issueKeys.list(ownerId, workspaceId), held.issues),
-        threads: restoreRead(threadKeys.list(ownerId), held.threads),
-        chat: restoreRead(chatKeys.detail(botId), held.chat),
-        detail: restoreRead(issueKeys.detail(issueId), held.detail),
-        activity: restoreRead(issueKeys.activityVersions(issueId), held.activity),
-        prefix: restoreRead(settingsKeys.issuePrefix(), held.prefix),
+        issues: restoreRead(['issues', ownerId, workspaceId], held.issues),
+        threads: restoreRead(['threads', ownerId], held.threads),
+        chat: restoreRead(['coordinator-chat', botId], held.chat),
+        detail: restoreRead(['issue', issueId], held.detail),
+        activity: restoreRead(['issue-activity-versions', issueId], held.activity),
+        prefix: restoreRead('settings:issue-prefix', held.prefix),
       }
       if (scenario !== 'cold') {
         const next = (await action('syncIssueList', listArguments(held.issues), 'task-list', scenario)).snapshot

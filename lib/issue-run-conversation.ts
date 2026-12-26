@@ -18,53 +18,6 @@ export function runIsWorking(status: string) {
   return runIsActive(status) && status !== 'waiting_input'
 }
 
-/**
- * How long a run worked, for its activity line (「工作了 2 分 3 秒」): from its start (when it was made, for a run with no
- * start recorded) to its end, or to now while it works. A run with no real duration (an ended run with no finish time,
- * a finish before its start, under a second) has none, and the line says no time rather than 「0 秒」. The line carries
- * no status badge (Alex, 2026-11-23): the outcome is the thread header's.
- */
-export function activityDurationSeconds(run: { active: boolean; createdAt: Date | string; startedAt?: Date | string | null; finishedAt: Date | string | null }, now = new Date()): number | null {
-  const start = new Date(run.startedAt ?? run.createdAt).getTime()
-  const end = run.active ? now.getTime() : run.finishedAt ? new Date(run.finishedAt).getTime() : NaN
-  const seconds = Math.round((end - start) / 1000)
-  return Number.isFinite(seconds) && seconds >= 1 ? seconds : null
-}
-
-/**
- * The status badge the thread's header carries (Alex, 2026-11-23: never beside the activity line) only adds what the
- * activity line does not say: a working, waiting or stopping run has none; a run that ended blocked, paused, or with an
- * outcome to judge has one.
- */
-export function headerStatusBadgeShown(status: string, { waiting, stopping, outcome }: { waiting: boolean; stopping: boolean; outcome: unknown }) {
-  if (stopping || waiting || runIsActive(status)) return false
-  return status === 'failed' || status === 'paused' || outcome != null
-}
-
-/**
- * A run has one Stop. While it works and its composer is on screen, that is the composer's send button (and Esc,
- * decision 2026-11-22-1600); the header's stop stands in only where the composer cannot: a run waiting for an answer,
- * whose composer sends (N1), a reader without a composer, or another view of the thread (改动, 验收).
- */
-export function headerStopShown({ canStop, working, composerStop }: { canStop: boolean; working: boolean; composerStop: boolean }) {
-  return canStop && !(working && composerStop)
-}
-
-/**
- * The queue / steer choice for a message sent mid-run stands beside the composer only while there is a draft to send,
- * in a Bot chat and a thread alike: an empty composer while it works is the Stop button alone (decision 2026-11-22-1600).
- */
-export function turnChoiceShown(available: boolean, draft: string) {
-  return available && draft.trim().length > 0
-}
-
-export const RUN_STOP_TIMEOUT_MS = 30_000
-
-/** A persisted request retains its deadline across polling and reloads. */
-export function runStopTimeoutRemaining(requestedAt: number, now = Date.now()) {
-  return Math.max(0, Math.min(RUN_STOP_TIMEOUT_MS, requestedAt + RUN_STOP_TIMEOUT_MS - now))
-}
-
 /** One line about what a finished run did: the report's summary, else the first line of its error. */
 export function runSummaryText(run: { report: unknown; error: string | null }): string | null {
   return runSummaryView(run).summary
@@ -81,19 +34,8 @@ export function runSummaryView(run: { report: unknown; error: string | null }): 
   return { summary, summarySource: summary ? 'error' : null }
 }
 
-/**
- * Why a failed run failed, as stored on the run (masked when it was written,
- * PR #804): shown under its start-up stages so the thread says which stage
- * stopped and why. Nothing for a run that did not fail.
- */
-export function runFailureText(status: string, error: string | null | undefined): string | null {
-  if (status !== 'failed') return null
-  const text = error?.trim()
-  return text ? text : null
-}
-
 /** One start-up stage the daemon reported (`data-run-stage`): which, how long, whether it worked. */
-export type ThreadStage = { stage: 'repository' | 'worktree' | 'agent_start'; ms: number; ok: boolean }
+type ThreadStage = { stage: 'repository' | 'worktree' | 'agent_start'; ms: number; ok: boolean }
 const THREAD_STAGES = new Set<ThreadStage['stage']>(['repository', 'worktree', 'agent_start'])
 
 /**
@@ -102,11 +44,7 @@ const THREAD_STAGES = new Set<ThreadStage['stage']>(['repository', 'worktree', '
  */
 export type ThreadStepKind = 'read' | 'search' | 'shell' | 'edit' | 'web' | 'delegate' | 'todo' | 'other'
 
-/**
- * Where a call stands: `running` until its result arrives. A call still running when its run ended never finished;
- * `threadStepStatus` reads it as `cancelled`.
- */
-export type ThreadStepStatus = 'running' | 'ok' | 'failed'
+type ThreadStepStatus = 'running' | 'ok' | 'failed'
 
 /**
  * One tool call in a folded "N steps" line: its name, the one input that says what it did, and whether it failed.
@@ -137,15 +75,6 @@ export function threadStepKind(name: string): ThreadStepKind {
   return STEP_KIND_OF.get(name.toLowerCase()) ?? 'other'
 }
 
-/** A call's status once its run is known: one left running by a run that ended was cancelled. */
-export function threadStepStatus(step: Pick<ThreadStep, 'status'>, runActive: boolean): ThreadStepStatus | 'cancelled' {
-  return step.status === 'running' && !runActive ? 'cancelled' : step.status
-}
-
-/** Claude Code's `Bash`, Codex's `bash`/`shell` and Cursor's `execute` run a command; every other step is a tool (as iOS
- * mikka-hosted-ui/mobile-next counts them, #1770). */
-export const isCommandStep = (step: Pick<ThreadStep, 'name'>) => threadStepKind(step.name) === 'shell'
-
 /** Codex records its combined output and exit code in a single result. */
 export function commandResult(value: unknown) {
   if (value && typeof value === 'object' && 'output' in value && typeof value.output === 'string'
@@ -153,19 +82,6 @@ export function commandResult(value: unknown) {
     return { output: value.output, exitCode: value.exitCode }
   }
   return null
-}
-
-/** The terminal panel shows captured text. Other readers still receive the original result preview. */
-export function threadStepOutput(step: Pick<ThreadStep, 'output' | 'exitCode'>) {
-  const output = step.output
-  if (!output || step.exitCode === undefined) return output
-  try { return commandResult(JSON.parse(output))?.output ?? output } catch { return output }
-}
-
-/** A folded steps row's counts: 「已运行 2 条命令 · 调用了 1 个工具」. */
-export function threadStepCounts(steps: readonly Pick<ThreadStep, 'name'>[]) {
-  const commands = steps.filter(isCommandStep).length
-  return { commands, tools: steps.length - commands }
 }
 
 const STEP_DETAIL_KEYS = ['command', 'file_path', 'path', 'pattern', 'url', 'query', 'title', 'description'] as const
@@ -227,9 +143,9 @@ function stepDetail(input: unknown): string | null {
  * keys them (lib/conversation/ids.ts): every chunk gets an id scoped to its run, from the first run on, so a second run
  * never renames the first one's ids. Stored chunks are not rewritten; the scope is added when they are read, and is
  * idempotent. A chunk with no id of its own (a stage, an error, a data part) gets `<runId>:#<seq>`, which also tells
- * the fold which run it belongs to. `spansRuns` is accepted for older callers and no longer changes anything.
+ * the fold which run it belongs to.
  */
-export function chainChunks<T extends { runId: string; chunk: Record<string, unknown>; at: Date | string; seq?: number }>(rows: readonly T[], _spansRuns?: boolean): { chunk: Record<string, unknown>; at: T['at'] }[] {
+export function chainChunks<T extends { runId: string; chunk: Record<string, unknown>; at: Date | string; seq?: number }>(rows: readonly T[]): { chunk: Record<string, unknown>; at: T['at'] }[] {
   const seen = new Map<string, number>()
   return rows.map(({ runId, chunk, at, seq }) => {
     const index = seen.get(runId) ?? 0
@@ -240,15 +156,6 @@ export function chainChunks<T extends { runId: string; chunk: Record<string, unk
     else if (chunk.toolCallId === undefined) scoped.id = runScoped(runId, `#${seq ?? index}`)
     return { at, chunk: scoped }
   })
-}
-
-/** A thread read with a chunk cursor: the chunks held plus the appended ones, or the read alone (lib/thread-chunks.ts). */
-export function mergeThreadChunks<T extends { chunks: unknown[]; chunksAppend: boolean; promptOmitted?: true; thread?: { prompt: string; hasInstructions?: true } }>(held: T | undefined, read: T): T {
-  if (!read.chunksAppend || !held) return read
-  // A cursor read leaves out the run's prompt (it never changes): keep the one already held.
-  const thread = read.promptOmitted && read.thread && held.thread ? { ...read.thread, prompt: held.thread.prompt, ...(held.thread.hasInstructions ? { hasInstructions: true as const } : {}) } : read.thread
-  const { promptOmitted: _omitted, ...merged } = { ...read, chunks: [...held.chunks, ...read.chunks], ...(thread ? { thread } : {}) }
-  return merged as T
 }
 
 export type ThreadQuestionAnswer = { id: string; question: string }
@@ -262,24 +169,11 @@ export type ThreadItem =
   | { kind: 'system_event'; id: string; event: import('@mikka/protocol/slash-commands').SystemEventData; at: number }
   | { kind: 'person'; id: string; text: string; author: string; image?: string | null; mine: boolean; at: number; answer?: ThreadQuestionAnswer }
 
-/** Extract the newest `data-available-commands` payload from a thread's streamed chunks (#3333). */
-export function latestAvailableCommandsFromChunks(
-  chunks: readonly { chunk: Record<string, unknown> }[],
-): import('@mikka/protocol/slash-commands').AvailableCommandsChunkData | null {
-  for (let i = chunks.length - 1; i >= 0; i--) {
-    const chunk = chunks[i]?.chunk
-    if (chunk?.type === 'data-available-commands' && chunk.data && typeof chunk.data === 'object') {
-      return chunk.data as import('@mikka/protocol/slash-commands').AvailableCommandsChunkData
-    }
-  }
-  return null
-}
-
 /** A person's message in a thread (`run_messages`): keyed by the id the client minted when it sent it, else its own. */
 export type ThreadPersonMessage = { id: string; submissionId?: string | null; text: string; author: string; image?: string | null; mine: boolean; at: Date | string; answer?: ThreadQuestionAnswer; systemEvent?: import('@mikka/protocol/slash-commands').SystemEventData }
 
 /** The people's messages as the conversation layer orders them: the id their unsent bubble had, so nothing remounts. */
-export function threadPeople(messages: readonly ThreadPersonMessage[]): PersonMessage[] {
+function threadPeople(messages: readonly ThreadPersonMessage[]): PersonMessage[] {
   return messages.map(message => ({ id: message.submissionId ?? message.id, text: message.text, at: new Date(message.at).getTime(),
     author: { id: message.author, name: message.author, image: message.image, mine: message.mine }, source: message }))
 }
@@ -311,7 +205,7 @@ function toolStep(part: ToolLike, where: ConversationPartMeta | undefined): Thre
           ? part.input.cmd
           : undefined)
     : undefined
-  if (isCommandStep(step) && rawCommand) {
+  if (kind === 'shell' && rawCommand) {
     step.command = stepText(rawCommand)
   }
   // A command's input is its command, already kept above.
@@ -324,7 +218,7 @@ function toolStep(part: ToolLike, where: ConversationPartMeta | undefined): Thre
     const output = stepTextCut(part.output)
     if (output !== undefined) step.output = output.text
     if (output?.cut) step.outputTruncated = true
-    const code = isCommandStep(step) ? commandResult(part.output)?.exitCode : undefined
+    const code = kind === 'shell' ? commandResult(part.output)?.exitCode : undefined
     if (code !== undefined) {
       step.exitCode = code
       step.failed = code !== null && code !== 0
@@ -336,8 +230,8 @@ function toolStep(part: ToolLike, where: ConversationPartMeta | undefined): Thre
   return step
 }
 
-/** The conversation layer's messages as a thread's items (the thread's own rows; lib/thread-outline.ts reads them too). */
-export function conversationItems(conversation: readonly ConversationMessage[], expectedRunId?: string): ThreadItem[] {
+/** The conversation layer's messages as a thread's items. */
+function conversationItems(conversation: readonly ConversationMessage[], expectedRunId?: string): ThreadItem[] {
   const items: ThreadItem[] = []
   for (const message of conversation) {
     if (message.role === 'user') {

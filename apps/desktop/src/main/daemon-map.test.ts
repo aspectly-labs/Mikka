@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import type { DaemonStatus } from '@mikka/protocol/daemon'
 
 import { OFFLINE_DEVICE, offlineLocalDevice, toLocalDevice } from './daemon-map'
-import { localSetupController, readLocalDeviceAccount, readLocalDeviceOwner } from './local-setup'
+import { deviceEnrollment, localSetupController } from './local-setup'
 import { SshInstaller, type SshInstallState } from './ssh-install'
 import { localSetupAction } from '../../../../lib/local-device-setup'
 
@@ -74,12 +74,12 @@ test('an offline device drops malformed status fields', () => {
 
 test('main reads the current authenticated device account without caching or following a redirect', async () => {
   let owner = 'a', signedIn = true
-  const read = () => readLocalDeviceAccount(async (url, init) => {
-    assert.equal(url, 'https://example.com/mikka/api/devices/enrollment')
+  const { localAccount: read } = deviceEnrollment(async (url, init) => {
+    assert.equal(url, '/api/devices/enrollment')
     assert.equal(init.cache, 'no-store')
     assert.equal(init.redirect, 'error')
     return signedIn ? Response.json({ ownerId: owner, deviceIds: [`device-${owner}`] }) : new Response(null, { status: 401 })
-  }, 'https://example.com/mikka')
+  }, 'https://example.com')
   assert.equal((await read()).ownerId, 'a')
   owner = 'b'
   assert.equal((await read()).ownerId, 'b')
@@ -91,21 +91,22 @@ test('setup admission reads only the fresh owner while daemon verification still
   let owner: string | null = 'owner-a'
   const requests: string[] = []
   const fetcher = async (url: string, init: RequestInit) => {
-    requests.push(new URL(url).search)
+    requests.push(new URL(url, app).search)
     assert.equal(init.cache, 'no-store')
     assert.equal(init.redirect, 'error')
     if (owner === null) return new Response(null, { status: 401 })
-    return Response.json(new URL(url).search === '?view=owner' ? { ownerId: owner } : { ownerId: owner, deviceIds: ['owned-device'] })
+    return Response.json(new URL(url, app).search === '?view=owner' ? { ownerId: owner } : { ownerId: owner, deviceIds: ['owned-device'] })
   }
-  const app = 'https://example.com/mikka/'
-  assert.deepEqual(await readLocalDeviceOwner(fetcher, app), { ownerId: 'owner-a' })
+  const app = 'https://example.com'
+  const { localOwner, localAccount } = deviceEnrollment(fetcher, app)
+  assert.deepEqual(await localOwner(), { ownerId: 'owner-a' })
   owner = 'owner-b'
-  assert.deepEqual(await readLocalDeviceOwner(fetcher, app), { ownerId: 'owner-b' })
-  assert.deepEqual(await readLocalDeviceAccount(fetcher, app), { ownerId: 'owner-b', deviceIds: ['owned-device'] })
+  assert.deepEqual(await localOwner(), { ownerId: 'owner-b' })
+  assert.deepEqual(await localAccount(), { ownerId: 'owner-b', deviceIds: ['owned-device'] })
   owner = null
-  await assert.rejects(readLocalDeviceOwner(fetcher, app), /Sign in/)
+  await assert.rejects(localOwner(), /Sign in/)
   assert.deepEqual(requests, ['?view=owner', '?view=owner', '', '?view=owner'])
-  await assert.rejects(readLocalDeviceOwner(async () => Response.json({ deviceIds: [] }), app))
+  await assert.rejects(deviceEnrollment(async () => Response.json({ deviceIds: [] }), app).localOwner())
 })
 
 test('the bridge setup follows A→B→A in one process, preserves a workspace switch, and only reports owned devices online', async () => {

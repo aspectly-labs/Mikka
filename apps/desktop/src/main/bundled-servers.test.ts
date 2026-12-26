@@ -124,6 +124,15 @@ test('an email sign-in on a self-hosted server stores that server with the accou
   assert.ok(calls.every(call => call.url.startsWith(`${self}/`)))
 })
 
+test('a second factor requires browser sign-in and never installs a partial session', async t => {
+  const { auth, calls } = setup(await folder(t), () => Response.json({ twoFactorRedirect: true, twoFactorMethods: ['totp'] }))
+  await auth.restore()
+  const result = await auth.signInEmail({ email: 'member@example.invalid', password: randomBytes(12).toString('hex') })
+  assert.deepEqual(result, { code: 'TWO_FACTOR_REQUIRED', status: 403 })
+  assert.equal(calls.length, 1)
+  assert.equal(auth.session(), null)
+})
+
 test('the same user id from a different server is refused, not merged', async t => {
   const root = await folder(t)
   const { auth, servers, vault } = setup(root, call => call.url.endsWith('/sign-in/email') ? Response.json({ token: 'collision-private-session-0123456789' }) : Response.json(person('home').identity))

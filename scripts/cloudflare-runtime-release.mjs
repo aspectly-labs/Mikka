@@ -5,7 +5,7 @@ import { dirname, join, posix, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { childEnvironment } from './cloudflare-ci.mjs'
 import { command, releaseId, validateArtifacts } from './cloudflare-native-oci.mjs'
-import { actionsMikkaRepository, hasGitHubOrigin, officialMikkaRepository } from './cloudflare-source.mjs'
+import { actionsMikkaRepository, frontendRepository, hasGitHubOrigin, officialMikkaRepository } from './cloudflare-source.mjs'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -79,7 +79,7 @@ export function releaseIdentity(env, workload, api) {
   assert.equal(api.publicBuildSettings.publication, 'registry-only')
   assert.match(api.image, /^registry\.cloudflare\.com\/[a-f0-9]{32}\/mikka-api@sha256:[a-f0-9]{64}$/)
   assert.equal(api.image.split('@')[1], api.digest)
-  assert.ok(['alexj11324/mikka-hosted-ui', 'aspectly-labs/mikka-hosted-ui'].includes(api.overlayCheckout?.repository))
+  assert.equal(api.overlayCheckout?.repository, frontendRepository)
   assert.deepEqual(api.overlayCheckout, { repository: api.overlayCheckout.repository, requestedSha: api.privateSha, actualSha: api.privateSha })
   assert.equal(api.offlineVerification, 'buildkit-network-none')
   const maintenance = env.MAINTENANCE_OWNER_RELEASE

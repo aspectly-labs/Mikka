@@ -5,6 +5,8 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { Pool, type PoolClient } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { createThread } from '../threads/store'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { createFactoryStore } from './store'
 import { createFactoryDispatch, factoryBinding, type FactoryQueue } from './dispatch'
@@ -12,16 +14,18 @@ import { factoryCheckIndependent } from './check-independence'
 import { FactoryError } from './contract'
 import { EXECUTION_ROUTE_VERSION } from './execution-route'
 import { readFactoryExecutionView } from './execution-view'
-import { handleFactoryExecution } from './execution-http'
+import { handleFactoryTaskView } from './http'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { isE2eTarget, E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 
 const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE)
 else if (process.env.REQUIRE_DB === '1') assert.fail('REQUIRE_DB=1 needs E2E_DATABASE_URL')
 
-test('dispatch freezes the resolved route on the attempt; the execution view reads one envelope', { skip: !url, timeout: 180_000 }, async () => {
+test('dispatch freezes the resolved route on the attempt; the execution view reads one envelope', { skip: !url, timeout: 180_000 }, async t => {
+  const live = await ownLiveRuntime(t)
   const admin = new Pool({ connectionString: url, max: 1 })
   const database = `exec_route_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')
@@ -80,6 +84,13 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
     assert.equal(execution.attemptId, task.attemptId)
     assert.equal(execution.runId, result.runId)
     assert.equal(execution.threadId, result.runId, 'a single-run chain roots at itself')
+    assert.equal(execution.persistentThreadId, null)
+    const workspaceId = (await pool.query('SELECT "workspaceId" FROM issues WHERE id=$1', [task.issueId])).rows[0].workspaceId
+    const thread = await createThread(drizzle(pool), { workspaceId, ownerId: 'owner', issueId: task.issueId })
+    await pool.query('UPDATE agent_runs SET "workspaceId"=$2,thread_id=$3 WHERE id=$1', [result.runId, workspaceId, thread.id])
+    const [bound] = (await readFactoryExecutionView(pool, store, 'owner', task.id)).executions
+    assert.equal(bound.threadId, result.runId)
+    assert.equal(bound.persistentThreadId, thread.id)
     assert.equal(execution.routeSource, 'recorded')
     assert.equal(execution.route?.routeId, 'device.codex')
     assert.equal(execution.executor, 'local_daemon')
@@ -114,11 +125,12 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
       'the refused dispatch rolled its queued run back')
 
     // The HTTP handler fences identity exactly like the activity surface.
-    assert.deepEqual(await handleFactoryExecution(pool, store, { userId: null, taskId: task.id }), { status: 401, body: { error: 'authRequired' } })
-    assert.deepEqual(await handleFactoryExecution(pool, store, { userId: 'owner', taskId: 'not-a-uuid' }), { status: 404, body: { error: 'factoryNotFound' } })
-    const denied = await handleFactoryExecution(pool, store, { userId: 'intruder', taskId: task.id })
+    assert.deepEqual(await handleFactoryTaskView(readFactoryExecutionView, pool, store, { userId: null, taskId: task.id }), { status: 401, body: { error: 'authRequired' } })
+    assert.deepEqual(await handleFactoryTaskView(readFactoryExecutionView, pool, store, { userId: 'owner', taskId: 'not-a-uuid' }), { status: 404, body: { error: 'factoryNotFound' } })
+    const denied = await handleFactoryTaskView(readFactoryExecutionView, pool, store, { userId: 'intruder', taskId: task.id })
     assert.equal(denied.status, 404)
   } finally {
+    await live.close()
     await dropTestDatabase(admin, database, pool)
     await admin.end()
   }

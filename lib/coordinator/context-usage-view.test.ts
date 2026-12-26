@@ -3,8 +3,6 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 import { conversationUsage } from './context-usage'
-import { officialUiSkip } from '../../scripts/official-ui-requirement.mjs'
-import { resolveOfficialUiFile } from '../../scripts/official-ui-tree.mjs'
 
 // This rendering cannot run here: `react-dom/server` and `next-intl` are not
 // installed in the environment this test was written in, and installing them
@@ -40,38 +38,6 @@ test('the panel never presents the figure as a measurement or a window share', (
     // And must not read a window share that Mikka cannot compute.
     assert.match(copy(locale, 'contextNoWindow'), /window|窗口/i, locale)
   }
-})
-
-const componentPath = resolveOfficialUiFile([
-  'features/bot-chat/bot-chat-context-usage.tsx',
-  // Remove the previous overlay paths when the official pin includes BotChat.
-  'features/coordinator/coordinator-context-usage.tsx',
-  'shared/coordinator-context-usage.tsx',
-  'web/components/coordinator/coordinator-context-usage.tsx',
-])
-
-test('the component reads its figures from the usage, never recomputes them', t => {
-  const missing = officialUiSkip(Boolean(componentPath), 'MIKKA_UI_OVERLAY_DIR or .hosted-ui')
-  if (missing) { t.skip(missing); return }
-  const source = readFileSync(componentPath!, 'utf8')
-  // The constants live in one place (lib/coordinator/context.ts via context-usage.ts);
-  // a second copy in the view is how the two drift apart.
-  assert.doesNotMatch(source, /100_000|100000/, 'the threshold must not be literalled in the view')
-  assert.doesNotMatch(source, /20_000|20000/, 'the kept-recent figure must not be literalled in the view')
-  // It renders the estimate it is given.
-  assert.match(source, /usage\.used/)
-  assert.match(source, /usage\.compactAt/)
-  assert.match(source, /usage\.share/)
-  assert.match(source, /usage\.compactsNextTurn/)
-})
-
-test('the view uses semantic tokens, never a raw palette class', t => {
-  const missing = officialUiSkip(Boolean(componentPath), 'MIKKA_UI_OVERLAY_DIR or .hosted-ui')
-  if (missing) { t.skip(missing); return }
-  const source = readFileSync(componentPath!, 'utf8')
-  // BoardUI rule: every colour rides a token, which is also what makes dark mode work.
-  assert.doesNotMatch(source, /\b(?:text|bg|border)-(?:gray|neutral|slate|zinc|white|black)-\d+/, 'raw palette class')
-  assert.doesNotMatch(source, /#[0-9a-fA-F]{3,8}\b/, 'hex literal')
 })
 
 test('the number a person sees moves the same way the fold does', () => {

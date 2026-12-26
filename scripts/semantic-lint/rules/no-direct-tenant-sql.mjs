@@ -106,7 +106,7 @@ export function tenantOccurrences(source, ts, sf) {
       seenExpressionPositions.add(node.pos)
       record(node, value)
     }
-    ts.forEachChild(node, visit)
+    ts.forEachChild(node, child => { if (child !== node.moduleSpecifier) visit(child) })
   }
   visit(sf)
   return occurrences

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { issueIdentifier } from './issue-properties'
 import { defaultPersonalPrefix, FALLBACK_PERSONAL_PREFIX, normalizePersonalPrefix, resolvePersonalPrefix, taskIdentifier } from './task-identifier'
 
 test('the personal prefix is the first four letters of the email, skipping digits and symbols', () => {
@@ -44,11 +43,4 @@ test('an issued identifier survives team moves, team renames and prefix changes'
     assert.equal(taskIdentifier({ scope, issuedIdentifier: 'OLD-19', number: 7, personalPrefix: 'NEWP', team: { key: 'NEWTEAM', number: 4 } }), 'OLD-19')
     assert.equal(taskIdentifier({ scope, issuedIdentifier: 'OLD-19' }), 'OLD-19')
   }
-})
-
-test('task labels show the resolved identifier and only use a placeholder while it is missing', () => {
-  const identifier = taskIdentifier({ scope: 'workspace', team: { key: 'MIK', number: 12 } })
-  assert.equal(issueIdentifier({ identifier }, 'pending'), 'MIK-12')
-  assert.equal(issueIdentifier({ identifier: null }), '')
-  assert.equal(issueIdentifier({ identifier: null }, 'pending'), 'pending')
 })

@@ -1,3 +1,8 @@
+import { z } from 'zod'
+import { WorkspaceGitError } from '@mikka/protocol/coding-workspace-git'
+import { WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
+import { loadWorkspaceContext, WorkspaceError } from '../workspace-access'
+import type { ReviewActor } from './diff/authority'
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { auth, type ApiSession } from '../api-auth'
@@ -25,4 +30,46 @@ export function workspaceErrorStatus(error: CodingWorkspaceError): number {
   if (error.code === 'workspace_limit_exceeded') return 429
   if (error.code === 'workspace_unsupported') return 422
   return 409
+}
+
+export const runWorkspaceHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
+export const gitEnvelope = z.object({ workspaceId: z.uuid().optional(), repoId: z.uuid() }).passthrough()
+export type RunWorkspaceInput = { request: Request; session: ApiSession; actor: ReviewActor; runId: string; repoId: string
+  input: Record<string, unknown> }
+
+export function runWorkspaceHttp(kind: 'git' | 'diff', work: (context: RunWorkspaceInput, snapshotId?: string) => Promise<Response>,
+  bodyBytes = 32 * 1024) {
+  const headers = runWorkspaceHeaders
+  return async ({ request, params }: { request: Request; params: { runId: string; snapshotId?: string } }) => {
+    const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
+    if (!session?.user) return Response.json({ ok: false, code: 'authRequired' }, { status: 401, headers })
+    if (request.method !== 'GET' && !session.tokenWorkspaceId && request.headers.get('origin') !== new URL(request.url).origin)
+      return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 403, headers })
+    try {
+      const runId = z.uuid().parse(params.runId)
+      const snapshotId = kind === 'diff' && params.snapshotId !== undefined ? z.uuid().parse(params.snapshotId) : undefined
+      const query = new URL(request.url).searchParams
+      if (request.method === 'GET' && new Set(query.keys()).size !== [...query.keys()].length)
+        throw new CodingWorkspaceError('workspace_invalid_request')
+      const input = gitEnvelope.parse(request.method === 'GET' ? Object.fromEntries(query) : await workspaceJSON(request, bodyBytes))
+      const workspace = await loadWorkspaceContext(input.workspaceId, session.user)
+      const actor: ReviewActor = { userId: session.user.id, workspaceId: workspace.workspace.id, credential: session.tokenWorkspaceId
+        ? { kind: 'pat', id: z.uuid().parse(session.session.id.slice(4)) } : { kind: 'session', id: session.session.id } }
+      return await work({ request, session, actor, runId, repoId: input.repoId, input }, snapshotId)
+    } catch (error) {
+      if (error instanceof z.ZodError) return Response.json({ ok: false, code: 'workspace_invalid_request' }, { status: 400, headers })
+      if (error instanceof WorkspaceError) return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 404, headers })
+      if (error instanceof CodingWorkspaceError) return Response.json({ ok: false, code: error.code }, { status: workspaceErrorStatus(error), headers })
+      if (kind === 'git' && error instanceof WorkspaceGitError) {
+        const status = error.code === 'workspace_git_revert_unsupported' || error.code === 'workspace_git_restore_unavailable' ? 422 : 409
+        return Response.json({ ok: false, code: error.code }, { status, headers })
+      }
+      if (error instanceof WorkspaceReviewError) {
+        const status = error.code === 'workspace_snapshot_unavailable' ? 404 : error.code === 'workspace_review_github_forbidden' ? 403
+          : error.code === 'workspace_review_github_unavailable' ? 502 : 409
+        return Response.json({ ok: false, code: error.code }, { status, headers })
+      }
+      throw error
+    }
+  }
 }

@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { ACCEPTANCE_REPLAY_MARKER, acceptanceReplayOptIn, installReplayReadiness } from '../lib/replay-readiness.ts'
-import { sanitizeAnalyticsEvent, redactReplayRequest } from '../lib/analytics-policy.ts'
+import { acceptanceReplayOptIn, installReplayReadiness } from '../lib/replay-readiness.ts'
+import { ACCEPTANCE_REPLAY_MARKER, sanitizeAnalyticsEvent, redactReplayRequest } from '../lib/analytics-policy.ts'
 
 const A = '77777777-7777-4777-8777-777777777777'
 const B = '88888888-8888-4888-8888-888888888888'
@@ -104,7 +104,7 @@ for (const optedIn of [false, true]) test(`real bootstrap keeps masking and natu
   runInNewContext(source, { window: target, process: { env: { NODE_ENV: 'test' } }, getNodeEnv: () => 'test',
     posthogConfig: { token: 'SYNTHETIC_PUBLIC_PROJECT_TOKEN', apiHost: 'https://example.invalid', uiHost: 'https://example.invalid' },
     posthog: { init(_token, value) { config = value } },
-    setLiveTelemetrySink() {}, acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest })
+    acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest })
   assert.equal(config.opt_out_useragent_filter, optedIn)
   assert.equal(typeof target.__mikkaReplayReadiness, 'function')
   assert.equal(config.before_send({ event: 'unknown', properties: { message: CANARY } }), null)

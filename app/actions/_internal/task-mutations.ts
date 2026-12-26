@@ -23,7 +23,6 @@ import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { changedListIds, readListPositions, type ListPosition } from '@/lib/list-poll'
 import { issueRelationsChanged } from '@/lib/live/issue-detail'
 import { issueListChanged } from '@/lib/live/lists'
-import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
 import type { ThreadRecord } from '@/lib/rich-text/comments-model'
 import { ISSUE_ACTIVITY_PAGE_SIZE, taskActivityVersions } from '@/lib/task-activity-versions'
 import type { BlockFlag } from '@/lib/task-blocked'
@@ -62,19 +61,29 @@ function validationCode(error: z.ZodError): ActionErrorCode {
 
 const { content: _issueBody, ...issueSummaryColumns } = getTableColumns(issues)
 
-export async function pollIssueDetail(id: string, known?: string) {
+export type IssuePoll = { viewerId: string; version: string; issue: IssueView; unchanged?: never } | { viewerId: string; version: string; unchanged: true; issue?: never }
+
+export function readIssue(id: string): Promise<IssueView>
+export function readIssue(id: string, poll: { known?: string }): Promise<IssuePoll>
+export async function readIssue(id: string, poll?: { known?: string }): Promise<IssueView | IssuePoll> {
   const { issue, user } = await requireIssueAccessWithoutBody(id)
   if (!issue.issuedIdentifier) await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope }])
   return withIssueReadTransaction(async tx => {
-    const [locked] = await tx.select({ ...issueSummaryColumns, canSteer: resourceAccessPredicate(user.id, issues.workspaceId, 'task', issues.id, 'canSteer'), content: issueAttrsContent, bodyVersion: sql<string>`md5(${issues.content}::text)` }).from(issues).where(eq(issues.id, id)).for('share')
+    const [locked] = await tx.select({
+      ...issueSummaryColumns,
+      content: poll ? issueAttrsContent : issues.content,
+      ...(poll && { bodyVersion: sql<string>`md5(${issues.content}::text)` }),
+    }).from(issues).where(eq(issues.id, id)).for('share')
     requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
-    await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
+    const { canSteer } = await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id, 'detail')
     // Same unavailable task as the entry ACL, when deletion committed before
     // this lock. A cursor never turns a deleted task into an unchanged result.
     if (readIssueMetadata(locked.content).deletedAt) throw new ActionFailureError('issueNotFound')
-    const summary = await issueView(locked, tx)
+    const { content, bodyVersion, ...columns } = locked
+    const summary = await issueView({ ...columns, canSteer, content, ...(poll && { bodyVersion }) }, tx)
+    if (!poll) return summary
     const version = createHash('sha256').update(JSON.stringify([user.id, summary])).digest('hex').slice(0, 32)
-    if (known === version) return { viewerId: user.id, version, unchanged: true as const }
+    if (poll.known === version) return { viewerId: user.id, version, unchanged: true as const }
     const [body] = await tx.select({ content: issues.content }).from(issues).where(eq(issues.id, id))
     const { bodyVersion: _bodyVersion, ...view } = summary
     if (!view.canSteer) {
@@ -87,18 +96,6 @@ export async function pollIssueDetail(id: string, known?: string) {
       finally { doc?.destroy() }
     }
     return { viewerId: user.id, version, issue: { ...view, content: body.content } }
-  })
-}
-
-export async function readIssue(id: string) {
-  const { issue, user } = await requireIssueAccessWithoutBody(id)
-  if (!issue.issuedIdentifier) await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope }])
-  return withIssueReadTransaction(async tx => {
-    const [locked] = await tx.select().from(issues).where(eq(issues.id, id)).for('share')
-    requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
-    await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
-    if (readIssueMetadata(locked.content).deletedAt) throw new ActionFailureError('issueNotFound')
-    return issueView(locked, tx)
   })
 }
 

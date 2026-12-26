@@ -80,7 +80,7 @@ For definitions of bots, agents, tasks, threads and runs, see the [glossary](doc
 
 The browser and Electron desktop clients share one product UI and connect to Mikka Cloud or a self-hosted server. [Native mobile](docs/design/mobile.md) is archived.
 
-This repository includes the server, daemon and desktop shell. The shared interface is developed in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). **Official web and desktop builds also use private UI components** that are not distributed here. A build from the public source alone is therefore **not the complete official web or desktop UI**. The self-hosted image serves installation status, sign-in and authorization pages. Open the official client, choose **Change** under the server name, and enter the HTTPS address shown by your installation.
+This repository includes the server, daemon and desktop shell. The shared interface is developed in [Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend). Official web and desktop builds compile a pinned checkout of that repository. Building Mikka alone provides the server and a headless shell. The self-hosted image serves installation status, sign-in and authorization pages. Open the official client, choose **Change** under the server name, and enter the HTTPS address shown by your installation.
 
 Read [UI source boundaries](docs/ui-overlay.md) and [self-hosting](docs/self-hosting.md) for what can be built, deployed and connected. Source implementation and production availability are verified separately under the [acceptance policy](docs/acceptance.md).
 

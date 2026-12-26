@@ -1,8 +1,7 @@
 import type { PoolClient } from 'pg'
-import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
+import { publishLiveTargets } from './publish'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
-import { liveGatewayConfig, type LiveScope } from './scope'
+import type { LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
 type Target = { scope: LiveScope; events: LiveInvalidation[] }
@@ -21,18 +20,7 @@ export async function pullRequestStatusTargets(database: Database, workspaceData
 
 /** A GitHub webhook committed a delivered PR's state. Sent after COMMIT; a failed write sends nothing. */
 export async function pullRequestStatusChanged(executor: object, issueIds: readonly string[]) {
-  if (!issueIds.length || !liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterDatabaseCommit(executor, `pull_request_status:${[...new Set(issueIds)].sort().join(',')}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const sends: Promise<void>[] = []
-      // One request carries at most 16 keys (@mikka/protocol/live).
-      for (const target of await pullRequestStatusTargets(pool, workspacePool, issueIds)) for (let start = 0; start < target.events.length; start += 16) {
-        sends.push(sendLiveInvalidations(target.scope, target.events.slice(start, start + 16)))
-      }
-      await Promise.all(sends)
-    })
-  }))
+  if (!issueIds.length) return
+  return publishLiveTargets(executor, `pull_request_status:${[...new Set(issueIds)].sort().join(',')}`,
+    (database, workspace) => pullRequestStatusTargets(database, workspace, issueIds))
 }

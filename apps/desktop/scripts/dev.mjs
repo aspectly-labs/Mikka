@@ -95,7 +95,7 @@ const checkout = uiOverlay(repository).dir
 const checkoutFolders = checkout
   ? readdirSync(checkout, { withFileTypes: true }).filter(entry => entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules').map(entry => resolve(checkout, entry.name))
   : []
-const paths = [...['app', 'lib', 'messages', 'i18n', 'public', 'packages/protocol/src', 'apps/desktop/src/renderer'].map(path => resolve(repository, path)), ...checkoutFolders]
+const paths = [...['app', 'lib', 'messages', 'i18n', 'public', 'packages/protocol/src', 'apps/frontend/src', 'apps/frontend/scripts', 'apps/frontend/vite.config.mjs'].map(path => resolve(repository, path)), ...checkoutFolders]
   .filter(path => existsSync(path))
 const watchers = paths.map(path => watch(path, { recursive: true }, (_event, filename) => {
   if (!filename || /(?:\.test\.[cm]?[jt]sx?|\.db\.test\.[cm]?[jt]s)$/.test(String(filename))) return

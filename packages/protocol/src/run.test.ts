@@ -53,6 +53,24 @@ describe("run completion contract", () => {
     expect(runReport.safeParse({ ...emptyRunReport(), resetsAt: "tomorrow" }).success).toBe(false)
   })
 
+  it('accepts a drained pre-launch cancellation only without a checkpoint or native exit', () => {
+    const safePoint = { session: 'not_started', workspace: 'absent', checkpoint: 'unavailable', observedAt: '2026-12-12T02:00:00Z' }
+    for (const schema of [runCompletion, runCompleteRequest]) {
+      for (const workspace of ['absent', 'ready']) {
+        const body = { stopReason: 'cancelled', report: { ...emptyRunReport(), safePoint: { ...safePoint, workspace } } }
+        expect(schema.parse(body)).toEqual(body)
+        for (const stopReason of ['device_lost', 'timeout', 'submitted', 'error'])
+          expect(schema.safeParse({ ...body, stopReason }).success).toBe(false)
+      }
+      for (const invalid of [
+        { ...safePoint, workspace: undefined }, { ...safePoint, workspace: 'unknown' },
+        { ...safePoint, checkpointTakenAt: safePoint.observedAt },
+        { ...safePoint, checkpoint: 'ready', checkpointTakenAt: safePoint.observedAt },
+        { ...safePoint, session: 'exited' },
+      ]) expect(schema.safeParse({ stopReason: 'cancelled', report: { ...emptyRunReport(), safePoint: invalid } }).success).toBe(false)
+    }
+  })
+
   it('binds terminal safety evidence to an acknowledged final checkpoint', () => {
     const observedAt = '2026-11-07T12:01:00.000Z', checkpointTakenAt = '2026-11-07T12:00:00.000Z'
     const safePoint = { session: 'exited', checkpoint: 'ready', observedAt, checkpointTakenAt }

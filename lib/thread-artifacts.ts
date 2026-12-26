@@ -77,6 +77,3 @@ export function threadArtifacts({ factory, runIds, pullRequests = [], runArtifac
   }
   return groups
 }
-
-export const threadArtifactCount = (groups: Record<ThreadArtifactGroup, readonly ThreadArtifactItem[]>) =>
-  THREAD_ARTIFACT_GROUPS.reduce((total, group) => total + groups[group].length, 0)

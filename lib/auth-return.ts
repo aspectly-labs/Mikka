@@ -1,10 +1,14 @@
-import { isInvitationPath } from './server-pages'
-import { isSettingsSectionParam } from './settings-sections'
+import { isInvitationPath, siteLinkKind } from './server-pages'
+import { SETTINGS_SECTIONS } from './settings-sections'
 import { isSlackSettingsSection } from './slack/browser-return'
 import { extractWorkspaceSlug, isValidWorkspaceSlug } from './workspace-slug'
 
 export const COMPOSIO_AUTH_CALLBACK_PATH = '/api/integrations/composio/callback'
 
+const settingsSections = new Set([
+  ...Object.entries(SETTINGS_SECTIONS).filter(([, value]) => !('withheld' in value)).map(([id]) => id),
+  'profile', 'devices', 'workspace',
+])
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const internalOrigin = 'https://mikka.invalid'
 /**
@@ -54,6 +58,7 @@ export function safeAuthReturn(value?: string) {
   if (url.pathname === COMPOSIO_AUTH_CALLBACK_PATH && !url.search) return COMPOSIO_AUTH_CALLBACK_PATH
 
   if (url.pathname === '/') {
+    if (siteLinkKind(url) === 'workspace' && !url.searchParams.has('topup')) return url.pathname + url.search
     // The plugins page and one app's page there (?section=plugins&app=gmail).
     const app = url.searchParams.get('app')
     if (url.searchParams.get('section') === 'plugins' && hasOnlyQueryKeys(url, ['section', 'app'])) {
@@ -84,7 +89,7 @@ export function safeAuthReturn(value?: string) {
     const app = url.searchParams.get('app')
     const appOk = app === null || ((section === 'connections' || section === 'integrations') && isPluginApp(app))
     return hasOnlyQueryKeys(url, ['section', 'workspace', 'app']) &&
-      (section === null || isSettingsSectionParam(section)) && appOk &&
+      (section === null || settingsSections.has(section)) && appOk &&
       optionalUuid(url, 'workspace') ? `${url.pathname}${url.search}` : '/'
   }
 
@@ -104,21 +109,4 @@ export function safeAuthReturn(value?: string) {
   }
 
   return '/'
-}
-
-/**
- * When an agent's OAuth sign-in (lib/auth.ts) sends the person to the sign-in
- * page, its query holds the signed authorization request. After signing in,
- * the person goes back to the authorize endpoint with the same request, which
- * now finds a session and moves on to consent. Null for an ordinary sign-in.
- * The path has no base path; the authorize endpoint checks every parameter.
- */
-export function oauthResumePath(query: Record<string, string | string[] | undefined>): string | null {
-  if (typeof query.sig !== 'string' || typeof query.client_id !== 'string') return null
-  const params = new URLSearchParams()
-  for (const [key, value] of Object.entries(query)) {
-    if (value === undefined || ['sig', 'exp', 'prompt', 'oauth', 'continue', 'next', 'error'].includes(key) || key.startsWith('ba_')) continue
-    for (const item of Array.isArray(value) ? value : [value]) params.append(key, item)
-  }
-  return `/api/auth/oauth2/authorize?${params}`
 }

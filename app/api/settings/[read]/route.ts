@@ -24,15 +24,9 @@ import { listEnvironments } from '@/app/actions/environments'
 import { getThreadTitleSettings } from '@/app/actions/thread-title-settings'
 import { getIssueStates } from '@/app/actions/issue-states'
 import { auditScopeQuery } from '@/lib/audit/cursor'
-import type { SettingsRead } from '@/lib/settings-read'
 
-/**
- * Settings' first reads as GETs. They call the same functions the sections
- * used to call as server actions, with the same session and workspace/admin
- * checks inside, and return the same bodies. A GET never waits in Next's
- * one-at-a-time server-action queue, so reading never delays a save.
- */
-const READS: Record<SettingsRead, (query: URLSearchParams) => Promise<unknown>> = {
+/** Each action applies its own session, workspace and administrator checks. */
+const READS = {
   password: () => getPasswordStatus(),
   sessions: () => listSessions(),
   preferences: () => getPreferences(),
@@ -66,7 +60,7 @@ const READS: Record<SettingsRead, (query: URLSearchParams) => Promise<unknown>> 
   // Capy's "Thread titles": the workspace's and the reader's own naming settings.
   'thread-titles': query => getThreadTitleSettings(workspace(query)),
   audit: query => listAuditLog({ ...auditScopeQuery(query), cursor: query.get('cursor') } as Parameters<typeof listAuditLog>[0], workspace(query)),
-}
+} satisfies Record<string, (query: URLSearchParams) => Promise<unknown>>
 
 /**
  * Each request is authorized on its own: its session and, for a workspace read,
@@ -135,7 +129,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { read: string }>(
       if (!query.get('workspace')) query.set('workspace', pinned)
     }
     const body = await cacheReadAction(() => withDatabaseOperation(`/api/settings/${read}`, async () => {
-      const run = () => READS[read as SettingsRead](query)
+      const run = (): Promise<unknown> => READS[read as keyof typeof READS](query)
       const key = await shareKey(read, query, session)
       return key ? singleFlight(key, run) : run()
     }))

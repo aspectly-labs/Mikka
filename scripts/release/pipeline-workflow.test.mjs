@@ -11,6 +11,25 @@ const yaml = require('js-yaml')
 const source = await readFile(new URL('../../.github/workflows/cloudflare-app-deploy.yml', import.meta.url), 'utf8')
 const workflow = yaml.load(source)
 
+test('the manifest job proves the selected frontend even when every service is reused', async () => {
+  const load = async name => yaml.load(await readFile(new URL('../../.github/workflows/' + name + '.yml', import.meta.url), 'utf8'))
+  const { jobs } = await load('cloudflare-api-image')
+  const job = jobs['release-manifest']
+  assert.deepEqual(job.permissions, { contents: 'read', actions: 'read' })
+  const checks = job.steps.filter(step => step.name === 'Verify selected frontend pair')
+  assert.equal(checks.length, 1)
+  const image = (await load('integration-to-main-promotion')).env.PROBE_DOCKER_IMAGE
+  assert.match(image, /@sha256:[0-9a-f]{64}$/)
+  assert.deepEqual(checks[0], {
+    name: 'Verify selected frontend pair',
+    env: { OVERLAY_SHA: '${{ needs.service-plan.outputs.overlay }}', PROBE_DOCKER_IMAGE: image },
+    run: 'node scripts/release/service-build-ci.mjs verify-pair "$RUNNER_TEMP/service-build-plan/build-plan.json"',
+  })
+  const index = job.steps.indexOf(checks[0])
+  assert.equal(job.steps[index - 1].with['artifact-ids'], '${{ needs.service-plan.outputs.plan-artifact }}')
+  assert.ok(index < job.steps.findIndex(step => step.name === 'Verify every service and write the immutable manifest'))
+})
+
 test('main build completion uses a non-cancelling shared deployment queue and preserves manual phases', () => {
   assert.deepEqual(workflow.on.workflow_run, { workflows: ['Cloudflare API image'], types: ['completed'], branches: ['main'] })
   assert.deepEqual(workflow.concurrency, { group: 'cloudflare-application-deployment', queue: 'max', 'cancel-in-progress': false })
@@ -166,12 +185,19 @@ test('read-only migration admission precedes candidate preparation and deploymen
     const overlayMint = job.steps.find(step => step.id === 'overlay-token')
     assert.ok(overlayMint, name + ' requires a scoped read-only overlay verification token')
     assert.equal(overlayMint.uses, 'actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349')
-    assert.equal(overlayMint.with.repositories, 'mikka-hosted-ui')
+    assert.equal(overlayMint.with.owner, 'aspectly-labs')
+    assert.equal(overlayMint.with.repositories, 'Mikka-frontend')
     assert.equal(overlayMint.with['permission-contents'], 'read')
     assert.equal(overlayMint.with['permission-actions'], 'read')
-    assert.equal(overlayMint.with['permission-checks'], 'read')
+    assert.equal(overlayMint.with['permission-checks'], undefined)
     const clearStep = job.steps.findIndex(step => step.name === 'Remove App credentials before loading private operations code')
     assert.ok(clearStep > job.steps.indexOf(overlayMint), name + ' must clear App credentials after minting overlay token')
+    const frontend = job.steps.find(step => step.run === 'node scripts/cloudflare-ci.mjs verify-frontend')
+    const recovery = name === 'pipeline' ? 'pipeline-rollback' : 'pipeline-recover-production'
+    assert.equal(overlayMint.if, `inputs.phase != '${recovery}'`)
+    assert.equal(frontend.if, `steps.select.outputs.status == 'selected' && inputs.phase != '${recovery}'`)
+    assert.ok(job.steps.findIndex(step => step.id === 'select') < job.steps.indexOf(frontend))
+    assert.ok(job.steps.indexOf(frontend) < job.steps.findIndex(step => step.run === command))
     const admissions = job.steps.filter(step => step.run === command)
     assert.equal(admissions.length, 1, name + ' requires one independent admission step')
     const admission = admissions[0]

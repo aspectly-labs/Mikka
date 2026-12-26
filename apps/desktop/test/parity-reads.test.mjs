@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { composerSelector } from './composer-diagnostics.mjs'
 import test from 'node:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -6,7 +7,8 @@ import { join } from 'node:path'
 import vm from 'node:vm'
 import { Window } from 'happy-dom'
 import { captureParityReadReceipts, parityBotReadKeys } from './parity-reads.mjs'
-import { observeReads, pageReady, selectParityWorkspace, selectWorkspaceMenuItem } from './parity-page-ready.mjs'
+import { observeReads, pageReady, pageReadRequirements, selectParityWorkspace } from './parity-page-ready.mjs'
+import { isolatedCatalogScenario, settingsReadRequirements } from './parity-settings-ready.mjs'
 import { compareImages } from './parity-images.mjs'
 
 const ids = { coordinator: 'coordinator-bot', bot: 'bot', coordinatorUser: 'c1', coordinatorReply: 'c2', botUser: 'b1', botReply: 'b2' }
@@ -25,13 +27,12 @@ for (const restored of [false, true]) test(`workspace capture completes the ${re
   }
   const ready = { getByRole: () => ready, first: () => ready, getByText: () => ready, waitFor: async () => {} }
   const conversation = {
-    getByRole: (_role, options) => { assert.equal(options.name, 'Earlier messages'); return earlier },
+    getByRole: (_role, options) => { assert.equal(options.name, '加载更早的消息'); return earlier },
     getByText: value => ({ waitFor: async () => { events.push(value) } }),
   }
-  const page = { getByRole: role => role === 'log' ? conversation : ready }
-  const messages = { Nav: {}, Shell: { panel: {} }, Coordinator: { conversation: 'Conversation' }, Common: { loadMore: 'Earlier messages' } }
+  const page = { getByRole: role => role === 'region' ? conversation : ready }
   let completed = false
-  const pending = pageReady(page, 'workspace-link', {}, messages).then(() => { completed = true })
+  const pending = pageReady(page, 'workspace-link', {}).then(() => { completed = true })
   await new Promise(setImmediate)
   assert.equal(completed, !restored)
   if (restored) {
@@ -80,10 +81,9 @@ test('foreign messages, changed positions and unproven message owners fail befor
   }
 })
 
-function observedResponse({ action = 'agents.listDevices', path, browser = false, status = 200, headers = {}, finished = async () => null, json = async () => ({ version: 1, ok: true, result: [] }) } = {}) {
+function observedResponse({ requirement, args = [], action = 'agents.listDevices', path, browser = false, status = 200, headers = {}, finished = async () => null, json = async () => ({ version: 1, ok: true, result: [] }) } = {}) {
   const calls = { body: 0, json: 0 }
-  const requirement = path ? { path } : { action }
-  const request = { method: () => path ? 'GET' : 'POST', headers: () => browser ? { 'x-mikka-rpc': '1' } : {}, postDataJSON: () => ({ version: 1, action, args: [] }) }
+  const request = { method: () => path ? 'GET' : 'POST', headers: () => browser ? { 'x-mikka-rpc': '1' } : {}, postDataJSON: () => ({ version: 1, action, args }) }
   const response = {
     request: () => request, url: () => `http://localhost:3004/mikka${path ?? (browser ? '/api/rpc' : '/api/desktop/rpc')}`,
     ok: () => status >= 200 && status < 300, status: () => status,
@@ -95,8 +95,34 @@ function observedResponse({ action = 'agents.listDevices', path, browser = false
     waitForResponse: async predicate => { assert.equal(predicate(response), true); return response },
     evaluate: async () => undefined,
   }
-  return { calls, finish: observeReads(page, [requirement], new Map([[action, action]]), '/mikka') }
+  return { calls, finish: observeReads(page, [requirement ?? (path ? { path } : { action })], '/mikka') }
 }
+
+test('thread reads bind the requested Thread, task, owner and latest run on both transports', async () => {
+  const fixture = { thread: 'thread', issue: 'task', run: 'run' }
+  const thread = { threadId: fixture.thread, issueId: fixture.issue, ownedByCurrentUser: true, latestRunId: fixture.run }
+  for (const browser of [false, true]) {
+    const read = (id, overrides) => observedResponse({
+      requirement: pageReadRequirements('thread', fixture)[0], browser, action: 'agents.getIssueThread', args: [null, id],
+      json: async () => ({ version: 1, ok: true, result: { thread: { ...thread, ...overrides } } }),
+    }).finish()
+    await read(fixture.thread)
+    await assert.rejects(read(fixture.run), /persistent Thread/)
+    for (const key in thread) await assert.rejects(read(fixture.thread, { [key]: null }), /Unexpected Thread/)
+  }
+})
+
+test('workspace links must resolve the requested slug to the leased workspace', async () => {
+  const fixture = { workspaceSlug: 'desktop-review', workspace: 'fixture' }
+  const [requirement] = pageReadRequirements('workspace-link', fixture)
+  const read = (slug, workspaceId) => observedResponse({
+    requirement, action: 'desktop.workspaceLink', args: [slug],
+    json: async () => ({ version: 1, ok: true, result: { workspaceId } }),
+  }).finish()
+  await read(fixture.workspaceSlug, fixture.workspace)
+  await assert.rejects(read('other', fixture.workspace), assert.AssertionError)
+  await assert.rejects(read(fixture.workspaceSlug, 'other'), assert.AssertionError)
+})
 
 test('ordinary RPC waits for both the body and parsed JSON', { timeout: 1000 }, async () => {
   for (const browser of [false, true]) {
@@ -139,6 +165,39 @@ test('a non-JSON RPC response is not successful completion', async () => {
   }
 })
 
+test('the catalog exception needs explicit local desktop selection without an identity', () => {
+  const args = ['--isolated-no-skills-identity']
+  const local = { kind: 'isolated-ci' }
+  assert.equal(isolatedCatalogScenario([], local, 'desktop', {}), false)
+  assert.equal(isolatedCatalogScenario(args, local, 'desktop', {}), true)
+  assert.throws(() => isolatedCatalogScenario(['--other'], local, 'desktop', {}))
+  assert.throws(() => isolatedCatalogScenario(args, local, 'web-capture', {}))
+  assert.throws(() => isolatedCatalogScenario(args, { kind: 'isolated-docker' }, 'desktop', {}))
+  for (const key of ['SKILLS_CATALOG_API_TOKEN', 'SKILLS_SH_TOKEN', 'VERCEL_OIDC_TOKEN'])
+    assert.throws(() => isolatedCatalogScenario(args, local, 'desktop', { [key]: 'configured' }))
+})
+
+test('only the first empty skills search can prove the isolated missing-identity contract', async () => {
+  const base = 'http://localhost:3004/mikka'
+  const catalog = address => settingsReadRequirements('skills-mcp', { workspace: crypto.randomUUID() }, address)
+    .find(read => read.path === '/api/skills/search')
+  const error = 'skills_search_identity_unavailable'
+  const read = (requirement, { status = 503, data = { error }, query = 'q=&page=0' } = {}) =>
+    observedResponse({ requirement, path: requirement.path + '?' + query, status, json: async () => data }).finish()
+  const normal = catalog()
+  await read(normal, { status: 200, data: { data: [] } })
+  await assert.rejects(read(normal), assert.AssertionError)
+  const isolated = catalog(base)
+  assert.deepEqual((await read(isolated)).catalogUnavailable, { status: 503, error })
+  for (const mismatch of [
+    { status: 200, data: { data: [] } }, { status: 502 }, { data: { error: 'skills_search_identity_rejected' } },
+    { data: { error: 'skills_search_unavailable' } }, { data: { error, extra: true } },
+    { query: 'page=0' }, { query: 'q=other&page=0' }, { query: 'q=&page=1' }, { query: 'q=&page=0&page=0' },
+  ]) await assert.rejects(read(isolated, mismatch), assert.AssertionError)
+  await assert.rejects(read(catalog('mikka://app/mikka')), assert.AssertionError)
+  await assert.rejects(read({ ...isolated, path: '/api/skills' }), assert.AssertionError)
+})
+
 test('only the exact successful Linear unavailable payload enables its existing status message', async () => {
   for (const [path, status, data, expected] of [
     ['/api/integrations/linear/status', 200, { enabled: false, state: 'unavailable' }, true],
@@ -152,8 +211,8 @@ test('only the exact successful Linear unavailable payload enables its existing 
   }
 })
 
-const artifactFixture = { artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview' }
 const finalReply = 'The review is complete. Conversations, task details and artifacts are ready.'
+const artifactFixture = { artifactTitle: 'Desktop review notes', htmlTitle: 'Desktop review preview', finalReply }
 
 // Offline DOM locators: changes explicitly release visibility waits. No browser,
 // application request, sleep or screenshot is involved in this readiness check.
@@ -161,10 +220,14 @@ function artifactPage(t, { reply = true, frameReady = true } = {}) {
   const window = new Window()
   const document = window.document
   const pending = new Set()
-  const card = title => `<button data-slot="artifact-card"><span>${title}</span><span>Document · v1</span></button>`
+  const card = title => `<li data-slot="artifact-card"><button><span>${title}</span><span>Document · v1</span></button></li>`
   document.body.innerHTML = `<div id="background">${finalReply}${card(artifactFixture.artifactTitle)}${card(artifactFixture.htmlTitle)}</div>
-    <div role="dialog"><main><h2>Desktop review</h2><iframe></iframe><div id="other-cards">${card(artifactFixture.artifactTitle)}${card(artifactFixture.htmlTitle)}</div></main>
-    <aside><p id="reply">${reply ? finalReply : ''}</p><div data-slot="thread-artifacts"></div></aside></div>`
+    <div role="region" aria-label="线程消息"><p id="reply">${reply ? finalReply : ''}</p></div>
+    <aside data-slot="context-panel"><div role="tablist" aria-label="线程检查器"><button role="tab">文件</button></div>
+    <ul data-slot="thread-artifacts-list"></ul></aside>
+    <main data-slot="artifact-detail" hidden><h2>Desktop review</h2><iframe></iframe>
+    <div data-slot="artifact-markdown-preview"><p>The workspace shares its components with the web application.</p></div>
+    <div id="other-cards">${card(artifactFixture.artifactTitle)}${card(artifactFixture.htmlTitle)}</div></main>`
   const frame = document.querySelector('iframe').contentDocument
   frame.body.innerHTML = frameReady ? '<h1>Desktop review</h1>' : ''
   function locator(roots) {
@@ -175,7 +238,14 @@ function artifactPage(t, { reply = true, frameReady = true } = {}) {
       locator: selector => locator(() => descendants(selector)),
       frameLocator: selector => locator(() => descendants(selector).map(node => node.contentDocument)),
       getByRole: (role, { name, exact = false } = {}) => locator(() => descendants(role === 'heading' ? 'h1,h2,h3,h4,h5,h6' : `[role="${role}"]`)
-        .filter(node => name === undefined || matches(node, name, exact))),
+        .filter(node => name instanceof RegExp ? name.test(node.textContent) : node.getAttribute('aria-label') === name || matches(node, name, exact))),
+      click: async () => {
+        assert.equal(visible(), true)
+        const target = roots()[0]
+        if (target.getAttribute('role') === 'tab') return
+        assert.ok(target.closest('[data-slot="thread-artifacts-list"] button'))
+        document.querySelector('main').hidden = false
+      },
       getByText: (value, { exact = false } = {}) => locator(() => descendants('*').filter(node => matches(node, value, exact)
         && ![...node.children].some(child => matches(child, value, exact)))),
       waitFor: async () => {
@@ -195,12 +265,12 @@ function artifactPage(t, { reply = true, frameReady = true } = {}) {
   t.after(() => { expire(); window.close() })
   const page = locator(() => [document])
   return { update, expire, frame, addCard: (title, hidden = false) => update(() => {
-    const cards = document.querySelector('aside [data-slot="thread-artifacts"]')
+    const cards = document.querySelector('aside [data-slot="thread-artifacts-list"]')
     cards.insertAdjacentHTML('beforeend', card(title))
     cards.lastElementChild.hidden = hidden
   }), start: name => {
     const state = { completed: false }
-    const result = pageReady(page, name, artifactFixture, {}).then(() => { state.completed = true })
+    const result = pageReady(page, name, artifactFixture).then(() => { state.completed = true })
     void result.catch(() => {})
     return { state, result }
   } }
@@ -208,143 +278,98 @@ function artifactPage(t, { reply = true, frameReady = true } = {}) {
 
 const nextTurn = () => new Promise(resolve => setImmediate(resolve))
 
-function workspacePage({ current = false, clickError } = {}) {
-  const document = Promise.withResolvers()
-  const calls = { menu: 0, item: 0, document: 0, menuReady: 0, observedBeforeClick: false }
-  const menu = { first: () => menu, click: async () => { calls.menu++ }, waitFor: async () => { calls.menuReady++ } }
-  const item = { getAttribute: async name => { assert.equal(name, 'aria-checked'); return current ? 'true' : 'false' }, click: async () => {
-    calls.item++
-    calls.observedBeforeClick = calls.document === 1
-    if (clickError) throw clickError
-  } }
-  const page = {
-    getByRole: role => { assert.ok(['button', 'menuitemradio'].includes(role)); return role === 'button' ? menu : item },
-    waitForLoadState: async state => { assert.equal(state, 'domcontentloaded') },
-    // Both the old and new documents have this URL and the same ready menu.
-    waitForURL: async predicate => { assert.equal(predicate(new URL('http://localhost:3000/mikka/en')), true) },
-    waitForEvent: event => { assert.equal(event, 'domcontentloaded'); calls.document++; return document.promise },
-  }
-  const start = () => selectParityWorkspace(page, { menuName: 'Workspace', workspaceName: 'Fixture', basePath: '/mikka' })
-  return { calls, document, start }
-}
-
-test('workspace selection waits for the new document even when its URL and old DOM already match', { timeout: 1000 }, async () => {
-  const f = workspacePage()
-  let completed = false
-  const result = f.start().then(() => { completed = true })
-  await nextTurn()
-  assert.equal(completed, false, 'The old matching URL must not complete a real workspace switch')
-  assert.equal(f.calls.observedBeforeClick, true, 'Observe the new document before the single switch click')
-  assert.equal(f.calls.item, 1)
-  assert.equal(f.calls.menuReady, 0)
-  f.document.resolve()
-  await result
-  assert.equal(completed, true)
-  assert.equal(f.calls.menuReady, 1)
-})
-
-test('the already-selected workspace closes its menu once without awaiting a nonexistent navigation', async () => {
-  const f = workspacePage({ current: true })
-  await f.start()
-  assert.equal(f.calls.item, 1)
-  assert.equal(f.calls.document, 0)
-  assert.equal(f.calls.menuReady, 1)
-})
-
-test('workspace selection preserves a failed document wait and never retries the switch', async () => {
-  const f = workspacePage()
-  const failed = new Error('DOCUMENT_LOAD_FAILED')
-  const result = f.start()
-  const rejected = assert.rejects(result, error => error === failed)
-  void rejected.catch(() => {})
-  await nextTurn()
-  if (f.calls.document) f.document.reject(failed)
-  await rejected
-  assert.equal(f.calls.item, 1)
-  assert.equal(f.calls.menuReady, 0)
-})
-
-test('workspace selection preserves click failures while its pending document observer is safely settled', async () => {
-  const failed = new Error('WORKSPACE_CLICK_FAILED')
-  const f = workspacePage({ clickError: failed })
-  await assert.rejects(f.start(), error => error === failed)
-  if (f.calls.document) f.document.reject(new Error('DOCUMENT_LOAD_TIMEOUT'))
-  await nextTurn()
-  assert.equal(f.calls.item, 1)
-  assert.equal(f.calls.menuReady, 0)
-})
-
-// Exercise the actual lifecycle caller without starting Electron, fixtures or
-// a server. The default locale stays unchanged while the document is replaced.
 const lifecycleSource = await readFile(new URL('./lifecycle.mjs', import.meta.url), 'utf8')
 const selectFixtureSource = lifecycleSource.match(/async function selectFixture\(page\) \{[\s\S]*?\n\}/)?.[0]
-assert.ok(selectFixtureSource, 'The lifecycle workspace selector must remain testable')
-function lifecycleWorkspace({ current = false, clickError } = {}) {
-  const f = workspacePage({ current, clickError })
-  let usableReads = 0, readyDocument = current
-  const selected = []
-  const item = { getAttribute: async () => current ? 'true' : null, click: async () => {
-    f.calls.item++
-    f.calls.observedBeforeClick = f.calls.document === 1
-    if (clickError) throw clickError
-  } }
-  const menu = { first: () => menu, click: async () => { f.calls.menu++ } }
-  const page = {
-    waitForLoadState: async state => { assert.equal(state, 'domcontentloaded') },
-    waitForFunction: async () => {}, evaluate: async () => 'zh-CN',
-    getByRole: (role, options) => { selected.push({ role, ...options }); return role === 'button' ? menu : item },
-    waitForEvent: event => { assert.equal(event, 'domcontentloaded'); f.calls.document++; return f.document.promise },
+const fixtureWorkspace = { workspaceName: 'Fixture', workspace: 'expected' }
+const owner = { userId: 'owner' }
+const refreshed = (currentAccountId = owner.userId, id = fixtureWorkspace.workspace) => ({
+  ok: () => true, json: async () => ({ currentAccountId, workspace: { id } }),
+})
+
+function workspacePage({ current = false, clickError, lifecycle = false } = {}) {
+  const result = Promise.withResolvers(), calls = []
+  const menu = {
+    click: async () => calls.push('open'),
+    and: title => { assert.equal(title, 'Fixture'); return { waitFor: async () => calls.push('ready') } },
   }
-  const select = vm.runInNewContext(`(${selectFixtureSource})`, {
-    menuNames: { 'zh-CN': 'Workspace' }, fixtures: { fixture: { workspaceName: 'Fixture' } }, selectWorkspaceMenuItem,
-    usable: async () => { usableReads++; if (!readyDocument) throw new Error('Execution context was destroyed, most likely because of a navigation') },
-  })
-  return { ...f, selected, usableReads: () => usableReads, start: () => select(page), loaded: () => { readyDocument = true; f.document.resolve() } }
+  const item = {
+    filter: ({ has }) => { calls.push(has); return item },
+    waitFor: async () => {},
+    locator: selector => { assert.equal(selector, '[aria-label="当前工作区"]'); return { count: () => Number(current) } },
+    click: async () => { calls.push('click'); if (clickError) throw clickError },
+  }
+  const page = {
+    getByRole(role, options) {
+      if (role === 'button') { assert.equal(options.name, '切换工作区'); return menu }
+      assert.equal(role, 'menuitem')
+      return item
+    },
+    getByText: (text, options) => { assert.ok(options.exact); return text },
+    getByTitle: (text, options) => { assert.ok(options.exact); return text },
+    evaluate: async () => 'zh-CN',
+    waitForResponse(predicate, { timeout }) {
+      assert.equal(timeout, lifecycle ? 60_000 : 45_000)
+      calls.push('observe')
+      const response = (url, method = 'GET') => ({ url: () => url, request: () => ({ method: () => method }) })
+      assert.ok(predicate(response('mikka://app/mikka/api/workspace/switcher')))
+      assert.ok(predicate(response('https://example.test/mikka/api/workspace/switcher')))
+      assert.ok(!predicate(response('https://example.test/mikka/api/rpc', 'POST')))
+      assert.ok(!predicate(response('https://example.test/mikka/api/workspace/switcher', 'POST')))
+      return result.promise
+    },
+  }
+  const select = lifecycle ? vm.runInNewContext('(' + selectFixtureSource + ')', {
+    selectParityWorkspace, scope: { owner }, fixtures: { fixture: fixtureWorkspace },
+    ownerEmail: 'owner@example.test', usable: async () => calls.push('usable'),
+  }) : page => selectParityWorkspace(page, fixtureWorkspace, owner.userId)
+  return { calls, result, start: () => select(page) }
 }
 
-test('lifecycle workspace selection waits for the switched document before its viewport readiness read', { timeout: 1000 }, async () => {
-  const f = lifecycleWorkspace()
-  const result = f.start()
-  void result.catch(() => {})
-  await nextTurn()
-  assert.equal(f.usableReads(), 0, 'A matching old document cannot begin the lifecycle viewport read')
-  assert.equal(f.calls.observedBeforeClick, true)
-  assert.deepEqual(f.selected.at(-1), { role: 'menuitemradio', name: 'Fixture', exact: true })
-  f.loaded()
-  assert.equal(await result, 'zh-CN')
-  assert.equal(f.usableReads(), 1)
-  assert.equal(f.calls.item, 1)
-})
-
-test('lifecycle workspace selection keeps the current default-locale document without waiting for navigation', async () => {
-  const f = lifecycleWorkspace({ current: true })
-  assert.equal(await f.start(), 'zh-CN')
-  assert.equal(f.usableReads(), 1)
-  assert.equal(f.calls.document, 0)
-  assert.equal(f.calls.item, 1)
-})
-
-test('lifecycle workspace selection preserves navigation failure before any viewport read', async () => {
-  const f = lifecycleWorkspace()
-  const failed = new Error('DOCUMENT_LOAD_FAILED')
-  const rejected = assert.rejects(f.start(), error => error === failed)
-  void rejected.catch(() => {})
-  await nextTurn()
-  if (f.calls.document) f.document.reject(failed)
-  await rejected
-  assert.equal(f.usableReads(), 0)
-  assert.equal(f.calls.item, 1)
-})
-
-test('lifecycle workspace selection preserves a single click failure and drains its pending observer', async () => {
-  const failed = new Error('WORKSPACE_CLICK_FAILED')
-  const f = lifecycleWorkspace({ clickError: failed })
-  await assert.rejects(f.start(), error => error === failed)
-  if (f.calls.document) f.document.reject(new Error('DOCUMENT_LOAD_TIMEOUT'))
-  await nextTurn()
-  assert.equal(f.usableReads(), 0)
-  assert.equal(f.calls.item, 1)
-})
+for (const lifecycle of [false, true]) {
+  const label = lifecycle ? 'lifecycle' : 'parity'
+  const prefix = lifecycle ? ['open', 'Fixture', 'owner@example.test'] : ['open', 'Fixture']
+  const ready = lifecycle ? ['ready', 'usable'] : ['ready']
+  test(label + ' waits for the selected account and workspace before reading the renderer', async () => {
+    const f = workspacePage({ lifecycle })
+    const done = f.start()
+    await nextTurn()
+    assert.deepEqual(f.calls, [...prefix, 'observe', 'click'])
+    f.result.resolve(refreshed())
+    assert.equal(await done, lifecycle ? 'zh-CN' : undefined)
+    assert.deepEqual(f.calls, [...prefix, 'observe', 'click', ...ready])
+  })
+  test(label + ' closes an already selected item exactly once without a refresh', async () => {
+    const f = workspacePage({ lifecycle, current: true })
+    await f.start()
+    assert.deepEqual(f.calls, [...prefix, 'click', ...ready])
+  })
+  test(label + ' rejects failed reads and stale or same-name cross-account selections', async () => {
+    for (const response of [refreshed('peer'), refreshed('owner', 'other'), { ok: () => false }]) {
+      const f = workspacePage({ lifecycle })
+      const done = f.start()
+      f.result.resolve(response)
+      await assert.rejects(done, { name: 'AssertionError' })
+      assert.deepEqual(f.calls, [...prefix, 'observe', 'click'])
+    }
+  })
+  test(label + ' preserves the refresh failure without retrying the switch', async () => {
+    const f = workspacePage({ lifecycle })
+    const failed = new Error('SWITCHER_TIMEOUT')
+    const done = f.start()
+    await nextTurn()
+    f.result.reject(failed)
+    await assert.rejects(done, error => error === failed)
+    assert.deepEqual(f.calls, [...prefix, 'observe', 'click'])
+  })
+  test(label + ' preserves click failures while observing a later close', async () => {
+    const failed = new Error('WORKSPACE_CLICK_FAILED')
+    const f = workspacePage({ lifecycle, clickError: failed })
+    await assert.rejects(f.start(), error => error === failed)
+    f.result.reject(new Error('PAGE_CLOSED'))
+    await nextTurn()
+    assert.deepEqual(f.calls, [...prefix, 'observe', 'click'])
+  })
+}
 
 for (const name of ['artifact-markdown', 'artifact-html']) {
   test(`${name} waits for both visible thread cards, not background or partial matches`, { timeout: 1000 }, async t => {
@@ -367,13 +392,13 @@ for (const name of ['artifact-markdown', 'artifact-html']) {
     assert.equal(state.completed, true)
   })
 
-  test(`${name} requires the final reply in the dialog thread`, { timeout: 1000 }, async t => {
+  test(`${name} requires the final reply in the open thread`, { timeout: 1000 }, async t => {
     const f = artifactPage(t, { reply: false })
     f.addCard(artifactFixture.artifactTitle)
     f.addCard(artifactFixture.htmlTitle)
     const { state, result } = f.start(name)
     await nextTurn()
-    assert.equal(state.completed, false, 'a background reply does not complete the dialog thread')
+    assert.equal(state.completed, false, 'a background reply does not complete the open thread')
     f.update(document => document.querySelector('main').insertAdjacentHTML('beforeend', `<p>${finalReply}</p>`))
     await nextTurn()
     assert.equal(state.completed, false, 'the document is not the thread')
@@ -405,92 +430,78 @@ test('artifact HTML still requires the rendered iframe document', { timeout: 100
   assert.equal(state.completed, true)
 })
 
-const taskFixture = { issueTitle: 'Review the desktop workspace', agentLabel: 'Codex', botName: 'Ada' }
-const taskMessages = {
-  Workspace: { detail: { createdTask: 'Created the task', titleLabel: 'Task title' }, activity: { title: 'Activity' } },
-  IssueDetail: { frame: { openThread: 'Open thread {name}' } },
-}
-const taskDescription = 'Review conversations, task details, artifacts and workspace settings in the desktop app.'
-const threadReply = 'The review is complete. Conversations, task details and artifacts are ready.'
+const taskFixture = { finalReply, issueTitle: 'Review the desktop workspace', issueIdentifier: 'DEV-1', thread: 'thread' }
 
-// Deferred Locator boundaries exercise the real readiness helper without a
-// browser. The task and its nested thread have the same accessible region name;
-// only the outer region contains #task-title. Their independent reads can finish
-// in any order, without a skeleton for the activity or the task's thread list.
 function taskReadiness(pending) {
   const waiting = Promise.withResolvers()
   const wait = key => key === pending ? waiting.promise : Promise.resolve()
-  const text = (value, options) => {
-    assert.equal(options.exact, true)
-    const key = new Map([[taskDescription, 'description'], [taskMessages.Workspace.detail.createdTask, 'activity']]).get(value)
-    assert.ok(key, 'task text must be one of the existing positive readiness markers')
-    return { waitFor: () => wait(key) }
-  }
+  const marker = key => ({ waitFor: () => wait(key) })
   const title = {
     _apiName: 'Locator',
-    async _expect(expression) {
-      assert.equal(expression, 'to.be.editable')
-      await wait('editable-title')
-      return { matches: true }
-    },
-  }
-  const activity = {
-    getByRole(role, options) {
-      if (role === 'button') {
-        assert.deepEqual(options, { name: 'Open thread Codex', exact: true, pressed: true })
-        return { waitFor: () => wait('thread-row') }
-      }
-      assert.equal(role, 'listitem')
-      return { filter({ hasText }) {
-        assert.equal(hasText, taskMessages.Workspace.detail.createdTask)
-        return { waitFor: () => wait('activity') }
-      } }
-    },
-  }
-  let narrowed = false
-  const task = {
-    _apiName: 'Locator',
-    filter({ has }) { assert.equal(has, title); narrowed = true; return this },
     async _expect(expression, options) {
-      assert.equal(narrowed, true)
-      assert.equal(expression, 'to.have.attribute.value')
-      assert.equal(options.expressionArg, 'aria-busy')
-      assert.equal(options.expectedText[0].string, 'false')
-      await wait('verified')
+      if (expression === 'to.be.editable') await wait('editable-title')
+      else {
+        assert.equal(expression, 'to.have.value')
+        assert.equal(options.expectedText[0].string, taskFixture.issueTitle)
+        await wait('saved-title')
+      }
       return { matches: true }
     },
-    getByText: text,
-    getByRole(role, options) {
-      if (role === 'textbox') { assert.deepEqual(options, { name: 'Task title', exact: true }); return title }
-      if (role === 'region') { assert.deepEqual(options, { name: 'Activity', exact: true }); return activity }
-      assert.equal(role, 'log')
-      assert.deepEqual(options, { name: taskFixture.botName, exact: true })
-      return { getByText(value, options) {
-        assert.equal(value, threadReply)
-        assert.deepEqual(options, { exact: true })
-        return { waitFor: () => wait('thread-reply') }
+  }
+  const task = {
+    getByText(value, options) {
+      assert.equal(options.exact, true)
+      if (value === taskFixture.issueIdentifier) return marker('identifier')
+      assert.equal(value, '未关联工厂')
+      return marker('presentation')
+    },
+    getByLabel(label) { assert.equal(label, '任务标题'); return title },
+    getByRole(role, { name, exact }) {
+      assert.equal(exact, true)
+      if (role === 'heading') { assert.equal(name, taskFixture.issueTitle); return marker('heading') }
+      assert.equal(role, 'button')
+      assert.ok(['编辑', '取消'].includes(name))
+      return { click: async () => {} }
+    },
+    locator(selector) {
+      if (selector === '[data-slot="task-description"]') return { getByText(value) {
+        assert.equal(value, 'Review conversations, task details, artifacts and workspace settings in the desktop app.')
+        return marker('description')
       } }
+      assert.equal(selector, '[data-slot="task-thread-item"]')
+      return { getByRole: () => ({ ...marker('thread-row'), click: async () => {} }) }
     },
   }
   const page = {
-    getByRole(role, options) {
-      if (role === 'textbox') { assert.deepEqual(options, { name: 'Task title', exact: true }); return title }
+    getByRole(role, { name }) {
+      if (role === 'dialog') {
+        assert.equal(name, '任务详情')
+        return { locator(selector) { assert.equal(selector, '[data-slot="task-detail"]'); return task } }
+      }
       assert.equal(role, 'region')
-      assert.deepEqual(options, { name: taskFixture.issueTitle, exact: true })
-      return task
+      assert.equal(name, '线程消息')
+      return { getByText(value, options) {
+        assert.equal(value, finalReply)
+        assert.equal(options.exact, true)
+        return marker('thread-reply')
+      } }
     },
-    getByText() { assert.fail('a reply or activity elsewhere on the page must not satisfy task readiness') },
+    waitForURL(match) {
+      assert.ok(match(new URL('https://example.test/?view=thread:thread')))
+      assert.ok(!match(new URL('https://example.test/?view=thread:run')))
+      return wait('thread-route')
+    },
   }
   return { page, release: waiting.resolve }
 }
 
-for (const pending of ['verified', 'editable-title', 'description', 'activity', 'thread-row', 'thread-reply']) {
+for (const pending of ['heading', 'identifier', 'presentation', 'editable-title', 'saved-title', 'description', 'thread-row', 'thread-route', 'thread-reply']) {
   test(`task-thread capture waits for ${pending} even when all its other reads are ready`, async t => {
     const { page, release } = taskReadiness(pending)
     t.after(release)
     let completed = false
     let failure
-    const ready = pageReady(page, 'task-thread', taskFixture, taskMessages).then(() => { completed = true }, error => { failure = error })
+    const ready = pageReady(page, 'task-thread', taskFixture).then(() => { completed = true }, error => { failure = error })
     await new Promise(resolve => setImmediate(resolve))
     assert.ifError(failure)
     assert.equal(completed, false, 'mask collection must not begin while an independent read is unrendered')
@@ -540,9 +551,9 @@ test('the cold sample records the measured length only after exact composer read
     let fills = 0
     const input = { first: () => input, waitFor: async () => {},
       fill: async value => { assert.equal(value, expected); fills++ }, inputValue: async () => measured }
-    const page = { getByText: () => input, locator: selector => { assert.equal(selector, 'textarea[data-chat-composer]'); return input },
+    const page = { getByRole: role => { assert.equal(role, 'region'); return { getByText: () => input } }, locator: selector => { assert.equal(selector, '[data-slot="composer"] textarea:not([aria-hidden="true"]):visible'); return input },
       waitForFunction: async () => {} }
-    const usable = vm.runInNewContext(`(${body})`, { assert, evidence, message: 'seeded chat',
+    const usable = vm.runInNewContext(`(${body})`, { assert, evidence, composerSelector, message: 'seeded chat',
       assertNativeViewport: async () => {}, viewport: {}, readComposerDiagnostics: async () => ({}) })
     if (measured === expected) assert.equal(await usable(page, expected), 25)
     else {

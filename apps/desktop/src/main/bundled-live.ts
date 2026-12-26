@@ -5,7 +5,7 @@ import type { BundledAuth } from './bundled-auth'
 type Ticket = { url: string; protocol: string; expiresAt: number }
 type Channel = { owner: number; ticket: Ticket; socket?: WebSocket; expiry: ReturnType<typeof setTimeout> }
 
-/** The shared renderer LiveChannel still controls visibility, retries and ping.
+/** The shared workspace observer controls retries and ping.
  * Main stores the remotely usable ticket; renderer sees a random local handle. */
 export class BundledLive {
   private readonly channels = new Map<string, Channel>()

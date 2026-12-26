@@ -3,9 +3,11 @@
 // default, and the settings writers (create, rename, reorder, default, MoveAndDelete) keep the list consistent.
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
+import { ownLiveRuntime } from './support/live-runtime'
 import { dbUrl, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('workspace issue states: seeding, status sync, automatic moves and MoveAndDelete', { skip: !dbUrl, timeout: 120_000 }, async t => {
+  await ownLiveRuntime(t)
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   // Which task lists each writer refreshes: a real copy of the live module, with workspaceListChanged recorded.

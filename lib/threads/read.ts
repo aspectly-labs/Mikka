@@ -1,10 +1,10 @@
-import { sql } from 'drizzle-orm'
+import { mapColumnsInSQLToAlias, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { FACTORY_STAGES, type FactoryStage } from '../factory/contract'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
-import { readCompactRunFailure, type CompactRunFailure } from '../run-failure-view'
+import { readCompactRunFailure, runFailureBrief, type CompactRunFailure } from '../run-failure-projection'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { ORIGIN, PARENT, runChainSql, RUN_CHAIN_MAX_DEPTH, selectedChainSql, UUID } from './history-sql'
 
@@ -33,7 +33,7 @@ export async function readThreadRunIds(
   if (!UUID_RE.test(runId)) return null
   const normalizedRunId = runId.toLowerCase()
   const anchorStmt = dialect.sqlToQuery(sql`
-    SELECT id::text AS id, thread_id::text AS "threadId", "workspaceId"::text AS "workspaceId", "issueId"::text AS "issueId"
+    SELECT thread_id::text AS "threadId", "workspaceId"::text AS "workspaceId", "issueId"::text AS "issueId"
     FROM ${agentRuns}
     WHERE id=${normalizedRunId} AND "userId"=${userId}`)
   const { rows: [anchor] } = await q.query(anchorStmt.sql, anchorStmt.params)
@@ -100,12 +100,7 @@ export interface RunChain {
 }
 
 // Chain lists must not transfer the private response text from any attempt.
-const COMPACT_FAILURE = `CASE WHEN jsonb_typeof(x."failureDetails")='object' AND x."failureDetails"->>'schemaVersion'='1' THEN
-  jsonb_build_object('schemaVersion',x."failureDetails"->'schemaVersion','code',x."failureDetails"->'code',
-    'category',x."failureDetails"->'category','runId',x."failureDetails"->'runId',
-    'occurredAt',x."failureDetails"->'occurredAt','appVersion',x."failureDetails"->'appVersion') ||
-  jsonb_strip_nulls(jsonb_build_object('detail',x."failureDetails"->'detail','provider',x."failureDetails"->'provider',
-    'status',x."failureDetails"->'status','recovery',x."failureDetails"->'recovery')) END`
+const COMPACT_FAILURE = dialect.sqlToQuery(mapColumnsInSQLToAlias(runFailureBrief, 'x')).sql
 const selectAttempts = (ownerDetail = false) => `a."depthExceeded", a.root::text AS "rootRunId", x.id::text AS "runId", x.status, x.outcome, x."pauseReason",
   x.thread_id AS "threadId", x."stopRequestedAt", x."createdAt", x."finishedAt", ${ownerDetail ? 'x."failureDetails"' : COMPACT_FAILURE} AS "failureDetails",
   (SELECT fa.stage FROM factory_attempts fa WHERE fa."runId" = x.id) AS "factoryStage"${ownerDetail ? `,
@@ -127,34 +122,42 @@ export async function listIssueRunChains(q: ThreadQueryable, issueId: string, us
       ORDER BY n."createdAt" DESC, a.root DESC LIMIT $3
     )
     SELECT ${selectAttempts()}, roots."createdAt" AS "rootCreatedAt"
-    FROM assigned a JOIN roots ON roots.root = a.root JOIN agent_runs x ON x.id = a.id`, [issueId, [...userIds], limit, RUN_CHAIN_MAX_DEPTH])
+    FROM assigned a JOIN roots ON roots.root = a.root JOIN agent_runs x ON x.id = a.id
+    ORDER BY a.root,(a.id=a.root) DESC,x."createdAt",x.id`, [issueId, [...userIds], limit, RUN_CHAIN_MAX_DEPTH])
   return foldChains(rows)
 }
 
 /** Roots started in the period, among these bots; retries and continuations share one root. */
 export async function listBotRunRoots(q: ThreadQueryable, botIds: readonly string[], start: Date, end: Date): Promise<Array<{ rootRunId: string; botId: string; createdAt: Date }>> {
   if (!botIds.length) return []
-  // Only month-local runs seed the walk. Parents may belong to another bot or
-  // month, so resolve them by primary key without widening the visible result.
+  // Only this month's candidates seed the walk. Follow parent keys across
+  // Bot and month boundaries, deduplicating shared ancestors and cycles.
+  // Include the complete binding for validation without pulling in unrelated
+  // task-free histories in the same workspace.
+  const links = (alias: string) => `${alias}.id,${alias}.thread_id,${alias}."userId",${alias}."workspaceId",
+    ${alias}."issueId",${ORIGIN(alias)} AS origin,${alias}."retryOf",${alias}."continuesRunId"`
   const { rows } = await q.query(`
-    WITH RECURSIVE up AS (
-      SELECT r.id AS start, r.id AS node, r."userId", r."issueId", r."workspaceId", r."createdAt", ${ORIGIN('r')} AS origin, r."retryOf", r."continuesRunId", 0 AS depth
-      FROM agent_runs r WHERE r."botId" = ANY($1::uuid[]) AND r."workspaceId" IS NOT NULL AND r."createdAt" >= $2::timestamptz AND r."createdAt" < $3::timestamptz
+    WITH RECURSIVE candidates AS (
+      SELECT ${links('r')}
+      FROM agent_runs r WHERE r."botId" = ANY($1::uuid[]) AND r."workspaceId" IS NOT NULL
+        AND r."createdAt" >= $2::timestamptz AND r."createdAt" < $3::timestamptz
+    ), ancestry AS (
+      SELECT * FROM candidates
       UNION
-      SELECT u.start, p.id, p."userId", p."issueId", p."workspaceId", p."createdAt", ${ORIGIN('p')}, p."retryOf", p."continuesRunId", u.depth + 1
-      FROM up u JOIN agent_runs p ON ${PARENT('u', 'p')}
-      WHERE u.depth < $4
-    ), assigned AS (
-      SELECT DISTINCT ON (u.start) u.node AS root,
-        EXISTS (SELECT 1 FROM up tail JOIN agent_runs p ON ${PARENT('tail', 'p')}
-          WHERE tail.start = u.start AND tail.depth = $4) AS "depthExceeded"
-      FROM up u ORDER BY u.start, u.depth DESC, u."createdAt", u.node
+      SELECT ${links('p')} FROM ancestry c JOIN agent_runs p ON ${PARENT('c', 'p')}
+    ), bindings AS (
+      SELECT DISTINCT thread_id,"userId","workspaceId","issueId" FROM ancestry WHERE thread_id IS NOT NULL
+    ), ${runChainSql(`r.id IN (SELECT id FROM ancestry) OR EXISTS (
+      SELECT 1 FROM bindings b WHERE b.thread_id=r.thread_id AND b."userId"=r."userId"
+        AND b."workspaceId"=r."workspaceId" AND b."issueId" IS NOT DISTINCT FROM r."issueId")`, '$4')},
+    period AS (
+      SELECT a.* FROM assigned a JOIN candidates c ON c.id=a.id
     )
     SELECT DISTINCT root.id::text AS "rootRunId", root."botId", root."createdAt", false AS "depthExceeded"
-    FROM assigned a JOIN agent_runs root ON root.id = a.root
-    WHERE NOT a."depthExceeded" AND root."botId" = ANY($1::uuid[]) AND root."createdAt" >= $2::timestamptz AND root."createdAt" < $3::timestamptz
+    FROM period a JOIN agent_runs root ON root.id = a.root JOIN candidates c ON c.id=root.id
+    WHERE NOT a."depthExceeded"
     UNION ALL
-    SELECT NULL::text, NULL::uuid, NULL::timestamptz, true WHERE EXISTS (SELECT 1 FROM assigned WHERE "depthExceeded")`, [[...botIds], start, end, RUN_CHAIN_MAX_DEPTH])
+    SELECT NULL::text, NULL::uuid, NULL::timestamptz, true WHERE EXISTS (SELECT 1 FROM period WHERE "depthExceeded")`, [[...botIds], start, end, RUN_CHAIN_MAX_DEPTH])
   if (rows.some(row => row.depthExceeded)) throw new Error('runChainDepthExceeded')
   return rows.map(row => ({ rootRunId: String(row.rootRunId), botId: String(row.botId), createdAt: row.createdAt as Date }))
 }
@@ -173,12 +176,11 @@ function foldChains(rows: Record<string, unknown>[]): RunChain[] {
     entry.runs.push({ ...(nativeGoal ? { nativeGoal: true as const } : {}), ...(pauseReason ? { pauseReason } : {}), ...(failureDetails ? { failureDetails } : {}), ...(stage ? { stage } : {}), runId: String(row.runId), status: String(row.status), outcome: (row.outcome as string | null) ?? null, stopRequestedAt: (row.stopRequestedAt as Date | null) ?? null, createdAt: row.createdAt as Date, finishedAt: (row.finishedAt as Date | null) ?? null })
     byRoot.set(root, entry)
   }
-  const order = (a: { createdAt: Date; runId: string }, b: { createdAt: Date; runId: string }) => a.createdAt.getTime() - b.createdAt.getTime() || (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0)
+  // PostgreSQL orders attempts before pg converts microseconds to JS milliseconds.
   return [...byRoot.entries()]
     .sort(([ra, a], [rb, b]) => b.rootCreatedAt.getTime() - a.rootCreatedAt.getTime() || (rb < ra ? -1 : rb > ra ? 1 : 0))
     .map(([rootRunId, { runs, bindings }]) => {
-      const rest = runs.filter(run => run.runId !== rootRunId).sort(order)
-      const attempts = [...runs.filter(run => run.runId === rootRunId), ...rest].map((run, index) => ({ ...run, attempt: index + 1 }))
+      const attempts = runs.map((run, index) => ({ ...run, attempt: index + 1 }))
       const [threadId] = bindings
       return { ...(bindings.size === 1 && threadId ? { threadId } : {}), rootRunId, latestRunId: attempts.at(-1)!.runId, attempts }
     })
@@ -190,7 +192,8 @@ export async function readRunChain(q: ThreadQueryable, userId: string, runId: st
   const { rows } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
     SELECT ${selectAttempts(true)}, now() AS "rootCreatedAt", root."codexPlanEnabled"
-    FROM selected a JOIN agent_runs x ON x.id = a.id JOIN agent_runs root ON root.id = a.root`, [runId, userId, RUN_CHAIN_MAX_DEPTH])
+    FROM selected a JOIN agent_runs x ON x.id = a.id JOIN agent_runs root ON root.id = a.root
+    ORDER BY (a.id=a.root) DESC,x."createdAt",x.id`, [runId, userId, RUN_CHAIN_MAX_DEPTH])
   const [chain] = foldChains(rows)
   if (!chain || !chain.attempts.some(attempt => attempt.runId === runId)) return null
   return rows[0]?.codexPlanEnabled === true ? { ...chain, codexPlanEnabled: true } : chain

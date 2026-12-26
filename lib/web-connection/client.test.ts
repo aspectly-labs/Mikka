@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { WebServerDirectory } from './client'
+import { installWebServerTransport } from './browser'
 import type { WebFetch } from './discovery'
 import { WORKSPACE_SELECTION_HEADER } from '../workspace-selection'
 import { BASE_PATH } from '../base-path'
@@ -56,7 +57,6 @@ test('a confirmed remote Workspace selection reaches every RPC/REST and survives
   const confirmed = await f.directory.fetch('/mikka/api/rpc', switching(workspaceA))
   assert.equal((await confirmed.json()).result.data.workspaceId, workspaceA, 'the switch response survives aborting older requests')
   assert.equal(f.directory.isCurrentResponse(confirmed), true)
-  assert.equal(f.directory.getConfirmedWorkspaceId(), workspaceA, 'the task-workspace hook reads the acknowledged choice')
   assert.equal(f.changes, before + 1, 'the browser read/asset cache invalidation runs on a confirmed Workspace transition')
   assert.equal(f.directory.getVersion(), ownerVersion, 'the selection acknowledgement does not invent an account change')
   f.respond(() => Response.json({ ok: true }))
@@ -69,8 +69,13 @@ test('a confirmed remote Workspace selection reaches every RPC/REST and survives
   await restored.fetch('/mikka/api/workspace')
   assert.equal(f.calls.at(-1)!.headers.get(WORKSPACE_SELECTION_HEADER), workspaceA)
   assert.equal(JSON.stringify([...f.storage.values]).includes(workspaceA), false, 'selection does not enter the persistent server directory')
-  await f.directory.fetch('/mikka/api/version')
-  assert.equal(f.calls.at(-1)!.headers.has(WORKSPACE_SELECTION_HEADER), false)
+  for (const path of ['/mikka/api/version', '/mikka/api/desktop/config']) {
+    await f.directory.fetch(path)
+    const request = f.calls.at(-1)!
+    assert.equal(request.url, 'https://app.aspectlylabs.com' + path)
+    assert.equal(request.headers.has(WORKSPACE_SELECTION_HEADER), false)
+    assert.equal(request.headers.has('authorization'), false)
+  }
 })
 
 test('server/account/logout transitions clear Workspace selection instead of inheriting another session preference', async () => {
@@ -86,9 +91,7 @@ test('server/account/logout transitions clear Workspace selection instead of inh
   f.respond(undefined); f.users.set('https://a.test', 'another-account'); await f.signIn('a')
   await f.directory.fetch('/mikka/api/workspace')
   assert.equal(f.calls.at(-1)!.headers.has(WORKSPACE_SELECTION_HEADER), false)
-  assert.equal(f.directory.getConfirmedWorkspaceId(), null, 'a new session has no confirmed choice of its own yet')
   await f.directory.signOut()
-  assert.equal(f.directory.getConfirmedWorkspaceId(), null)
   assert.equal(JSON.stringify([...f.sessionStorage.values]).includes(workspaceA), false)
 })
 
@@ -130,41 +133,24 @@ test('the newest switch intent wins and older reads or selection responses canno
   assert.equal(f.calls.at(-1)!.headers.get(WORKSPACE_SELECTION_HEADER), workspaceB)
 })
 
-test('RPC accepts its own switch acknowledgement and refuses a previous response whose body finishes later', async () => {
-  const f = fixture(undefined, BASE_PATH); await f.signIn()
-  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window'), previousFetch = globalThis.fetch
-  Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { pathname: '/mikka/en' }, dispatchEvent: () => true } })
-  globalThis.fetch = f.directory.fetch
-  try {
-    const { callRemoteAction } = await import('../../apps/desktop/src/renderer/rpc')
-    const invoke = (action: string, args: unknown[]) => {
-      const account = f.directory.getVersion(), workspace = f.directory.getWorkspaceVersion()
-      return callRemoteAction(action, args, { endpoint: '/api/rpc', credentials: 'same-origin', header: 'x-mikka-rpc',
-        isCurrent: response => f.directory.getVersion() === account && (response ? f.directory.isCurrentResponse(response) : f.directory.getWorkspaceVersion() === workspace),
-      })
-    }
-    f.respond(() => selected(workspaceA))
-    assert.deepEqual(await invoke('workspace.switchWorkspace', [workspaceA]), { ok: true, data: { workspaceId: workspaceA } })
-    const reading = Promise.withResolvers<void>()
-    let body!: ReadableStreamDefaultController<Uint8Array>
-    f.respond(async request => {
-      const value = await request.json()
-      if (value.action === 'workspace.switchWorkspace') return selected(workspaceB)
-      const response = new Response(new ReadableStream<Uint8Array>({ start(controller) { body = controller } }))
-      const json = response.json.bind(response)
-      response.json = () => { reading.resolve(); return json() }
-      return response
-    })
-    const stale = assert.rejects(invoke('issues.getIssues', []), /desktop_session_changed/)
-    await reading.promise
-    assert.deepEqual(await invoke('workspace.switchWorkspace', [workspaceB]), { ok: true, data: { workspaceId: workspaceB } })
-    body.enqueue(new TextEncoder().encode(JSON.stringify({ version: 1, ok: true, result: { oldWorkspace: workspaceA } }))); body.close()
-    await stale
-  } finally {
-    globalThis.fetch = previousFetch
-    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow)
-    else Reflect.deleteProperty(globalThis, 'window')
-  }
+test('a switch keeps its own acknowledgement current but fences a body still streaming from the previous workspace', async () => {
+  const f = fixture(); await f.signIn()
+  f.respond(() => selected(workspaceA))
+  const first = await f.directory.fetch('/mikka/api/rpc', switching(workspaceA))
+  assert.equal((await first.json()).result.data.workspaceId, workspaceA)
+  assert.equal(f.directory.isCurrentResponse(first), true)
+  let body!: ReadableStreamDefaultController<Uint8Array>
+  f.respond(() => new Response(new ReadableStream<Uint8Array>({ start(controller) { body = controller } })))
+  const stale = await f.directory.fetch('/mikka/api/rpc', { method: 'POST', body: JSON.stringify({ action: 'issues.listIssues', args: [] }) })
+  const pending = stale.json()
+  assert.equal(f.directory.isCurrentResponse(stale), true)
+  f.respond(() => selected(workspaceB))
+  const latest = await f.directory.fetch('/mikka/api/rpc', switching(workspaceB))
+  assert.equal((await latest.json()).result.data.workspaceId, workspaceB)
+  body.enqueue(new TextEncoder().encode(JSON.stringify({ oldWorkspace: workspaceA }))); body.close()
+  assert.equal((await pending).oldWorkspace, workspaceA)
+  assert.equal(f.directory.isCurrentResponse(stale), false)
+  assert.equal(f.directory.isCurrentResponse(latest), true)
 })
 
 test('credentials live only in browser session storage, public metadata never contains a token', async () => {
@@ -203,12 +189,12 @@ test('an identical user id from another server or the cloud is rejected rather t
   const f = fixture(); await f.signIn()
   f.users.set('https://b.test', 'a')
   await assert.rejects(f.signIn('b'), /web_connection_account_conflict/)
-  assert.equal(f.directory.getActiveAccount()?.server, 'https://a.test/mikka')
+  assert.equal(f.directory.getSnapshot().account?.server, 'https://a.test/mikka')
   assert.equal(f.directory.getServers().find(server => server.url.includes('b.test'))!.accounts.length, 0)
   assert.ok(f.calls.at(-1)!.url.endsWith('/api/web/revoke'))
   const g = fixture(); await g.directory.rememberCloudAccounts(['a'])
   await assert.rejects(g.signIn(), /web_connection_account_conflict/)
-  assert.equal(g.directory.getActiveAccount(), null)
+  assert.equal(g.directory.getSnapshot().account, null)
 })
 
 test('switching aborts/fences old responses and disconnect clears only the selected server', async () => {
@@ -221,11 +207,11 @@ test('switching aborts/fences old responses and disconnect clears only the selec
   f.release(Response.json({ private: 'old account' }))
   await assert.rejects(pending, /web_connection_session_changed/)
   await f.directory.disconnectServer('https://a.test/mikka')
-  assert.equal(f.directory.getActiveAccount()?.user.id, 'b')
+  assert.equal(f.directory.getSnapshot().account?.user.id, 'b')
   assert.equal(f.directory.getServers().length, 1)
   assert.ok(f.calls.at(-1)!.url.startsWith('https://a.test/'))
   await f.directory.signOut()
-  assert.equal(f.directory.getActiveAccount(), null)
+  assert.equal(f.directory.getSnapshot().account, null)
   assert.equal(f.sessionStorage.values.size, 0)
 })
 
@@ -256,7 +242,7 @@ test('a late successful exchange cannot undo a later disconnect and its new sess
   await f.directory.disconnectServer('https://b.test/mikka')
   f.release(Response.json(session('b')))
   await assert.rejects(pending, /web_connection_session_changed/)
-  assert.equal(f.directory.getActiveAccount()?.user.id, 'a')
+  assert.equal(f.directory.getSnapshot().account?.user.id, 'a')
   assert.equal(f.directory.getServers().some(item => item.url.includes('b.test')), false)
   assert.equal(f.calls.at(-1)?.url, 'https://b.test/mikka/api/web/revoke')
 })
@@ -368,7 +354,9 @@ test('a renewed remote credential survives a late rejection of the previous cred
   await entered.promise
   await f.directory.fetch('/mikka/api/workspace')
   oldResponse.resolve(new Response(null, { status: 401 }))
-  assert.equal((await late).status, 401)
+  const stale = await late
+  assert.equal(stale.status, 401)
+  assert.equal(f.directory.isCurrentResponse(stale), false, 'the previous credential cannot expire the renewed UI session')
   f.respond(() => new Response(null))
   await f.directory.fetch('/mikka/api/workspace')
   assert.equal(new URL(f.calls.at(-1)!.url).origin, 'https://a.test')
@@ -384,25 +372,244 @@ test('a revoked account stays on its installation across reload and cannot write
   await f.signIn('b')
   await f.signIn('a')
   f.respond(() => new Response(null, { status: 401 }))
-  assert.equal((await f.directory.fetch('/mikka/api/workspace')).status, 401)
-  assert.equal(f.directory.getActiveAccount(), null)
+  const expired = await f.directory.fetch('/mikka/api/workspace')
+  assert.equal(expired.status, 401)
+  assert.equal(f.directory.isCurrentResponse(expired), true)
+  assert.equal(f.directory.getSnapshot().account, null)
   assert.equal(f.directory.getSnapshot().expiredServer, 'https://a.test/mikka')
-  const restored = new WebServerDirectory({ appUrl: f.directory.app.href, fetch: f.fetch, storage: f.storage, sessionStorage: f.sessionStorage })
+  const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+  installWebServerTransport(target)
+  const restored = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
   assert.equal(restored.getSnapshot().expiredServer, 'https://a.test/mikka')
-  assert.equal(restored.getServers().find(server => server.active)?.url, 'https://a.test/mikka')
+  assert.equal(restored.getServers().find((server: { active: boolean }) => server.active)?.url, 'https://a.test/mikka')
   const before = f.calls.length
-  const refused = await restored.fetch('/mikka/api/rpc', switching(workspaceA))
+  const refused = await target.fetch(`${BASE_PATH}/api/rpc`, switching(workspaceA))
   assert.equal(refused.status, 401)
-  assert.equal(restored.isCurrentResponse(refused), true, 'a settled refusal belongs to this pinned account generation')
+  assert.equal(restored(refused), true, 'a settled refusal belongs to this pinned account generation')
   assert.equal(f.calls.length, before)
-  assert.equal(await restored.readSession(), null)
+  assert.equal(restored.getSnapshot().account, null)
   f.respond(() => new Response(null))
   await restored.switchServer('https://b.test/mikka', 'b')
-  assert.equal(restored.isCurrentResponse(refused), false, 'switching accounts retires the pinned refusal')
-  await restored.fetch('/mikka/api/workspace')
+  assert.equal(restored(refused), false, 'switching accounts retires the pinned refusal')
+  const remote = await target.fetch(`${BASE_PATH}/api/workspace`)
+  assert.equal(restored(remote), true)
   assert.equal(new URL(f.calls.at(-1)!.url).origin, 'https://b.test')
+  assert.equal(f.calls.at(-1)!.headers.get('authorization'), 'Bearer ' + session('b').token)
+  assert.equal(restored.getSnapshot().account.user.id, 'b')
   await restored.switchServer(null)
-  await restored.fetch('/mikka/api/workspace')
-  assert.equal(new URL(f.calls.at(-1)!.url).origin, restored.app.origin)
+  assert.equal(restored(remote), false)
+  assert.equal(restored(await target.fetch(`${BASE_PATH}/api/workspace`)), true)
+  assert.equal(new URL(f.calls.at(-1)!.url).origin, f.directory.app.origin)
   assert.equal(f.calls.at(-1)!.headers.has('authorization'), false)
+})
+
+test('the installed browser transport selects public identities and signs out only the active remote', async () => {
+  const f = fixture()
+  await f.signIn('a')
+  await f.signIn('b')
+  const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+  installWebServerTransport(target)
+  const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+  target.open = () => null
+  await assert.rejects(transport.signInToServer('https://b.test/mikka'), /web_connection_popup_blocked/)
+  assert.equal(transport.getSnapshot().account.user.id, 'b')
+  // Installing a second, signed-out window must not change this window's live origin.
+  installWebServerTransport({ location: f.directory.app, fetch: f.fetch } as unknown as Window)
+  const live = 'wss://b.test/mikka/v1/live/id/socket'
+  const gateway = 'wss://official-gateway.test/live/socket'
+  assert.equal(transport.liveAllowed(live), true)
+  assert.equal(transport.liveAllowed(gateway), false)
+  assert.equal(transport.liveAllowed('wss://b.test/other/socket'), false)
+  assert.equal(JSON.stringify([transport.getSnapshot(), transport.getServers()]).includes('t'.repeat(40)), false)
+  const changes: number[] = []
+  const unsubscribe = transport.subscribe(() => changes.push(transport.getSnapshot().version))
+  await transport.switchServer(null)
+  assert.equal(transport.liveAllowed(gateway), true)
+  assert.equal(transport.getSnapshot().account, null)
+  await transport.switchServer('https://a.test/mikka', 'a')
+  assert.equal(transport.getSnapshot().account.user.id, 'a')
+  assert.equal(transport.liveAllowed(live), false)
+  await transport.signOut()
+  assert.equal(f.calls.at(-1)!.url, 'https://a.test/mikka/api/web/revoke')
+  assert.equal(transport.getSnapshot().account, null)
+  assert.equal(changes.length, 3)
+  unsubscribe()
+
+  await transport.switchServer('https://b.test/mikka', 'b')
+  f.respond(() => new Response(null, { status: 401 }))
+  const expired = await target.fetch(`${BASE_PATH}/api/workspace`)
+  assert.equal(transport(expired), true)
+  assert.equal(transport.getSnapshot().expiredServer, 'https://b.test/mikka')
+  assert.equal(transport.liveAllowed(gateway), false)
+  const before = f.calls.length
+  await transport.signOut()
+  assert.equal(f.calls.length, before, 'clearing an expired remote must not sign out site cookies')
+  assert.equal(transport.getSnapshot().expiredServer, null)
+  assert.equal(transport(expired), false)
+  assert.equal(changes.length, 3)
+  const added = await transport.addServer('https://c.test')
+  assert.equal(added.status, 'ok')
+  assert.equal(transport.getServers().length, 3)
+  await transport.disconnectServer(added.server.url)
+  assert.equal(transport.getServers().length, 2)
+})
+
+test('a site cookie identity retires a conflicting restored remote before another handoff', async t => {
+  const f = fixture()
+  await f.signIn('a')
+  const site = f.directory.app.origin
+  let closed = false
+  const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage,
+    Event, dispatchEvent: () => true, open: () => ({ close() { closed = true } }) } as unknown as Window
+  installWebServerTransport(target)
+  const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+  assert.equal(transport.getSnapshot().account.user.id, 'a')
+  Object.defineProperty(globalThis, 'window', { value: target, configurable: true })
+  t.after(() => { Reflect.deleteProperty(globalThis, 'window') })
+  const request = t.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    assert.equal(String(input), site + BASE_PATH + '/api/auth/multi-session/list-device-sessions')
+    assert.equal(new Headers(init?.headers).has('authorization'), false)
+    return Response.json([{ user: { id: 'a' } }])
+  })
+  await assert.rejects(transport.signInToServer('https://b.test/mikka'), /web_connection_probe_required/)
+  assert.equal(request.mock.callCount(), 1)
+  assert.equal(transport.getSnapshot().account, null)
+  assert.equal(transport.getSnapshot().expiredServer, 'https://a.test/mikka')
+  assert.equal(closed, true)
+})
+
+test('share reads stay on their site with its viewer cookie even after remote expiry', async () => {
+  const f = fixture()
+  await f.signIn()
+  for (const path of ['artifacts/shared/mks_note', 'artifacts/shared/mks_note/frame', 'threads/shared/mkt_' + 'x'.repeat(32)]) {
+    const response = await f.directory.fetch('/mikka/api/' + path)
+    assert.equal(f.directory.isCurrentResponse(response), true)
+    const request = f.calls.at(-1)!
+    assert.equal(request.url, f.directory.app.origin + '/mikka/api/' + path)
+    assert.equal(request.credentials, 'same-origin')
+    assert.equal(request.headers.has('authorization'), false)
+    assert.equal(request.redirect, 'error')
+  }
+  f.respond(() => new Response(null, { status: 401 }))
+  await f.directory.fetch('/mikka/api/workspace')
+  f.respond(() => Response.json({}))
+  assert.equal((await f.directory.fetch('/mikka/api/artifacts/shared/mks_note')).status, 200)
+  assert.equal((await f.directory.fetch('/mikka/api/artifacts/shared/mks_note', { method: 'POST' })).status, 401)
+})
+
+test('installed asset actions read only the chosen account and retire stale frame bodies', async () => {
+  const f = fixture()
+  await f.signIn()
+  const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+  installWebServerTransport(target)
+  const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+  for (const path of ['https://foreign.test/mikka/api/file', 'javascript:alert(1)', '//foreign.test/mikka/api/file', '/mikka/sign-in']) {
+    await assert.rejects(transport.readConnectedFrame(path), /web_connection_origin_refused/)
+  }
+  const frame = BASE_PATH + '/api/artifacts/id/versions/1/frame'
+  f.respond(() => new Response('<p>remote</p>'))
+  assert.equal(await transport.readConnectedFrame(frame), '<p>remote</p>')
+  assert.equal(f.calls.at(-1)!.url, 'https://a.test/mikka/api/artifacts/id/versions/1/frame')
+  assert.equal(f.calls.at(-1)!.headers.get('authorization'), 'Bearer ' + session('a').token)
+  const ready = Promise.withResolvers<void>()
+  const body = Promise.withResolvers<string>()
+  f.respond(() => Object.assign(new Response(), { text() { ready.resolve(); return body.promise } }))
+  const pending = transport.readConnectedFrame(frame)
+  await ready.promise
+  await transport.switchServer(null)
+  body.resolve('stale')
+  await assert.rejects(pending, /web_connection_session_changed/)
+  await assert.rejects(transport.readConnectedFrame(frame), /web_connection_session_changed/)
+  await transport.switchServer('https://a.test/mikka', 'a')
+  f.respond(() => new Response(null, { status: 401 }))
+  await assert.rejects(transport.openConnectedAsset(frame.replace('/frame', '/download'), 'download'), /web_connection_download_failed/)
+  assert.equal(transport.getSnapshot().expiredServer, 'https://a.test/mikka')
+  await assert.rejects(transport.readConnectedFrame(frame), /web_connection_session_changed/)
+})
+
+test('invitation and Workspace documents choose their site before reads or acceptance and keep remote accounts', async () => {
+  const token = 'a'.repeat(64)
+  for (const link of ['/invite/' + token, '/en/organization-invite/' + token, '/w/acme', '/zh-CN/acme']) {
+    const f = fixture()
+    await f.signIn()
+    f.respond(() => selected(workspaceA))
+    await f.directory.fetch('/mikka/api/rpc', switching(workspaceA))
+    const sessions = () => JSON.parse(f.sessionStorage.getItem('mikka.web.sessions.v1')!)
+    const { credentials } = sessions()
+    assert.equal(credentials[0].workspaceId, workspaceA)
+    const location = new URL('/mikka' + link, f.directory.app)
+    const target = { location, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+    installWebServerTransport(target)
+    const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+    assert.equal(transport.getSnapshot().account, null)
+    assert.equal(transport.getServers()[0].accounts[0].user.id, 'a')
+    assert.deepEqual(sessions().credentials, credentials)
+    f.respond(() => Response.json({}))
+    const organization = link.includes('organization-invite')
+    const before = f.calls.length
+    if (link.includes('invite')) {
+      await target.fetch(BASE_PATH + '/api/' + (organization ? 'organization-invitations/' : 'invitations/') + token)
+    }
+    const action = link.includes('invite') ? 'workspace.acceptWorkspaceInvitation' : 'desktop.workspaceLink'
+    const response = await target.fetch(BASE_PATH + (organization ? '/api/organization-invitations/accept' : '/api/rpc'), {
+      method: 'POST', body: JSON.stringify(organization ? { token } : { action, args: [link.includes('invite') ? token : 'acme'] }),
+    })
+    assert.equal(transport(response), true)
+    for (const request of f.calls.slice(before)) {
+      assert.equal(new URL(request.url).origin, location.origin)
+      assert.equal(request.credentials, 'same-origin')
+      assert.equal(request.headers.has('authorization'), false)
+      assert.equal(request.headers.has(WORKSPACE_SELECTION_HEADER), false)
+    }
+    const restored = new WebServerDirectory({ appUrl: f.directory.app.href, fetch: f.fetch, storage: f.storage, sessionStorage: f.sessionStorage })
+    assert.equal(restored.getSnapshot().account, null)
+  }
+})
+
+test('ordinary pages retain remote sign-in or pinned expiry, while a site link clears only the pin', async () => {
+  const f = fixture()
+  await f.signIn()
+  const open = (path: string) => {
+    const target = { location: new URL('/mikka' + path, f.directory.app), fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+    installWebServerTransport(target)
+    return Reflect.get(target, Symbol.for('mikka.web.server-transport')).getSnapshot()
+  }
+  const github = '/?section=plugins&app=github&intent=ghi_' + 'g'.repeat(43)
+  const settings = '/settings?section=integrations&app=slack&workspace=' + workspaceA
+  const githubSettings = settings.replace('slack', 'github')
+  const plugin = '/?section=plugins&app=slack&installation='
+  const billing = '/settings?section=billing&workspace=' + workspaceA
+  const task = '/?issue=' + workspaceB + '&workspace=' + workspaceA
+  const chat = '/?bot=' + workspaceB + '&workspace=' + workspaceA
+  for (const path of ['/', '/settings', '/sign-in?web=1', '/invite/invalid', '/w/x', '/a/mks_share', '/unknown/path',
+    task + '&view=tasks', task + '&issue=' + workspaceA, task + '&next=/', task.replace(workspaceA, 'bad'),
+    chat + '&topup=cancelled&session_id=cs_test', chat + '&topup=success',
+    settings + '&workspace=' + workspaceB, settings + '&intent=other', settings + '&installation=unknown',
+    settings.replace('integrations', 'account'), settings.replace(workspaceA, 'bad'), plugin + 'connected', plugin + 'failed&workspaceId=' + workspaceA,
+    billing, billing + '&billing_return=0', billing + '&topup=failed', billing + '&topup=cancelled&session_id=cs_test',
+    billing + '&billing_return=1&topup=success', billing + '&topup=success&next=/settings', billing + '&topup=success&topup=success',
+    billing.replace(workspaceA, 'bad') + '&billing_return=1', billing.replace('billing', 'account') + '&topup=success',
+    githubSettings + '&workspace=' + workspaceB, githubSettings + '&reason=cancelled', githubSettings + '&github=unknown',
+    githubSettings + '&intent=ghi_' + 'g'.repeat(43), githubSettings.replace(workspaceA, 'bad'), githubSettings + '&next=/',
+    github + '&app=github', github + '&unknown=1', github + 'x', github + '&reason=other']) {
+    assert.equal(open(path).account.user.id, 'a', path)
+  }
+  f.respond(() => new Response(null, { status: 401 }))
+  await f.directory.fetch('/mikka/api/workspace')
+  assert.equal(open('/settings').expiredServer, 'https://a.test/mikka')
+  assert.equal(open(github).expiredServer, null)
+  assert.equal(open('/invite/' + 'b'.repeat(64)).expiredServer, null)
+  assert.equal(open('/').expiredServer, null)
+  await f.signIn()
+  for (const path of [task, task + '&thread=' + workspaceB, task + '&artifact=' + workspaceB,
+    '/?section=automations&automation=' + workspaceB + '&workspace=' + workspaceA, '/?artifact=' + workspaceB,
+    chat, chat + '&topup=cancelled', chat + '&topup=success&session_id=cs_test', '/?workspace=' + workspaceA + '&topup=cancelled',
+    githubSettings, githubSettings + '&github=link-failed', '/settings?section=integrations&app=github',
+    githubSettings.replace('integrations', 'connections') + '&github=link-failed&reason=cancelled',
+    billing + '&billing_return=1', billing + '&topup=cancelled', billing + '&topup=success',
+    billing + '&topup=success&session_id=cs_test', settings, settings + '&installation=connected', settings + '&installation=cancelled',
+    settings.replace('integrations', 'connections') + '&installation=failed', plugin + 'failed', plugin + 'connected&workspaceId=' + workspaceA]) {
+    await f.directory.switchServer('https://a.test/mikka', 'a')
+    assert.equal(open(path).account, null, path)
+  }
 })

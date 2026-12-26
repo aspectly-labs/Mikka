@@ -1,3 +1,4 @@
+import { publishLiveTargets } from './publish'
 import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
@@ -11,7 +12,7 @@ import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'
 import { armDueTimerAfterCommit } from '../due-timer'
 
 type Database = Pick<PoolClient, 'query'>
-type Source = { id: string; userId: string; issueId: string | null; botId: string | null; scope: string | null; workspaceId: string | null }
+type Source = { id: string; userId: string; workspaceId: string }
 export type ThreadLiveReference = { id: string; workspaceId: string | null }
 
 /** Resolve persisted entity scopes in the workspace DB. Its active membership
@@ -20,7 +21,7 @@ async function sourceScopes(workspaceDatabase: Database, sources: Source[]): Pro
   if (!sources.length) return new Map()
   const { rows } = await workspaceDatabase.query<{ id: string; ownerId: string; workspaceId: string }>(
     `SELECT s.id,s."userId" AS "ownerId",w.id AS "workspaceId"
-     FROM jsonb_to_recordset($1::jsonb) AS s(id uuid,"userId" text,"issueId" uuid,"botId" uuid,scope text,"workspaceId" uuid)
+     FROM jsonb_to_recordset($1::jsonb) AS s(id uuid,"userId" text,"workspaceId" uuid)
      JOIN mikka_workspaces w ON w.id=s."workspaceId"
      JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m."userId"=s."userId" AND m.status='active'
      WHERE w.kind='team' OR w."userId"=s."userId"`,
@@ -228,21 +229,15 @@ export async function documentScopesBeforeChange(issue: { id: string; userId: st
 /** Old subscriptions must reauthorize and move to the new canonical channel.
  * Membership is rechecked after COMMIT, including for previously allowed keys. */
 export async function documentScopeChanged(executor: object, issueId: string, previous: LiveScope[]) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterDatabaseCommit(executor, `issue-scope:${issueId}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const current = await documentLiveTargets(pool, workspacePool, issueId)
-      const { rows } = previous.length ? await workspacePool.query<LiveScope>(
-        `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
-          JOIN mikka_workspaces w ON w.id=s."workspaceId"
-          JOIN mikka_workspace_members m ON m."workspaceId"=s."workspaceId" AND m."userId"=s."ownerId" AND m.status='active'`, [JSON.stringify(previous)]) : { rows: [] }
-      const scopes = new Map([...rows, ...current.map(target => target.scope)].map(scope => [JSON.stringify(scope), scope]))
-      await Promise.all([...scopes.values()].map(scope => sendLiveInvalidations(scope, [
-        { kind: 'issue_document', id: issueId }, { kind: 'factory_issue', id: issueId },
-      ])))
-    })
-  }))
+  return publishLiveTargets(executor, `issue-scope:${issueId}`, async (pool, workspacePool) => {
+    const current = await documentLiveTargets(pool, workspacePool, issueId)
+    const { rows } = previous.length ? await workspacePool.query<LiveScope>(
+      `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
+        JOIN mikka_workspaces w ON w.id=s."workspaceId"
+        JOIN mikka_workspace_members m ON m."workspaceId"=s."workspaceId" AND m."userId"=s."ownerId" AND m.status='active'`, [JSON.stringify(previous)]) : { rows: [] }
+    const scopes = new Map([...rows, ...current.map(target => target.scope)].map(scope => [JSON.stringify(scope), scope]))
+    return [...scopes.values()].map(scope => ({ scope, events: [
+      { kind: 'issue_document', id: issueId }, { kind: 'factory_issue', id: issueId },
+    ] }))
+  })
 }

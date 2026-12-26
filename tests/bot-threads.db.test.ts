@@ -1,124 +1,78 @@
-// 设置 › Bot › 线程列表 (WS-07) against a real PostgreSQL: scoping, titles, status and paging.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
-test('bot thread list', { skip: !dbUrl }, async t => {
+test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
-  const { WorkspaceError } = await import('../lib/workspace-access')
-  const botAdmin = await import('../lib/workspace-admin/bots')
-  const { botThreadPublicId } = await import('../lib/workspace-admin/bot-threads')
+  const { conversationDirectory } = await import('../lib/conversation-directory')
+  const { botDefaultOptions } = await import('../lib/workspace-admin/bots')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
   t.after(async () => { await Promise.all([pool.end(), appPool.end(), workspacePool.end()]) })
-  const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => error instanceof WorkspaceError && error.code === code)
 
-  const owner = await seedUser(pool, 'owner'), member = await seedUser(pool, 'member'), outsider = await seedUser(pool, 'outsider'), gone = await seedUser(pool, 'gone')
-  const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: member, role: 'member' }, { userId: gone, role: 'member', status: 'suspended' }])
+  const owner = await seedUser(pool, 'owner'), member = await seedUser(pool, 'member'), outsider = await seedUser(pool, 'outsider')
+  const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: member, role: 'member' }])
   const other = await seedWorkspace(pool, outsider, [{ userId: outsider, role: 'admin' }])
   const bot = await seedBot(pool, ws.id, owner, 'Reviewer')
   const foreignBot = await seedBot(pool, other.id, outsider)
-  const agent = await seedAgent(pool, owner)
-  const issueA = await seedIssue(pool, owner, ws.id), issueB = await seedIssue(pool, owner, ws.id)
-  await pool.query(`update issues set title='Workspace task' where id=$1`, [issueA])
-  await pool.query(`update issues set title='Second task' where id=$1`, [issueB])
-  // run(user, issue, status, prompt, minutes ago created, minutes ago updated, lastReply minutes ago)
-  const run = async (userId: string, issueId: string | null, status: string, prompt: string, created: number, updated: number, reply: number | null = null) => {
-    const id = await seedRun(pool, { userId, agentId: agent, botId: bot, status, issueId })
-    await pool.query(`update agent_runs set prompt=$2, "createdAt"=now() - ($3 || ' minutes')::interval, "updatedAt"=now() - ($4 || ' minutes')::interval,
-      "lastReplyAt"=case when $5::text is null then null else now() - ($5 || ' minutes')::interval end where id=$1`, [id, prompt, String(created), String(updated), reply === null ? null : String(reply)])
-    return id
-  }
-  // Task A: two runs → one row, latest run running, activity = newest of the two.
-  await run(owner, issueA, 'succeeded', 'a1', 60, 50)
-  const latestA = await run(owner, issueA, 'running', 'a2', 40, 30)
-  // Task B: one finished run; its lastReplyAt (5) is newer than updatedAt (45).
-  await run(owner, issueB, 'succeeded', 'b1', 50, 45, 5)
-  // Owner's chat: three runs, opening line comes from the first; latest finished.
-  await run(owner, null, 'failed', 'Chat opening\nmore', 90, 85)
-  await run(owner, null, 'running', 'Chat middle', 80, 75)
-  await run(owner, null, 'succeeded', 'Chat latest', 20, 10)
-  // Member's chat: same activity as owner's chat to exercise keyset ties.
-  await run(member, null, 'queued', 'Member private ask', 15, 10)
-  await pool.query(`update agent_runs set "updatedAt"=(select max("updatedAt") from agent_runs where "botId"=$1 and "issueId" is null and "userId"=$2) where "botId"=$1 and "userId"=$3`, [bot, owner, member])
-  const foreignIssue = await seedIssue(pool, outsider, other.id)
-  await seedRun(pool, { userId: outsider, agentId: await seedAgent(pool, outsider), botId: foreignBot, issueId: foreignIssue })
-  await pool.query(`update "user" set image='/api/avatars/' || id || '/abc' where id=$1`, [owner])
-  const tid = (key: string) => botThreadPublicId(bot, key)
-  const T = { a: tid(`issue:${issueA}`), b: tid(`issue:${issueB}`), ownerChat: tid(`chat:${owner}`), memberChat: tid(`chat:${member}`) }
-  const allThreads = Object.values(T)
+  const agentId = await seedAgent(pool, owner)
+  const issueId = await seedIssue(pool, owner, ws.id)
+  await pool.query("update issues set title='Workspace task' where id=$1", [issueId])
+  const task = await seedRun(pool, { userId: owner, agentId, botId: bot, issueId, status: 'running' })
+  const chat = await seedRun(pool, { userId: owner, agentId, botId: bot })
+  await pool.query(`update agent_runs set title='Private title',"titleSource"='manual',prompt='Private prompt',"lastReplyAt"=now()+interval '1 minute' where id=$1`, [chat])
+  await seedRun(pool, { userId: outsider, agentId: await seedAgent(pool, outsider), botId: foreignBot })
+  const read = (user: string, botId = bot) => conversationDirectory(pool, user, ws.id, { botId })
 
-  await t.test('runs aggregate per thread: latest status, last activity, opening title, href', async () => {
-    const page = await botAdmin.listBotThreadsFor(owner, ws.id, { botId: bot })
-    assert.deepEqual(page.bot, { id: bot, name: 'Reviewer' })
-    assert.equal(page.summary.totalThreads, 4)
-    assert.equal(page.nextCursor, null)
-    assert.deepEqual(page.threads.map(row => row.threadId).sort(), [...allThreads].sort())
-    const by = new Map(page.threads.map(row => [row.threadId, row]))
-    assert.deepEqual(by.get(T.a), { threadId: T.a, initiator: { id: owner, name: by.get(T.a)!.initiator.name, avatarUrl: `/api/avatars/${owner}/abc` }, title: 'Workspace task', status: 'running', lastActivityAt: by.get(T.a)!.lastActivityAt, canOpen: true, href: `/?issue=${issueA}&thread=${latestA}` })
-    assert.equal(by.get(T.b)!.status, 'done')
-    assert.equal(page.threads[0].threadId, T.b, 'lastReplyAt counts as activity; most recent first')
-    assert.equal(page.summary.lastActivityAt, page.threads[0].lastActivityAt)
-    const chat = by.get(T.ownerChat)!
-    assert.deepEqual([chat.title, chat.status, chat.canOpen, chat.href], ['Chat opening', 'done', true, `/?bot=${bot}`])
-    const memberChat = by.get(T.memberChat)!
-    assert.deepEqual([memberChat.title, memberChat.status, memberChat.canOpen, memberChat.href], [null, 'running', false, null])
-    assert.ok(Date.parse(by.get(T.a)!.lastActivityAt) > Date.parse(chat.lastActivityAt) - 25 * 60_000)
-    assert.ok(!JSON.stringify(page).includes('Member private ask'))
+  await t.test('the owner sees their latest reply first and a working task with its authorized title', async () => {
+    const page = await read(owner)
+    assert.deepEqual(page.items.map(row => row.id), [chat, task])
+    assert.equal(page.items[0].title, 'Private title')
+    assert.equal(page.items[1].issueId, issueId)
+    assert.equal(page.items[1].taskTitle, 'Workspace task')
+    assert.equal(page.items[1].state, 'working')
+    assert.equal(page.cursor, null)
   })
 
-  await t.test('another member sees workspace tasks, while other people\'s chats and foreign tasks remain private', async () => {
-    const page = await botAdmin.listBotThreadsFor(member, ws.id, { botId: bot })
-    assert.equal(page.summary.totalThreads, 4)
-    const by = new Map(page.threads.map(row => [row.threadId, row]))
-    assert.deepEqual([by.get(T.a)!.title, by.get(T.a)!.canOpen, by.get(T.a)!.href], ['Workspace task', true, `/?issue=${issueA}`])
-    assert.deepEqual([by.get(T.b)!.title, by.get(T.b)!.canOpen, by.get(T.b)!.href], ['Second task', true, `/?issue=${issueB}`])
-    assert.deepEqual([by.get(T.ownerChat)!.title, by.get(T.ownerChat)!.canOpen, by.get(T.ownerChat)!.href], [null, false, null])
-    assert.deepEqual([by.get(T.memberChat)!.title, by.get(T.memberChat)!.href], ['Member private ask', `/?bot=${bot}`])
-    assert.ok(!JSON.stringify(page).includes('Chat opening'))
-    // Membership makes tasks in this workspace visible, never a foreign workspace's task.
-    const json = JSON.stringify(page)
-    assert.ok(!json.includes(foreignIssue), 'foreign issue id leaked')
-    assert.ok(!json.includes(latestA), 'another member\'s private run id leaked')
-    for (const id of [T.a, T.b, T.ownerChat]) assert.equal(by.get(id)!.initiator.id, owner)
-    assert.ok(by.get(T.a)!.initiator.name, 'initiator name shown with a null title')
-    assert.equal(by.get(T.memberChat)!.initiator.avatarUrl, null)
-    // Cursors carry the opaque id only.
-    const first = await botAdmin.listBotThreadsFor(member, ws.id, { botId: bot, limit: 1 })
-    assert.ok(first.nextCursor && !Buffer.from(first.nextCursor, 'base64url').toString().match(/issue:|chat:/))
+  await t.test('a workspace member receives no other owner’s runs, title, prompt or cursor', async () => {
+    assert.deepEqual(await read(member), { items: [], cursor: null })
+    assert.deepEqual(await conversationDirectory(pool, member, ws.id, {}), { items: [], cursor: null })
   })
 
-  await t.test('keyset paging by threadId covers every thread exactly once, including ties', async () => {
-    for (const limit of [1, 2, 3]) {
-      const seen: string[] = []
-      let cursor: string | null = null
-      do {
-        const page: Awaited<ReturnType<typeof botAdmin.listBotThreadsFor>> = await botAdmin.listBotThreadsFor(owner, ws.id, { botId: bot, limit, cursor })
-        assert.ok(page.threads.length <= limit)
-        seen.push(...page.threads.map(row => row.threadId))
-        cursor = page.nextCursor
-      } while (cursor)
-      assert.deepEqual([...seen].sort(), [...allThreads].sort(), `limit ${limit}`)
-    }
+  await t.test('unreadable tasks disappear without exposing their identity', async () => {
+    await pool.query(`update issues set content='{"type":"doc","attrs":{"mikka":{"deletedAt":"2026-01-01"}}}' where id=$1`, [issueId])
+    assert.deepEqual((await read(owner)).items.map(row => row.id), [chat])
   })
 
-  await t.test('empty bot: zero threads and null last activity', async () => {
-    const empty = await seedBot(pool, ws.id, owner, 'Idle')
-    const page = await botAdmin.listBotThreadsFor(owner, ws.id, { botId: empty })
-    assert.deepEqual([page.threads, page.summary, page.nextCursor], [[], { totalThreads: 0, lastActivityAt: null }, null])
+  await t.test('keyset paging covers every tied run exactly once, confined to the selected Bot', async () => {
+    const botId = await seedBot(pool, ws.id, owner)
+    assert.deepEqual(await read(owner, botId), { items: [], cursor: null })
+    const { rows } = await pool.query<{ id: string }>(`
+      insert into agent_runs(id,"userId","workspaceId","botId","agentId",status,"createdAt","updatedAt")
+      select gen_random_uuid(),$1,$2,$3,$4,'succeeded',now(),now() from generate_series(1,101) returning id`,
+      [owner, ws.id, botId, agentId])
+    const first = await read(owner, botId)
+    assert.equal(first.items.length, 100)
+    assert.ok(first.cursor)
+    const last = await conversationDirectory(pool, owner, ws.id, { botId, cursor: first.cursor })
+    assert.equal(last.cursor, null)
+    assert.deepEqual([...first.items, ...last.items].map(row => row.id), rows.map(row => row.id).sort().reverse())
   })
 
-  await t.test('scoping: other workspace bot, outsiders, suspended members and bad cursors are refused', async () => {
-    await rejects(botAdmin.listBotThreadsFor(owner, ws.id, { botId: foreignBot }), 'botNotFound')
-    await rejects(botAdmin.listBotThreadsFor(outsider, ws.id, { botId: bot }), 'workspaceAccessDenied')
-    await rejects(botAdmin.listBotThreadsFor(gone, ws.id, { botId: bot }), 'workspaceAccessDenied')
-    await rejects(botAdmin.listBotThreadsFor(owner, ws.id, { botId: bot, cursor: 'garbage' }), 'validationGeneric')
-    await assert.rejects(botAdmin.listBotThreadsFor(owner, ws.id, { botId: bot, limit: 500 }))
+  await t.test('foreign Bots, outsiders and suspended members see no rows, malformed cursors are refused', async () => {
+    assert.deepEqual(await read(owner, foreignBot), { items: [], cursor: null })
+    assert.deepEqual(await read(outsider), { items: [], cursor: null })
+    const memberBot = await seedBot(pool, ws.id, member)
+    const own = await seedRun(pool, { userId: member, agentId: await seedAgent(pool, member), botId: memberBot })
+    assert.deepEqual((await read(member, memberBot)).items.map(row => row.id), [own])
+    await pool.query(`update mikka_workspace_members set status='suspended' where "workspaceId"=$1 and "userId"=$2`, [ws.id, member])
+    assert.deepEqual(await read(member, memberBot), { items: [], cursor: null })
+    await assert.rejects(conversationDirectory(pool, owner, ws.id, { botId: bot, cursor: { at: 'bad', pinned: false, id: chat } }), { name: 'ZodError' })
   })
 
   await t.test('existing bot defaults remain compatible', async () => {
-    const options = await botAdmin.botDefaultOptions(ws.id)
+    const options = await botDefaultOptions(ws.id)
     assert.deepEqual(options.models, ['mikka', 'codex', 'claude'])
   })
 })

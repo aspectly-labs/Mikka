@@ -14,7 +14,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { completeFactoryExecution } from './completed-execution'
 import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
-import { unstartedCheckForRecovery, unsubmittedCheckForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
+import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
 import { candidateRecheckForRecovery, candidateRecheckRound, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { retainedDeliverableForRecovery, type ObserveRetainedDeliverable, type ObservedRetainedDeliverable } from './deliverable-recovery'
 import { snapshotMatchesScope } from './deliverable-snapshot'
@@ -145,7 +145,6 @@ export type FactoryTaskSummary = Pick<FactoryTask, "id" | "issueId" | "stage" | 
   /** Host-confirmed completed execution or retained delivery that can enter fresh checks. */
   completionRecovery?: { binding: { taskId: string; revision: number } };
 };
-/** Same status union as #441's AcceptancePublication (lib/factory/acceptance-state.ts). */
 export type FactoryPublicationStatus = "reserved" | "uncertain" | "succeeded" | "failed";
 export interface FactoryPublicationSummary {
   id: string;
@@ -239,6 +238,32 @@ function parseRetryInput(rawBinding: FactoryBindingInput, eventId: string, reaso
   const change = changeSchema.parse({ action: 'retry', reason }) as Extract<FactoryChange, { action: 'retry' }>;
   uuid(eventId);
   return { binding, change };
+}
+
+async function ownerRecoveryReceipt(
+  tx: PoolClient, task: FactoryTask, eventId: string,
+  kind: 'owner_candidate_recheck' | 'owner_check_start_recovery' | 'owner_completion_recovery' | 'owner_deliverable_snapshot_recovery',
+  input: { binding: FactoryBindingInput; change: { action: string; reason: string } },
+) {
+  const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId]);
+  if (!receipt) return { kind: 'new' as const };
+  const { request, result } = receipt;
+  if (request.kind !== kind && !(kind === 'owner_check_start_recovery' && request.kind === 'owner_check_submission_recovery')) {
+    if (kind === 'owner_candidate_recheck') fail('factoryReplayMismatch');
+    return { kind: 'other' as const };
+  }
+  if (!isDeepStrictEqual(request.input, input)) fail('factoryReplayMismatch');
+  const source = kind === 'owner_deliverable_snapshot_recovery' ? request.scope?.sourceEventId : request.sourceEventId;
+  if (source !== task.sourceEventId) fail('factoryStale');
+  return { kind: 'replay' as const, result: result as FactorySnapshot };
+}
+
+async function recoveredCheckRun(tx: PoolClient, task: FactoryTask, source: FrozenFactoryCheck) {
+  const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
+    JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND a.status='running'`, [task.attemptId, task.id]);
+  if (!queued) fail('factoryCheckBindingMismatch');
+  assertRecoveredCheck(source, queued, queued.checkAssignment);
+  return queued;
 }
 
 type RunForFn = (tx: PoolClient, task: FactoryTask, runId: string) => Promise<any>;
@@ -1019,14 +1044,18 @@ export function createFactoryStore(
         const task = await owned(tx, userId, taskId, false);
         const value = await snapshot(tx, task);
         const dispatchRecovery = await checkDispatchRecovery(tx, value);
+        const detail = await factoryTaskDetail(tx, task);
+        const completion = await completedRunForRecovery(tx, task) || await retainedDeliverableForRecovery(tx, task);
+        const check = await checkStartForRecovery(tx, task);
+        const binding = { taskId: task.id, revision: task.revision };
         return {
           ...value,
-          ...(await factoryTaskDetail(tx, task)),
-          ...((await completedRunForRecovery(tx, task)) || (await retainedDeliverableForRecovery(tx, task)) ? { completionRecovery: { binding: { taskId: task.id, revision: task.revision } } } : {}),
-          ...(await unstartedCheckForRecovery(tx, task) ? { checkStartRecovery: { binding: { taskId: task.id, revision: task.revision } } } : {}),
-          ...(await unsubmittedCheckForRecovery(tx, task) ? { checkSubmissionRecovery: { binding: { taskId: task.id, revision: task.revision } } } : {}),
+          ...detail,
+          ...(completion ? { completionRecovery: { binding } } : {}),
+          ...(check?.kind === 'unstarted' ? { checkStartRecovery: { binding } } : {}),
+          ...(check?.kind === 'unsubmitted' ? { checkSubmissionRecovery: { binding } } : {}),
           ...(dispatchRecovery ? { checkDispatchRecovery: dispatchRecovery } : {}),
-          ...(await candidateRecheckForRecovery(tx, task) ? { candidateRecheck: { binding: { taskId: task.id, revision: task.revision } } } : {}),
+          ...(await candidateRecheckForRecovery(tx, task) ? { candidateRecheck: { binding } } : {}),
         };
       });
     },
@@ -1036,18 +1065,11 @@ export function createFactoryStore(
     async recheckCandidate(userId: string, rawBinding: FactoryBindingInput, eventId: string, reason: string, dispatch?: FactoryCompletionDispatch): Promise<{ result: FactorySnapshot; start?: () => Promise<void> }> {
       const { binding, change: retry } = parseRetryInput(rawBinding, eventId, reason);
       const change = { action: 'recheck', reason: retry.reason };
-      const receiptFor = async (tx: PoolClient, task: FactoryTask) => {
-        const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id,eventId]);
-        if (!receipt) return null;
-        if (receipt.request.kind !== 'owner_candidate_recheck' || !isDeepStrictEqual(receipt.request.input, { binding, change })) fail('factoryReplayMismatch');
-        if (receipt.request.sourceEventId !== task.sourceEventId) fail('factoryStale');
-        return receipt.result as FactorySnapshot;
-      };
       const prepared = await transaction(async tx => {
         const task = await owned(tx, userId, binding.taskId, false);
         if (terminal(task)) fail('factoryStopped');
-        const result = await receiptFor(tx, task);
-        if (result) return { result };
+        const receipt = await ownerRecoveryReceipt(tx, task, eventId, 'owner_candidate_recheck', { binding, change });
+        if (receipt.kind === 'replay') return { result: receipt.result };
         if (task.revision !== binding.revision) fail('factoryStale');
         const recovery = await candidateRecheckForRecovery(tx, task);
         if (!recovery) fail('factoryCheckBindingMismatch');
@@ -1061,8 +1083,8 @@ export function createFactoryStore(
       return transaction(async tx => {
         const task = await owned(tx, userId, binding.taskId);
         if (terminal(task)) fail('factoryStopped');
-        const replayed = await receiptFor(tx, task);
-        if (replayed) return { result: replayed };
+        const receipt = await ownerRecoveryReceipt(tx, task, eventId, 'owner_candidate_recheck', { binding, change });
+        if (receipt.kind === 'replay') return { result: receipt.result };
         if (task.revision !== binding.revision) fail('factoryStale');
         const recovery = await candidateRecheckForRecovery(tx, task, true);
         if (!recovery || recovery.review.run.id !== observed.review.run.id || recovery.verify.run.id !== observed.verify.run.id ||
@@ -1093,10 +1115,7 @@ export function createFactoryStore(
         const final = await owned(tx, userId, task.id);
         if (!start || final.stage !== 'review' || final.status !== 'running' || final.revision !== binding.revision + 2 ||
             final.candidateId !== candidateId || final.sourceEventId !== sourceEventId || final.attemptId !== task.attemptId) fail('factoryCheckBindingMismatch');
-        const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
-          JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND a.status='running'`, [final.attemptId,task.id]);
-        if (!queued) fail('factoryCheckBindingMismatch');
-        assertRecoveredCheck(recovery.review, queued, queued.checkAssignment);
+        const queued = await recoveredCheckRun(tx, final, recovery.review);
         const result = await save(tx, final, eventId, { kind: 'owner_candidate_recheck', input: { binding, change }, sourceEventId, candidateId,
           reviewAttemptId: final.attemptId, reviewRunId: queued.id,
           sources: { review: { attemptId: recovery.review.attemptId, runId: recovery.review.run.id }, verify: { attemptId: recovery.verify.attemptId, runId: recovery.verify.run.id } },
@@ -1115,23 +1134,14 @@ export function createFactoryStore(
      * together under the original task/epoch and current admission fences. */
     async retryCheckStart(userId: string, rawBinding: FactoryBindingInput, eventId: string, reason: string, dispatch?: FactoryCompletionDispatch): Promise<{ result: FactorySnapshot; start?: () => Promise<void> } | null> {
       const { binding, change } = parseRetryInput(rawBinding, eventId, reason);
-      const receiptFor = async (tx: PoolClient, task: FactoryTask) => {
-        const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id,eventId]);
-        if (!receipt || !['owner_check_start_recovery', 'owner_check_submission_recovery'].includes(receipt.request.kind)) return null;
-        if (!isDeepStrictEqual(receipt.request.input, { binding, change })) fail('factoryReplayMismatch');
-        if (receipt.request.sourceEventId !== task.sourceEventId) fail('factoryStale');
-        return receipt.result as FactorySnapshot;
-      };
       const prepared = await transaction<{ result: FactorySnapshot } | { recovery: FactoryCheckStartRecovery } | null>(async tx => {
         const task = await owned(tx, userId, binding.taskId, false);
         if (terminal(task)) fail('factoryStopped');
-        const result = await receiptFor(tx, task);
-        if (result) return { result };
-        // Leave other retry kinds and their durable replay semantics unchanged.
-        const other = await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id,eventId]);
-        if (other.rowCount) return null;
+        const receipt = await ownerRecoveryReceipt(tx, task, eventId, 'owner_check_start_recovery', { binding, change });
+        if (receipt.kind === 'other') return null;
+        if (receipt.kind === 'replay') return { result: receipt.result };
         if (task.revision !== binding.revision) fail('factoryStale');
-        const recovery = await unstartedCheckForRecovery(tx, task) ?? await unsubmittedCheckForRecovery(tx, task);
+        const recovery = await checkStartForRecovery(tx, task);
         return recovery ? { recovery } : null;
       });
       if (!prepared) return null;
@@ -1147,10 +1157,10 @@ export function createFactoryStore(
       return transaction(async tx => {
         const task = await owned(tx, userId, binding.taskId);
         if (terminal(task)) fail('factoryStopped');
-        const replayed = await receiptFor(tx, task);
-        if (replayed) return { result: replayed };
+        const receipt = await ownerRecoveryReceipt(tx, task, eventId, 'owner_check_start_recovery', { binding, change });
+        if (receipt.kind === 'replay') return { result: receipt.result };
         if (task.revision !== binding.revision) fail('factoryStale');
-        const recovery = await unstartedCheckForRecovery(tx, task, true) ?? await unsubmittedCheckForRecovery(tx, task, true);
+        const recovery = await checkStartForRecovery(tx, task, true);
         if (!recovery || recovery.kind !== observed.kind || recovery.run.id !== observed.run.id) fail('factoryCheckBindingMismatch');
         await runFor(tx, task, recovery.run.id);
         // Frozen selection skips the resolver, but still participates in the
@@ -1164,10 +1174,7 @@ export function createFactoryStore(
         const final = await owned(tx, userId, task.id);
         if (!start || final.stage !== task.stage || final.status !== 'running' || final.revision !== binding.revision + 2 ||
             final.candidateId !== task.candidateId || final.sourceEventId !== task.sourceEventId || final.attemptId === task.attemptId) fail('factoryCheckBindingMismatch');
-        const { rows: [queued] } = await tx.query(`SELECT r.*,a.output->'check' AS "checkAssignment" FROM factory_attempts a
-          JOIN agent_runs r ON r.id=a."runId" WHERE a.id=$1 AND a."taskId"=$2 AND a.status='running'`, [final.attemptId,task.id]);
-        if (!queued) fail('factoryCheckBindingMismatch');
-        assertRecoveredCheck(recovery, queued, queued.checkAssignment);
+        await recoveredCheckRun(tx, final, recovery);
         const result = await save(tx, final, eventId, { kind: recovery.kind === 'unsubmitted' ? 'owner_check_submission_recovery' : 'owner_check_start_recovery', input: { binding, change },
           sourceEventId: task.sourceEventId, attemptId: authority.attemptId, candidateId: task.candidateId, runId: recovery.run.id });
         return { result, start };
@@ -1193,13 +1200,9 @@ export function createFactoryStore(
       return transaction(async tx => {
         const task = await owned(tx, userId, binding.taskId);
         if (terminal(task)) fail('factoryStopped');
-        const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id,eventId]);
-        if (receipt) {
-          if (receipt.request.kind !== 'owner_completion_recovery') return null;
-          if (!isDeepStrictEqual(receipt.request.input, { binding, change })) fail('factoryReplayMismatch');
-          if (receipt.request.sourceEventId !== task.sourceEventId) fail('factoryStale');
-          return { result: receipt.result };
-        }
+        const receipt = await ownerRecoveryReceipt(tx, task, eventId, 'owner_completion_recovery', { binding, change });
+        if (receipt.kind === 'other') return null;
+        if (receipt.kind === 'replay') return { result: receipt.result };
         if (task.revision !== binding.revision) fail('factoryStale');
         const run = await completedRunForRecovery(tx, task, true);
         if (!run) {
@@ -1229,20 +1232,12 @@ export function createFactoryStore(
       observe: ObserveRetainedDeliverable, dispatch?: FactoryCompletionDispatch): Promise<{ result: FactorySnapshot; start?: () => Promise<void> } | null> {
       const { binding, change } = parseRetryInput(rawBinding, eventId, reason);
       const input = { binding, change };
-      const receiptFor = async (tx: PoolClient, task: FactoryTask) => {
-        const { rows: [receipt] } = await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId]);
-        if (!receipt || receipt.request.kind !== 'owner_deliverable_snapshot_recovery') return null;
-        if (!isDeepStrictEqual(receipt.request.input, input)) fail('factoryReplayMismatch');
-        if (receipt.request.scope?.sourceEventId !== task.sourceEventId) fail('factoryStale');
-        return receipt.result as FactorySnapshot;
-      };
       const prepared = await transaction(async tx => {
         const task = await owned(tx, userId, binding.taskId);
         if (terminal(task)) fail('factoryStopped');
-        const replayed = await receiptFor(tx, task);
-        if (replayed) return { kind: 'replay' as const, result: replayed };
-        // Another recovery kind owns this key and handles its own immutable replay.
-        if ((await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId])).rowCount) return null;
+        const receipt = await ownerRecoveryReceipt(tx, task, eventId, 'owner_deliverable_snapshot_recovery', input);
+        if (receipt.kind === 'other') return null;
+        if (receipt.kind === 'replay') return receipt;
         if (task.revision !== binding.revision) fail('factoryStale');
         const eligible = await retainedDeliverableForRecovery(tx, task);
         return eligible ? { kind: 'prepared' as const, ...eligible } : null;
@@ -1262,8 +1257,8 @@ export function createFactoryStore(
           await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${prepared.scope.workspaceId}`]);
           const task = await owned(tx, userId, binding.taskId);
           if (terminal(task)) fail('factoryStopped');
-          const replayed = await receiptFor(tx, task);
-          if (replayed) return { result: replayed };
+          const receipt = await ownerRecoveryReceipt(tx, task, eventId, 'owner_deliverable_snapshot_recovery', input);
+          if (receipt.kind === 'replay') return { result: receipt.result };
           if (task.revision !== binding.revision) fail('factoryStale');
           await tx.query('SELECT id FROM agent_runs WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE', [[prepared.scope.producerRunId, prepared.scope.machineRunId]]);
           await tx.query('SELECT id FROM factory_questions WHERE id=$1 FOR UPDATE', [prepared.scope.questionId]);

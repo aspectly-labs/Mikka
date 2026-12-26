@@ -77,34 +77,33 @@ export async function resolveBotModelChoice(
   if (key && preference.key) return { kind: 'apiKey', key, model: preference.key.model, chosen: true }
   const fallback = preference.key ? 'preference' as const : undefined
 
+  const alternative = async (reason: 'preference' | 'points'): Promise<Extract<BotModelChoice, { kind: 'apiKey' | 'subscription' }> | null> => {
+    const next = await (await import('./points-fallback')).pointsFallback(pool as Pool, scope, cached.fallback)
+    if (!next) return null
+    if (next.kind === 'api_key') {
+      const key = keys.find(item => item.id === next.keyId && apiKeyServesBotModel(item, next.model))
+      return key ? { kind: 'apiKey', key, model: next.model, chosen: false, fallback: reason } : null
+    }
+    const binding = await settings.chatBinding(scope, next.bindingId)
+    return binding ? { kind: 'subscription', binding, chosen: false, fallback: reason } : null
+  }
+
   // Only hosted choices consume this policy; both consumers share one read per invocation.
   let hostedPolicy: Promise<boolean> | undefined
   const hostedAllowed = () => hostedPolicy ??= hostedModelEnabled(pool, scope.ownerId)
   const hosted = async (state: ChoiceState, model: string): Promise<BotModelChoice> => {
     if (!await hostedAllowed()) {
-      const next = await (await import('./points-fallback')).pointsFallback(pool as Pool, scope, cached.fallback)
-      if (next?.kind === 'api_key') {
-        const key = keys.find(item => item.id === next.keyId && apiKeyServesBotModel(item, next.model))
-        if (key) return { kind: 'apiKey', key, model: next.model, chosen: false, fallback: 'preference' }
-      }
-      if (next?.kind === 'subscription') {
-        const binding = await settings.chatBinding(scope, next.bindingId)
-        if (binding) return { kind: 'subscription', binding, chosen: false, fallback: 'preference' }
-      }
+      const next = await alternative('preference')
+      if (next) return next
       throw new ActionFailureError('executionModelUnknown')
     }
     // Community defaults either spend their explicitly bound cloud workspace
     // or their own provider. Local hosted balances never redirect that choice.
     if (!isCloudEdition()) return { kind: 'hosted', model, ...state }
-    const { hostedPointsRefusal, pointsFallback } = await import('./points-fallback')
-    const next = await hostedPointsRefusal(scope.workspaceId) ? await pointsFallback(pool as Pool, scope, cached.fallback) : null
-    if (next?.kind === 'api_key') {
-      const key = keys.find(item => item.id === next.keyId && apiKeyServesBotModel(item, next.model))
-      if (key) return { kind: 'apiKey', key, model: next.model, chosen: false, fallback: 'points' }
-    }
-    if (next?.kind === 'subscription') {
-      const binding = await settings.chatBinding(scope, next.bindingId)
-      if (binding) return { kind: 'subscription', binding, chosen: false, fallback: 'points' }
+    const { hostedPointsRefusal } = await import('./points-fallback')
+    if (await hostedPointsRefusal(scope.workspaceId)) {
+      const next = await alternative('points')
+      if (next) return next
     }
     return { kind: 'hosted', model, ...state }
   }
@@ -133,28 +132,14 @@ export async function resolveBotModelChoice(
     return { kind: 'subscription', binding, ...state, quota }
   }
   if (!selected && (preference.key || preference.selected)) {
-    const next = await (await import('./points-fallback')).pointsFallback(pool as Pool, scope, cached.fallback)
-    if (next?.kind === 'api_key') {
-      const key = keys.find(item => item.id === next.keyId && apiKeyServesBotModel(item, next.model))
-      if (key) return { kind: 'apiKey', key, model: next.model, chosen: false, fallback: 'preference' }
-    }
-    if (next?.kind === 'subscription') {
-      const nextBinding = await settings.chatBinding(scope, next.bindingId)
-      if (nextBinding) return withQuota(nextBinding)
-    }
+    const next = await alternative('preference')
+    if (next) return next.kind === 'subscription' ? withQuota(next.binding) : next
   }
   // A subscription serves its owner only (decision 2026-11-17): only their own is a default.
   if (binding) return withQuota(binding)
   // No silent default (decision 2026-11-15-1900): the person's own 优先使用的模型 may still name one; else they choose.
-  const next = await (await import('./points-fallback')).pointsFallback(pool as Pool, scope, cached.fallback)
-  if (next?.kind === 'api_key') {
-    const key = keys.find(item => item.id === next.keyId && apiKeyServesBotModel(item, next.model))
-    if (key) return { kind: 'apiKey', key, model: next.model, chosen: false, fallback: 'preference' }
-  }
-  if (next?.kind === 'subscription') {
-    const nextBinding = await settings.chatBinding(scope, next.bindingId)
-    if (nextBinding) return { kind: 'subscription', binding: nextBinding, chosen: false, fallback: 'preference' }
-  }
+  const next = await alternative('preference')
+  if (next) return next
   // A self-hosted server offers exactly the one model its administrator
   // configured: there is nothing to choose, so a chat with no choice uses it.
   // Mikka Cloud keeps no silent default (decision 2026-11-15-1900).

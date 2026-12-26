@@ -4,7 +4,7 @@
 // renderer. The web and desktop both read the limit from this module instead.
 
 /** At most this many links per round trip, so a long thread cannot become one
- * slow action (the batching shape lib/message-reactions.ts uses). */
+ * slow action. */
 export const LINK_PREVIEWS_PER_REQUEST = 50
 
 /** One URL is accepted only at this length; longer text is not a link we fetch. */

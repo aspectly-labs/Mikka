@@ -29,12 +29,24 @@ export function origin(request: Request, stream = false) {
     throw new ReviewAuthorityError('review_scope_denied')
 }
 
-export async function body(request: Request): Promise<unknown> {
+export async function body(request: Request, operation: 'input' | 'resize') {
   if (!request.body) throw new TerminalError('terminal_invalid_request')
   const bytes = await boundedBytes(request.body, 100_000)
   if (!bytes) throw new TerminalError('terminal_input_too_large')
-  try { return JSON.parse(Buffer.from(bytes).toString('utf8')) }
+  let raw: unknown
+  try { raw = JSON.parse(Buffer.from(bytes).toString('utf8')) }
   catch (cause) { throw new TerminalError('terminal_invalid_request', { cause }) }
+  if (operation === 'resize') {
+    const parsed = terminalResizeSchema.safeParse(raw)
+    if (!parsed.success) throw new TerminalError('terminal_invalid_request')
+    return { value: parsed.data }
+  }
+  if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string'
+    && Buffer.byteLength(raw.data) > TERMINAL_INPUT_BYTES) throw new TerminalError('terminal_input_too_large')
+  const parsed = terminalInputSchema.safeParse(raw)
+  if (!parsed.success) throw new TerminalError('terminal_invalid_request')
+  const requestId = parsed.data.requestId ?? randomUUID()
+  return { value: { ...parsed.data, requestId }, requestId }
 }
 
 export function failure(error: unknown) {
@@ -118,23 +130,7 @@ export function reviewTerminalHandlers(deps: Dependencies = runtime) {
   const control = async (request: Request, taskId: string, operation: 'input' | 'resize') => {
     try {
       origin(request)
-      let value: unknown = {}
-      let requestId: string | undefined
-      {
-        value = await body(request)
-        if (operation === 'input') {
-          if (value && typeof value === 'object' && 'data' in value && typeof value.data === 'string'
-            && Buffer.byteLength(value.data) > TERMINAL_INPUT_BYTES) throw new TerminalError('terminal_input_too_large')
-          const parsed = terminalInputSchema.safeParse(value)
-          if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-          requestId = parsed.data.requestId ?? randomUUID()
-          value = { ...parsed.data, requestId }
-        } else {
-          const parsed = terminalResizeSchema.safeParse(value)
-          if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-          value = parsed.data
-        }
-      }
+      const { value, requestId } = await body(request, operation)
       const scope = await deps.authority(request, taskId)
       const name = new URL(request.url).searchParams.get('name') ?? ''
       const existing = scope.sponsoredPlacement ? await deps.read(scope,{kind:'terminal',name}) : undefined

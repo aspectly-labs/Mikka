@@ -18,7 +18,7 @@ const api = { version: 1, provider: 'github-actions', repository: 'alexj11324/Mi
   actor: 'alexj11324', actorId: '183887963', triggeringActor: 'alexj11324', runId, runAttempt, publicSha, privateSha: overlaySha,
   buildId, release, digest: imageDigest, localImageId: 'sha256:' + 'd'.repeat(64),
   image: 'registry.cloudflare.com/' + 'e'.repeat(32) + '/mikka-api@' + imageDigest,
-  overlayCheckout: { repository: 'alexj11324/mikka-hosted-ui', requestedSha: overlaySha, actualSha: overlaySha },
+  overlayCheckout: { repository: 'aspectly-labs/Mikka-frontend', requestedSha: overlaySha, actualSha: overlaySha },
   webRenderer: 'f'.repeat(64), workerDigest: 'sha256:' + '1'.repeat(64), webArchiveSha256: '2'.repeat(64), webArchiveBytes: 123,
   workerBundles: {
     apiIngress: { path: 'ingress.mjs', sha256: '1'.repeat(64), bytes: 120 },
@@ -45,6 +45,7 @@ const resource = { path: 'lib/resource.txt', bytes: bytes.length, sha256: digest
 
 test('manual publication binds the genuine public workflow run to the accepted API source pair', () => {
   const result = releaseIdentity(env, 'eve', api)
+  assert.throws(() => releaseIdentity(env, 'eve', { ...api, overlayCheckout: { ...api.overlayCheckout, repository: 'aspectly-labs/mikka-hosted-ui' } }))
   assert.equal(result.runId, '90001')
   assert.equal(result.runAttempt, '2')
   assert.equal(result.apiBuildId, buildId)

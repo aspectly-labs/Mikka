@@ -31,6 +31,8 @@ export const sha256Hex = (value: string): string => createHash('sha256').update(
 
 export type ThreadMachineLifecycleMetadata = {
   owner?: 'run-recovery'; phase?: string; reason?: string; failures?: number
+  /** Start/connect retry backoff is separate from lifecycle operation retry backoff. */
+  startFailures?: number
   sponsoredUntil?: string; sponsoredChunks?: number; sponsoredAppliedChunks?: number
   sponsoredSize?: string; sponsoredUnfunded?: boolean; portableCompute?: boolean
   sponsoredRestore?: unknown; sponsoredInstanceId?: string
@@ -42,6 +44,9 @@ export type ThreadMachineLifecycleMetadata = {
   reconcileId?: string; reconcileUntil?: number; reconcileVersion?: number
   handoffRunId?: string; handoffUntil?: number; transferredAt?: string
   providerMissingAt?: number; providerMissingReceipt?: string; creationMissingAt?: number
+  /** Written before provider I/O by the create path whose external request is lease-gated. */
+  creationProof?: 'lease_v1'
+  stoppedBeforeClaim?: boolean
   requiresNativeExit?: boolean
   computeSource?: 'database_estimate' | 'provider_started_at_estimate' | 'unconfirmed_creation_interval'
 }

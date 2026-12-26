@@ -6,7 +6,7 @@ import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
 import { WorkspaceError } from '@/lib/workspace-access'
 import { withBillingAuthority } from './authority'
 import { POINTS_PURCHASE_AMOUNTS } from './points'
-import { stripeConfig, stripePost, StripeRequestError } from './stripe'
+import { pointsCheckoutConfig, stripeConfig, stripePost, StripeRequestError } from './stripe'
 import { ensureBillingCustomer } from './customer'
 import { publicEnv } from '@/lib/public-env.mjs'
 import { runtimeEnv } from '@/lib/env/server'
@@ -43,9 +43,9 @@ export interface PurchaseFromChat { chat: { botId: string | null } }
 export async function pointsPurchase(actorId: string, workspaceId: string, amount: number, locale: string, from: Partial<PurchaseFromChat> & { hosted?: boolean }, fetchImpl: typeof fetch = fetch, env: Env = runtimeEnv()): Promise<{ url: string } | { clientSecret: string }> {
   return withBillingAuthority(actorId, workspaceId, async () => {
     z.number().refine(value => (POINTS_PURCHASE_AMOUNTS as readonly number[]).includes(value)).parse(amount)
-    const config = stripeConfig(env)
-    const origin = resolveAppOrigin(env)
-    if (!config?.webhookSecret || !origin) throw new WorkspaceError('billingNotConfigured')
+    const checkout = pointsCheckoutConfig(stripeConfig(env), resolveAppOrigin(env))
+    if (!checkout) throw new WorkspaceError('billingNotConfigured')
+    const { config, origin } = checkout
     const [trustedOrigin] = authTrustedOrigins({ BETTER_AUTH_URL: origin, NODE_ENV: env.NODE_ENV, CI: env.CI })
     const chat = from.chat ? { botId: from.chat.botId === null ? null : z.uuid().parse(from.chat.botId) } : null
     const { workspaceLink } = await import('@/lib/workspace-navigation')

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { publishedReadActions, readRpcActions } from '@mikka/protocol/renderer-actions'
+import { cacheReadActions, publishedReadActions, readRpcActions } from '@mikka/protocol/renderer-actions'
 import { tsImport } from 'tsx/esm/api'
 import { EnvironmentError } from '../test-accounts/environment.mjs'
 import { TestAccountError } from '../test-accounts/pool.mjs'
@@ -14,7 +14,7 @@ const { desktopActionSchemas } = await tsImport('../../lib/desktop-rpc/schemas.t
 
 const environment = { origin: 'http://127.0.0.1:3110', basePath: '/mikka' }
 const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`
-const refs = readRpcActions
+const refs = cacheReadActions
 const actionInit = name => rpcReadRequest(name, [], environment, refs).init
 const page = '<script type="module" src="/mikka/assets/index-realbuild.js"></script>'
 const manifest = { version: 1, target: 'web', usedActions: [...Object.values(readRpcActions), 'coordinator.sendCoordinatorMessage'] }
@@ -49,7 +49,7 @@ test('driver stage evidence retains the original cause and never claims an unobs
   assert.equal(JSON.stringify([publicFailure(error), publicFailure(afterCleanup), publicFailure(unknown)]).includes(privateText), false)
 })
 
-test('the request allowlist admits only scoped GETs and published read actions', () => {
+test('the request allowlist admits only scoped GETs and server cache reads', () => {
   for (const path of ['/mikka/api/version', '/mikka/api/auth/get-session', '/mikka/api/workspace/switcher', '/mikka/api/settings/issue-prefix', '/mikka', '/mikka/settings?section=preferences', `/mikka?issue=${id(1)}`, '/mikka/assets/index-realbuild.js'])
     assert.equal(requestAllowed(path, {}, environment, refs), true, path)
   for (const name of READ_ACTIONS) assert.equal(requestAllowed('/mikka/api/rpc', actionInit(name), environment, refs), true)
@@ -71,7 +71,7 @@ test('missing named references fail closed instead of guessing action IDs', asyn
   await assert.rejects(discoverReadActions(async () => new Response('<html></html>'), environment, id(1)), { code: 'read_action_reference_missing' })
 })
 
-test('Vite discovery uses the actual published used-actions manifest and never widens the five-read boundary', async () => {
+test('Vite discovery uses the actual published used-actions manifest and never widens the server cache boundary', async () => {
   const calls = []
   const discovered = await discoverReadActions(async path => {
     calls.push(path)
@@ -90,6 +90,27 @@ test('Vite discovery uses the actual published used-actions manifest and never w
     { ...manifest, usedActions: undefined, exports: manifest.usedActions }]) assert.throws(() => publishedReadActions(invalid))
   for (const path of ['/mikka/assets/../private.js', '/mikka/assets/a%2fb.js', 'https://foreign.example/mikka/assets/app.js', '/mikka/renderer-manifest.json?override=1']) {
     assert.equal(requestAllowed(path, {}, environment), false)
+  }
+})
+
+test('renderer reads match the server schemas without authorizing additional cache requests', () => {
+  const args = {
+    syncCoordinatorChat: [id(1)],
+    listWorkspaceTaskPage: [{ workspaceId: id(2), after: null }],
+    listConversations: [{}],
+    getIssue: [id(3)],
+    getIssueThread: [null, id(4), { kind: 'history' }],
+    getOlderIssueThread: [null, id(4), { at: '2026-10-01T00:00:00Z', lane: 1, runId: id(5), seq: 1, id: id(6) }],
+  }
+  const published = publishedReadActions(manifest)
+  assert.deepEqual(Object.keys(published).sort(), Object.keys(args).sort())
+  for (const [name, action] of Object.entries(published)) {
+    desktopActionSchemas[action].parse(args[name])
+    if (name === 'syncCoordinatorChat') continue
+    assert.throws(() => rpcReadRequest(name, args[name], environment, published))
+    const init = actionInit('pollIssue')
+    init.body = JSON.stringify({ ...JSON.parse(init.body), action, args: args[name] })
+    assert.equal(requestAllowed('/mikka/api/rpc', init, environment, published), false)
   }
 })
 
@@ -120,8 +141,8 @@ test('Vite asset and manifest queries accept only one valid public deployment pi
     assert.equal(requestAllowed('https://foreign.example' + path + '?dpl=valid', {}, environment), false)
     assert.equal(requestAllowed(path + '?dpl=valid', { method: 'POST' }, environment), false)
   }
-  const { path, init } = rpcReadRequest('pollIssue', [id(1)], environment, readRpcActions)
-  assert.equal(requestAllowed(path + '?dpl=valid', init, environment, readRpcActions), false)
+  const { path, init } = rpcReadRequest('pollIssue', [id(1)], environment, refs)
+  assert.equal(requestAllowed(path + '?dpl=valid', init, environment, refs), false)
 })
 
 test('Vite discovery rejects invalid or conflicting pins before fetching an action manifest', async () => {
@@ -147,9 +168,9 @@ test('Vite discovery rejects invalid or conflicting pins before fetching an acti
   assert.equal(pages, 2)
 })
 
-test('only the exact published RPC read with the real same-origin protocol is allowed', () => {
-  const { path, init } = rpcReadRequest('pollIssue', [id(1)], environment, readRpcActions)
-  assert.equal(requestAllowed(path, init, environment, readRpcActions), true)
+test('only the exact server cache RPC read with the real same-origin protocol is allowed', () => {
+  const { path, init } = rpcReadRequest('pollIssue', [id(1)], environment, refs)
+  assert.equal(requestAllowed(path, init, environment, refs), true)
   assert.equal(requestAllowed(path, init, environment, {}), false)
   for (const changed of [
     { ...init, body: JSON.stringify({ version: 1, action: 'issues.deleteIssue', args: [id(1)] }) },
@@ -157,9 +178,9 @@ test('only the exact published RPC read with the real same-origin protocol is al
     { ...init, body: JSON.stringify({ version: 1, action: 'issues.pollIssue', args: {} }) },
     ...['origin', 'x-mikka-rpc', 'content-type', 'accept'].map(name => ({ ...init, headers: { ...init.headers, [name]: 'wrong' } })),
     ...['authorization', 'cookie', 'host', 'x-mikka-session-cache', 'x-mikka-session-token', 'next-action'].map(name => ({ ...init, headers: { ...init.headers, [name]: 'private' } })),
-  ]) assert.equal(requestAllowed(path, changed, environment, readRpcActions), false)
-  assert.equal(requestAllowed(path + '?override=1', init, environment, readRpcActions), false)
-  assert.throws(() => rpcReadRequest('sendCoordinatorMessage', [], environment, readRpcActions))
+  ]) assert.equal(requestAllowed(path, changed, environment, refs), false)
+  assert.equal(requestAllowed(path + '?override=1', init, environment, refs), false)
+  assert.throws(() => rpcReadRequest('sendCoordinatorMessage', [], environment, refs))
 })
 
 test('RPC read accounting waits for actual JSON and rejects protocol errors without retaining private content', async () => {
@@ -173,7 +194,7 @@ test('RPC read accounting waits for actual JSON and rejects protocol errors with
     assert.deepEqual(JSON.parse(init.body), { version: 1, action: 'issues.pollIssue', args: [id(1)] })
     await complete.promise
     return Response.json(payload)
-  } }, environment, 'owner', records, readRpcActions)
+  } }, environment, 'owner', records, refs)
   const reading = client.action('pollIssue', [id(1)], 'task-detail', 'cold')
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(records.length, 0)
@@ -206,7 +227,7 @@ test('discovery before selecting an existing task uses only the main and setting
     return new Response(page)
   }, environment)
   assert.deepEqual(pages, ['/mikka', '/mikka/settings?section=preferences'])
-  assert.deepEqual(found.refs, refs)
+  assert.deepEqual(found.refs, readRpcActions)
   await assert.rejects(discoverReadActions(async () => new Response('<html></html>'), environment), { code: 'read_action_reference_missing' })
 })
 
@@ -215,7 +236,8 @@ test('headless public builds are accepted only by opt-in local acceptance and ne
   const fetchHeadless = async path => path.endsWith('/renderer-manifest.json') ? Response.json(headlessManifest) : new Response(page)
   await assert.rejects(discoverReadActions(fetchHeadless, environment), { code: 'read_action_reference_missing' })
   const local = await discoverReadActions(fetchHeadless, environment, undefined, { allowHeadless: true })
-  assert.deepEqual(local.refs, refs)
+  assert.deepEqual(local.refs, {})
+  assert.deepEqual(local.diagnostics.found, [])
   const incompleteUi = { version: 1, target: 'web', usedActions: [] }
   await assert.rejects(discoverReadActions(async path => path.endsWith('/renderer-manifest.json') ? Response.json(incompleteUi) : new Response(page), environment, undefined, { allowHeadless: true }), { code: 'read_action_reference_missing' })
 })
@@ -229,7 +251,7 @@ test('once discovery names the release, reads are pinned to it and the version c
   const client = createReadClient({ request: async (path, init) => {
     seen.push({ path, header: init.headers?.['x-deployment-id'] })
     return path.endsWith('/api/rpc') ? Response.json({ version: 1, ok: true, result: { issue: {} } }) : Response.json({ build: 'a' })
-  } }, environment, 'owner', [], readRpcActions, release)
+  } }, environment, 'owner', [], refs, release)
   await client.json('/mikka/api/settings/issue-prefix', 'settings', 'cold')
   release.deploymentId = discovered.deploymentId
   await client.action('pollIssue', [id(1)], 'task-detail', 'cold')
@@ -270,7 +292,7 @@ test('the HTTP scenario exercises real cursor arguments, account isolation, delt
     action: async (name, args, surface, scenario) => {
       calls.push({ name, args, actor, surface, scenario })
       assert.ok(READ_ACTIONS.includes(name))
-      const sent = JSON.parse(rpcReadRequest(name, args, environment, readRpcActions).init.body)
+      const sent = JSON.parse(rpcReadRequest(name, args, environment, refs).init.body)
       assert.deepEqual(desktopActionSchemas[sent.action].parse(decode(sent.args)), args)
       if (name === 'syncCoordinatorChat' && scenario === 'reload-restored') assert.equal(args[1], undefined)
       if (actor === 'peer') {

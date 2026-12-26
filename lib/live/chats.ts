@@ -1,9 +1,8 @@
 import type { PoolClient } from 'pg'
-import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
+import { publishLiveTargets } from './publish'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import { coordinatorSessionScope } from './coordinator-session'
-import { liveGatewayConfig, type LiveScope } from './scope'
+import type { LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
 type Target = { scope: LiveScope; events: LiveInvalidation[] }
@@ -28,23 +27,7 @@ export async function runBotChatTargets(database: Database, workspaceDatabase: D
   return run?.botId ? botChatTargets(database, workspaceDatabase, run.userId, run.botId, false) : []
 }
 
-type Resolve = (database: Database, workspaceDatabase: Database) => Promise<Target[]>
-
-/** Register at the real writer: nothing is sent before the outer COMMIT, and a rollback sends nothing. */
-async function changed(executor: object, key: string, resolve: Resolve) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive } = await import('./notify')
-  afterDatabaseCommit(executor, `chat:${key}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const targets = await resolve(pool, workspacePool)
-      await (await import('./publish')).sendLiveTargets(pool, targets)
-    })
-  }))
-}
-
 /** A committed message, inbox event or turn state in one chat: its bot list row and the open chat re-read. */
-export const botChatChanged = (executor: object, ownerId: string, botId: string | null) => changed(executor, `${ownerId}:${botId ?? ''}`, (database, workspace) => botChatTargets(database, workspace, ownerId, botId))
+export const botChatChanged = (executor: object, ownerId: string, botId: string | null) => publishLiveTargets(executor, `chat:${ownerId}:${botId ?? ''}`, (database, workspace) => botChatTargets(database, workspace, ownerId, botId))
 /** A run's state changed: the chat that cites it re-reads; its list rows are runListChanged's. */
-export const runBotChatChanged = (executor: object, runId: string) => changed(executor, `run:${runId}`, (database, workspace) => runBotChatTargets(database, workspace, runId))
+export const runBotChatChanged = (executor: object, runId: string) => publishLiveTargets(executor, `chat:run:${runId}`, (database, workspace) => runBotChatTargets(database, workspace, runId))

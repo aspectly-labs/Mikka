@@ -11,7 +11,7 @@ import {
 import { Linter } from "eslint"
 import tseslint from "typescript-eslint"
 
-const FILE = "apps/desktop/src/renderer/x.tsx"
+const FILE = "packages/patterns/src/x.tsx"
 
 function lint(code, ignores = []) {
   const linter = new Linter({ configType: "flat" })
@@ -19,7 +19,7 @@ function lint(code, ignores = []) {
     code,
     [
       { files: ["**/*.tsx"], languageOptions: { parser: tseslint.parser } },
-      noRawElements(["apps/desktop/src/renderer/**/*.tsx"], ignores),
+      noRawElements(["packages/patterns/src/**/*.tsx"], ignores),
     ],
     FILE
   )
@@ -68,7 +68,7 @@ function lintImports(code, ignores = []) {
     code,
     [
       { files: ["**/*.tsx"], languageOptions: { parser: tseslint.parser } },
-      noLegacyControlImports(["apps/desktop/src/renderer/**/*.tsx"], ignores),
+      noLegacyControlImports(["packages/patterns/src/**/*.tsx"], ignores),
     ],
     FILE
   )
@@ -114,7 +114,7 @@ function lintInert(code, allowlist = null) {
       },
       noInertControls(["**/*.tsx"], allowlist),
     ],
-    "apps/desktop/src/renderer/components/x.tsx"
+    "packages/patterns/src/components/x.tsx"
   )
 }
 
@@ -171,7 +171,7 @@ function lintUi(code, ignores = []) {
       code,
       [
         { files: ["**/*.tsx"], languageOptions: { parser: tseslint.parser } },
-        noHandwrittenUi(["apps/desktop/src/renderer/**/*.tsx"], ignores),
+        noHandwrittenUi(["packages/patterns/src/**/*.tsx"], ignores),
       ],
       FILE
     )
@@ -184,7 +184,7 @@ function verifyScale(code) {
     code,
     [
       { files: ["**/*.tsx"], languageOptions: { parser: tseslint.parser } },
-      typeScaleRules(["apps/desktop/src/renderer/**/*.tsx"]),
+      typeScaleRules(["packages/patterns/src/**/*.tsx"]),
     ],
     FILE
   )
