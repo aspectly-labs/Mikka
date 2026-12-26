@@ -584,7 +584,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "aba2831d49e126d40179236804dd89b6d58eef6d9ab38578b81ce84a7dab1009"
+      "sourceHash": "ec67d427efe2aa8ccc39a5c4a88e28630e829b0b5b05405a11489a39d433224f"
     },
     {
       "path": "/mikka/api/conversations",
@@ -594,7 +594,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "afe9059e18da5efa096a661b513dc9678fdd751b56388ae25bb057304091725d"
+      "sourceHash": "fcda920e48465872fc48ba7564618fbe4904f9a1b62033caf95b43e6336393d9"
     },
     {
       "path": "/mikka/api/conversations/read-state",
@@ -612,7 +612,7 @@
       "methods": [
         "PATCH"
       ],
-      "sourceHash": "fbe6eace7cc53ee2c30254a304c582c367d06e1ce2209a3c8f27b8622bc253fe"
+      "sourceHash": "7238d22d92532ce92e4169708a214668565332a711abc129e9185f5ae8a8b508"
     },
     {
       "path": "/mikka/api/conversations/[id]/decisions",
@@ -622,7 +622,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "4295923c56b9163429f27ca431b406f6975d0131de0a79cf6f58730014208591"
+      "sourceHash": "5d6245a96a30c8e66ceae7b3d28db8db9dde9af153b593d6b1f64e70aac89256"
     },
     {
       "path": "/mikka/api/conversations/[id]/decisions/replay",
@@ -632,7 +632,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "790bf74d56b9775198551a92cad2fde2cd3535d5431fe4f8591bb75283be17cf"
+      "sourceHash": "1c50f6cce6a9a9359c56bc7f5e27ba981a080c6303068a70fd3f0ff3c031d58c"
     },
     {
       "path": "/mikka/api/conversations/[id]/members",
@@ -643,7 +643,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "32934283421e219f6d08bf501dc6432519c60a1b9bf4ff1b2410b1d9163dbb57"
+      "sourceHash": "1cf7c31b0a1522ad63d1fbbe94e228f76ee8853c8ee00c573a87edc8c16c3b6f"
     },
     {
       "path": "/mikka/api/conversations/[id]/messages",
@@ -654,7 +654,7 @@
         "POST"
       ],
       "maxDuration": 300,
-      "sourceHash": "1c6a534db24ac676cffdf07afd4d467103f791f1ea781dadf6652877193f8b68"
+      "sourceHash": "8a18f3e127fc67bb9599b31f59eb832b7df6c802906eda160977c54a76d3fcda"
     },
     {
       "path": "/mikka/api/conversations/[id]/read",
@@ -664,7 +664,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "daa468ebfc76339685e504fc7c8e03086cac8f9220af1d1d3a160827c224d58f"
+      "sourceHash": "b357a197cd06bb5f758a7859e260a26fe8e18f45b88dc048891d9c28d0a03dd7"
     },
     {
       "path": "/mikka/api/conversations/[id]/stop",
@@ -673,7 +673,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "d741c97da38f2b9045326b63481ba1cb97164c6769f1e7f1d56ee73fa3138c5d"
+      "sourceHash": "2198370b4efd000c309804491b4d371fc0e265ea299df4508766a3d89558a4f9"
     },
     {
       "path": "/mikka/api/coordinator/attention",

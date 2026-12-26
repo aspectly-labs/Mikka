@@ -6,7 +6,6 @@ let scheduled: string[] = []
 let groupRequests: Array<Record<string, unknown>> = []
 mock.module('@/lib/api-auth', { namedExports: {
   apiWorkspaceAllowed: () => true,
-  auth: { api: { getSession: async () => ({ user: { id: 'user' }, tokenWorkspaceId: 'ws' }) } },
 } })
 mock.module('@/lib/db', { namedExports: { db: {}, pool: {} } })
 mock.module('@/lib/workspace-db', { namedExports: { workspaceDb: {} } })
@@ -29,8 +28,9 @@ mock.module('@/lib/coordinator/group-decision-replay-api', { namedExports: { han
 mock.module('@/lib/abuse/context', { namedExports: { hostedBillingScope: { run: async (_: unknown, task: () => unknown) => task() } } })
 const { respondGroup } = await import('./group-conversations-route')
 
+const session = { user: { id: 'user', name: 'User', email: 'test@example.invalid', image: null }, session: { id: 'session' }, tokenWorkspaceId: 'ws' }
 const call = (method: string, idempotencyKey?: string) =>
-  respondGroup(new Request('https://localhost/api/groups/conv/messages', { method }), 'messages', 'conv', idempotencyKey)
+  respondGroup(new Request('https://localhost/api/groups/conv/messages', { method }), session, 'messages', 'conv', idempotencyKey)
 
 test('#2820: a history read never schedules group work', async () => {
   scheduled = []
@@ -47,6 +47,7 @@ test('#2820: a successful send schedules the drain and forwards Stripe Idempoten
   const result = await call('POST', 'idem-group-123')
   assert.equal(result.status, 201)
   assert.deepEqual(scheduled, ['after:group-turn'])
+  assert.equal(groupRequests.at(-1)?.workspaceId, 'ws')
   assert.equal(groupRequests.at(-1)?.idempotencyKey, 'idem-group-123')
 })
 
