@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { WebServerDirectory } from './client'
-import { currentWebServers, installWebServerTransport } from './browser'
+import { currentWebServers, installWebServerTransport, signInToServer } from './browser'
 import type { WebFetch } from './discovery'
 import { WORKSPACE_SELECTION_HEADER } from '../workspace-selection'
 import { BASE_PATH } from '../base-path'
@@ -418,4 +418,44 @@ test('a revoked account stays on its installation across reload and cannot write
   assert.equal(isCurrent(await target.fetch(`${BASE_PATH}/api/workspace`)), true)
   assert.equal(new URL(f.calls.at(-1)!.url).origin, restored.app.origin)
   assert.equal(f.calls.at(-1)!.headers.has('authorization'), false)
+})
+
+test('the installed browser transport selects public identities and signs out only the active remote', async () => {
+  const f = fixture()
+  await f.signIn('a')
+  await f.signIn('b')
+  const target = { location: f.directory.app, fetch: f.fetch, localStorage: f.storage, sessionStorage: f.sessionStorage } as unknown as Window
+  installWebServerTransport(target)
+  const transport = Reflect.get(target, Symbol.for('mikka.web.server-transport'))
+  assert.equal(transport.signInToServer, signInToServer)
+  assert.equal(transport.getSnapshot().account.user.id, 'b')
+  assert.equal(JSON.stringify([transport.getSnapshot(), transport.getServers()]).includes('t'.repeat(40)), false)
+  const changes: number[] = []
+  const unsubscribe = transport.subscribe(() => changes.push(transport.getSnapshot().version))
+  await transport.switchServer(null)
+  assert.equal(transport.getSnapshot().account, null)
+  await transport.switchServer('https://a.test/mikka', 'a')
+  assert.equal(transport.getSnapshot().account.user.id, 'a')
+  await transport.signOut()
+  assert.equal(f.calls.at(-1)!.url, 'https://a.test/mikka/api/web/revoke')
+  assert.equal(transport.getSnapshot().account, null)
+  assert.equal(changes.length, 3)
+  unsubscribe()
+
+  await transport.switchServer('https://b.test/mikka', 'b')
+  f.respond(() => new Response(null, { status: 401 }))
+  const expired = await target.fetch(`${BASE_PATH}/api/workspace`)
+  assert.equal(transport(expired), true)
+  assert.equal(transport.getSnapshot().expiredServer, 'https://b.test/mikka')
+  const before = f.calls.length
+  await transport.signOut()
+  assert.equal(f.calls.length, before, 'clearing an expired remote must not sign out site cookies')
+  assert.equal(transport.getSnapshot().expiredServer, null)
+  assert.equal(transport(expired), false)
+  assert.equal(changes.length, 3)
+  const added = await transport.addServer('https://c.test')
+  assert.equal(added.status, 'ok')
+  assert.equal(transport.getServers().length, 3)
+  await transport.disconnectServer(added.server.url)
+  assert.equal(transport.getServers().length, 2)
 })
