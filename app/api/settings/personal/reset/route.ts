@@ -4,7 +4,7 @@ import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeError } from '@/lib/primitive
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { settingsResponse } from '@/lib/settings/http'
 import { SETTINGS_REGISTRY, settingsResetInput, type SettingDefinition } from '@/lib/settings/registry'
-import { selectedWorkspaceId } from '@/lib/workspace-selection'
+import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 const PERSONAL_RESET_GROUPS = new Set(
   Object.values(SETTINGS_REGISTRY)
@@ -19,27 +19,13 @@ const personalResetBodySchema = settingsResetInput.refine(
 
 type PersonalResetBody = z.infer<typeof personalResetBodySchema>
 
-function extractWorkspaceId({ request }: { request: Request }): string | undefined {
-  const all = new URL(request.url).searchParams.getAll('workspaceId')
-  if (all.length !== 1) return undefined
-  return selectedWorkspaceId(all[0]) ?? undefined
-}
-
-function parseWorkspaceIdQuery(request: Request): { ok: true; workspaceId: string | undefined } | { ok: false } {
-  const all = new URL(request.url).searchParams.getAll('workspaceId')
-  if (all.length === 0) return { ok: true, workspaceId: undefined }
-  if (all.length > 1) return { ok: false }
-  const normalized = selectedWorkspaceId(all[0])
-  return normalized ? { ok: true, workspaceId: normalized } : { ok: false }
-}
-
 export const POST = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, PersonalResetBody, 'optional'>(
   {
     route: '/api/settings/personal/reset',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    workspaceId: extractWorkspaceId,
+    workspaceId: workspaceIdQuery,
     freshSession: true,
     write: true,
     idempotency: 'optional',
@@ -47,10 +33,10 @@ export const POST = defineRoute<'session', 'pat-scoped', Record<string, string>,
     bodySchema: personalResetBodySchema,
   },
   async ({ request, requestId, body }) => {
-    const query = parseWorkspaceIdQuery(request)
-    if (!query.ok) {
+    const workspaceId = workspaceIdQuery({ request })
+    if (workspaceId === null) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
-    return settingsResponse(() => resetPersonalSettings(body, query.workspaceId))
+    return settingsResponse(() => resetPersonalSettings(body, workspaceId))
   },
 )

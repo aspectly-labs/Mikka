@@ -1,4 +1,4 @@
-import { z } from 'zod'
+import type { z } from 'zod'
 import { freshSessionRoute } from '@/lib/fresh-session'
 import { pluginActor } from '@/lib/plugins/actor'
 import { createMcpSchema, deletePluginSchema, updateMcpSchema } from '@/lib/plugins/contracts'
@@ -6,17 +6,11 @@ import { pluginResponse } from '@/lib/plugins/http'
 import { personalPlugins } from '@/lib/plugins/runtime'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
-import { selectedWorkspaceId } from '@/lib/workspace-selection'
+import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 type CreateMcpBody = z.infer<typeof createMcpSchema>
 type UpdateMcpBody = z.infer<typeof updateMcpSchema>
 type DeleteMcpBody = z.infer<typeof deletePluginSchema>
-
-function extractWorkspaceId({ request }: { request: Request }): string | undefined {
-  const all = new URL(request.url).searchParams.getAll('workspaceId')
-  if (all.length !== 1) return undefined
-  return selectedWorkspaceId(all[0]) ?? undefined
-}
 
 export const GET = defineRoute<'session', 'pat-scoped'>(
   {
@@ -24,21 +18,17 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
-    workspaceId: extractWorkspaceId,
+    workspaceId: workspaceIdQuery,
     freshSession: true,
   },
   async ({ request, session, requestId }) => {
-    const all = new URL(request.url).searchParams.getAll('workspaceId')
-    let workspaceId: string | null = null
-    if (all.length > 0) {
-      if (all.length > 1 || !z.uuid().safeParse(all[0]).success) {
-        return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
-      }
-      workspaceId = all[0].toLowerCase()
+    const workspaceId = workspaceIdQuery({ request })
+    if (workspaceId === null) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
     return pluginResponse(async () => {
       const userId = await pluginActor(request, {}, session)
-      if (workspaceId !== null) {
+      if (workspaceId !== undefined) {
         return (await import('@/lib/plugins/runtime')).workspaceMcp.list(userId, workspaceId)
       }
       const servers = await personalPlugins.listMcp(userId)

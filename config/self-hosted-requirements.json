@@ -1,4 +1,11 @@
 {
+  "lib/workspace-selection.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Parses an optional workspace query locally. Bot instructions retain membership and token checks when a request selects a workspace.",
+    "test": "tests/instructions-extension.db.test.ts",
+    "suite": "test:project-resources-db"
+  },
   "drizzle/20261120052721_agent_profile_chromatic_colors.sql": {
     "mode": "built-in",
     "environment": [],
