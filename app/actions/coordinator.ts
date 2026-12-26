@@ -77,26 +77,6 @@ async function beginBotChatRead(ownerId: string, bot: { id: string; workspaceId:
   return { scope, revisions: await readRevisions([{ kind: 'bot_chat', id: bot.id }]) }
 }
 
-/** The person's chat with their Coordinator, or with one of their bots: every bot runs on the same harness. */
-export async function getCoordinatorChat(botId: string | null = null): Promise<CoordinatorChat> {
-  return withDatabaseOperation('/actions/coordinator/chat', () => readFullChat(botId))
-}
-
-async function readFullChat(botId: string | null): Promise<CoordinatorChat> {
-  const user = await getUser()
-  const userId = user.id
-  const bot = await ownBot(user, botId)
-  const enabled = await withReadOnlyPolicyObservation(() => coordinatorEnabled(user.id, bot.id))
-  // Before the chat: a push at this revision or below is already in what follows.
-  const begun = await beginBotChatRead(userId, bot)
-  const { chat, expiries, observedAt } = await chatStore.chatViewState(userId, 200, bot.id)
-  // The legacy/mobile full reader retains the same authorized bot tenant and
-  // deadline as incremental reads; web sidebars use chat summaries instead.
-  const live = await ownerListRead(userId, expiries, observedAt, begun)
-  // Without a Coordinator here nothing is coming, so do not show one working.
-  return { ...chat, botId: bot.id, enabled, working: enabled && chat.working, live }
-}
-
 const versionSchema = z.string().regex(/^[0-9a-f]{32}$/).optional()
 const continuationSchema = z.object({ after: z.number().int().min(0), cursor: z.number().int().min(0), prefix: z.string().regex(/^[0-9a-f]{32}$/), restoreToolMetadata: z.literal(true).optional(), sourceIds: z.array(z.uuid()).max(400).optional(), artifactIds: z.array(z.uuid()).max(400).optional() }).optional()
 
