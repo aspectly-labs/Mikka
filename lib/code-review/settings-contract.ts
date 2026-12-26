@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import type { ResolvedSetting } from '@mikka/protocol/settings'
 import { taskBranchPrefixSchema } from '@mikka/protocol/orchestrator'
 
 /** The prefix is a Git path, never a ref, command, template or replacement task identifier. */
@@ -24,12 +23,6 @@ export interface PullRequestDefaults {
   autoMerge: boolean
   draft: boolean
 }
-export interface ResolvedPullRequestDefaults {
-  titlePrefix: ResolvedSetting<string>
-  branchPrefix: ResolvedSetting<string>
-  autoMerge: ResolvedSetting<boolean>
-  draft: ResolvedSetting<boolean>
-}
 export interface CodeReviewConfiguration {
   /** Empty uses the actor's existing authorized model preference. */
   model: string
@@ -37,7 +30,7 @@ export interface CodeReviewConfiguration {
   ignoredPaths: string[]
   output: typeof REVIEW_OUTPUTS[number]
 }
-export interface ReviewRepository {
+interface ReviewRepository {
   repository: string
   enabled: boolean
   updatedAt: string

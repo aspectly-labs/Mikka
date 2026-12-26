@@ -5,7 +5,7 @@
  */
 export const ONBOARDING_STEPS = ['workspace', 'local-agents', 'model', 'recommended', 'invite', 'plan'] as const
 export type OnboardingStepId = (typeof ONBOARDING_STEPS)[number]
-export type OnboardingStepStatus = 'done' | 'skipped'
+type OnboardingStepStatus = 'done' | 'skipped'
 export type OnboardingProgress = { step: number; status: Record<number, OnboardingStepStatus> }
 export type OnboardingComputer = 'ask' | 'none'
 

@@ -1,5 +1,5 @@
 /** One spelling for the renderer window-kind flag, shared by the main writer and the preload reader. */
-export const WINDOW_KIND_ARGUMENT = '--mikka-window-kind='
+const WINDOW_KIND_ARGUMENT = '--mikka-window-kind='
 
 export type WindowKind = 'main' | 'child'
 

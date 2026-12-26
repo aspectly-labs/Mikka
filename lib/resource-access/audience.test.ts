@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { audienceChange, readableAccounts, rechain, type AccessLink } from './audience'
+import { audienceChange, rechain, type AccessLink } from './audience'
 
 // The readable-set rules of the confirmAccess handshake (ALE-26). Pure: no
 // database, no auth. The database wiring is exercised in resource-access.db.test.ts.
@@ -9,33 +9,34 @@ const OWNER = 'owner'
 const MEMBER = 'member'
 const GRANTEE = 'grantee'
 const MEMBERS = [OWNER, MEMBER]
+const readable = (chain: readonly AccessLink[], members: readonly string[]) => audienceChange([], chain, members).added
 
 const link = (over: Partial<AccessLink> = {}): AccessLink =>
   ({ kind: 'task', id: 'task', ownerId: OWNER, visibility: 'private', grants: [], ...over })
 
 test('a private chain reads for its owner and its grantees, never for other members', () => {
-  const privateChain = readableAccounts([link()], MEMBERS)
+  const privateChain = readable([link()], MEMBERS)
   assert.deepEqual([...privateChain].sort(), [OWNER])
-  const granted = readableAccounts([link({ grants: [GRANTEE] })], MEMBERS)
+  const granted = readable([link({ grants: [GRANTEE] })], MEMBERS)
   assert.deepEqual([...granted].sort(), [GRANTEE, OWNER].sort())
 })
 
 test('a shared chain reads for every member plus the accounts it names', () => {
-  assert.deepEqual([...readableAccounts([link({ visibility: 'shared' })], MEMBERS)].sort(), [...MEMBERS].sort())
-  assert.deepEqual([...readableAccounts([link({ visibility: 'shared', grants: [GRANTEE] })], MEMBERS)].sort(), [...MEMBERS, GRANTEE].sort())
+  assert.deepEqual([...readable([link({ visibility: 'shared' })], MEMBERS)].sort(), [...MEMBERS].sort())
+  assert.deepEqual([...readable([link({ visibility: 'shared', grants: [GRANTEE] })], MEMBERS)].sort(), [...MEMBERS, GRANTEE].sort())
 })
 
 test('a reader must satisfy every link, so a private ancestor narrows a shared child', () => {
   const chain = [link({ kind: 'task', visibility: 'shared' }), link({ kind: 'project', id: 'project', visibility: 'private' })]
   // The project admits only the owner; the shared task would have admitted the member.
-  assert.deepEqual([...readableAccounts(chain, MEMBERS)].sort(), [OWNER])
+  assert.deepEqual([...readable(chain, MEMBERS)].sort(), [OWNER])
   const grantedAncestor = [link({ kind: 'task', visibility: 'shared' }), link({ kind: 'project', id: 'project', grants: [MEMBER] })]
-  assert.deepEqual([...readableAccounts(grantedAncestor, MEMBERS)].sort(), [MEMBER, OWNER].sort())
+  assert.deepEqual([...readable(grantedAncestor, MEMBERS)].sort(), [MEMBER, OWNER].sort())
 })
 
 test('a quarantined link admits nobody, not even the owner', () => {
-  assert.deepEqual([...readableAccounts([link({ visibility: 'quarantined' })], MEMBERS)], [])
-  assert.deepEqual([...readableAccounts([link(), link({ kind: 'project', id: 'project', visibility: 'quarantined' })], MEMBERS)], [])
+  assert.deepEqual([...readable([link({ visibility: 'quarantined' })], MEMBERS)], [])
+  assert.deepEqual([...readable([link(), link({ kind: 'project', id: 'project', visibility: 'quarantined' })], MEMBERS)], [])
 })
 
 test('a different reader set is a change; an identical one is not', () => {

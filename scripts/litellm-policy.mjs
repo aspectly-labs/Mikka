@@ -21,10 +21,6 @@ const modelDomain = /(?:api\.openai\.com|api\.anthropic\.com|ai-gateway\.vercel\
 
 // The gateway passes provider catalogue and routing metadata to LiteLLM.
 const metadata = new Set(['lib/model-gateway/provider-config.ts'])
-const quotaEndpoints = new Map([
-  ['packages/daemon/src/quota/claude.ts', 'https://api.anthropic.com/api/oauth/usage'],
-  ['packages/daemon/src/quota/codex.ts', 'https://chatgpt.com/backend-api/wham/usage'],
-])
 const subscriptionEndpoints = new Map([
   ['CLAUDE_SUBSCRIPTION_ENDPOINT', 'https://api.anthropic.com/v1/messages'],
   ['CODEX_SUBSCRIPTION_ENDPOINT', 'https://chatgpt.com/backend-api/codex/responses'],
@@ -33,7 +29,6 @@ const subscriptionEndpoints = new Map([
 function isAllowedMetadata(file, node) {
   if (metadata.has(file)) return true
   if (!ts.isStringLiteralLike(node)) return false
-  if (quotaEndpoints.get(file) === node.text) return true
   const declaration = node.parent
   return file === 'lib/model-admission/contract.ts'
     && ts.isVariableDeclaration(declaration) && ts.isIdentifier(declaration.name)

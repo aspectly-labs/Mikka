@@ -54,6 +54,10 @@ export async function fundMachineChunk(chunk: MachineChunk, dependencies: Machin
   }
 }
 
+const loadBillingRuntime = () => Promise.all([
+  import('@/lib/db'), import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context'),
+])
+
 const runtime: MachineBillingDependencies = {
   async state(id, chunk) {
     const { pool } = await import('@/lib/db')
@@ -61,9 +65,7 @@ const runtime: MachineBillingDependencies = {
     return row?.state ?? null
   },
   async charge(chunk, id, cost) {
-    const [{ pool }, { hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
-      import('@/lib/db'), import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context'),
-    ])
+    const [{ pool }, { hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await loadBillingRuntime()
     const scope = await executionBillingScope(pool, chunk)
     if (!scope) throw new PaidResourceError('billing_authorization_revoked')
     const label = machineLedgerLabel(chunk)
@@ -77,9 +79,7 @@ const runtime: MachineBillingDependencies = {
 /** Five minutes on a verified E2B SKU. Its receipt namespace cannot consume
  * a Cloudflare reservation for the same machine or run. */
 async function fundE2BChunk(chunk: E2BMachineChunk): Promise<boolean> {
-  const [{ pool }, { hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
-    import('@/lib/db'), import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context'),
-  ])
+  const [{ pool }, { hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await loadBillingRuntime()
   if (!hostedUsage.metered) return false
   const id = machineChunkId(chunk)
   const cost = prepaidMachineMicroUsd(chunk.hourlyMicroUsd)

@@ -41,7 +41,7 @@ function failure(error: unknown): Response {
  * service identity, authorized only by that service's grants. A cookie never
  * authenticates `/api/v1`.
  */
-export async function interopApiPrincipal(request: Request, scope: ApiScope): Promise<InteropPrincipal | Response> {
+async function interopApiPrincipal(request: Request, scope: ApiScope): Promise<InteropPrincipal | Response> {
   const authorization = request.headers.get('authorization')
   if (/^Bearer\s+mksvc_/i.test(authorization ?? '')) {
     const { authenticateServiceCredential } = await import('@/lib/governance/service-credentials')

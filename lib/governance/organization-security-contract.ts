@@ -24,10 +24,3 @@ export type PersonalSecurityState = {
   }>
 }
 
-export type OrganizationInvitationInput = { emails: string[]; role?: 'admin' | 'member'; teamIds?: string[] }
-
-export type OrganizationDomainVerification = {
-  domain: { id: string; domain: string; verifiedAt: string | null; lastCheckedAt: string | null; verificationError: 'record_missing' | 'lookup_failed' | null }
-  dns: { type: 'TXT'; name: string; value: string }
-  verified: boolean
-}

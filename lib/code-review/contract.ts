@@ -6,7 +6,7 @@ import type { ReviewBatchReceipt, TaskReviewNativeChecksRef, TaskReviewNativeRef
 // the endpoints; the hooks in hooks/code-review/ and the slots read these types.
 
 /** A pull request's review state (R0, R8). `changes_requested` follows 发给 Agent (GitHub request-changes). */
-export type ReviewPullRequestState = 'open' | 'changes_requested' | 'approved' | 'merged' | 'closed'
+type ReviewPullRequestState = 'open' | 'changes_requested' | 'approved' | 'merged' | 'closed'
 
 /** Why the server refused an action (R11), and why a permission below is false. */
 export type ReviewDenialReason =
@@ -23,7 +23,7 @@ export type ReviewDenialReason =
 export const REVIEW_DENIAL_REASONS = ['not_owner_merge', 'not_owner_send', 'not_owner_terminal', 'github_permission', 'review_unavailable'] as const satisfies readonly ReviewDenialReason[]
 
 /** What this viewer may do on the review page; a teammate sees the actions disabled with the reason (R11). */
-export type ReviewPermissions = {
+type ReviewPermissions = {
   canMerge: boolean
   canSend: boolean
   canTerminal: boolean
@@ -68,7 +68,7 @@ export type ReviewSummary = {
  * Where the diff came from (R12): "machine workspace while running; after reclaim, latest checkpoint diff, then
  * PR diff. Always return actual source + time" — 「机器已回收，显示的是最后一次检查点 / PR 的改动」.
  */
-export type ReviewDiffSource = {
+type ReviewDiffSource = {
   kind: 'machine' | 'checkpoint' | 'commit' | 'pr'
   stale?: boolean
   /** ISO time of the source. */
@@ -165,7 +165,6 @@ export type ReviewResources = {
   live: { workspaceId: string }
 }
 
-
 /** A pending line comment, held on this device until 发给 Agent (编辑 / 删除 on hover). `id` is local. */
 export type ReviewComment = { id: string; path: string; line: number; side: ReviewCommentSide; body: string }
 
@@ -223,7 +222,7 @@ export type NativeMergeSubmission = NonNullable<ReviewSummary['nativeMergeTarget
 
 /** The existing durable Factory receipt, including outcomes that did not merge
  * this approval's HEAD. A successful HTTP transport alone is not completion. */
-export type NativeMergeReceipt = {
+type NativeMergeReceipt = {
   state: 'merged' | 'pending' | 'rejected' | 'merged_elsewhere'
   mergeId: string
   pullRef: TaskReviewPullRef

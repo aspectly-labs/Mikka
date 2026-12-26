@@ -26,10 +26,7 @@ export const THREAD_MACHINE_IDLE_MS = THREAD_LIFECYCLE_LIMITS.idleMs
 export const THREAD_MACHINE_RESTORE_MS = THREAD_LIFECYCLE_LIMITS.restoreMs
 
 export {
-  CLOSED_TASK_RETENTION_MS, THREAD_MACHINE_PROVIDER_MS,
-  THREAD_MACHINE_REFRESH_MS, THREAD_MACHINE_RETENTION_MS,
-  THREAD_MACHINE_STOP_GRACE_MS, threadMachineLifecycleDecision,
-  type ThreadLifecycleMetadata, type ThreadLifecycleRow,
+  CLOSED_TASK_RETENTION_MS, THREAD_MACHINE_RETENTION_MS, threadMachineLifecycleDecision, type ThreadLifecycleRow,
 } from './thread-lifecycle-decision'
 
 const CLAIM_MS = 60_000

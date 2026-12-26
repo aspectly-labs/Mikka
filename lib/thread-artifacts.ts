@@ -15,7 +15,7 @@ export type ThreadArtifactItem =
   | { group: 'captures'; id: string; kind: 'image' | 'video'; title: string | null; url: string; posterUrl: string | null; durationMs: number | null; contentType: string | null }
 
 /** The Factory task's admitted submissions, as its activity read carries them (lib/factory/activity.ts). */
-export type FactoryArtifactReceipt = { id: string; kind: string; runId: string; title?: string | null; artifactId?: string; version?: number
+type FactoryArtifactReceipt = { id: string; kind: string; runId: string; title?: string | null; artifactId?: string; version?: number
   url?: string; state?: string | null; posterUrl?: string | null; durationMs?: number | null; contentType?: string | null; captureId?: string }
 /** A run's own Artifact (listRunArtifacts) or submitted document (the run evidence route). */
 export type RunArtifactRef = { id: string; title: string; latestVersion?: number | null }

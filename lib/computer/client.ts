@@ -1,10 +1,9 @@
 import { z } from 'zod'
 import { botViewSchema, computerStateSchema, viewerGrantSchema } from '@mikka/protocol/computer'
-import { withBasePath } from '@/lib/base-path'
 import { computerRequest as call } from '@/lib/computer/request'
 import { ComputerRequestError } from './request-error'
-import { mockComputer, mockSetup } from './mock'
-import type { ComputerEvent, ComputerState, SetupStep, SetupStepState, ViewerGrant, ViewerMode } from './types'
+import { mockComputer } from './mock'
+import type { ComputerEvent, ComputerState, ViewerGrant, ViewerMode } from './types'
 import { getPublicComputerMock } from '@/lib/env/public'
 
 /** Explicit demo mode; real Bot IDs use the authenticated E2B routes by default. */
@@ -42,35 +41,4 @@ export const computerApi = {
 export function subscribeComputerEvents(listener: (event: ComputerEvent) => void, mocked = computerMock): () => void {
   if (mocked) return mockComputer.subscribe(listener)
   return () => {}
-}
-
-/** Runs the SSH install and reports each of 登录 → 检查主机 → 安装 Mikka → 启动服务 → 连接. */
-export async function setUpHost(input: { host: string; user: string; locale: string }, onStep: (step: SetupStep, state: SetupStepState, detail?: string) => void, signal: AbortSignal) {
-  if (computerMock) return mockSetup(onStep, signal)
-  const response = await fetch(withBasePath('/api/devices/ssh'), {
-    method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ host: input.host, user: input.user, name: '', locale: input.locale }), signal,
-  })
-  if (!response.ok || !response.body) throw new ComputerRequestError(response.status, null)
-  const reader = response.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split('\n')
-    buffer = lines.pop() ?? ''
-    for (const line of lines) {
-      if (!line.trim()) continue
-      let event: { step: SetupStep; state: SetupStepState; detail?: string }
-      try {
-        event = JSON.parse(line) as { step: SetupStep; state: SetupStepState; detail?: string }
-      } catch {
-        // boundary-fallback: skip malformed or non-JSON lines from streamed SSH setup output
-        continue
-      }
-      onStep(event.step, event.state, event.detail)
-    }
-  }
 }

@@ -7,7 +7,7 @@
 
 /** Limits for newly generated or manually entered titles (36 characters, as Codex's); CJK text keeps its own, shorter bound. */
 export const SHORT_TITLE_CJK_MAX = 12
-export const SHORT_TITLE_WORDS_MAX = 5
+const SHORT_TITLE_WORDS_MAX = 5
 export const SHORT_TITLE_CHARS_MAX = 36
 /** The whole prompt sent to the model is held to this many UTF-8 bytes, as Codex bounds its title prompt. */
 export const SHORT_TITLE_PROMPT_MAX_BYTES = 960

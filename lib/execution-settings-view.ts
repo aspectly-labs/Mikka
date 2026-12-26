@@ -30,7 +30,7 @@ export interface BotModelRow {
   provider: string
 }
 
-export interface BotModelOption { bindingId: string; modelId: string; key: string }
+interface BotModelOption { bindingId: string; modelId: string; key: string }
 export interface BotModelAccount { connectionId: string; provider: string; models: BotModelOption[] }
 
 const optionKey = (row: Pick<BotModelRow, 'connectionId' | 'modelId'>) => `${row.connectionId}\u0000${row.modelId}`

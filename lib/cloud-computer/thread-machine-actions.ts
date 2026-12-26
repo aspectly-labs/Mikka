@@ -23,16 +23,16 @@ import {
   type ThreadMachineActionResult, type ThreadMachineRecord,
 } from './machine-types'
 import {
+  COMPUTE_SECONDS_SQL,
   releaseOwnedCloudflareTaskMachine,
   RetainedTaskMachineUnavailable,
+  revokeDeviceTokens,
   sandboxGone,
-  threadDesktop,
+  THREAD_MACHINE_SQL,
   threadMachineProvider,
   type ThreadMachineFence,
-  type ThreadMachineSql,
-} from './thread-machine-shared'
+} from './thread-machines'
 import { releaseEndedThreadSnapshot } from './thread-machine-snapshots'
-import { parkThreadMachineImpl } from './thread-machine-park'
 
 /**
  * A queued run whose stop was requested while it has a machine binding (stopOwnedRun leaves
@@ -42,18 +42,18 @@ import { parkThreadMachineImpl } from './thread-machine-park'
  * still holds keeps workerLeaseUntil so that worker cleans up its own sandbox). Commits and
  * returns the sandbox to kill, if any.
  */
-export async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, queries: Pick<ThreadMachineSql, 'stopQueuedRun'>, confirmedKilledSandboxId?: string) {
+export async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, confirmedKilledSandboxId?: string) {
   const m = (await client.query('SELECT "sandboxId","deviceId","workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
   const pending = Boolean(m && !m.sandboxId && (m.workerLeaseId || m.workerLeaseUntil))
-  const stopped = await client.query(queries.stopQueuedRun, [runId, actor.userId])
+  const stopped = await client.query(THREAD_MACHINE_SQL.stopQueuedRun, [runId, actor.userId])
   if (stopped.rowCount) { await runListChanged(client, runId); await runChanged(client, runId) }
-  if (m) await client.query(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
+  if (m) await client.query(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),${COMPUTE_SECONDS_SQL},
     "workerLeaseId"=NULL,"workerLeaseUntil"=CASE WHEN $2 THEN COALESCE("workerLeaseUntil",now()) ELSE NULL END,
     "lifecycleAt"=CASE WHEN "sandboxId"=$3 OR ("sandboxId" IS NULL AND NOT $2) THEN NULL ELSE now() END,
     lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase',CASE WHEN "sandboxId"=$3 OR ("sandboxId" IS NULL AND NOT $2) THEN 'retired' ELSE 'retire_requested' END,'owner','run-recovery'),
     "sandboxId"=CASE WHEN "sandboxId"=$3 THEN NULL ELSE "sandboxId" END WHERE "runId"=$1`, [runId, pending, confirmedKilledSandboxId ?? null])
   if (m && (m.sandboxId || pending)) {
-    await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1', [m.deviceId])
+    await revokeDeviceTokens(client, m.deviceId)
     await client.query('UPDATE devices SET "removedAt"=COALESCE("removedAt",now()) WHERE id=$1 AND "ownerId"=$2 AND kind=\'cloud\'', [m.deviceId, actor.userId])
   }
   if (m?.sandboxId && m.sandboxId === confirmedKilledSandboxId) taskActivityChanged(client, runId)
@@ -71,7 +71,7 @@ type QueuedStopCandidateRun = {
 /** Shared by explicit Stop and a queued wake that observes Stop before any
  * provider work. A never-claimed continuation may still own its task's native
  * history, so checking only the current run's status is not enough to kill. */
-export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, run: QueuedStopCandidateRun, machine: ThreadMachineRecord | undefined, queries: Pick<ThreadMachineSql, 'nativeHistoryCheck'>) {
+export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, run: QueuedStopCandidateRun, machine: ThreadMachineRecord | undefined) {
   if (run.workspaceId !== actor.workspaceId || run.status !== 'queued' || !run.stopRequestedAt || run.startedAt != null || run.sessionId != null ||
     run.deviceTokenId != null || run.leaseExpiresAt != null || run.questionContinuation != null) return false
   const legacyMachine = machine?.issueId === null
@@ -90,7 +90,7 @@ export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: 
     [machine.deviceId, actor.userId, machine.repoId])
     if (!target.rowCount) return false
   }
-  const native = await client.query(queries.nativeHistoryCheck, [run.id, actor.userId, run.issueId, machine?.deviceId ?? null, legacyMachine])
+  const native = await client.query(THREAD_MACHINE_SQL.nativeHistoryCheck, [run.id, actor.userId, run.issueId, machine?.deviceId ?? null, legacyMachine])
   return native.rowCount === 0
 }
 
@@ -99,16 +99,15 @@ export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: 
  * continuity. Its frozen Profile and retry lineage are not proof of a claim.
  * Keep the original queued binding on an uncertain kill, so ordinary Stop can
  * retry; only a confirmed kill (including provider not-found) commits the end. */
-export async function acknowledgeQueuedThreadStopImpl(
+export async function acknowledgeQueuedThreadStop(
   pool: Pool,
   actor: Actor,
   runId: string,
-  queries: Pick<ThreadMachineSql, 'queuedStopCandidate' | 'lockQueuedStopRun' | 'nativeHistoryCheck' | 'stopQueuedRun'>,
   provider: Pick<typeof threadMachineProvider, 'kill' | 'prepareKill'> = threadMachineProvider,
 ): Promise<boolean> {
   // This read releases its pool client before credential preparation. It is
   // only a preflight: every authority/native check is repeated under locks.
-  const candidate = await pool.query(queries.queuedStopCandidate, [runId, actor.userId, actor.workspaceId])
+  const candidate = await pool.query(THREAD_MACHINE_SQL.queuedStopCandidate, [runId, actor.userId, actor.workspaceId])
   if (!candidate.rowCount) return false
   const sponsored = candidate.rows[0]?.snapshotId === hostedSnapshot
   const kill = sponsored ? undefined : provider.prepareKill ? await provider.prepareKill(actor.userId, candidate.rows[0].sandboxId) : (sandboxId: string) => provider.kill(sandboxId, actor.userId)
@@ -116,7 +115,7 @@ export async function acknowledgeQueuedThreadStopImpl(
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
-    const run = (await client.query(queries.lockQueuedStopRun, [runId, actor.userId, actor.workspaceId])).rows[0]
+    const run = (await client.query(THREAD_MACHINE_SQL.lockQueuedStopRun, [runId, actor.userId, actor.workspaceId])).rows[0]
     if (!run) { await client.query('ROLLBACK'); return false }
     const machine = (await client.query(`SELECT * FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
@@ -124,7 +123,7 @@ export async function acknowledgeQueuedThreadStopImpl(
     // An adopted machine may retain the same task's native history without
     // retryOf/continuesRunId. Protect actual history on this task/device; a
     // frozen Profile or lineage id without a claim is not such history.
-    if (!machine?.sandboxId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine, queries)) {
+    if (!machine?.sandboxId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine)) {
       await client.query('ROLLBACK'); return false
     }
     // The persisted stop blocks claims; these same run/machine locks fence
@@ -135,7 +134,7 @@ export async function acknowledgeQueuedThreadStopImpl(
       await settleE2BAwakeInterval(actor.userId, machine.sandboxId, undefined, client)
     }
     else { await client.query('ROLLBACK'); return false }
-    await endStopRequestedRun(client, actor, runId, queries, machine.sandboxId)
+    await endStopRequestedRun(client, actor, runId, machine.sandboxId)
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
   await afterRunEnded(actor.userId, runId)
   return true
@@ -144,7 +143,7 @@ export async function acknowledgeQueuedThreadStopImpl(
 /** An already admitted next run gets a short transfer window.
  * The daemon must have closed the native session first; a status string alone
  * never authorizes moving a still executing VM. */
-async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Actor, runId: string, nextRunId: string, queries: Pick<ThreadMachineSql, 'handoffPlacement'>): Promise<boolean> {
+async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Actor, runId: string, nextRunId: string): Promise<boolean> {
   const { rows: [run] } = await drizzle(client).execute<{ id: string; agentDefinition: typeof agentRuns.$inferSelect['agentDefinition'] }>(sql`
     SELECT r.id,r."agentDefinition" FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId"
       WHERE r.id=${runId} AND r."userId"=${actor.userId} AND r.status IN ('succeeded','failed','stopped','cancelled')
@@ -170,7 +169,7 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
     await (await import('../coding-workspace/review-sessions')).fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
     return false
   }
-  const { rows: [placement] } = await client.query(queries.handoffPlacement, [nextRunId, actor.userId, machine.repoId])
+  const { rows: [placement] } = await client.query(THREAD_MACHINE_SQL.handoffPlacement, [nextRunId, actor.userId, machine.repoId])
   const nextKind = placement?.targetRemote ? placement.harness === 'claude_code' ? 'claude' : placement.harness === 'codex' ? 'codex' : null : 'desktop'
   const targetCompute = admittedTaskCompute(placement?.agentDefinition)
   const sourceCompute = admittedTaskCompute(run.agentDefinition)
@@ -183,17 +182,17 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
   await client.query(`UPDATE thread_machines SET epoch=epoch+CASE WHEN lifecycle->>'handoffRunId'=$2 THEN 0 ELSE 1 END,
     lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')||jsonb_build_object('phase','handoff','owner','run-recovery','handoffRunId',$2::text,'handoffUntil',floor(extract(epoch FROM (clock_timestamp()+interval '45 seconds'))*1000)::bigint),
     "lifecycleAt"=now()+interval '45 seconds' WHERE "runId"=$1`, [runId, nextRunId])
-  await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1', [machine.deviceId])
+  await revokeDeviceTokens(client, machine.deviceId)
   await runChanged(client, runId)
   armDueTimerAfterCommit(client, 'run-recovery')
   return true
 }
 
-export async function retainThreadMachineForHandoffImpl(pool: Pool, actor: Actor, runId: string, nextRunId: string, queries: Pick<ThreadMachineSql, 'handoffPlacement'>, existing?: PoolClient): Promise<boolean> {
+export async function retainThreadMachineForHandoff(pool: Pool, actor: Actor, runId: string, nextRunId: string, existing?: PoolClient): Promise<boolean> {
   const client = existing ?? await connectForCommitEffects(pool)
   try {
     if (!existing) await client.query('BEGIN')
-    const retained = await retainThreadMachineForHandoffLocked(client, actor, runId, nextRunId, queries)
+    const retained = await retainThreadMachineForHandoffLocked(client, actor, runId, nextRunId)
     if (!existing) await client.query('COMMIT')
     return retained
   } catch (error) { if (!existing) await client.query('ROLLBACK'); throw error } finally { if (!existing) client.release() }
@@ -210,7 +209,6 @@ export async function adoptTaskMachine(
   runId: string,
   run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null },
   templateKind: CloudTemplateKind,
-  queries: Pick<ThreadMachineSql, 'adoptBusyCheck' | 'handoffPlacement' | 'unconfirmedNativeExitSql'>,
 ) {
   const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
   const db = drizzle(client)
@@ -224,7 +222,7 @@ export async function adoptTaskMachine(
       AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
       AND m.state='running' AND m."sandboxId" IS NOT NULL
     ORDER BY m."lastActiveAt" DESC LIMIT 1`)
-  if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId, queries)
+  if (running) await retainThreadMachineForHandoffLocked(client, actor, running.runId, runId)
   const { rows: [previous] } = await db.execute<{
     runId: string; state: 'paused' | 'running'; epoch: number; snapshotId: string; templateKind: string | null
     sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
@@ -240,17 +238,17 @@ export async function adoptTaskMachine(
       AND NOT (m.lifecycle ? 'portableWorkspaceRestorePending')
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=now()) AND m."sandboxId" IS NOT NULL AND m."deviceId" IS NOT NULL
       AND r.status IN ('succeeded','failed','stopped','cancelled')
-      AND NOT ${sql.raw(queries.unconfirmedNativeExitSql)}
+      AND NOT ${sql.raw(THREAD_MACHINE_SQL.unconfirmedNativeExitSql)}
       AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
       AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
     ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`)
   if (!previous) {
-    const busy = await client.query(queries.adoptBusyCheck, [actor.userId, actor.workspaceId, run.issueId, runId, run.repoPath, run.remoteUrl, templateKind])
+    const busy = await client.query(THREAD_MACHINE_SQL.adoptBusyCheck, [actor.userId, actor.workspaceId, run.issueId, runId, run.repoPath, run.remoteUrl, templateKind])
     if (busy.rowCount) throw new ComputerError(409, 'Task runtime maintenance in progress')
     return null
   }
   const { rows: [transfer] } = await client.query<{ transferredAt: string }>(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"sandboxId"=NULL,"lifecycleAt"=NULL,
-    "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
+    ${COMPUTE_SECONDS_SQL},
     lifecycle=lifecycle||jsonb_build_object('phase','transferred','transferredAt',GREATEST(clock_timestamp(),"runningSince"))
     WHERE "runId"=$1 RETURNING lifecycle->>'transferredAt' AS "transferredAt"`, [previous.runId])
   taskActivityChanged(client, previous.runId)
@@ -266,9 +264,7 @@ export async function adoptTaskMachine(
     RETURNING *`, [runId, actor.workspaceId, actor.userId, run.runtimeBotId, run.issueId, previous.snapshotId, randomUUID(), previous.sandboxId, previous.deviceId, previous.repoId, threadMachineTemplateKind(previous), previous.state, previous.epoch + 1, transfer.transferredAt, previous.filesystemSnapshotId, snapshot.operationId, snapshot.takenAt, snapshot.state])).rows[0]
 }
 
-type EndActionQueries = Pick<ThreadMachineSql, 'lockEndIssue' | 'lockEndRun' | 'endCheckpoint' | 'endStopRun'>
-
-export type EndThreadMachineCommit = {
+type EndThreadMachineCommit = {
   sandboxId: string | null
   filesystemSnapshotId: string | null
   epoch: number
@@ -289,14 +285,13 @@ export async function prepareEndThreadMachine(
   runId: string,
   machine: ThreadMachineRecord,
   expectedFence: ThreadMachineFence | undefined,
-  queries: EndActionQueries,
 ): Promise<{ early: ThreadMachineActionResult } | EndThreadMachineCommit> {
   // Task edits lock the task before their runs. Keep that order while
   // validating automatic retirement, so reopening cannot race a kill.
   const issue = expectedFence?.requireClosedTask && machine.issueId
-    ? (await client.query(queries.lockEndIssue, [machine.issueId])).rows[0]
+    ? (await client.query(THREAD_MACHINE_SQL.lockEndIssue, [machine.issueId])).rows[0]
     : undefined
-  const lockedRun = (await client.query(queries.lockEndRun, [runId, actor.userId])).rows[0]
+  const lockedRun = (await client.query(THREAD_MACHINE_SQL.lockEndRun, [runId, actor.userId])).rows[0]
   const locked = (await client.query<ThreadMachineRecord>('SELECT "sandboxId","deviceId","operationId","snapshotId","workerLeaseId","workerLeaseUntil",epoch,state,"filesystemSnapshotId" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
   if (!locked) throw new ComputerError(404, 'Thread unavailable')
   if (expectedFence && (locked.epoch !== expectedFence.epoch || locked.sandboxId !== expectedFence.sandboxId)) {
@@ -307,7 +302,7 @@ export async function prepareEndThreadMachine(
   }
   if (expectedFence?.requireArchived) {
     const proof = lockedRun?.report?.safePoint
-    const checkpoint = (await client.query(queries.endCheckpoint, [runId, actor.userId])).rows[0]
+    const checkpoint = (await client.query(THREAD_MACHINE_SQL.endCheckpoint, [runId, actor.userId])).rows[0]
     const checkpointAt = typeof proof?.checkpointTakenAt === 'string' ? new Date(proof.checkpointTakenAt).getTime() : NaN
     const observedAt = typeof proof?.observedAt === 'string' ? new Date(proof.observedAt).getTime() : NaN
     if (!isTerminalRunStatus(lockedRun?.status) || proof?.session !== 'exited' || proof.checkpoint !== 'ready' ||
@@ -317,17 +312,17 @@ export async function prepareEndThreadMachine(
     }
   }
   const creationPending = !locked.sandboxId && Boolean(locked.workerLeaseId || locked.workerLeaseUntil)
-  const stopped = await client.query(queries.endStopRun, [runId, actor.userId])
+  const stopped = await client.query(THREAD_MACHINE_SQL.endStopRun, [runId, actor.userId])
   if (stopped.rowCount) { await runListChanged(client, runId); await runChanged(client, runId) }
-  await client.query(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),"computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),
-    "runningSince"=NULL,"workerLeaseId"=NULL,"workerLeaseUntil"=CASE WHEN $2 THEN COALESCE("workerLeaseUntil",now()) ELSE NULL END,
+  await client.query(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),${COMPUTE_SECONDS_SQL},
+    "workerLeaseId"=NULL,"workerLeaseUntil"=CASE WHEN $2 THEN COALESCE("workerLeaseUntil",now()) ELSE NULL END,
     "lifecycleAt"=CASE WHEN "sandboxId" IS NOT NULL OR $2 THEN now()+interval '30 seconds' ELSE NULL END,
     lifecycle=lifecycle||jsonb_build_object('phase','retire_requested','owner','run-recovery') WHERE "runId"=$1`, [runId, creationPending])
   // An adopted old row has given up its sandbox; its historical device ID
   // belongs to the new stage now. Only the machine still owning a sandbox
   // (or an in-flight creation) can revoke/retire that device.
   if (locked.sandboxId || creationPending) {
-    await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1', [locked.deviceId])
+    await revokeDeviceTokens(client, locked.deviceId)
     await client.query('UPDATE devices SET "removedAt"=COALESCE("removedAt",now()) WHERE id=$1 AND "ownerId"=$2 AND kind=\'cloud\'', [locked.deviceId, actor.userId])
   }
   armDueTimerAfterCommit(client, 'run-recovery')
@@ -374,22 +369,4 @@ export async function finalizeEndedThreadMachine(
     armDueTimerSoon('run-recovery')
     throw error
   }
-}
-
-export async function threadMachineActionImpl(
-  pool: Pool,
-  actor: Actor,
-  runId: string,
-  action: 'pause' | 'resume' | 'refresh_runtime',
-  queries: Pick<ThreadMachineSql, 'lockParkRun' | 'activeReviewHold'>,
-  ensureFn: (pool: Pool, actor: Actor, runId: string, provider?: typeof threadMachineProvider, desktop?: typeof threadDesktop, refreshRuntime?: boolean) => Promise<ThreadMachineActionResult>,
-  expectedFence?: ThreadMachineFence,
-): Promise<ThreadMachineActionResult> {
-  const machine = await readOwnedThreadMachine(pool, actor, runId, false)
-  if (action === 'refresh_runtime') return ensureFn(pool, actor, runId, threadMachineProvider, threadDesktop, true)
-  if (action === 'resume') return ensureFn(pool, actor, runId)
-  if (!machine.sandboxId) throw new ComputerError(409, 'Thread machine has not started')
-  await parkThreadMachineImpl(pool, actor, runId, queries, undefined, undefined, undefined, { ...expectedFence,
-    epoch: expectedFence?.epoch ?? machine.epoch, sandboxId: expectedFence?.sandboxId ?? machine.sandboxId, revokeReview: true })
-  return { runId, state: 'paused' }
 }

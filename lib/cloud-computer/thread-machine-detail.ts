@@ -55,27 +55,32 @@ export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: s
   let metrics: { timestamp: string; cpuUsedPct: number; cpuCount: number; memUsed: number; memTotal: number; diskUsed: number; diskTotal: number } | null = null
   // A Cloudflare-sponsored machine never takes the owner's E2B key: its
   // provider reads are skipped rather than refused (devin-review).
-  if (machine.sandboxId && machine.snapshotId !== hostedSnapshot && state !== 'ended' && state !== 'error') {
-    try {
-      const apiKey = (await e2bResourceAccount(actor.userId, 'sandbox', machine.sandboxId)).apiKey
-      const info = await withE2BErrors(actor.userId, false, () => Sandbox.getInfo(machine.sandboxId!, { apiKey, requestTimeoutMs: 10_000, signal }))
-      sandbox = { state: info.state, startedAt: info.startedAt?.toISOString() ?? null, endAt: info.endAt?.toISOString() ?? null,
-        cpuCount: info.cpuCount ?? null, memoryMB: info.memoryMB ?? null, templateId: info.templateId ?? null }
-    } catch (error) {
-      if (!(error instanceof SandboxNotFoundError || error instanceof E2BKeyError)) throw error
+  const ignoreMissingE2B = async <T>(work: () => Promise<T>): Promise<T | null> => {
+    try { return await work() }
+    catch (error) {
+      if (error instanceof SandboxNotFoundError || error instanceof E2BKeyError) return null
+      throw error
     }
-    try {
+  }
+  if (machine.sandboxId && machine.snapshotId !== hostedSnapshot && state !== 'ended' && state !== 'error') {
+    const sandboxId = machine.sandboxId
+    const info = await ignoreMissingE2B(async () => {
+      const apiKey = (await e2bResourceAccount(actor.userId, 'sandbox', sandboxId)).apiKey
+      return withE2BErrors(actor.userId, false, () => Sandbox.getInfo(sandboxId, { apiKey, requestTimeoutMs: 10_000, signal }))
+    })
+    if (info) sandbox = {
+      state: info.state, startedAt: info.startedAt?.toISOString() ?? null, endAt: info.endAt?.toISOString() ?? null,
+      cpuCount: info.cpuCount ?? null, memoryMB: info.memoryMB ?? null, templateId: info.templateId ?? null,
+    }
+    const latest = await ignoreMissingE2B(async () => {
       const end = new Date()
       const start = runningSession?.startedAt ? new Date(runningSession.startedAt) : new Date(end.getTime() - 5 * 60_000)
-      const samples = await readComputerMetrics(actor.userId, machine.sandboxId, start, end, signal)
-      const latest = samples.at(-1)
-      if (latest?.timestamp) metrics = {
-        timestamp: new Date(latest.timestamp).toISOString(), cpuUsedPct: latest.cpuUsedPct,
-        cpuCount: latest.cpuCount, memUsed: latest.memUsed, memTotal: latest.memTotal,
-        diskUsed: latest.diskUsed, diskTotal: latest.diskTotal,
-      }
-    } catch (error) {
-      if (!(error instanceof SandboxNotFoundError || error instanceof E2BKeyError)) throw error
+      return (await readComputerMetrics(actor.userId, sandboxId, start, end, signal)).at(-1) ?? null
+    })
+    if (latest?.timestamp) metrics = {
+      timestamp: new Date(latest.timestamp).toISOString(), cpuUsedPct: latest.cpuUsedPct,
+      cpuCount: latest.cpuCount, memUsed: latest.memUsed, memTotal: latest.memTotal,
+      diskUsed: latest.diskUsed, diskTotal: latest.diskTotal,
     }
   }
 

@@ -191,8 +191,6 @@ export function safeReturnPath(value: unknown): string | null {
   return `${url.pathname}${url.search}`
 }
 
-
-
 /** Connect and reconnect both go to Composio's hosted connect page, over HTTPS. */
 export function composioConnectRedirect(value: unknown): URL | null {
   if (typeof value !== 'string') return null
@@ -204,8 +202,7 @@ export function composioConnectRedirect(value: unknown): URL | null {
   }
 }
 
-
-export const accountAliasSchema = z.string().trim().min(1).max(60)
+const accountAliasSchema = z.string().trim().min(1).max(60)
 
 export const accountUpdateSchema = z.union([
   z.object({ accountId: z.string().trim().min(1).max(255), enabled: z.boolean() }).strict(),

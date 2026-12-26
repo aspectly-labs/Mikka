@@ -2,6 +2,7 @@ import { readDefaultBot } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { DEFAULT_BOT_SHAPE } from '../bot-shapes'
 
 type Actor = { userId: string; workspaceId: string }
@@ -61,8 +62,8 @@ export async function ensureBotCloudRuntime(pool: Pool, actor: Actor, botId: str
   let runtime = await findRuntime(pool, actor, botId, target.harness)
   if (!runtime) {
     try { await provisioner.provision(pool, actor, botId) }
-    catch {
-      // boundary-fallback: bot runtime admission or provisioner failure returns null so callers surface unavailable runtime
+    catch (error) {
+      console.warn('[auto-runtime] bot runtime provision failed', { causes: causeFields(error) })
       return null
     }
     runtime = await findRuntime(pool, actor, botId, target.harness)

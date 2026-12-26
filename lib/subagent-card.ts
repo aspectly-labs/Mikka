@@ -8,7 +8,7 @@ import { modelDisplayName } from './model-display-name'
  */
 
 /** The card's status labels (运行中 / 等你 / 完成 / 失败 / 排队), the same mapping as the ProfileMark states of section 21. */
-export const SUBAGENT_STATUSES = RUN_MARK_STATUSES
+const SUBAGENT_STATUSES = RUN_MARK_STATUSES
 export type SubagentStatus = RunMarkStatus
 export { runMarkStatusOf as subagentStatusOf, profileMarkStateOfStatus as subagentMarkState }
 

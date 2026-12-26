@@ -9,20 +9,20 @@ import { matchesQuery } from '@/lib/site-search'
  * Only the dimensions our rows actually carry are offered (see `sidebarOptions`):
  * a Bot row has 未读 / 有线程在等你 / 正在工作, a group chat has 未读 alone.
  */
-export const SIDEBAR_DENSITIES = ['detailed', 'compact'] as const
+const SIDEBAR_DENSITIES = ['detailed', 'compact'] as const
 /** Capy's two densities: 详细 is two lines and a 32px picture, 紧凑 one line and a 20px one. */
 export type SidebarDensity = (typeof SIDEBAR_DENSITIES)[number]
 
 /** The list's own order is pinned first, then newest activity (bot-list.tsx); the other two sort it. */
-export const SIDEBAR_SORTS = ['pinned', 'recent', 'name'] as const
+const SIDEBAR_SORTS = ['pinned', 'recent', 'name'] as const
 export type SidebarSort = (typeof SIDEBAR_SORTS)[number]
 
 /** Split the list into the rows that have this and the rest, headed 「未读」 / 「其他」. */
-export const SIDEBAR_GROUPS = ['none', 'unread', 'waiting', 'working'] as const
+const SIDEBAR_GROUPS = ['none', 'unread', 'waiting', 'working'] as const
 export type SidebarGroupBy = (typeof SIDEBAR_GROUPS)[number]
 
 /** Keep only the rows that match; every filter that is on must match. */
-export const SIDEBAR_FILTERS = ['unread', 'waiting', 'working'] as const
+const SIDEBAR_FILTERS = ['unread', 'waiting', 'working'] as const
 export type SidebarFilter = (typeof SIDEBAR_FILTERS)[number]
 
 /** A Bot's section lists Bots (and the Coordinator); the other section lists group chats. */

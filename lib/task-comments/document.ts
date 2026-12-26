@@ -11,7 +11,7 @@ import { isDeletedMessage, TASK_FILE_NODE, type TaskCommentAttachment } from './
 // a tombstone, and a thread is hidden once no live message is left in it.
 
 /** Origin of the server's discussion edits; the editor's undo skips it. */
-export const TASK_COMMENT_ORIGIN = 'task-comment'
+const TASK_COMMENT_ORIGIN = 'task-comment'
 
 export type LocatedMessage = { thread: Y.Map<unknown>; messages: Y.Array<ThreadMessage>; index: number; message: ThreadMessage }
 

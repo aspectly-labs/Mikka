@@ -49,12 +49,12 @@ export function portableEnvironmentDefinition(configuration: EnvironmentConfigur
 
 /** 'personal' (「仅我」): visible to and usable by its owner only. 'workspace': shared with every member. */
 export const ENVIRONMENT_SCOPES = ['personal', 'workspace'] as const
-export const environmentScope = z.enum(ENVIRONMENT_SCOPES)
+const environmentScope = z.enum(ENVIRONMENT_SCOPES)
 export type EnvironmentScope = z.infer<typeof environmentScope>
 /** 'start': cloned when the machine starts (configuration.repositoryKeys). 'demand': cloned when a run first needs it. */
 export const ENVIRONMENT_REPOSITORY_CLONES = ['start', 'demand'] as const
-export type EnvironmentRepositoryClone = (typeof ENVIRONMENT_REPOSITORY_CLONES)[number]
-export const environmentRepository = z.object({
+type EnvironmentRepositoryClone = (typeof ENVIRONMENT_REPOSITORY_CLONES)[number]
+const environmentRepository = z.object({
   key: projectRepositoryKey,
   clone: z.enum(ENVIRONMENT_REPOSITORY_CLONES).default('start'),
   /** The branch runs check out when they name none; null is the repository's default branch. */
@@ -67,7 +67,7 @@ export const environmentRepositories = z.array(environmentRepository).max(100)
   .refine(rows => new Set(rows.map(row => row.key)).size === rows.length)
   .refine(rows => rows.filter(row => row.primary).length <= 1)
 export const ENVIRONMENT_INSTRUCTIONS_MAX = 2000
-export const environmentInstructionsSchema = z.string()
+const environmentInstructionsSchema = z.string()
   .transform(text => text.trim())
   .refine(text => [...text].length <= ENVIRONMENT_INSTRUCTIONS_MAX, { message: 'personalInstructionsTooLong' })
 

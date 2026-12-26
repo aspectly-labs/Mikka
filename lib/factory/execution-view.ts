@@ -26,13 +26,13 @@ const text = (value: string | null, limit = 200) => value == null ? null : maskF
 const githubPullRequest = (value: unknown): string | null => typeof value === 'string'
   && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(value) ? value : null
 
-export interface FactoryExecutionArtifact {
+interface FactoryExecutionArtifact {
   /** The evidence artifact reference or the published pull request URL. */
   ref: string
   kind: 'log' | 'report' | 'screenshot' | 'video' | 'request' | 'pull_request'
 }
 
-export interface FactoryStageExecution {
+interface FactoryStageExecution {
   /** FactoryTaskId / AttemptId / Stage / StageStatus: the Factory's own
    * identity and lifecycle, unchanged from the existing state machine. */
   taskId: string

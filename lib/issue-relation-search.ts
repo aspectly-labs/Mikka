@@ -2,7 +2,7 @@ import type { RelationKind, SearchResultItem } from '@/lib/issue-search'
 
 /** Client side of GET /api/issues/search for the relation pickers (contract in lib/issue-search.ts). */
 export const RELATION_SEARCH_DEBOUNCE_MS = 200
-export const RELATION_SEARCH_LIMIT = 50
+const RELATION_SEARCH_LIMIT = 50
 const SERVER_NUMBER = /^(?:(?:ORV|MIK)-)?[1-9]\d{0,8}$/i
 const PREFIXED_NUMBER = /^[a-z][a-z0-9_]{0,63}-[1-9]\d{0,15}$/i
 const HASH_NUMBER = /^#([1-9]\d{0,8})$/

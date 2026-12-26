@@ -1,8 +1,11 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import {
-  DRIVE_MAX_ENTRIES, driveScopeProblem, isVolumeId, manifestCanonicalText,
-  type DriveManifestEntry, type DriveScope,
+  driveScopeProblem,
+  isVolumeId,
+  manifestCanonicalText,
+  type DriveManifestEntry,
+  type DriveScope,
 } from './contract'
 import { createUlidFactory } from './ulid'
 import type { DriveVolumeLocation } from './location'
@@ -59,14 +62,14 @@ function volumeNameProblem(name: unknown): boolean {
 }
 
 /** The empty tree's version id and digest, so a new volume has a real head. */
-export function emptyVolumeHead(sha256: (text: string) => string): { digest: string } {
+function emptyVolumeHead(sha256: (text: string) => string): { digest: string } {
   return { digest: digestOf([], sha256) }
 }
 
 const nextVolumeId = createUlidFactory()
 const nextVersionId = createUlidFactory()
-export const newDriveVolumeId = () => `vol_${nextVolumeId()}`
-export const newDriveVersionId = () => `vver_${nextVersionId()}`
+const newDriveVolumeId = () => `vol_${nextVolumeId()}`
+const newDriveVersionId = () => `vver_${nextVersionId()}`
 
 /**
  * Creates a volume with its first, empty version.
@@ -241,4 +244,3 @@ async function withDriveArchive<T>(
   } finally { client.release() }
 }
 
-export { DRIVE_MAX_ENTRIES }

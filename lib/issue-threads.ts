@@ -82,7 +82,7 @@ export interface IssueThread {
   continuation: { id: string; status: string; pauseReason?: ThreadRunAttempt['pauseReason']; outcome?: string | null; stopping: boolean } | null
 }
 
-export interface IssueThreadAttempt {
+interface IssueThreadAttempt {
   pauseReason?: ThreadRunAttempt['pauseReason']
   /** The Factory stage this run works on, shown where the conversation reaches it (2026-11-04-2200). */
   stage?: ThreadRunAttempt['stage']

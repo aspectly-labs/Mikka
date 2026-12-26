@@ -43,8 +43,8 @@ export function codexPlanQuestion(params: unknown, threadId: string, turnId: str
   return result.success ? result.data : null
 }
 
-export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access"
-export type AskForApproval = "untrusted" | "on-request" | "never"
+type SandboxMode = "read-only" | "workspace-write" | "danger-full-access"
+type AskForApproval = "untrusted" | "on-request" | "never"
 
 /** Experimental official app-server host-managed auth. Private runner RPC only. */
 export interface ChatGPTAuthTokens {
@@ -59,7 +59,7 @@ export type UserInput = {
   text_elements: unknown[]
 }
 
-export interface ThreadStartParams {
+interface ThreadStartParams {
   /** Experimental host tools (app-server `dynamicTools`). */
   dynamicTools?: { type: 'function'; name: string; description: string; inputSchema: Record<string, unknown> }[]
   cwd?: string | null
@@ -95,55 +95,23 @@ export interface TurnStartParams {
   }
 }
 
-export interface TurnSteerParams {
-  threadId: string
-  input: UserInput[]
-  expectedTurnId: string
-}
+type TurnStatus = "completed" | "interrupted" | "failed" | "inProgress"
 
-export interface TurnInterruptParams {
-  threadId: string
-  turnId: string
-}
-
-export type TurnStatus = "completed" | "interrupted" | "failed" | "inProgress"
-
-export interface Turn {
+interface Turn {
   id: string
   status: TurnStatus
   error: TurnError | null
 }
 
 /** `codexErrorInfo` tells a usage limit or HTTP failure apart (e.g. "usageLimitExceeded"). */
-export interface TurnError { message: string; codexErrorInfo?: unknown }
+interface TurnError { message: string; codexErrorInfo?: unknown }
 
-export type PatchChangeKind =
+type PatchChangeKind =
   | { type: "add" }
   | { type: "delete" }
   | { type: "update"; move_path: string | null }
 
-export interface ThreadCompactStartParams {
-  threadId: string
-}
-
-export type ReviewTarget =
-  | { type: "uncommittedChanges" }
-  | { type: "baseBranch"; branch: string }
-  | { type: "commit"; sha: string; title?: string | null }
-  | { type: "custom"; instructions: string }
-
-export interface ReviewStartParams {
-  threadId: string
-  target: ReviewTarget
-  delivery?: "inline" | "detached"
-}
-
-export interface SkillsListParams {
-  cwds?: string[]
-  forceReload?: boolean
-}
-
-export interface SkillsListEntry {
+interface SkillsListEntry {
   name: string
   description?: string
   shortDescription?: string | null

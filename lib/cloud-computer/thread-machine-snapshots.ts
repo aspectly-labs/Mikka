@@ -11,15 +11,26 @@ import { threadLifecycleProvider, threadSnapshotName, threadSnapshotsEnabled } f
 import type { Actor } from './subagents'
 import { isE2bSnapshotUnusable, type ThreadMachineRecord } from './machine-types'
 import {
+  COMPUTE_SECONDS_SQL,
   isUnclaimedQueuedRun,
+  THREAD_MACHINE_SQL,
   threadMachineArchiveProvider,
   type threadMachineProvider,
-  type ThreadMachineSql,
-} from './thread-machine-shared'
+} from './thread-machines'
 
-export type ThreadSnapshotRow = {
+type ThreadSnapshotRow = {
   sandboxId: string; epoch: number; issueId: string | null
   snapshotState: string; snapshotOperationId: string | null; filesystemSnapshotId: string | null
+}
+
+async function tryDeleteSnapshot(ownerId: string, snapshotId: string): Promise<boolean> {
+  try {
+    await threadLifecycleProvider.deleteSnapshot(snapshotId, ownerId)
+    return true
+  } catch {
+    // boundary-fallback: E2B deleteSnapshot failure keeps DB reference so account cleanup can retry snapshot deletion
+    return false
+  }
 }
 
 /**
@@ -29,8 +40,7 @@ export type ThreadSnapshotRow = {
  */
 export async function replaceGoneSandbox(query: Pick<Pool, 'query'>, runId: string, template: string, leaseId?: string) {
   const replaced = (await query.query<ThreadMachineRecord>(`UPDATE thread_machines SET "sandboxId"=NULL,"operationId"=$2,"snapshotId"=$4,"templateKind"=$5,state='starting',"restoreStartedAt"=NULL,
-      "environmentSnapshotId"=NULL,
-      "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL
+      "environmentSnapshotId"=NULL,${COMPUTE_SECONDS_SQL}
     WHERE "runId"=$1 AND state<>'ended' AND ($3::uuid IS NULL OR "workerLeaseId"=$3) RETURNING *`, [runId, randomUUID(), leaseId ?? null, template, cloudTemplateOrigin(template)?.kind ?? null])).rows[0]
   if (replaced) taskActivityChanged(query, runId)
   return replaced
@@ -45,12 +55,9 @@ async function releaseSupersededThreadSnapshots(client: Pick<PoolClient, 'query'
     WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "issueId"=$3 AND "runId"<>$4
       AND "filesystemSnapshotId" IS NOT NULL AND "filesystemSnapshotId"<>$5`, [actor.userId, actor.workspaceId, issueId, runId, keepSnapshotId])).rows
   for (const row of rows) {
-    try {
-      await threadLifecycleProvider.deleteSnapshot(row.filesystemSnapshotId, actor.userId)
+    if (await tryDeleteSnapshot(actor.userId, row.filesystemSnapshotId)) {
       await client.query(`UPDATE thread_machines SET "filesystemSnapshotId"=NULL,"snapshotOperationId"=NULL,"snapshotTakenAt"=NULL,"snapshotState"='none'
         WHERE "runId"=$1 AND "filesystemSnapshotId"=$2`, [row.runId, row.filesystemSnapshotId])
-    } catch {
-      // boundary-fallback: E2B deleteSnapshot failure keeps DB reference so account cleanup can retry superseded snapshot
     }
   }
 }
@@ -95,13 +102,7 @@ export async function releaseEndedThreadSnapshot(pool: Pool, actor: Actor, runId
   const shared = await pool.query(`SELECT 1 FROM thread_machines
     WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "filesystemSnapshotId"=$3 AND "runId"<>$4 LIMIT 1`,
   [actor.userId, actor.workspaceId, snapshotId, runId])
-  if (!shared.rowCount) {
-    try { await threadLifecycleProvider.deleteSnapshot(snapshotId, actor.userId) }
-    catch {
-      // boundary-fallback: E2B deleteSnapshot failure preserves DB reference so account cleanup can retry retired snapshot
-      return
-    }
-  }
+  if (!shared.rowCount && !await tryDeleteSnapshot(actor.userId, snapshotId)) return
   await pool.query(`UPDATE thread_machines SET "filesystemSnapshotId"=NULL,"snapshotOperationId"=NULL,"snapshotTakenAt"=NULL,"snapshotState"='none'
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "filesystemSnapshotId"=$4`,
   [runId, actor.userId, actor.workspaceId, snapshotId])
@@ -153,10 +154,7 @@ export async function takeThreadSnapshot(client: PoolClient, actor: Actor, runId
     if (updated.rowCount) {
       // A stale image from before a restore is replaced by this newer one.
       if (staleSnapshotId && staleSnapshotId !== created.snapshotId) {
-        try { await threadLifecycleProvider.deleteSnapshot(staleSnapshotId, actor.userId) }
-        catch {
-          // boundary-fallback: E2B deleteSnapshot failure on superseded pre-restore snapshot cannot block pause; account cleanup retries
-        }
+        await tryDeleteSnapshot(actor.userId, staleSnapshotId)
       }
       await releaseSupersededThreadSnapshots(client, actor, machine.issueId, runId, created.snapshotId)
     }
@@ -173,12 +171,9 @@ async function releaseUnusableSnapshot(pool: Pool, actor: Actor, runId: string, 
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND epoch=$4 AND "operationId"=$5 AND state='restore'
     RETURNING "filesystemSnapshotId"`, [runId, actor.userId, actor.workspaceId, epoch, operationId])).rows[0]
   if (!row?.filesystemSnapshotId) return
-  try {
-    await threadLifecycleProvider.deleteSnapshot(row.filesystemSnapshotId, actor.userId)
+  if (await tryDeleteSnapshot(actor.userId, row.filesystemSnapshotId)) {
     await pool.query(`UPDATE thread_machines SET "filesystemSnapshotId"=NULL,"snapshotOperationId"=NULL,"snapshotTakenAt"=NULL
       WHERE "runId"=$1 AND "filesystemSnapshotId"=$2`, [runId, row.filesystemSnapshotId])
-  } catch {
-    // boundary-fallback: E2B deleteSnapshot failure keeps DB reference so account cleanup retries unusable snapshot
   }
 }
 
@@ -186,7 +181,7 @@ async function releaseUnusableSnapshot(pool: Pool, actor: Actor, runId: string, 
  * owner, workspace, repository and template kind, and a queued unstopped run.
  * Returns null when any guard no longer holds; the caller may then fall back
  * to the official template. A snapshot never crosses tasks. */
-export async function restoreThreadMachineFromSnapshotImpl(
+export async function restoreThreadMachineFromSnapshot(
   pool: Pool,
   actor: Actor,
   runId: string,
@@ -194,13 +189,12 @@ export async function restoreThreadMachineFromSnapshotImpl(
   expected: { sandboxId: string | null; kind?: string | null },
   template: string,
   provider: Pick<typeof threadMachineProvider, 'create'>,
-  queries: Pick<ThreadMachineSql, 'restoreRun'>,
 ) {
   const client = await connectForCommitEffects(pool)
   let transition: (ThreadMachineRecord & { filesystemSnapshotId: string }) | undefined
   try {
     await client.query('BEGIN')
-    const run = (await client.query(queries.restoreRun, [runId, actor.userId, actor.workspaceId])).rows[0]
+    const run = (await client.query(THREAD_MACHINE_SQL.restoreRun, [runId, actor.userId, actor.workspaceId])).rows[0]
     const machine = (await client.query<ThreadMachineRecord>('SELECT * FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
     const machineRepo = machine?.repoId
       ? (await client.query<{ repoPath: string; remoteUrl: string | null }>('SELECT "repoPath","remoteUrl" FROM device_repos WHERE id=$1 AND "userId"=$2', [machine.repoId, actor.userId])).rows[0]
@@ -214,8 +208,7 @@ export async function restoreThreadMachineFromSnapshotImpl(
       machineRepo.repoPath === run.repoPath && machineRepo.remoteUrl === run.remoteUrl)
     if (!eligible) { await client.query('COMMIT'); return null }
     transition = (await client.query<ThreadMachineRecord & { filesystemSnapshotId: string }>(`UPDATE thread_machines SET state='restore',epoch=epoch+1,"sandboxId"=NULL,"operationId"=$4,
-        "workerLeaseId"=$5,"workerLeaseUntil"=now()+interval '15 minutes',"restoreStartedAt"=now(),"lifecycleAt"=now()+interval '2 minutes',
-        "computeSeconds"="computeSeconds"+COALESCE(GREATEST(0,EXTRACT(EPOCH FROM (clock_timestamp()-"runningSince")))::bigint,0),"runningSince"=NULL,
+        "workerLeaseId"=$5,"workerLeaseUntil"=now()+interval '15 minutes',"restoreStartedAt"=now(),"lifecycleAt"=now()+interval '2 minutes',${COMPUTE_SECONDS_SQL},
         lifecycle=(lifecycle-'pausedAt')||jsonb_build_object('phase','restore_requested','owner','run-recovery','failures',0)
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "workerLeaseId"=$5 AND state<>'ended'
         AND "sandboxId" IS NOT DISTINCT FROM $6::text AND "snapshotState"='ready' AND "filesystemSnapshotId"=$7

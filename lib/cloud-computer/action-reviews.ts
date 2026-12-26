@@ -10,6 +10,7 @@ import { wakeTokens, wakeWorkflowSoon } from '@/lib/workflow-wake'
 import { browserMutationSchema, observationMetadata, type BrowserMutation, type VisualObservation, type BrowserEffect } from './visual-contract'
 import { maskFor } from '@/lib/secrets/runtime'
 import type { judgeVisualBrowserAction } from './visual-model'
+import { rollbackAfterError } from './machine-types'
 export type { BrowserMutation } from './visual-contract'
 type Judgment=Awaited<ReturnType<typeof judgeVisualBrowserAction>>
 const SCRUB=`input=(input-'mutation')||'{"mutationScrubbed":true}'::jsonb`
@@ -85,22 +86,23 @@ async function execute(pool:Pool,actor:Actor,input:BrowserActionInput):Promise<{
       await client.query('COMMIT')
       return {data:{subagentId:input.subagentId,accepted:true}}
     } catch(error) {
-      // boundary-fallback: preserve primary execution error if ROLLBACK fails on broken connection
-      await client.query('ROLLBACK').catch(()=>undefined)
+      await rollbackAfterError(client)
       throw error
     } finally {client.release()}
   } catch(error) {
     const message=error instanceof Error?error.message:''
     const stale=message==='observation_stale' || message==='browserActionExpired'
     if(bound) {
-      const store=new SubagentStore(pool)
       if(stale) await pool.query(`UPDATE bot_subagents SET "activeActionId"=NULL,status='running',needs=NULL,step='Page or authorization changed; observing again' WHERE id=$1 AND "ownerId"=$2 AND "activeActionId"=$3 AND status IN ('running','needs_you')`,[input.subagentId,actor.userId,input.actionId])
       else if(invoking) {
-        // boundary-fallback: best-effort transition to needs_you while returning browserActionOutcomeUnknown
-        const current=await store.get(actor,input.botId,input.subagentId).catch(()=>null)
-        if(current?.activeActionId===input.actionId) {
+        const store=new SubagentStore(pool)
+        try {
+          const current=await store.get(actor,input.botId,input.subagentId)
+          if(current.activeActionId===input.actionId) {
+            await store.update(actor,input.botId,input.subagentId,'needs_you','Action outcome unknown; do not repeat blindly')
+          }
+        } catch {
           // boundary-fallback: subagent may already be deleted or transitioned while reporting unknown browser action outcome
-          await store.update(actor,input.botId,input.subagentId,'needs_you','Action outcome unknown; do not repeat blindly').catch(()=>undefined)
         }
       }
     }

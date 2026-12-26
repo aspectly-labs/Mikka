@@ -1054,11 +1054,6 @@
       "93aa2c63e34691dea46dd424": 1
     }
   },
-  "lib/coordinator/telegram-replies.ts": {
-    "fingerprints": {
-      "a4c459a2dad3dc4726486045": 1
-    }
-  },
   "lib/coordinator/tool-detail.ts": {
     "fingerprints": {
       "02e3fe5aad80ca85ace4db35": 1
@@ -1072,12 +1067,6 @@
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1
-    }
-  },
-  "lib/credentials/observed-cdp-db.fixture.mjs": {
-    "fingerprints": {
-      "3cca0743bad56154d33cbc11": 1,
-      "a756f61160b2218f17cd01f6": 1
     }
   },
   "lib/credentials/route.ts": {
@@ -1590,13 +1579,6 @@
       "533096d545da19023b01953e": 1,
       "bb4a44a9d5b349ac243e6863": 1,
       "c2fde4e3116012349a8f7d67": 1
-    }
-  },
-  "lib/factory/monitor-lifecycle.ts": {
-    "fingerprints": {
-      "79a9cc1cab32c1b4d7ef09b3": 1,
-      "aefd3fc98cb8ed73a4679cd2": 1,
-      "c1a03e1b306b6db9934c15d4": 1
     }
   },
   "lib/factory/monitor-probe.ts": {
@@ -2145,52 +2127,6 @@
       "8bd25cca5d9575d7e47cd290": 1,
       "c7ab234c51e6fd8461c02e38": 2,
       "e7071293f0e12b3abbb8292b": 1
-    }
-  },
-  "lib/project-map/read-http.ts": {
-    "fingerprints": {
-      "0f50505ce224077f07404b3e": 1,
-      "e01ead48b5fc9fd5824decb7": 1
-    }
-  },
-  "lib/project-map/read-sql.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "05ff8d192df1fe92c4ae24b0": 1,
-      "675ac1caf6d76f50009a1425": 1,
-      "8d73d0520c6c28e7de6dd2e8": 1,
-      "b2ec09e3517a906883207176": 1
-    }
-  },
-  "lib/project-map/read-store.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 2,
-      "0f50505ce224077f07404b3e": 2
-    }
-  },
-  "lib/project-map/read-transport.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
-    }
-  },
-  "lib/project-map/response-contracts.ts": {
-    "fingerprints": {
-      "0f50505ce224077f07404b3e": 1
-    }
-  },
-  "lib/project-map/source-read.ts": {
-    "fingerprints": {
-      "0c3e4b9f7f6744609e4a0b47": 1,
-      "75e91efe4ea96ed9a17bfd8c": 1,
-      "7dbac205ffc683261d88163a": 1,
-      "8db2c3ff4427f21718ba495c": 1
-    }
-  },
-  "lib/project-map/source-scope.ts": {
-    "fingerprints": {
-      "487eadbd5b19252fec1d7e2d": 1,
-      "8d8fe7d175ee3131b037e5eb": 1,
-      "bc44250f0c677694613f8788": 1
     }
   },
   "lib/project-map/sources.ts": {

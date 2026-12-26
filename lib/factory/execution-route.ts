@@ -31,19 +31,19 @@ export type ExecutionPlace = 'cloud' | 'device'
  * task machine, the local daemon's native CLI, or the Eve Software Factory
  * adapter for a third-party provider.
  */
-export type ExecutorKind = 'cf_task_machine' | 'local_daemon' | 'eve_factory'
+type ExecutorKind = 'cf_task_machine' | 'local_daemon' | 'eve_factory'
 
 /** Native harnesses a person can select for a task run (lib/task-create-command.ts). */
-export const ROUTE_HARNESSES = ['claude_code', 'codex'] as const
-export type RouteHarness = (typeof ROUTE_HARNESSES)[number]
+const ROUTE_HARNESSES = ['claude_code', 'codex'] as const
+type RouteHarness = (typeof ROUTE_HARNESSES)[number]
 
 /**
  * Harnesses that predate the #3081 contract and still execute on the person's
  * own daemon. They resolve so existing tasks stay valid, but they are not
  * declared routes and are never admitted on cloud.
  */
-export const LEGACY_DEVICE_HARNESSES = ['cursor', 'mock'] as const
-export type LegacyDeviceHarness = (typeof LEGACY_DEVICE_HARNESSES)[number]
+const LEGACY_DEVICE_HARNESSES = ['cursor', 'mock'] as const
+type LegacyDeviceHarness = (typeof LEGACY_DEVICE_HARNESSES)[number]
 export type ExecutionRouteHarness = RouteHarness | LegacyDeviceHarness
 
 export interface ExecutionRoute {
@@ -85,7 +85,7 @@ export const EXECUTION_ROUTES = [
 
 /** A provider id a person or host adapter may select on the Eve factory
  * route: the model provider name, never a credential value. */
-export const routeProviderSchema = z.string().trim().min(1).max(128)
+const routeProviderSchema = z.string().trim().min(1).max(128)
   .regex(/^[a-z0-9][a-z0-9_.:/-]*$/i)
 
 /** An explicit selection a host adapter can ask the resolver to admit. */
@@ -96,7 +96,6 @@ export const executionRouteSelectionSchema = z.strictObject({
 }).refine(value => Boolean(value.harness) !== Boolean(value.provider), {
   message: 'exactly one of harness or provider',
 })
-export type ExecutionRouteSelection = z.infer<typeof executionRouteSelectionSchema>
 
 /** The frozen receipt shape persisted on `factory_attempts.output.executionRoute`. */
 export const executionRouteSchema = z.strictObject({

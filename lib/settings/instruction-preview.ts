@@ -15,16 +15,16 @@ import { loadWorkspaceContext } from '@/lib/workspace-access'
 
 type AuthenticatedReader = Parameters<typeof loadWorkspaceContext>[1] & Parameters<typeof withTaskWorkspace>[0]
 
-export const instructionPreviewInputSchema = z.object({
+const instructionPreviewInputSchema = z.object({
   workspaceId: z.uuid().optional(),
   environmentId: z.uuid().optional(),
   botId: z.uuid().optional(),
 }).strict()
 
 export type InstructionPreviewInput = z.input<typeof instructionPreviewInputSchema>
-export type InstructionPreviewLevel = 'workspace' | 'environment' | 'bot' | 'personal' | 'memory'
+type InstructionPreviewLevel = 'workspace' | 'environment' | 'bot' | 'personal' | 'memory'
 
-export interface InstructionPreviewLayer {
+interface InstructionPreviewLayer {
   level: InstructionPreviewLevel
   source: InstructionPreviewLevel
   sourceId: string | null

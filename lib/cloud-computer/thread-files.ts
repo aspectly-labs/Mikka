@@ -10,10 +10,10 @@ import { Sandbox } from 'e2b'
 import { connectComputer, computerGone } from '@/lib/computer/e2b-provider'
 import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
 
-export type ThreadFileStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed'
+type ThreadFileStatus = 'modified' | 'added' | 'deleted' | 'untracked' | 'renamed'
 
 /** One file the thread's run touched (#2940 Files tab「This thread」). */
-export type ThreadTouchedFile = { path: string; status: ThreadFileStatus; committed: boolean }
+type ThreadTouchedFile = { path: string; status: ThreadFileStatus; committed: boolean }
 
 function porcelainStatus(code: string): ThreadFileStatus {
   if (code.includes('R')) return 'renamed'
@@ -26,7 +26,7 @@ function porcelainStatus(code: string): ThreadFileStatus {
 /** Parses raw `git status --porcelain=v1 -z` output. With `-z` a rename or
  * copy emits the from-path as the record after the status line, so no ` -> `
  * separator or quoting ever appears in real filenames. */
-export function parsePorcelain(output: string): ThreadTouchedFile[] {
+function parsePorcelain(output: string): ThreadTouchedFile[] {
   const files: ThreadTouchedFile[] = []
   const records = output.split('\0')
   for (let index = 0; index < records.length; index += 1) {
@@ -43,7 +43,7 @@ export function parsePorcelain(output: string): ThreadTouchedFile[] {
 /** The thread's touched files: a live `git status` of the running machine's
  * worktree when one is attached, the frozen `report.filesChanged` otherwise.
  * Never fabricates — an unavailable live read degrades to the report. */
-export async function readThreadTouchedFiles(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, signal: AbortSignal) {
+async function readThreadTouchedFiles(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, signal: AbortSignal) {
   if (!z.uuid().safeParse(runId).success) throw new ComputerError(404, 'Thread unavailable')
   const run = (await pool.query<{ worktreePath: string | null; filesChanged: unknown }>(
     `SELECT r."worktreePath",r.report->'filesChanged' AS "filesChanged" FROM agent_runs r

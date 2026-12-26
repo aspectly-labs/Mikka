@@ -2,7 +2,7 @@ import type { FactoryStage } from './contract';
 import { maskFactoryNote } from './note-mask';
 import { publicFactoryStage, type FactoryPublicStage } from './public-flow';
 
-export type FactoryAttemptRole = 'plan' | 'implement' | 'review' | 'fix' | null;
+type FactoryAttemptRole = 'plan' | 'implement' | 'review' | 'fix' | null;
 
 /** Narrow columns from an already-authorized task, not the attempt's full output. */
 export interface FactoryAttemptViewSource {

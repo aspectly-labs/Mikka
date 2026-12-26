@@ -19,7 +19,7 @@ type Membership = Pick<WorkspaceTransaction, 'select'>
 /** The create window's properties beyond title, text, status and priority. */
 export type CreateProperties = Pick<CreateOnlyCommand, 'assignee' | 'dueDate' | 'labels' | 'labelIds' | 'access'>
 
-export function hasCreateProperties(properties: CreateProperties) {
+function hasCreateProperties(properties: CreateProperties) {
   return Boolean(properties.assignee || properties.dueDate || properties.labels?.length || properties.labelIds?.length || properties.access?.kind === 'members')
 }
 
@@ -77,7 +77,7 @@ async function resolveAssignee(tx: Transaction, membership: Membership, userId: 
  * actions as an explicit grant, as the owner's sharing dialog writes them (lib/resource-access/store.ts). Runs on a
  * task whose policy this transaction just registered, so there is no earlier audience to confirm against.
  */
-export async function setTaskVisibility(tx: Pick<Transaction, 'execute'>, membership: Membership, input: { taskId: string; workspaceId: string; ownerId: string; access: CreateAccess }) {
+async function setTaskVisibility(tx: Pick<Transaction, 'execute'>, membership: Membership, input: { taskId: string; workspaceId: string; ownerId: string; access: CreateAccess }) {
   if (input.access.kind !== 'members') return
   const subjects = [...new Set(input.access.memberIds)].filter(id => id !== input.ownerId)
   const active = subjects.length ? await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)

@@ -13,7 +13,6 @@ import {
 } from "../coordinator/decision";
 import type { FactoryBinding } from "./contract";
 import { factoryCheckRecoverySchema } from "./check-recovery-schema";
-export { factoryCheckRecoverySchema } from "./check-recovery-schema";
 import { factoryEventId } from "./event-id";
 import { factoryBinding } from "./dispatch";
 import { redactFactoryCheckText } from "./checks";
@@ -25,7 +24,6 @@ import {
 } from "./check-recovery-evidence";
 import type { createFactoryStore, FactorySnapshot, FactoryTask } from "./store";
 
-export const FACTORY_CHECK_RECOVERY_CONTRACT_VERSION = 2 as const;
 export type FactoryCheckRecoveryInput = z.infer<
   typeof factoryCheckRecoverySchema
 >;
@@ -36,7 +34,7 @@ type FactoryCheckRecoveryPending = {
 };
 export type FactoryCheckRecoveryResult =
   FactorySnapshot | FactoryCheckRecoveryPending;
-export interface FactoryRecoveryImage {
+interface FactoryRecoveryImage {
   image: DecisionImage;
   artifact: string;
   runId: string;
@@ -438,4 +436,3 @@ export function createFactoryCheckRecovery(
     );
   };
 }
-export { FACTORY_CHECK_RECOVERY_INSTRUCTIONS } from './instructions'

@@ -2,15 +2,10 @@
 
 ## codeburn
 
-The subscription-quota readers under `packages/daemon/src/quota/`
-(`claude.ts`, `codex.ts`, `cursor.ts`, and `files.ts`) are adapted from
+The error-redaction helper in `packages/daemon/src/quota/poller.ts` (and
+bundled `@mikka/protocol/quota-decode`) is adapted from
 [codeburn](https://github.com/getagentseal/codeburn), Copyright (c) 2026
 AgentSeal, licensed under the MIT License below.
-
-The port is read-only. codeburn can refresh a Codex token and write
-`~/.codex/auth.json`; Mikka's quota reader does not. See the
-[Codex quota reader](src/quota/codex.ts) and its
-[read-only contract tests](src/quota/quota.test.ts).
 
 ```
 MIT License

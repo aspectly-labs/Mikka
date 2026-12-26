@@ -58,7 +58,7 @@ import { skillDescription } from './skill-metadata'
 export const COORDINATOR_SKILL_BUDGET_CHARS = 40_000
 
 /** One skill's place in the Coordinator's prompt budget. */
-export interface CoordinatorSkillEntry {
+interface CoordinatorSkillEntry {
   /** Position in the person's skill list, which is the order the prompt uses. */
   index: number
   id: string

@@ -11,7 +11,7 @@ import { WorkspaceError, type WorkspaceTransaction } from '@/lib/workspace-acces
 
 type Reader = Parameters<typeof withTaskWorkspace>[0]
 
-export const saveBotInstructionsInput = z.object({
+const saveBotInstructionsInput = z.object({
   botId: z.uuid(),
   workspaceId: z.uuid().optional(),
   instructions: botInstructionsSchema,

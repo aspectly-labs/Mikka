@@ -66,7 +66,7 @@ async function consentedAccount(database: DBTransactionAdapter, providerId: stri
 }
 
 /** The callback only sees cryptographically verified issuer/subject, never email-derived identity. */
-export async function resolveEnterpriseIdentity(input: SSOUserResolutionInput, { database }: SSOUserResolutionContext) {
+async function resolveEnterpriseIdentity(input: SSOUserResolutionInput, { database }: SSOUserResolutionContext) {
   const request = context.getStore()
   if (!request) return { action: 'reject' as const, code: 'ENTERPRISE_AUTH_CONTEXT_REQUIRED' }
   const provider = await database.findOne<Provider>({ model: 'ssoProvider', where: [{ field: 'providerId', value: input.providerId }] })
@@ -192,7 +192,7 @@ async function finishEnterpriseAuthentication(ctx: EnterpriseAuthenticationConte
   }
 }
 
-export const configAAD = (field: 'oidcConfig' | 'samlConfig') => `mikka:enterprise-sso:${field}:v1`
+const configAAD = (field: 'oidcConfig' | 'samlConfig') => `mikka:enterprise-sso:${field}:v1`
 export function encryptSsoConfig(value: unknown, field: 'oidcConfig' | 'samlConfig') {
   return JSON.stringify(sealSecret(typeof value === 'string' ? value : JSON.stringify(value), configAAD(field)))
 }

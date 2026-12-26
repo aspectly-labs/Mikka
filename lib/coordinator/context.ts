@@ -15,9 +15,8 @@ import { messageDisplay, type MessageDisplay } from './message-display'
 import { sanitizeStandingInstructions } from './prompt-parts'
 
 export { eventPrompt } from './event-prompt'
-export { QUOTE_KEYS, QUOTE_PREVIEW_CHARS, QUOTE_SPACE, quoteText, quotePreview, toolQuoteText, toolQuote } from './tool-quote'
+export { QUOTE_KEYS, QUOTE_PREVIEW_CHARS, QUOTE_SPACE, quoteText } from './tool-quote'
 export {
-  STANDING_INSTRUCTIONS_MAX,
   cachedContextLines,
   instructionsWithBot,
   instructionsWithEnvironment,
@@ -132,7 +131,7 @@ export function instructionsWithWorkspace(instructions: string, workspace: strin
 /** `quote`: what the call was asked to do in words (a dispatch's note), whole up to QUOTE_PREVIEW_CHARS, sent apart from `input` so a cut preview never loses it. */
 export interface ChatTool { call: string; name: string; state: 'running' | 'done' | 'error'; input?: string; output?: string; quote?: string; at?: number; target?: string; displayName?: string; errorCode?: string; errorDetail?: string }
 /** `reasoningAt`: the stored rows whose reasoning is readable text, fetched only when the person opens it (chat-projection.ts keeps its length). */
-export interface ChatActivity { tools: ChatTool[]; thought: boolean; reasoningAt?: number[] }
+interface ChatActivity { tools: ChatTool[]; thought: boolean; reasoningAt?: number[] }
 
 function withPreview<K extends 'input' | 'output'>(key: K, text: string | undefined): Partial<Record<K, string>> {
   return text ? { [key]: text } as Record<K, string> : {}

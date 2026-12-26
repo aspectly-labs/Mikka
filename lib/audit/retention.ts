@@ -47,7 +47,7 @@ export async function configureAuditRetention(actorId: string, workspaceId: stri
  * longer wins. A legal hold still holds. A NULL retention period counts as
  * none chosen. A workspace that is not deleted is unaffected.
  */
-export const DELETED_WORKSPACE_RETENTION_DAYS = 90
+const DELETED_WORKSPACE_RETENTION_DAYS = 90
 
 /** Explicitly configured event expiry, and a deleted workspace's expiry. Active export receipts and a legal hold block deletion. */
 export async function applyAuditRetention(workspaceId: string, now = new Date(), database = auditDatabases()) {
@@ -98,7 +98,7 @@ async function expireDeletedWorkspace(app: PoolClient, ws: PoolClient, workspace
 }
 
 /** Workspaces applied per sweep; the due timer and the next reconcile take the rest. */
-export const AUDIT_RETENTION_SWEEP_LIMIT = 100
+const AUDIT_RETENTION_SWEEP_LIMIT = 100
 
 /**
  * Applies retention to the workspaces it is due for now (AUDIT_RETENTION_DUE_SQL, the same

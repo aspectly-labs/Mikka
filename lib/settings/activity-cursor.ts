@@ -6,7 +6,7 @@ import { z } from 'zod'
  * microseconds since the epoch, Postgres's own precision, so ties and
  * sub-millisecond neighbours are never skipped or repeated.
  */
-export const ACTIVITY_FILTERS = ['all', 'accounts', 'reminders'] as const
+const ACTIVITY_FILTERS = ['all', 'accounts', 'reminders'] as const
 export type ActivityFilter = (typeof ACTIVITY_FILTERS)[number]
 export const ACTIVITY_PAGE_DEFAULT = 30
 export const ACTIVITY_PAGE_MAX = 100

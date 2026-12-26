@@ -36,7 +36,7 @@ export function toolAction(name: string): ToolAction {
   return 'other'
 }
 
-export function isSideEffect(action: ToolAction): boolean {
+function isSideEffect(action: ToolAction): boolean {
   return SIDE_EFFECTS.has(action)
 }
 

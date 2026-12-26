@@ -12,7 +12,7 @@ type Row = {
   id: string; ownerId: string; name: string; slug: string; source: string; sourceKind: string; sourceRevision: string
   enabled: boolean; body: string; sha256: string; shareId: string | null
 }
-export type WorkspaceSkillView = {
+type WorkspaceSkillView = {
   id: string; name: string; description: string; slug: string; source: string; sourceKind: string; sourceRevision: string
   enabled: boolean; ownerId: string; ownerName: string | null; mine: boolean; shared: boolean
 }

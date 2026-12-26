@@ -55,7 +55,7 @@ export function driveBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
  * of the same bytes re-puts it, and `if-none-match` makes that a 412 rather than
  * an overwrite), while a row without an object would be a dangling entry.
  */
-export async function storeDriveBlob(ownerId: string, bytes: Uint8Array<ArrayBuffer>, shared?: SharedStorage, signal?: AbortSignal): Promise<StoredDriveBlob> {
+async function storeDriveBlob(ownerId: string, bytes: Uint8Array<ArrayBuffer>, shared?: SharedStorage, signal?: AbortSignal): Promise<StoredDriveBlob> {
   const sha256 = driveSha256(bytes), sizeBytes = bytes.byteLength
   if (sizeBytes > DRIVE_MAX_FILE_BYTES) throw new Error('driveBlobTooLarge')
   // The storage mode is process-wide configuration, so this is one decision, not one per byte.

@@ -81,7 +81,7 @@ export const profileMarkStateRequiresText = (state: ProfileMarkState): boolean =
 export const DEFAULT_PROFILE_MARK: ProfileMarkValue = { icon: 'square', color: 'blue' }
 
 export const profileGlyphSchema = z.enum(PROFILE_GLYPHS)
-export const profileColorSchema = z.enum(PROFILE_COLORS)
+const profileColorSchema = z.enum(PROFILE_COLORS)
 /** What a save may send: a closed id, or null to fall back to the derived default. */
 export const profileMarkInputSchema = z.strictObject({ icon: profileGlyphSchema.nullable().optional(), color: profileColorSchema.nullable().optional() })
 export type ProfileMarkInput = z.infer<typeof profileMarkInputSchema>

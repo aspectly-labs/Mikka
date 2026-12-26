@@ -6,7 +6,7 @@ import { GitHubAccessError } from './user-access-error'
  * status. Nothing here comes from a GitHub response body, a token or a header.
  */
 export const RUN_GITHUB_ERROR_CODES = ['githubNotConnected', 'githubReconnectRequired', 'runGitHubUnavailable'] as const
-export type RunGitHubErrorCode = typeof RUN_GITHUB_ERROR_CODES[number]
+type RunGitHubErrorCode = typeof RUN_GITHUB_ERROR_CODES[number]
 export type RunGitHubFailure = { code: RunGitHubErrorCode; status: number; retryable: boolean }
 
 export function classifyRunGitHubFailure(error: unknown): RunGitHubFailure {

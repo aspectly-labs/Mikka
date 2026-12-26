@@ -378,9 +378,9 @@ dbTest('durable attempts advance past one inbox batch and persist only a matchin
   })
 })
 
-dbTest('Telegram source receipts survive failed turns and reject stale or revoked delivery', async t => {
-  const [{ createRequestDatabaseScope, db, pool }, schema, store, { recordCoordinatorEvent }, { userMessageEvent }, { createTelegramReplies }, { sql, eq }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-event-store'), import('../coordinator-events'), import('./telegram-replies'), import('drizzle-orm'),
+dbTest('Telegram source receipts survive failed turns', async t => {
+  const [{ createRequestDatabaseScope, db }, schema, store, { recordCoordinatorEvent }, { userMessageEvent }, { sql }] = await Promise.all([
+    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-event-store'), import('../coordinator-events'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const userId = `test-telegram-recovery-${randomUUID()}`
@@ -400,119 +400,7 @@ dbTest('Telegram source receipts survive failed turns and reject stale or revoke
     await recordCoordinatorEvent(db, userMessageEvent(userId, 'Synthetic later web message', { botId: coordinator }))
     const resumed = await store.takeInbox(userId, 'resumed-turn', coordinator)
     assert.deepEqual(resumed.telegramTargets, first.telegramTargets, 'the consumed first message retains its destination')
-    // The Coordinator is an ordinary bot row now, so its reply checks the person's membership of its workspace like any bot's.
-    let workspaceReads = 0
-    const replies = createTelegramReplies(pool, { connect: async () => { workspaceReads++; return pool.connect() } })
-    const target = resumed.telegramTargets[0]
-    let sends = 0
-    const send = async () => { sends++ }
-    await assert.rejects(replies.send(userId + '-foreign', coordinator, 'resumed-turn', target, send), /telegramReplySourceUnavailable/)
-    await assert.rejects(replies.send(userId, coordinator, 'failed-turn', target, send), /telegramReplySourceUnavailable/)
-    await assert.rejects(replies.send(userId, coordinator, 'resumed-turn', { ...target, threadId: 'telegram:forged' }, send), /telegramReplySourceUnavailable/)
-    assert.equal(sends, 0)
-    await replies.send(userId, coordinator, 'resumed-turn', target, send)
-    assert.equal(sends, 1)
-    assert.ok(workspaceReads > 0, 'the reply reads the Coordinator workspace membership')
-    await db.update(schema.telegramLinks).set({ telegramUserId: telegramUserId + '-relinked' }).where(eq(schema.telegramLinks.userId, userId))
-    await assert.rejects(replies.send(userId, coordinator, 'resumed-turn', target, send), /telegramReplySourceUnavailable/)
-    assert.equal(sends, 1, 'link revocation is checked for every chunk')
-    await db.update(schema.telegramLinks).set({ telegramUserId }).where(eq(schema.telegramLinks.userId, userId))
-    await recordCoordinatorEvent(db, userMessageEvent(userId, 'Synthetic later Telegram message', { botId: coordinator, telegram: { threadId, telegramUserId, messageId: 2 } }))
-    await replies.acknowledge(userId, coordinator, 'resumed-turn', target)
-    await assert.rejects(replies.send(userId, coordinator, 'resumed-turn', target, send), /telegramReplySourceUnavailable/)
     await store.releaseLease(userId, 'resumed-turn', coordinator)
-    const later = await store.takeInbox(userId, 'later-turn', coordinator)
-    assert.equal(later.telegramTargets.length, 1)
-    assert.equal(later.telegramTargets[0].sourceEventIds.length, 1)
-    assert.notEqual(later.telegramTargets[0].sourceEventIds[0], target.sourceEventIds[0], 'an old ACK cannot clear a later source event')
-    await store.releaseLease(userId, 'later-turn', coordinator)
-    await assert.rejects(replies.send(userId, coordinator, 'later-turn', later.telegramTargets[0], send), /telegramReplySourceUnavailable/)
-    assert.equal(sends, 1)
-  })
-})
-
-dbTest('a workspace Telegram reply reads authorization once without cross-database locks', async t => {
-  const [{ createRequestDatabaseScope, db, pool }, schema, store, { recordCoordinatorEvent }, { userMessageEvent }, { createTelegramReplies }, { sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-event-store'), import('../coordinator-events'), import('./telegram-replies'), import('drizzle-orm'),
-  ])
-  const scope = createRequestDatabaseScope(databaseUrl!)
-  const userId = `test-telegram-lock-order-${randomUUID()}`
-  const workspaceId = randomUUID(), botId = randomUUID(), issueId = randomUUID(), peerId = `telegram-peer-${randomUUID()}`
-  const telegramUserId = `synthetic-${randomUUID()}`
-  const threadId = `telegram:synthetic-${randomUUID()}`
-  // Remove this test's synthetic rows (children first); report them only if any are left behind.
-  t.after(async () => {
-    try {
-      await scope.run(async () => {
-        const database = (await pool.query<{ name: string }>('select current_database() as name')).rows[0].name
-        try {
-          for (const [statement, key] of [
-            ['delete from coordinator_messages where "userId"=$1', userId],
-            ['delete from coordinator_sessions where "userId"=$1', userId],
-            ['delete from coordinator_events where "userId"=$1', userId],
-            ['delete from mikka_team_issues where "issueId"=$1', issueId],
-            ['delete from issues where id=$1', issueId],
-            ['delete from "user" where id=$1', peerId],
-            ['delete from bots where id=$1', botId],
-            ['delete from mikka_workspace_members where "workspaceId"=$1', workspaceId],
-            ['delete from mikka_workspaces where id=$1', workspaceId],
-            ['delete from telegram_links where "userId"=$1', userId],
-            ['delete from "user" where id=$1', userId],
-          ] as const) await pool.query(statement, [key])
-        } catch (error) {
-          t.diagnostic(JSON.stringify({event:'coordinator_db_fixture_retained',fixtureOwnerId:userId,botId,workspaceId,issueId,database,error:String(error)}))
-          throw error
-        }
-      })
-    } finally {
-      await scope.close()
-    }
-  })
-  await scope.run(async () => {
-    await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${userId}, 'Synthetic lock-order owner', ${`${userId}@example.invalid`}, false, now(), now())`)
-    await pool.query('insert into mikka_workspaces (id,"userId",name) values ($1,$2,\'Synthetic lock order\')', [workspaceId, userId])
-    await pool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,$2,$3,\'owner\',\'active\')', [workspaceId, userId, `${userId}@example.invalid`])
-    await pool.query('insert into issues (id,"userId",title,content,status,priority,scope,"workspaceId") values ($1,$2,\'Synthetic promotion\',$3,\'todo\',\'normal\',\'workspace\',$4)', [issueId, userId, JSON.stringify({ type: 'doc', content: [] }), workspaceId])
-    await db.insert(schema.bots).values({ id: botId, ownerId: userId, workspaceId, name: 'Synthetic workspace Bot' })
-    await db.insert(schema.telegramLinks).values({ userId, telegramUserId })
-    await recordCoordinatorEvent(db, userMessageEvent(userId, 'Synthetic issue Telegram message', { botId, issueId, telegram: { threadId, telegramUserId, messageId: 1 } }))
-    const taken = await store.takeInbox(userId, 'lock-order-turn', botId)
-    assert.equal(taken.telegramTargets.length, 1)
-    const target = taken.telegramTargets[0]
-
-    let appReads = 0, workspaceReads = 0, sent = 0
-    const counted = (kind: 'app' | 'workspace') => ({ connect: async () => {
-      const client = await pool.connect()
-      return { query: (...args: Parameters<typeof client.query>) => {
-        if (typeof args[0] === 'string' && /^\s*SELECT/i.test(args[0])) {
-          if (kind === 'app') appReads++; else workspaceReads++
-        }
-        return client.query(...args)
-      }, release: () => client.release() } as typeof client
-    } })
-    const replies = createTelegramReplies(counted('app'), counted('workspace'))
-    await replies.send(userId, botId, 'lock-order-turn', target, async () => { sent++ })
-    assert.equal(sent, 1)
-    assert.equal(appReads, 2, 'one timeout configuration read and one authorization read')
-    assert.equal(workspaceReads, 1, 'one membership read without a workspace transaction')
-    await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$2,false,now(),now())`, [peerId, `${peerId}@example.invalid`])
-    await pool.query('UPDATE issues SET "userId"=$2 WHERE id=$1', [issueId, peerId])
-    await replies.send(userId, botId, 'lock-order-turn', target, async () => { sent++ })
-    assert.equal(sent, 2, 'a bound task in the same workspace needs no Team link')
-    await pool.query("UPDATE issues SET scope='personal' WHERE id=$1", [issueId])
-    await replies.send(userId, botId, 'lock-order-turn', target, async () => { sent++ })
-    assert.equal(sent, 3, 'the legacy publication scope cannot change tenant access')
-    const foreignIssue = randomUUID(), foreignWorkspace = await fixtureWorkspace(peerId)
-    await pool.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$3,'Foreign source','{"type":"doc","content":[]}','todo','normal')`, [foreignIssue, peerId, foreignWorkspace])
-    await pool.query('UPDATE coordinator_events SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [target.sourceEventIds, foreignIssue])
-    await assert.rejects(replies.send(userId, botId, 'lock-order-turn', target, async () => { sent++ }), /telegramReplySourceUnavailable/, 'a historical cross-workspace event cannot disclose its task')
-    await pool.query('UPDATE coordinator_events SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [target.sourceEventIds, issueId])
-    await pool.query('DELETE FROM issues WHERE id=$1', [foreignIssue])
-    await pool.query('UPDATE issues SET "userId"=$2 WHERE id=$1', [issueId, userId])
-    await pool.query('DELETE FROM mikka_team_issues WHERE "issueId"=$1', [issueId])
-    await pool.query(`UPDATE mikka_workspace_members SET status='removed' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspaceId, userId])
-    await assert.rejects(replies.send(userId, botId, 'lock-order-turn', target, async () => { sent++ }), /telegramReplySourceUnavailable/)
-    assert.equal(sent, 3, 'both rejected replies have no outbound side effect')
   })
 })
 

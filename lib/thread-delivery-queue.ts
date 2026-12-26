@@ -39,7 +39,7 @@ const queueControlKey = (queueId: string) => `thread-queue-control:${queueId}`
 type QueuedControl = import('./thread-continue').ThreadMessageControl
 
 /** Structural comparison immune to PostgreSQL jsonb key reordering. */
-export function sameQueuedControl(a: QueuedControl | undefined, b: QueuedControl | undefined): boolean {
+function sameQueuedControl(a: QueuedControl | undefined, b: QueuedControl | undefined): boolean {
   if (!a && !b) return true
   if (!a || !b || a.kind !== b.kind) return false
   if (a.kind === 'compact' && b.kind === 'compact') {

@@ -64,7 +64,7 @@ export const AGENT_PROFILE_TEMPLATES = [
 
 export type AgentProfileTemplateId = typeof AGENT_PROFILE_TEMPLATES[number]['id']
 
-export function agentProfileTemplate(id: AgentProfileTemplateId) {
+function agentProfileTemplate(id: AgentProfileTemplateId) {
   return AGENT_PROFILE_TEMPLATES.find(template => template.id === id) ?? null
 }
 

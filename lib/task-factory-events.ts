@@ -15,7 +15,7 @@ type Attempt = { id: string; runId: string | null; candidateId: string | null }
 type Evidence = { id: string; createdAt: string | null; kind: Extract<TaskFactoryEvent, { kind: 'evidence' }>['evidenceKind']
   title: string | null; runId: string; attemptId: string | null; candidateId?: string | null; artifactId?: string; version?: number }
 
-export type TaskFactoryGate = Extract<TaskFactoryEvent, { kind: 'factory_gate' }>
+type TaskFactoryGate = Extract<TaskFactoryEvent, { kind: 'factory_gate' }>
 export type TaskFactoryProgress = {
   id: string
   factoryTaskId: string
@@ -111,12 +111,3 @@ export function presentedFactoryEvents(value: unknown, factoryTaskId: string | u
   })
 }
 
-export function taskFactoryLabel(event: TaskFactoryEvent, labels: {
-  stage: Readonly<Record<string, string>>; status: Readonly<Record<string, string>>
-  report: string; screenshot: string; video: string; pullRequest: string
-}) {
-  if (event.kind === 'factory_gate') return [labels.stage[event.stage] ?? event.stage, labels.status[event.status] ?? event.status].join(' · ')
-  const fallback = event.evidenceKind === 'image' ? labels.screenshot : event.evidenceKind === 'video' ? labels.video :
-    event.evidenceKind === 'pull_request' ? labels.pullRequest : labels.report
-  return [event.title || fallback, event.version === null ? null : `v${event.version}`].filter(Boolean).join(' · ')
-}

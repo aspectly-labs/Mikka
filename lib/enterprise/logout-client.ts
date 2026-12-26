@@ -9,9 +9,9 @@ export type { EnterpriseLogoutTarget }
  * `{ target: { providerId, protocol } }`, no-store. It only picks the route;
  * it grants nothing and says nothing about workspaces or sign-in.
  */
-export const LOGOUT_TARGET_PATH = '/api/enterprise/logout-target'
+const LOGOUT_TARGET_PATH = '/api/enterprise/logout-target'
 
-export class LogoutTargetError extends Error {
+class LogoutTargetError extends Error {
   constructor(readonly status: number) { super(`logout_target_${status}`); this.name = 'LogoutTargetError' }
 }
 
@@ -38,8 +38,8 @@ export async function readLogoutTarget(fetchImpl: Fetch = (input, init) => fetch
   return target
 }
 
-export const oidcLogoutPath = (providerId: string) => `/api/auth/sso/oidc/logout/${encodeURIComponent(providerId)}`
-export const samlLogoutPath = (providerId: string) => `/api/auth/sso/saml2/logout/${encodeURIComponent(providerId)}`
+const oidcLogoutPath = (providerId: string) => `/api/auth/sso/oidc/logout/${encodeURIComponent(providerId)}`
+const samlLogoutPath = (providerId: string) => `/api/auth/sso/saml2/logout/${encodeURIComponent(providerId)}`
 
 /**
  * What the browser does next:
@@ -52,7 +52,7 @@ export type EnterpriseSignOutStep =
   | { kind: 'navigate'; url: string; upstream: string }
   | { kind: 'form'; action: string; fields: Record<string, string> }
 
-export class EnterpriseSignOutError extends Error {
+class EnterpriseSignOutError extends Error {
   constructor(readonly status: number) { super(`enterprise_sign_out_${status}`); this.name = 'EnterpriseSignOutError' }
 }
 

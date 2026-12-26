@@ -12,7 +12,7 @@
 import { MESSAGE_MAX } from '@/lib/message-limits'
 import { isLoopbackHost } from '@/lib/env/hosts'
 
-export interface BrowserNoteRect { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number }
+interface BrowserNoteRect { x: number; y: number; width: number; height: number; viewportWidth: number; viewportHeight: number }
 
 export interface BrowserNote {
   /** 1, 2, 3… in the order the notes were made; shown on the chip. */

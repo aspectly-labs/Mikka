@@ -101,8 +101,11 @@ async function fetchPreview(raw: string): Promise<LinkPreview | null> {
       if (!response.ok) { cancelStream(response.body); return fallback }
       return { ...fallback, ...parsePreview(await readHtml(response), url.href) }
     }
-  } catch { /* boundary-fallback: external URL fetch timeout, network error, or guardedLookup private-IP refusal degrades to bare link card */ }
-  return fallback
+    return fallback
+  } catch {
+    // External URL fetch timeout, network error, or guardedLookup private-IP refusal degrades to bare link card.
+    return fallback
+  }
 }
 
 const cache = new Map<string, { at: number; preview: Promise<LinkPreview | null> }>()

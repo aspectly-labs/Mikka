@@ -1,7 +1,7 @@
 /** Closed diagnostic receipt from the root-owned runtime maintenance script.
  * This is not a worker log: paths, messages, commands and arbitrary output never
  * become structured error fields or a credential-bearing `cause`. */
-export const RUNTIME_REFRESH_CODES = [
+const RUNTIME_REFRESH_CODES = [
   'runtime_identity_mismatch',
   'runtime_install_untrusted',
   'runtime_invalid_json',
@@ -35,7 +35,7 @@ export const RUNTIME_REFRESH_CODES = [
   'runtime_staging_conflict',
   'runtime_stop_unconfirmed'
 ] as const
-export const RUNTIME_REFRESH_PHASES = ['arguments', 'installation', 'journal_before_stop', 'stage', 'backup', 'stop_worker', 'journal_after_stop', 'switch_link', 'switch_marker', 'switch_receipt', 'verify_process'] as const
+const RUNTIME_REFRESH_PHASES = ['arguments', 'installation', 'journal_before_stop', 'stage', 'backup', 'stop_worker', 'journal_after_stop', 'switch_link', 'switch_marker', 'switch_receipt', 'verify_process'] as const
 export type RuntimeRefreshCode = typeof RUNTIME_REFRESH_CODES[number]
 export type RuntimeGuardPhase = typeof RUNTIME_REFRESH_PHASES[number]
 export function isRuntimeRefreshCode(value: unknown): value is RuntimeRefreshCode {
@@ -53,22 +53,18 @@ export class RuntimeRefreshError extends Error {
   }
 }
 
-/** Accept only one bounded exact receipt for this invocation. A provider may
- * put arbitrary, secret-bearing data in stderr or even expose throwing getters;
+/** Accept only one bounded exact receipt for this invocation; non-JSON or
  * unknown errors keep the existing path and its safe coarse logger. */
 export function runtimeRefreshRefusal(error: unknown, action: 'switch' | 'rollback' | 'verify'): RuntimeRefreshError | null {
-  try {
-    if (!error || typeof error !== 'object') return null
-    const { exitCode, stderr } = error as { exitCode?: unknown; stderr?: unknown }
-    if (exitCode !== 1 || typeof stderr !== 'string' || stderr.length > 1024) return null
-    const value: unknown = JSON.parse(stderr)
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-    const record = value as Record<string, unknown>
-    if (Object.keys(record).sort().join(',') !== 'action,code,phase,protocol' || record.protocol !== 'mikka-runtime-refresh-refusal/v1' || record.action !== action ||
-      !isRuntimeRefreshCode(record.code) || !isRuntimeGuardPhase(record.phase)) return null
-    return new RuntimeRefreshError(record.code, record.phase)
-  } catch {
-    // boundary-fallback: untrusted E2B command stderr may be non-JSON or expose throwing error getters
-    return null
-  }
+  if (!error || typeof error !== 'object') return null
+  const { exitCode, stderr } = error as { exitCode?: unknown; stderr?: unknown }
+  if (exitCode !== 1 || typeof stderr !== 'string' || stderr.length > 1024) return null
+  let value: unknown
+  try { value = JSON.parse(stderr) }
+  catch (parseError) { if (parseError instanceof SyntaxError) return null; throw parseError }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  if (Object.keys(record).sort().join(',') !== 'action,code,phase,protocol' || record.protocol !== 'mikka-runtime-refresh-refusal/v1' || record.action !== action ||
+    !isRuntimeRefreshCode(record.code) || !isRuntimeGuardPhase(record.phase)) return null
+  return new RuntimeRefreshError(record.code, record.phase)
 }

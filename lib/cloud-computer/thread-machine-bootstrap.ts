@@ -18,11 +18,16 @@ import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAK
 import { type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
+import { afterRunEnded } from '@/lib/run-completion-effects'
 import { logThreadLifecycle } from './thread-lifecycle-log'
 import { readWorkerTail, saveWorkerTail, workerCommand, type RuntimeRefreshPhase } from './thread-worker-logs'
 import { registrationCommand, quoteShell, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import type { WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
+import type { cloudStartupPhases } from '@/lib/computer/startup-tracing'
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
+import { settleE2BAwakeInterval } from './e2b-compute-billing'
+import { recordCancelledThreadSessionEnd } from './thread-machine-sessions'
+import type { loadTaskWorkspaceArchive } from './task-workspace-archive-store'
 import { vercelPreviewProtectionBypass } from '../computer/preview-transport'
 import { factoryEventId } from '../factory/event-id'
 import { questionFingerprint } from '../factory/questions/contract'
@@ -32,16 +37,62 @@ import { runtimeEnv } from '@/lib/env/server'
 import type { Actor } from './subagents'
 import { isTerminalRunStatus, isTimestampLive, sha256Hex, type ThreadMachineActionResult, type ThreadMachineRecord } from './machine-types'
 import {
-  applyTxBudget, budgetUntil, isUnclaimedNeverStartedRun, isUnclaimedQueuedRun,
-  type threadDesktop, type ThreadMachineSql,
-} from './thread-machine-shared'
+  applyTxBudget, budgetUntil, isUnclaimedNeverStartedRun, isUnclaimedQueuedRun, lockPolicy,
+  THREAD_MACHINE_SQL, type threadDesktop, type threadMachineProvider,
+} from './thread-machines'
+import { endStopRequestedRun } from './thread-machine-actions'
 
-export type QuestionRuntimeUpgrade = { taskId: string; attemptId: string; requestEpoch: string; stage: string; candidateId: string | null; receiptId: string; receiptDigest: string }
+export type EnsureThreadMachineProvider = typeof threadMachineProvider & {
+  selectEnvironmentSnapshot?: typeof import('../project-resources/environment-snapshots').readyEnvironmentSnapshot
+  state?: (sandboxId: string, ownerId: string, budget?: RuntimeBudget) => Promise<string>
+}
 
-export type UnclaimedQuestionRuntimeRecovery = {
+type QuestionRuntimeUpgrade = { taskId: string; attemptId: string; requestEpoch: string; stage: string; candidateId: string | null; receiptId: string; receiptDigest: string }
+
+type UnclaimedQuestionRuntimeRecovery = {
   taskId: string; taskRevision: number; requestEpoch: string; questionRevision: number
   answerFingerprint: string; receiptDigest: string
   continuation: NonNullable<Awaited<ReturnType<typeof unclaimedPlanQuestionContinuation>>>
+}
+
+export type ProvisionContext = {
+  pool: Pool; client: PoolClient; actor: Actor; runId: string; leaseId: string
+  provider: EnsureThreadMachineProvider; desktop: typeof threadDesktop; refreshRuntime: boolean
+  timings: ReturnType<typeof cloudStartupPhases>
+  refreshDeadline?: number; refreshBudget?: RuntimeBudget
+  refreshPhase: RuntimeRefreshPhase; parallelFailurePhase?: RuntimeRefreshPhase
+  exactQuestionMachine: boolean; retainedSandboxId?: string; upgradeRetainedRuntime: boolean
+  questionRuntimeUpgrade?: QuestionRuntimeUpgrade
+  unclaimedQuestionRecovery: UnclaimedQuestionRuntimeRecovery | null
+  unclaimedRuntimeSwitchStarted: boolean; selectEnvironmentSnapshot: boolean
+  reservedStartLease: boolean; preparingEnvironment: boolean
+  runtimeRollback?: () => Promise<void>; verifyRefreshedRuntime?: () => Promise<unknown>
+  workerBroker?: WorkerBootstrapBroker
+  portableTransfer: { archive: Awaited<ReturnType<typeof loadTaskWorkspaceArchive>> }
+  run?: any; machine?: ThreadMachineRecord; sandbox?: Sandbox
+  anonymousFreshMachine?: boolean; expectedSha?: string; sourceSha?: string
+  officialKind?: CloudTemplateKind | null; origin?: URL; handoff?: string; directory?: string; publish?: string
+  registrationWaiting?: boolean; onRegistrationOutput?: (chunk: string) => void
+}
+
+export async function abortStoppedQueuedRun(st: ProvisionContext, operationId: string | undefined): Promise<never> {
+  const stale = await endStopRequestedRun(st.client, st.actor, st.runId)
+  await afterRunEnded(st.actor.userId, st.runId)
+  if (stale) {
+    await st.provider.kill(stale, st.actor.userId)
+    await settleE2BAwakeInterval(st.actor.userId, stale)
+    if (operationId) await recordCancelledThreadSessionEnd(st.pool, { runId: st.runId, ownerId: st.actor.userId, workspaceId: st.actor.workspaceId, sandboxId: stale, operationId })
+  }
+  throw new ComputerError(409, 'Thread stopped')
+}
+
+export async function lockPolicyAndQuestions(st: ProvisionContext, opts: { recovery?: boolean; upgradeQuestionId?: string }) {
+  if (!opts.recovery && !opts.upgradeQuestionId) return
+  await lockPolicy(st.client, st.actor.workspaceId)
+  if (opts.recovery && st.unclaimedQuestionRecovery)
+    await lockUnclaimedQuestionRuntimeRecovery(st.client, st.actor, st.runId, st.unclaimedQuestionRecovery)
+  if (opts.upgradeQuestionId && st.questionRuntimeUpgrade)
+    await lockQuestionRuntimeUpgrade(st.client, st.actor, st.runId, opts.upgradeQuestionId, st.questionRuntimeUpgrade)
 }
 
 /** Display :1 and its driver lease, published under the workspace policy lock so a
@@ -53,7 +104,7 @@ export async function startThreadDesktop(pool: Pool, actor: Actor, runId: string
   try {
     await client.query('BEGIN')
     await client.query("SET LOCAL lock_timeout = '5s'")
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
+    await lockPolicy(client, actor.workspaceId)
     const machine = (await client.query('SELECT "botId",epoch FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\'', [runId, leaseId])).rows[0]
     if (!machine) throw new ComputerError(409, 'Thread provisioning cancelled')
     const policy = (await client.query('SELECT permission,version FROM workspace_computer_policies WHERE "workspaceId"=$1', [actor.workspaceId])).rows[0]
@@ -64,13 +115,13 @@ export async function startThreadDesktop(pool: Pool, actor: Actor, runId: string
 
 /** Maintenance uses the existing answer/recovery receipt for every stage. Lock
  * the task/question before the run, matching answer, claim and cancellation. */
-export async function lockQuestionRuntimeUpgradeImpl(tx: PoolClient, actor: Actor, runId: string, questionId: string, queries: Pick<ThreadMachineSql, 'questionUpgradeDetails'>, expected?: QuestionRuntimeUpgrade): Promise<QuestionRuntimeUpgrade> {
+export async function lockQuestionRuntimeUpgrade(tx: PoolClient, actor: Actor, runId: string, questionId: string, expected?: QuestionRuntimeUpgrade): Promise<QuestionRuntimeUpgrade> {
   const unavailable = (): never => { throw new ComputerError(409, 'Original question runtime is no longer current') }
   const { rows: [identity] } = await tx.query('SELECT "taskId" FROM factory_questions WHERE id=$1 AND "userId"=$2 AND "continuationRunId"=$3', [questionId, actor.userId, runId])
   if (!identity) return unavailable()
   const { rows: [task] } = await tx.query('SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2 FOR UPDATE', [identity.taskId, actor.userId])
   if (!task || task.status !== 'running') return unavailable()
-  const { rows } = await tx.query(queries.questionUpgradeDetails, [questionId, actor.userId, task.id, task.attemptId, task.stage, task.candidateId, actor.workspaceId, runId])
+  const { rows } = await tx.query(THREAD_MACHINE_SQL.questionUpgradeDetails, [questionId, actor.userId, task.id, task.attemptId, task.stage, task.candidateId, actor.workspaceId, runId])
   if (rows.length !== 1) return unavailable()
   const { question: q, run, origin, eventId, request, result } = rows[0], saved = result?.task
   const taskFieldsMatch = saved && saved.status === 'running' &&
@@ -102,14 +153,13 @@ export async function lockQuestionRuntimeUpgradeImpl(tx: PoolClient, actor: Acto
 /** A failed claim owns the retained VM, but never acquired a native SID. The
  * same immutable spec receipt used by recovery is the only authority to
  * maintain that VM. Lock task/question before run/machine, as settle does. */
-export async function lockUnclaimedQuestionRuntimeRecoveryImpl(client: PoolClient, actor: Actor, runId: string,
-  queries: Pick<ThreadMachineSql, 'unclaimedQuestionTask' | 'unclaimedQuestionDevice'>,
+export async function lockUnclaimedQuestionRuntimeRecovery(client: PoolClient, actor: Actor, runId: string,
   expected?: UnclaimedQuestionRuntimeRecovery): Promise<UnclaimedQuestionRuntimeRecovery | null> {
   const unavailable = (): null => {
     if (expected) throw new ComputerError(409, 'Original question runtime is no longer current')
     return null
   }
-  const { rows: [task] } = await client.query<FactoryTask>(queries.unclaimedQuestionTask, [runId, actor.userId, actor.workspaceId])
+  const { rows: [task] } = await client.query<FactoryTask>(THREAD_MACHINE_SQL.unclaimedQuestionTask, [runId, actor.userId, actor.workspaceId])
   if (!task) return unavailable()
   const { rows: [question] } = await client.query(`SELECT revision,"answerFingerprint",id FROM factory_questions
     WHERE "taskId"=$1 AND "userId"=$2 AND "continuationRunId"=$3 AND stage='spec' AND status='blocked'
@@ -119,7 +169,7 @@ export async function lockUnclaimedQuestionRuntimeRecoveryImpl(client: PoolClien
   if (!continuation || continuation.continuationAttemptId !== task.attemptId || continuation.questionId !== question.id) return unavailable()
   // A historical definition can predate executionIdentity. Keep this device
   // fence explicit, including the transaction that publishes new credentials.
-  const device = await client.query(queries.unclaimedQuestionDevice, [runId, actor.userId])
+  const device = await client.query(THREAD_MACHINE_SQL.unclaimedQuestionDevice, [runId, actor.userId])
   if (!device.rowCount) return unavailable()
   const { rows: [receipt] } = await client.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2 FOR SHARE',
     [task.id, continuation.recoveryEventId])
@@ -131,92 +181,72 @@ export async function lockUnclaimedQuestionRuntimeRecoveryImpl(client: PoolClien
   return current
 }
 
-export type BootstrapContext = {
-  pool: Pool; client: PoolClient; actor: Actor; runId: string; leaseId: string
-  run: any; machine: ThreadMachineRecord; sandbox: Sandbox; queries: ThreadMachineSql
-  refreshRuntime: boolean; exactQuestionMachine: boolean; retainedSandboxId?: string
-  upgradeRetainedRuntime: boolean; anonymousFreshMachine: boolean
-  expectedSha?: string; sourceSha: string; officialKind: CloudTemplateKind | null
-  origin: URL; handoff: string; directory: string; publish: string
-  refreshDeadline?: number; refreshBudget?: RuntimeBudget
-  questionRuntimeUpgrade?: QuestionRuntimeUpgrade
-  unclaimedQuestionRecovery: UnclaimedQuestionRuntimeRecovery | null
-  unclaimedRuntimeSwitchStarted: boolean
-  runtimeRollback?: () => Promise<void>
-  verifyRefreshedRuntime?: () => Promise<unknown>
-  workerBroker?: WorkerBootstrapBroker
-  registrationWaiting: boolean
-  onRegistrationOutput: (chunk: string) => void
-  setPhase: (phase: RuntimeRefreshPhase) => void
-  lockPolicyAndQuestions: (opts: { recovery?: boolean; upgradeQuestionId?: string }) => Promise<void>
-}
-
 async function executeMaintenanceSwitch(
-  ctx: BootstrapContext,
+  ctx: ProvisionContext,
   action: 'switch' | 'rollback',
   release: Awaited<ReturnType<typeof stageOfficialWorkerRelease>>,
   budget = ctx.refreshBudget,
 ) {
-  const { client, actor, runId, leaseId, run, machine, sandbox, queries } = ctx
+  const { client, actor, runId, leaseId, run, machine, sandbox } = ctx
   await client.query('BEGIN')
   try {
     await applyTxBudget(client, budget)
     // The cloud claim path uses this same lock: staging happens before it;
     // only the bounded stop/switch window blocks new claims.
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
+    await lockPolicy(client, actor.workspaceId)
     if (ctx.unclaimedQuestionRecovery && action === 'switch')
-      await lockUnclaimedQuestionRuntimeRecoveryImpl(client, actor, runId, queries, ctx.unclaimedQuestionRecovery)
+      await lockUnclaimedQuestionRuntimeRecovery(client, actor, runId, ctx.unclaimedQuestionRecovery)
     if (ctx.questionRuntimeUpgrade)
-      await lockQuestionRuntimeUpgradeImpl(client, actor, runId, run.questionContinuation.questionId, queries, ctx.questionRuntimeUpgrade)
-    const { rows: [maintenanceRun] } = await client.query(queries.lockRun, [runId, actor.userId])
+      await lockQuestionRuntimeUpgrade(client, actor, runId, run.questionContinuation.questionId, ctx.questionRuntimeUpgrade)
+    const { rows: [maintenanceRun] } = await client.query(THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])
     if (ctx.upgradeRetainedRuntime) {
       if (!maintenanceRun || !isUnclaimedQueuedRun(maintenanceRun)) throw new ComputerError(409, 'Retained task runtime is no longer queued')
       if (action === 'switch') await revalidateExecutionIdentity(client, maintenanceRun)
     }
-    const held = await client.query(queries.maintenanceHeld, [
-      runId, actor.userId, actor.workspaceId, sandbox.sandboxId, machine.deviceId, leaseId, ctx.upgradeRetainedRuntime,
+    const held = await client.query(THREAD_MACHINE_SQL.maintenanceHeld, [
+      runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, machine!.deviceId, leaseId, ctx.upgradeRetainedRuntime,
       Boolean(ctx.unclaimedQuestionRecovery && ctx.unclaimedRuntimeSwitchStarted && action === 'rollback'),
     ])
     if (!held.rowCount) throw new ComputerError(409, 'Task runtime is busy or its ownership changed')
     if (ctx.unclaimedQuestionRecovery && action === 'switch') ctx.unclaimedRuntimeSwitchStarted = true
-    await switchOfficialWorkerRelease(sandbox, release, { deviceId: machine.deviceId ?? '', workspaceId: actor.workspaceId, operationId: leaseId }, action, undefined, budget)
-    await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1 AND "userId"=$2', [machine.deviceId, actor.userId])
+    await switchOfficialWorkerRelease(sandbox!, release, { deviceId: machine!.deviceId ?? '', workspaceId: actor.workspaceId, operationId: leaseId }, action, undefined, budget)
+    await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=$1 AND "userId"=$2', [machine!.deviceId, actor.userId])
     await client.query('COMMIT')
   } catch (error) { await client.query('ROLLBACK'); throw error }
 }
 
-export async function runWorkerRefreshMaintenance(ctx: BootstrapContext, upgradeQuestion: boolean) {
-  const { pool, client, actor, runId, leaseId, run, machine, sandbox, queries } = ctx
+export async function runWorkerRefreshMaintenance(ctx: ProvisionContext, upgradeQuestion: boolean) {
+  const { pool, client, actor, runId, leaseId, run, machine, sandbox } = ctx
   if (ctx.upgradeRetainedRuntime && upgradeQuestion) {
     // Same VM, native CLI data and child. Only an idle Mikka worker moves
     // to the published release; a claimed continuation keeps its process.
     ctx.refreshDeadline = Date.now() + 240_000
     ctx.refreshBudget = budgetUntil(ctx.refreshDeadline)
-    ctx.setPhase('stage_admission')
+    ctx.refreshPhase = ctx.timings.next('stage_admission')
     await client.query('BEGIN')
     await applyTxBudget(client, ctx.refreshBudget)
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${actor.workspaceId}`])
-    ctx.questionRuntimeUpgrade = await lockQuestionRuntimeUpgradeImpl(client, actor, runId, run.questionContinuation.questionId, queries)
-    const { rows: [current] } = await client.query(queries.lockRun, [runId, actor.userId])
+    await lockPolicy(client, actor.workspaceId)
+    ctx.questionRuntimeUpgrade = await lockQuestionRuntimeUpgrade(client, actor, runId, run.questionContinuation.questionId)
+    const { rows: [current] } = await client.query(THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])
     if (!current || !isUnclaimedNeverStartedRun(current)) throw new ComputerError(409, 'Original question runtime is busy')
     await revalidateExecutionIdentity(client, current)
-    const fenced = await client.query(queries.questionUpgradeFence, [runId, actor.userId, actor.workspaceId, sandbox.sandboxId, machine.deviceId, leaseId])
+    const fenced = await client.query(THREAD_MACHINE_SQL.questionUpgradeFence, [runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, machine!.deviceId, leaseId])
     if (!fenced.rowCount) throw new ComputerError(409, 'Original question runtime is busy or its ownership changed')
     await client.query('COMMIT')
   }
-  ctx.setPhase('stage_admission')
+  ctx.refreshPhase = ctx.timings.next('stage_admission')
   if (ctx.unclaimedQuestionRecovery) {
     await client.query('BEGIN')
     await applyTxBudget(client, ctx.refreshBudget)
-    await ctx.lockPolicyAndQuestions({ recovery: true })
+    await lockPolicyAndQuestions(ctx, { recovery: true })
     await client.query('COMMIT')
   }
   // Refuse busy/foreign machines before fetching or building any release.
-  const idle = await pool.query(queries.maintenanceIdle, [runId, actor.userId, actor.workspaceId, sandbox.sandboxId, leaseId, ctx.upgradeRetainedRuntime])
+  const idle = await pool.query(THREAD_MACHINE_SQL.maintenanceIdle, [runId, actor.userId, actor.workspaceId, sandbox!.sandboxId, leaseId, ctx.upgradeRetainedRuntime])
   if (!idle.rowCount) throw new ComputerError(409, 'Task runtime is busy')
-  ctx.setPhase('stage_release')
+  ctx.refreshPhase = ctx.timings.next('stage_release')
   if (!ctx.officialKind) throw new ComputerError(409, 'Verified cloud template required')
-  const release = await stageOfficialWorkerRelease(sandbox, ctx.officialKind, ctx.sourceSha, runtimeEnv(), undefined, ctx.refreshBudget)
+  const release = await stageOfficialWorkerRelease(sandbox!, ctx.officialKind, ctx.sourceSha!, runtimeEnv(), undefined, ctx.refreshBudget)
   ctx.runtimeRollback = async () => {
     // Staging alone did not switch the worker. Once a switch may have
     // started, restore under this lease even if its answer/permission was
@@ -224,25 +254,28 @@ export async function runWorkerRefreshMaintenance(ctx: BootstrapContext, upgrade
     if (!ctx.unclaimedQuestionRecovery || ctx.unclaimedRuntimeSwitchStarted)
       await executeMaintenanceSwitch(ctx, 'rollback', release, budgetUntil(Date.now() + 30_000))
   }
-  ctx.setPhase('switch_release')
+  ctx.refreshPhase = ctx.timings.next('switch_release')
   await executeMaintenanceSwitch(ctx, 'switch', release)
-  ctx.verifyRefreshedRuntime = () => switchOfficialWorkerRelease(sandbox, release, { deviceId: machine.deviceId ?? '', workspaceId: actor.workspaceId, operationId: leaseId }, 'verify', undefined, ctx.refreshBudget)
-  ctx.setPhase('read_refreshed_worker')
-  const refreshedSha = (await sandbox.files.read('/opt/mikka/worker-source-sha', { user: 'root', ...runtimeRequestOptions(ctx.refreshBudget) })).trim()
-  ctx.setPhase('verify_refreshed_worker')
+  ctx.verifyRefreshedRuntime = () => switchOfficialWorkerRelease(
+    sandbox!, release, { deviceId: machine!.deviceId ?? '', workspaceId: actor.workspaceId, operationId: leaseId },
+    'verify', undefined, ctx.refreshBudget,
+  )
+  ctx.refreshPhase = ctx.timings.next('read_refreshed_worker')
+  const refreshedSha = (await sandbox!.files.read('/opt/mikka/worker-source-sha', { user: 'root', ...runtimeRequestOptions(ctx.refreshBudget) })).trim()
+  ctx.refreshPhase = ctx.timings.next('verify_refreshed_worker')
   if (!ctx.expectedSha || refreshedSha !== ctx.expectedSha) throw new Error('Worker version mismatch')
 }
 
-async function commitCredentialBootstrap(ctx: BootstrapContext, deviceId: string, repoId: string, tokenSha256: string) {
-  const { client, actor, runId, leaseId, run, queries } = ctx
+async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string, repoId: string, tokenSha256: string) {
+  const { client, actor, runId, leaseId, run } = ctx
   await client.query('BEGIN')
   await applyTxBudget(client, ctx.refreshBudget)
-  await ctx.lockPolicyAndQuestions({
+  await lockPolicyAndQuestions(ctx, {
     recovery: Boolean(ctx.unclaimedQuestionRecovery),
     upgradeQuestionId: ctx.questionRuntimeUpgrade ? run.questionContinuation.questionId : undefined,
   })
   // Provision and end both lock the parent run before its machine.
-  const current = (await client.query(ctx.refreshRuntime ? queries.lockRunWithStop : queries.lockRun, [runId, actor.userId])).rows[0]
+  const current = (await client.query(ctx.refreshRuntime ? THREAD_MACHINE_SQL.lockRunWithStop : THREAD_MACHINE_SQL.lockRun, [runId, actor.userId])).rows[0]
   const activeLease = await client.query('SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "workerLeaseId"=$2 AND state<>\'ended\' FOR UPDATE', [runId, leaseId])
   if (!activeLease.rowCount) throw new ComputerError(409, 'Thread provisioning cancelled')
   if (ctx.questionRuntimeUpgrade && !isUnclaimedNeverStartedRun(current)) throw new ComputerError(409, 'Original question runtime is busy')
@@ -280,17 +313,17 @@ async function commitCredentialBootstrap(ctx: BootstrapContext, deviceId: string
     tokenId: randomUUID(), tokenSha256,
   })
   definition = await rebindExecutionDevice(client, { ...current, agentDefinition: definition }, deviceId)
-  await client.query(queries.updateQueuedRunBinding, [runId, deviceId, repoId, actor.userId, definition ? JSON.stringify(definition) : null])
+  await client.query(THREAD_MACHINE_SQL.updateQueuedRunBinding, [runId, deviceId, repoId, actor.userId, definition ? JSON.stringify(definition) : null])
   await client.query(`UPDATE factory_attempts SET output=jsonb_set(jsonb_set(output,'{check,deviceRepoId}',to_jsonb($2::text)),'{check,environment}',to_jsonb($3::text))
     WHERE "runId"=$1 AND stage IN ('review','verify') AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
   await client.query('COMMIT')
   return { alreadyRunning: false as const, current, definition, handoffStartedAt: issuedCredential.now as Date }
 }
 
-async function waitForLegacyWorkerRegistration(ctx: BootstrapContext, deviceId: string, tokenSha256: string, handoffStartedAt: Date) {
+async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: string, tokenSha256: string, handoffStartedAt: Date) {
   const { pool, actor } = ctx
   ctx.registrationWaiting = true
-  ctx.setPhase('worker_register')
+  ctx.refreshPhase = ctx.timings.next('worker_register')
   const deadline = Math.min(Date.now() + 30_000, ctx.refreshDeadline ?? Infinity)
   // boundary-fallback: PostgreSQL LISTEN channel is optional; fall back to 500ms polling loop until registration deadline
   const registration = await subscribeShared(pool, DEVICE_REGISTRATION_CHANNEL, [deviceId]).catch(() => null)
@@ -311,39 +344,41 @@ async function waitForLegacyWorkerRegistration(ctx: BootstrapContext, deviceId: 
   if (!ready) throw new Error('Thread worker did not register')
 }
 
-export async function publishAndRegisterThreadWorker(ctx: BootstrapContext): Promise<ThreadMachineActionResult> {
+export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Promise<ThreadMachineActionResult> {
   const { pool, client, actor, runId, leaseId, run, machine, sandbox } = ctx
-  const deviceId = machine.deviceId ?? randomUUID()
-  const repoId = machine.repoId ?? randomUUID()
+  const deviceId = machine!.deviceId ?? randomUUID()
+  const repoId = machine!.repoId ?? randomUUID()
   const credential = `orv_${randomBytes(32).toString('base64url')}`
   const tokenSha256 = sha256Hex(credential)
-  ctx.setPhase('credential_bootstrap')
+  ctx.refreshPhase = ctx.timings.next('credential_bootstrap')
   const committed = await commitCredentialBootstrap(ctx, deviceId, repoId, tokenSha256)
   if (committed.alreadyRunning) return { runId, state: 'running' }
   const { current, definition, handoffStartedAt } = committed
-  ctx.setPhase('publish_bootstrap')
-  const protectionBypass = vercelPreviewProtectionBypass(ctx.origin.toString())
-  const bootstrap = JSON.stringify({ deviceId, workspaceId: actor.workspaceId, credential, server: ctx.origin.toString(),
+  ctx.refreshPhase = ctx.timings.next('publish_bootstrap')
+  const protectionBypass = vercelPreviewProtectionBypass(ctx.origin!.toString())
+  const bootstrap = JSON.stringify({ deviceId, workspaceId: actor.workspaceId, credential, server: ctx.origin!.toString(),
     traceContext: captureTraceContext({ runId }), tracing: daemonTraceSettings(),
     ...(protectionBypass ? { protectionBypass } : {}) })
   const initialRun = ctx.refreshRuntime ? '' : JSON.stringify({ version: 1, runId, bootstrapSha256: sha256Hex(bootstrap) })
   const hint = anonymousStartupHint({
-    freshTask: firstAnonymousTask({ created: ctx.anonymousFreshMachine, refresh: ctx.refreshRuntime, retained: Boolean(ctx.retainedSandboxId), question: ctx.exactQuestionMachine }, current),
+    freshTask: firstAnonymousTask({ created: Boolean(ctx.anonymousFreshMachine), refresh: ctx.refreshRuntime, retained: Boolean(ctx.retainedSandboxId), question: ctx.exactQuestionMachine }, current),
     runId, bootstrap, kind: current.kind, repository: run.repoPath, definition, userId: actor.userId, botId: current.botId,
   })
   const uploads = [
-    { path: ctx.handoff, data: bootstrap }, { path: `${ctx.handoff}.run`, data: initialRun },
-    { path: `${ctx.handoff}.claude`, data: definition?.harness === 'claude_code' ? hint : '' },
-    { path: `${ctx.handoff}.codex`, data: definition?.harness === 'codex' ? hint : '' },
+    { path: ctx.handoff!, data: bootstrap }, { path: `${ctx.handoff!}.run`, data: initialRun },
+    { path: `${ctx.handoff!}.claude`, data: definition?.harness === 'claude_code' ? hint : '' },
+    { path: `${ctx.handoff!}.codex`, data: definition?.harness === 'codex' ? hint : '' },
   ]
   if (ctx.workerBroker?.active) ctx.workerBroker.assertAwaitingUpload()
-  await sandbox.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })
-  ctx.setPhase('start_worker')
+  await sandbox!.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })
+  ctx.refreshPhase = ctx.timings.next('start_worker')
   try {
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
-    const publication = ctx.workerBroker?.active ? await ctx.workerBroker.result : await sandbox.commands.run(`install -d -o user -g user -m 700 /home/user/.mikka ${ctx.directory} && ${registrationCommand({
-      directory: ctx.directory, deviceId, workspaceId: actor.workspaceId, workerSha: ctx.expectedSha ?? '', tokenSha256,
-      publish: ctx.publish, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
+    const publication = ctx.workerBroker?.active
+      ? await ctx.workerBroker.result
+      : await sandbox!.commands.run(`install -d -o user -g user -m 700 /home/user/.mikka ${ctx.directory!} && ${registrationCommand({
+      directory: ctx.directory!, deviceId, workspaceId: actor.workspaceId, workerSha: ctx.expectedSha ?? '', tokenSha256,
+      publish: ctx.publish!, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
       wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,
       start: `runuser -u user -- sh -c ${quoteShell(workerCommand(CLOUD_WORKER_COMMAND))}`,
       timeoutMs: ctx.refreshBudget ? ctx.refreshBudget(30_000) : 30_000,
@@ -351,18 +386,18 @@ export async function publishAndRegisterThreadWorker(ctx: BootstrapContext): Pro
     const messages = publication.stdout.split('\n')
     if (messages.includes(REGISTRATION_LEGACY)) await waitForLegacyWorkerRegistration(ctx, deviceId, tokenSha256, handoffStartedAt)
     else if (!messages.includes(REGISTRATION_COMPLETE)) throw new Error('Thread worker did not register')
-    if (!ctx.registrationWaiting) ctx.setPhase('worker_register')
+    if (!ctx.registrationWaiting) ctx.refreshPhase = ctx.timings.next('worker_register')
   } catch (error) {
     if (!ctx.registrationWaiting) throw error
     const mask = await secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId })
     // boundary-fallback: saving diagnostic worker log tail must not mask the worker registration timeout error
-    await saveWorkerTail(pool, runId, await readWorkerTail(async () => sandbox), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register').catch(() => undefined)
+    await saveWorkerTail(pool, runId, await readWorkerTail(async () => sandbox!), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register').catch(() => undefined)
     throw new Error('Thread worker did not register', { cause: error })
   }
   await ctx.workerBroker?.close()
-  ctx.setPhase('verify_runtime')
+  ctx.refreshPhase = ctx.timings.next('verify_runtime')
   if (ctx.verifyRefreshedRuntime) await ctx.verifyRefreshedRuntime()
-  ctx.setPhase('finish')
+  ctx.refreshPhase = ctx.timings.next('finish')
   ctx.refreshBudget?.(1)
   const finished = await finishThreadRegistration(client, runId, leaseId, deviceId, tokenSha256, handoffStartedAt,
     ctx.refreshRuntime ? { status: current.status, stopRequestedAt: current.registrationStopRequestedAt } : undefined)

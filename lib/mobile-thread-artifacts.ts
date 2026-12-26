@@ -17,7 +17,7 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
 
 /** One row of the iOS thread's Artifact segment: what the phone needs to draw and open it, with no base path in it. */
-export type MobileThreadArtifact =
+type MobileThreadArtifact =
   | { group: 'plans' | 'reports'; id: string; artifactId: string; title: string; version: number; kind: 'markdown' | 'html' }
   | { group: 'pullRequests'; id: string; url: string; state: 'open' | 'draft' | 'merged' | 'closed' | null; title: string | null }
   | { group: 'captures'; id: string; captureId: string; kind: 'image' | 'video'; title: string | null; webPath: string | null }

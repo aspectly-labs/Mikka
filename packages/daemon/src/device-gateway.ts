@@ -19,8 +19,6 @@ export const DEVICE_GATEWAY_RETRY_MIN_MS = 500
 export const DEVICE_GATEWAY_RETRY_MAX_MS = 30_000
 /** A socket that stayed open this long resets the backoff to its minimum. */
 export const DEVICE_GATEWAY_STABLE_MS = 60_000
-/** Close code: another socket of this device replaced this one. A normal redial. */
-export const DEVICE_GATEWAY_REPLACED_CODE = 4000
 /** Close code: this daemon must update before it can be used. */
 export const DEVICE_GATEWAY_UPDATE_REQUIRED_CODE = 4001
 

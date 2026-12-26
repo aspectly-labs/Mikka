@@ -20,7 +20,7 @@ export class DaemonAlreadyRunningError extends Error {
  * staleness; it checks whether the holder is alive (see `acquireLock`).
  */
 export const LOCK_STALE_MS = 5 * 60_000
-export const LOCK_UPDATE_MS = 30_000
+const LOCK_UPDATE_MS = 30_000
 /** How long to wait for a holder that may still be starting or stopping. */
 export const LOCK_TAKEOVER_MS = 6_000
 

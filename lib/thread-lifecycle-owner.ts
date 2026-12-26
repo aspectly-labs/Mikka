@@ -96,7 +96,7 @@ export function normalizeThreadTags(value: unknown): string[] | null {
   return tags.length > THREAD_TAG_MAX ? null : tags
 }
 
-export const THREAD_FOLDER_LENGTH = 60
+const THREAD_FOLDER_LENGTH = 60
 
 /** Folder name as typed by the owner: trimmed, NFC-normalized, at most 60 chars; empty/null clears it; invalid returns undefined. */
 export function normalizeThreadFolder(value: unknown): string | null | undefined {

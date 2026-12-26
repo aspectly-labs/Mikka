@@ -12,7 +12,7 @@ function isInvalidToolError(value: unknown): boolean {
 
 /** Old SDK response.messages omit invalid:true. Recognize the SDK's own
  * error envelope, never a tool name or a substring inside arbitrary output. */
-export function isInvalidToolResult(part: Part): boolean {
+function isInvalidToolResult(part: Part): boolean {
   if (part.mikkaInvalidToolCall === true) return true
   if (part.type === 'tool-error') return isInvalidToolError(part.error)
   if (part.type !== 'tool-result' || !part.output || typeof part.output !== 'object') return false

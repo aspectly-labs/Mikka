@@ -19,7 +19,7 @@ const nativeDelivery = z.strictObject({ kind: z.literal('github_review'), id: z.
 
 /** Validate the existing server projection without deriving opaque IDs from a
  * new request key. Board revisions and optional errors can change on replay. */
-export const reviewSendReceipt = z.discriminatedUnion('state', [
+const reviewSendReceipt = z.discriminatedUnion('state', [
   z.strictObject({ ...fields, reviewRef: taskReviewRef, state: z.literal('sent'), messageId: z.uuid(), attempt: z.number().int().positive() }),
   z.strictObject({ ...fields, reviewRef: taskReviewRef, state: z.enum(['pending', 'partial', 'rejected', 'blocked']) }),
 ]).superRefine(validateReceipt) satisfies z.ZodType<ReviewSendReceipt>

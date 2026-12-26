@@ -7,7 +7,7 @@ import { RpcConflictError } from './conflict'
 export type DesktopAction = { args: z.ZodType; result?: z.ZodType; invoke: (args: never[]) => Promise<unknown> }
 export type DesktopActions = Readonly<Record<string, DesktopAction>>
 
-export class DesktopRpcOutputError extends TypeError {
+class DesktopRpcOutputError extends TypeError {
   constructor() { super('desktop_rpc_output_invalid') }
 }
 

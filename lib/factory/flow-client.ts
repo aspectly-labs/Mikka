@@ -5,9 +5,9 @@ import type { StatusTone } from '@/lib/status-appearance'
 import { USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus } from '@/lib/user-work-status'
 import type { FactoryCompletion } from './public-flow'
 
-export const FLOW_STAGES = ['triage', 'spec', 'implement', 'review', 'handoff', 'completed', 'cancelled'] as const
+const FLOW_STAGES = ['triage', 'spec', 'implement', 'review', 'handoff', 'completed', 'cancelled'] as const
 export type FlowStage = typeof FLOW_STAGES[number]
-export const NEEDS_YOU_KINDS = ['spec_review', 'question', 'pr_review', 'blocked', 'failed'] as const
+const NEEDS_YOU_KINDS = ['spec_review', 'question', 'pr_review', 'blocked', 'failed'] as const
 export type NeedsYouKind = typeof NEEDS_YOU_KINDS[number]
 
 export interface FactoryFlow {
@@ -64,8 +64,8 @@ export const pullRequestLink = (flow: Pick<FactoryFlow, 'pullRequest'>) =>
   flow.pullRequest && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(flow.pullRequest.url) ? flow.pullRequest.url : null
 
 /** The closed set of reasons the host gives with `agentProfileModelUnavailable` (lib/factory/agent-profile.ts). */
-export const PROFILE_MODEL_DETAILS = ['checking', 'quota', 'expired', 'paused', 'missing', 'removed', 'model_gone', 'key_refused', 'balance', 'provider_unavailable'] as const
-export type ProfileModelDetail = typeof PROFILE_MODEL_DETAILS[number]
+const PROFILE_MODEL_DETAILS = ['checking', 'quota', 'expired', 'paused', 'missing', 'removed', 'model_gone', 'key_refused', 'balance', 'provider_unavailable'] as const
+type ProfileModelDetail = typeof PROFILE_MODEL_DETAILS[number]
 
 /** Decision reasons returned when the host cannot select an executor Profile. */
 const PROFILE_DECISION_DETAILS = ['decision_unavailable', 'no_suitable_profile', 'invalid_profile_answer', 'unknown_profile', 'uncertain_profile', 'invalid_reason'] as const
@@ -79,7 +79,7 @@ type ProfileDecisionDetail = typeof PROFILE_DECISION_DETAILS[number]
  * click: the server may have approved, so the same eventId is sent again and
  * its receipt comes back.
  */
-export type ApproveSpecError = 'stale' | 'transition' | 'evidence' | 'signedOut' | 'notFound' | 'profileModel' | 'profile' | 'refused' | 'unknown'
+type ApproveSpecError = 'stale' | 'transition' | 'evidence' | 'signedOut' | 'notFound' | 'profileModel' | 'profile' | 'refused' | 'unknown'
 export interface ApproveSpecFailure { kind: ApproveSpecError; code: string | null; detail: string | null }
 
 export function approveSpecError(code: string | null, status: number | null, detail: string | null = null): ApproveSpecFailure {

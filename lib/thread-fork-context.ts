@@ -19,7 +19,7 @@ export type ForkMode = 'full' | 'summary'
 export type ForkPoint = { runId: string; itemId?: string | null }
 
 /** Bounded like every dispatch note (lib/thread-continuation.ts). */
-export const FORK_NOTE_MAX = 10_000
+const FORK_NOTE_MAX = 10_000
 const ASK_MAX = 2_000
 const HEADING = '## Forked thread'
 

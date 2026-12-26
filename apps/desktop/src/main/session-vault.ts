@@ -13,7 +13,7 @@ export interface EncryptedStorage {
 /** `server` is the account's own server (#1557); absent means the vault's own, built-in server. */
 export interface StoredSession { token: string; identity: BundledSession; workspace?: string; sessionCache?: string; server?: string }
 export interface StoredAccounts { activeUserId: string | null; accounts: StoredSession[] }
-export const MAX_STORED_ACCOUNTS = 5
+const MAX_STORED_ACCOUNTS = 5
 
 export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const SESSION_CACHE_HEADER = 'x-mikka-session-cache'
@@ -21,7 +21,7 @@ const MAX_VAULT_BYTES = 128 * 1024
 
 /** Opaque existing BetterAuth compact session_data. Only the server validates
  * its signature, bearer binding and expiry; main never invents a cache TTL. */
-export function validSessionCache(value: unknown): value is string {
+function validSessionCache(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= 16_384 && /^[A-Za-z0-9_-]+$/.test(value)
 }
 export function responseSessionCache(headers: Headers): string | undefined {

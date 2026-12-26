@@ -11,12 +11,13 @@ import { prepareTerminal, existingTerminal, terminalRequest } from '@/lib/coding
 import { terminalGrant } from '@/lib/coding-workspace/terminal/wire'
 import { HEADERS, origin, body, failure, relayTerminal } from '@/lib/coding-workspace/terminal/http'
 import { hostedSnapshot } from './sponsored-task'
+import { rollbackAfterError } from './machine-types'
 
 /** #2940: an owner's terminal on the thread's own machine. Unlike a task-review
  * terminal it runs beside the executor — the ticket carries control:'thread',
  * which the gateway honours by skipping the daemon lock + idle receipt (that
  * fence exists for review provenance, not for the owner's own box). */
-export type ThreadTerminalScope = TaskReviewAuthority & { threadTerminal: true }
+type ThreadTerminalScope = TaskReviewAuthority & { threadTerminal: true }
 
 type MachineRow = {
   issueId: string; worktreePath: string | null; runStatus: string; startedAt: Date | null
@@ -81,8 +82,7 @@ async function resolve<T>(pool: Pool, request: Request, runId: string, expected:
     await client.query('COMMIT')
     return value
   } catch (error) {
-    // boundary-fallback: preserve primary transaction error if ROLLBACK fails on a broken connection
-    await client.query('ROLLBACK').catch(() => undefined)
+    await rollbackAfterError(client)
     throw error
   } finally { client.release() }
 }
@@ -104,12 +104,13 @@ export function threadTerminalHandlers(deps: Dependencies): {
   close: (request: Request, runId: string) => Promise<Response>
 } {
   const expectOf = (scope: ThreadTerminalScope): ReviewAuthorityExpectation => ({ runId: scope.runId, bindingId: scope.bindingId })
+  const nameOf = (request: Request) => new URL(request.url).searchParams.get('name') ?? ''
 
   const stream = async (request: Request, runId: string) => {
     let opened: { scope: ThreadTerminalScope; lease: { id: string; expiresAt: string } } | undefined
     try {
       origin(request, true)
-      const name = new URL(request.url).searchParams.get('name') ?? ''
+      const name = nameOf(request)
       const initial = await deps.authority(request, runId)
       opened = await deps.authorized(request, runId, async (scope, client) => ({ scope,
         lease: await deps.begin(scope, { kind: 'terminal', name }, client) }), expectOf(initial))
@@ -145,25 +146,23 @@ export function threadTerminalHandlers(deps: Dependencies): {
   const control = async (request: Request, runId: string, operation: 'input' | 'resize') => {
     try {
       origin(request)
-      let value: unknown = {}
+      const raw = await body(request)
+      let value: unknown
       let requestId: string | undefined
-      {
-        value = await body(request)
-        if (operation === 'input') {
-          if (value && typeof value === 'object' && 'data' in value && typeof value.data === 'string'
-            && Buffer.byteLength(value.data) > TERMINAL_INPUT_BYTES) throw new TerminalError('terminal_input_too_large')
-          const parsed = terminalInputSchema.safeParse(value)
-          if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-          requestId = parsed.data.requestId ?? randomUUID()
-          value = { ...parsed.data, requestId }
-        } else {
-          const parsed = terminalResizeSchema.safeParse(value)
-          if (!parsed.success) throw new TerminalError('terminal_invalid_request')
-          value = parsed.data
-        }
+      if (operation === 'input') {
+        if (raw && typeof raw === 'object' && 'data' in raw && typeof raw.data === 'string'
+          && Buffer.byteLength(raw.data) > TERMINAL_INPUT_BYTES) throw new TerminalError('terminal_input_too_large')
+        const parsed = terminalInputSchema.safeParse(raw)
+        if (!parsed.success) throw new TerminalError('terminal_invalid_request')
+        requestId = parsed.data.requestId ?? randomUUID()
+        value = { ...parsed.data, requestId }
+      } else {
+        const parsed = terminalResizeSchema.safeParse(raw)
+        if (!parsed.success) throw new TerminalError('terminal_invalid_request')
+        value = parsed.data
       }
       const scope = await deps.authority(request, runId)
-      const name = new URL(request.url).searchParams.get('name') ?? ''
+      const name = nameOf(request)
       const prepared = await deps.existing(scope, request.signal)
       const payload = JSON.stringify(value)
       const admitted = await deps.authorized(request, runId, async (current, client) => {
@@ -180,7 +179,7 @@ export function threadTerminalHandlers(deps: Dependencies): {
   const close = async (request: Request, runId: string) => {
     try {
       origin(request)
-      const name = new URL(request.url).searchParams.get('name') ?? ''
+      const name = nameOf(request)
       const current = await deps.authorized(request, runId, async (scope, client) => ({ scope,
         lease: await deps.read(scope, { kind: 'terminal', name }, client) }))
       if (current.lease) {

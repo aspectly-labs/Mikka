@@ -14,11 +14,6 @@ import { eveStreamId } from '@/lib/eve/stream-id'
 
 const RUN_PREFIX = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i
 
-/** A fresh message id for something the person sends. */
-export function newMessageId() {
-  return crypto.randomUUID()
-}
-
 /** `id` within its run: `<runId>:<id>`. Idempotent, so an id already scoped (a later read, a live row) stays as it is. */
 export function runScoped(runId: string, id: string | number) {
   const value = String(id)

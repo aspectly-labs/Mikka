@@ -15,8 +15,7 @@
  */
 import { threadGroup, type ThreadOutcome } from './thread-groups'
 
-export type BlockReason = 'question' | 'quota' | 'run' | 'failed' | 'dependency' | 'flagged'
-export const BLOCK_REASONS: readonly BlockReason[] = ['question', 'quota', 'run', 'failed', 'dependency', 'flagged']
+type BlockReason = 'question' | 'quota' | 'run' | 'failed' | 'dependency' | 'flagged'
 
 /** The person's own say, kept in the task's metadata (`lib/issue-metadata.ts`). */
 export type BlockFlag = { blocked: boolean; runId: string | null }
