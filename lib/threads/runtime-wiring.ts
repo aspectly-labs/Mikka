@@ -3,8 +3,6 @@ import { agentRuns, threads } from '@/lib/db/schema'
 import { InteropError } from '@/lib/interop/errors'
 import { ThreadInvariantError, type ThreadKind } from './invariants'
 import {
-  attachRunToThread,
-  createThread,
   ensureBotHomeThread,
   type ThreadDb,
   type ThreadRecord,
@@ -17,18 +15,6 @@ export interface ThreadRunMetadata {
   botId: string | null
   environmentId: string | null
   title: string | null
-}
-
-export interface ThreadStoreOps {
-  createThread: typeof createThread
-  ensureBotHomeThread: typeof ensureBotHomeThread
-  attachRunToThread: typeof attachRunToThread
-}
-
-const defaultStoreOps: ThreadStoreOps = {
-  createThread,
-  ensureBotHomeThread,
-  attachRunToThread,
 }
 
 const NOT_FOUND_CODES = new Set(['thread_not_found', 'thread_bot_not_found'])
@@ -64,61 +50,15 @@ function mapThreadStoreError(error: unknown): never {
 export async function ensureDirectThreadHome(
   db: ThreadDb,
   input: { workspaceId: string; ownerId: string; botId: string; title?: string | null },
-  ops: Pick<ThreadStoreOps, 'ensureBotHomeThread'> = defaultStoreOps,
+  ensureHome = ensureBotHomeThread,
 ): Promise<ThreadRecord | null> {
   try {
-    return await ops.ensureBotHomeThread(db, {
+    return await ensureHome(db, {
       workspaceId: input.workspaceId,
       ownerId: input.ownerId,
       botId: input.botId,
       title: input.title ?? null,
     })
-  } catch (error) {
-    mapThreadStoreError(error)
-  }
-}
-
-/**
- * Production write path for run dispatch (`lib/run-dispatch.ts`): links a newly
- * inserted run to its first-class `threads` row, creating a `work` Thread first
- * when `createIfMissing` is requested and no `threadId` was supplied.
- */
-export async function ensureWorkThreadForRun(
-  db: ThreadDb,
-  input: {
-    runId: string
-    workspaceId: string
-    ownerId?: string | null
-    threadId?: string | null
-    botId?: string | null
-    environmentId?: string | null
-    issueId?: string | null
-    title?: string | null
-    createIfMissing?: boolean
-  },
-  ops: Pick<ThreadStoreOps, 'createThread' | 'attachRunToThread'> = defaultStoreOps,
-): Promise<{ threadId: string; attached: boolean } | null> {
-  let targetThreadId = input.threadId ?? null
-  try {
-    if (!targetThreadId) {
-      if (!input.createIfMissing) return null
-      const created = await ops.createThread(db, {
-        workspaceId: input.workspaceId,
-        ownerId: input.ownerId ?? null,
-        kind: 'work',
-        botId: input.botId ?? null,
-        environmentId: input.environmentId ?? null,
-        issueId: input.issueId ?? null,
-        title: input.title ?? null,
-      })
-      targetThreadId = created.id
-    }
-    const attached = await ops.attachRunToThread(db, {
-      runId: input.runId,
-      workspaceId: input.workspaceId,
-      threadId: targetThreadId,
-    })
-    return { threadId: targetThreadId, attached }
   } catch (error) {
     mapThreadStoreError(error)
   }
