@@ -6,6 +6,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { recordPushGrant } from './support/github-app-stub'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
+import { measured } from './helpers/read-metrics'
 import { seedAllowedModel } from './support/allowed-model'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
 
@@ -307,6 +308,9 @@ test('OAuth MCP retires Project tools and rejects obsolete write arguments witho
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { seedUser, seedPersonalWorkspace, seedProject, seedProjectTasks } = await import('./support/workspace-admin-db')
   const { MCP_SCOPE } = await import('../lib/mcp/resource')
+  const { actAs } = await import('../lib/acting-user')
+  const { tokenWorkspace } = await import('../lib/tokens/principal')
+  const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
   const owner = await seedUser(pool, 'MCP Project retirement')
   const clientId = randomUUID(), raw = randomUUID(), token = 'mka_' + raw
   const workspaceId = await seedPersonalWorkspace(pool, owner)
@@ -357,8 +361,24 @@ test('OAuth MCP retires Project tools and rejects obsolete write arguments witho
     assert.ok(issue.id)
     assert.ok(!Object.hasOwn(issue, 'projectId') && !Object.hasOwn(issue, 'project'))
     await seedProjectTasks(pool, projectId, [issue.id])
+    const { rows: [{ revision }] } = await pool.query<{ revision: number }>('select revision from issues where id=$1', [issue.id])
+    const assigned = await actAs({ id: owner, [tokenWorkspace]: workspaceId }, () => updateIssueMetadata({
+      id: issue.id, revision, patch: { assignee: { kind: 'member', id: owner } },
+    }))
+    assert.ok('issue' in assigned && assigned.issue)
     refused(await tool('update_issue', { issueId: issue.id, title: 'Must not write', projectId: null }), /projectId/)
-    assert.equal(result(await tool('get_issue', { issueId: issue.id })).title, 'MCP task')
+
+    let projectReads = 0
+    const { value: read, statements } = await measured(async () => result(await tool('get_issue', { issueId: issue.id })), sql => {
+      if (/\bworkspace_project(?:s|_tasks)\b/i.test(sql)) projectReads++
+    })
+    assert.ok(statements > 0, 'the real MCP read issued PostgreSQL queries')
+    assert.equal(projectReads, 0, 'OAuth get_issue must not read legacy Project relationships')
+    assert.equal(read.title, 'MCP task')
+    assert.ok(issue.identifier)
+    assert.deepEqual([read.identifier, read.number, read.assignee], [
+      issue.identifier, issue.number, { kind: 'member', id: owner, name: 'MCP Project retirement' },
+    ])
 
     const updated = result(await tool('update_issue', { issueId: issue.id, title: 'MCP task updated' }))
     const fetched = result(await tool('get_issue', { issueId: issue.id }))
