@@ -1,4 +1,4 @@
-import { cloudEndpoint } from '@/lib/cloud-services/endpoint'
+import { handleCloudRequest } from '@/lib/cloud-services/endpoint'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 // Self-hosted-only edition gate (403 on Cloud) and fresh browser session (readServerSession) run inside cloudRoutes.
@@ -10,6 +10,5 @@ export const GET = defineRoute<'public', 'none'>(
     workspace: 'none',
     freshSession: true,
   },
-  context => cloudEndpoint('status', context),
+  context => handleCloudRequest('status', context),
 )
-

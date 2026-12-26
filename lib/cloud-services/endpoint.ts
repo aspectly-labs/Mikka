@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { cloudServiceUrl, selfHostedAddress } from '@/lib/cloud-services/config'
-import { cloudErrorCode, CloudServiceError, cloudErrorStatus, type CloudErrorCode } from '@/lib/cloud-services/errors'
+import { CLOUD_ERROR_CODES, CloudServiceError, cloudErrorStatus, type CloudErrorCode } from '@/lib/cloud-services/errors'
 import { CLOUD_HEADERS } from '@/lib/cloud-services/http'
 import { cloudRoutes } from '@/lib/cloud-services/routes'
 import { AVAILABLE_CLOUD_SCOPES, CLOUD_SCOPES } from '@/lib/cloud-services/types'
@@ -16,6 +16,8 @@ const CLOUD_RESPONSE_HEADERS = {
   ...CLOUD_HEADERS,
   'X-Content-Type-Options': 'nosniff',
 } as const
+
+const cloudFailure = z.object({ error: z.enum([...CLOUD_ERROR_CODES, 'authRequired']) })
 
 const cloudConnectBodySchema = z.discriminatedUnion('action', [
   z.object({
@@ -134,9 +136,8 @@ async function normalize(response: Response, operation: Operation, requestId: st
   }
   const payload: unknown = await response.json()
   if (status >= 400) {
-    const raw = typeof payload === 'object' && payload && 'error' in payload ? payload.error : undefined
-    const code = raw === 'authRequired' ? raw : cloudErrorCode(raw)
-    if (code) return cloudError(code, status, requestId)
+    const failure = cloudFailure.safeParse(payload)
+    if (failure.success) return cloudError(failure.data.error, status, requestId)
     return routeError(toMikkaErrorContract({ status }, { status }), { requestId, headers: CLOUD_RESPONSE_HEADERS })
   }
   if (operation === 'callback') return internal(requestId)
@@ -184,7 +185,7 @@ async function write(operation: 'connect' | 'disconnect', { request, requestId }
   return normalize(response, operation, requestId, parsed.data.action === 'bind')
 }
 
-export async function cloudEndpoint(operation: Operation, context: Context) {
+export async function handleCloudRequest(operation: Operation, context: Context) {
   const { request, requestId } = context
   try {
     if (isCloudEdition() || hasPatAuthorizationHeader(request)

@@ -3,8 +3,8 @@ import { PluginError } from './contracts'
 import { SecretsKeyMissingError } from '@/lib/secrets/crypto'
 
 const headers = { 'Cache-Control': 'private, no-store' }
-export async function pluginUuidParam<K extends string>(ctx: { params: Promise<Record<K, string>> }, key: K): Promise<string> {
-  const parsed = z.uuid().safeParse((await ctx.params)[key])
+export function pluginUuidParam<K extends string>(params: Record<K, string>, key: K): string {
+  const parsed = z.uuid().safeParse(params[key])
   if (!parsed.success) throw new PluginError('invalidPluginInput', 400)
   return parsed.data
 }

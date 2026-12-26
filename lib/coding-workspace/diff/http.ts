@@ -15,20 +15,20 @@ import { maskDeep } from '../../secrets/mask'
 import { githubDiffProvider } from './github'
 import { nativeReviewPolicyMatches } from './github-native'
 
-type Context = { params: Promise<{ runId: string; snapshotId?: string }> }
+type Context = { request: Request; params: { runId: string; snapshotId?: string } }
 type Input = { request: Request; actor: ReviewActor; session: ApiSession; deps: DiffDependencies;
   runId: string; snapshotId?: string; repoId: string; input: Record<string, unknown> }
 const responseHeaders = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 const envelope = z.object({ workspaceId: z.uuid().optional(), repoId: z.uuid() }).passthrough()
 
 export function reviewHttp(work: (input: Input) => Promise<unknown>, options: { sourceFile?: boolean; nativeReview?: boolean } = {}) {
-  return async (request: Request, context: Context) => {
+  return async ({ request, params }: Context) => {
     const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user) return Response.json({ ok: false, code: 'authRequired' }, { status: 401, headers: responseHeaders })
     if (request.method !== 'GET' && !session.tokenWorkspaceId && request.headers.get('origin') !== new URL(request.url).origin)
       return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 403, headers: responseHeaders })
     try {
-      const params = await context.params, runId = z.uuid().parse(params.runId)
+      const runId = z.uuid().parse(params.runId)
       const snapshotId = params.snapshotId === undefined ? undefined : z.uuid().parse(params.snapshotId)
       const query = new URL(request.url).searchParams
       if (request.method === 'GET' && new Set(query.keys()).size !== [...query.keys()].length)

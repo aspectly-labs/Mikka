@@ -7,10 +7,10 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 
 /** The signed-in person's artifact file for a route's `[artifactId]/versions/[version]`, or a response to send instead. */
-export async function routeArtifact(request: Request, params: Promise<{ artifactId: string; version: string }>) {
+export async function routeArtifact(request: Request, params: { artifactId: string; version: string }) {
   const session = await auth.api.getSession({ headers: request.headers })
   if (!session?.user) return new Response('Sign in to view this.', { status: 401 })
-  const { artifactId, version } = await params
+  const { artifactId, version } = params
   const number = Number(version)
   if (!/^[0-9a-f-]{36}$/i.test(artifactId) || !Number.isInteger(number) || number < 1) return new Response('Not found', { status: 404 })
   if (await artifactOutsideToken(session.user, artifactId)) return new Response('Not found', { status: 404 })

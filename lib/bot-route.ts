@@ -15,11 +15,10 @@ const forbidden = new Set(['workspaceAccessDenied'])
  * workspace the session may act in (`?workspaceId=`), then the operation. A Bot
  * outside that workspace reads as not found; refusals keep their action code.
  */
-export async function botRoute(request: Request, params: Promise<{ botId: string }>,
+export async function botRoute(request: Request, { botId }: { botId: string },
   work: (scope: { userId: string; workspaceId: string; botId: string }) => Promise<unknown>) {
   const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
   if (!session) return botResponse({ error: 'authRequired' }, 401)
-  const { botId } = await params
   if (!z.uuid().safeParse(botId).success) return botResponse({ error: 'botNotFound' }, 404)
   if (request.method !== 'GET' && request.headers.get('origin') !== new URL(request.url).origin) return botResponse({ error: 'invalidOrigin' }, 403)
   const requested = new URL(request.url).searchParams.get('workspaceId') ?? undefined
