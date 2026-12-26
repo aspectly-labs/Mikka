@@ -1,6 +1,7 @@
 import 'server-only'
 import { and, eq } from 'drizzle-orm'
 import { z } from 'zod'
+import { UNFINISHED_RUN_STATUSES, WORKING_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { pool } from '@/lib/db'
 import { connectForCommitEffects } from '@/lib/db/commit-effects'
 import { workspaceDb } from '@/lib/workspace-db'
@@ -17,22 +18,14 @@ import {
   updateDevicePolicyInput,
   type DevicePolicyView,
 } from './device-policy-contract'
-import {
-  assertDeviceOwner,
-  listDeviceRepositories,
-  normalizeRepositoryInput,
-  parseDeviceUuid,
-  patchDeviceRepository,
-  upsertDeviceRepository,
-  type DevicePolicyActor,
-} from './device-repositories'
+import { parseDeviceUuid, writeDeviceRepository, type DevicePolicyActor } from './device-repositories'
 
 export {
   listDeviceRepositories,
   patchDeviceRepository,
   upsertDeviceRepository,
   type DevicePolicyActor,
-}
+} from './device-repositories'
 
 type WorkspaceTx = Parameters<Parameters<typeof workspaceDb.transaction>[0]>[0]
 interface WorkspacePolicyScope {
@@ -40,9 +33,6 @@ interface WorkspacePolicyScope {
   workspaceId: string
   role: 'admin' | 'member'
 }
-
-const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
-const RUNNING_AUTHORITY_STATUSES = ['preparing', 'running', 'paused', 'waiting_input', 'finishing'] as const
 
 interface LockedDevicePolicyRow {
   id: string
@@ -156,7 +146,7 @@ async function queryDevicePolicyRow(
      FROM devices d
      WHERE d.id=$1 AND d."removedAt" IS NULL
      FOR ${lockMode} OF d`,
-    [deviceId, [...LIVE_RUN_STATUSES]],
+    [deviceId, [...UNFINISHED_RUN_STATUSES]],
   )
   return row ?? null
 }
@@ -228,7 +218,7 @@ export async function writeDevicePolicy(
           `SELECT id FROM agent_runs
            WHERE "deviceId"=$1 AND "userId"=$2 AND "stopRequestedAt" IS NULL
              AND status = ANY($3::text[])`,
-          [deviceId, current.ownerId, [...RUNNING_AUTHORITY_STATUSES]],
+          [deviceId, current.ownerId, [...WORKING_RUN_STATUSES]],
         )
         if (active.rows.length) {
           await stopRunsForPolicyChange(client, { kind: 'runs', runIds: active.rows.map(row => row.id) })
@@ -256,24 +246,7 @@ export async function deleteDeviceRepository(
 ): Promise<{ deleted: true; id: string; repoKey: string }> {
   const deviceId = parseDeviceUuid(rawDeviceId)
   const parsed = deleteDeviceRepositoryInput.parse(rawInput)
-  const lookupKey = parsed.id ? null : normalizeRepositoryInput(parsed.repoKey!).key
-  const client = await connectForCommitEffects(pool)
-  try {
-    await client.query('BEGIN')
-    await assertDeviceOwner(client, actor, deviceId, 'UPDATE')
-    const { rows: [existing] } = parsed.id
-      ? await client.query<{ id: string; repoPath: string }>(
-          `SELECT id, "repoPath" FROM device_repos
-           WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3
-           FOR UPDATE`,
-          [parsed.id, deviceId, actor.userId],
-        )
-      : await client.query<{ id: string; repoPath: string }>(
-          `SELECT id, "repoPath" FROM device_repos
-           WHERE "repoPath"=$1 AND "deviceId"=$2 AND "userId"=$3
-           FOR UPDATE`,
-          [lookupKey, deviceId, actor.userId],
-        )
+  return writeDeviceRepository(actor, deviceId, parsed, async (client, existing) => {
     if (!existing) throw new ActionFailureError('repoNotFound')
     const activeRuns = await client.query(
       `SELECT 1 FROM agent_runs
@@ -282,18 +255,11 @@ export async function deleteDeviceRepository(
        SELECT 1 FROM thread_machines
        WHERE "repoId"=$1 AND state <> 'ended'
        LIMIT 1`,
-      [existing.id, [...LIVE_RUN_STATUSES]],
+      [existing.id, [...UNFINISHED_RUN_STATUSES]],
     )
     if (activeRuns.rowCount) throw new ActionFailureError('deviceHasActiveRuns')
     await client.query(`UPDATE thread_machines SET "repoId"=NULL WHERE "repoId"=$1 AND state='ended'`, [existing.id])
     await client.query(`DELETE FROM device_repos WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3`, [existing.id, deviceId, actor.userId])
-    await ownerListChanged(client, actor.userId, ['device_list'])
-    await client.query('COMMIT')
-    return { deleted: true, id: existing.id, repoKey: existing.repoPath }
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+    return { deleted: true as const, id: existing.id, repoKey: existing.repoPath }
+  })
 }

@@ -1,4 +1,11 @@
 {
+  "lib/settings/device-repositories.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Device owners manage repository settings on the local database. Deletion refuses repositories used by unfinished runs or active thread machines.",
+    "test": "tests/settings-ws-g.db.test.ts",
+    "suite": "test:workspace-admin-db"
+  },
   "drizzle/20261120052721_agent_profile_chromatic_colors.sql": {
     "mode": "built-in",
     "environment": [],
