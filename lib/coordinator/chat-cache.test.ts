@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { chatKeys } from '../swr/keys'
 import { persistentReadData } from '../swr/cache-policy'
 
 test('a saved bot chat keeps its continuation without persisting private tool targets', () => {
@@ -9,7 +8,7 @@ test('a saved bot chat keeps its continuation without persisting private tool ta
   const full = { botId, version: 'a'.repeat(32), cursor: 500, continuation: { after: 490, cursor: 500, prefix: 'c'.repeat(32) }, items: [
     { position: 301, activity: { tools: [tool] } }, { position: 500 },
   ] }
-  const projected = persistentReadData(chatKeys.detail(botId), full) as typeof full
+  const projected = persistentReadData(['coordinator-chat', botId], full) as typeof full
   assert.deepEqual(projected.continuation, full.continuation)
   assert.ok(!JSON.stringify(projected).includes('private/repo'))
 })

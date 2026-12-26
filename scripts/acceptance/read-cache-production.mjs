@@ -7,7 +7,6 @@ import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { changedListIds, heldListPositions, mergeList, readListPositions } from '../../lib/list-poll.ts'
 import { mergeChat } from '../../lib/coordinator/chat-poll.ts'
 import { persistentReadData } from '../../lib/swr/cache-policy.ts'
-import { chatKeys, issueKeys, settingsKeys, threadKeys } from '../../lib/swr/keys.ts'
 import { ORIGIN, REPOSITORY, successfulRelease } from './project-decisions.mjs'
 import { attestReadiness, ReadinessError, triggerGuard } from './production-readiness.mjs'
 import { createReadClient, discoverReadActions, requestAllowed as readRequestAllowed } from './read-cache.mjs'
@@ -303,12 +302,12 @@ export async function runProductionReadCache({ env = process.env, event, attesta
       // has no proof; redacted tool labels request a prefix metadata repair.
       // This still does not exercise IndexedDB, first paint, or a focus event.
       if (scenario === 'reload-restored') held = {
-        issues: restoreRead(issueKeys.list(ownerId, workspaceId), held.issues),
-        threads: restoreRead(threadKeys.list(ownerId), held.threads),
-        chat: restoreRead(chatKeys.detail(botId), held.chat),
-        detail: restoreRead(issueKeys.detail(issueId), held.detail),
-        activity: restoreRead(issueKeys.activityVersions(issueId), held.activity),
-        prefix: restoreRead(settingsKeys.issuePrefix(), held.prefix),
+        issues: restoreRead(['issues', ownerId, workspaceId], held.issues),
+        threads: restoreRead(['threads', ownerId], held.threads),
+        chat: restoreRead(['coordinator-chat', botId], held.chat),
+        detail: restoreRead(['issue', issueId], held.detail),
+        activity: restoreRead(['issue-activity-versions', issueId], held.activity),
+        prefix: restoreRead('settings:issue-prefix', held.prefix),
       }
       if (scenario !== 'cold') {
         const next = (await action('syncIssueList', listArguments(held.issues), 'task-list', scenario)).snapshot

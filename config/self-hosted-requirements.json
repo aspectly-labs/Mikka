@@ -2481,20 +2481,6 @@
     "test": "tests/read-cache-scope.db.test.ts",
     "suite": "test:activity-actor-db"
   },
-  "lib/swr/keys.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "A bot chat cache key preserves the continuation while excluding private tool targets from persisted reads.",
-    "test": "lib/coordinator/chat-cache.test.ts",
-    "suite": "test:read-cache"
-  },
-  "lib/swr/read-observer.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Observe committed, discarded and superseded fetches inside their scoped SWR snapshot.",
-    "test": "lib/swr/read-observer.test.ts",
-    "suite": "test:device-gateway"
-  },
   "lib/task-activity-timeline.ts": {
     "mode": "built-in",
     "environment": [],

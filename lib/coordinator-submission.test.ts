@@ -8,7 +8,6 @@ import type { TaskDestination } from './task-destination'
 import { personalSubmissionInput, recordPersonalSubmission, SubmissionConflictError } from './coordinator-submission'
 import { recordPersonalSubmission as recordWithValidator } from './coordinator/record-submission'
 import { withChatFiles } from '@mikka/protocol/chat-attachments'
-import { listReadDeadline, observeListRead, ownerListWorkspace } from './live/list-read'
 import { captureFixtureLiveEffects } from '../tests/support/live-runtime'
 import { observeCommitEffects } from './db/commit-effects'
 
@@ -313,23 +312,24 @@ test('retired personal HTTP sends stop before writing an event or waking a Bot',
 
 test('both shared chat readers keep the owner live scope and an observed lease without duplicate body reads', async () => {
   current = fixture(); userId = 'owner'; enabled = true; retryWorking = true; chatHome = CHAT_HOME; chatReadTrace.length = 0
-  const full = await observeListRead(() => getCoordinatorChat())
+  const full = await getCoordinatorChat()
   assert.deepEqual(chatReadTrace, ['view-state', 'live'], 'the full reader reuses its session/inbox observation instead of reading a second version')
-  assert.equal(ownerListWorkspace(full, 'owner'), CHAT_HOME)
-  assert.deepEqual(listReadDeadline(full, 'owner', full.requestedAt + 250), { at: chatExpiry.toISOString(), afterMs: 29_750, observation: full.requestedAt })
+  assert.equal(full.live?.ownerId, 'owner')
+  assert.equal(full.live?.workspaceId, CHAT_HOME)
+  assert.deepEqual(full.live?.deadline, { at: chatExpiry.toISOString(), afterMs: 30_000 })
   chatReadTrace.length = 0
-  const unchanged = await observeListRead(() => pollCoordinatorChat(null, CHAT_VERSION))
+  const unchanged = await pollCoordinatorChat(null, CHAT_VERSION)
   assert.deepEqual(chatReadTrace, ['version', 'live'], 'an unchanged read does not load the body')
-  assert.deepEqual(unchanged.live, full.live, 'either fetcher may populate the same SWR key without removing its transport or deadline')
+  assert.deepEqual(unchanged.live, full.live, 'full and unchanged reads carry the same transport and deadline')
   retryWorking = false
 })
 
 test('shared full chat reads do not guess a live workspace when the owned home is absent', async () => {
   current = fixture(); userId = 'owner'; chatHome = null; chatReadTrace.length = 0
   try {
-    const full = await observeListRead(() => getCoordinatorChat())
+    const full = await getCoordinatorChat()
     assert.equal(full.live?.workspaceId, null)
-    assert.equal(ownerListWorkspace(full, 'owner'), null)
+    assert.equal(full.live?.ownerId, 'owner')
     assert.deepEqual(chatReadTrace, ['view-state', 'live'])
   } finally { chatHome = CHAT_HOME }
 })

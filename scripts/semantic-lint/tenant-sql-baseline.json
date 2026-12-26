@@ -2424,13 +2424,6 @@
       "10b8ecc0d7ffa69355fc2ad9": 1
     }
   },
-  "lib/swr/keys.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1,
-      "10b8ecc0d7ffa69355fc2ad9": 2,
-      "6db6c8d58f55d38797d85e4b": 1
-    }
-  },
   "lib/task-attachments/store.ts": {
     "fingerprints": {
       "c6adb81bbe40d81030b0865d": 1
