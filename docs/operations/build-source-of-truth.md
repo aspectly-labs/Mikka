@@ -40,8 +40,8 @@ Backend-only work (Eve / Task) should not import paid UI source unless a reviewe
 and pushes to `main`. A merge leaves the registry, hosted applications and
 databases untouched. To publish a manifest, a promoter explicitly requests a
 [build of the current main commit](#rebuild-main-with-the-current-overlay-pin).
-Only the first successful attempt of that dispatch can start staging. Both
-workflows check the repository, branch and promoter. Release consumers still
+Staging requires a successful first attempt. A rerun cannot start staging.
+Both workflows check the repository, branch and promoter. Release consumers still
 verify the original source and artifacts of any reused service, including
 older builds produced by a push.
 
@@ -350,9 +350,10 @@ and promotion remain with #2897/#1954.
 
 ## Production promotion switch
 
-A promoter requests each application release. A normal merge runs development
-checks. The daemon's npm `next` channel has a separate publication workflow.
-The mobile client is archived.
+For [development merges](../dev-workflow.md#5-ownership-and-merging), the
+application workflow stops after source checks. The production switch applies
+only after a promoter requests the build. The daemon’s npm `next` channel has
+a separate publication workflow. The mobile client is archived.
 
 From about 18:00 UTC on 2026-11-26, every merge to `main` staged, then
 promoted production (`pipeline-production`), and that promotion started a
