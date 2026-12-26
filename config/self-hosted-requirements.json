@@ -77,6 +77,20 @@
     "test": "lib/bot-lifecycle.db.test.ts",
     "suite": "test:bot-chats-db"
   },
+  "app/actions/_internal/agents-auth.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check work thread access in PostgreSQL and keep group reply status out of work history.",
+    "test": "tests/thread-detail-bytes.db.test.ts",
+    "suite": "test:activity-actor-db"
+  },
+  "app/actions/_internal/agents-workspace.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Close a terminal or preview only after confirming the session owner, task permissions and current lease in PostgreSQL.",
+    "test": "lib/coding-workspace/review-authority.db.test.ts",
+    "suite": "test:coding-workspace-db"
+  },
   "app/actions/agents.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2686,12 +2700,6 @@
     "test": "lib/task-presentation.test.ts",
     "suite": "test:issues"
   },
-  "lib/task-project-options.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Project choices preserve their authorized record IDs, including when names are duplicated or a project is renamed.",
-    "test": "scripts/issue-metadata.test.mjs"
-  },
   "lib/task-resource-registration.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4610,7 +4618,7 @@
   "lib/threads/runtime-wiring.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Wires first-class threads persistence, run attachment, reparenting, and metadata reads into production interop and run-dispatch paths.",
+    "behavior": "Ensures the canonical Bot Home before interop wake and reads workspace thread metadata in batches.",
     "test": "lib/interop/interop.test.ts",
     "suite": "test:interop"
   },
@@ -4820,6 +4828,13 @@
     "behavior": "List stored suggestions without side effects. Refresh the signed-in user’s briefing only on an explicit same-origin or desktop request.",
     "test": "lib/suggestions/briefing-delivery.db.test.ts",
     "suite": "test:settings-prefs-db"
+  },
+  "lib/factory/questions/store.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Resume a Factory question with the original task's check or monitor assignment in PostgreSQL.",
+    "test": "lib/factory/questions/postgres.test.ts",
+    "suite": "test:factory"
   },
   "lib/factory/server.ts": {
     "mode": "built-in",

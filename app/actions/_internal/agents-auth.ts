@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
 import type { SelectResult } from 'drizzle-orm/query-builders/select.types'
 import { z } from 'zod'
 import type { HarnessInfo } from '@mikka/protocol/harness'
@@ -226,6 +226,8 @@ export const threadColumns = {
 export const threadCursorColumns = { ...threadColumns, prompt: sql<string>`coalesce(${threadNameLines}, '')` }
 
 // Read-only location and changes need authority, not conversation content.
+// Group turns publish execution status without creating a work conversation.
+export const workThreadRun = ne(agentRuns.kind, 'group_chat')
 export const threadIdentityColumns = { id: agentRuns.id, userId: agentRuns.userId, workspaceId: agentRuns.workspaceId }
 
 const { title: _title, prompt: _prompt, promptTaskStart: _promptTaskStart, promptTaskLength: _promptTaskLength, sessionId: _sessionId, deviceRepoId: _deviceRepoId, report: _report, error: _error, ...restThreadListColumns } = threadColumns
@@ -243,7 +245,7 @@ async function readableThreadSelect(issueId: string, runId: string, columns: Thr
   const access = await issueThreadAccess(issueId)
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
   const select = (id: string) => db.select(columns).from(agentRuns).innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(users, eq(users.id, agentRuns.userId))
-    .where(and(eq(agentRuns.id, id), eq(agentRuns.issueId, access.issue.id), eq(agentRuns.workspaceId, access.issue.workspaceId!))).limit(1)
+    .where(and(workThreadRun, eq(agentRuns.id, id), eq(agentRuns.issueId, access.issue.id), eq(agentRuns.workspaceId, access.issue.workspaceId!))).limit(1)
   let [row] = await select(runId)
   if (!row) {
     const chain = await linkedThread(access.user.id, access.issue.workspaceId!, runId)
@@ -260,7 +262,7 @@ export async function readableThread(issueId: string | null, runId: string, colu
   if (issueId !== null) return readableThreadSelect(issueId, runId, columns)
   const user = await getWorkspaceReader()
   if (!z.uuid().safeParse(runId).success) throw new ActionFailureError('runNotFound')
-  const lookup = (id: string) => db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns).where(eq(agentRuns.id, id)).limit(1)
+  const lookup = (id: string) => db.select({ id: agentRuns.id, issueId: agentRuns.issueId }).from(agentRuns).where(and(workThreadRun, eq(agentRuns.id, id))).limit(1)
   let [binding] = await lookup(runId)
   if (!binding) {
     const chain = await linkedThread(user.id, user[tokenWorkspace], runId)

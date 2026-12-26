@@ -1,3 +1,4 @@
+import { withPoolTransaction } from "../db/pool-transaction";
 import { randomUUID } from "node:crypto";
 import { factoryChanged, factoryCommitted } from '../live/factory';
 import type { Pool, PoolClient } from "pg";
@@ -352,20 +353,6 @@ export function createFactoryApprovals(
   /** codeCandidatesMerge (#528): only a skill is approved here; a code candidate is accepted by merging its PR. */
   options: { codeCandidatesMerge?: boolean } = {},
 ) {
-  async function transaction<T>(fn: (tx: PoolClient) => Promise<T>) {
-    const tx = await pool.connect();
-    try {
-      await tx.query("BEGIN");
-      const result = await fn(tx);
-      await tx.query("COMMIT");
-      return result;
-    } catch (error) {
-      await tx.query("ROLLBACK");
-      throw error;
-    } finally {
-      tx.release();
-    }
-  }
   async function owned(
     tx: PoolClient,
     actor: FactoryActor,
@@ -388,7 +375,7 @@ export function createFactoryApprovals(
     try { return await deferPublication(pool, publicationId, error); }
     catch (failure) {
       if (failure instanceof PublicationDeferred && failure.state === 'failed') {
-        await transaction(async tx => {
+        await withPoolTransaction(pool, async tx => {
           const { rows: [publication] } = await tx.query(`SELECT p.*,a."userId" FROM factory_publications p JOIN factory_approvals a ON a.id=p."approvalId" WHERE p.id=$1`, [publicationId]);
           if (!publication) return;
           const task = await store.lockTask(tx, publication.userId, publication.taskId);
@@ -446,7 +433,7 @@ export function createFactoryApprovals(
   const service = {
     async ledger(actor: FactoryActor, taskId: string) {
       if (!z.uuid().safeParse(taskId).success) fail("factoryInvalid");
-      return transaction(async (tx) => {
+      return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, taskId, true);
         // B4: an approval stops counting once its candidate is no longer current. That is
         // derived here, not stored: every authorization query already requires the task's
@@ -489,7 +476,7 @@ export function createFactoryApprovals(
     },
     async artifact(actor: FactoryActor, taskId: string, artifact: string) {
       if (!z.uuid().safeParse(taskId).success) fail("factoryInvalid");
-      return transaction(async (tx) => {
+      return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, taskId, true);
         const current = await approvalEvidence(tx, task);
         const ref = current.evidence.find((e) => e.artifact === artifact);
@@ -507,7 +494,7 @@ export function createFactoryApprovals(
     async capture(actor: FactoryActor, taskId: string, captureId: string) {
       if (!z.uuid().safeParse(taskId).success || !z.uuid().safeParse(captureId).success)
         fail("factoryNotFound");
-      return transaction(async (tx) => {
+      return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, taskId, true);
         const current = await approvalEvidence(tx, task);
         if (!current.captures.some((a) => a.captureId === captureId))
@@ -517,7 +504,7 @@ export function createFactoryApprovals(
     },
     async evidence(actor: FactoryActor, taskId: string) {
       if (!z.uuid().safeParse(taskId).success) fail("factoryInvalid");
-      return transaction(async (tx) => {
+      return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, taskId);
         // A merged candidate (#528) keeps showing what it was accepted on.
         const merged =
@@ -546,7 +533,7 @@ export function createFactoryApprovals(
       const parsed = approvalRequest.safeParse(input);
       if (!parsed.success) fail("factoryInvalid");
       const req = parsed.data;
-      const result = await transaction(async (tx) => {
+      const result = await withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
         const {
           rows: [prior],
@@ -669,7 +656,7 @@ export function createFactoryApprovals(
         ? { ...parsed.data, note: maskFactoryNote(parsed.data.note) }
         : parsed.data;
       const req = { operation: "reject" as const, ...data };
-      return transaction(async (tx) => {
+      return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
         const prior = await priorControl(tx, task.id, actor, req);
         if (prior) {
@@ -751,7 +738,7 @@ export function createFactoryApprovals(
       const parsed = approvalControl.safeParse(input);
       if (!parsed.success) fail("factoryInvalid");
       const req = parsed.data;
-      return transaction(async (tx) => {
+      return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
         fence(task, req.binding);
         const prior = await priorControl(tx, task.id, actor, req);
@@ -783,7 +770,7 @@ export function createFactoryApprovals(
           a.environment === req.targetEnvironment,
       );
       if (!adapter) fail("factoryPublicationUnavailable");
-      const reservation = await transaction(async (tx) => {
+      const reservation = await withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
         if ((await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, req.eventId])).rowCount)
           fail('factoryReplayMismatch');
@@ -881,7 +868,7 @@ export function createFactoryApprovals(
       // is never retried automatically. Hold the task lock through execution,
       // so cancellation/revocation cannot interleave with the final fence.
       try {
-        return await transaction(async (tx) => {
+        return await withPoolTransaction(pool, async (tx) => {
           const task = await owned(tx, actor, req.binding.taskId);
           const {
             rows: [claim],
@@ -925,7 +912,7 @@ export function createFactoryApprovals(
       const { publicationId, ...requested } = parsed.data;
       let req = requested;
       try {
-        return await transaction(async (tx) => {
+        return await withPoolTransaction(pool, async (tx) => {
           const task = await owned(tx, actor, req.binding.taskId);
           const {
             rows: [p],

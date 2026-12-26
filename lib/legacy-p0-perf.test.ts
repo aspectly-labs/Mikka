@@ -50,7 +50,7 @@ const mockClientPool = {
       const requestedId = String(params[0] ?? ROOT_RUN)
       return {
         rows: [{
-          id: requestedId, userId: OWNER, workspaceId: WORKSPACE, deviceId: DEVICE_ID,
+          id: requestedId, userId: OWNER, workspaceId: WORKSPACE, deviceId: DEVICE_ID, issueId: null,
           title: requestedId === ATTEMPT_2 ? 'Second attempt' : 'Source thread',
           prompt: requestedId === ATTEMPT_2 ? 'Retry prompt' : 'Initial prompt',
           status: 'succeeded', deletedAt: null,
@@ -81,8 +81,8 @@ const mockClientPool = {
     let released = false
     const stagedRuns = new Map<string, Record<string, unknown>>()
     return {
-      async query(sqlText: string, params: unknown[] = []) {
-        const q = compact(sqlText)
+      async query(sqlText: string | { text: string }, params: unknown[] = []) {
+        const q = compact(typeof sqlText === 'string' ? sqlText : sqlText.text)
         sqlLog.push({ via: 'client', sql: q, params })
         if (q === 'BEGIN') return { rows: [] }
         if (q === 'COMMIT') {
@@ -93,27 +93,24 @@ const mockClientPool = {
           stagedRuns.clear()
           return { rows: [] }
         }
-        if (q.startsWith('INSERT INTO agent_runs')) {
-          const dispatchKey = q.includes('"dispatchKey"') ? String(params[6]) : null
-          const dispatchFingerprint = q.includes('"dispatchFingerprint"') ? String(params[7]) : null
-          if (dispatchKey && existingByDispatchKey.has(dispatchKey)) {
-            return { rows: [] }
-          }
+        if (q.includes('FROM "agent_runs" WHERE id=$1') && q.endsWith('FOR SHARE'))
+          return { rows: [{ userId: OWNER, workspaceId: WORKSPACE, issueId: null, botId: null, deviceId: DEVICE_ID }] }
+        if (q.startsWith('insert into "threads"')) return { rows: [[params[0]]] }
+        if (q.startsWith('INSERT INTO "agent_runs"')) {
+          const [, thread_id, definition, prompt, threadRelation, sourceMessageId, dispatchKey, dispatchFingerprint, parentRunId] = params
+          if (typeof dispatchKey === 'string' && existingByDispatchKey.has(dispatchKey)) return { rows: [] }
           const created = {
             id: String(params[0]),
             userId: OWNER,
             workspaceId: WORKSPACE,
             deviceId: DEVICE_ID,
             status: 'queued',
-            prompt: String(params[2]),
-            parentRunId: String(params[3]),
-            threadRelation: String(params[4]),
-            sourceMessageId: params[5] ?? null,
+            thread_id, agentDefinition: JSON.parse(String(definition)), prompt, parentRunId, threadRelation, sourceMessageId,
             dispatchKey,
             dispatchFingerprint,
             deletedAt: null,
           }
-          if (dispatchKey) stagedRuns.set(dispatchKey, created)
+          if (typeof dispatchKey === 'string') stagedRuns.set(dispatchKey, created)
           return { rows: [created] }
         }
         if (q.startsWith('SELECT * FROM agent_runs WHERE "userId"=$1 AND "dispatchKey"=$2')) {
@@ -153,7 +150,7 @@ const capturedDb = drizzle({
       const rowMode = typeof queryConfig === 'string' ? undefined : queryConfig.rowMode
       const q = compact(text)
       sqlLog.push({ via: 'tx', sql: q, params })
-      const rows = dbQueryHandler ? dbQueryHandler(q, params, rowMode) : spawnBindingRows(q, params)
+      const rows = dbQueryHandler ? dbQueryHandler(q, params, rowMode) : []
       return { rows, rowCount: rows.length, command: 'SELECT', fields: [] }
     },
     async connect() {
@@ -172,13 +169,6 @@ const capturedDb = drizzle({
     },
   } as never,
 })
-
-function spawnBindingRows(query: string, params: unknown[]) {
-  if (query.startsWith('insert into "threads"')) return [[params[0]]]
-  if (query.includes('from "threads"')) return [[params[0]]]
-  if (query.startsWith('update "agent_runs" set "thread_id"')) return [[params[1]]]
-  return []
-}
 
 let lifecycle: typeof import('./thread-lifecycle')
 let forkRoute: typeof import('../app/api/threads/[runId]/fork/route')
@@ -308,14 +298,17 @@ test('P0 #4: spawnThread runs insert + bounded message/chunk copy inside one tra
 
   const clientQueries = sqlLog.filter(entry => entry.via === 'client')
   assert.equal(clientQueries[0]?.sql, 'BEGIN')
-  assert.match(clientQueries[1]!.sql, /^INSERT INTO agent_runs/)
-  assert.match(clientQueries[2]!.sql, /INSERT INTO run_messages/)
-  assert.match(clientQueries[2]!.sql, /ORDER BY "createdAt" DESC LIMIT \$4/)
-  assert.equal(clientQueries[2]!.params[3], lifecycle.SPAWN_MESSAGE_COPY_LIMIT)
-  assert.match(clientQueries[3]!.sql, /INSERT INTO run_chunks/)
-  assert.match(clientQueries[3]!.sql, /ORDER BY "createdAt" DESC,seq DESC LIMIT \$4/)
-  assert.equal(clientQueries[3]!.params[3], lifecycle.SPAWN_CHUNK_COPY_LIMIT)
-  assert.equal(clientQueries[4]?.sql, 'COMMIT')
+  assert.match(clientQueries[1]!.sql, /FROM "agent_runs" .* FOR SHARE$/)
+  assert.match(clientQueries[2]!.sql, /^insert into "threads"/)
+  assert.equal(clientQueries[2]!.params[0], spawned.thread_id)
+  assert.match(clientQueries[3]!.sql, /^INSERT INTO "agent_runs" \(id,thread_id/)
+  assert.match(clientQueries[4]!.sql, /INSERT INTO run_messages/)
+  assert.match(clientQueries[4]!.sql, /ORDER BY "createdAt" DESC LIMIT \$4/)
+  assert.equal(clientQueries[4]!.params[3], lifecycle.SPAWN_MESSAGE_COPY_LIMIT)
+  assert.match(clientQueries[5]!.sql, /INSERT INTO run_chunks/)
+  assert.match(clientQueries[5]!.sql, /ORDER BY "createdAt" DESC,seq DESC LIMIT \$4/)
+  assert.equal(clientQueries[5]!.params[3], lifecycle.SPAWN_CHUNK_COPY_LIMIT)
+  assert.equal(clientQueries[6]?.sql, 'COMMIT')
   assert.deepEqual(notifiedDevices, [DEVICE_ID])
   assert.equal(liveInvalidations.length, 2)
 
@@ -397,7 +390,7 @@ test('P0 #4: spawnThread + /fork & /side-threads honor Idempotency-Key replays a
   const replayBody = await replayRes.json() as { run: { id: string } }
   assert.equal(replayBody.run.id, firstBody.run.id)
   assert.equal(notifiedDevices.length, 0)
-  assert.equal(sqlLog.filter(entry => entry.sql.includes('INSERT INTO run_chunks')).length, 0)
+  assert.equal(sqlLog.filter(entry => entry.sql.includes('INSERT INTO run_chunks') || entry.sql.startsWith('insert into "threads"')).length, 0)
 
   // Reusing the same key with different mode returns 409 idempotencyKeyConflict.
   const conflictRes = await forkRoute.POST(

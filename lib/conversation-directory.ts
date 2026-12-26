@@ -47,22 +47,20 @@ function conversationQuery(groups = false, references?: string) {
   return `WITH RECURSIVE thread_settings AS (
     SELECT ${resolvedSettingSql('archiveIdleAfterDays', owner, workspace)} AS days,
       ${resolvedSettingSql('keepPinnedThreadsActive', owner, workspace)} AS "keepPins"
-  ), ${runChainSql(scope,depth)}, bindings AS (
-    SELECT root,thread_id FROM assigned
-    GROUP BY root,thread_id HAVING NOT bool_or("depthExceeded")
-  ), ambiguous_links AS (
+  ), ${runChainSql(scope,depth)}, ambiguous_links AS (
     SELECT link.id FROM assigned a
     CROSS JOIN LATERAL (VALUES (a.id),(a.thread_id)) link(id)
     WHERE link.id IS NOT NULL GROUP BY link.id HAVING count(DISTINCT a.root)>1
   ), latest AS (
-    SELECT DISTINCT ON (a.root) a.root,r.id,
-      max(greatest(r."lastReplyAt",r."updatedAt",r."createdAt")) OVER (PARTITION BY a.root) AS touched
-    FROM assigned a JOIN agent_runs r ON r.id=a.id WHERE NOT a."depthExceeded"
+    SELECT DISTINCT ON (a.root) a.root,a.thread_id,r.id,bool_or(a."depthExceeded") OVER history AS "depthExceeded",
+      max(greatest(r."lastReplyAt",r."updatedAt",r."createdAt")) OVER history AS touched
+    FROM assigned a JOIN agent_runs r ON r.id=a.id
+    WINDOW history AS (PARTITION BY a.root)
     ORDER BY a.root,(a.id=a.root),r."createdAt" DESC,r.id DESC
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text
-      WHERE receipt.root=root.id AND NOT receipt."depthExceeded" AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title) AS title, agents.name AS "agentName",agents.harness,
+      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title) AS title, agents.name AS "agentName",agents.harness,
       root."issueId",root.kind AS "runKind",i."issuedIdentifier" AS identifier,i.title AS "taskTitle",i.status,agent_runs.status AS "runStatus",
       agent_runs."deviceId" AS "currentDeviceId", root."threadReplacedBy" IS NOT NULL AS replaced,
       root."conversationPinnedAt" IS NOT NULL AS pinned,root."conversationArchivedAt" AS manual,
@@ -79,8 +77,7 @@ function conversationQuery(groups = false, references?: string) {
         WHEN agent_runs.status='failed' OR agent_runs.outcome='failed' THEN 'failed'
         ELSE 'idle' END AS state
     FROM latest JOIN agent_runs root ON root.id=latest.root JOIN agent_runs ON agent_runs.id=latest.id
-    JOIN bindings ON bindings.root=root.id
-    LEFT JOIN threads t ON t.id=bindings.thread_id AND t.workspace_id=${workspace} AND t.owner_id=${owner}
+    LEFT JOIN threads t ON t.id=latest.thread_id AND t.workspace_id=${workspace} AND t.owner_id=${owner}
     LEFT JOIN bots attached ON attached.id=t.bot_id AND attached."workspaceId"=${workspace} AND attached."ownerId"=${owner}
     JOIN agents ON agents.id=root."agentId"
     LEFT JOIN issues i ON i.id=root."issueId" AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound'
@@ -101,14 +98,14 @@ function conversationQuery(groups = false, references?: string) {
         FROM (
           SELECT DISTINCT ON (p."pullRequest"->>'url') p."pullRequest" AS pr,p."createdAt" AS published
           FROM assigned a JOIN run_publications p ON p."runId"=a.id
-          WHERE a.root=root.id AND NOT a."depthExceeded" AND p."userId"=${owner}
+          WHERE a.root=root.id AND p."userId"=${owner}
             AND p."issueId"=root."issueId" AND p.status='published'
             AND p."pullRequest"->>'state' IN ('draft','open','merged','closed')
           ORDER BY p."pullRequest"->>'url',p."updatedAt" DESC,p."runId" DESC
         ) by_url
       ) delivered
     WHERE root."deletedAt" IS NULL AND root."threadRelation" IS DISTINCT FROM 'subagent' AND (root."issueId" IS NULL OR i.id IS NOT NULL)
-      AND (bindings.thread_id IS NULL OR t.id IS NOT NULL)
+      AND NOT latest."depthExceeded" AND (latest.thread_id IS NULL OR t.id IS NOT NULL)
       AND NOT EXISTS (SELECT 1 FROM ambiguous_links WHERE id=coalesce(t.id,root.id))
   ), visible AS (
     SELECT *,to_char(touched AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,

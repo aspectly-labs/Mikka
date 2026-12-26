@@ -6,7 +6,7 @@ import { pool } from '@/lib/db'
 import { RpcConflictError } from '@/lib/desktop-rpc/conflict'
 import { headers } from '@/lib/server-runtime/headers'
 import { tokenWorkspace } from '@/lib/tokens/principal'
-import { getUserId, getWorkspaceReader, readableThread, threadColumns, threadIdentityColumns, type ChainSummary, type threadReviewActor } from './agents-auth'
+import { getUserId, getWorkspaceReader, readableThread, threadIdentityColumns, type ChainSummary, type threadReviewActor } from './agents-auth'
 
 type ThreadGitScope = {
   actor: Awaited<ReturnType<typeof threadReviewActor>>
@@ -47,26 +47,25 @@ export async function openThreadTerminalImpl(issueId: string | null, runId: stri
   })
 }
 
-export async function closeThreadTerminalImpl(issueId: string | null, runId: string, input: { id: string; name?: string }) {
+export async function closeThreadReviewSession(issueId: string | null, runId: string, kind: 'terminal' | 'preview', input: { id: string; name?: string }) {
   const ctx = await threadSessionAuthority(issueId, runId)
   if (!ctx) return null
   const authority = await ctx.resolve(pool, ctx.workspacePool, ctx.session, issueId!, { runId: ctx.runId },
     async (current, client) => {
       const { readReviewSession } = await import('@/lib/coding-workspace/review-sessions')
-      const lease = await readReviewSession(current, { kind: 'terminal', id: input.id, name: input.name ?? '' }, client)
+      const lease = await readReviewSession(current, { kind, id: input.id, name: kind === 'terminal' ? input.name ?? '' : '' }, client)
       return lease ? current : null
     })
   if (!authority) return { closed: false }
   const { revokeReviewSession } = await import('@/lib/coding-workspace/review-sessions')
-  const result = await revokeReviewSession(authority, { kind: 'terminal', id: input.id })
+  const result = await revokeReviewSession(authority, { kind, id: input.id })
   return { closed: !result.pending }
 }
 
 export async function openThreadBrowserImpl(issueId: string | null, runId: string, input?: { port?: number }) {
   const ctx = await threadSessionAuthority(issueId, runId)
   if (!ctx) return null
-  const session = ctx.session
-  const { resolveTaskReviewAuthority } = await import('@/lib/coding-workspace/review-authority')
+  const { session, resolve } = ctx
   const { beginReviewSession, readReviewSession, revokeReviewSession } = await import('@/lib/coding-workspace/review-sessions')
   const { resumeReviewMachine } = await import('@/lib/coding-workspace/review-machine')
   const { prepareRunPreview, issueRunPreview } = await import('@/lib/coding-workspace/preview/runtime')
@@ -75,9 +74,9 @@ export async function openThreadBrowserImpl(issueId: string | null, runId: strin
   if (port !== undefined && !isPreviewPort(port)) throw new ActionFailureError('runNotFound')
   const parentOrigin = `https://${(await headers()).get('host')}`
   const signal = AbortSignal.timeout(50_000)
-  let authority = await resolveTaskReviewAuthority(pool, ctx.workspacePool, session, issueId!, { runId: ctx.runId })
+  let authority = await resolve(pool, ctx.workspacePool, session, issueId!, { runId: ctx.runId })
   const fence = () => ({ runId: authority.runId, bindingId: authority.bindingId })
-  const lease = await resolveTaskReviewAuthority(pool, ctx.workspacePool, session, issueId!, fence(),
+  const lease = await resolve(pool, ctx.workspacePool, session, issueId!, fence(),
     async (current, client) => { authority = current; return beginReviewSession(current, { kind: 'preview' }, client) })
   try {
     await resumeReviewMachine(authority, lease, signal)
@@ -86,12 +85,12 @@ export async function openThreadBrowserImpl(issueId: string | null, runId: strin
       await revokeReviewSession(authority, { kind: 'preview', id: lease.id })
       return { running: false as const }
     }
-    const confirmed = await resolveTaskReviewAuthority(pool, ctx.workspacePool, session, issueId!, fence(),
+    const confirmed = await resolve(pool, ctx.workspacePool, session, issueId!, fence(),
       async (current, client) => { authority = current; return readReviewSession(current, { kind: 'preview', id: lease.id }, client) })
     if (!confirmed || confirmed.id !== lease.id) throw new ActionFailureError('runNotFound')
     const preview = await issueRunPreview(result, parentOrigin, { id: confirmed.id,
       expiresAt: new Date(Math.min(Date.parse(confirmed.expiresAt), Date.parse(result.expiresAt))).toISOString() })
-    const still = await resolveTaskReviewAuthority(pool, ctx.workspacePool, session, issueId!, fence(),
+    const still = await resolve(pool, ctx.workspacePool, session, issueId!, fence(),
       async (current, client) => readReviewSession(current, { kind: 'preview', id: lease.id }, client))
     if (!still) throw new ActionFailureError('runNotFound')
     return { id: lease.id, url: preview.url, expiresAt: lease.expiresAt }
@@ -103,21 +102,6 @@ export async function openThreadBrowserImpl(issueId: string | null, runId: strin
     }
     throw cause
   }
-}
-
-export async function closeThreadBrowserImpl(issueId: string | null, runId: string, input: { id: string }) {
-  const ctx = await threadSessionAuthority(issueId, runId)
-  if (!ctx) return null
-  const authority = await ctx.resolve(pool, ctx.workspacePool, ctx.session, issueId!, { runId: ctx.runId },
-    async (current, client) => {
-      const { readReviewSession } = await import('@/lib/coding-workspace/review-sessions')
-      const lease = await readReviewSession(current, { kind: 'preview', id: input.id }, client)
-      return lease ? current : null
-    })
-  if (!authority) return { closed: false }
-  const { revokeReviewSession } = await import('@/lib/coding-workspace/review-sessions')
-  const result = await revokeReviewSession(authority, { kind: 'preview', id: input.id })
-  return { closed: !result.pending }
 }
 
 export async function retryAllQuotaPausedRunsImpl(): Promise<{ runId: string; retried: boolean }[]> {
@@ -187,7 +171,7 @@ export async function listThreadGitCheckpointsImpl(scope: ThreadGitScope | null)
 }
 
 export async function listThreadEnvVarsImpl(readChain: (userId: string, runId: string) => Promise<ChainSummary>, input: { issueId: string | null; runId: string }) {
-  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
   const scopeRef = (await readChain(user.id, row.id))?.rootRunId ?? row.id
   const { rows } = await pool.query<{ id: string; name: string; note: string; updatedAt: Date }>(
@@ -199,14 +183,14 @@ export async function setThreadEnvVarImpl(readChain: (userId: string, runId: str
   const name = z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(256).safeParse(input.name)
   const value = z.string().min(1).max(8192).safeParse(input.value)
   if (!name.success || !value.success) throw new ActionFailureError('validationGeneric')
-  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
   const scopeRef = (await readChain(user.id, row.id))?.rootRunId ?? row.id
   return { env: await (await import('@/lib/secrets/thread-scope')).setThreadScopeSecret(user.id, row.workspaceId, scopeRef, { name: name.data, value: value.data }) }
 }
 
 export async function deleteThreadEnvVarImpl(readChain: (userId: string, runId: string) => Promise<ChainSummary>, input: { issueId: string | null; runId: string; name: string }) {
-  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
   const scopeRef = (await readChain(user.id, row.id))?.rootRunId ?? row.id
   await (await import('@/lib/secrets/thread-scope')).deleteThreadScopeSecret(user.id, row.workspaceId, scopeRef, input.name)
@@ -214,7 +198,7 @@ export async function deleteThreadEnvVarImpl(readChain: (userId: string, runId: 
 }
 
 export async function getReferencePreviewImpl(input: { issueId: string | null; runId: string; references: import('@/lib/thread-references-server').ThreadReference[] }) {
-  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   const refsMod = await import('@/lib/thread-references-server')
   const refs = z.array(refsMod.threadReference).max(20).safeParse(input.references)
   if (!refs.success) throw new ActionFailureError('validationGeneric')
@@ -222,7 +206,7 @@ export async function getReferencePreviewImpl(input: { issueId: string | null; r
 }
 
 export async function getThreadCommandsImpl(input: { issueId: string | null; runId: string }) {
-  const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
+  const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   const result = await (await import('@/lib/thread-commands')).readThreadAvailableCommands(pool, user.id, row.id)
   if (!result) throw new ActionFailureError('runNotFound')
@@ -230,7 +214,7 @@ export async function getThreadCommandsImpl(input: { issueId: string | null; run
 }
 
 export async function getThreadReplyVersionsImpl(issueId: string | null, runId: string) {
-  const { row, user } = await readableThread(issueId, runId, threadColumns)
+  const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   return (await import('@/lib/thread-reply-versions')).readReplyVersions(pool, user.id, row.id)
 }

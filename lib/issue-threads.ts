@@ -134,28 +134,12 @@ export function threadQuestionView(thread: { id: string; status: string; pauseRe
   const next = thread.continuation ?? null
   // A failed wake offers Retry on this child. The committed answer stays in
   // resuming, so ordinary Send cannot replay it or create another run.
-  if (next?.status === 'queued' && thread.question === 'resuming') return { question: 'resuming' as const, waiting: false, status: thread.questionWake ? 'failed' : 'running', outcome: null, runId: next.id, stopping: false }
   const live = next ?? { pauseReason: thread.pauseReason, id: thread.id, status: thread.status, outcome: thread.outcome ?? null, stopping: !!thread.stopping }
-  if (live.status === 'queued' && thread.question === 'resuming' && thread.questionWake)
-    return { question: 'resuming' as const, waiting: false, status: 'failed', outcome: null, runId: live.id, stopping: false }
-  const question = runIsActive(live.status) ? null : thread.question
-  return { ...(live.pauseReason ? { pauseReason: live.pauseReason } : {}), question, waiting: question === 'waiting', status: question === 'resuming' ? 'running' : live.status, outcome: live.outcome ?? null, runId: live.id, stopping: runIsActive(live.status) && live.stopping }
-}
-
-/** Human acceptance resolves only its current candidate's still-waiting producer.
- * This is a display value; run outcomes, historical checks and send authority stay intact. */
-export function acceptedProducerOutcome(thread: Pick<IssueThread, 'id' | 'status' | 'outcome' | 'stopping' | 'question' | 'questionWake' | 'continuation' | 'latestRunId'>,
-  issueId: string | null, tasks: readonly { issueId: string; stage: string; status: string; candidateId: string | null; candidateRunId: string | null; isSkillCandidate: boolean }[]) {
-  const view = threadQuestionView(thread)
-  if (!issueId || view.status !== 'succeeded' || view.question || thread.questionWake || thread.stopping || thread.continuation?.stopping ||
-    view.runId !== thread.latestRunId || (view.outcome !== null && view.outcome !== 'needs_input')) return view.outcome
-  return tasks.some(task => task.issueId === issueId && task.stage === 'approval' && task.status === 'passed' &&
-    !task.isSkillCandidate && !!task.candidateId && task.candidateRunId === thread.latestRunId) ? 'done' : view.outcome
-}
-
-/** When the row last changed, never after `now`: clock skew with the server must not read as 「1秒钟后」. */
-export function threadTime(thread: { createdAt: Date; finishedAt: Date | null }, now: Date) {
-  return new Date(Math.min(now.getTime(), new Date(thread.finishedAt ?? thread.createdAt).getTime()))
+  if (live.status === 'queued' && thread.question === 'resuming' && (next || thread.questionWake))
+    return { question: 'resuming' as const, waiting: false, status: thread.questionWake ? 'failed' : 'running', outcome: null, runId: live.id, stopping: false }
+  const active = runIsActive(live.status)
+  const question = active ? null : thread.question
+  return { ...(live.pauseReason ? { pauseReason: live.pauseReason } : {}), question, waiting: question === 'waiting', status: question === 'resuming' ? 'running' : live.status, outcome: live.outcome ?? null, runId: live.id, stopping: active && live.stopping }
 }
 
 export const ISSUE_THREAD_LIMIT = 20
@@ -253,8 +237,7 @@ export const isThreadRun = (thread: { kind?: string; threadRelation?: string | n
   thread.threadRelation !== 'subagent' &&
   (!thread.kind || thread.kind === 'implement' || thread.kind === 'plan')
 
-/** Pick from a viewer's authorized conversation heads. The mobile detail and Web root selector
- * use the same ordering, including when an older root received the most recent continuation. */
+/** Pick the newest authorized conversation, including continuations of older roots. */
 export function latestConversationRun(runs: readonly { runId: string; kind?: string; threadRelation?: string | null; createdAt: Date | string }[]): string | null {
   let latest: { runId: string; time: number } | null = null
   for (const run of runs) {
@@ -263,35 +246,4 @@ export function latestConversationRun(runs: readonly { runId: string; kind?: str
     if (!latest || time > latest.time || (time === latest.time && run.runId > latest.runId)) latest = { runId: run.runId, time }
   }
   return latest?.runId ?? null
-}
-
-/** A teammate's redacted root is activity metadata. A Factory check is readable evidence.
- * Opening either never changes where a reply goes. */
-export function taskThreadRoots<T extends Pick<IssueThread, 'id' | 'kind' | 'threadRelation' | 'detail' | 'attempts' | 'latestRunId'> & { createdAt: Date | string }>(threads: readonly T[]) {
-  const readable = threads.filter(thread => thread.detail !== null).sort((a, b) =>
-    new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime() || a.id.localeCompare(b.id))
-  const latestId = latestConversationRun(readable.map(thread => ({
-    runId: thread.latestRunId, kind: thread.kind, threadRelation: thread.threadRelation,
-    createdAt: thread.attempts.find(attempt => attempt.runId === thread.latestRunId)?.createdAt ?? thread.createdAt,
-  })))
-  return { readable, reply: readable.find(thread => thread.latestRunId === latestId) ?? null }
-}
-
-/**
- * One conversation per task (decision 2026-11-09-0045): consecutive threads by the same Agent and the
- * same custom Agent 配置 are one stretch (Alex, 2026-11-10: the Profile is who does the work).
- * `profile` is the custom Profile's id, null for Default and runs before Profiles. Oldest first; a stretch opens at its first thread and reads as its last. A thread whose
- * detail the reader cannot see has no Agent and stands alone unless the one before is hidden too.
- */
-export function agentStretches<T extends { id: string; kind?: string; createdAt: Date | string; detail: { harness: string; agentId?: string; profile?: { id: string } | null } | null }>(threads: readonly T[]): { agent: string | null; agentId: string | null; profile: string | null; first: T; last: T; ids: string[] }[] {
-  const out: { agent: string | null; agentId: string | null; profile: string | null; first: T; last: T; ids: string[] }[] = []
-  // Only the conversation's own runs make stretches; a Factory check (review, verify) is its result card on the
-  // task page (2026-11-04-2200), never a 「换 Codex」 row.
-  for (const thread of [...threads].filter(isThreadRun).sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())) {
-    const agent = thread.detail?.harness ?? null, agentId = thread.detail?.agentId ?? null, profile = thread.detail?.profile?.id ?? null
-    const previous = out.at(-1)
-    if (previous && previous.agent === agent && previous.agentId === agentId && previous.profile === profile) { previous.last = thread; previous.ids.push(thread.id) }
-    else out.push({ agent, agentId, profile, first: thread, last: thread, ids: [thread.id] })
-  }
-  return out
 }

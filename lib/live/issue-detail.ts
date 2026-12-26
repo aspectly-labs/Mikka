@@ -3,6 +3,9 @@ import { liveIdKey, publishLiveTargets, type Target } from './publish'
 import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 import { readIssueMetadata } from '../issue-metadata'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
+import { runtimeEnv } from '@/lib/env/server'
+import { armDueTimerAfterCommit } from '../due-timer'
+import { liveGatewayConfig } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
 
@@ -57,6 +60,25 @@ async function readableTargets(database: Database, targets: Target[]): Promise<T
        'task', ${jsonbSafeUuidSql('event', 'id')}, 'canReadContent')
      GROUP BY scope`, [JSON.stringify(targets)])
   return rows
+}
+
+// Capture while the old policy is locked. Revoked readers still need to
+// discard the known ID, but only while active in the same workspace.
+export async function issueAccessChanging(executor: Database, { id, workspaceId }: { id: string; workspaceId: string }) {
+  armDueTimerAfterCommit(executor, 'run-recovery')
+  if (!liveGatewayConfig(runtimeEnv())) return
+  const { workspacePool } = await import('../workspace-db')
+  const { documentLiveTargets, issueAudienceTargets } = await import('./panels')
+  const previous = await readableTargets(executor, await documentLiveTargets(executor, workspacePool, id))
+  const readers = new Set(previous.filter(({ scope }) => scope.workspaceId === workspaceId).map(({ scope }) => scope.ownerId))
+  return publishLiveTargets(executor, `issue_document:${id}`, async (database, workspace) => {
+    const targets = await issueAudienceTargets(database, workspace, [id], 'issue_document', null, {
+      workspaceId, readers, events: [{ kind: 'issue_document', id }],
+    })
+    const { known = [], candidates = [] } = Object.groupBy(targets.filter(({ scope }) => scope.workspaceId === workspaceId),
+      ({ scope }) => readers.has(scope.ownerId) ? 'known' : 'candidates')
+    return [...known, ...await readableTargets(database, candidates)]
+  })
 }
 
 // A tombstone is invisible to ordinary document reads. Only prior readers who
