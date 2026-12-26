@@ -9,6 +9,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1027,6 +1028,97 @@ class WorkerImports(unittest.TestCase):
                         if not any(resolved == top or resolved.startswith(top + os.sep) for top in shipped):
                             escapes.append(f'{source.relative_to(bt.ROOT)} -> {target}')
         self.assertEqual(escapes, [])
+
+
+class OfficialSourceAcquisition(unittest.TestCase):
+    def test_interrupted_git_fetch_can_retry_the_same_official_instance(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            private = root / 'private'
+            fixture = root / 'origin'
+            fixture.mkdir()
+            scripts = fixture / 'scripts/e2b'
+            scripts.mkdir(parents=True)
+            recipe = Path(__file__).with_name('build-template.py')
+            for source in (recipe, recipe.with_name('machine-sizes.json')):
+                (scripts / source.name).write_bytes(source.read_bytes())
+            # The source acquisition test ends at the first package download.
+            # CLI inventory and package installation have separate fixtures.
+            (scripts / 'official-files.py').write_text('pass\n')
+            tools = root / 'bin'
+            tools.mkdir()
+            home = root / 'home'
+            home.mkdir()
+            git_binary = shutil.which('git')
+            self.assertIsNotNone(git_binary)
+            env = {'PATH': str(tools) + ':/usr/bin:/bin', 'HOME': str(home), 'GIT_CONFIG_NOSYSTEM': '1',
+                   'GIT_ALLOW_PROTOCOL': 'file', 'FIXTURE_REPOSITORY': str(fixture), 'FIXTURE_DIR': str(root),
+                   'FIXTURE_GIT': git_binary}
+            def git(*args):
+                return subprocess.check_output([git_binary, '-C', str(fixture), '-c', 'user.name=Fixture',
+                                                '-c', 'user.email=fixture@example.invalid', *args], env=env, text=True).strip()
+            git('init', '-q')
+            git('add', '.')
+            git('commit', '-qm', 'fixture')
+            commit = git('rev-parse', 'HEAD')
+            with patch.object(bt, 'ROOT', fixture):
+                digest = bt.worker_hash(commit)
+
+            (tools / 'curl').write_text('#!/bin/sh\nexit 23\n')
+            (tools / 'curl').chmod(0o755)
+            # Only the Git transport is intercepted. Normal retries do a real
+            # checked-in local fetch, checkout and worker-digest validation.
+            (tools / 'git').write_text("""#!/usr/bin/env python3
+import os,pathlib,subprocess,sys
+args=sys.argv[1:]
+if 'fetch' in args:
+    root=pathlib.Path(os.environ['FIXTURE_DIR'])
+    (root/'entered').touch()
+    mode=os.environ['FIXTURE_MODE']
+    if mode=='slow':
+        p=subprocess.run([sys.executable,'-c',
+            'import pathlib,signal,sys,time; signal.signal(signal.SIGTERM,signal.SIG_IGN); d=pathlib.Path(sys.argv[1]); (d/"child").touch(); time.sleep(1); (d/"late").touch()', str(root)])
+        sys.exit(p.returncode)
+    if mode=='refused':sys.exit(19)
+    args[args.index('origin')]=os.environ['FIXTURE_REPOSITORY']
+    os.environ['GIT_TRACE2_EVENT']=str(root/'fetch-trace.jsonl')
+os.execv(os.environ['FIXTURE_GIT'],['git',*args])
+""")
+            (tools / 'git').chmod(0o755)
+            original = (Path(__file__).parents[2] / bt.INSTANCE_BOOTSTRAP).read_text()
+            script = root / 'bootstrap.sh'
+            script.write_text(original.replace('/opt/mikka', str(private))
+                              .replace('timeout --signal=KILL 298s ', 'timeout --signal=KILL 0.35s ', 1))
+            def run(mode, worker_digest=digest):
+                return subprocess.run(['bash', str(script), commit, worker_digest, 'codex'],
+                    env={**env, 'FIXTURE_MODE': mode}, capture_output=True, text=True, timeout=5)
+            destination = private / 'releases' / commit
+            stopped = run('slow')
+            self.assertTrue((root / 'child').exists())
+            self.assertEqual(stopped.returncode, 137, stopped.stderr)
+            self.assertFalse((root / 'late').exists())
+            self.assertFalse(destination.exists(), 'interruption cannot reserve the verified source path')
+            (root / 'entered').unlink()
+            refusal = run('refused')
+            self.assertTrue((root / 'entered').exists(), 'retry must reach the same source transport')
+            self.assertEqual(refusal.returncode, 19, refusal.stderr)
+            self.assertFalse(destination.exists())
+            wrong_digest = run('available', '0' * 40)
+            self.assertEqual(wrong_digest.returncode, 3, wrong_digest.stderr)
+            self.assertFalse(destination.exists(), 'an incorrect digest cannot reserve the release')
+
+            acquired = run('available')
+            self.assertEqual(acquired.returncode, 23, acquired.stderr)
+            self.assertIn('mikka-bootstrap-phase source ', acquired.stdout)
+            self.assertEqual(subprocess.check_output(
+                [git_binary, '-C', str(destination / 'source'), 'rev-parse', 'HEAD'], env=env, text=True).strip(), commit)
+            self.assertFalse((private / 'worker-source-sha').exists(), 'source acquisition is not instance readiness')
+            self.assertEqual(run('available').returncode, 3, 'an existing canonical release is never overwritten')
+            records = [json.loads(line) for line in (root / 'fetch-trace.jsonl').read_text().splitlines()]
+            self.assertEqual(sum(row.get('event') == 'cmd_name' and row.get('name') == 'fetch' for row in records), 2)
+            background = [row['argv'] for row in records if row.get('event') == 'child_start'
+                          and {'maintenance', 'gc'}.intersection(row.get('argv', []))]
+            self.assertEqual(background, [], 'the bounded fetch must not launch optional background Git maintenance')
 
 
 class FreshConservationTransport(unittest.TestCase):
