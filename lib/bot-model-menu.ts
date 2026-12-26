@@ -1,5 +1,4 @@
 import "server-only";
-import { trace } from "@opentelemetry/api";
 import { hostedModelEnabled } from "./enabled-models";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -308,9 +307,8 @@ export async function refreshBotModelMenu(
     ...connections.map(id => settings.refreshBotModels(scope, id, undefined, signal)),
     ...connections.map(id => refreshQuota(scope.ownerId, id, signal)),
   ];
-  const results = await Promise.race([Promise.allSettled(updates), deadline]);
-  if (results) trace.getActiveSpan()?.setAttribute("mikka.catalogue.refresh_count",
-    results.filter(result => result.status === "fulfilled").length);
+  // A refused refresh keeps its persisted snapshot. Still wait for the other providers.
+  await Promise.race([Promise.allSettled(updates), deadline]);
   return botModelMenu(pool, settings, scope, botId);
 }
 
