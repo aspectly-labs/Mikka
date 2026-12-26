@@ -1870,13 +1870,6 @@
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
   },
-  "lib/drive/client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the installed same-origin Drive API, scope caches by workspace and account, and upload bytes before publishing the manifest.",
-    "test": "lib/drive/client.test.ts",
-    "suite": "test:drive"
-  },
   "lib/drive/server.ts": {
     "mode": "built-in",
     "environment": [],
