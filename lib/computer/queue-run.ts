@@ -8,7 +8,7 @@ import { admitProfileSelection } from '@/lib/factory/profile-admission'
 import type { FactoryQueueContext } from '@/lib/factory/dispatch'
 import type { FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from '../execution-identity'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { and, eq, isNull } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -24,7 +24,7 @@ import { ComputerError } from './store'
 import { hasE2BRuntimeCredential } from '../secrets/e2b-owner-sql'
 import { RunModelMissingError } from './run-model'
 import { runCredentialSource, type RunApiKey } from '@/lib/run-credential-source'
-import { cloudTaskTarget } from './cloud-task-target'
+import { cloudTaskIdentity, cloudTaskTarget } from './cloud-task-target'
 import { writeQueuedThreadPlaceholder } from './queued-thread-placeholder'
 import { isMachineSize, provisionableMachineSize } from '../cloud-computer/machine-pricing'
 import { hostedTaskEnabled, verifiedMachineQuota } from '../cloud-computer/sponsored-task'
@@ -220,8 +220,7 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
   existing?: PoolClient, factoryContext?: FactoryQueueContext, projectExecution?: ProjectExecutionSnapshot): Promise<{ runId: string }> {
   if (input.idempotencyKey !== undefined && (input.idempotencyKey.length < 1 || input.idempotencyKey.length > 256)) throw new ComputerError(400, 'Invalid task request')
   if (input.subscriptionBindingId !== undefined && (!z.uuid().safeParse(input.subscriptionBindingId).success || input.apiKeyId || input.apiKey)) throw new ComputerError(400, 'Invalid task request')
-  const digest = input.idempotencyKey === undefined ? undefined : createHash('sha256').update(JSON.stringify([actor.userId, input.idempotencyKey])).digest('hex')
-  const runId = digest ? `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-8${digest.slice(17, 20)}-${digest.slice(20, 32)}` : randomUUID()
+  const { digest, runId } = cloudTaskIdentity(actor.userId, input.idempotencyKey)
   // A run is never frozen without its model: a caller that left it out fails here, before anything is written.
   const model = typeof input.model === 'string' ? input.model.trim() : ''
   if (!model || model === 'auto' || (input.apiKey && input.apiKey.model !== model)) {

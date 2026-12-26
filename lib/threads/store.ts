@@ -64,6 +64,8 @@ export async function createThread(
     environmentId?: string | null
     issueId?: string | null
     title?: string | null
+    createdAt?: Date
+    updatedAt?: Date
   },
 ): Promise<ThreadRecord> {
   const targetBot = input.botId ? await readBotBindingTarget(db, input.botId) : null
@@ -105,6 +107,8 @@ async function insertThread(db: ThreadDb, input: Parameters<typeof createThread>
       environmentId,
       issueId: input.issueId ?? null,
       title: input.title ?? null,
+      createdAt: input.createdAt,
+      updatedAt: input.updatedAt,
     })
     .returning()
   return created!

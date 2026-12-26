@@ -309,7 +309,7 @@ function publicScreens(fixture) {
   return [
     { name: 'shared-markdown', token: fixture.markdownToken, ready: async page => {
       await page.getByRole('heading', { level: 1, name: fixture.artifactTitle, exact: true }).waitFor()
-      await page.locator('main article').getByText('The workspace shares its components with the web application.').waitFor()
+      await page.locator('main article').getByText('The workspace shares its components with the web application.', { exact: true }).waitFor()
     } },
     { name: 'shared-html', token: fixture.htmlToken, ready: async page => {
       await page.getByRole('heading', { level: 1, name: fixture.htmlTitle, exact: true }).waitFor()

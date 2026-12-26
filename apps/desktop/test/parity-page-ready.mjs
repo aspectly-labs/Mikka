@@ -165,7 +165,7 @@ export async function pageReady(page, name, fixture) {
       await detail.frameLocator('iframe').getByRole('heading', { name: 'Desktop review', exact: true }).waitFor()
     } else {
       await markdown.click()
-      await detail.locator('[data-slot="artifact-markdown-preview"]').getByText('The workspace shares its components with the web application.').waitFor()
+      await detail.locator('[data-slot="artifact-markdown-preview"]').getByText('The workspace shares its components with the web application.', { exact: true }).waitFor()
     }
   } else if (name === 'task' || name === 'task-thread') {
     const task = page.getByRole('dialog', { name: '任务详情' }).locator('[data-slot="task-detail"]')

@@ -18,7 +18,7 @@ if (process.env.REQUIRE_DB === '1' && !connection) throw new Error('Run chain DB
 
 test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { skip: !connection, timeout: 120_000 }, async t => {
   const pool = new Pool({ connectionString: connection, max: 4 })
-  const { listIssueRunChains, readRunChain, readRunChainCheckpoint, resolveStopTargets } = await import('../lib/threads/read')
+  const { listIssueRunChains, readThreadRunIds, readRunChain, readRunChainCheckpoint, resolveStopTargets } = await import('../lib/threads/read')
   const { requestRunStop } = await import('../lib/agent-runs')
   const users: string[] = []
   t.after(async () => {
@@ -231,6 +231,9 @@ test('run chains: folding, LIMIT on roots, stop forwarding and isolation', { ski
     assert.equal(chains[0].latestRunId, retry)
     const root = chains[0].rootRunId
     assert.deepEqual(ids(await readRunChain(pool, me.userId, retry)), ids(chains[0]))
+    const direct = await measured(() => readThreadRunIds(pool, me.userId, retry.toUpperCase()))
+    assert.equal(direct.statements, 1)
+    assert.deepEqual(direct.value, { rootRunId: root, runIds: ids(chains[0]), threadId })
     const checkpoint = await readRunChainCheckpoint(pool, me.userId, root)
     assert.deepEqual(checkpoint.runIds, ids(chains[0])!.sort())
     assert.deepEqual(await resolveStopTargets(pool, me.userId, root), { kind: 'stop', runIds: [tail, retry], latestRunId: retry })
