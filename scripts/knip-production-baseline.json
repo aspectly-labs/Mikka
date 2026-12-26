@@ -1437,8 +1437,6 @@
     "file::lib/governance/service-identity-client.ts",
     "file::lib/intl/i18n-client.ts",
     "file::lib/issue-properties.ts",
-    "file::lib/live/channel.ts",
-    "file::lib/live/telemetry.ts",
     "file::lib/live/wire-keys.test-support.ts",
     "file::lib/organization-client.ts",
     "file::lib/platform/detect.ts",

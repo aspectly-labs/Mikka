@@ -2499,7 +2499,7 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Observe committed, discarded and superseded fetches inside their scoped SWR snapshot.",
-    "test": "lib/live/channel.test.ts",
+    "test": "lib/swr/read-observer.test.ts",
     "suite": "test:device-gateway"
   },
   "lib/task-activity-timeline.ts": {

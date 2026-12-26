@@ -50,7 +50,6 @@ export const STANDARD_EXPLICIT_TEST_FILES = [
   'lib/tracing/run-context.test.ts',
   'lib/tracing/ai.test.ts',
   'lib/tracing/logs.test.ts',
-  'lib/live/telemetry.test.ts',
   'lib/db/transport-sample.test.ts',
   'scripts/ops/egress-monitor.test.mjs',
   'scripts/release/zero-install-protocol.test.mjs',
