@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import { readFile } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { isPreviewWarmupEnabled, warmPreview, previewWarmupPaths } from '../scripts/dev-preview.mjs'
+import { pageResponse } from '../apps/api/runtime/http-policy.mjs'
 
 test('background precompilation is enabled by default and only explicit zero disables it', () => {
   assert.equal(isPreviewWarmupEnabled({}), true)
@@ -86,15 +87,35 @@ test('optional warmup aborts a stalled request instead of hanging startup work',
   }
 })
 
-test('page requests never wait for unrelated AI routes or readiness marker files', async () => {
-  // The document is served by the SPA page policy and, in development, by the
-  // Vite fallback; neither waits for a preview-readiness marker.
-  const policy = await readFile(new URL('../apps/api/runtime/http-policy.mjs', import.meta.url), 'utf8')
-  assert.doesNotMatch(policy, /waitForPreviewReady|PREVIEW_READY_FILE|await ready/)
-  assert.match(policy, /export async function pageResponse/)
+test('page requests never wait for unrelated AI routes or readiness marker files', { timeout: 10_000 }, async () => {
+  // Guard both the API adapter and its shared policy, as well as the Vite fallback.
+  for (const path of ['../apps/api/runtime/http-policy.mjs', '../packages/protocol/src/http-policy.mjs']) {
+    const policy = await readFile(new URL(path, import.meta.url), 'utf8')
+    assert.doesNotMatch(policy, /waitForPreviewReady|PREVIEW_READY_FILE|await ready/, path)
+  }
   const dev = await readFile(new URL('../apps/api/scripts/dev-http.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(dev, /waitForPreviewReady|PREVIEW_READY_FILE|await ready/)
   assert.match(dev, /apps\/frontend\/index\.html/)
+
+  // Exercise the actual app export while all optional warmup responses remain pending.
+  const warmupReply = Promise.withResolvers()
+  const warmup = warmPreview('http://127.0.0.1:3100', {
+    fetcher: () => warmupReply.promise,
+    log: () => {},
+  })
+  try {
+    const request = new Request('https://example.test/mikka/settings', {
+      headers: { accept: 'text/html', 'accept-language': 'en', 'sec-fetch-dest': 'document' },
+    })
+    const html = '<html lang="en"><body>preview document</body></html>'
+    const document = await pageResponse(request, () => html, { production: false })
+    assert.equal(document.status, 200)
+    assert.equal(document.headers.get('content-type'), 'text/html; charset=utf-8')
+    assert.equal(await document.text(), html)
+  } finally {
+    warmupReply.resolve(new Response(null, { status: 401 }))
+    await warmup
+  }
 })
 
 test('preview bootstrap script runs before any application import, and no inline env or retired OpenUI devtools lands in the document', async () => {
