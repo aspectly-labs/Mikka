@@ -1,4 +1,4 @@
-import { builtinModules } from 'node:module'
+import { builtinModules, createRequire } from 'node:module'
 import { readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -79,7 +79,17 @@ export async function applicationPlugin(target, { overlay = uiOverlay(repository
   return {
     name: 'mikka-shared-application', enforce: 'pre',
     api: { inventory: () => inventory },
-    resolveId(source) {
+    async resolveId(source, importer) {
+      // Web and Electron use the pinned UI dependencies. Read manifests as data only.
+      if (source === '#compiled/zod/index.js' && client && importer) {
+        const manifest = resolve(client, '../package.json')
+        const fromClient = createRequire(manifest)
+        const eve = fromClient.resolve('eve/package.json')
+        if (!slash(importer).startsWith(slash(dirname(eve)) + '/')) return
+        const sdk = JSON.parse(await readFile(eve, 'utf8'))
+        const zod = JSON.parse(await readFile(fromClient.resolve('zod/package.json'), 'utf8'))
+        if (sdk.devDependencies?.zod === zod.version) return this.resolve('zod', manifest)
+      }
       if (source === 'mikka:frontend-runtime') return resolve(frontend, 'src/web/runtime.ts')
       if (serverSpecifier(source)) throw new Error(`FRONTEND_SERVER_IMPORT: ${source}`)
       if (source.startsWith('@/')) return this.resolve(resolve(repository, source.slice(2)), undefined, { skipSelf: true })
