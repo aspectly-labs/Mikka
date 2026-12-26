@@ -2,6 +2,13 @@ import assert from 'node:assert/strict'
 import { expect } from '@playwright/test'
 import { observedAction, rpcReadResult } from '../../../scripts/acceptance/read-action-transport.mjs'
 
+export async function offlineReady(page) {
+  await page.getByRole('status').filter({ hasText: /等待连接恢复。|Waiting for the connection to recover\./ }).waitFor()
+  const retry = page.getByRole('link', { name: /^(立即重试|Retry now)$/ })
+  await retry.waitFor()
+  return retry
+}
+
 // A switch invalidates the session in place. Only the refreshed switcher can
 // identify the account and workspace when two menu entries share a name.
 export async function selectParityWorkspace(page, { workspace, workspaceName }, ownerId, ownerEmail, timeout = 45_000) {

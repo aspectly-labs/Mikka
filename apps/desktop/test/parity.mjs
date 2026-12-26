@@ -20,7 +20,7 @@ import { captureNativeResources } from './native-resources.mjs'
 import { captureGeneratedWorkspaceName } from './generated-workspace-name.mjs'
 import { assertNativeViewport, assertViewportPng, setNativeViewport } from './native-viewport.mjs'
 import { authDiagnosticRoute, nativeDiagnosticFailure, readNativeAuthDiagnostics, startNativeAuthDiagnostics, stopNativeAuthDiagnostics } from './native-auth-diagnostics.mjs'
-import { observeReads, pageReadRequirements, pageReady, selectParityWorkspace } from './parity-page-ready.mjs'
+import { observeReads, offlineReady, pageReadRequirements, pageReady, selectParityWorkspace } from './parity-page-ready.mjs'
 import { isolatedCatalogScenario, settingsReadRequirements, settingsReady, settingsSections } from './parity-settings-ready.mjs'
 import { waitForNativeDevice } from './native-device-ready.mjs'
 
@@ -206,11 +206,8 @@ async function offlinePairs(targets) {
         await target.page.reload({ waitUntil: 'domcontentloaded' }).catch(error => {
           if (target.mode !== 'hosted' || !/ERR_(?:PROXY_CONNECTION_FAILED|TUNNEL_CONNECTION_FAILED)/.test(error.message)) throw error
         })
-        if (target.mode === 'hosted') {
-          await target.page.waitForURL('file:**/offline.html?**')
-          await target.page.getByRole('status').waitFor()
-        } else await target.page.getByRole('alert').filter({ hasText: '连接失败，请重试' })
-          .getByRole('button', { name: '重试', exact: true }).waitFor()
+        if (target.mode === 'hosted') await target.page.waitForURL('file:**/offline.html?**')
+        await offlineReady(target.page)
         assert.equal(new URL(target.page.url()).protocol, target.mode === 'hosted' ? 'file:' : 'mikka:')
       })
     } finally {
