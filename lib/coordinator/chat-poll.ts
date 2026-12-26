@@ -25,14 +25,6 @@ export async function refreshChatMetadata<T extends Pick<ChatView, 'sources' | '
   return { ...chat, ...('unchanged' in chat ? { metadata } : { ...metadata, metadataRefresh: true }) }
 }
 
-/** At most this many artifact cards listen for their own change; the rest refresh with the next full read. */
-export const METADATA_KEYS_MAX = 100
-
-/** The live keys whose change makes the chat's decorations stale: each artifact card, on the owner's home channel. */
-export function metadataEntities(chat: { artifacts?: Record<string, unknown> } | undefined) {
-  return Object.keys(chat?.artifacts ?? {}).sort().slice(0, METADATA_KEYS_MAX).map(id => ({ kind: 'artifact' as const, id }))
-}
-
 /** The chat to show after a poll: the full chat it returned, or the previous one with the poll's live state. */
 type ChatCache = { version?: string; streamRunId?: string; cursor?: number; items: { position: number; pending?: true; from?: string; activity?: { tools: ChatTool[] } }[]; sources?: object; artifacts?: object; persistedStreamIds?: string[]; historyBefore?: number; after?: number; baseCursor?: number; metadataRefresh?: boolean; continuation?: { after: number; cursor: number; prefix: string }; restoreToolMetadata?: true; toolMetadata?: ChatToolMetadata }
 
