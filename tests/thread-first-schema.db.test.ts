@@ -502,11 +502,24 @@ test('backfillRunThreads maps historical Run Chains to deterministic thread_id i
 
   // Chain 2: standalone task-free run (issueId = null, botId = null)
   const standaloneRunId = await seedRun(pool, { userId: ownerId, agentId, workspaceId: ws.id, botId: null, issueId: null })
+  const turn = randomUUID()
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId",kind,status,origin)
+    VALUES ($1,$2,$3,$4,'group_chat','running','web')`, [turn, ownerId, agentId, ws.id])
+  const { conversationDirectory } = await import('../lib/conversation-directory')
+  const directory = async () => (await conversationDirectory(pool, ownerId, ws.id, {})).items.map(item => item.id)
+  assert.ok(!(await directory()).includes(turn), 'a live group turn is not a separate work thread')
 
   // Scope backfill to this isolated test workspace so concurrent DB suites are unaffected
   const first = await backfillRunThreads(pool, { workspaceId: ws.id })
   assert.equal(first.threadsCreated, 2)
   assert.equal(first.runsLinked, 5)
+  assert.equal((await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [turn])).rows[0].thread_id, null)
+  assert.ok((await directory()).includes(standaloneRunId))
+
+  // Upgrades may encounter a status row linked by an earlier backfill.
+  await pool.query("INSERT INTO threads (id, workspace_id, owner_id, kind) VALUES ($1,$2,$3,'work')", [turn, ws.id, ownerId])
+  await pool.query('UPDATE agent_runs SET thread_id=id WHERE id=$1', [turn])
+  assert.ok(!(await directory()).includes(turn))
 
   // Verify all 4 runs in Chain 1 share thread_id = rootId
   const chainRows = await pool.query<{ id: string; thread_id: string }>(

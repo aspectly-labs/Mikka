@@ -262,9 +262,13 @@ test('a thread\'s stored title: bounded by the schema, generated per trigger, sh
     assert.deepEqual((history.body as { messages: { body: string }[] }).messages.map(row => row.body), ['Keep this first message'])
     assert.equal((await groupApi({ id, method: 'GET', resource: 'messages', userId: 'other' })).status, 404)
     assert.equal((await pool.query(`SELECT count(*)::int AS count FROM group_turns WHERE "conversationId"=$1 AND status='queued'`, [id])).rows[0].count, 1)
+    const active = await run({ prompt: 'Named independent chat' })
+    await pool.query(`UPDATE agent_runs SET kind='group_chat', "issueId"=NULL WHERE id=$1`, [active])
+    await pool.query('UPDATE group_turns SET "activeRunId"=$1 WHERE "conversationId"=$2', [active, id])
     const named = { search: 'independent chat' }
     const namedPage = await conversationDirectory(pool, 'owner', workspaceId, named)
     assert.deepEqual(new Set(namedPage.items.map(row => row.id)), new Set([id, multiId]))
+    assert.equal(namedPage.items.find(row => row.id === id)?.state, 'working')
     assert.ok(namedPage.items.every(row => row.kind === 'chat' && row.issueId === null))
     assert.deepEqual((await conversationDirectory(pool, 'owner', workspaceId, { ...named, botId: secondBot })).items.map(row => row.id), [multiId])
     assert.deepEqual((await conversationSidebar(pool, 'owner', workspaceId))[secondBot].items.map(row => [row.kind, row.id]), [['chat', multiId]])
