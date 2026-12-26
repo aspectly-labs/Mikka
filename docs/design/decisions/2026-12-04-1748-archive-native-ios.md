@@ -1,6 +1,6 @@
 # Pause native iOS for the current phase
 
-- **Status:** Accepted
+- **Status:** Superseded on 2026-12-26 by the [native mobile archive](../mobile.md). The former resumption instructions are historical.
 - **Date:** 2026-12-04
 - **Decision owner:** Alex
 
