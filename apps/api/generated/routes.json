@@ -3118,7 +3118,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "ffc0673082604bfd30096cbd5a300c81868c163a4a163ab51ddd4ebcad1bea02"
+      "sourceHash": "7970b3bc5d61c7ebd2d14a6a2b0b35cb8c277435b057bb5b6c4b8c1c525de3f1"
     },
     {
       "path": "/mikka/api/skills",

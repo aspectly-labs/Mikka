@@ -2313,6 +2313,20 @@
     "behavior": "Own the published web action manifest contract, compiler inventory validation, six measured read-action publication rule and deployment-pinned legacy fallback.",
     "test": "packages/protocol/src/renderer-actions.test.mjs"
   },
+  "lib/analytics-policy.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Share the document opt-in marker used by the bounded replay acceptance check.",
+    "test": "tests/replay-readiness.test.mjs",
+    "suite": "test:analytics"
+  },
+  "lib/web-connection/assets.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Load private artifact previews and downloads only from the selected server under the current session.",
+    "test": "lib/web-connection/client.test.ts",
+    "suite": "test:api"
+  },
   "lib/replay-readiness.ts": {
     "mode": "built-in",
     "environment": [],
