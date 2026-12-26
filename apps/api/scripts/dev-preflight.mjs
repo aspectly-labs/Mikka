@@ -135,7 +135,7 @@ export async function prepareDevelopment({ root, env = runtimeEnv(), log = () =>
 export function overlayStatus(root, directory) {
   if (!directory) return {
     installed: false,
-    notes: ['no .hosted-ui checkout: this server renders the sign-in, consent and handoff documents only. Clone mikka-hosted-ui to .hosted-ui for the full workspace.'],
+    notes: ['no .hosted-ui checkout: this server renders the sign-in, consent and handoff documents only. Clone aspectly-labs/Mikka-frontend to .hosted-ui for the full workspace.'],
   }
   const absolute = directory.startsWith('/') ? directory : join(root, directory)
   if (!existsSync(absolute)) return {
@@ -145,14 +145,14 @@ export function overlayStatus(root, directory) {
   if (!existsSync(join(absolute, 'node_modules'))) return {
     installed: false,
     missingDependencies: true,
-    notes: [`${directory} has no node_modules; installing its own dependencies (pnpm install --ignore-workspace).`],
+    notes: [`${directory} has no node_modules; installing its locked workspace dependencies.`],
   }
   return { installed: true, notes: [`serving the official UI from ${directory}`] }
 }
 
 /** The overlay is a separate pnpm project: the parent workspace must not claim it. */
 export function installOverlay(absolute) {
-  execFileSync('pnpm', ['install', '--ignore-workspace', '--frozen-lockfile'], { cwd: absolute, stdio: 'inherit' })
+  execFileSync('pnpm', ['install', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile'], { cwd: absolute, stdio: 'inherit' })
 }
 
 /**
