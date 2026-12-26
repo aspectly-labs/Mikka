@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ComposioEmailLookupError, providerAnswer, slackAnswer, toConnectedAccountView, withAccountRecords, type ComposioAccountRecord } from './composio-accounts'
-import { backfillComposioEmails, followUpComposioConnect, reconnectHandover, type ComposioListedAccount } from './composio-connect'
+import { ComposioEmailLookupError, providerAnswer, slackAnswer, toConnectedAccountView, withAccountRecords, type ComposioAccountRecord, type ComposioListedAccount } from './composio-accounts'
+import { backfillComposioEmails, followUpComposioConnect, reconnectHandover } from './composio-connect'
 
 const gmail = (id: string, createdAt: string, extra: Partial<ComposioListedAccount> = {}): ComposioListedAccount =>
   ({ id, status: 'ACTIVE', isDisabled: false, alias: null, createdAt, toolkit: { slug: 'gmail' }, ...extra })

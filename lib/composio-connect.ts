@@ -1,18 +1,9 @@
-import { isToolkitSlug, pickDefaultAccountId, type ComposioAccountRecord } from '@/lib/composio-accounts'
+import { effectiveDefault, isToolkitSlug, type ComposioAccountRecord, type ComposioListedAccount } from '@/lib/composio-accounts'
 
 // What happens around a Composio account after the provider hands it back:
 // a reconnect passes the old account's name and default to the new one, and
 // the account's email is read from the provider. Kept free of the SDK and the
 // database (both come in as `deps`) so it can be tested on its own.
-
-export type ComposioListedAccount = {
-  id: string
-  status: string
-  isDisabled: boolean
-  alias?: string | null
-  createdAt: string
-  toolkit: { slug: string }
-}
 
 export type ComposioEmailDeps = {
   /** The provider's email, null when it gives none; throws when it could not be asked (retry later). */
@@ -35,13 +26,6 @@ function appOf(account: ComposioListedAccount | undefined): string | null {
   return isToolkitSlug(slug) ? slug : null
 }
 
-/** The account the bots use for this toolkit now, chosen or not. */
-function effectiveDefault(items: ComposioListedAccount[], records: ComposioAccountRecord[], toolkit: string) {
-  const own = items.filter(item => item.toolkit.slug === toolkit)
-  const chosen = records.find(record => record.isDefault && (record.toolkit === toolkit || own.some(item => item.id === record.accountId)))?.accountId
-  return pickDefaultAccountId(own, chosen)
-}
-
 /**
  * What a reconnect carries from the old account to the new one: a name the
  * person gave it (not the email Mikka filled in), and whether the bots used it.
@@ -54,7 +38,9 @@ export function reconnectHandover(items: ComposioListedAccount[], records: Compo
   const custom = alias && alias.toLowerCase() !== record?.email?.toLowerCase() ? alias : null
   // The person's choice counts even while the old account is expired (and so
   // not usable, which is why it is being reconnected).
-  return { alias: custom, isDefault: Boolean(record?.isDefault) || effectiveDefault(items.filter(item => item.id !== addedId), records, old.toolkit.slug) === oldId }
+  if (record?.isDefault) return { alias: custom, isDefault: true }
+  const own = items.filter(item => item.id !== addedId && item.toolkit.slug === old.toolkit.slug)
+  return { alias: custom, isDefault: effectiveDefault(old.toolkit.slug, own, records) === oldId }
 }
 
 /** Reads, keeps and (when it has no name) names the account after its email. Never throws. */
@@ -94,7 +80,7 @@ export async function followUpComposioConnect(
     : undefined
   const handover = replaced ? reconnectHandover(input.items, input.records, replaced.id, added.id) : null
   let reconnectComplete = !input.replaceId
-  if (replaced && added.status === 'ACTIVE' && !added.isDisabled) {
+  if (replaced) {
     let retired = false
     try {
       await deps.retire(replaced.id, replaced.alias)
