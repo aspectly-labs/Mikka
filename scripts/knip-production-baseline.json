@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1981,
+  "count": 1978,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1025,7 +1025,6 @@
     "export::lib/project-resources/environment-snapshot-build.ts::expireEnvironmentSnapshot",
     "export::lib/project-resources/environment-snapshots.ts::enqueueEnvironmentBuild",
     "export::lib/project-resources/environment-snapshots.ts::reserveEnvironmentBuild",
-    "export::lib/project-resources/store.ts::environmentRepositoryRows",
     "export::lib/project-resources/store.ts::environmentVisibleTo",
     "export::lib/prompt-cache.ts::cacheableInstructions",
     "export::lib/prompt-cache.ts::promptOptions",
@@ -1074,8 +1073,6 @@
     "export::lib/run-info-view.ts::machineName",
     "export::lib/run-info-view.ts::runInfoParts",
     "export::lib/run-invalid-reason.ts::runInvalidDetail",
-    "export::lib/run-leases.ts::DAEMON_UPGRADE_REQUIRED",
-    "export::lib/run-leases.ts::failUnclaimedCloudStart",
     "export::lib/run-model-fallback-view.ts::threadComposerHarness",
     "export::lib/run-origin.ts::RUN_ORIGINS",
     "export::lib/run-origin.ts::runOriginEntrySchema",
