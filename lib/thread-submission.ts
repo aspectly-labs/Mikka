@@ -12,8 +12,8 @@ import type { GitHubThreadEvent } from '@mikka/protocol/slash-commands'
 import { agentRuns, runMessages } from './db/schema'
 import type { OwnedThread } from './thread-lifecycle-owner'
 import type { ThreadMessageControl } from './thread-continue'
-import { sameQueuedControl } from './thread-delivery-queue'
-import { standaloneRunBound } from './tenant-data/thread-bindings'
+import { sameQueuedControl, threadRequestIds } from './thread-delivery-queue'
+import { standaloneRunBinding } from './tenant-data/thread-bindings'
 
 export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
@@ -36,13 +36,13 @@ const wakeRefusalSchema = z.enum(['threadReplaced', 'threadDeliveryUnavailable',
 export async function threadReplyTarget(pool: Pool, userId: string, chain: OwnedThread, requestId?: string) {
   if (!requestId) return chain.latestRunId
   if (!z.uuid().safeParse(requestId).success) throw new ActionFailureError('validationGeneric')
-  const key = JSON.stringify([userId, requestId.toLowerCase()])
+  const { dispatchId, queueId } = threadRequestIds(userId, requestId)
   const { rows } = await pool.query<{ requestedRunId: string }>(`
     SELECT payload#>>'{threadSubmission,requestedRunId}' AS "requestedRunId"
       FROM coordinator_events WHERE id=$1 AND "userId"=$2
     UNION ALL
     SELECT "requestedRunId"::text FROM thread_queued_messages WHERE id=$3 AND "userId"=$2`,
-  [factoryEventId('thread-submission', key), userId, factoryEventId('thread-queue', key)])
+  [dispatchId, userId, queueId])
   if (!rows.length) return chain.latestRunId
   if (rows.length !== 1 || !chain.attempts.some(attempt => attempt.runId === rows[0].requestedRunId))
     throw new ActionFailureError('submissionConflict')
@@ -53,14 +53,13 @@ export async function threadReplyTarget(pool: Pool, userId: string, chain: Owned
 // entered continueStandaloneThread. That transaction locks the Thread and
 // rechecks the latest Run before inserting the exact dispatch key.
 async function pendingStandaloneClaim(pool: Pool, input: Input, requestId: string) {
-  if (input.delivery !== 'afterRun' || input.issueId !== null || input.botId !== null ||
-    input.mode !== 'continuation' || input.orchestrated || input.requestedRunId !== input.previousRunId) return false
-  const { rows: [claim] } = await pool.query<{ workspaceId: string; text: string }>(`SELECT "workspaceId",text FROM thread_queued_messages
-    WHERE id=$1 AND "userId"=$2 AND "rootRunId"=$3 AND "claimRunId"=$4
-      AND status='delivering' AND "claimMode"='afterRun' AND "systemEvent" IS NULL`,
-  [requestId, input.userId, input.rootRunId, input.previousRunId])
-  return Boolean(claim && claim.text.trim() === input.text &&
-    await standaloneRunBound(pool, input.userId, claim.workspaceId, input.previousRunId))
+  const { rows: [claim] } = await drizzle(pool).execute<{ text: string }>(sql`
+    SELECT target.text FROM thread_queued_messages target
+    WHERE target.id=${requestId} AND target."userId"=${input.userId} AND target."rootRunId"=${input.rootRunId}
+      AND target."claimRunId"=${input.previousRunId} AND target.status='delivering'
+      AND target."claimMode"='afterRun' AND target."systemEvent" IS NULL
+      AND EXISTS (${standaloneRunBinding(input.userId, { workspaceFrom: 'target' }, input.previousRunId)})`)
+  return claim?.text.trim() === input.text
 }
 
 /** A client ID belongs to one owner and immutable thread/payload. Only
@@ -69,8 +68,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   deliver: (sourceEventId: string) => Promise<ThreadSubmissionResult>,
   recoverQuestion?: (sourceEventId: string, previousRunId: string, receiptOnly: boolean) => Promise<ThreadSubmissionResult | null>,
 ): Promise<ThreadSubmissionResult> {
-  const requestId = z.uuid().parse(input.requestId).toLowerCase()
-  const id = factoryEventId('thread-submission', JSON.stringify([input.userId, requestId]))
+  const { requestId, dispatchId: id } = threadRequestIds(input.userId, z.uuid().parse(input.requestId))
   const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
   const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(input.delivery === 'queue' ? { queueControl: input.queueControl ?? null } : {}),
@@ -78,26 +76,25 @@ export async function submitThreadOnce(pool: Pool, input: Input,
   // Queue and immediate delivery share one client request namespace. Acquire
   // the lock before the receipt read so concurrent intents see the winner.
   const client = await pool.connect()
-  let inserted: boolean
+  let receipt
   try {
     await client.query('BEGIN')
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))', [id])
     const queued = await client.query('SELECT 1 FROM thread_queued_messages WHERE "userId"=$1 AND "requestId"=$2', [input.userId, requestId])
     if (queued.rowCount) throw new ActionFailureError('submissionConflict')
-    const receipt = await client.query(`INSERT INTO coordinator_events
+    receipt = await client.query(`INSERT INTO coordinator_events
     (id,"userId","botId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt")
-    VALUES($1,$2,$3,$4,$7,$5,$6,'background',now()) ON CONFLICT DO NOTHING RETURNING id`,
+    VALUES($1,$2,$3,$4,$7,$5,$6,'background',now()) ON CONFLICT DO NOTHING RETURNING "userId","botId","issueId",kind,payload`,
   [id, input.userId, input.botId, input.issueId, `thread-submission:${id}`,
     JSON.stringify({ text: input.text, source: 'thread_continuation', previousRunId: input.previousRunId,
       postedToChat: true, threadSubmission: binding, ...(input.systemEvent ? { threadSystemEvent: input.systemEvent } : {}) }), kind])
-    inserted = Boolean(receipt.rowCount)
     await client.query('COMMIT')
   } catch (error) {
     await client.query('ROLLBACK')
     throw error
   } finally { client.release() }
-  const { rows: [event] } = await pool.query(`SELECT "userId","botId","issueId",kind,payload
-    FROM coordinator_events WHERE id=$1`, [id])
+  const event = receipt.rows[0] ?? (await pool.query(`SELECT "userId","botId","issueId",kind,payload
+    FROM coordinator_events WHERE id=$1 AND "userId"=$2`, [id, input.userId])).rows[0]
   const recorded = event?.payload?.threadSubmission
   if (!event || event.userId !== input.userId || event.botId !== input.botId || event.issueId !== input.issueId
     || event.kind !== kind || event.payload?.source !== 'thread_continuation'
@@ -115,17 +112,16 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     || !z.uuid().safeParse(event.payload?.previousRunId).success) throw new ActionFailureError('submissionConflict')
   const previousRunId: string = event.payload.previousRunId
 
-  const showOnce = async (result: ThreadSubmissionResult) => {
-    if (input.codexGoal?.resume) return
-    // A recovered Factory acceptance can precede the original response's
-    // display row. This is history only: the target already reached its epoch.
-    const shown = await drizzle(pool).execute(sql`INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
-      SELECT ${id},id,${input.userId},${input.text},${input.systemEvent || input.orchestrated ? 'peer' : 'owner'},-1,now() FROM ${agentRuns}
-      WHERE id=${result.runId} AND "userId"=${input.userId} AND "issueId" IS NOT DISTINCT FROM ${input.issueId}::uuid
-      ON CONFLICT DO NOTHING RETURNING id`)
-    if (shown.rowCount) await runChanged(pool, result.runId)
-  }
-  const saveResult = async (result: ThreadSubmissionResult) => {
+  const saveResult = async (result: ThreadSubmissionResult, restoreDisplay = false) => {
+    if (restoreDisplay && !input.codexGoal?.resume) {
+      // A recovered Factory acceptance can precede the original response's
+      // display row. This is history only: the target already reached its epoch.
+      const shown = await drizzle(pool).execute(sql`INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
+        SELECT ${id},id,${input.userId},${input.text},${input.systemEvent || input.orchestrated ? 'peer' : 'owner'},-1,now() FROM ${agentRuns}
+        WHERE id=${result.runId} AND "userId"=${input.userId} AND "issueId" IS NOT DISTINCT FROM ${input.issueId}::uuid
+        ON CONFLICT DO NOTHING RETURNING id`)
+      if (shown.rowCount) await runChanged(pool, result.runId)
+    }
     const { rows: [saved] } = await pool.query(`UPDATE coordinator_events
       SET payload=jsonb_set(payload,'{threadSubmission,result}',coalesce(payload#>'{threadSubmission,result}',$3::jsonb))
       WHERE id=$1 AND "userId"=$2 RETURNING payload#>'{threadSubmission,result}' AS result`,
@@ -147,9 +143,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
           AND t."userId"=r."userId" AND t."issueId"=r."issueId" AND t."botId" IS NOT DISTINCT FROM ${input.botId}::uuid
           AND e."eventId" IN (${localReceipt},${cloudReceipt}) LIMIT 1`)
       if (!admitted) return null
-      const result = { runId: admitted.id, continued: true }
-      await showOnce(result)
-      return saveResult(result)
+      return saveResult({ runId: admitted.id, continued: true }, true)
     }
     // request_epoch was committed with the target advance. Even if another
     // request has superseded it, this receipt remains accepted history. Never
@@ -168,25 +162,20 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     if (accepted && (recorded.mode === 'message' || accepted.runId)) {
       const result = recorded.mode === 'message' ? { runId: previousRunId, continued: false }
         : { runId: accepted.runId, continued: accepted.runId !== previousRunId }
-      await showOnce(result)
-      return saveResult(result)
+      return saveResult(result, true)
     }
     // The normal admission key also survives a response lost after queueing
     // but before the thread's display/link write completed.
     const { rows: [queued] } = await pool.query(`SELECT id FROM agent_runs
       WHERE "userId"=$1 AND "issueId" IS NOT DISTINCT FROM $2::uuid AND "dispatchKey"=$3`,
     [input.userId, input.issueId, `thread:${previousRunId}:${id}`])
-    if (queued) {
-      const result = { runId: queued.id, continued: queued.id !== previousRunId }
-      await showOnce(result)
-      return saveResult(result)
-    }
+    if (queued) return saveResult({ runId: queued.id, continued: queued.id !== previousRunId }, true)
     const { rows: [message] } = await drizzle(pool).execute<{ runId: string }>(sql`SELECT m."runId" FROM ${runMessages} m
       JOIN ${agentRuns} r ON r.id=m."runId" WHERE m.id=${id} AND m."userId"=${input.userId} AND r."userId"=${input.userId}
         AND r."issueId" IS NOT DISTINCT FROM ${input.issueId}::uuid AND m.text=${input.text} AND m.origin=${input.orchestrated ? 'peer' : 'owner'}`)
     return message ? saveResult({ runId: message.runId, continued: message.runId !== previousRunId }) : null
   }
-  if (!inserted) {
+  if (!receipt.rowCount) {
     const outcome = await readOutcome()
     if (outcome) {
       // An answered question can be durable before its VM wake succeeds. A
@@ -204,7 +193,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
     const standalone = input.delivery === 'afterRun' && input.issueId === null && input.botId === null && !input.orchestrated
     if ((standalone || input.systemEvent) && (recorded.mode !== 'continuation' || previousRunId !== input.previousRunId ||
       (standalone && input.requestedRunId !== previousRunId))) throw new ActionFailureError('threadReplaced')
-    if (!input.systemEvent && !await pendingStandaloneClaim(pool, input, requestId))
+    if (!input.systemEvent && (!standalone || input.mode !== 'continuation' || !await pendingStandaloneClaim(pool, input, requestId)))
       throw new ActionFailureError('threadSubmissionOutcomeUnconfirmed')
   }
   try { return await saveResult(await deliver(id)) }

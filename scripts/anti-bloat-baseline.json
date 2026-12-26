@@ -6,11 +6,11 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2503,
-    "totalProductionLines": 237122
+    "filesScanned": 2513,
+    "totalProductionLines": 238987
   },
   "fileLines": {
-    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 854,
+    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
     "lib/db/schema.ts": 1841,
     "lib/factory/approval.ts": 1030,
     "lib/factory/checks.ts": 796,
@@ -92,7 +92,7 @@
     "lib/slack/eve-channel.ts::createMikkaSlackChannel": 228,
     "lib/thread-cost.ts::readThreadCostWithChain": 130,
     "lib/thread-references-server.ts::resolveStructuredMentions": 129,
-    "lib/thread-submission.ts::submitThreadOnce": 158
+    "lib/thread-submission.ts::submitThreadOnce": 151
   },
   "functionNesting": {},
   "silentCatches": {

@@ -208,25 +208,15 @@ async function threadDeleted(rootRunId: string) {
 }
 
 async function attachMessageControl(userId: string, runId: string, eventId: string, control: ThreadMessageControl) {
-  const { rows: [run] } = await pool.query<{ issueId: string | null; botId: string | null }>(
-    `SELECT "issueId", "botId" FROM agent_runs WHERE id=$1 AND "userId"=$2`,
-    [runId, userId],
-  )
-  const payload = JSON.stringify({ threadSubmission: { control } })
-  const updated = await pool.query(
-    `UPDATE coordinator_events
-     SET payload = jsonb_set(coalesce(payload, '{}'::jsonb), '{threadSubmission,control}', $3::jsonb, true)
-     WHERE id=$1 AND "userId"=$2`,
-    [eventId, userId, JSON.stringify(control)],
-  )
-  if (!updated.rowCount) {
-    await pool.query(
-      `INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
-       VALUES ($1, $2, $3, $4, 'user_message', $5, $6::jsonb, 'background', now())
-       ON CONFLICT (id) DO UPDATE SET payload = jsonb_set(coalesce(coordinator_events.payload, '{}'::jsonb), '{threadSubmission,control}', $7::jsonb, true)`,
-      [eventId, userId, run?.botId ?? null, run?.issueId ?? null, `thread-control:${eventId}`, payload, JSON.stringify(control)],
-    )
-  }
+  const attached = await db.execute(sql`
+    INSERT INTO coordinator_events (id, "userId", "botId", "issueId", kind, "dedupeKey", payload, tier, "deliveredAt")
+    SELECT ${eventId}, r."userId", r."botId", r."issueId", 'user_message', ${`thread-control:${eventId}`},
+      ${JSON.stringify({ threadSubmission: { control } })}::jsonb, 'background', now()
+    FROM ${agentRuns} r WHERE r.id=${runId} AND r."userId"=${userId}
+    ON CONFLICT (id) DO UPDATE SET payload = jsonb_set(coalesce(coordinator_events.payload, '{}'::jsonb),
+      '{threadSubmission}', coalesce(coordinator_events.payload->'threadSubmission', '{}'::jsonb) || (excluded.payload->'threadSubmission'))
+    WHERE coordinator_events."userId"=excluded."userId"`)
+  if (!attached.rowCount) throw new ActionFailureError('runNotFound')
 }
 
 async function sendActiveThreadMessage(
@@ -259,12 +249,7 @@ async function sendActiveThreadMessage(
       WHERE r.id=$1 AND r."userId"=$2 AND r.status='running' AND device.harnesses @> '[{"harness":"codex","installed":true,"activeTurnSteer":true}]'::jsonb
       AND r."stopRequestedAt" IS NULL`, [latestRunId, userId])
     if (run?.harness !== 'codex') throw new ActionFailureError('threadDeliveryUnavailable')
-    const messageId = sourceEventId ?? (control ? crypto.randomUUID() : undefined)
-    if (control && messageId) await attachMessageControl(userId, latestRunId, messageId, control)
-    await addRunMessage(userId, { runId: latestRunId, text }, messageSource, messageId)
-    return { runId: latestRunId, continued: false }
-  }
-  if (!control && isOwnerSource(source)) {
+  } else if (!control && isOwnerSource(source)) {
     if (await (await import('@/lib/factory/request-epoch')).continueActiveFactoryRequest(pool, userId, latestRunId, text, sourceEventId, sourceEventId ? { recordOwnerMessage: true, interrupt: delivery === 'interrupt' } : undefined))
       return { runId: latestRunId, continued: false }
   }
@@ -318,8 +303,7 @@ async function continueThread(
   if (!run.deviceRepoId) throw new ActionFailureError('threadCannotContinue')
   if (!run.issueId) {
     if (systemEvent || codexGoal || modelChoice || planSelection?.enabled || delivery === 'version' ||
-      (control && control.kind !== 'client_composed') ||
-      (source !== 'user' && (typeof source !== 'object' || source.source !== 'human')))
+      (control && control.kind !== 'client_composed') || !isOwnerSource(source))
       throw new ActionFailureError('threadCannotContinue')
     const { continueStandaloneThread } = await import('@/lib/threads/standalone')
     const message = await withReferenceNote(userId, run.workspaceId, text, text, isOwnerSource(source))
