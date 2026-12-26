@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
+import { createTokenInput } from '@/lib/tokens/format'
 import { projectInput, projectPatch } from '@/lib/project-input'
 import { createReadBatchSchema, rpcSchemaHelpers as s } from './schema-primitives'
 
@@ -390,7 +391,9 @@ export const desktopActionSchemas = {
   'telegram.createTelegramConnectLink': s.none,
   'telegram.disconnectTelegram': s.none,
   'tokens.listAccessTokens': s.inWorkspace,
-  'tokens.createAccessToken': s.tuple(s.object({ name: s.text(200).trim().min(1), expiresAt: z.iso.datetime().nullish() }), s.workspace),
+  'tokens.createAccessToken': s.tuple(s.object({
+    name: s.text(200).trim().min(1), expiresAt: z.iso.datetime().nullish(), scopes: createTokenInput.shape.scopes,
+  }), s.workspace),
   'tokens.revokeAccessToken': s.tuple(s.object({ id: s.uuid }), s.workspace),
   'usage.getUsage': s.tuple(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(), s.workspace),
   'usage.readTurnUsage': s.tuple(z.array(s.text(s.MAX_TURN_REF_LENGTH)).max(s.MAX_TURN_REFS), s.workspace),

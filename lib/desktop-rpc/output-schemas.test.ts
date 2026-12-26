@@ -892,6 +892,17 @@ test('wave 4 Thread read-only output fixtures pass frozen schemas and reject mal
   }
 })
 
+test('personal token requests preserve a restricted scope set and reject invalid choices before dispatch', () => {
+  const create = desktopActionSchemas['tokens.createAccessToken']
+  const existing = { name: 'Export', expiresAt: stamp }
+  for (const input of [existing, { ...existing, scopes: ['tasks:read'] }]) {
+    assert.deepEqual(create.parse([input, workspace]), [input, workspace])
+  }
+  for (const scopes of [[], ['legacy:full'], ['unknown'], ['runs:read', 'runs:read'], null]) {
+    assert.equal(create.safeParse([{ ...existing, scopes }, workspace]).success, false)
+  }
+})
+
 test('wave 4 read-only RPC input schemas enforce strict arguments and bounds', () => {
   assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse([bot]).success, true)
   assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse([bot, workspace]).success, true)
