@@ -8,6 +8,11 @@ import { RUN_CHECKPOINT_RECOVERY_MAX_AGE_MS, type RunCheckpoint } from '@mikka/p
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { copyRunPrompt, protectedTaskEnd, type RunPromptSource, type CopiedRunPrompt } from './run-prompt-copy'
 
+// A retry stays on its sibling thread. Only the root owns the edge to the parent.
+export function retryFields({ id, threadRelation }: { id: string; threadRelation: string | null }, attempt: number) {
+  return { retryOf: id, attempt, threadRelation: threadRelation === 'fork' || threadRelation === 'side' ? threadRelation : null } as const
+}
+
 /** The server upload clock is authoritative for recovery freshness. */
 export function checkpointRecoveryError(checkpoint: RunCheckpoint | null, now = new Date()): string | null {
   if (!checkpoint) return null

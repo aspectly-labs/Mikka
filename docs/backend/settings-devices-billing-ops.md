@@ -91,5 +91,4 @@ This document covers the Stream WS-G backend contracts (#3110, #2957) across Fra
 
 - Subagent nesting depth is **由执行端决定 (determined by execution runtime)** — there is no user/workspace configurable database setting:
   - Browser subagents (`lib/cloud-computer/subagents.ts`) operate as a 1-level `Bot -> bot_subagents` dispatch queue (up to 6 concurrent active browser slots per owner/workspace).
-  - Thread run chains (`lib/run-chain.ts:25`) enforce the fixed recursion ceiling `RUN_CHAIN_MAX_DEPTH = 64`.
   - CLI harnesses (`claude_code`, `codex`, `cursor`) govern their own internal tool/subagent recursion inside the leased run boundary.

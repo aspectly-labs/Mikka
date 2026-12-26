@@ -1,10 +1,7 @@
-import { z } from "zod";
 import { humanQuestionAnswerSchema } from "./contract";
 import { FactoryError } from "../contract";
+import { factoryWriteOriginAllowed } from "../http";
 import type { createFactoryQuestions } from "./store";
-
-/** The UI may echo the chosen option's `value` (an identifier only); the answer itself is `text`, the readable label. */
-const answerBodySchema = humanQuestionAnswerSchema.extend({ value: z.string().max(500).optional() });
 
 export async function handleFactoryQuestion(
   service: ReturnType<typeof createFactoryQuestions>,
@@ -28,13 +25,9 @@ export async function handleFactoryQuestion(
       };
     if (request.method !== "POST")
       return { status: 405, body: { error: "methodNotAllowed" } };
-    try {
-      if (new URL(request.origin ?? "").origin !== new URL(request.url).origin)
-        throw new Error("origin");
-    } catch {
+    if (!factoryWriteOriginAllowed(request))
       return { status: 403, body: { error: "originRejected" } };
-    }
-    const parsed = answerBodySchema.safeParse(request.body);
+    const parsed = humanQuestionAnswerSchema.safeParse(request.body);
     if (
       !parsed.success ||
       parsed.data.reference.questionId !== request.questionId
@@ -44,7 +37,7 @@ export async function handleFactoryQuestion(
       status: 200,
       body: await service.answer(
         { source: "human", ...request.actor },
-        withoutValue(parsed.data),
+        parsed.data,
       ),
     };
   } catch (error) {
@@ -59,9 +52,4 @@ export async function handleFactoryQuestion(
       body: { error: error.code },
     };
   }
-}
-
-function withoutValue<T extends { value?: string }>(body: T): Omit<T, "value"> {
-  const { value: _value, ...answer } = body;
-  return answer;
 }

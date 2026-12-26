@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { factoryWriteOriginAllowed } from "./http";
 import type { FactoryHuman } from "./approval-contract";
 import type { createFactoryApprovals } from "./approval";
 import { PublicationDeferred } from "./publication-operation";
@@ -28,14 +29,8 @@ export async function handleFactoryApproval(
     return { status: 404, body: { error: "factoryNotFound" } };
   if (!["GET", "POST"].includes(req.method))
     return { status: 405, body: { error: "methodNotAllowed" } };
-  if (req.method === "POST") {
-    try {
-      if (new URL(req.origin ?? "").origin !== new URL(req.url).origin)
-        throw new Error("origin");
-    } catch {
-      return { status: 403, body: { error: "originRejected" } };
-    }
-  }
+  if (req.method === "POST" && !factoryWriteOriginAllowed(req))
+    return { status: 403, body: { error: "originRejected" } };
   try {
     if (req.method === "GET") {
       if (new URL(req.url).searchParams.get("view") === "ledger")

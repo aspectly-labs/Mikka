@@ -136,7 +136,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/operations/approved-writes.ts', file: 'lib/operations/write-legacy-schema.db.test.ts', script: 'test:approved-writes-db' },
   { marker: 'scripts/migration-steps.mjs', file: 'tests/migration-steps.db.test.mjs', script: 'test:migration-steps-db' },
   { marker: 'lib/factory/store.ts', file: 'lib/factory/routing.db.test.ts', script: 'test:factory-routing-db' },
-  { marker: 'lib/run-admission-store.ts', file: 'tests/factory-admission.db.test.ts', script: 'test:factory-routing-db' },
+  { marker: 'lib/run-admission-store.ts', file: 'tests/factory-admission.db.test.ts', script: 'test:run-dispatch' },
   { marker: 'lib/threads/read.ts', file: 'tests/run-chain.db.test.ts', script: 'test:factory-routing-db' },
   { marker: 'lib/agent-kit/store.ts', file: 'lib/agent-kit/store.db.test.ts', script: 'test:agent-kit-db' },
   { marker: 'lib/computer/store.ts', file: 'lib/computer/store.db.test.ts', script: 'test:computer-db' },
@@ -249,7 +249,8 @@ export const OFFLINE_GUARDED = [
 ]
 // This destructive empty-database bootstrap must stay BEFORE test:e2e:setup.
 // Its workflow invocation is independently checked, not silently omitted.
-export const SERVER_BACKED = ['tests/factory-query-http.test.ts', 'tests/factory-question-http.test.ts', 'tests/factory-monitor-cycle-http.test.ts']
+export const SERVER_BACKED = ['tests/factory-query-http.test.ts', 'tests/factory-question-http.test.ts', 'tests/factory-monitor-cycle-http.test.ts',
+  'tests/factory-check-api-http.test.ts', 'tests/factory-execution-claim-http.test.ts']
 export const BOOTSTRAP = 'tests/migrate-empty-db.test.mjs'
 
 const SUMMARY_LINE = /^(?:# |ℹ )(tests|pass|fail|skipped|todo|cancelled) (\d+)\s*$/gm
@@ -505,7 +506,6 @@ export const TEMPLATE_BOUND = [
   { script: 'test:approved-writes-db', reason: 'asserts every connection is 127.0.0.1:5432/mikka_e2e' },
   { script: 'test:factory-checks-db', reason: 'asserts its database is /mikka_e2e' },
   { script: 'test:ops-db', reason: 'asserts its database is /mikka_e2e or /mikka_transport_e2e' },
-  { script: 'test:run-dispatch', reason: 'asserts its database is /mikka_e2e' },
 ]
 
 /** The per-suite clone of `template` (a loopback *_e2e URL); <= 63 bytes and *_e2e itself. */

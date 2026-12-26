@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1340,
+  "count": 1338,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -789,7 +789,6 @@
     "export::lib/primitives/jsonb-predicates.ts::jsonbSafeBoolSql",
     "export::lib/primitives/jsonb-predicates.ts::jsonbSafeDouble",
     "export::lib/primitives/jsonb-predicates.ts::jsonbSafeNumeric",
-    "export::lib/primitives/jsonb-predicates.ts::jsonbSafeUuid",
     "export::lib/primitives/jsonb-predicates.ts::jsonbText",
     "export::lib/primitives/jsonb-predicates.ts::jsonbUnsetOrFalse",
     "export::lib/primitives/jsonb-predicates.ts::jsonbUnsetOrFalseSql",
@@ -833,7 +832,6 @@
     "export::lib/resource-access/store.ts::resourceAccessChangeSchema",
     "export::lib/rich-text/comments-model.ts::replyToThread",
     "export::lib/run-credential-source.ts::runKeyHarnesses",
-    "export::lib/run-dispatch.ts::insertRunOnce",
     "export::lib/run-invalid-reason.ts::runInvalidDetail",
     "export::lib/run-model-fallback-view.ts::threadComposerHarness",
     "export::lib/run-origin.ts::RUN_ORIGINS",

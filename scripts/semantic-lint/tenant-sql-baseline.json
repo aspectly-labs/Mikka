@@ -903,7 +903,6 @@
   },
   "lib/computer/queue-run.ts": {
     "fingerprints": {
-      "a7e991ff2beaaad24a00cfc0": 1,
       "dc95da7950caf0318817ae3b": 1
     }
   },
@@ -1485,11 +1484,8 @@
     "fingerprints": {
       "0bee2f4b6b32eddd7d430aa4": 1,
       "0c489b1190cc26d36c03a5de": 1,
-      "0cd6233a3add0193e332d29d": 1,
-      "0f3092861ebcb28469a5f510": 1,
       "12c2a65113432d8d28987544": 1,
       "19b920e33164104781b89ed3": 1,
-      "1d2532d5b464e805981d5abe": 1,
       "271ea6572fa3aaa2a7dae412": 1,
       "2c56a82814decf8915d2371b": 1,
       "476636e9ee329bed84568d8e": 1,
@@ -1498,16 +1494,13 @@
       "573930838a51994e254c517e": 1,
       "7d8caa49cb1954bf048ac5ef": 2,
       "9e005b157f4952d6a29c8575": 1,
-      "a5c912d7076cee1203c5ef81": 1,
       "b1583160ee07d64fc14b6fbf": 1,
-      "c18e8d5b0dc6779ae99cbaf5": 1,
       "d4b53cb15f9e60c86feeebbb": 4,
       "d55720a8ee7ed818071b502b": 1,
       "dc16f9b6c534d2eb25848a4b": 1,
       "e8f7c4ec807d3c713014a662": 1,
       "ebc9eef57a6008a5b01fbba0": 1,
-      "fb6031ff697d74c9bebcc068": 2,
-      "fdacc355d17cbe03087e0a2e": 1
+      "fb6031ff697d74c9bebcc068": 2
     }
   },
   "lib/factory/merge.ts": {
@@ -1602,15 +1595,12 @@
     "fingerprints": {
       "0527cffdc290460f4de57434": 1,
       "2053d6d16959a356515fe0ac": 1,
-      "2ddbcf5ad7437f8824c28d17": 1,
       "33b0b87c68e4f7b395203063": 1,
       "50fbfe40765687e7ae5f4a95": 1,
       "71adbd403b9a5dd3d9b2ed5f": 1,
-      "91269ec7e5ebd91ac6ffd620": 2,
       "982eceb3f52b23cb7402683e": 1,
       "e13f540f2c6994c5cf7eb300": 1,
-      "ed55bc74beac259264fba6a3": 1,
-      "f007138f3184b4977ff5078f": 3
+      "ed55bc74beac259264fba6a3": 1
     }
   },
   "lib/factory/questions/wake.ts": {
@@ -2103,12 +2093,8 @@
   "lib/run-provider-fallback.ts": {
     "fingerprints": {
       "15da3fcc3a7cbf260b30c961": 1,
-      "22f8a90b27af79f521d7e482": 1,
-      "4408f1e39b2f7c0a5c1adaf1": 1,
       "6a960017f88a009cb7a2f2ea": 1,
-      "6fc1af890c3e4a3946572d7e": 1,
       "7385584a746d386021692207": 1,
-      "91269ec7e5ebd91ac6ffd620": 1,
       "c9c7714f8e16b2c60345e393": 1
     }
   },
@@ -2132,11 +2118,9 @@
   },
   "lib/run-repository-retry.ts": {
     "fingerprints": {
-      "4f24566536ba0a073cdefdcf": 1,
       "85cc85d1ade9d7d62a170923": 1,
       "91269ec7e5ebd91ac6ffd620": 1,
-      "a752434e0f6fb485685304cb": 1,
-      "f13cb257008b550a66be8eac": 1
+      "a752434e0f6fb485685304cb": 1
     }
   },
   "lib/schedules/github-events.ts": {
@@ -2777,33 +2761,10 @@
       "e70960bc420832d417b350f3": 1
     }
   },
-  "tests/e2e/factory-check-api.spec.ts": {
-    "fingerprints": {
-      "4f67c5cd7b46dd271bb1370e": 1,
-      "73ab8f72e5d8e56a7258ba9e": 1,
-      "7d69813b70dd4e2a0e28a3ab": 1,
-      "9674ac9e7b40cb38fd51b910": 1,
-      "c47dd22bbcfbecb0e1662ef8": 1,
-      "c86f9962f703af034c09ae6a": 1,
-      "dbf5ee6f14bd064abb198b73": 1
-    }
-  },
   "tests/e2e/factory-evidence-viewer.spec.ts": {
     "fingerprints": {
       "26323d0f41831853a58a0203": 1,
       "abdea8fbe313039180b19a13": 1
-    }
-  },
-  "tests/e2e/factory-execution-claim.spec.ts": {
-    "fingerprints": {
-      "219c0cf386823014b5c3aa3b": 1,
-      "271ea6572fa3aaa2a7dae412": 1,
-      "79712c52a19de3eff3df5592": 1,
-      "7d69813b70dd4e2a0e28a3ab": 1,
-      "9674ac9e7b40cb38fd51b910": 1,
-      "9e005b157f4952d6a29c8575": 1,
-      "ec87aa5cb1e659ef4f7ca225": 1,
-      "ff5fefb5198f9da410ef3121": 1
     }
   },
   "tests/e2e/fixtures.ts": {

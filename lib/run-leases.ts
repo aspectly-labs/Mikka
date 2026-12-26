@@ -14,7 +14,7 @@ import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runFinishedEvent, runRetriedEvent } from '@/lib/coordinator-events'
 import { revokeRunTokens } from '@/lib/mcp/worker'
 import { stopRecordingsAfter } from '@/lib/captures/run-end'
-import { DEVICE_STAYED_OFFLINE, LEASED_RUN_STATUSES, lostRunOutcome, MAX_RUN_ATTEMPTS, retryPrompt } from '@/lib/run-retry'
+import { DEVICE_STAYED_OFFLINE, LEASED_RUN_STATUSES, lostRunOutcome, MAX_RUN_ATTEMPTS, retryFields, retryPrompt } from '@/lib/run-retry'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { deviceSessionOpen } from '@/lib/device-presence'
@@ -265,7 +265,7 @@ async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnTy
       ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
       agentDefinition: retryWorkerDefinition(target ? await rebindExecutionDevice(pool, run, target.deviceId) : run.agentDefinition, recovery.prompt),
       deviceId: target?.deviceId ?? run.deviceId, deviceRepoId: target?.deviceRepoId ?? run.deviceRepoId, status: 'queued', kind: run.kind, baseBranch: run.baseBranch,
-      prompt: recovery.prompt, promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength, attempt: outcome.attempt, retryOf: run.id,
+      prompt: recovery.prompt, promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength, ...retryFields(run, outcome.attempt),
       workspaceId: run.workspaceId, threadId: run.threadId,
     })
     await runListChanged(tx, retryId)

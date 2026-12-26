@@ -51,7 +51,7 @@ The existing ACL insert trigger registers the row; initialization changes only
 the fresh row's local visibility and never its parent or grants. Changes to
 defaults do not rewrite old content, and continuation/retry writers retain
 their existing thread boundary. Group execution bookkeeping is not a new
-root thread. The historical `insertRunOnce` helper has no production caller.
+root thread.
 
 While a team disallows private new work, its Bot setter and generic Bot/thread
 ACL writer also refuse a shared-to-private transition. Already-private

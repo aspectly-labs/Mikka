@@ -1,21 +1,19 @@
-import { factoryTestLifecycle } from "./helpers/factory-test-authority";
+import { factoryBinding } from "../lib/factory/contract";
+import { seedFixtureWorkspace } from "./helpers/task-workspace";
+import { factoryHttpRuntime } from "./helpers/factory-resource-boundary";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import test from "node:test";
-import { Pool } from "pg";
-import {
-  createFactoryStore,
-  type FactoryTaskSummary,
-} from "../lib/factory/store";
+import type { FactoryTaskSummary } from "../lib/factory/store";
 
 // Explicit disposable local target only. Never use application/Neon credentials.
 const enabled = process.env.FACTORY_QUERY_LOCAL_HTTP === "1";
 test(
   "real local HTTP: issue discovery survives lost task ids and enforces owner, absence and revocation boundaries",
   { skip: !enabled, timeout: 120000 },
-  async () => {
+  async t => {
     const origin = new URL(process.env.FACTORY_QUERY_HTTP_ORIGIN!);
     const target = new URL(process.env.FACTORY_QUERY_DATABASE_URL!);
     assert.ok(["127.0.0.1", "localhost"].includes(origin.hostname));
@@ -26,58 +24,9 @@ test(
       assert.equal(target.toString(), process.env.E2E_DATABASE_URL);
       assert.equal(target.username, "e2e");
     } else assert.equal(target.username, "factory192");
-    const pool = new Pool({ connectionString: target.toString(), max: 4 });
-    const requests: {
-      clientRequestId: string;
-      method: string;
-      path: string;
-      status: number;
-      at: string;
-    }[] = [];
-    function client() {
-      const cookies = new Map<string, string>();
-      const ip = `198.18.${randomBytes(1)[0]}.${1 + (randomBytes(1)[0] % 254)}`;
-      return async (
-        path: string,
-        method = "GET",
-        body?: unknown,
-        extra: Record<string, string> = {},
-      ) => {
-        const clientRequestId = randomUUID();
-        const headers: Record<string, string> = {
-          "x-forwarded-for": ip,
-          "x-request-id": clientRequestId,
-          ...extra,
-        };
-        if (cookies.size)
-          headers.cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
-        if (body !== undefined) {
-          headers["content-type"] = "application/json";
-          headers.origin = origin.origin;
-        }
-        const options: RequestInit = { method, headers };
-        if (body !== undefined) options.body = JSON.stringify(body);
-        const response = await fetch(new URL(`/mikka${path}`, origin), options);
-        for (const line of response.headers.getSetCookie()) {
-          const pair = line.split(";", 1)[0],
-            split = pair.indexOf("=");
-          cookies.set(pair.slice(0, split), pair.slice(split + 1));
-        }
-        requests.push({
-          clientRequestId,
-          method,
-          path,
-          status: response.status,
-          at: new Date().toISOString(),
-        });
-        const text = await response.text();
-        return {
-          status: response.status,
-          body: text ? JSON.parse(text) : null,
-          headers: response.headers,
-        };
-      };
-    }
+    assert.equal(process.env.MIKKA_DATABASE_URL, target.toString());
+    assert.equal(origin.origin, process.env.BETTER_AUTH_URL);
+    const { pool, store, requests, client } = await factoryHttpRuntime(t);
     const owner = client(),
       other = client(),
       anonymous = client();
@@ -86,7 +35,7 @@ test(
       password: randomBytes(32).toString("base64url"),
       name: "Isolated HTTP fixture",
     };
-    try {
+    {
       const a = await owner("/api/auth/sign-up/email", "POST", credentials);
       assert.equal(a.status, 200, "owner fixture signup must succeed");
       const b = await other("/api/auth/sign-up/email", "POST", {
@@ -101,26 +50,19 @@ test(
       const issueId = randomUUID(),
         emptyIssueId = randomUUID(),
         foreignIssueId = randomUUID();
-      await pool.query(
-        `INSERT INTO issues (id,"userId",title,content,status,priority) VALUES ($1,$2,'Query fixture','{}','todo','normal'),($3,$2,'Empty fixture','{}','todo','normal'),($4,$5,'Foreign fixture','{}','todo','normal')`,
-        [issueId, ownerId, emptyIssueId, foreignIssueId, otherId],
-      );
-      const store = createFactoryStore(
-        pool,
-        async (user, issue, tx) =>
-          (
-            await tx.query(
-              'SELECT id FROM issues WHERE id=$1 AND "userId"=$2',
-              [issue, user],
-            )
-          ).rowCount === 1,
-        null, factoryTestLifecycle,
-      );
+      for (const [id, user, title] of [[issueId, ownerId, "Query"], [emptyIssueId, ownerId, "Empty"], [foreignIssueId, otherId, "Foreign"]]) {
+        await pool.query(
+          `INSERT INTO issues (id,"userId","workspaceId","ownershipState",scope,title,content,status,priority)
+           VALUES ($1,$2,$3,'bound','workspace',$4,'{}','todo','normal')`,
+          [id, user, await seedFixtureWorkspace(pool, user), title],
+        );
+      }
       async function task(userId: string, issue: string, ambiguous = false) {
         const sourceEventId = randomUUID();
         await pool.query(
-          'INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,$2,\'user_message\',$3,\'{"text":"isolated query fixture"}\')',
-          [sourceEventId, userId, `query:${sourceEventId}`],
+          `INSERT INTO coordinator_events (id,"userId","issueId",kind,"dedupeKey",payload,"deliveredAt")
+           VALUES ($1,$2,$3,'user_message',$4,'{"text":"isolated query fixture"}',now())`,
+          [sourceEventId, userId, issue, `query:${sourceEventId}`],
         );
         return store.route(userId, {
           issueId: issue,
@@ -204,13 +146,6 @@ test(
         "discovery must not write stage events",
       );
       const waiting = rows.find((r) => r.id === second.task.id)!;
-      const binding = (r: FactoryTaskSummary) => ({
-        taskId: r.id,
-        issueId: r.issueId,
-        attemptId: r.attemptId,
-        revision: r.revision,
-        candidateId: r.candidateId,
-      });
       assert.equal(
         (await fresh(`/api/factory/tasks/${waiting.id}`)).status,
         200,
@@ -218,7 +153,7 @@ test(
       assert.equal(
         (
           await fresh(`/api/factory/tasks/${waiting.id}`, "POST", {
-            binding: binding(waiting),
+            binding: factoryBinding(waiting),
             eventId: randomUUID(),
             action: "revoke",
             reason: "Owner withdraws fixture permission",
@@ -234,7 +169,7 @@ test(
       assert.equal(revoked.status, "revoked");
       assert.equal(revoked.reason, "Owner withdraws fixture permission");
       const rejected = await fresh(`/api/factory/tasks/${revoked.id}`, "POST", {
-        binding: binding(revoked),
+        binding: factoryBinding(revoked),
         eventId: randomUUID(),
         action: "retry",
         reason: "Forbidden reopening",
@@ -311,8 +246,6 @@ test(
           checks: evidence.checks,
         }),
       );
-    } finally {
-      await pool.end();
     }
   },
 );

@@ -1,3 +1,4 @@
+import { retryFields } from '../run-retry'
 import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
 import { admitWorkThread } from '../threads/store'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
@@ -10,7 +11,7 @@ import type { FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from '../execution-identity'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, agents, deviceRepos, issues } from '../db/schema'
 import { checkoutSourceForIssue, runCheckoutColumns } from '../project-resources/run-checkout'
@@ -60,6 +61,7 @@ type QueueCloudRunInput = {
   policyCeiling?: Parameters<typeof freezeWorkerDefinition>[0]['policyCeiling']
   /** The run this one continues, named in the error when the model is missing. */
   threadRunId?: string
+  retry?: { attempt: number; updatedAt?: Date }
   /** Host provider recovery retains resource configuration without inheriting a native session or Profile. */
   refreshTaskEnvironment?: true
   /** Explicit Environment pin inherited by a non-destructive Fork (`null` pins no Environment). */
@@ -100,9 +102,16 @@ async function checkIdempotentReplay(
   prompt: string,
   selectionFingerprint: string,
 ): Promise<boolean> {
-  const priorRun = (await client.query(`SELECT r."userId",r."issueId",r."agentId",r."deviceId",r."deviceRepoId",r.prompt,r."agentDefinition",r."dispatchFingerprint",r."botId" AS "runBotId",b."botId",b."workspaceId"
-        FROM agent_runs r LEFT JOIN computer_run_bindings b ON b."runId"=r.id WHERE r.id=$1`, [runId])).rows[0]
+  const [priorRun] = await drizzle(client).select({
+    retryOf: agentRuns.retryOf, attempt: agentRuns.attempt, userId: agentRuns.userId, issueId: agentRuns.issueId,
+    agentId: agentRuns.agentId, deviceId: agentRuns.deviceId, deviceRepoId: agentRuns.deviceRepoId, prompt: agentRuns.prompt,
+    agentDefinition: agentRuns.agentDefinition, dispatchFingerprint: agentRuns.dispatchFingerprint, runBotId: agentRuns.botId,
+    botId: sql<string | null>`b."botId"`, workspaceId: sql<string | null>`b."workspaceId"`,
+  }).from(agentRuns).leftJoin(sql`computer_run_bindings b`, sql`b."runId"=${agentRuns.id} AND b."ownerId"=${actor.userId}`)
+    .where(eq(agentRuns.id, runId))
   if (!priorRun) return false
+  if (input.retry && (priorRun.retryOf !== (input.frozenSourceRunId ?? input.threadRunId) || priorRun.attempt !== input.retry.attempt))
+    throw new ComputerError(409, 'Task request changed')
   if (priorRun.userId !== actor.userId || priorRun.issueId !== input.issueId || priorRun.agentId !== input.agentId || priorRun.deviceId !== target.deviceId || priorRun.deviceRepoId !== input.deviceRepoId || priorRun.runBotId !== (input.withoutBot ? null : input.botId) || priorRun.botId !== input.botId || priorRun.workspaceId !== actor.workspaceId || priorRun.prompt !== prompt) throw new ComputerError(409, 'Task request changed')
   if ((!priorRun.agentDefinition || priorRun.agentDefinition.harness !== target.harness || (priorRun.agentDefinition.parent?.executionId ?? null) !== (input.execution?.id ?? null))) throw new ComputerError(409, 'Task request changed')
   if (priorRun.dispatchFingerprint ? priorRun.dispatchFingerprint !== selectionFingerprint : input.subscriptionBindingId && priorRun.agentDefinition.subscription?.bindingId !== input.subscriptionBindingId) throw new ComputerError(409, 'Task request changed')
@@ -151,12 +160,12 @@ async function resolveComputeAndEnvironment(
     if (!parent) throw new ComputerError(404, 'Original task execution is unavailable')
   }
   const [prior] = sourceId ? await tx.select({
-    agentDefinition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch, threadId: agentRuns.threadId, threadRelation: agentRuns.threadRelation,
+    id: agentRuns.id, agentDefinition: agentRuns.agentDefinition, baseBranch: agentRuns.baseBranch, threadId: agentRuns.threadId, threadRelation: agentRuns.threadRelation,
   }).from(agentRuns).where(and(
     eq(agentRuns.id, sourceId), eq(agentRuns.userId, actor.userId),
     eq(agentRuns.workspaceId, actor.workspaceId), eq(agentRuns.issueId, input.issueId),
   )).for('share') : []
-  if (sourceId && !prior) throw new ComputerError(409, 'Original task execution is unavailable')
+  if ((sourceId || input.retry) && !prior) throw new ComputerError(409, 'Original task execution is unavailable')
   const retainSource = prior && resolveContinuationEnvironment(prior.agentDefinition?.projectExecution, input.refreshTaskEnvironment).retainSourceSnapshot
   if (retainSource && prior) {
     const { assertRunProjectExecution } = await import('@/lib/project-resources/run-lease')
@@ -283,7 +292,8 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
       id: runId, userId: actor.userId, workspaceId: actor.workspaceId, threadId, issueId: input.issueId,
       agentId: input.agentId, deviceId: target.deviceId, deviceRepoId: input.deviceRepoId, botId: runBotId,
       continuesRunId: factoryContext?.previousRunId, parentRunId: input.forkParentRunId,
-      threadRelation: input.forkParentRunId || (factoryContext?.previousRunId && prior?.threadRelation === 'fork') ? 'fork' : null,
+      ...(input.retry && prior ? { ...retryFields(prior, input.retry.attempt), updatedAt: input.retry.updatedAt }
+        : { threadRelation: input.forkParentRunId || (factoryContext?.previousRunId && prior?.threadRelation === 'fork') ? 'fork' : null }),
       status: 'queued', kind: 'implement', baseBranch: effectiveBaseBranch, prompt, promptTaskStart: 0, promptTaskLength,
       agentDefinition, dispatchFingerprint: digest ? selectionFingerprint : null, origin: entry.origin, originRef: entry.originRef ?? null,
     })

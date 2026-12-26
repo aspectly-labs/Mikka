@@ -10,9 +10,15 @@ import { appendFactoryCheckContinuationContext, factoryCheckAssignment, factoryR
 import { factoryMonitorDispatchAssignment } from "../monitor-dispatch";
 import { personalRunMessageText } from "../../personal-run-message";
 import type { Pool, PoolClient } from "pg";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { agentRuns } from "../../db/schema";
+import { lockTaskRuns } from "../../tenant-data/thread-bindings";
+import { withPoolTransaction } from "../../db/pool-transaction";
 import { z } from "zod";
 import { deviceIsOnline } from "../../device-presence";
 import { factoryBinding, FactoryError, type FactoryBinding } from "../contract";
+import { withFactoryBackgroundWorkspace } from "../background-workspace";
 import { factoryEventId } from "../event-id";
 import { admitCloudQuestionContinuation } from "./queue-continuation";
 import { questionPlanContinuation, unclaimedPlanQuestionContinuation } from "./execution-continuation";
@@ -158,28 +164,12 @@ export function createFactoryQuestions(
     fn: (tx: PoolClient) => Promise<T>,
     existing?: PoolClient,
   ): Promise<T> {
-    if (existing) {
-      try {
-        return await fn(existing);
-      } catch (e) {
-        if (e && typeof e === "object" && "code" in e && e.code === "23505")
-          fail("factoryQuestionIdentityConflict");
-        throw e;
-      }
-    }
-    const tx = await pool.connect();
     try {
-      await tx.query("BEGIN");
-      const result = await fn(tx);
-      await tx.query("COMMIT");
-      return result;
-    } catch (e) {
-      await tx.query("ROLLBACK");
-      if (e && typeof e === "object" && "code" in e && e.code === "23505")
+      return await (existing ? fn(existing) : withPoolTransaction(pool, fn));
+    } catch (error) {
+      if (error && typeof error === "object" && "code" in error && error.code === "23505")
         fail("factoryQuestionIdentityConflict");
-      throw e;
-    } finally {
-      tx.release();
+      throw error;
     }
   }
   async function ownedTask(tx: PoolClient, userId: string, taskId: string, lock = true, readScope: "bot" | "user" = "bot") {
@@ -213,12 +203,14 @@ export function createFactoryQuestions(
     if (!q || q.taskId !== task.id || q.issueId !== task.issueId) fail("factoryNotFound");
     return { task, q };
   }
-  async function ownedContinuation(tx: PoolClient, userId: string, runId: string) {
+  async function continuationIdentity(tx: Pick<PoolClient, "query">, userId: string, runId: string) {
     const { rows: [identity] } = await tx.query<{ id: string; taskId: string }>(
       'SELECT id, "taskId" FROM factory_questions WHERE "continuationRunId"=$1 AND "userId"=$2',
       [runId, userId],
     );
-    if (!identity) return null;
+    return identity;
+  }
+  async function ownedContinuation(tx: PoolClient, userId: string, runId: string, identity: Pick<FactoryQuestion, "id" | "taskId">) {
     const current = await ownedForTask(tx, userId, identity.id, identity.taskId, true);
     return current.q.continuationRunId === runId ? current : null;
   }
@@ -381,12 +373,7 @@ export function createFactoryQuestions(
         if (!linked) fail("factoryQuestionUnbound");
         const task = await ownedTask(tx, userId, linked.taskId);
         if (stopped(task)) fail("factoryStopped");
-        const {
-          rows: [run],
-        } = await tx.query(
-          'SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR UPDATE',
-          [runId, userId, task.issueId],
-        );
+        const [run] = await lockTaskRuns(tx, task, [runId]);
         if (
           !run ||
           run.status !== "stopped" ||
@@ -651,12 +638,7 @@ export function createFactoryQuestions(
         }
         fence(task, q, input.reference);
         await skills?.lockOrigin(actor.userId, q.issueId, q.originRunId, tx);
-        const {
-          rows: [origin],
-        } = await tx.query(
-          'SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR UPDATE',
-          [q.originRunId, actor.userId, q.issueId],
-        );
+        const [origin] = await lockTaskRuns(tx, task, [q.originRunId]);
         if (
           !origin ||
           origin.status !== "stopped" ||
@@ -733,12 +715,7 @@ export function createFactoryQuestions(
           tx,
           q.originRunId,
         );
-        const {
-          rows: [queued],
-        } = await tx.query(
-          'SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',
-          [run.runId, actor.userId],
-        );
+        const [queued] = await lockTaskRuns(tx, task, [run.runId]);
         if (
           !queued ||
           queued.deviceId !== origin.deviceId ||
@@ -820,7 +797,7 @@ export function createFactoryQuestions(
           q.continuationRunId!==input.expectedFailedRunId || task.candidateId!==q.candidateId ||
           questionFingerprint(input.reference)!==questionFingerprint({...questionReference(q),binding:factoryBinding(task)})) fail('factoryQuestionStale');
         await skills?.lockOrigin(actor.userId,q.issueId,q.originRunId,tx);
-        const {rows:runs}=await tx.query('SELECT * FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "issueId"=$3 ORDER BY id FOR UPDATE',[[q.originRunId,input.expectedFailedRunId],actor.userId,q.issueId]);
+        const runs = await lockTaskRuns(tx, task, [q.originRunId, input.expectedFailedRunId]);
         const origin=runs.find(r=>r.id===q.originRunId),failed=runs.find(r=>r.id===input.expectedFailedRunId);
         const {rows:[attempt]}=await tx.query('SELECT "runId" FROM factory_attempts WHERE id=$1 AND "taskId"=$2',[task.attemptId,task.id]);
         const c=failed?.questionContinuation;
@@ -865,7 +842,7 @@ export function createFactoryQuestions(
           ? `${checked.undeliveredAnswer}\n\nRecover the original task after its continuation failed before starting. The accepted answer above has not yet reached the original session. Preserve all existing constraints, inspect the actual current repository state, and do not repeat completed external writes or publication.`
           : 'Recover the failed continuation of the original task. Preserve all existing constraints. Freshly inspect the retained artifact and actual current repository state before continuing; record these current observations for independent review and verification. Keep completed side effects, and do not repeat the original answer or completed external writes or publication. The answer is already in the original session history. This message only requests explicit recovery of that task and grants no new permission.';
         const queued=await dispatch(actor.userId,{binding:factoryBinding(next.task),agentId:failed.agentId,deviceRepoId:failed.deviceRepoId,note:followUp},tx,q.originRunId,failed.id);
-        const {rows:[run]}=await tx.query('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',[queued.runId,actor.userId]);
+        const [run] = await lockTaskRuns(tx, task, [queued.runId]);
         if(!run || run.status!=='queued' || run.stopRequestedAt || ['deviceId','deviceRepoId','agentId','baseBranch'].some(k=>run[k]!==failed[k]) ||
           run.agentDefinition?.definitionDigest!==failed.agentDefinition.definitionDigest) fail('factoryQuestionContinuationUnavailable');
         const continuationFollowUp = await appendFactoryCheckContinuationContext(tx, queued.task, run.id, followUp);
@@ -889,7 +866,8 @@ export function createFactoryQuestions(
     ) {
       const existing = typeof existingOrClaim === "function" ? undefined : existingOrClaim;
       return transaction(async (tx) => {
-        const current = await ownedContinuation(tx, userId, runId);
+        const identity = await continuationIdentity(tx, userId, runId);
+        const current = identity && await ownedContinuation(tx, userId, runId, identity);
         if (!current) fail("factoryQuestionContinuationUnavailable");
         const { task, q } = current;
         if (stopped(task)) fail("factoryStopped");
@@ -992,17 +970,19 @@ export function createFactoryQuestions(
       }, existing);
     },
     async settle(userId: string, runId: string, existing?: PoolClient) {
-      return transaction(async (tx) => {
-        const current = await ownedContinuation(tx, userId, runId);
+      // The question retains the continuation binding even after its run is removed.
+      if (!z.uuid().safeParse(runId).success) fail("factoryInvalid");
+      const identity = await continuationIdentity(existing ?? pool, userId, runId);
+      if (!identity) return null;
+      return withFactoryBackgroundWorkspace(pool, userId, { kind: "question", id: identity.id }, () => transaction(async (tx) => {
+        const current = await ownedContinuation(tx, userId, runId, identity);
         if (!current) return null;
         const { task, q } = current;
+        const [run] = await lockTaskRuns(tx, task, [runId]);
+        // Only physical absence permits recovery. Never lock or read a different tenant's report.
+        if (!run && (await drizzle(tx).select({ id: agentRuns.id }).from(agentRuns).where(eq(agentRuns.id, runId))).length)
+          fail("factoryNotFound");
         if (questionClosed(q.status)) return currentView(tx,task,q,false);
-        const {
-          rows: [run],
-        } = await tx.query(
-          'SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR UPDATE',
-          [runId, userId, q.issueId],
-        );
         if (
           run &&
           !["succeeded", "failed", "stopped", "cancelled"].includes(run.status)
@@ -1063,7 +1043,7 @@ export function createFactoryQuestions(
             );
         }
         return view(updated);
-      }, existing);
+      }, existing), existing);
     },
   };
 }

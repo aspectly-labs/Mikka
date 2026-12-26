@@ -192,11 +192,11 @@ describe("run questions (ADR 2026-11-27-1615)", () => {
   it("has no permission kind", () => {
     expect(RUN_QUESTION_KINDS).toEqual(["context", "decision", "external"])
   })
-  it("reads a stored permission question as a decision", () => {
-    expect(runQuestion.parse({ ...question, kind: "permission" }).kind).toBe("decision")
-    expect(runReport.shape.question.parse({ ...question, kind: "permission" })?.kind).toBe("decision")
+  it("rejects permission in questions and run reports", () => {
+    expect(runQuestion.safeParse({ ...question, kind: "permission" }).success).toBe(false)
+    expect(runReport.shape.question.safeParse({ ...question, kind: "permission" }).success).toBe(false)
   })
-  it("keeps the other kinds and still rejects unknown ones", () => {
+  it("accepts the current kinds and rejects unknown ones", () => {
     for (const kind of RUN_QUESTION_KINDS) expect(runQuestion.parse({ ...question, kind }).kind).toBe(kind)
     expect(runQuestion.parse(question).kind).toBe("decision")
     expect(runQuestion.safeParse({ ...question, kind: "approval" }).success).toBe(false)

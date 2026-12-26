@@ -1,9 +1,10 @@
 import { builtinGateway } from '../../builtin-gateway/runtime';
 import { coordinatorWakeTransport } from '../../coordinator/wake-after-commit';
 import { factoryTestLifecycle } from "../../../tests/helpers/factory-test-authority";
+import { refreshAllowedModelQuota } from '../../../tests/support/allowed-model';
 import { seedFixtureWorkspace } from '../../../tests/helpers/task-workspace';
-import { bindFixtureWorkspaceDatabase } from '../../../tests/helpers/workspace-database';
-import { bindFactoryQuestionsWorkspace, withFactoryBackgroundWorkspace } from '../background-workspace';
+import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../../tests/helpers/workspace-database';
+import { bindFactoryQuestionsWorkspace, factoryTaskWorkspaceBoundary, withFactoryBackgroundWorkspace } from '../background-workspace';
 import { seedRunProjectResources } from '../../../tests/helpers/run-project-resources';
 import { isolatedPostgresURL } from "../../../tests/helpers/isolated-postgres.mjs";
 import assert from "node:assert/strict";
@@ -11,21 +12,20 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import { Pool, type PoolClient } from "pg";
-import { drizzle } from "drizzle-orm/node-postgres";
-import { createThread } from "../../threads/store";
+import { queueLocalQuestionContinuation } from "./queue-local-continuation";
 import { orderMigrations } from "../../../scripts/migration-order.mjs";
 import { FactoryError } from "../contract";
 import { factoryEventId } from "../event-id";
 import { questionFingerprint } from "./contract";
 import { ActionFailureError } from "../../action-error";
 import { createFactoryStore } from "../store";
-import { createRequestDatabaseScope } from '../../db';
 import { observePoolCommits } from "../../db/commit-effects";
 import { createFactoryDispatch } from "../dispatch";
 import { createFactoryClaim } from "../claim";
 import { advanceFactoryRequest } from "../request-epoch";
-import { factoryDispatchDatabase } from "../transaction";
-import { insertRunOnce } from "../../run-dispatch";
+import { queueFactoryRun } from "../../agent-runs";
+import { overrideDeploymentSwitch } from "../../deployment-switches";
+import { authorizeFactoryDevice, resourceBoundFactoryDispatch, seedFactoryDevice } from "../../../tests/helpers/factory-resource-boundary";
 import { createFactoryQuestions, questionReference } from "./store";
 import { threadQuestionStates } from "../../issue-thread-questions";
 import { readRunChain } from "../../threads/read";
@@ -81,12 +81,10 @@ test(
     const previousWake = coordinatorWakeTransport.wake;
     coordinatorWakeTransport.wake = async () => undefined;
     t.after(() => { coordinatorWakeTransport.wake = previousWake; });
+    overrideDeploymentSwitch('byos', true);
+    t.after(() => overrideDeploymentSwitch('byos', undefined));
     const fixtureURL = await isolatedPostgresURL(dbURL!);
     const schema = `questions_${randomUUID().replaceAll("-", "")}`;
-    const applicationURL = new URL(fixtureURL);
-    applicationURL.searchParams.set('options', `-c search_path=${schema}`);
-    const application = createRequestDatabaseScope(applicationURL.toString());
-    t.after(() => application.close());
     const admin = new Pool({ connectionString: fixtureURL, max: 1 });
     await admin.query(`CREATE SCHEMA "${schema}"`);
     const pool = new Pool({
@@ -95,10 +93,7 @@ test(
       options: `-c search_path=${schema}`,
     });
     const userId = "owner",
-      sessionId = randomUUID(),
-      deviceId = randomUUID(),
-      repoId = randomUUID(),
-      agentId = randomUUID();
+      sessionId = randomUUID();
     const authorize = async (owner: string, issue: string, tx: PoolClient) =>
       (
         await tx.query(
@@ -107,7 +102,6 @@ test(
         )
       ).rowCount === 1;
     const evaluationRuns = new Map<string, string>();
-    const originRuns = new Map<string, string>();
     const make = (p: Pool, withSkills = true) => {
       observePoolCommits(p);
       const assignments = createSkillAssignments(
@@ -117,24 +111,14 @@ test(
           owner === userId && evaluationRuns.get(run.id) === evaluationId,
       );
       const store = createFactoryStore(p, authorize, null, factoryTestLifecycle);
-      const dispatch = createFactoryDispatch(p, store, async (tx, owner, input, botId, context) => {
-        const result = await insertRunOnce(factoryDispatchDatabase(tx), owner, { ...input, requestKey: `factory:${context.attemptId}` }, {
-          deviceId,
-          baseBranch: "main",
-          prompt: "Explicit Harness fixture",
-          botId,
-        });
-        if (context.questionOriginRunId) await tx.query(
-          'UPDATE agent_runs SET thread_id=(SELECT thread_id FROM agent_runs WHERE id=$1) WHERE id=$2',
-          [context.questionOriginRunId, result.runId],
-        );
-        return result;
-      });
+      const dispatch = createFactoryDispatch(p, store,
+        async (...args) => await queueLocalQuestionContinuation(...args) ?? queueFactoryRun(...args),
+      );
       return {
         store,
-        dispatch,
+        dispatch: resourceBoundFactoryDispatch(p, dispatch),
         assignments,
-        questions: createFactoryQuestions(
+        questions: bindFactoryQuestionsWorkspace(p, createFactoryQuestions(
           p,
           authorize,
           store,
@@ -146,12 +130,14 @@ test(
                 continueQuestion: assignments.continueQuestion,
               }
             : undefined,
-        ),
+        ), null),
       };
     };
     const { store, dispatch, questions, assignments } = make(pool);
+    const taskWorkspace = factoryTaskWorkspaceBoundary(pool, null);
+    const reconcile = createFactoryReconciler(pool, store, questions, {}, null, undefined, taskWorkspace);
     const closeWorkspaceDatabase = await bindFixtureWorkspaceDatabase(pool);
-    try {
+    await withFixtureAppDatabase(pool, async () => {
       const dir = new URL("../../../drizzle/", import.meta.url);
       for (const name of orderMigrations(
         (await readdir(dir)).filter((n) => n.endsWith(".sql")),
@@ -170,31 +156,18 @@ test(
         `INSERT INTO "session" (id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`,
         [sessionId, `fixture-${randomUUID()}`],
       );
-      await pool.query(
-        `INSERT INTO devices (id,"ownerId",name,enabled,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Fixture device',true,now(),'[{"harness":"codex","installed":true}]',now())`,
-        [deviceId],
-      );
-      await pool.query(
-        `INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','/isolated','fixture/repo')`,
-        [repoId, deviceId],
-      );
-      await pool.query(
-        `INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Fixture agent','codex',$2)`,
-        [agentId, deviceId],
-      );
+      const workspace = await seedFixtureWorkspace(pool, userId);
+      const { deviceId, agentId, repoId } = await seedFactoryDevice(pool, userId, workspace);
       const fixture = async (
         kind: "context" | "decision" | "external" = "context",
         record = true,
         selectSkill: (runId: string, issueId: string) => Promise<unknown> = (
           runId,
         ) => assignments.selectBaseline(userId, runId),
-        workspaceId?: string,
+        workspaceId = workspace,
       ) => {
-        // This fixture represents an online daemon. Refresh its heartbeat for
-        // each case so earlier database cases cannot age it past the real
-        // liveness window before a later continuation is claimed.
+        await refreshAllowedModelQuota(pool, userId, workspaceId);
         await pool.query('UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1', [deviceId]);
-        workspaceId ??= await seedFixtureWorkspace(pool, userId);
         const issueId = randomUUID(),
           eventId = randomUUID(),
           questionId = randomUUID();
@@ -227,13 +200,11 @@ test(
         });
         state = dispatched;
         const runId = dispatched.runId;
-        const thread = await createThread(drizzle(pool), { workspaceId, ownerId: userId, issueId });
-        originRuns.set(issueId, runId);
         await selectSkill(runId, issueId);
         const lease = new Date(Date.now() + 60000).toISOString();
         await pool.query(
-          `UPDATE agent_runs SET thread_id=$4,status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"=$3 WHERE id=$1`,
-          [runId, lease, `session:${runId}`, thread.id],
+          `UPDATE agent_runs SET status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"=$3 WHERE id=$1`,
+          [runId, lease, `session:${runId}`],
         );
         const { skillReceipt } = await assignments.recordClaim(
           userId,
@@ -277,11 +248,11 @@ test(
       });
       const human = { source: "human" as const, userId, sessionId };
       const orchestrator = { source: "orchestrator" as const, userId };
-      const queued = async (issueId: string) =>
+      const queued = async ({ issueId, runId }: Awaited<ReturnType<typeof fixture>>) =>
         (
           await pool.query(
-            `SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1 AND "dispatchKey" IS NOT NULL AND id<>$2::uuid`,
-            [issueId, originRuns.get(issueId)],
+            `SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1 AND id<>$2::uuid`,
+            [issueId, runId],
           )
         ).rows[0].n;
 
@@ -289,7 +260,6 @@ test(
         const f = await fixture("context", false);
         const settle = st.mock.method(questions, "settle");
         const record = st.mock.method(questions, "record");
-        const reconcile = createFactoryReconciler(pool, store, questions);
         assert.deepEqual(await reconcile.run(userId, f.runId), { recovered: 1 });
         const question = await questions.read(userId, f.questionId);
         assert.equal(question.status, "open");
@@ -303,14 +273,19 @@ test(
 
       await t.test("cloud question answer keeps the exact task VM, frozen identity and original SID; replay dispatches once", async (t) => {
         type CloudQuestionTarget = { repoPath: string; remoteUrl: string | null; readOnly?: boolean };
+        const rotateSubscription = (id: string) => pool.query(
+          `UPDATE byos_connections SET epoch=epoch+1,
+            "modelCatalog"=jsonb_set("modelCatalog",'{revision}',to_jsonb((epoch+1)::text)) WHERE id=$1`, [id],
+        );
         const cloudFixture = async (state = 'running', afterContinuation?: (owner:string,result:{continuationRunId:string})=>Promise<void>, withSkills = false, beforeRecovery?: Parameters<typeof createFactoryQuestions>[7], target: CloudQuestionTarget = { repoPath: '/isolated', remoteUrl: 'fixture/repo' }) => {
           const workspaceId=await seedFixtureWorkspace(pool,userId,'team');
+          await authorizeFactoryDevice(pool, userId, workspaceId, deviceId);
           const f = await fixture('context',true,async () => undefined,workspaceId);
           const botId=randomUUID(),childDevice=randomUUID(),childRepo=randomUUID(),connectionId=randomUUID(),credentialId=randomUUID();
           await pool.query(`INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,'Cloud fixture')`,[botId,workspaceId,userId]);
           await pool.query(`INSERT INTO devices(id,"ownerId",name,kind,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES($1,$2,'Task VM','cloud',now(),'[{"harness":"codex","installed":true}]',now())`,[childDevice,userId]);
           await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl","baseBranch") VALUES($1,$2,$3,$4,$5,'main')`,[childRepo,childDevice,userId,target.repoPath,target.remoteUrl]);
-          await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",state,epoch,provider,"secretName","providerSubject","secretDigest") VALUES($1,$2,$3,'connected',2,'codex','synthetic-secret-reference-' || $1::uuid::text,'synthetic-subject',repeat('a',64))`,[connectionId,userId,workspaceId]);
+          await pool.query(`INSERT INTO byos_connections(id,"ownerId","workspaceId",state,epoch,provider,"secretName","providerSubject","secretDigest","modelCatalog") VALUES($1,$2,$3,'connected',2,'codex','synthetic-secret-reference-' || $1::uuid::text,'synthetic-subject',repeat('a',64),'{"revision":"2","priorityVersion":1,"models":["fixture-model"]}')`,[connectionId,userId,workspaceId]);
           await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES($1,$2,$3,$4,$5,2,'codex_cli','fixture-model')`,[credentialId,userId,workspaceId,agentId,connectionId]);
           const definition=freezeWorkerDefinition({harness:'codex',instructions:'frozen original policy',prompt:'Original task',parent:null,executionId:null,model:'fixture-model',subscription:{id:credentialId,modelId:'fixture-model',route:'codex_cli'},readOnly:target.readOnly});
           await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"agentDefinition"=$4,"baseBranch"='main' WHERE id=$1`,[f.runId,childDevice,childRepo,JSON.stringify(definition)]);
@@ -359,8 +334,8 @@ test(
             // An old source's absent snapshot is deliberate fixture history.
             // New sources freeze the actual Project configuration before any edit.
             let configured: Awaited<ReturnType<typeof seedRunProjectResources>>;
-            const configure=()=>application.run(()=>seedRunProjectResources(pool,{ownerId:userId,workspaceId:f.workspaceId,issueId:f.issueId,
-              repositoryKey:target.repoPath,runtime:'cloud',harness:'codex',environment:mutation!=='legacy-branch'}));
+            const configure=()=>seedRunProjectResources(pool,{ownerId:userId,workspaceId:f.workspaceId,issueId:f.issueId,
+              repositoryKey:target.repoPath,runtime:'cloud',harness:'codex',environment:mutation!=='legacy-branch'});
             if(!legacy){
               configured=await configure();
               const {withProjectExecution}=await import('../../project-resources/store');
@@ -384,7 +359,7 @@ test(
               await pool.query(`INSERT INTO workspace_task_legacy_repository_branches ("workspaceId","issueId","repositoryKey","baseBranch")
                 VALUES ($1,$2,$3,'changed-after-start')`,[f.workspaceId,f.issueId,target.repoPath]);
             } else if(mutation!=='legacy-environment') {
-              await application.run(()=>configured!.refuse(mutation));
+              await configured!.refuse(mutation);
             }
             const before=await resourceState(f);
             const expected=mutation==='repository'||mutation==='branch'||mutation==='legacy-branch'?'projectRepositoryDenied'
@@ -463,7 +438,7 @@ test(
           const old=(await pool.query('SELECT state,"sandboxId" FROM thread_machines WHERE "runId"=$1',[f.first.continuationRunId])).rows[0];
           assert.deepEqual(old,{state:'ended',sandboxId:null});
           // A receipt replay must not require the old run's custody or current credential.
-          await pool.query('UPDATE byos_connections SET epoch=epoch+1 WHERE id=$1',[f.connectionId]);
+          await rotateSubscription(f.connectionId);
           const replay=await f.service.recover(human,f.recovery);
           assert.equal(replay.continuationRunId,recovered.continuationRunId);assert.equal(replay.replayed,true);
           assert.deepEqual(prepared,[f.first.continuationRunId]);
@@ -485,7 +460,7 @@ test(
           let f: Awaited<ReturnType<typeof failedContinuation>>,afterMaintenance: unknown,calls=0;
           f=await failedContinuation(async()=>{
             calls++;
-            if(drift==='subscription')await pool.query('UPDATE byos_connections SET epoch=epoch+1 WHERE id=$1',[f.connectionId]);
+            if(drift==='subscription')await rotateSubscription(f.connectionId);
             if(drift==='question')await pool.query('UPDATE factory_questions SET revision=revision+1 WHERE id=$1',[f.q.id]);
             if(drift==='custody')await pool.query('UPDATE thread_machines SET "sandboxId"=$2 WHERE "runId"=$1',[f.first.continuationRunId,'different-vm']);
             if(drift==='epoch') {
@@ -574,7 +549,7 @@ test(
           if(drift==='unbound')await pool.query('UPDATE agent_runs SET thread_id=NULL WHERE id=$1',[f.first.continuationRunId]);
           if(drift==='sid')await pool.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1',[f.first.continuationRunId,'wrong-session']);
           if(drift==='definition')await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{definitionDigest}','"changed"') WHERE id=$1`,[f.first.continuationRunId]);
-          if(drift==='account')await pool.query('UPDATE byos_connections SET epoch=epoch+1 WHERE id=$1',[f.connectionId]);
+          if(drift==='account')await rotateSubscription(f.connectionId);
           if(drift==='maintenance')await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '10 minutes' WHERE "runId"=$1`,[f.first.continuationRunId,randomUUID()]);
           if(drift==='active')await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`,[f.first.continuationRunId]);
           if(drift==='sandboxMarker')await pool.query(`UPDATE agent_runs SET "questionContinuation"=jsonb_set("questionContinuation",'{requiredSandboxId}','"wrong-vm"') WHERE id=$1`,[f.first.continuationRunId]);
@@ -632,7 +607,8 @@ test(
           const f=await cloudFixture(machineState),answer={reference:questionReference(f.q),answerId:randomUUID(),text:'Continue the correct current artifact; preserve all constraints'};
           // 团队权限 › 订阅与 API Key on: the owner's own subscription continues (decision 2026-11-27-1740).
           await pool.query('INSERT INTO workspace_personal_policies("workspaceId",subscriptions) VALUES($1,true) ON CONFLICT ("workspaceId") DO UPDATE SET subscriptions=true',[f.workspaceId]);
-          await pool.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",branch,"baseBranch","pushApproved") VALUES($1,$2,$3,'fixture/repo','/isolated','frozen-branch','main',false)`,[f.runId,userId,f.issueId]);
+          await pool.query(`UPDATE run_publications SET "remoteUrl"='fixture/repo',"remoteKey"='/isolated',
+            branch='frozen-branch',"baseBranch"='main',"pushApproved"=false WHERE "runId"=$1`,[f.runId]);
           const result=await f.service.answer(human,answer);
           assert.equal((await questionExecutionContinuation(pool,result.task,result.task.attemptId))?.sourceRunId,f.runId);
           const replay=await f.service.answer(human,answer);assert.equal(replay.continuationRunId,result.continuationRunId);assert.equal(replay.replayed,true);
@@ -682,7 +658,7 @@ test(
           if(drift==='repo')await pool.query('UPDATE thread_machines SET "repoId"=$2 WHERE "runId"=$1',[f.runId,repoId]);
           if(drift==='device')await pool.query('UPDATE thread_machines SET "deviceId"=$2 WHERE "runId"=$1',[f.runId,deviceId]);
           if(drift==='model')await pool.query(`UPDATE byos_bindings SET "modelId"='other-model' WHERE id=$1`,[f.credentialId]);
-          if(drift==='account')await pool.query('UPDATE byos_connections SET epoch=epoch+1 WHERE id=$1',[f.connectionId]);
+          if(drift==='account')await rotateSubscription(f.connectionId);
           if(drift==='maintenance')await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '10 minutes' WHERE "runId"=$1`,[f.runId,randomUUID()]);
           if(drift==='owner'){ await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES('other-cloud-owner','Other','other-cloud@example.invalid',true,now(),now()) ON CONFLICT DO NOTHING`);await pool.query(`UPDATE thread_machines SET "ownerId"='other-cloud-owner' WHERE "runId"=$1`,[f.runId]); }
           await rejects(()=>f.service.answer(human,{reference:questionReference(f.q),answerId:randomUUID(),text:'Keep original constraints'}),'factoryQuestionContinuationUnavailable');
@@ -849,7 +825,7 @@ test(
               }),
             "factoryQuestionAnswerConflict",
           );
-          assert.equal(await queued(f.issueId), 1);
+          assert.equal(await queued(f), 1);
 
           const changedTask = await fixture();
           const beforeTaskChange = (
@@ -867,7 +843,7 @@ test(
               }),
             "factoryQuestionStale",
           );
-          assert.equal(await queued(changedTask.issueId), 0);
+          assert.equal(await queued(changedTask), 0);
         },
       );
       await t.test("a superseded continuation cannot claim or settle its replacement", async (st) => {
@@ -914,13 +890,16 @@ test(
             new Set(results.map((r) => r.continuationRunId)).size,
             1,
           );
-          assert.equal(await queued(f.issueId), 1);
-          const result = results[0],
-            row = (
-              await pool.query(`SELECT * FROM agent_runs WHERE id=$1`, [
-                result.continuationRunId,
-              ])
-            ).rows[0];
+          assert.equal(await queued(f), 1);
+          const result = results[0];
+          const { rows: [row] } = await pool.query(
+            `SELECT child.id, child."questionContinuation", child.thread_id, origin.thread_id AS "originThread"
+               FROM agent_runs child JOIN agent_runs origin ON origin.id=$2
+              WHERE child.id=$1`,
+            [result.continuationRunId, f.runId],
+          );
+          assert.ok(row.thread_id);
+          assert.equal(row.thread_id, row.originThread);
           assert.equal(row.questionContinuation.originRunId, f.runId);
           assert.equal(
             row.questionContinuation.originSessionId,
@@ -1013,7 +992,7 @@ test(
             questions.answer(orchestrator, facts(f)),
             assignments.revalidate(userId, f.runId, randomUUID(), true),
           ]);
-          assert.equal(await queued(f.issueId), 1);
+          assert.equal(await queued(f), 1);
           assert.equal(revalidated.status, "rejected");
           assert.equal(answer.status, "fulfilled");
           const selection = (
@@ -1044,6 +1023,20 @@ test(
           });
           assert.notEqual(second.task.id, f.task.id);
           assert.equal(second.task.stage, "execute");
+          const rehearsal = await dispatch(
+            userId,
+            {
+              binding: {
+                taskId: second.task.id,
+                issueId: f.issueId,
+                attemptId: second.task.attemptId,
+                revision: second.task.revision,
+                candidateId: second.task.candidateId,
+              },
+              agentId,
+              deviceRepoId: repoId,
+            },
+          );
           const tx = await pool.connect();
           const answerPool = new Pool({
             connectionString: fixtureURL,
@@ -1085,21 +1078,9 @@ test(
           try {
             await tx.query("BEGIN");
             await tx.query("SET LOCAL lock_timeout='5s'");
-            const rehearsal = await make(pool).dispatch(
-              userId,
-              {
-                binding: {
-                  taskId: second.task.id,
-                  issueId: f.issueId,
-                  attemptId: second.task.attemptId,
-                  revision: second.task.revision,
-                  candidateId: second.task.candidateId,
-                },
-                agentId,
-                deviceRepoId: repoId,
-              },
-              tx,
-            );
+            // Admission also locks the issue row. Hold just its dispatch fence here
+            // so answer reaches the Skill lock order check after authorization.
+            await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [issueGate]);
             answer = make(answerPool)
               .questions.answer(orchestrator, facts(f))
               .then(
@@ -1122,7 +1103,7 @@ test(
               (await store.read(userId, f.task.id)).attempts.length,
               1,
             );
-            assert.equal(await queued(f.issueId), 1);
+            assert.equal(await queued(f), 1);
             const selections = await pool.query(
               'SELECT "runId","versionId" FROM improvement_skill_selections WHERE "issueId"=$1 ORDER BY "runId"',
               [f.issueId],
@@ -1243,7 +1224,7 @@ test(
               questions.answer(orchestrator, facts(f)),
               purpose === "active" ? /runUnavailable/ : /sourceRequired/,
             );
-            assert.equal(await queued(f.issueId), 0);
+            assert.equal(await queued(f), 0);
             const q = await questions.read(userId, f.questionId);
             assert.equal(q.status, "open");
             assert.equal(q.answerId, null);
@@ -1274,7 +1255,7 @@ test(
                 questions.answer(orchestrator, facts(f)),
                 /notFound|factoryNotFound|factoryQuestionContinuationUnavailable/,
               );
-              assert.equal(await queued(f.issueId), 0);
+              assert.equal(await queued(f), 0);
               const q = (
                 await pool.query(
                   "SELECT * FROM factory_questions WHERE id=$1",
@@ -1320,9 +1301,9 @@ test(
           ]);
           await assert.rejects(
             questions.answer(orchestrator, facts(f)),
-            /sourceMismatch/,
+            { name: "ActionFailureError", code: "runInvalid", params: { reason: "sourceRunMismatch" } },
           );
-          assert.equal(await queued(f.issueId), 0);
+          assert.equal(await queued(f), 0);
           const q = await questions.read(userId, f.questionId);
           assert.equal(q.status, "open");
           assert.equal(q.answerId, null);
@@ -1439,7 +1420,7 @@ test(
                 ),
               "factoryHumanRequired",
             );
-            assert.equal(await queued(f.issueId), 0);
+            assert.equal(await queued(f), 0);
             assert.equal(
               (await questions.answer(human, request)).questionId,
               f.questionId,
@@ -1469,7 +1450,7 @@ test(
               }),
             "factoryQuestionStale",
           );
-          assert.equal(await queued(f.issueId), 0);
+          assert.equal(await queued(f), 0);
         },
       );
       await t.test(
@@ -1526,7 +1507,7 @@ test(
               }),
             "factoryHumanRequired",
           );
-          assert.equal(await queued(f.issueId), 0);
+          assert.equal(await queued(f), 0);
           const result = await questions.answer(actor, request);
           assert.equal(result.questionId, f.questionId);
           const { rows: [child] } = await pool.query('SELECT "questionContinuation" FROM agent_runs WHERE id=$1', [result.continuationRunId]);
@@ -1538,7 +1519,7 @@ test(
             (await questions.answer(actor, request)).continuationRunId,
             result.continuationRunId,
           );
-          assert.equal(await queued(f.issueId), 1);
+          assert.equal(await queued(f), 1);
         },
       );
       await t.test(
@@ -1611,7 +1592,7 @@ test(
             settled.filter((r) => r.status === "fulfilled").length,
             1,
           );
-          assert.equal(await queued(competing.issueId), 1);
+          assert.equal(await queued(competing), 1);
         },
       );
       await t.test(
@@ -1629,7 +1610,7 @@ test(
             () => questions.answer(orchestrator, request),
             /injected question bind interruption/,
           );
-          assert.equal(await queued(f.issueId), 0);
+          assert.equal(await queued(f), 0);
           assert.equal(
             (await questions.read(userId, f.questionId)).answerId,
             null,
@@ -1687,7 +1668,6 @@ test(
         await pool.query(`UPDATE agent_runs SET status='succeeded', "stopReason"='plan_finished', "sessionId"=$2,
           "finishedAt"=now(), "agentDefinition"="agentDefinition" || $3::jsonb WHERE id=$1`,
         [answer.continuationRunId, claim.resumeSessionId, JSON.stringify({ followUpControl: { kind: 'plan', task: 'Plan the workflow' } })]);
-        const reconcile = createFactoryReconciler(pool, store, questions);
         await reconcile.run(userId, answer.continuationRunId);
         assert.equal((await questions.read(userId, f.questionId)).status, 'resolved');
         assert.equal((await store.read(userId, f.task.id)).task.status, 'waiting');
@@ -1718,7 +1698,6 @@ test(
             `UPDATE agent_runs SET status='failed',"stopReason"='device_lost',error=$2,"finishedAt"=now() WHERE id=$1`,
             [run.id, outcome.error],
           );
-          const reconcile = createFactoryReconciler(pool, store, questions);
           await reconcile(userId);
           await reconcile(userId);
           assert.equal(
@@ -1749,10 +1728,20 @@ test(
           const f = await fixture();
           const request = facts(f);
           const answer = await questions.answer(orchestrator, request);
+          const otherWorkspace = await seedFixtureWorkspace(pool, userId, "team");
+          await authorizeFactoryDevice(pool, userId, otherWorkspace, deviceId);
+          const other = await fixture("context", true, undefined, otherWorkspace);
+          // A foreign run is not a missing run, even for the same account.
+          await pool.query('UPDATE factory_questions SET "continuationRunId"=$2 WHERE id=$1', [f.questionId, other.runId]);
+          await rejects(() => questions.settle(userId, other.runId), "factoryNotFound");
+          await pool.query('UPDATE factory_questions SET "continuationRunId"=$2 WHERE id=$1', [f.questionId, answer.continuationRunId]);
           await pool.query("DELETE FROM agent_runs WHERE id=$1", [
             answer.continuationRunId,
           ]);
-          await createFactoryReconciler(pool, store, questions)(userId);
+          await taskWorkspace(userId, other.task.id, () =>
+            rejects(() => questions.settle(userId, answer.continuationRunId), "factoryNotFound"));
+          assert.equal((await questions.read(userId, f.questionId)).status, "resuming");
+          await reconcile(userId);
           assert.equal(
             (await questions.read(userId, f.questionId)).status,
             "blocked",
@@ -1767,7 +1756,7 @@ test(
           );
           const settled = await questions.read(userId, f.questionId);
           const blocked = await store.read(userId, f.task.id);
-          await createFactoryReconciler(pool, store, questions)(userId);
+          await reconcile(userId);
           assert.deepEqual(await questions.settle(userId, answer.continuationRunId), settled);
           assert.deepEqual(await store.read(userId, f.task.id), blocked);
           assert.equal((await pool.query('SELECT count(*)::int n FROM agent_runs WHERE "questionContinuation"->>\'questionId\'=$1', [f.questionId])).rows[0].n, 0);
@@ -1837,12 +1826,12 @@ test(
           );
         },
       );
-    } finally {
+    }).finally(async () => {
       await builtinGateway()?.stop();
       await closeWorkspaceDatabase();
       await pool.end();
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
-    }
+    });
   },
 );

@@ -21,7 +21,7 @@ import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
 import { assertRunProjectResources, isProjectExecutionRefusal, type ProjectExecutionRefusal } from './project-resources/run-lease'
 import { buildQuotaResourcesBlockedEvent, continuationDefinition } from './run-quota-continuation'
-import { quotaContinuationNote, quotaContinuationPrompt } from '@/lib/run-retry'
+import { quotaContinuationNote, quotaContinuationPrompt, retryFields } from '@/lib/run-retry'
 import { tiptapToText } from '@/lib/tiptap-text'
 import type { RunApiKey } from '@/lib/run-credential-source'
 import { runListChanged } from '@/lib/live/lists'
@@ -156,7 +156,7 @@ async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run
     // host's automatic recovery as its origin rather than guessing 'web'.
     ...resolveRunOrigin({ sourceRun: run, defaultOrigin: run.source === 'mcp' ? 'api' : 'automation' }),
     agentDefinition: await continuationDefinition(run, prompt, key, undefined, creditsModel), deviceId: run.deviceId, deviceRepoId: run.deviceRepoId,
-    status: 'queued', kind: run.kind, baseBranch: run.baseBranch, ...copied, attempt: run.attempt, retryOf: run.id,
+    status: 'queued', ...copied, kind: run.kind, baseBranch: run.baseBranch, ...retryFields(run, run.attempt),
   })
   await runListChanged(tx, id)
   await runChanged(tx, id)
@@ -216,12 +216,12 @@ export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding
           // keeps the host's automatic recovery as its origin, never 'web'.
           ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
           allowLocalRecovery: run.agentDefinition?.allowLocalRecovery, sourceEventId: run.agentDefinition?.allowLocalRecovery ? request?.sourceEventId : undefined,
-          executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${key ? 'api_key' : creditsModel ? 'credits' : 'original'}`, threadRunId: run.id,
+          executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${key ? 'api_key' : creditsModel ? 'credits' : 'original'}`, threadRunId: run.id, retry: { attempt: run.attempt },
           // Preserve the selected model and credential; tenant admission grants neither.
           ...(key ? { apiKey: key, model: key.model } : creditsModel ? { credits: { model: creditsModel }, model: creditsModel } : { ...threadRunModel(run.agentDefinition), model: run.agentDefinition?.model ?? '' }) }, client)
         const [queued] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId))).limit(1)
         if (!queued) throw new ActionFailureError('runNotFound')
-        await db.update(agentRuns).set({ retryOf: run.id, attempt: run.attempt, kind: run.kind, baseBranch: run.baseBranch,
+        await db.update(agentRuns).set({ kind: run.kind, baseBranch: run.baseBranch,
           agentDefinition: await continuationDefinition(run, queued.prompt, key, queued, creditsModel), updatedAt: new Date() }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
         await runListChanged(client, runId)
         await runChanged(client, runId)
@@ -258,9 +258,7 @@ export async function settleQuotaExhausted(tx: Tx, run: Run, plan: QuotaPlan, re
     await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(run, plan.from, plan.key, retryRunId, resetsAt))
     return { cloud: false, deviceId: run.deviceId }
   }
-  const pausedThreadIds = await quotaPausedThreadIds(tx, run.userId)
-  const event = runQuotaPausedEvent(run, plan.from, resetsAt, plan.why)
-  await recordCoordinatorEvent(tx, { ...event, payload: { ...event.payload, pausedThreadIds } })
+  await recordCoordinatorEvent(tx, runQuotaPausedEvent(run, plan.from, resetsAt, plan.why))
   return { cloud: false }
 }
 
@@ -292,11 +290,7 @@ export async function continueCloudQuotaRun(run: Run, plan: QuotaPlan, resetsAt:
             if (isProjectExecutionRefusal(error)) {
               await recordCoordinatorEvent(tx, buildQuotaResourcesBlockedEvent(locked.run, error.code, resetsAt))
             } else {
-              const pausedEvent = runQuotaPausedEvent(locked.run, current.from, resetsAt, 'noApiKey')
-              await recordCoordinatorEvent(tx, {
-                ...pausedEvent,
-                payload: { ...pausedEvent.payload, pausedThreadIds: await quotaPausedThreadIds(tx, run.userId) },
-              })
+              await recordCoordinatorEvent(tx, runQuotaPausedEvent(locked.run, current.from, resetsAt, 'noApiKey'))
             }
           }))
         } finally { client.release() }
@@ -399,21 +393,6 @@ export function resumeQuotaPausedRunOnCredits(userId: string, runId: string, mod
 }
 
 /** #2938 (5): every quota-paused run the owner has — the bulk switch's candidates. */
-/** Chain-root ids of the person's quota-paused runs: the ids the paused cards use (#2938 (4)). */
-async function quotaPausedThreadIds(query: Tx, userId: string): Promise<string[]> {
-  const { sql } = await import('drizzle-orm')
-  const { rows } = await query.execute(sql`
-    SELECT DISTINCT root.id::text AS id FROM agent_runs p
-    JOIN LATERAL (
-      WITH RECURSIVE up AS (
-        SELECT id,"retryOf","continuesRunId" FROM agent_runs WHERE id=p.id
-        UNION ALL
-        SELECT r.id,r."retryOf",r."continuesRunId" FROM agent_runs r JOIN up ON up."retryOf"=r.id OR up."continuesRunId"=r.id)
-      SELECT id FROM up WHERE "retryOf" IS NULL AND "continuesRunId" IS NULL LIMIT 1) root ON true
-    WHERE p."userId"=${userId} AND p.status='paused' AND p."pauseReason"='quota_exhausted'`)
-  return rows.map(row => String((row as { id: string }).id))
-}
-
 export async function pausedQuotaRuns(userId: string): Promise<string[]> {
   return (await pool.query<{ id: string }>(
     `SELECT id::text AS id FROM agent_runs WHERE "userId"=$1 AND status='paused' AND "pauseReason"='quota_exhausted' ORDER BY "createdAt"`,

@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2359,
-    "totalProductionLines": 218428
+    "totalProductionLines": 218345
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -16,12 +16,12 @@
     "lib/factory/checks.ts": 796,
     "lib/factory/monitor-probe.ts": 544,
     "lib/factory/monitor.ts": 570,
-    "lib/factory/questions/store.ts": 1069,
+    "lib/factory/questions/store.ts": 1049,
     "lib/factory/store.ts": 1474,
     "lib/model-api-keys.ts": 845,
     "lib/primitives/define-route.ts": 1073,
     "lib/primitives/error-contract.ts": 1466,
-    "lib/run-provider-fallback.ts": 496,
+    "lib/run-provider-fallback.ts": 493,
     "lib/subscription-service.ts": 527
   },
   "functionLines": {
@@ -50,14 +50,14 @@
     "lib/factory/automatic-dispatch.ts::automaticFactoryDispatch.<callback:observeFactoryProfileDispatch>": 205,
     "lib/factory/check-independence.ts::factoryCheckIndependent": 213,
     "lib/factory/evidence.ts::approvalEvidence": 142,
-    "lib/factory/lifecycle.db-cases.ts::lifecycleCases": 293,
+    "lib/factory/lifecycle.db-cases.ts::lifecycleCases": 289,
     "lib/factory/merge.ts::createFactoryMerges": 218,
     "lib/factory/questions/execution-continuation.ts::readQuestionContinuation": 122,
-    "lib/factory/questions/store.ts::createFactoryQuestions": 923,
-    "lib/factory/questions/store.ts::createFactoryQuestions.answer": 246,
-    "lib/factory/questions/store.ts::createFactoryQuestions.answer.<callback:transaction>": 231,
-    "lib/factory/questions/store.ts::createFactoryQuestions.record": 145,
-    "lib/factory/questions/store.ts::createFactoryQuestions.record.<callback:transaction>": 143,
+    "lib/factory/questions/store.ts::createFactoryQuestions": 897,
+    "lib/factory/questions/store.ts::createFactoryQuestions.answer": 236,
+    "lib/factory/questions/store.ts::createFactoryQuestions.answer.<callback:transaction>": 221,
+    "lib/factory/questions/store.ts::createFactoryQuestions.record": 140,
+    "lib/factory/questions/store.ts::createFactoryQuestions.record.<callback:transaction>": 138,
     "lib/factory/reconcile-check.ts::reconcileFactoryCheck": 225,
     "lib/factory/store.ts::createFactoryStore": 815,
     "lib/factory/vercel-monitor.ts::createVercelMonitorProbe": 297,
@@ -79,7 +79,7 @@
     "lib/primitives/error-contract.ts::classifyKnownCode": 220,
     "lib/primitives/error-contract.ts::normalizeLegacyRefusalInternal": 137,
     "lib/run-admission-store.ts::acceptLocalRun": 248,
-    "lib/run-admission-store.ts::acceptLocalRun.<callback:withDatabaseClient>": 193,
+    "lib/run-admission-store.ts::acceptLocalRun.<callback:withDatabaseClient>": 192,
     "lib/run-repository-retry.ts::readmitLostLocalRun": 142,
     "lib/run-repository-retry.ts::readmitLostLocalRun.<callback:withRunWorkspace>": 138,
     "lib/run-repository-retry.ts::readmitLostLocalRun.<callback:withRunWorkspace>.<callback:withProjectResourceLease>": 138,

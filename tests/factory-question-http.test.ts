@@ -1,21 +1,15 @@
-import { factoryTestLifecycle } from "./helpers/factory-test-authority";
+import { seedFixtureWorkspace } from "./helpers/task-workspace";
+import { factoryHttpRuntime, seedFactoryDevice } from "./helpers/factory-resource-boundary";
 import assert from "node:assert/strict";
 import { randomUUID, randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import test from "node:test";
-import { Pool, type PoolClient } from "pg";
-import { remoteKey } from "@mikka/protocol/repository";
-import { createFactoryStore } from "../lib/factory/store";
-import { factoryBinding } from "../lib/factory/dispatch";
-import { recordPushGrant } from './support/github-app-stub';
-import {
-  createFactoryQuestions,
-  questionReference,
-} from "../lib/factory/questions/store";
+import { factoryBinding } from "../lib/factory/contract";
+import { questionReference } from "../lib/factory/questions/store";
 test(
   "real local question HTTP: owner, origin, replay, cancellation and isolation",
   { skip: process.env.FACTORY_QUESTION_LOCAL_HTTP !== "1", timeout: 120000 },
-  async () => {
+  async t => {
     const origin = new URL(process.env.FACTORY_QUESTION_HTTP_ORIGIN!).origin;
     const target = new URL(process.env.FACTORY_QUESTION_DATABASE_URL!);
     assert.equal(new URL(origin).hostname, "localhost");
@@ -28,40 +22,8 @@ test(
     assert.equal(target.pathname, "/mikka_e2e");
     assert.equal(process.env.MIKKA_DATABASE_URL, target.toString());
     assert.equal(process.env.DATABASE_URL, target.toString());
-    const events: unknown[] = [];
-    function client() {
-      const ip = `198.18.${randomBytes(1)[0]}.${1 + (randomBytes(1)[0] % 254)}`;
-      let cookie = "";
-      return async (
-        path: string,
-        method = "GET",
-        body?: unknown,
-        extra: Record<string, string> = {},
-      ) => {
-        const options: RequestInit = {
-          method,
-          headers: {
-            "x-forwarded-for": ip,
-            ...(cookie ? { cookie } : {}),
-            ...(body ? { "content-type": "application/json", origin } : {}),
-            ...extra,
-          },
-        };
-        if (body !== undefined) options.body = JSON.stringify(body);
-        const r = await fetch(origin + "/mikka" + path, options);
-        const c = r.headers.getSetCookie();
-        if (c.length) cookie = c.map((x) => x.split(";")[0]).join("; ");
-        const text = await r.text();
-        let data;
-        try {
-          data = JSON.parse(text);
-        } catch {
-          data = { nonJson: true };
-        }
-        events.push({ path, method, status: r.status });
-        return { status: r.status, body: data };
-      };
-    }
+    assert.equal(origin, process.env.BETTER_AUTH_URL);
+    const { pool, store, questions, dispatcher: dispatchFactoryRun, requests: events, client } = await factoryHttpRuntime(t);
     const owner = client(),
       other = client(),
       anon = client();
@@ -77,50 +39,9 @@ test(
     };
     const { userId, token: ownerToken } = await signup(owner);
     await signup(other);
-    const pool = new Pool({
-      connectionString: target.toString(),
-      max: 1,
-      options: `-c factory.test_owner=${userId}`,
-    });
-    const deviceId = randomUUID(),
-      repoId = randomUUID(),
-      agentId = randomUUID();
-    const remoteUrl = `https://github.com/mikka-ci/question-${repoId}.git`;
-    const { dispatchFactoryRun } = await import("../lib/factory/server");
-    const { pool: runtimePool } = await import("../lib/db");
-    const { workspacePool } = await import("../lib/workspace-db");
-    const authorize = async (u: string, i: string, tx: PoolClient) =>
-      (
-        await tx.query('SELECT id FROM issues WHERE id=$1 AND "userId"=$2', [
-          i,
-          u,
-        ])
-      ).rowCount === 1;
-    const store = createFactoryStore(pool, authorize, null, factoryTestLifecycle);
-    const questions = createFactoryQuestions(
-      pool,
-      authorize,
-      store,
-      async () => {
-        throw new Error("fixture cannot dispatch; HTTP server must dispatch");
-      },
-    );
+    const workspaceId = await seedFixtureWorkspace(pool, userId);
+    const { agentId, repoId } = await seedFactoryDevice(pool, userId, workspaceId);
     try {
-      await pool.query(
-        `INSERT INTO devices (id,"ownerId",name,enabled,"lastSeenAt",harnesses) VALUES ($1,$2,'HTTP device',true,now(),'[{"harness":"codex","installed":true}]')`,
-        [deviceId, userId],
-      );
-      await pool.query(
-        `INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)`,
-        [repoId, deviceId, userId, remoteKey(remoteUrl), remoteUrl],
-      );
-      await pool.query(
-        `INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,$2,'HTTP agent','codex',$3)`,
-        [agentId, userId, deviceId],
-      );
-      await pool.query('INSERT INTO issue_prefixes ("userId",prefix) VALUES ($1,\'FQHT\')', [userId]);
-      // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
-      await recordPushGrant(pool, userId, remoteKey(remoteUrl));
       let number = 0;
       const fixture = async (
         kind: "context" | "decision" | "external" = "context",
@@ -130,12 +51,12 @@ test(
           eventId = randomUUID(),
           questionId = randomUUID();
         await pool.query(
-          `INSERT INTO issues (id,"userId",title,content,status,priority) VALUES ($1,current_setting('factory.test_owner'),'Use existing HTTP API',$2,'todo','normal')`,
-          [issueId,JSON.stringify({type:'doc',attrs:{mikka:{number:++number}},content:[{type:'paragraph',content:[{type:'text',text:'Keep the existing public API'}]}]})],
+          `INSERT INTO issues (id,"userId","workspaceId","ownershipState",scope,title,content,status,priority) VALUES ($1,$3,$4,'bound','workspace','Use existing HTTP API',$2,'todo','normal')`,
+          [issueId,JSON.stringify({type:'doc',attrs:{mikka:{number:++number}},content:[{type:'paragraph',content:[{type:'text',text:'Keep the existing public API'}]}]}),userId,workspaceId],
         );
         await pool.query(
-          `INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey","issueId",payload) VALUES ($1,current_setting('factory.test_owner'),'user_message',$2,$3,'{"text":"Keep the existing public API"}')`,
-          [eventId, eventId, issueId],
+          `INSERT INTO coordinator_events (id,"userId","deliveredAt",kind,"dedupeKey","issueId",payload) VALUES ($1,$4,now(),'user_message',$2,$3,'{"text":"Keep the existing public API"}')`,
+          [eventId, eventId, issueId, userId],
         );
         const routed = await store.route(userId, {
           issueId,
@@ -341,9 +262,6 @@ test(
           process.env.FACTORY_QUESTION_HTTP_EVIDENCE,
           JSON.stringify(events, null, 2),
         );
-      await pool.end();
-      await runtimePool.end();
-      await workspacePool.end();
     }
   },
 );

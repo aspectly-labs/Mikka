@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { Pool } from 'pg';
 import type { FactoryHuman } from './approval-contract';
 import { FactoryError } from './contract';
+import { factoryWriteOriginAllowed } from './http';
 import { AgentProfileError } from './agent-profile-definition';
 import type { createFactoryStore } from './store';
 import { readFactoryFlow } from './public-flow';
@@ -13,10 +14,7 @@ export async function handleFactoryFlow(pool: Pool, store: ReturnType<typeof cre
   if (!req.actor || req.authorization) return { status: 401, body: { error: 'factoryHumanRequired' } };
   if (!z.uuid().safeParse(req.taskId).success) return { status: 404, body: { error: 'factoryNotFound' } };
   if (!['GET','POST'].includes(req.method)) return { status: 405, body: { error: 'methodNotAllowed' } };
-  if (req.method === 'POST') {
-    try { if (new URL(req.origin ?? '').origin !== new URL(req.url).origin) return { status: 403, body: { error: 'originRejected' } }; }
-    catch { return { status: 403, body: { error: 'originRejected' } }; }
-  }
+  if (req.method === 'POST' && !factoryWriteOriginAllowed(req)) return { status: 403, body: { error: 'originRejected' } };
   try {
     if (req.method === 'POST') {
       const parsed = z.object({ operation: z.literal('approve_spec'), input: factorySpecApprovalRequest }).strict().safeParse(req.body);

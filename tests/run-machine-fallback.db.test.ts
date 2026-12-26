@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 import { templateModelsFixture } from './support/template-models'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { threadPromptView } from '../lib/thread-prompt'
@@ -32,6 +32,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   observePoolCommits(pool)
   const steps = await import('../workflows/coordinator/steps')
+  const { latestTaskRun } = await import('../lib/thread-dispatch')
   const { reclaimLostRuns } = await import('../lib/run-leases')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
@@ -386,6 +387,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const remote = normalizeRepository('octo/repo')
     const repoId = (await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5) RETURNING id`,
       [randomUUID(), server, c.id, remote.key, remote.remoteUrl])).rows[0].id
+    const primary = await seedWorkRun(pool, { userId: c.id, workspaceId: c.workspaceId, issueId: c.issueId, agentId, botId })
     const lost = randomUUID()
     // A legacy run without a repository grant can move to the owner's cloud;
     // new repository-bound runs deliberately cannot switch this way.
@@ -398,18 +400,22 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const { withProjectExecution } = await import('../lib/project-resources/store')
     const projectExecution = await withProjectExecution({ userId: c.id, workspaceId: c.workspaceId, issueId: c.issueId, botId,
       repositoryKey: remote.key, baseBranch: 'main', runtime: 'local', harness: 'codex' }, async snapshot => snapshot)
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId","workspaceId",thread_id,"baseBranch","startedAt","sessionId")
-      VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8,$9,$10,$11,now()-interval '2 minutes','offline-native-session')`,
-      [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex', projectExecution }), botId, c.workspaceId, thread.id, projectExecution.baseBranch])
+    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt","agentDefinition","botId","workspaceId",thread_id,"baseBranch","startedAt","sessionId","threadRelation","parentRunId")
+      VALUES ($1,$2,$3,$4,$5,$6,'running','Lost run',now()-interval '1 minute',$7,$8,$9,$10,$11,now()-interval '2 minutes','offline-native-session','fork',$12)`,
+      [lost, c.id, c.issueId, agentId, server, repoId, JSON.stringify({ harness: 'codex', projectExecution }), botId, c.workspaceId, thread.id, projectExecution.baseBranch, primary])
     await pool.query(`INSERT INTO run_checkpoints("runId","baseCommit",patch,files,"updatedAt","userId","takenAt")
       VALUES($1,$2,$3,1,now(),$4,now())`, [lost, 'a'.repeat(40), gzipSync('diff --git a/offline.txt b/offline.txt\n'), c.id])
     await reclaimLostRuns(c.id, new Date())
     assert.equal((await runOf(lost)).status, 'failed')
-    const moved = (await pool.query(`SELECT r.id,r.attempt,r.status,r."deviceId",r.prompt,r."promptTaskStart",r."promptTaskLength",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows
+    const moved = (await pool.query(`SELECT r.id,r.thread_id,r."threadRelation",r."parentRunId",r.attempt,r.status,r."deviceId",r.prompt,r."promptTaskStart",r."promptTaskLength",b."botId" FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows
     assert.equal(moved.length, 1, 'the retry was queued on the cloud through the normal cloud queue')
     assert.ok(moved[0].prompt.includes('## This run is a retry'))
     assert.equal(threadPromptView(moved[0].prompt, moved[0].promptTaskStart, moved[0].promptTaskLength).task.includes('## This run is a retry'), false)
     assert.equal(moved[0].attempt, 2)
+    assert.equal(moved[0].thread_id, thread.id)
+    assert.equal(moved[0].threadRelation, 'fork')
+    assert.equal(moved[0].parentRunId, null)
+    assert.equal((await latestTaskRun(pool, c.id, c.issueId))?.id, primary)
     assert.equal(moved[0].deviceId, cloudDevice, 'queued on the bot cloud computer, not the offline server')
     const retried = (await pool.query(`SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind='run_retried'`, [lost])).rows[0]
     assert.deepEqual(retried.payload.movedTo, { kind: 'cloud' })
@@ -426,13 +432,21 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const { botId, cloudDevice } = await cloudReady(c)
     const cloudAgent = (await pool.query('SELECT "agentId" FROM bot_cloud_runtimes WHERE "botId"=$1', [botId])).rows[0].agentId
     const repoId = (await pool.query('SELECT "repoId" FROM bot_cloud_runtimes WHERE "botId"=$1', [botId])).rows[0].repoId
-    const lost = randomUUID()
-    await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,prompt,"leaseExpiresAt") VALUES ($1,$2,$3,$4,$5,$6,'running','Cloud run',now()-interval '1 minute')`, [lost, c.id, c.issueId, cloudAgent, cloudDevice, repoId])
+    const scope = { userId: c.id, workspaceId: c.workspaceId, issueId: c.issueId, agentId: cloudAgent }
+    const primary = await seedWorkRun(pool, scope)
+    const lost = await seedWorkRun(pool, { ...scope, status: 'running' })
+    const { rows: [original] } = await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,
+      prompt='Cloud run',"leaseExpiresAt"=now()-interval '1 minute',"threadRelation"='side',"parentRunId"=$4
+      WHERE id=$1 RETURNING thread_id`, [lost, cloudDevice, repoId, primary])
     await pool.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [lost, botId, c.workspaceId, c.id])
     await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","snapshotId","operationId",state) VALUES ($1,$2,$3,$4,'snap',$5,'running')`, [lost, c.workspaceId, c.id, botId, randomUUID()])
     await reclaimLostRuns(c.id, new Date())
-    const [retry] = (await pool.query(`SELECT r.id,b."botId",m.state FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id JOIN thread_machines m ON m."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows
+    const [retry] = (await pool.query(`SELECT r.id,r.thread_id,r."threadRelation",r."parentRunId",b."botId",m.state FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id JOIN thread_machines m ON m."runId"=r.id WHERE r."retryOf"=$1`, [lost])).rows
     assert.equal(retry.botId, botId, 'same bot, same thread')
+    assert.equal(retry.thread_id, original.thread_id)
+    assert.equal(retry.threadRelation, 'side')
+    assert.equal(retry.parentRunId, null)
+    assert.equal((await latestTaskRun(pool, c.id, c.issueId))?.id, primary)
     assert.ok(retry.state, 'the retry has its own thread machine')
     const retried = (await pool.query(`SELECT payload FROM coordinator_events WHERE "runId"=$1 AND kind='run_retried'`, [lost])).rows[0]
     assert.deepEqual(retried.payload.movedTo, { kind: 'cloud' })

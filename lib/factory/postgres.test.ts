@@ -1,6 +1,6 @@
 import { addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
 import { observePoolCommits } from '../db/commit-effects';
-import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
+import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
@@ -15,18 +15,17 @@ import { orderMigrations } from "../../scripts/migration-order.mjs";
 import {
   FACTORY_STAGES,
   FactoryError,
-  type FactoryBinding,
+  factoryBinding as binding,
   type FactoryChange,
 } from "./contract";
 import { handleFactory } from "./http";
-import { type FactoryTask } from "./store";
 import { createFactoryDispatch } from "./dispatch";
-import { factoryDispatchDatabase } from "./transaction";
 import { createExecutionClaim } from "../../tests/helpers/factory-execution-claim";
 import { createFactoryReconciler } from "./reconcile";
-import { insertRunOnce } from "../run-dispatch";
+import { queueFactoryRun } from "../agent-runs";
+import { overrideDeploymentSwitch } from "../deployment-switches";
+import { resourceBoundFactoryDispatch, seedFactoryDevice } from "../../tests/helpers/factory-resource-boundary";
 import { runPrompt } from "../run-prompt";
-import { tiptapToText } from "../tiptap-text";
 import { digest } from "../agent-kit/definition";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
@@ -40,13 +39,6 @@ if (localDB) {
 const dbURL =
   localDB ??
   (disposableDatabase() ? process.env.E2E_DATABASE_URL : undefined);
-const binding = (task: FactoryTask): FactoryBinding => ({
-  taskId: task.id,
-  issueId: task.issueId,
-  attemptId: task.attemptId,
-  revision: task.revision,
-  candidateId: task.candidateId,
-});
 const rejects = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(
     fn,
@@ -56,7 +48,9 @@ const rejects = (fn: () => Promise<unknown>, code: string) =>
 test(
   "PG17: routing, 10-way replay/CAS, actual SQL rollback/reconnect, attempts, candidate fences and API isolation",
   { skip: !dbURL, timeout: 120000 },
-  async () => {
+  async (t) => {
+    overrideDeploymentSwitch('byos', true);
+    t.after(() => overrideDeploymentSwitch('byos', undefined));
     const fixtureURL = await isolatedPostgresURL(dbURL!);
     const schema = `factory_192_${randomUUID().replaceAll("-", "")}`;
     const admin = new Pool({ connectionString: fixtureURL, max: 1 });
@@ -66,7 +60,6 @@ test(
       max: 12,
       options: `-c search_path=${schema}`,
     });
-    observePoolCommits(pool);
     const closeWorkspace = await bindFixtureWorkspaceDatabase(pool);
     const authorize = async (
       userId: string,
@@ -80,7 +73,7 @@ test(
       return rows.length === 1;
     };
     const store = createFactoryStore(pool, authorize, null, factoryTestLifecycle);
-    try {
+    await withFixtureAppDatabase(pool, async () => {
       assert.equal(
         (
           await pool.query("SHOW server_version_num")
@@ -100,20 +93,19 @@ test(
       await pool.query(migration);
       await pool.query(migration);
       const issueId = randomUUID(),
-        otherIssueId = randomUUID(),
-        agentId = randomUUID();
+        otherIssueId = randomUUID();
       const issueBody = "Describe the fixture change and its acceptance criterion";
       const instructions = "Keep the fixture plan within the original issue scope";
+      await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt")
+        VALUES ('owner','Factory owner','factory@example.invalid',true,now(),now())`);
       const workspaceId = await seedFixtureWorkspace(pool, 'owner');
       const otherWorkspaceId = await seedFixtureWorkspace(pool, 'other');
       await pool.query(
         `INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Factory test',$3,'todo','normal',$4,'bound'),($2,'other','Foreign issue','{}','todo','normal',$5,'bound')`,
         [issueId, otherIssueId, JSON.stringify({ type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: issueBody }] }] }), workspaceId, otherWorkspaceId],
       );
-      await pool.query(
-        `INSERT INTO agents (id,"userId",name,harness,instructions) VALUES ($1,'owner','Factory fixture','codex',$2)`,
-        [agentId, instructions],
-      );
+      const { deviceId, agentId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId);
+      await pool.query('UPDATE agents SET instructions=$2 WHERE id=$1', [agentId, instructions]);
       const source = async (owner = "owner") => {
         const id = randomUUID();
         await pool.query(
@@ -200,31 +192,7 @@ test(
       assert.equal(resolved.attempts[0].status, "passed");
       const spec = await route({ needsSpec: true });
       assert.equal(spec.task.stage, "spec");
-      const deviceId = randomUUID(),
-        repoId = randomUUID();
-      await pool.query(
-        "INSERT INTO devices (id,\"ownerId\",name) VALUES ($1,'owner','CI fixture device')",
-        [deviceId],
-      );
-      await pool.query(
-        'INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,\'owner\',\'/fixture/repo\',\'https://example.invalid/fixture.git\')',
-        [repoId, deviceId],
-      );
-      const dispatcher = createFactoryDispatch(
-        pool,
-        store,
-        async (tx, userId, input, botId, context) => {
-          const { rows: [issue] } = await tx.query('SELECT title,content FROM issues WHERE id=$1 AND "userId"=$2', [input.issueId, userId]);
-          const { rows: [agent] } = await tx.query('SELECT instructions FROM agents WHERE id=$1 AND "userId"=$2', [input.agentId, userId]);
-          assert.ok(issue && agent);
-          return insertRunOnce(factoryDispatchDatabase(tx), userId, { ...input, requestKey: `factory:${context.attemptId}` }, {
-            deviceId,
-            baseBranch: "main",
-            botId,
-            prompt: runPrompt(issue.title, tiptapToText(issue.content), agent.instructions, input.note),
-          });
-        },
-      );
+      const dispatcher = resourceBoundFactoryDispatch(pool, createFactoryDispatch(pool, store, queueFactoryRun));
       const planningNote = "Plan the fixture change before implementation";
       const planned = await dispatcher("owner", {
         binding: binding(spec.task),
@@ -701,9 +669,9 @@ test(
       });
       const details = await store.read("owner", state.task.id);
       assert.equal(details.delivery?.previewDatabaseBranch, 'preview/factory-541');
-      assert.equal(details.delivery?.machineName, 'CI fixture device');
+      assert.equal(details.delivery?.machineName, 'Factory HTTP fixture');
       await pool.query('UPDATE devices SET name=$2 WHERE id=$1', [deviceId, 'Renamed later']);
-      assert.equal((await store.read("owner", state.task.id)).delivery?.machineName, 'CI fixture device', 'delivery preserves the producing machine name');
+      assert.equal((await store.read("owner", state.task.id)).delivery?.machineName, 'Factory HTTP fixture', 'delivery preserves the producing machine name');
       await rejects(() => store.apply("owner", binding(state.task), randomUUID(), {
         action: "candidate", runId,
         candidate: { sha: "b".repeat(40), repository: "fixture/repo", environment: "ci-pg17", scope: "backend fixture" },
@@ -1007,12 +975,12 @@ test(
           note: "isolated PG fixture evidence; not real Mikka/Harness acceptance",
         }),
       );
-    } finally {
+    }).finally(async () => {
       await builtinGateway()?.stop();
       await closeWorkspace();
       await pool.end();
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
-    }
+    });
   },
 );

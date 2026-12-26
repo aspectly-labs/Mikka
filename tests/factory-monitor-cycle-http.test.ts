@@ -1,10 +1,11 @@
-import { factoryTestLifecycle } from "./helpers/factory-test-authority";
+import { factoryBinding } from "../lib/factory/contract";
+import { seedFixtureWorkspace } from "./helpers/task-workspace";
+import { factoryHttpRuntime } from "./helpers/factory-resource-boundary";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import test from "node:test";
-import { Pool } from "pg";
-import { createFactoryStore, type FactoryTask } from "../lib/factory/store";
+import type { FactoryTask } from "../lib/factory/store";
 import type { FactoryStage } from "../lib/factory/contract";
 
 test(
@@ -13,7 +14,7 @@ test(
     skip: process.env.FACTORY_CYCLE_LOCAL_HTTP !== "1",
     timeout: 120000,
   },
-  async () => {
+  async t => {
     const origin = new URL(process.env.FACTORY_CYCLE_HTTP_ORIGIN!);
     const target = new URL(process.env.FACTORY_CYCLE_TEST_URL!);
     assert.equal(origin.protocol, "http:");
@@ -24,71 +25,25 @@ test(
       assert.equal(target.toString(), process.env.E2E_DATABASE_URL);
       assert.equal(target.username, "e2e");
     } else assert.equal(target.username, "factorycycle192");
-    const pool = new Pool({ connectionString: target.toString(), max: 4 });
-    const requests: {
-      method: string;
-      path: string;
-      status: number;
-      at: string;
-    }[] = [];
-    function client() {
-      const cookies = new Map<string, string>();
-      const ip = `198.18.${randomBytes(1)[0]}.${1 + (randomBytes(1)[0] % 254)}`;
-      return async (
-        path: string,
-        method = "GET",
-        body?: unknown,
-        extra: Record<string, string> = {},
-      ) => {
-        const headers: Record<string, string> = { "x-forwarded-for": ip, ...extra };
-        if (cookies.size)
-          headers.cookie = [...cookies].map(([k, v]) => `${k}=${v}`).join("; ");
-        if (body !== undefined) {
-          headers["content-type"] = "application/json";
-          headers.origin = origin.origin;
-        }
-        const response = await fetch(new URL(`/mikka${path}`, origin), {
-          method,
-          headers,
-          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-        });
-        for (const line of response.headers.getSetCookie()) {
-          const pair = line.split(";", 1)[0],
-            split = pair.indexOf("=");
-          cookies.set(pair.slice(0, split), pair.slice(split + 1));
-        }
-        requests.push({
-          method,
-          path,
-          status: response.status,
-          at: new Date().toISOString(),
-        });
-        return { status: response.status, body: await response.json() };
-      };
-    }
+    assert.equal(process.env.MIKKA_DATABASE_URL, target.toString());
+    assert.equal(origin.origin, process.env.BETTER_AUTH_URL);
+    const { pool, store, requests, client } = await factoryHttpRuntime(t);
     const owner = client(),
       other = client(),
       anonymous = client();
     const password = randomBytes(32).toString("base64url");
-    const binding = (task: FactoryTask) => ({
-      taskId: task.id,
-      issueId: task.issueId,
-      attemptId: task.attemptId,
-      revision: task.revision,
-      candidateId: task.candidateId,
-    });
     const control = (
       task: FactoryTask,
       action = "retry",
       eventId = randomUUID(),
     ) => ({
-      binding: binding(task),
+      binding: factoryBinding(task),
       eventId,
       action,
       reason: "Isolated observation control fixture",
     });
     const path = (task: FactoryTask) => `/api/factory/tasks/${task.id}`;
-    try {
+    {
       const signup = await owner("/api/auth/sign-up/email", "POST", {
         email: `cycle-${randomUUID()}@example.invalid`,
         password,
@@ -102,35 +57,25 @@ test(
       });
       assert.equal(otherSignup.status, 200);
       const ownerId = signup.body.user.id as string;
+      const workspaceId = await seedFixtureWorkspace(pool, ownerId);
+      const { seedWorkRun } = await import("./support/workspace-admin-db");
       const agentId = randomUUID();
       await pool.query(
         `INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,'HTTP cycle fixture','codex')`,
         [agentId, ownerId],
       );
-      const store = createFactoryStore(
-        pool,
-        async (userId, issueId, tx) =>
-          (
-            await tx.query(
-              `SELECT id FROM issues WHERE id=$1 AND "userId"=$2`,
-              [issueId, userId],
-            )
-          ).rowCount === 1,
-        null, factoryTestLifecycle,
-      );
       // Seed the prior passed observation explicitly; no real monitoring is claimed.
       const fixture = async (stage: FactoryStage = "monitor") => {
         const issueId = randomUUID(),
           sourceId = randomUUID(),
-          runId = randomUUID(),
           candidateId = randomUUID();
         await pool.query(
-          `INSERT INTO issues (id,"userId",title,content,status,priority) VALUES ($1,$2,'HTTP cycle fixture','{}','todo','normal')`,
-          [issueId, ownerId],
+          `INSERT INTO issues (id,"userId","workspaceId","ownershipState",scope,title,content,status,priority) VALUES ($1,$2,$3,'bound','workspace','HTTP cycle fixture','{}','todo','normal')`,
+          [issueId, ownerId, workspaceId],
         );
         await pool.query(
-          `INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,$2,'user_message',$3,'{"text":"fixture"}')`,
-          [sourceId, ownerId, sourceId],
+          `INSERT INTO coordinator_events (id,"userId","issueId","deliveredAt",kind,"dedupeKey",payload) VALUES ($1,$2,$4,now(),'user_message',$3,'{"text":"fixture"}')`,
+          [sourceId, ownerId, sourceId, issueId],
         );
         const routed = await store.route(ownerId, {
           issueId,
@@ -138,10 +83,8 @@ test(
           eventId: randomUUID(),
           rationale: "Explicit HTTP fixture",
         });
-        await pool.query(
-          `INSERT INTO agent_runs (id,"userId","issueId","agentId",status,"sessionId") VALUES ($1,$2,$3,$4,'succeeded','old-http-fixture')`,
-          [runId, ownerId, issueId, agentId],
-        );
+        const runId = await seedWorkRun(pool, { userId: ownerId, workspaceId, issueId, agentId, status: "succeeded" });
+        await pool.query(`UPDATE agent_runs SET "sessionId"='old-http-fixture' WHERE id=$1`, [runId]);
         await pool.query(
           `INSERT INTO factory_candidates (id,"taskId",sha,repository,environment,scope,"runId") VALUES ($1,$2,$3,'alexj11324/Mikka','isolated-http-fixture','fixture only',$4)`,
           [candidateId, routed.task.id, "a".repeat(40), runId],
@@ -243,12 +186,10 @@ test(
       const revoked = await fixture(),
         cycle = control(revoked);
       assert.equal((await owner(path(revoked), "POST", cycle)).status, 200);
-      await pool.query(`UPDATE issues SET "userId"=$2 WHERE id=$1`, [
-        revoked.issueId,
-        otherSignup.body.user.id,
-      ]);
+      await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "userId"=$1 AND "workspaceId"=$2`, [ownerId, workspaceId]);
       assert.equal((await owner(path(revoked), "POST", cycle)).status, 404);
       assert.equal((await other(path(revoked), "POST", cycle)).status, 404);
+      await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "userId"=$1 AND "workspaceId"=$2`, [ownerId, workspaceId]);
       const deleted = await fixture();
       await pool.query(
         `UPDATE issues SET content='{"attrs":{"mikka":{"deletedAt":"2026-10-25T00:00:00Z"}}}' WHERE id=$1`,
@@ -300,8 +241,6 @@ test(
       console.log(
         `Passed ${requests.length} isolated HTTP requests; fixture state only, no Preview/Harness claim`,
       );
-    } finally {
-      await pool.end();
     }
   },
 );

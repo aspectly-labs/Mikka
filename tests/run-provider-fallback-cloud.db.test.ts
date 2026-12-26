@@ -271,9 +271,10 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-task-provider': 'e2b' })
     await threadMachineAction(pool, f.actor, fork.id, 'end')
     const side = await spawnThread(user, f.runId, { relation: 'side', fromMessageId: messageId })
-    assert.equal(side?.sourceMessageId, messageId)
-    assert.equal(side?.agentDefinition.taskCompute.provider, 'e2b')
-    assert.ok(launchPlacements.has(side!.id))
+    assert.ok(side)
+    assert.equal(side.sourceMessageId, messageId)
+    assert.equal(side.agentDefinition.taskCompute.provider, 'e2b')
+    assert.ok(launchPlacements.has(side.id))
     const source = await row(f.runId)
     assert.deepEqual(source.agentDefinition.taskCompute, f.admitted.agentDefinition.taskCompute)
 
@@ -283,6 +284,19 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(localFork?.agentDefinition.executionIdentity.billingAccount.runtime.kind, 'local_device')
     assert.equal(localFork?.agentDefinition.taskCompute, undefined)
     assert.deepEqual((await row(f.runId)).agentDefinition.taskCompute, f.admitted.agentDefinition.taskCompute)
+
+    const { latestTaskRun } = await import('../lib/thread-dispatch')
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [side.id])
+    await complete(f.actor, side.id)
+    const retries = await children(side.id)
+    assert.equal(retries.length, 1)
+    const [retry] = retries
+    assert.ok(retry.thread_id)
+    assert.equal(retry.thread_id, (await row(side.id)).thread_id)
+    assert.notEqual(retry.thread_id, source.thread_id)
+    assert.equal(retry.parentRunId, null)
+    assert.equal(retry.threadRelation, 'side')
+    assert.equal((await latestTaskRun(pool, f.actor.userId, f.issueId))?.id, f.runId)
   })
 
   await t.test('owner cloud Fork never replaces a busy Factory task and admits an idle sibling through the same Factory', async nested => {
