@@ -1,18 +1,10 @@
-// How a reply's tool calls read in the chat (R-83): each call's action, the object it acted on and whether it failed,
-// and a group's one-line summary. Pure, so the chat, the phone and tests read them the same way.
 import type { ChatTool } from '@/lib/coordinator/context'
 
-/**
- * What a call did, for its icon and the group summary. A side effect (it changed something or reached someone) is
- * named first in a summary, so a collapsed group still says what it did (Codex and Cursor fold only reads).
- */
-export type ToolAction =
+type ToolAction =
   | 'dispatch' | 'dispatchFactory' | 'wake' | 'messageThread' | 'stopThread' | 'createIssue' | 'updateIssue' | 'sendMail' | 'sendSlack' | 'writeNotion'
   | 'writeCalendar' | 'remember' | 'forget' | 'schedule' | 'factory' | 'github'
   | 'viewIssues' | 'viewThreads' | 'searchWeb' | 'readWeb' | 'readMail' | 'readSlack' | 'readNotion' | 'viewCalendar'
   | 'viewDrive' | 'viewFactory' | 'findRepository' | 'other'
-
-const SIDE_EFFECTS = new Set<ToolAction>(['dispatch', 'dispatchFactory', 'wake', 'messageThread', 'stopThread', 'createIssue', 'updateIssue', 'sendMail', 'sendSlack', 'writeNotion', 'writeCalendar', 'remember', 'forget', 'schedule', 'factory'])
 
 const EXACT: Record<string, ToolAction> = {
   dispatch_run: 'dispatch', dispatch_bot_computer: 'dispatch', dispatch_factory_run: 'dispatch', dispatch_factory_task: 'dispatchFactory', wake_bot_computer: 'wake',
@@ -36,10 +28,6 @@ export function toolAction(name: string): ToolAction {
   return 'other'
 }
 
-function isSideEffect(action: ToolAction): boolean {
-  return SIDE_EFFECTS.has(action)
-}
-
 /** A preview's string field, whole JSON or cut at 200 characters: the first `"key": "value"` found. */
 function field(text: string | undefined, keys: readonly string[]): string | null {
   if (!text) return null
@@ -50,25 +38,6 @@ function field(text: string | undefined, keys: readonly string[]): string | null
     }
   }
   return null
-}
-
-const TARGET_KEYS = ['identifier', 'title', 'name', 'query', 'q', 'subject', 'repository', 'repo', 'url', 'path', 'operation', 'text', 'message', 'instruction'] as const
-
-/** The object a call acted on, from its input: a task's number or title, a search, a repository; null when it names none. */
-export function toolTarget(tool: Pick<ChatTool, 'input'>): string | null {
-  const value = field(tool.input, TARGET_KEYS)?.replace(/\s+/g, ' ').trim()
-  if (!value) return null
-  return value.length > 60 ? `${value.slice(0, 59)}…` : value
-}
-
-/** The task or thread a call names by id (`runId`, `issueId`), for the chat to show by its name. */
-/** The thread a dispatch started, as lib/coordinator/context.ts reads it into the reply's cards; null for any other call. */
-export function dispatchedRunId(tool: Pick<ChatTool, 'name' | 'output'>): string | null {
-  return tool.name === 'dispatch_run' || tool.name === 'dispatch_bot_computer' ? field(tool.output, ['runId']) : null
-}
-
-export function toolObjectId(tool: Pick<ChatTool, 'input'>): string | null {
-  return field(tool.input, ['runId', 'issueId', 'threadId', 'taskId'])
 }
 
 /**
@@ -97,38 +66,4 @@ export function toolFailure(tool: Pick<ChatTool, 'state' | 'output'>): { failed:
   const failed = top ? (top.error !== undefined && top.error !== null && top.error !== false && top.error !== '') || top.ok === false
     : /^\{\s*"error"\s*:(?!\s*(?:""|null\b|false\b))/.test(output) || /^\{\s*"ok"\s*:\s*false/.test(output)
   return failed ? { failed: true, reason } : { failed: false, reason: null }
-}
-
-/**
- * A call to a tool the bot does not have (the AI SDK's `AI_NoSuchToolError`, #1516): its name is whatever the model
- * made up (「none」), so it is never shown as a tool's name.
- */
-export function toolUnknown(tool: Pick<ChatTool, 'state' | 'output'>): boolean {
-  return tool.state === 'error' && /^\s*(?:\{\s*"[^"]+"\s*:\s*")?AI_NoSuchToolError\b/.test(tool.output ?? '')
-}
-
-export interface ToolSummaryPart { action: ToolAction; count: number }
-
-/**
- * A group's summary: one part per action with how many calls of it succeeded, side effects first, then in the order
- * they happened; how many failed; and the failed calls' tool names, in order, for a group in which nothing succeeded.
- * A failed call never counts in a part, so a summary never says 「派发了 1 个线程」 for a dispatch that failed. A call
- * still running counts in neither.
- */
-export function toolSummary(tools: readonly ChatTool[]): { parts: ToolSummaryPart[]; failed: number; failedNames: string[] } {
-  const counts = new Map<ToolAction, number>()
-  const failedNames: string[] = []
-  let failed = 0
-  for (const tool of tools) {
-    if (tool.state === 'running') continue
-    if (toolFailure(tool).failed) {
-      failed++
-      if (!failedNames.includes(tool.name)) failedNames.push(tool.name)
-      continue
-    }
-    const action = toolAction(tool.name)
-    counts.set(action, (counts.get(action) ?? 0) + 1)
-  }
-  const parts = [...counts].map(([action, count]) => ({ action, count }))
-  return { parts: [...parts.filter(part => isSideEffect(part.action)), ...parts.filter(part => !isSideEffect(part.action))], failed, failedNames }
 }
