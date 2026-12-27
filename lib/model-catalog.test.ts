@@ -17,9 +17,9 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
   assert.equal(parseGatewayModel({ id: 'meta/llama-3.1-8b', type: 'language', tags: [] }), null, 'no tool use')
   assert.equal(parseGatewayModel({ id: 'anthropic/claude-opus-5-batch', type: 'language', tags: ['tool-use'] }), null, 'batch-only ids')
   assert.equal(parseGatewayModel({ id: 'Not A Catalogue Id', type: 'language', tags: ['tool-use'] }), null)
-  const unpriced = parseGatewayModel({ id: 'zai/glm-5.3', type: 'language', tags: ['tool-use'] })
+  const unpriced = parseGatewayModel({ id: 'zai/glm-5.3', owned_by: 'zai', type: 'language', tags: ['tool-use'] })
   assert.equal(unpriced?.pricing, null)
-  assert.equal(parseGatewayModel({ id: 'acme/empty', type: 'language', tags: ['tool-use'], pricing: { input: ' ', output: 0 } })?.pricing, null)
+  assert.equal(parseGatewayModel({ id: 'acme/empty', owned_by: 'acme', type: 'language', tags: ['tool-use'], pricing: { input: ' ', output: 0 } })?.pricing, null)
   assert.equal(unpriced?.name, 'glm-5.3')
 })
 
@@ -36,7 +36,7 @@ test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source
 test('qualification and paid modes use the exact provider offer', () => {
   assert.equal(presetCatalogId('openai', 'demo-2026-12-21'), 'openai/demo-2026-12-21')
   assert.equal(presetCatalogId('custom', 'demo-2026-12-21'), undefined)
-  const offer = { type: 'language', tags: ['tool-use'], id: 'openai/demo', pricing: { input: 1, output: 2 } }
+  const offer = { owned_by: 'openai', type: 'language', tags: ['tool-use'], id: 'openai/demo', pricing: { input: 1, output: 2 } }
   assert.equal(parseGatewayModel(offer)?.pro, undefined)
   const advertised = { ...offer, capabilities: { pro: { supported: true } } }
   assert.equal(parseGatewayModel(advertised)?.pro, true)

@@ -56,7 +56,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     mock.module(new URL("./workspace-db.ts", import.meta.url).href, { namedExports: { workspaceDb: drizzle(pool), workspacePool: pool } });
     const { parseGatewayModel } = await import("./model-catalog");
     const catalogue = ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"].map(id =>
-      parseGatewayModel({ id, type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" },
+      parseGatewayModel({ id, owned_by: id.split("/")[0], type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" },
         capabilities: { pro: { supported: id.startsWith("openai/") } } })!);
     let readCatalogue = async () => catalogue;
     mock.module(new URL("./model-catalog-server.ts", import.meta.url).href, { namedExports: { modelCatalog: () => readCatalogue() } });

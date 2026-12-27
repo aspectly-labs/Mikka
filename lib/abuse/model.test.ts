@@ -244,7 +244,7 @@ test('each paid call uses one fresh offer for Pro, pricing and native search bef
   const id = 'openai/proxy-search'
   t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud', MIKKA_LITELLM_URL: 'https://litellm.fixture.invalid',
     MIKKA_LITELLM_MASTER_KEY: 'fixture', MIKKA_NATIVE_RESPONSES_MODEL: id })
-  const model = { id, type: 'language', tags: ['tool-use', 'web-search'] }
+  const model = { id, owned_by: 'openai', type: 'language', tags: ['tool-use', 'web-search'] }
   const offer = { ...model, pricing: { input: '0.000002', output: '0.000004' } }
   let data: unknown[] = [{ ...offer, capabilities: { pro: { supported: true } } }]
   const reads = t.mock.method(globalThis, 'fetch', async () => Response.json({ data }))

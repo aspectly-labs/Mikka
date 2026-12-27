@@ -1,6 +1,6 @@
 import 'server-only'
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
-import { db } from '@/lib/db'
+import { db, pool } from '@/lib/db'
 import { billingEntitlementOutbox } from '@/lib/db/schema'
 import { organizationBillingAccounts, organizationEntitlements, organizations, organizationWorkspaces } from '@/lib/db/governance-schema'
 import { workspaceEntitlements } from '@/lib/db/team-entitlements-schema'
@@ -65,6 +65,12 @@ async function deliverBillingEntitlement(receipt: OutboxReceipt, unattended: boo
  * ends, so an unavailable Workspace cannot starve another tenant.
  */
 export async function drainBillingEntitlements(eventIds?: readonly string[]): Promise<void> {
+  if (eventIds) return deliverEntitlements(eventIds)
+  const { deliverMeteredUsage } = await import('./metronome-delivery')
+  await Promise.all([deliverEntitlements(), deliverMeteredUsage(pool)])
+}
+
+async function deliverEntitlements(eventIds?: readonly string[]): Promise<void> {
   const requested = eventIds ? new Set(eventIds) : undefined
   // Revisions belong to accounts, so eventId breaks ties across tenants.
   // Fix the upper boundary once; new work cannot keep extending this pass.
@@ -106,10 +112,10 @@ export async function drainBillingEntitlements(eventIds?: readonly string[]): Pr
   }
 }
 
-/** The oldest unacknowledged APP receipt makes the existing durable timer due;
- * an empty outbox lets that timer sleep instead of polling forever. */
 export async function billingEntitlementNextDue(): Promise<number | null> {
-  const [row] = await db.select({ createdAt: billingEntitlementOutbox.createdAt }).from(billingEntitlementOutbox)
-    .where(isNull(billingEntitlementOutbox.deliveredAt)).orderBy(asc(billingEntitlementOutbox.createdAt)).limit(1)
-  return row?.createdAt.getTime() ?? null
+  const { rows: [row] } = await pool.query<{ due: Date | null }>(`SELECT least(
+    (SELECT min("createdAt") FROM billing_entitlement_outbox WHERE "deliveredAt" IS NULL),
+    (SELECT CASE WHEN min("metronomeDueAt") <= now() THEN now()+interval '1 second'
+      ELSE min("metronomeDueAt") END FROM hosted_usage)) AS due`)
+  return row.due?.getTime() ?? null
 }
