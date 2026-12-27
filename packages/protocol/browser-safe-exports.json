@@ -23,6 +23,7 @@
     "./coding-workspace-review",
     "./collab",
     "./computer",
+    "./coordinator",
     "./cycles",
     "./estimates",
     "./export",
