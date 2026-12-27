@@ -1,16 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { createVercelPublicationAdapter, MIKKA_VERCEL } from "../../tests/helpers/factory-vercel-publication";
 import { factory194Fixture } from "../../tests/helpers/factory194";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
-import { consumeMonitorObservation } from "./monitor-incidents";
+import { factoryCheckIndependent } from "./check-independence";
 import { validateMonitorV2Observation } from "./monitor-v2-binding";
-import { factoryEventId } from "./event-id";
 import { assertE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 const db = process.env.E2E_DATABASE_URL;
-test("actual V2 reader and monitor consumer on ephemeral PG; synthetic upstream/provider", { skip: !db, timeout: 120000 }, async () => {
+test("actual V2 publication reader and independent run binding on ephemeral PG", { skip: !db, timeout: 120000 }, async () => {
   assertE2eTarget(db);
   const f = await factory194Fixture(db!);
   try {
@@ -26,15 +24,25 @@ test("actual V2 reader and monitor consumer on ephemeral PG; synthetic upstream/
       const read = () => readFactoryPublicationReceiptV2(tx, f.actor.userId, x.task.id, x.task.candidateId!);
       const r = await read();
       const at = new Date().toISOString();
-      const o = { startedAt: at, finishedAt: at, target: { ...r.verifiedTarget, observedAt: at }, health: { immutableStatus: 200, immutableBodyValid: true, aliasStatus: 200, aliasBodyValid: true }, alias: { origin: "https://app.example.com", before: r.verifiedTarget.operationId, after: r.verifiedTarget.operationId } };
-      assert.equal(validateMonitorV2Observation(r, o, "https://app.example.com"), "healthy");
+      const origin = "https://app.example.com";
+      const o = {
+        version: 2, startedAt: at, finishedAt: at, kind: "production-deployment", provider: r.verifiedTarget.provider,
+        repository: r.candidate.repository, observedSha: r.candidate.sha, observedTarget: r.target,
+        observedEnvironment: r.targetEnvironment, observedOperationId: r.verifiedTarget.operationId, observedReference: r.reference,
+        health: {
+          path: "/mikka/api/health", immutableStatus: 200, immutableBodyValid: true, aliasStatus: 200, aliasBodyValid: true,
+          aliasOrigin: origin, aliasBefore: r.verifiedTarget.operationId, aliasAfter: r.verifiedTarget.operationId,
+        },
+      } as const;
+      assert.equal(validateMonitorV2Observation(r, o, origin), "healthy");
       // Invokes the actual v2 ancestry predicate: an unbound monitor run must not
       // gain provenance from an otherwise valid publication and health result.
-      await assert.rejects(() => consumeMonitorObservation(tx,
-        { id: x.task.id, userId: f.actor.userId, issueId: r.issueId, sourceEventId: "synthetic-source", stage: "monitor", status: "running", attemptId: "unbound-attempt", candidateId: r.candidateId },
-        { ownerId: f.actor.userId, workspaceKey: "synthetic-workspace", fingerprint: "f", checkKey: "c", issueId: r.issueId, eventId: "e", outcome: "healthy", publicationId: r.publicationId, candidateId: r.candidateId, runId: "unbound-run" }, o, "https://app.example.com"), /factoryMonitorIndependentRequired/);
+      assert.equal(await factoryCheckIndependent(tx, {
+        id: x.task.id, userId: f.actor.userId, issueId: r.issueId, sourceEventId: "synthetic-source",
+        stage: "monitor", status: "running", attemptId: "unbound-attempt", candidateId: r.candidateId,
+      }, "unbound-run"), false);
 
-      assert.equal(validateMonitorV2Observation(r, { ...o, startedAt: "2000-01-01T00:00:00Z" }, "https://app.example.com"), "blocked");
+      assert.equal(validateMonitorV2Observation(r, { ...o, startedAt: "2000-01-01T00:00:00Z" }, origin), "blocked");
       const mutations = [
         `UPDATE factory_publications SET status='uncertain'`,
         `DELETE FROM factory_publications`,
@@ -62,18 +70,13 @@ test("actual V2 reader and monitor consumer on ephemeral PG; synthetic upstream/
       }
       // Synthetic current monitor assignment; actual ancestry predicate and
       // publication reader are both executed. No #192 runtime is substituted.
-      await tx.query(await readFile(new URL("../../drizzle/20261029044005_factory_195_monitor.sql", import.meta.url), "utf8"));
       await tx.query('CREATE TABLE factory_questions (id uuid,"taskId" uuid,"continuationRunId" uuid,result jsonb)');
       const monitorRun = randomUUID(), monitorAttempt = randomUUID();
       await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","workspaceId","sessionId",status,kind) VALUES($1,$2,$3,$5,$4,'succeeded','acceptance')`, [monitorRun,f.actor.userId,r.issueId,"synthetic-monitor",f.workspaceId]);
       await tx.query(`INSERT INTO factory_attempts(id,"taskId","candidateId",stage,position,"runId","sessionId",status) VALUES($1,$2,$3,'monitor',5,$4,$5,'running')`, [monitorAttempt,x.task.id,r.candidateId,monitorRun,"synthetic-monitor"]);
       const task = { id:x.task.id,userId:f.actor.userId,issueId:r.issueId,sourceEventId:"synthetic-source",stage:"monitor",status:"running",attemptId:monitorAttempt,candidateId:r.candidateId };
-      const input = {ownerId:f.actor.userId,workspaceKey:"synthetic",fingerprint:"f".repeat(64),checkKey:"c".repeat(64),issueId:r.issueId,eventId:"failure",outcome:"unhealthy" as const,publicationId:r.publicationId,candidateId:r.candidateId,runId:monitorRun};
-      const failed = await consumeMonitorObservation(tx,task,input,{...o,health:{...o.health,immutableStatus:503}},"https://app.example.com");
-      const recovered = await consumeMonitorObservation(tx,task,{...input,eventId:"recovery-evidence",outcome:"healthy"},o,"https://app.example.com");
-      assert.equal(failed.incidentId,recovered.incidentId);
-      const audit = (await tx.query('SELECT request FROM factory_monitor_observations WHERE "sourceEventId"=$1',[factoryEventId("monitor-v2-observation","recovery-evidence")])).rows[0].request.identity;
-      assert.match(audit.evidenceDigest,/^[a-f0-9]{64}$/); assert.equal(audit.publicationId,r.publicationId); assert.equal(audit.runId,monitorRun); assert.equal(audit.candidateId,r.candidateId);
+      assert.equal(await factoryCheckIndependent(tx, task, monitorRun), true);
+      assert.equal(validateMonitorV2Observation(r, { ...o, health: { ...o.health, immutableStatus: 503 } }, origin), "unhealthy");
       await tx.query("ROLLBACK");
     } finally { tx.release(); }
   } finally { await f.close(); }

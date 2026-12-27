@@ -1,3 +1,4 @@
+import { withPoolTransaction } from "../db/pool-transaction";
 import { observePoolCommits } from '../db/commit-effects';
 import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
@@ -38,7 +39,7 @@ import {
 } from "../../tests/helpers/factory-vercel-publication";
 import { createVercelMonitorProbe } from "./vercel-monitor";
 import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
-import { createLocalMonitorProbe } from "./monitor-probe";
+import { configuredMonitorProbes } from "./monitor-probe";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { readFactoryArtifact } from "./evidence";
 import { registerHooks } from "node:module";
@@ -239,11 +240,11 @@ test(
             () => "disposable-protocol-fixture",
             { testOrigin: cloud.origin },
           ),
-          createLocalMonitorProbe({
-            root: targetRoot,
-            target: publicationTarget,
-            environment: targetEnvironment,
-            repository,
+          ...configuredMonitorProbes({
+            BETTER_AUTH_URL: "http://localhost:3100", FACTORY_PUBLICATION_MODE: "local-artifact",
+            FACTORY_LOCAL_PUBLICATION_ROOT: targetRoot, FACTORY_LOCAL_PUBLICATION_TARGET: publicationTarget,
+            FACTORY_LOCAL_PUBLICATION_ENVIRONMENT: targetEnvironment, FACTORY_LOCAL_PUBLICATION_REPOSITORY: repository,
+            FACTORY_LOCAL_PUBLICATION_CANDIDATE_ENVIRONMENT: "device:fixture",
           }),
         ],
       );
@@ -462,7 +463,7 @@ test(
       await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [
         id,
       ]);
-      const audit = await monitor.probeRun(owner, id);
+      const audit = await withPoolTransaction(pool, tx => monitor.probeRun(owner, id, tx));
       assert.ok(audit);
       const rawArtifact = (
         await pool.query(
@@ -1042,6 +1043,7 @@ test(
             "sha",
             "session",
             "missing-verification-run",
+            "latest-verifier-stopped",
           ] as const) {
             const invalid = await toMonitor("owner", issueId, null);
             if (tamper === "sha")
@@ -1056,6 +1058,20 @@ test(
                 'DELETE FROM agent_runs WHERE id=(SELECT "runId" FROM factory_attempts WHERE "taskId"=$1 AND stage=\'verify\')',
                 [invalid.task.id],
               );
+            if (tamper === "latest-verifier-stopped") {
+              // Leave the earlier successful verification intact. The gate must use the latest attempt.
+              const newer = await run("owner", issueId, "acceptance");
+              await complete(newer);
+              await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1`, [newer]);
+              await pool.query(`UPDATE factory_attempts SET position=position+10
+                WHERE "taskId"=$1 AND stage IN ('approval','publish','monitor')`, [invalid.task.id]);
+              const inserted = await pool.query(`INSERT INTO factory_attempts
+                (id,"taskId",stage,ordinal,position,status,"candidateId","runId","sessionId",reason,evidence,"finishedAt")
+                SELECT $2,"taskId",stage,ordinal+1,position+1,status,"candidateId",$3,$4,reason,evidence,"finishedAt"
+                FROM factory_attempts WHERE "taskId"=$1 AND stage='verify'`,
+                [invalid.task.id, randomUUID(), newer, `session:${newer}`]);
+              assert.equal(inserted.rowCount, 1);
+            }
             assert.equal(
               (await monitor.consume("owner", invalid.input)).outcome,
               "blocked",
@@ -1245,6 +1261,68 @@ test(
           );
         },
       );
+      await t.test("a completed source sends notice and evidence to one follow-up only after commit", { timeout: 30000 }, async () => {
+        const owner = "monitor-closed-owner";
+        const key = "workspace:completed";
+        await ensureOwner(owner);
+        const original = await issue(owner, key);
+        const sample = await toMonitor(owner, original);
+        const { withTaskWorkspace } = await import("../task-workspace");
+        const workspaceId = workspaceFixtures.get(JSON.stringify([owner, key]))!;
+        await pool.query("UPDATE issues SET status='done' WHERE id=$1", [original]);
+        const consume = () => withTaskWorkspace(owner, workspaceId, () => monitor.consume(owner, sample.input));
+        const notices = () => pool.query(
+          `SELECT "issueId",kind,tier,payload FROM coordinator_events
+           WHERE "runId"=$1 AND "userId"=$2 AND "dedupeKey" LIKE 'factory-monitor:%'`, [sample.runId, owner],
+        );
+        const previous = coordinatorWakeTransport.wake;
+        let wakes = 0;
+        const wake = Promise.withResolvers<void>();
+        coordinatorWakeTransport.wake = async userId => {
+          if (userId !== owner) return;
+          wakes++;
+          wake.resolve();
+        };
+        try {
+          failAppend = true;
+          await assert.rejects(consume, /injected rollback/);
+          failAppend = false;
+          assert.equal((await notices()).rowCount, 0);
+          const incidents = await pool.query(
+            'SELECT id FROM factory_monitor_incidents WHERE "issueId"=$1', [original],
+          );
+          assert.equal(incidents.rowCount, 0);
+          assert.equal(wakes, 0);
+          const report = await consume();
+          assert.equal(report.outcome, "failed");
+          assert.notEqual(report.issueId, original);
+          assert.equal((await consume()).replayed, true);
+          const { rows } = await notices();
+          assert.equal(rows.length, 1);
+          const [event] = rows;
+          assert.equal(event.issueId, report.issueId);
+          assert.equal(event.payload.observationId, report.observationId);
+          assert.equal(event.kind, "run_blocked");
+          assert.equal(event.tier, "attention");
+          const { rows: [record] } = await pool.query(
+            `SELECT i."followupIssueId",d.state FROM factory_monitor_incidents i
+             JOIN issue_documents d ON d."issueId"=i."followupIssueId"
+             WHERE i.id=$1 AND i."issueId"=$2`, [report.incidentId, original],
+          );
+          assert.equal(record.followupIssueId, event.issueId);
+          const doc = loadIssueDocument(record.state, { type: "doc" });
+          try {
+            const [thread] = readIssueThreads(doc);
+            assert.equal(thread.messages.length, 1);
+            assert.ok(thread.messages[0].body.includes(report.observationId));
+          } finally { doc.destroy(); }
+          await wake.promise;
+          assert.equal(wakes, 1);
+        } finally {
+          failAppend = false;
+          coordinatorWakeTransport.wake = previous;
+        }
+      });
       await t.test(
         "reuse across issues preserves the original mapping and existing issue deletion cascade",
         async () => {
@@ -1452,7 +1530,7 @@ test(
           );
           const replay = await Promise.all(
             Array.from({ length: 10 }, () =>
-              monitor.probeRun("owner", sample.runId),
+              withPoolTransaction(pool, tx => monitor.probeRun("owner", sample.runId, tx)),
             ),
           );
           assert.equal(new Set(replay.map((a) => a!.requestId)).size, 1);
