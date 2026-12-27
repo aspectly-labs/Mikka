@@ -14,7 +14,7 @@ const env = { ACME_DEMO_EMAIL: 'private-account@example.test', ACME_DEMO_PASSWOR
   MIKKA_EXPECTED_DEPLOYMENT_SHA: revision, MIKKA_OBSERVABILITY_MODEL_CASE: 'claude' }
 const options = CASES.map((item, index) => ({ id: id(10 + index), modelId: 'fixture-' + item.id, provider: item.provider,
   route: { source: 'subscription', connectionId: id(30 + index) } }))
-const candidates = CASES.map((item, index) => ({ id: id(20 + index), harness: item.harness, model: options[index].modelId,
+const candidates = CASES.map((item, index) => ({ id: id(20 + index), harness: item.harness, provider: item.provider, model: options[index].modelId,
   credentialOwnerId: ownerId, source: { kind: 'subscription', connectionId: id(30 + index) } }))
 const selected = index => ({ ...options[index], chosen: true, kind: 'subscription', available: true })
 const original = selected(0)

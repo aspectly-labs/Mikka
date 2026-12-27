@@ -9,10 +9,9 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
-import { assertFlashTestModel } from '../test-model-policy.mjs'
 import {
   AcceptanceError as ProviderAcceptanceError, assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle,
-  SUBSCRIPTION_CASES, caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, sourceId, subscriptionOptions, verifyCheckRuns,
+  SUBSCRIPTION_CASES, caseOrderPlan, entryKey, orderFingerprint, ownedSource, providerReceipt, sourceId, subscriptionOptions, verifyCheckRuns,
 } from './model-order-cases.mjs'
 import { discoverRpcActions, ownedThreadId, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
 import { publicRepositoryId } from '../cloudflare-source.mjs'
@@ -21,9 +20,8 @@ import { assertReportIdentity, downloadReleaseReport, readReleaseArtifact, TEMPL
 
 export const ORIGIN = 'https://app.aspectlylabs.com'
 export const REPOSITORY = 'aspectly-labs/Mikka'
-export const MARKER = '[project-map-acceptance]'
 export const CASES = Object.freeze([
-  { id: 'api_deepseek', model: 'deepseek-flash', provider: 'deepseek', harness: 'claude_code', kind: 'api_key' },
+  { id: 'api_deepseek', provider: 'deepseek', harness: 'claude_code', kind: 'api_key' },
   ...SUBSCRIPTION_CASES.map(item => ({ ...item, id: 'official_' + item.id, kind: 'subscription' })),
 ])
 const ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
@@ -42,7 +40,7 @@ const codes = new Set([
   'configuration_required', 'trigger_rejected', 'origin_rejected', 'deployment_proof', 'build_mismatch',
   'worker_release', 'attestation_required', 'account_required', 'sign_in_failed',
   'session_missing', 'session_identity', 'workspace_missing', 'request_failed', 'http_refused',
-  'response_invalid', 'action_missing', 'action_not_allowed', 'action_refused', 'source_missing',
+  'response_invalid', 'action_missing', 'action_not_allowed', 'action_refused', 'source_missing', 'api_model_approval_required',
   'source_ambiguous', 'source_blocked', 'cloud_unavailable', 'workspace_busy', 'order_restore_unavailable',
   'order_restore_conflict', 'order_changed', 'previous_fixture', 'project_scope', 'structure_missing',
   'issue_scope', 'bot_scope', 'model_selection', 'model_changed', 'task_scope', 'task_missing',
@@ -93,18 +91,12 @@ export async function readChatState(action, botId) {
 }
 
 export function triggerGuard(env, event) {
-  check(env.GITHUB_REPOSITORY === REPOSITORY && env.GITHUB_REF === 'refs/heads/main', 'trigger_rejected')
-  const mode = env.MIKKA_PROJECT_DECISIONS_MODE ?? (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? 'preflight' : 'active')
-  check(['preflight', 'active'].includes(mode), 'trigger_rejected')
   const revision = env.MIKKA_EXPECTED_DEPLOYMENT_SHA
+  const mode = env.MIKKA_PROJECT_DECISIONS_MODE ?? 'preflight'
   check(sha(revision), 'configuration_required')
-  if (env.GITHUB_EVENT_NAME === 'workflow_run') {
-    const run = event?.workflow_run
-    check(run?.name === 'Web deploy' && run.event === 'push' && run.status === 'completed' && run.conclusion === 'success'
-      && run.head_branch === 'main' && run.head_repository?.full_name === REPOSITORY && run.head_sha === revision
-      && run.head_commit?.message?.includes(MARKER) && mode === 'active', 'trigger_rejected')
-  } else check(env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_SHA === revision
-    && (event?.inputs?.mode ?? 'preflight') === mode, 'trigger_rejected')
+  check(env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_REPOSITORY === REPOSITORY
+    && env.GITHUB_REF === 'refs/heads/main' && env.GITHUB_SHA === revision
+    && ['preflight', 'active'].includes(mode) && (event?.inputs?.mode ?? 'preflight') === mode, 'trigger_rejected')
   return { revision, mode }
 }
 const WORKER_RELEASE_NAME = 'E2B additive runtime release'
@@ -463,11 +455,10 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       current = await action('changeModelOrder', [change, workspaceId])
       remember(current)
     }
-    const key = entry => JSON.stringify([entry.harness, entry.model, entry.source])
-    for (const entry of current.entries) if (!wanted.some(next => key(next) === key(entry))) await mutate({ kind: 'remove', id: entry.id })
-    for (const entry of wanted) if (!current.entries.some(next => key(next) === key(entry)))
+    for (const entry of current.entries) if (!wanted.some(next => entryKey(next) === entryKey(entry))) await mutate({ kind: 'remove', id: entry.id })
+    for (const entry of wanted) if (!current.entries.some(next => entryKey(next) === entryKey(entry)))
       await mutate({ kind: 'add', entries: [{ harness: entry.harness, model: entry.model, source: entry.source }] })
-    const ids = wanted.map(entry => current.entries.find(next => key(next) === key(entry))?.id)
+    const ids = wanted.map(entry => current.entries.find(next => entryKey(next) === entryKey(entry))?.id)
     check(ids.every(id => typeof id === 'string') && ids.length === current.entries.length, 'order_changed')
     if (JSON.stringify(ids) !== JSON.stringify(current.entries.map(entry => entry.id))) await mutate({ kind: 'reorder', ids })
     return current
@@ -525,6 +516,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       check(options.length === 1, options.length ? 'source_ambiguous' : 'source_missing')
       result.preflight = { ownSource: true, cloudReady: true, structureActions: true, fixedModel: true }
       if (guard.mode === 'preflight') { result.status = 'ready'; return result }
+      if (item.kind === 'api_key') check(event.inputs.approved_api_model === source.model, 'api_model_approval_required')
       const existing = await action('listProjects', [])
       check(Array.isArray(existing), 'response_invalid')
       check(!existing.some(value => value.name === marker), 'previous_fixture')
@@ -564,7 +556,6 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       check(selectedMenu(await action('getBotModelMenu', [bot.id, workspaceId]), item, source), 'model_changed')
       const botRecord = item.kind === 'subscription' && !report.botRecord
       const prompt = buildTaskPrompt({ marker, projectId: project.id, workspaceId, issueId: issue.id, item, botRecord })
-      if (item.kind === 'api_key') assertFlashTestModel(item.model)
       await pin()
       const submitted = await request('/api/agents/eve/v1/session?botId=' + bot.id, { message: prompt, clientContext: { expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId } }, 'POST', { 'x-mikka-submission-id': deterministicId(marker) })
       const receipt = await submitted.json().catch(() => null)

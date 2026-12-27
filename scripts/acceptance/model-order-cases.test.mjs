@@ -40,6 +40,9 @@ test('source discovery respects the selected model and requires an existing own 
   const absent = inventory()
   absent.keys.keys = []
   assert.throws(() => ownedSource(CASES[0], absent), /source_missing/)
+  const mismatched = inventory()
+  mismatched.order.candidates[0].provider = 'other'
+  assert.throws(() => ownedSource(CASES[0], mismatched), /source_missing/)
   const stale = inventory()
   stale.order.entries[2].block = { reason: 'quota' }
   assert.throws(() => ownedSource(CASES[2], stale), error => error.message === 'source_blocked' && error.detail.block === 'quota')

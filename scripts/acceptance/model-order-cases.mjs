@@ -54,8 +54,8 @@ export function orderFingerprint(order) {
  * model. The entire temporary order contains only this case's own sources. */
 export function caseOrderPlan(order, wanted, ownerId) {
   check(wanted.length > 0 && wanted.length <= 2 && wanted.every(entry => entry.credentialOwnerId === ownerId
-    && (entry.source?.kind === 'api_key' ? entry.harness === 'claude_code' && entry.model === 'deepseek-flash'
-      : entry.source?.kind === 'subscription' && SUBSCRIPTION_CASES.some(item => item.harness === entry.harness) && modelId(entry.model))
+    && modelId(entry.model) && (entry.source?.kind === 'api_key' ? entry.harness === 'claude_code'
+      : entry.source?.kind === 'subscription' && SUBSCRIPTION_CASES.some(item => item.harness === entry.harness))
     && order.candidates.some(candidate => entryKey(candidate) === entryKey(entry)
       && candidate.credentialOwnerId === ownerId)), 'run_identity')
   const already = JSON.stringify(order.entries.map(entryKey)) === JSON.stringify(wanted.map(entryKey))
@@ -69,8 +69,8 @@ export function ownedSource(item, { order, keys, connections, ownerId }) {
   const own = item.kind === 'api_key'
     ? keys.keys.filter(key => key.provider === item.provider).map(key => key.id)
     : connections.connections.filter(connection => connection.provider === item.provider && connection.state === 'connected' && !connection.paused).map(connection => connection.id)
-  const choices = order.candidates.filter(entry => entry.harness === item.harness && modelId(entry.model)
-    && (item.kind === 'subscription' && item.model === undefined || entry.model === item.model)
+  const choices = order.candidates.filter(entry => entry.harness === item.harness && entry.provider === item.provider && modelId(entry.model)
+    && (item.model === undefined || entry.model === item.model)
     && entry.source?.kind === item.kind && uuid(sourceId(entry)) && own.includes(sourceId(entry)) && entry.credentialOwnerId === ownerId)
   check(choices.length > 0, 'source_missing')
   // The public native receipt exposes its binding, not its connection id.

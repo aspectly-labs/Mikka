@@ -8,6 +8,9 @@ on:
         type: choice
         options: [preflight, active]
         default: preflight
+      approved_api_model:
+        description: For active mode, enter the exact DeepSeek model ID from preflight to authorize its API charge. Leave blank to block that case.
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -27,7 +30,7 @@ jobs:
       id-token: write
     env:
       MIKKA_EXPECTED_DEPLOYMENT_SHA: ${{ github.sha }}
-      MIKKA_PROJECT_DECISIONS_MODE: ${{ github.event.inputs.mode || 'active' }}
+      MIKKA_PROJECT_DECISIONS_MODE: ${{ github.event.inputs.mode || 'preflight' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -37,10 +40,8 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/zero-install-protocol
-      - name: Verify the acceptance guards and permitted API model
-        run: |
-          node --test scripts/acceptance/project-decisions.test.mjs
-          node scripts/assert-test-model.mjs deepseek-flash
+      - name: Verify the acceptance guards
+        run: node --test scripts/acceptance/project-decisions.test.mjs
       - name: Attest the exact live application and official runtime before reading credentials
         id: attest
         run: node scripts/acceptance/project-decisions.mjs --attest

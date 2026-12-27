@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import {
-  AcceptanceError, CASES as definitions, MARKER, ORIGIN, REPOSITORY, actionResult, attestDeployment, buildTaskPrompt,
+  AcceptanceError, CASES as definitions, ORIGIN, REPOSITORY, actionResult, attestDeployment, buildTaskPrompt,
   decisionProof, discoverActions, publicFailure, readChatState, runProjectDecisionsAcceptance, smallArtifactBytes, successfulRelease, triggerGuard, workerReleaseProof,
 } from './project-decisions.mjs'
 import { decode, encode } from '../../lib/desktop-rpc/wire.ts'
@@ -12,7 +12,7 @@ import { releaseVersionGuard } from './rpc-actions.mjs'
 
 const SHA = 'a'.repeat(40)
 const OWNER = 'synthetic-owner'
-const CASES = definitions.map((item, index) => ({ ...item, model: ['deepseek-flash', 'claude-haiku-5-5', 'gpt-6-luna'][index] }))
+const CASES = definitions.map(item => ({ ...item, model: 'remote-' + item.provider }))
 const id = n => '10000000-0000-4000-8000-' + n.toString(16).padStart(12, '0')
 const WS = id(1), PROJECT = id(2), ISSUE = id(3), BOT = id(4), RUN = id(5)
 const KEY = id(6), CLAUDE = id(7), CODEX = id(8), DIRECTION = id(9)
@@ -31,7 +31,7 @@ const release = kind => ({
   id: kind === 'web' ? 11 : 12, name: kind === 'web' ? 'Web deploy' : 'E2B additive runtime release',
   path: kind === 'web' ? '.github/workflows/web-deploy.yml' : '.github/workflows/e2b-official-runtime.yml',
   head_sha: SHA, head_branch: 'main', head_repository: { full_name: REPOSITORY },
-  event: kind === 'web' ? 'push' : 'workflow_run', status: 'completed', conclusion: 'success', head_commit: { message: 'Add project decisions ' + MARKER },
+  event: kind === 'web' ? 'push' : 'workflow_run', status: 'completed', conclusion: 'success',
 })
 const workerJobs = ({ runId = 12, runAttempt = 1, headSha = SHA, published = true, inputsEvaluated = true } = {}) => [
   { id: 101, run_id: runId, run_attempt: runAttempt, head_sha: headSha, name: 'test', status: 'completed', conclusion: 'success', steps: [] },
@@ -73,19 +73,13 @@ const dispatchRun = ({ id: runId = 12, runAttempt = 2, headSha = SHA } = {}) => 
   head_repository: { id: 1427517699, full_name: REPOSITORY },
 })
 
-test('trigger gate binds manual main SHA and explicitly marked successful main Web deploy only', () => {
+test('trigger gate binds the manual main SHA and refuses automatic model spend', () => {
   assert.deepEqual(triggerGuard(env(), event()), { revision: SHA, mode: 'preflight' })
-  const automatic = { ...env('active'), GITHUB_EVENT_NAME: 'workflow_run' }
-  assert.equal(triggerGuard(automatic, { workflow_run: release('web') }).mode, 'active')
+  assert.throws(() => triggerGuard({ ...env('active'), GITHUB_EVENT_NAME: 'workflow_run' }, { workflow_run: release('web') }), /trigger_rejected/)
   for (const changed of [
     { GITHUB_REPOSITORY: 'other/repo' }, { GITHUB_REF: 'refs/pull/1/merge' }, { GITHUB_EVENT_NAME: 'pull_request' },
     { GITHUB_SHA: 'b'.repeat(40) }, { MIKKA_EXPECTED_DEPLOYMENT_SHA: 'main' }, { MIKKA_PROJECT_DECISIONS_MODE: 'all' },
   ]) assert.throws(() => triggerGuard({ ...env(), ...changed }, event()))
-  for (const changed of [
-    { head_sha: 'b'.repeat(40) }, { event: 'pull_request' }, { head_branch: 'feature' },
-    { head_repository: { full_name: 'fork/Mikka' } }, { conclusion: 'failure' }, { status: 'in_progress' },
-    { name: 'Other workflow' }, { head_commit: { message: 'ordinary change' } },
-  ]) assert.throws(() => triggerGuard(automatic, { workflow_run: { ...release('web'), ...changed } }), /trigger_rejected/)
 })
 
 test('a canonical aspectly-labs/Mikka dispatch attests against its own receipts; the old repository name is refused', async () => {
@@ -108,8 +102,6 @@ test('a canonical aspectly-labs/Mikka dispatch attests against its own receipts;
   // The repository moved: the old name is no longer the canonical one.
   assert.throws(() => triggerGuard({ ...canonical, GITHUB_REPOSITORY: 'alexj11324/Mikka' }, event()), /trigger_rejected/)
   assert.equal(successfulRelease([{ ...release('worker'), head_repository: { full_name: 'alexj11324/Mikka' } }], SHA, 'worker'), null)
-  const automatic = { ...env('active'), GITHUB_EVENT_NAME: 'workflow_run' }
-  assert.throws(() => triggerGuard(automatic, { workflow_run: { ...release('web'), head_repository: { full_name: 'alexj11324/Mikka' } } }), /trigger_rejected/)
   await assert.rejects(runProjectDecisionsAcceptance({ env: env(), event: event(), attestation: { ...attestation(), repository: 'alexj11324/Mikka' },
     fetchImpl: () => assert.fail('network before attestation') }), /attestation_required/)
 })
@@ -412,13 +404,13 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
   let tick = EPOCH, counter = 100, orderCounter = 500
   const ids = () => id(counter++)
   const sources = CASES.map((item, index) => ({
-    id: id(20 + index), model: item.model, harness: item.harness, credentialOwnerId: OWNER,
+    id: id(20 + index), model: item.model, harness: item.harness, provider: item.provider, credentialOwnerId: OWNER,
     source: item.kind === 'api_key' ? { kind: 'api_key', keyId: KEY } : { kind: 'subscription', connectionId: item.provider === 'claude' ? CLAUDE : CODEX },
   }))
   let entries = sources.map(value => ({ ...value }))
   const projects = [], issues = [], bots = [], calls = [], sequence = []
   const order = () => ({ location: 'cloud', cloudReady: true, customized: true, entries: entries.map(entry => ({
-    ...entry, ...(entry.model === 'deepseek-flash' && !providerFailureAtChat ? { block: { reason: 'balance' } } : {}),
+    ...entry, ...(entry.source.kind === 'api_key' && !providerFailureAtChat ? { block: { reason: 'balance' } } : {}),
   })), candidates: sources, cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) })
   const groups = CASES.map(({ provider, kind, model }, i) => {
     const { keyId, connectionId } = sources[i].source
@@ -797,9 +789,20 @@ test('chat reader accepts only its normal route and shape while preserving live 
 })
 
 
-test('historical provider errors in a normal ChatView do not block cleanup or later subscriptions', async () => {
+test('a missing or stale API confirmation cannot create a paid case or stop the subscriptions', async () => {
+  for (const approved_api_model of [undefined, 'retired-model']) {
+    const f = fixture({ active: true, providerFailureAtChat: true })
+    const report = await runProjectDecisionsAcceptance({ env: env('active'), event: { inputs: { mode: 'active', approved_api_model } },
+      attestation: attestation('active'), ...f, newId: () => DIRECTION })
+    assert.equal(report.cases[0].code, 'api_model_approval_required')
+    assert.deepEqual(f.bots.map(bot => bot.item.kind), ['subscription', 'subscription'])
+  }
+})
+
+test('the operator confirms the preflight API model and a provider error cannot block later subscriptions', async () => {
+  const read = await runProjectDecisionsAcceptance({ env: env(), event: event(), attestation: attestation(), ...fixture({ providerFailureAtChat: true }) })
   const f = fixture({ active: true, providerFailureAtChat: true })
-  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: { inputs: { mode: 'active', approved_api_model: read.cases[0].model } }, attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
   assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'provider_refused'], ['pass', undefined], ['pass', undefined]])
   assert.equal(report.cases[0].providerStatus, undefined, 'a chat failure cannot prove an upstream HTTP status')
