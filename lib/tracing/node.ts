@@ -1,5 +1,4 @@
 import { waitUntil } from '@vercel/functions'
-import { ExportResultCode, type ExportResult } from '@opentelemetry/core'
 import { PgInstrumentation } from '@opentelemetry/instrumentation-pg'
 import { resourceFromAttributes } from '@opentelemetry/resources'
 import { BatchSpanProcessor, type ReadableSpan, type SpanExporter, type SpanProcessor } from '@opentelemetry/sdk-trace-base'
@@ -10,41 +9,20 @@ import { SERVICE_NAME, type TraceEnvironment } from './config'
 import { sanitizeSpan } from './sanitize'
 import { RouteAttributesProcessor, pgRequestHook, pgResponseHook } from './spans'
 import { RetainingSpanProcessor, RunSampler } from './sampling'
-import { StageLogProcessor } from './logs'
+import { PausedExporter, StageLogProcessor } from './logs'
 import { flushTelemetry } from './flush'
 import { HttpClientTracing } from './http-client'
 import type { Logger } from '@opentelemetry/api-logs'
 
 // Shared by the API bootstrap and the operational trace benchmark.
 
-/** After a failed export, spans are dropped for this long instead of retried. */
-const EXPORT_PAUSE_MS = 60_000
-
 /**
  * Sanitizes every span, then exports. Never reports a failure: the batch
  * processor would log it, and a failure pauses exporting for a minute so an
  * unreachable collector costs one attempt, not one per batch.
  */
-export class SafeExporter implements SpanExporter {
-  private pausedUntil = 0
-  constructor(private readonly inner: SpanExporter, private readonly now: () => number = Date.now) {}
-
-  export(spans: ReadableSpan[], done: (result: ExportResult) => void): void {
-    if (this.now() < this.pausedUntil) return done({ code: ExportResultCode.SUCCESS })
-    let clean: ReadableSpan[]
-    try { clean = spans.map(sanitizeSpan) } catch { return done({ code: ExportResultCode.SUCCESS }) }
-    try {
-      this.inner.export(clean, result => {
-        if (result.code !== ExportResultCode.SUCCESS) this.pausedUntil = this.now() + EXPORT_PAUSE_MS
-        done({ code: ExportResultCode.SUCCESS })
-      })
-    } catch {
-      this.pausedUntil = this.now() + EXPORT_PAUSE_MS
-      done({ code: ExportResultCode.SUCCESS })
-    }
-  }
-  shutdown(): Promise<void> { return this.inner.shutdown().catch(() => {}) }
-  forceFlush(): Promise<void> { return this.inner.forceFlush?.().catch(() => {}) ?? Promise.resolve() }
+export class SafeExporter extends PausedExporter<ReadableSpan> implements SpanExporter {
+  constructor(inner: SpanExporter, now: () => number = Date.now) { super(inner, sanitizeSpan, now) }
 }
 
 /**
@@ -60,10 +38,7 @@ class FlushOnRootEnd implements SpanProcessor {
     if (!this.serverless) return
     // Deferred jobs can outlive an ended local request. Their flush is retained too.
     if (span.parentSpanContext && !span.parentSpanContext.isRemote && !String(span.attributes['mikka.route']).startsWith('after:')) return
-    try {
-      const pending = flushTelemetry(this.flush).map(task => task.catch(() => {}))
-      waitUntil(Promise.all(pending))
-    } catch { /* not in a request */ }
+    waitUntil(Promise.allSettled(flushTelemetry(this.flush)))
   }
   forceFlush(): Promise<void> { return Promise.resolve() }
   shutdown(): Promise<void> { return Promise.resolve() }
