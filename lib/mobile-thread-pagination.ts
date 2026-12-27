@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
-export const THREAD_PAGE_LIMIT_DEFAULT = 50
-export const THREAD_PAGE_LIMIT_MAX = 100
+const THREAD_PAGE_LIMIT_DEFAULT = 50
+const THREAD_PAGE_LIMIT_MAX = 100
 
 const cursorSchema = z
   .object({
@@ -11,7 +11,7 @@ const cursorSchema = z
   })
   .strict()
 
-export type ThreadHistoryCursor = z.infer<typeof cursorSchema>
+type ThreadHistoryCursor = z.infer<typeof cursorSchema>
 
 export type ThreadPageRequest =
   | { paged: false }

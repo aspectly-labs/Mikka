@@ -164,7 +164,6 @@ test('registered Project RPC reads and writes stay inside a native human session
     const writes: Array<{ action: string; input: unknown }> = [
       { action: 'projects.saveProject', input: fullProjectInput },
       { action: 'projects.updateProjectProperties', input: { id: project.id, revision, changes: { name: fullProjectInput.name } } },
-      { action: 'projects.setProjectIssues', input: { id: project.id, revision, issueIds: [] } },
       { action: 'team-relations.setProjectTeams', input: { projectId: project.id, revision, teamIds: [teamId], primaryTeamId: teamId } },
     ]
     for (const { action, input } of writes) await t.test(`selected A cannot write B through ${action}`, async () => {
@@ -180,6 +179,16 @@ test('registered Project RPC reads and writes stay inside a native human session
         assert.equal(result.error?.code, expectedCode)
       }
       assert.deepEqual(await snapshot(), before, 'cross-Workspace writes leave revisions, events and Team links unchanged')
+    })
+    await t.test('the retired bulk Project writer is unavailable to an authorized human in either Workspace', async () => {
+      for (const workspaceId of [alpha, beta]) {
+        await switchTo(workspaceId)
+        const result = await rpc('projects.setProjectIssues', [{ id: project.id, revision, issueIds: [] }])
+        assert.equal(result.response.status, 404)
+        assert.equal(result.ok, false)
+        assert.equal(result.error?.code, 'desktop_rpc_action_unknown')
+      }
+      assert.deepEqual(await snapshot(), before, 'retirement leaves Project relations, revisions and history unchanged')
     })
     await t.test('switching that session to B returns its actual Project, events and Team link', async () => {
       await switchTo(beta)

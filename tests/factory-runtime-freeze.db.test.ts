@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBot, seedBoundBot, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 process.env.MIKKA_BYOS_ENABLED = '1'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
@@ -65,11 +65,11 @@ test('factoryRuntimeForBot uses the shared post-stage freeze contract on real Po
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
 
-  async function fixture(text: string) {
+  async function fixture(text: string, createBot: (db: Pool, workspaceId: string, ownerId: string) => Promise<string> = seedBoundBot) {
     const userId = await seedUser(pool, 'factory-freeze')
     owners.push(userId)
     const workspace = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }], 'Factory freeze fixture')
-    const botId = await seedBot(pool, workspace.id, userId)
+    const botId = await createBot(pool, workspace.id, userId)
     const connection = randomUUID()
     await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
       VALUES ($1,$2,$3,'codex','connected',1,$4,$5,'synthetic-subject',$6,$7)`, [
@@ -135,6 +135,20 @@ test('factoryRuntimeForBot uses the shared post-stage freeze contract on real Po
   assert.equal(rollback.runs, 0, 'a refused dispatch rolls back its queued run instead of freezing a silently truncated role')
   assert.equal(rollback.status, 'pending', 'a refused dispatch rolls back the attempt binding')
   assert.equal(rollback.bound, 0)
+
+  await t.test('a legacy Bot without an Environment cannot admit a new Work Thread', async () => {
+    const f = await fixture('A short implementation brief.', seedBot)
+    const runtime = factoryRuntimeForBot(f.botId)
+    const routed = await runtime.store.route(f.userId, {
+      issueId: f.issueId, eventId: randomUUID(), sourceEventId: f.sourceEventId,
+      rationale: 'An unbound Bot must not write a partial Thread.', needsSpec: false,
+    })
+    await assert.rejects(runtime.dispatch(f.userId, {
+      binding: factoryBinding(routed.task), agentId: f.agentId, deviceRepoId: f.deviceRepoId, profileId: f.profileId,
+    }), { code: 'standard_bot_requires_environment' })
+    assert.equal((await pool.query('SELECT id FROM threads WHERE issue_id=$1', [f.issueId])).rowCount, 0)
+    assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rowCount, 0)
+  })
 
   const { run } = await dispatch('A short implementation brief.')
   assert.ok(run, 'the real runtime dispatch queued a run')

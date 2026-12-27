@@ -1,7 +1,7 @@
 import { DEVICE_SESSION_CLOSE_GRACE_MS, type DeviceSessionReport } from '@mikka/protocol/device'
 
 /** Applies one report to the application, in this process. Throws to be retried. */
-export type ReportDeviceSession = (deviceId: string, report: DeviceSessionReport) => Promise<unknown>
+type ReportDeviceSession = (deviceId: string, report: DeviceSessionReport) => Promise<unknown>
 export type SessionReportOptions = { report?: ReportDeviceSession; closeGraceMs?: number; retryMinMs?: number; retryMaxMs?: number }
 
 type Queue = { reports: DeviceSessionReport[]; attempts: number; running: boolean; timer?: ReturnType<typeof setTimeout> }

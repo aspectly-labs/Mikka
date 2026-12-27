@@ -31,7 +31,7 @@ export interface GroupTaskReference { issueId: string; taskId: string | null; re
 export interface GroupMessage { text: string; mentions: readonly string[]; recent?: readonly { author: string; text: string }[]; tasks?: readonly GroupTaskReference[] }
 export type GroupAction = 'ignore' | 'observe' | 'reply' | 'delegate' | 'clarify'
 export type GroupDelegation = { operation: 'create' | 'continue' | 'status' | 'stop'; issueId: string | null; reportTiming?: 'now' | 'on_completion' }
-export type GroupContribution = { action?: GroupAction; reason?: string; policyVersion?: string; delegation?: GroupDelegation; execution?: DecisionExecution; decisions?: GroupDecisionStep[] }
+type GroupContribution = { action?: GroupAction; reason?: string; policyVersion?: string; delegation?: GroupDelegation; execution?: DecisionExecution; decisions?: GroupDecisionStep[] }
 
 /**
  * Who speaks, in order. Only `responders` are woken; the rest of the group
@@ -95,19 +95,4 @@ export function followUpInstructions(earlier: readonly { author: string; text: s
 /** Whether a member's reply should be dropped because it adds nothing. */
 export function addsNothing(reply: string): boolean {
   return reply.trim() === NOTHING_TO_ADD
-}
-
-const NOT_YOU = /不是(问|找|叫)?你|问错|not (for )?you\b|wrong (agent|one)/i
-
-/**
- * A correction when the person's next message says the last route was wrong:
- * it @mentions someone else, or says "不是你". Null when it does not.
- */
-export function correctionFrom(routed: { message: string; responderId: string; by: GroupRoute['by'] }, next: GroupMessage): RoutingCorrection | null {
-  // A route the person chose by @mention cannot be the router's mistake.
-  if (routed.by === 'mention') return null
-  const other = next.mentions.find(id => id !== routed.responderId)
-  if (other) return { message: routed.message, wrongId: routed.responderId, rightId: other }
-  if (NOT_YOU.test(next.text)) return { message: routed.message, wrongId: routed.responderId }
-  return null
 }

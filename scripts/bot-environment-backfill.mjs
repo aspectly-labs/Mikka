@@ -28,12 +28,12 @@ export const MIGRATION_ACTOR = 'mikka:bot-environment-backfill'
  */
 async function placeRepository(client, workspaceId, key, bot, actor) {
   const { rows: [listed] } = await client.query(`SELECT id FROM workspace_environments WHERE "workspaceId"=$1 AND "archivedAt" IS NULL AND scope='workspace'
-    AND configuration->'repositoryKeys' ? $2 ORDER BY "createdAt",id LIMIT 1`, [workspaceId, key])
+    AND ($2::text IS NULL OR configuration->'repositoryKeys' ? $2) ORDER BY "createdAt",id LIMIT 1`, [workspaceId, key])
   if (listed) return { id: listed.id, created: false }
   const id = crypto.randomUUID()
-  const name = (typeof bot.name === 'string' && bot.name.trim() ? bot.name.trim() : key.split('/').slice(-2).join('/')).slice(0, 120)
+  const name = !key ? 'Default' : (typeof bot.name === 'string' && bot.name.trim() ? bot.name.trim() : key.split('/').slice(-2).join('/')).slice(0, 120)
   await client.query(`INSERT INTO workspace_environments(id,"workspaceId",name,configuration,revision,"createdBy","updatedBy") VALUES($1,$2,$3,$4::jsonb,1,$5,$5)`,
-    [id, workspaceId, name, JSON.stringify({ ...EMPTY_CONFIGURATION, repositoryKeys: [key] }), actor])
+    [id, workspaceId, name, JSON.stringify({ ...EMPTY_CONFIGURATION, repositoryKeys: key ? [key] : [] }), actor])
   await client.query(`INSERT INTO workspace_environment_setup_versions ("workspaceId","environmentId",revision,recipe) VALUES($1,$2,1,NULL)`, [workspaceId, id])
   await client.query(`INSERT INTO workspace_resource_events(id,"workspaceId","actorId",kind,"resourceId",detail) VALUES($1,$2,$3,'environment.saved',$4,$5::jsonb)`,
     [crypto.randomUUID(), workspaceId, actor, id, JSON.stringify({ revision: 1, source: 'bot-environment-backfill', botId: bot.id })])
@@ -45,12 +45,12 @@ export async function backfillBotEnvironments(application, workspace, { batch = 
   if (!ready.ready) return { bound: 0, created: 0, skipped: 0 }
   let after = '00000000-0000-0000-0000-000000000000', bound = 0, created = 0, skipped = 0
   for (;;) {
-    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository FROM bots WHERE "environmentId" IS NULL AND repository IS NOT NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
+    const { rows } = await application.query(`SELECT id,"workspaceId",name,repository FROM bots WHERE "environmentId" IS NULL AND id>$1 ORDER BY id LIMIT $2`, [after, batch])
     if (!rows.length) break
     after = rows.at(-1).id
     for (const bot of rows) {
       const key = legacyRepositoryKey(bot.repository)
-      if (!key) { skipped++; continue }
+      if (bot.repository != null && !key) { skipped++; continue }
       const client = await workspace.connect()
       let placed
       try {

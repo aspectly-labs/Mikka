@@ -196,7 +196,6 @@ export const ACTION_ERROR_CODES = [
   'projectArchived',
   'projectDeleteNotEmpty',
   'projectResourceConflict',
-  'projectBindingsRetired',
   'teamArchived',
   'teamPersonalWorkspace',
   'teamDeleteReferenced',
@@ -210,9 +209,6 @@ export const ACTION_ERROR_CODES = [
   'projectMoveInvalid',
   'projectTaskLimit',
   'projectMoveFailed',
-  'projectIssuesInvalid',
-  'projectIssueAlreadyLinked',
-  'projectIssuesSaveFailed',
   'workspaceAccessDenied',
   'taskWorkspaceUnresolved',
   'taskWorkspaceMismatch',
@@ -309,7 +305,7 @@ export type ActionErrorCode = (typeof ACTION_ERROR_CODES)[number]
 
 export type ActionErrorParams = Record<string, string | number>
 
-export interface ActionFailure<E extends string = ActionErrorCode> {
+interface ActionFailure<E extends string = ActionErrorCode> {
   error: E
   params?: ActionErrorParams
   /** Stable operation ID for retrying a team action, including unknown outcomes. */

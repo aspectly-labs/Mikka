@@ -1,3 +1,4 @@
+import '../tests/support/server-only.mjs'
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
 import { ActionFailureError } from './action-error'
@@ -190,7 +191,10 @@ before(async () => {
     syncWorkspaceTaskPrefix: async () => {},
   } })
   mock.module(file('./live/lists.ts'), { namedExports: { issueListChanged: async () => {} } })
-  mock.module(file('./live/issue-detail.ts'), { namedExports: { issueRelationsChanged: async () => {}, relationIds: () => [] } })
+  mock.module(file('./live/issue-detail.ts'), { namedExports: {
+    issueRelationsChanged: async () => {}, relationIds: () => [],
+    issueDeletionChanged: () => assert.fail('Editing a relation must not publish a deletion'),
+  } })
   ;({ updateIssueRelation } = await import('../app/actions/issue-operations'))
 })
 

@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../db/pool-transaction'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { normalizeRepository } from '@mikka/protocol/repository'
@@ -9,7 +10,7 @@ import type { FactoryAuthorize } from './store'
 
 type IssueReader=typeof readAuthorizedIssue
 const urlSchema=z.string().regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/[1-9]\d*\/?$/)
-export const monitorIssueLinkSchema=z.object({url:urlSchema}).strict()
+const monitorIssueLinkSchema=z.object({url:urlSchema}).strict()
 
 /** A human links an existing remote issue. No create, update, sync, repair or
  * approval is dispatched; the immutable candidate supplies the repository. */
@@ -31,9 +32,7 @@ export function createFactoryMonitorIssueLinks(pool:Pool,authorize:FactoryAuthor
   }
   async function transaction<T>(userId:string,id:string,work:(tx:PoolClient,state:Awaited<ReturnType<typeof current>>)=>Promise<T>){
     if(!z.uuid().safeParse(id).success)throw new FactoryError('factoryInvalid')
-    const tx=await pool.connect()
-    try{await tx.query('BEGIN');const result=await work(tx,await current(tx,userId,id));await tx.query('COMMIT');return result}
-    catch(error){await tx.query('ROLLBACK');throw error}finally{tx.release()}
+    return withPoolTransaction(pool, async tx => work(tx, await current(tx, userId, id)))
   }
   async function view(tx:PoolClient,state:Awaited<ReturnType<typeof current>>,userId:string){
     const {rows:[github]}=await tx.query('SELECT "remoteKey","githubIssueId",number,url,state,"githubUpdatedAt","verifiedAt" FROM github_issue_links WHERE "issueId"=$1 AND "ownerId"=$2',[state.issueId,userId])

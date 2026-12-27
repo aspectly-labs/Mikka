@@ -33,7 +33,7 @@ function plainText(value: string | number | undefined) {
   return String(value ?? '').replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;/g, "'").trim().slice(0, 300)
 }
 
-export function parseAgentImage(data: unknown): AgentImageResult | null {
+function parseAgentImage(data: unknown): AgentImageResult | null {
   const parsed = commonsResponse.safeParse(data)
   if (!parsed.success) return null
   const pages = Object.values(parsed.data.query?.pages ?? {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0))

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedPersonalWorkspace, seedRun, seedWorkRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 /** Tokens pin a workspace; browser requests select an active workspace. Both
  * must retain task/evidence isolation for one owner who belongs to multiple tenants. */
@@ -12,7 +12,7 @@ test('API requests stay in their effective workspace on thread, evidence, propos
   const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const personal = { id: await seedPersonalWorkspace(pool, owner) }
-  const ownBot = await seedBot(pool, ws.id, owner), otherBot = await seedBot(pool, other.id, owner)
+  const ownBot = await seedBoundBot(pool, ws.id, owner), otherBot = await seedBoundBot(pool, other.id, owner)
   const ownTeam = await seedTeam(pool, ws.id, owner), otherTeam = await seedTeam(pool, other.id, owner)
   const ownIssue = await seedIssue(pool, owner, ws.id), otherIssue = await seedIssue(pool, owner, other.id)
   for (const [issueId, workspaceId, teamId] of [[ownIssue, ws.id, ownTeam.id], [otherIssue, other.id, otherTeam.id]]) {
@@ -23,12 +23,13 @@ test('API requests stay in their effective workspace on thread, evidence, propos
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"lastSeenAt","sessionOpenedAt") VALUES ($1,$2,'Laptop','local',true,now(),now())`, [device, owner])
   await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/repo')`, [repo, device, owner])
   const run = async (botId: string | null, issueId: string | null, workspaceId?: string) => {
-    const id = await seedRun(pool, { userId: owner, agentId: agent, botId, issueId, workspaceId, status: 'succeeded', finishedAt: new Date() })
+    const input = { userId: owner, agentId: agent, botId, issueId, status: 'succeeded', finishedAt: new Date() }
+    const id = workspaceId && botId ? await seedWorkRun(pool, { ...input, workspaceId }) : await seedRun(pool, { ...input, workspaceId })
     await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"sessionId"='session' WHERE id=$1`, [id, device, repo])
     return id
   }
   // Another workspace's run: by its Bot, or (no Bot) by its task.
-  const ownRun = await run(ownBot, ownIssue), otherRun = await run(otherBot, otherIssue), otherTaskRun = await run(null, otherIssue)
+  const ownRun = await run(ownBot, ownIssue, ws.id), otherRun = await run(otherBot, otherIssue, other.id), otherTaskRun = await run(null, otherIssue)
   // Team grouping is optional. Each task still has one immutable tenant, so
   // runs in different workspaces never share a synthetic tenant-less task.
   const ownLooseIssue = await seedIssue(pool, owner, ws.id), otherLooseIssue = await seedIssue(pool, owner, other.id)
@@ -176,6 +177,17 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     assert.ok(!ids.includes(otherRun) && !ids.includes(otherTaskRun))
     assert.equal((await call(thread.GET, `/api/mobile/threads/${ownRun}`, { id: ownRun })).status, 200)
     assert.equal((await call(thread.GET, `/api/mobile/threads/${otherRun}`, { id: otherRun })).status, 404)
+    const unbound = await run(ownBot, ownIssue)
+    try {
+      const path = `/api/mobile/threads/${unbound}`
+      assert.deepEqual(await call(thread.GET, path, { id: unbound }), { status: 404, body: { error: 'runNotFound' } })
+      assert.deepEqual(await call(thread.POST, path, { id: unbound }, { text: 'must not arrive' }), { status: 400, body: { error: 'runNotFound' } })
+      await pool.query(`UPDATE agent_runs SET kind='group_chat' WHERE id=$1`, [unbound])
+      const group = await call(thread.GET, path, { id: unbound })
+      assert.equal(group.status, 200)
+      assert.equal(group.body.canReply, false)
+      assert.deepEqual(await call(thread.POST, path, { id: unbound }, { text: 'read only' }), { status: 400, body: { error: 'threadCannotContinue' } })
+    } finally { await pool.query('DELETE FROM agent_runs WHERE id=$1', [unbound]) }
     // A working thread takes a message as it is.
     await pool.query(`UPDATE agent_runs SET status='running' WHERE id=ANY($1::uuid[])`, [[otherRun, otherTaskRun]])
     try {

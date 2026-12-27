@@ -24,7 +24,7 @@ function shippedOptions(window) {
     window, process: { env: { NODE_ENV: 'test' } }, getNodeEnv: () => 'test',
     posthogConfig: { token: 'phc_testProjectKeyForTheFlagsPrivacy000', apiHost: 'https://capture.test', uiHost: 'https://capture.test' },
     posthog: { init(_token, value) { options = value } },
-    setLiveTelemetrySink() {}, acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest,
+    acceptanceReplayOptIn, installReplayReadiness, sanitizeAnalyticsEvent, redactReplayRequest,
   })
   assert.ok(options, 'posthog-init.ts called posthog.init')
   return options

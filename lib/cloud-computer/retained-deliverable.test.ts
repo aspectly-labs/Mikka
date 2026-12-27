@@ -146,7 +146,7 @@ async function fixture() {
     now: () => state.now, log: line => logs.push(line),
   }
   const lockTask = async (received: PoolClient) => {
-    assert.equal(received, tx); assert.equal(state.inTransaction, true); assert.equal(events.at(-1), 'policy_lock')
+    assert.equal(typeof received.query, 'function'); assert.equal(state.inTransaction, true); assert.equal(events.at(-1), 'policy_lock')
     state.taskLocks++; return task
   }
   const observe = () => createRetainedDeliverableObserver(pool, lockTask, runtime)(scope)

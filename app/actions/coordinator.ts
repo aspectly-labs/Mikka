@@ -18,7 +18,7 @@ import { ExecutionSettings } from '@/lib/execution-settings'
 import { botModelPreference, resolveBotModelChoice } from '@/lib/bot-model-choice'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { userMessageEvent } from '@/lib/coordinator-events'
-import { botChats, chatVersionState, chatView, citationSources, storedReasoning, type BotChatSummary, type ChatView } from '@/lib/coordinator/store'
+import { chatVersionState, chatView, citationSources, storedReasoning, type ChatView } from '@/lib/coordinator/store'
 import * as chatStore from '@/lib/coordinator/store'
 import { refreshChatMetadata, type UnchangedChat } from '@/lib/coordinator/chat-poll'
 import type { CitationSource } from '@/lib/coordinator/citations'
@@ -77,67 +77,41 @@ async function beginBotChatRead(ownerId: string, bot: { id: string; workspaceId:
   return { scope, revisions: await readRevisions([{ kind: 'bot_chat', id: bot.id }]) }
 }
 
-/** The person's chat with their Coordinator, or with one of their bots: every bot runs on the same harness. */
-export async function getCoordinatorChat(botId: string | null = null): Promise<CoordinatorChat> {
-  return withDatabaseOperation('/actions/coordinator/chat', () => readFullChat(botId))
-}
-
-async function readFullChat(botId: string | null): Promise<CoordinatorChat> {
-  const user = await getUser()
-  const userId = user.id
-  const bot = await ownBot(user, botId)
-  const enabled = await withReadOnlyPolicyObservation(() => coordinatorEnabled(user.id, bot.id))
-  // Before the chat: a push at this revision or below is already in what follows.
-  const begun = await beginBotChatRead(userId, bot)
-  const { chat, expiries, observedAt } = await chatStore.chatViewState(userId, 200, bot.id)
-  // The legacy/mobile full reader retains the same authorized bot tenant and
-  // deadline as incremental reads; web sidebars use chat summaries instead.
-  const live = await ownerListRead(userId, expiries, observedAt, begun)
-  // Without a Coordinator here nothing is coming, so do not show one working.
-  return { ...chat, botId: bot.id, enabled, working: enabled && chat.working, live }
-}
-
-const versionSchema = z.string().regex(/^[0-9a-f]{32}$/).optional()
-const continuationSchema = z.object({ after: z.number().int().min(0), cursor: z.number().int().min(0), prefix: z.string().regex(/^[0-9a-f]{32}$/), restoreToolMetadata: z.literal(true).optional(), sourceIds: z.array(z.uuid()).max(400).optional(), artifactIds: z.array(z.uuid()).max(400).optional() }).optional()
+type ChatContinuation = NonNullable<ChatView['continuation']> & { sourceIds?: string[]; artifactIds?: string[] }
 
 /**
  * The chat for a poll that already shows version `known`: only its live state
  * when nothing in the conversation changed, the whole chat otherwise.
  */
-export async function pollCoordinatorChat(botId: string | null = null, known?: string, continuation?: z.infer<typeof continuationSchema>): Promise<CoordinatorChat | UnchangedChat> {
+export async function pollCoordinatorChat(botId: string | null = null, known?: string, continuation?: ChatContinuation): Promise<CoordinatorChat | UnchangedChat> {
   return withDatabaseOperation('/actions/coordinator/poll', () => readCoordinatorChat(botId, known, continuation))
 }
 
 /** Expected authorization failures cross the Server Action boundary as codes,
  * so a local cache can erase them instead of retaining data under a redacted
  * production exception. The established reader and cursor stay unchanged. */
-export async function syncCoordinatorChat(botId: string | null = null, known?: string, continuation?: z.infer<typeof continuationSchema>): Promise<ActionResult<{ chat: CoordinatorChat | UnchangedChat }>> {
+export async function syncCoordinatorChat(botId: string | null = null, known?: string, continuation?: ChatContinuation): Promise<ActionResult<{ chat: CoordinatorChat | UnchangedChat }>> {
   return cacheReadAction(async () => ({ chat: await pollCoordinatorChat(botId, known, continuation) }))
 }
 
-async function readCoordinatorChat(botId: string | null, known?: string, continuation?: z.infer<typeof continuationSchema>): Promise<CoordinatorChat | UnchangedChat> {
+async function readCoordinatorChat(botId: string | null, known?: string, continuation?: ChatContinuation): Promise<CoordinatorChat | UnchangedChat> {
   // Each request is authorized on its own: the session and its ownership of this bot.
   const user = await getUser()
   const bot = await ownBot(user, botId)
   const enabled = await withReadOnlyPolicyObservation(() => coordinatorEnabled(user.id, bot.id))
-  const parsed = versionSchema.safeParse(known)
-  const proof = continuationSchema.safeParse(continuation)
-  const previous = proof.success && proof.data ? { ...proof.data,
-    sourceIds: [...new Set(proof.data.sourceIds ?? [])].sort(), artifactIds: [...new Set(proof.data.artifactIds ?? [])].sort(),
-  } : undefined
-  const heldVersion = parsed.success ? parsed.data : undefined
   // Before the chat: a push at this revision or below is already in what follows.
   const begun = await beginBotChatRead(user.id, bot)
   const { expiries, observedAt, ...current } = await chatVersionState(user.id, 200, bot.id)
   // The bot's tenant channel says when to read again; a lease running out is the one change with no write.
   const live = await ownerListRead(user.id, expiries, observedAt, begun)
-  // Each request observes the current version before joining: a deletion or a
-  // new turn cannot join an older transcript still being read. Normalize only
-  // the validated, bounded cursor; a full read and a saved tail stay distinct.
-  const shared = await singleFlight(['/actions/coordinator/poll', user.id, bot.id, current.version, heldVersion ?? null,
-    previous ? JSON.stringify(previous) : null], async (): Promise<CoordinatorChat | UnchangedChat> => {
-    if (heldVersion === current.version && !previous?.restoreToolMetadata) return { unchanged: true, ...current, botId: bot.id, enabled, working: enabled && current.working, live }
-    const chat = await chatStore.chatUpdate(user.id, bot.id, previous)
+  // The entrypoint validated the cursor. Share the transcript only, then
+  // reauthorize each reader's own cards below, even on an unchanged poll.
+  const shared = await singleFlight([
+    '/actions/coordinator/poll', user.id, bot.workspaceId, bot.id, enabled, current.version, known,
+    continuation?.after, continuation?.cursor, continuation?.prefix,
+  ], async (): Promise<CoordinatorChat | UnchangedChat> => {
+    if (known === current.version) return { unchanged: true, ...current, botId: bot.id, enabled, working: enabled && current.working, live }
+    const chat = await chatStore.chatUpdate(user.id, bot.id, continuation)
     // Carry the leader's revision, read before its transcript. A joiner's newer
     // revision must never acknowledge a write absent from this shared data.
     return { ...chat, version: current.version, botId: bot.id, enabled, working: enabled && chat.working, live }
@@ -145,7 +119,7 @@ async function readCoordinatorChat(botId: string | null, known?: string, continu
   // This stays outside the flight, after awaiting it: cited task and artifact
   // access may have changed while another request was reading the transcript.
   let readSources = false
-  const refreshed = await refreshChatMetadata(shared, previous, async ({ sourceIds, artifactIds }) => {
+  const refreshed = await refreshChatMetadata(shared, continuation, async ({ sourceIds, artifactIds }) => {
     readSources = sourceIds.length > 0
     const { artifactSummaries } = await import('@/lib/artifacts/store')
     const [sources, artifacts] = await Promise.all([
@@ -227,14 +201,7 @@ export async function coordinatorToolCall(botId: string | null, position: number
     ...(output !== undefined ? { output, ...(call.outputCut ? { outputCut: true as const } : {}) } : {}) }
 }
 
-/** Each bot's latest line and whether it is answering, for the bot list. */
-export async function botChatSummaries(): Promise<Record<string, BotChatSummary>> {
-  const user = await getUser()
-  const context = await loadWorkspaceContext(undefined, user)
-  return botChats({ ...user, [tokenWorkspace]: context.workspace.id })
-}
-
-/** Same owner-wide summaries, including the actual working-state deadline. */
+/** Owner-wide summaries, including the actual working-state deadline. */
 export async function pollBotChatSummaries() {
   return withDatabaseOperation('/actions/coordinator/summaries', readBotChatSummaries)
 }
@@ -266,7 +233,7 @@ export async function welcomeCoordinator(botId: string | null = null): Promise<A
     if (choice.kind === 'none') return { queued: false, reason: 'modelRequired' }
     const jar = await cookies()
     const locale = storedLocale((name) => jar.get(name)?.value) ?? 'zh-CN'
-    const event = userMessageEvent(session.user.id, coordinatorWelcome(session.user.name ?? '', locale, bot.coordinator ? undefined : bot.name), { botId: bot.id })
+    const event = userMessageEvent(session.user.id, coordinatorWelcome(session.user.name ?? '', locale, bot.name), { botId: bot.id })
     await recordCoordinatorEvent(db, { ...event, payload: { ...event.payload, source: 'coordinator_welcome' } })
     return { queued: true }
   })

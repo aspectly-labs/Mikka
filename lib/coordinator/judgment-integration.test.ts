@@ -32,15 +32,15 @@ stub('./store.ts',{
  claimTriageAttempt:async(event:typeof events[number],scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});event.lastTriageAttemptAt=new Date();return event.lastTriageAttemptAt},
  completeTriageAttempt:async(event:typeof events[number],scope:unknown,attemptedAt:Date,judgment:import('./triage-batch').TriageCompletion)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});assert.equal(event.lastTriageAttemptAt,attemptedAt);event.triageDecision=triageDecisionReceipt(event,attemptedAt,judgment);event.tier=judgment.tier;return true},
  recordTriageFailure:async(event:typeof events[number],scope:unknown,attemptedAt:Date,reason:string)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});assert.equal(event.lastTriageAttemptAt,attemptedAt);failures.push({id:event.id,reason})},
- setEventTier:async(id:string,tier:string,scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:null});events.find(e=>e.id===id)!.tier=tier;return true},
- wakingChats:async()=>[null],hasWakingEvents:async()=>events.some(e=>e.tier!==null&&e.tier!=='background'),
+ setEventTier:async(id:string,tier:string,scope:unknown)=>{const event=events.find(e=>e.id===id)!;assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});event.tier=tier;return true},
+ wakingChats:async()=>[...new Set(events.map(event=>event.botId??null))],hasWakingEvents:async()=>events.some(e=>e.tier!==null&&e.tier!=='background'),
  pendingEveDeliveryEvents:async(_userId:string,botId:string|null,eventId?:string)=>events.filter(e=>e.tier!==null&&e.tier!=='background'&&(e.botId??null)===botId&&(!eventId||e.id===eventId)).map(e=>({id:e.id,workspaceId:'fixture-workspace'})),
 })
 stub('../attention/store.ts',{releaseAttention:async()=>{}})
 // The model boundary is real; only product outbox persistence and Eve delivery
 // are synthetic. No old Workflow loop or lease engine participates.
 stub('../default-model.ts',{defaultModelAvailable:async()=>true})
-stub('./coordinator-bot.ts',{coordinatorBot:async()=>{backfill?.();return {botId:'fixture-bot',workspaceId:'fixture-workspace'}}})
+stub('./coordinator-bot.ts',{coordinatorBot:async()=>{if(backfill)backfill();else for(const event of events)event.botId??='fixture-bot';return {botId:'fixture-bot',workspaceId:'fixture-workspace'}}})
 stub('../db/index.ts',{pool:{query:async(sql:string,parameters?:unknown[])=>{
  if(sql.includes('SELECT DISTINCT "userId","botId" FROM coordinator_events'))return {rows:dueScopes}
  if(sql.includes('FROM coordinator_events WHERE id=$1'))return {rows:events.filter(e=>e.id===parameters?.[0]&&!sentEvents.includes(e.id)).map(e=>({userId:'synthetic',botId:e.botId??null}))}
@@ -61,11 +61,11 @@ stub('../eve/server-client.ts',{sendEveEvent:async(scope:unknown,id:string,budge
  }
  sentEvents.push(id);starts++
 }})
-let wake:typeof import('./wake'),group:typeof import('./route-group'),transport:typeof import('./decide')
+let wake:typeof import('./wake'),transport:typeof import('./decide')
 before(async()=>{
  console.error=()=>{}
  globalThis.fetch=async(input,init)=>{assert.equal(String(input),'https://litellm.example/v1/decisions');requests.push(JSON.parse(String(init?.body)));return Response.json({model:DECISION_MODEL,...(response as object)},{headers:{'x-litellm-call-id':'synthetic-generation','x-litellm-response-cost':'0'}})}
- wake=await import('./wake');group=await import('./route-group');transport=await import('./decide')
+ wake=await import('./wake');transport=await import('./decide')
 })
 beforeEach(()=>{process.env.MIKKA_LITELLM_URL='https://litellm.example';process.env.MIKKA_LITELLM_MASTER_KEY='synthetic-no-provider';events=[];dueScopes=[];starts=0;backfill=undefined;stallSweepSend=false;sentEvents.length=0;requests.length=0;failures.length=0;response={answers:[{type:'choice',name:'tier',choice:'result'}]}})
 after(()=>{if(priorUrl===undefined)delete process.env.MIKKA_LITELLM_URL;else process.env.MIKKA_LITELLM_URL=priorUrl;globalThis.fetch=priorFetch;console.error=priorConsole;if(priorKey===undefined)delete process.env.MIKKA_LITELLM_MASTER_KEY;else process.env.MIKKA_LITELLM_MASTER_KEY=priorKey})
@@ -285,7 +285,7 @@ test('unverified pre-request failures persist a reason without assigning a tier'
  events=[{id:'unknown',kind:'run_finished',payload:{status:'failed'},tier:null}]
  await wake.wakeCoordinator('synthetic')
  assert.equal(events[0].tier,null);assert.equal(starts,0);assert.equal(requests.length,0)
- assert.deepEqual(failures,[{id:'unknown',reason:'litellm_not_configured'},{id:'unknown',reason:'litellm_not_configured'}])
+ assert.deepEqual(failures,[{id:'unknown',reason:'litellm_not_configured'}])
 })
 test('direct user delivery does not require a semantic classification or a new confirmation layer',async()=>{
  delete process.env.MIKKA_LITELLM_MASTER_KEY;events=[{id:'user',kind:'user_message',payload:{text:'authorized task'},tier:null}]
@@ -299,28 +299,6 @@ test('actual pixels reach input_image; a visual request without pixels remains p
  events=[{id:'missing',kind:'run_finished',payload:{requiresVisual:true,summary:'Screenshot approved'},tier:null}];requests.length=0;starts=0
  await wake.wakeCoordinator('synthetic');assert.equal(requests.length,0);assert.equal(events[0].tier,null);assert.equal(starts,0)
  assert.throws(()=>decisionRequestInput({text:'visual',images:[{dataUrl:'https://private.example/secret'}]}),/decisionImageInvalid/)
-})
-const withoutExecution=(route: import('./route-group').GroupDecisionRoute)=>{
- if(route.by==='mention')return route
- const {execution,...choice}=route
- assert.equal(execution.modelId,DECISION_MODEL);assert.equal(execution.providerGenerationId,'synthetic-generation')
- return choice
-}
-test('a single member is still judged; low confidence alone never creates clarification',async()=>{
- response={answers:[{type:'choice',name:'responder',choice:'one',confidence:0.1},{type:'choice',name:'audience',choice:'selected'}]}
- assert.deepEqual(withoutExecution(await group.routeGroupMessage({text:'task',mentions:[]},[{id:'one',name:'One',description:'role'}],'one')),{by:'model',responders:['one'],confidence:0.1});assert.equal(requests.length,1)
- response={answers:[{type:'choice',name:'responder',choice:'one'},{type:'choice',name:'audience',choice:'selected'}]}
- assert.deepEqual(withoutExecution(await group.routeGroupMessage({text:'task',mentions:[]},[{id:'one',name:'One',description:''}],'one')),{by:'model',responders:['one']})
- delete process.env.MIKKA_LITELLM_MASTER_KEY
- await assert.rejects(group.routeGroupMessage({text:'task',mentions:[]},[{id:'one',name:'One',description:''}],'one'),group.GroupDecisionPendingError)
-})
-test('group clarification is model-selected; member identity guards remain enforced',async()=>{
- response={answers:[{type:'choice',name:'responder',choice:'one'},{type:'choice',name:'audience',choice:'clarify'}]}
- const members=[{id:'one',name:'same',description:''},{id:'lead',name:'same',description:''}]
- assert.deepEqual(withoutExecution(await group.routeGroupMessage({text:'which?',mentions:[]},members,'lead')),{by:'lead',responders:['lead'],ask:'one'})
- response={answers:[{type:'choice',name:'responder',choice:'foreign'},{type:'choice',name:'audience',choice:'selected'}]}
- await assert.rejects(group.routeGroupMessage({text:'x',mentions:[]},members,'lead'),group.GroupDecisionPendingError)
- requests.length=0;assert.deepEqual(await group.routeGroupMessage({text:'@one',mentions:['one']},members,'lead'),{by:'mention',responders:['one']});assert.equal(requests.length,0)
 })
 test('validation rejects duplicate/malformed answers; cancellation does not invoke provider',async()=>{
  const questions=[{type:'predicate' as const,name:'ok',instructions:'test'}]
@@ -339,14 +317,6 @@ test('classification retries are bounded; transport receipts bind actual pixels 
  assert.equal(result.execution.vision,'image-input-submitted');assert.equal(result.execution.imageDigests.length,1);assert.match(result.execution.requestDigest,/^[a-f0-9]{64}$/)
  response={model:'',answers:[{type:'choice',name:'tier',choice:'result'}]}
  assert.equal(await transport.invokeDecision('test','x',questions),null)
-})
-
-test('existing monitor-shaped consumer receives provider invocation ID, actual image input and host receipt',async()=>{
- response={answers:[{type:'choice',name:'monitorHealth',choice:'unhealthy'}]}
- const result=await transport.callDecisionRequest({model:DECISION_MODEL,input:[{type:'input_text',text:'synthetic host probe: HTTP200'},{type:'input_image',image_url:png}],questions:[{type:'choice',name:'monitorHealth',instructions:'Judge actual business health',choices:[{value:'healthy'},{value:'unhealthy'},{value:'inconclusive'}]}]})
- assert.ok(result);assert.equal(result.invocationId,'synthetic-generation');assert.equal(result.execution.vision,'image-input-submitted');assert.equal(result.answers[0].type,'choice')
- const parts=(requests[0].input as Array<{content:Array<{type:string;image_url?:string}>}>)[0].content
- assert.equal(parts[1].image_url,png)
 })
 
 test('receipt binds submitted image bytes even when the caller mutates its image during fetch',async()=>{
@@ -392,3 +362,29 @@ test('a previously queued Coordinator deadline delivers its pending event throug
   assert.equal(await wake.recoverWakeDeadline(ticket), null)
   assert.equal(starts, 1, 'a retired deadline with no pending product event starts no Eve delivery')
 })
+
+test('legacy null-bot backfill failure does not starve already-addressed team bots', async () => {
+  events = [
+    { id: 'legacy-null', kind: 'user_message', payload: {}, tier: null },
+    { id: 'team-event', botId: 'team-bot', kind: 'user_message', payload: {}, tier: null },
+  ]
+  backfill = () => { throw Object.assign(new Error('sensitive db text'), { code: 'workspaceAccessDenied' }) }
+  const logged: unknown[][] = []
+  const prevError = console.error
+  console.error = (...args: unknown[]) => { logged.push(args) }
+  try {
+    await wake.wakeCoordinator('synthetic')
+  } finally {
+    console.error = prevError
+  }
+  assert.deepEqual(sentEvents, ['team-event'], 'team bot must still wake when personal null-bot backfill fails')
+  assert.equal(events[0].tier, null, 'unbackfilled legacy null-bot event remains untriaged')
+  assert.equal(events[1].tier, 'attention')
+  assert.ok(logged.some(([msg, meta]) =>
+    msg === 'Failed to backfill legacy personal Coordinator bot'
+    && (meta as { name?: string; code?: string })?.name === 'Error'
+    && (meta as { name?: string; code?: string })?.code === 'workspaceAccessDenied',
+  ))
+  assert.ok(!JSON.stringify(logged).includes('sensitive db text'), 'backfill error log must not leak raw error messages')
+})
+

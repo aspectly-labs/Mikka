@@ -6,7 +6,7 @@ import { pool } from '@/lib/db'
 import { agentRuns, runGoalProgress } from '@/lib/db/schema'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { runChanged } from '@/lib/live/panels'
-import { readRunChain } from '@/lib/run-chain'
+import { readRunChain } from '@/lib/threads/read'
 import { withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import type { IssueReader } from '@/lib/issue-visibility'
 

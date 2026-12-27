@@ -6,7 +6,7 @@ import { DEFAULT_AGENT_DEFINITION, builtinAgentDefinition, platformEffectiveTool
 import { COMPUTER_TOOL_IDS, FACTORY_TOOL_IDS } from './registry'
 import { makeSnapshot, parseDefinition, exportDefinition, importDefinition, digest } from './definition'
 import { AgentKitStore, type AgentExecution } from './store'
-import { skillEvaluationCommandSchema } from '../self-improvement/schema'
+import { commandSchema } from '../self-improvement/schema'
 import { overrideDeploymentSwitch } from '../deployment-switches'
 /** The person's Coordinator: an ordinary bot row, marked as the Coordinator. */
 const COORDINATOR_BOT = '00000000-0000-4000-8000-0000000c0de1'
@@ -17,13 +17,12 @@ const capture = (name: string) => async (...args: unknown[]) => { calls.push({na
 const forbidden = () => { throw Error('No DB, provider or device in catalogue tests') }
 stub('../db/index.ts', {db: {select: forbidden}, pool: {connect: forbidden}})
 stub('../workspace-db.ts', {workspaceDb: {select: forbidden}})
-stub('../../workflows/coordinator/steps.ts', {recordProjectDecisionStep: capture('project-decision'), composioAction: capture('read'), accountWrite: capture('write'), wakeComputerBot: capture('wake'), dispatchRun: capture('ordinary-dispatch'), dispatchFactoryRunStep: capture('factory-dispatch'), listFactoryRequestsScoped: capture('factory-read-scoped'), githubMcp: capture('github'), findRepository: capture('find-repository'), readFactoryTask: capture('factory-read-scoped-id')})
+stub('../../workflows/coordinator/steps.ts', {recordProjectDecisionStep: capture('project-decision'), composioAction: capture('read'), accountWrite: capture('write'), wakeComputerBot: capture('wake'), dispatchRun: capture('ordinary-dispatch'), dispatchFactoryTask: capture('factory-dispatch'), listFactoryRequestsScoped: capture('factory-read-scoped'), githubMcp: capture('github'), findRepository: capture('find-repository'), readFactoryTask: capture('factory-read-scoped-id')})
 const readPersonalSkill = capture('read-personal-skill')
 stub('../../workflows/coordinator/agent-kit-steps.ts', { beforeAgentTool: async () => {}, afterAgentTool: async () => {}, loadAgentSkill: async () => ({ error: 'notAssigned' }), readPersonalSkill })
 let registry: typeof import('../../workflows/coordinator/tools')
 let service: typeof import('./service')
-let factoryRegistry: typeof import('../../workflows/coordinator/factory-tools')
-before(async () => { registry = await import('../../workflows/coordinator/tools'); service = await import('./service'); factoryRegistry = await import('../../workflows/coordinator/factory-tools') })
+before(async () => { registry = await import('../../workflows/coordinator/tools'); service = await import('./service') })
 
 test('a new builtin execution retains every existing core tool from the real integration factories', () => {
   const previous = registry.coordinatorTools('synthetic-owner', COORDINATOR_BOT, undefined, { coordinator: true })
@@ -89,11 +88,11 @@ test('all exposed tool schemas have object roots and skill evaluation retains st
     const run = execution()
     run.snapshot.runtime = { harness: 'ai_sdk', model: 'openai/gpt-6-luna' }
     const tools = registry.createCoordinatorRegistry(owner, COORDINATOR_BOT, scope, { coordinator: true,  execution: run, computerEnabled: true, mailboxEnabled: true, writeEnabled: true })
-    assert.ok(tools.skill_evaluation)
+    assert.equal(tools.skill_evaluation, undefined, 'owner-level evaluations are not Bot capabilities')
     assert.ok(tools.append_notion_paragraph)
     for (const [name, tool] of Object.entries(tools)) assert.equal((await asSchema(tool.inputSchema).jsonSchema).type, 'object', name)
-    const schema = asSchema(tools.skill_evaluation.inputSchema)
-    assert.deepEqual(await schema.jsonSchema, { ...await asSchema(skillEvaluationCommandSchema).jsonSchema, type: 'object' })
+    // These are owner-authorized service commands, not special first-Bot tools.
+    const schema = asSchema(commandSchema)
     const commands = [
       { action: 'freeze_benchmark', sourceRunId: bot },
       { action: 'dispatch_training', instanceId: bot },
@@ -196,14 +195,6 @@ test('existing custom and legacy execution snapshots never acquire new capabilit
   }
 })
 
-test('Coordinator-only Factory tools do not construct entries that the scoped registry replaces', () => {
-  const coordinatorOnly = factoryRegistry.factoryCoordinatorTools(owner, scope)
-  const scoped = registry.createCoordinatorRegistry(owner, bot, scope, {
-    switches: { issueTools: true, factoryRouting: true, factoryLifecycle: true }, execution: execution(),
-  })
-  assert.deepEqual(Object.keys(coordinatorOnly).filter(name => Object.hasOwn(scoped, name)), [])
-})
-
 test('Factory gates narrow frozen grants, preserve ordinary tools and keep named Bots on scoped entry points', async () => {
   const saved = factoryGateKeys.map(key => process.env[key])
   const scopedFactoryTools = new Set<string>([...scopedRoutingFactoryTools, ...scopedLifecycleFactoryTools])
@@ -226,7 +217,6 @@ test('Factory gates narrow frozen grants, preserve ordinary tools and keep named
         const availableFactoryTools = new Set<string>(issues && routing ? [
           ...scopedRoutingFactoryTools,
           ...(lifecycle ? scopedLifecycleFactoryTools : []),
-          ...(lifecycle && coordinator ? FACTORY_TOOL_IDS : []),
         ] : [])
         const expected = definition.tools.filter(name =>
           !name.startsWith('mailbox_') && // This matrix leaves the independent mailbox host catalogue disabled.
@@ -236,7 +226,7 @@ test('Factory gates narrow frozen grants, preserve ordinary tools and keep named
         assert.ok(tools.web_search)
         assert.ok(tools.dispatch_run)
         for (const name of Object.keys(tools)) assert.ok(run.snapshot.effectiveTools.includes(name), `${name} was not granted by the snapshot`)
-        if (!coordinator) for (const name of coordinatorOnly) assert.equal(tools[name], undefined, `${name} cannot use a builtin-only step for a named Bot`)
+        for (const name of coordinatorOnly) assert.equal(tools[name], undefined, `${name} cannot use an owner-wide step for any Bot`)
         if (tools.list_factory_requests) {
           await invoke(tools, 'list_factory_requests', {})
           assert.deepEqual(calls, [{name: 'factory-read-scoped', args: [owner, scope, botId]}])
@@ -290,10 +280,11 @@ test('Factory dispatch and ordinary dispatch keep separate host entry points and
   assert.equal((await asSchema(tools.dispatch_run.inputSchema).validate!(ordinary)).success, true)
   assert.equal((await asSchema(tools.dispatch_run.inputSchema).validate!({agentId: bot, deviceRepoId: bot, issueId: bot})).success, false)
   await invoke(tools, 'dispatch_run', ordinary)
-  await invoke(tools, 'dispatch_factory_run', factory)
+  assert.equal(tools.dispatch_factory_run, undefined)
+  await invoke(tools, 'dispatch_factory_task', factory)
   assert.deepEqual(calls, [
     {name: 'ordinary-dispatch', args: [owner, {...ordinary,requestKey:'dispatch:synthetic-call'}, scope, COORDINATOR_BOT, execution()]},
-    {name: 'factory-dispatch', args: [owner, factory, scope]},
+    {name: 'factory-dispatch', args: [owner, factory, scope, COORDINATOR_BOT]},
   ])
   const saved = execution(parseDefinition({...DEFAULT_AGENT_DEFINITION, tools: DEFAULT_AGENT_DEFINITION.tools.filter(name => !(FACTORY_TOOL_IDS as readonly string[]).includes(name))}))
   const snapshot = JSON.stringify(saved)
