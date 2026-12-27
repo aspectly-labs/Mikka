@@ -58,6 +58,7 @@
     "lib/factory/vercel-monitor.ts::createVercelMonitorProbe.execute": 267,
     "lib/factory/watchdog.ts::sweepFactoryWatchdog": 222,
     "lib/factory/watchdog.ts::sweepFactoryWatchdog.transact": 123,
+    "lib/interop/create-thread.ts::createDirectThread": 129,
     "lib/mcp/reply-wait.ts::waitForReply": 166,
     "lib/mobile-message-search.ts::searchMobileMessages": 186,
     "lib/mobile-proactive-cards.ts::readMobileProactiveCards": 132,
