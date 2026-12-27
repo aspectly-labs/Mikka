@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../../db/pool-transaction'
 import { withFactoryBackgroundWorkspace } from '../background-workspace'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
@@ -70,11 +71,8 @@ async function receipt(tx: Pick<Pool, 'query'> | PoolClient, task: FactoryTask, 
   return (await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventIdFor(task, runId)])).rows[0] as { request: Record<string, unknown>; result: Receipt } | undefined
 }
 async function transaction<T>(pool: Pool, userId: string, target: { taskId: string; botId: string | null }, work: (tx: PoolClient) => Promise<T>) {
-  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, async () => {
-    const tx = await pool.connect()
-    try { await tx.query('BEGIN'); const value = await work(tx); await tx.query('COMMIT'); return value }
-    catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-  })
+  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, () =>
+    withPoolTransaction(pool, work))
 }
 
 /** At most three unattended generations. A lost enqueue acknowledgement may
@@ -139,8 +137,8 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
     await pool.query(`UPDATE factory_events SET result=result || jsonb_build_object('submittedWorkflowId',$4::text)
       WHERE "taskId"=$1 AND "eventId"=$2 AND result->>'generation'=$3`, [launch.taskId, launch.wake.eventId, launch.wake.generation, submittedWorkflowId])
   } catch {
-    // Unknown enqueue outcome: keep the generation until its deadline. A late
-    // callback may still win; the next generation fences it before provider I/O.
+    // boundary-fallback: external workflow enqueue RPC or receipt update may fail with unknown delivery outcome; keep generation until deadline
+    // A late callback may still win; the next generation fences it before provider I/O.
   }
   return { handled: true, launched: true, recognized: true }
 }

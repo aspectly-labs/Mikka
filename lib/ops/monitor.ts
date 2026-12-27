@@ -1,28 +1,35 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { databaseSignals, internalSink, notifyAlerts, operationalAlertAssessment, recordProbeFailure } from '../../scripts/ops/monitor.mjs'
 
 type State = Record<string, { active?: boolean; lastSent?: number; lastFailed?: number; lastRecordedAt?: number; notifiedActive?: boolean; incidentId?: string; incidentStartedAt?: number; receiptIncidents?: string[]; recordedResolutions?: number[] }>
 type NotificationStatus = 'not_configured' | 'delivered' | 'failed'
 type StoredState = { rowId: string | null; state: State }
 
-async function readMonitorState(pool: Pool): Promise<StoredState> {
-  let client
-  try { client = await pool.connect() } catch (error) {
-    throw new Error('opsMonitorStateReadFailed', { cause: error })
-  }
+/** Runs a short advisory-locked observation transaction, destroying the connection if rollback fails. */
+export async function withOpsMonitorLock<T>(pool: Pool, options: { lockTimeout: string; errorMessage: string }, action: (client: PoolClient) => Promise<T>): Promise<T> {
+  let client: PoolClient
+  try { client = await pool.connect() } catch (error) { throw new Error(options.errorMessage, { cause: error }) }
+  let broken = false
   try {
     await client.query('BEGIN')
-    await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'")
+    await client.query(`SET LOCAL lock_timeout='${options.lockTimeout}'; SET LOCAL statement_timeout='5s'`)
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mikka-ops-monitor',0))")
-    const row = (await client.query('SELECT id,state FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0]
+    const result = await action(client)
     await client.query('COMMIT')
-    return { rowId: row?.id ?? null, state: row?.state ?? {} }
+    return result
   } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw new Error('opsMonitorStateReadFailed', { cause: error })
-  } finally { client.release() }
+    await client.query('ROLLBACK').catch(() => { broken = true })
+    throw new Error(options.errorMessage, { cause: error })
+  } finally { client.release(broken || undefined) }
+}
+
+function readMonitorState(pool: Pool): Promise<StoredState> {
+  return withOpsMonitorLock(pool, { lockTimeout: '5s', errorMessage: 'opsMonitorStateReadFailed' }, async client => {
+    const row = (await client.query('SELECT id,state FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0]
+    return { rowId: row?.id ?? null, state: row?.state ?? {} }
+  })
 }
 
 async function alertReceipt(sink: string | undefined) {
@@ -31,7 +38,7 @@ async function alertReceipt(sink: string | undefined) {
   try {
     const response = await fetch(internalSink(sink), { method: 'GET', signal: AbortSignal.timeout(1_000), redirect: 'error' })
     if (!response.ok) {
-      void response.body?.cancel().catch(() => {})
+      await response.body?.cancel()
       return empty
     }
     const receipt = await response.json()
@@ -45,7 +52,7 @@ async function alertReceipt(sink: string | undefined) {
           const startedAt = Date.parse(detail.activeSince)
           if (Number.isFinite(startedAt)) activeSince.set(id, startedAt)
         }
-        if ('incidentId' in detail && typeof detail.incidentId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(detail.incidentId)) activeIncidents.set(id, detail.incidentId)
+        if ('incidentId' in detail && validId(detail.incidentId)) activeIncidents.set(id, detail.incidentId)
         if ('lastFiringAt' in detail && typeof detail.lastFiringAt === 'string') {
           const lastFiringAt = Date.parse(detail.lastFiringAt)
           if (Number.isFinite(lastFiringAt)) activeLastFiring.set(id, lastFiringAt)
@@ -58,7 +65,7 @@ async function alertReceipt(sink: string | undefined) {
         const values = (Array.isArray(value) ? value : [value]).map(item => {
           if (typeof item === 'string') return { key: item, since: Date.parse(item), resolvedAt: Date.parse(item) }
           if (item && typeof item === 'object' && 'incidentSince' in item && 'resolvedAt' in item && typeof item.incidentSince === 'string' && typeof item.resolvedAt === 'string') {
-            const key = 'incidentId' in item && typeof item.incidentId === 'string' && /^[a-zA-Z0-9-]{1,64}$/.test(item.incidentId) ? item.incidentId : item.incidentSince
+            const key = 'incidentId' in item && validId(item.incidentId) ? item.incidentId : item.incidentSince
             return { key, since: Date.parse(item.incidentSince), resolvedAt: Date.parse(item.resolvedAt) }
           }
           return { key: '', since: NaN, resolvedAt: NaN }
@@ -96,28 +103,17 @@ async function deliverAlerts(alerts: unknown[], previous: State, assessed: strin
   return { notificationStatus: result.healthy ? 'delivered' as NotificationStatus : 'failed' as NotificationStatus, deliveryState: result.state as State }
 }
 
-async function persistObservation(pool: Pool, input: {
+function persistObservation(pool: Pool, input: {
   expectedRowId: string | null; id: string; now: Date; signals: Record<string, number>; alerts: unknown[]; transitions: unknown[]; state: State; notificationStatus: NotificationStatus
 }) {
-  let client
-  try { client = await pool.connect() } catch (error) {
-    throw new Error('opsMonitorPersistFailed', { cause: error })
-  }
-  try {
-    await client.query('BEGIN')
-    await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'")
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mikka-ops-monitor',0))")
+  return withOpsMonitorLock(pool, { lockTimeout: '5s', errorMessage: 'opsMonitorPersistFailed' }, async client => {
     const latest = (await client.query('SELECT id,state->\'__providerEgressCollector\' AS collector FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0]
     if ((latest?.id ?? null) !== input.expectedRowId) throw Object.assign(new Error('opsMonitorStateConflict'), { code: 'opsMonitorStateConflict' })
     const state = structuredClone(input.state)
     if (latest?.collector) state.__providerEgressCollector = latest.collector
     await client.query('INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES($1,$2,$3,$4,$5,$6,$7)',
       [input.id, input.now, JSON.stringify(input.signals), JSON.stringify(input.alerts), JSON.stringify(input.transitions), JSON.stringify(state), input.notificationStatus])
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw new Error('opsMonitorPersistFailed', { cause: error })
-  } finally { client.release() }
+  })
 }
 
 /** Existing minute cron records aggregates locally even when no notification forwarding is configured. */
@@ -148,21 +144,24 @@ export async function collectOperationalSignals(pool: Pool, options: { sink?: st
     const lastFiringAt = receipt.activeLastFiring.get('database-unavailable')
     const activeWatermark = Math.max(startedAt ?? Number.NEGATIVE_INFINITY, lastFiringAt ?? Number.NEGATIVE_INFINITY)
     const staleActiveReceipt = receipt.active.has('database-unavailable') && Number.isFinite(activeWatermark) && now.getTime() < activeWatermark
+    const isCurrentResolution = (item: { id: string; state: string; observedAt: string }) =>
+      item.id === 'database-unavailable' && item.state === 'resolved' && item.observedAt === now.toISOString()
+    const removeCurrentResolution = () => {
+      for (let index = transitions.length - 1; index >= 0; index -= 1) if (isCurrentResolution(transitions[index])) transitions.splice(index, 1)
+    }
     if (staleActiveReceipt) {
-      for (let index = transitions.length - 1; index >= 0; index -= 1)
-        if (transitions[index].id === 'database-unavailable' && transitions[index].state === 'resolved' && transitions[index].observedAt === now.toISOString()) transitions.splice(index, 1)
+      removeCurrentResolution()
       if (old) state['database-unavailable'] = { ...old }
       else delete state['database-unavailable']
     }
     const processed = new Set(old?.receiptIncidents ?? [])
     const recordedTimes = new Set((old?.recordedResolutions ?? (old?.active === false && typeof old?.lastRecordedAt === 'number' ? [old.lastRecordedAt] : [])).filter(Number.isFinite))
-    let currentResolutionExists = transitions.some(transition => transition.id === 'database-unavailable' && transition.state === 'resolved' && transition.observedAt === now.toISOString())
+    let currentResolutionExists = transitions.some(isCurrentResolution)
     const incidentStart = old?.incidentStartedAt ?? (old?.active ? old.lastRecordedAt : undefined)
     const coversIncident = (item: { since: number; resolvedAt: number }) => incidentStart !== undefined && item.since <= incidentStart && item.resolvedAt >= incidentStart
     const receiptItems = receipt.resolved.get('database-unavailable') ?? []
     if (currentResolutionExists && receiptItems.some(coversIncident)) {
-      for (let index = transitions.length - 1; index >= 0; index -= 1)
-        if (transitions[index].id === 'database-unavailable' && transitions[index].state === 'resolved' && transitions[index].observedAt === now.toISOString()) transitions.splice(index, 1)
+      removeCurrentResolution()
       currentResolutionExists = false
     }
     const alreadyClosedIncident = incidentStart !== undefined && [...recordedTimes].some(value => value >= incidentStart)

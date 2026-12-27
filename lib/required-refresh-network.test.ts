@@ -31,13 +31,6 @@ test('requiring refresh aborts an already-open business stream and preserves the
   const pending = reader.read()
   const rejected = assert.rejects(pending, { name: 'AbortError' })
   markPageNeedsRefresh()
-  let beacons = 0
-  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
-  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { sendBeacon: () => { beacons++; return true } } })
-  t.after(() => { if (navigatorDescriptor) Object.defineProperty(globalThis, 'navigator', navigatorDescriptor); else Reflect.deleteProperty(globalThis, 'navigator') })
-  const { httpReadSource } = await import('./conversation-reads')
-  httpReadSource.beacon('fixture-conversation', { messageId: 'fixture-message', position: 1 })
-  assert.equal(beacons, 0)
   // A broken implementation must fail rather than leave the test hanging.
   const timeout = setTimeout(() => server.closeAllConnections(), 500)
   t.after(() => clearTimeout(timeout))

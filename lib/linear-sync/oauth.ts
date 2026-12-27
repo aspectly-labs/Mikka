@@ -12,7 +12,7 @@ import { hashValue, seal, unseal } from './crypto'
 import { linearIdentity } from './client'
 import { oauthCredentials, postToken } from './tokens'
 export const LINEAR_OAUTH_STATE_COOKIE = 'linear-oauth-state'
-export const LINEAR_OAUTH_CALLBACK_PATH = withBasePath('/api/integrations/linear/callback')
+const LINEAR_OAUTH_CALLBACK_PATH = withBasePath('/api/integrations/linear/callback')
 
 export function stateCookieOptions(maxAge: number) {
   return { httpOnly: true, sameSite: 'lax' as const, secure: true, path: LINEAR_OAUTH_CALLBACK_PATH, maxAge }
@@ -28,7 +28,7 @@ export function linearOAuthConfigured() {
   }
 }
 
-export function linearRedirectUrl() {
+function linearRedirectUrl() {
   const fallback = readEnv('VERCEL_ENV') === 'preview'
     ? ''
     : authBaseURL ? new URL(LINEAR_OAUTH_CALLBACK_PATH, authBaseURL).toString() : ''

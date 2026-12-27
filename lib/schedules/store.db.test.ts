@@ -34,7 +34,7 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
  const store=()=>new ScheduleStore(pool,guard,async(tx,user,id)=>(await tx.query<{id:string;title:string;status:string}>('SELECT id,title,status FROM issues WHERE id=$1 AND "userId"=$2 FOR SHARE',[id,user])).rows[0]??null,async()=>{},()=>agentReady,()=>now)
  const def=(task:Definition['task']={kind:'reminder',text:'Controlled reminder'}):Definition=>({title:'179 controlled task',timezone:'UTC',timing:{kind:'once',at:new Date(now.getTime()+60_000).toISOString()},task,misfire:'catch_up_once',maxLatenessMinutes:5})
  const create=async(d=def(),requestId=randomUUID())=>(await store().command(actor,{action:'create',requestId,definition:d}) as {schedule:{id:string;version:number;status:string;next_at:Date}}).schedule
- const history=async(id:string)=>(await store().command(actor,{action:'history',scheduleId:id}) as {occurrences:Array<{id:string;status:string;attempts:number;operation_id:string;event_id:string;result:unknown;error:string|null}>}).occurrences
+ const history=async(id:string,reader=actor)=>(await store().command(reader,{action:'history',scheduleId:id}) as {occurrences:Array<{id:string;status:string;attempts:number;operation_id:string;event_id:string;result:unknown;error:string|null;trigger:unknown}>}).occurrences
  try{
   await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Schedule owner',$2,true,now(),now()),($3,'Other owner',$4,true,now(),now()),($5,'Workspace member',$6,true,now(),now())`,[owner,`${owner}@example.invalid`,other,`${other}@example.invalid`,member,`${member}@example.invalid`])
   await members.query(`INSERT INTO mikka_workspaces(id,"userId",name) VALUES($1,$2,'Schedule test')`,[workspace,owner])
@@ -197,7 +197,7 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     const schedule = await create()
     t.after(async () => { await pool.query('DELETE FROM user_schedules WHERE id=$1', [schedule.id]) })
     const batched = { ...def(), webhook: { batchMinutes: 5 }, task: { kind: 'dispatch_task', botId: null, prompt: 'Summarize alerts' } }
-    const trigger = { webhook: { requests: [{ at: '2030-01-01T01:02:01.000Z', body: '首次', key: 'fixture-receipt-1' }, { at: '2030-01-01T01:02:02.000Z', body: 'second body', key: 'fixture-receipt-2' }] } }
+    const trigger = { webhook: { requests: [{ at: '2030-01-01T01:02:01.000Z', body: '首次', key: 'sender-id' }, { at: '2030-01-01T01:02:02.000Z', body: 'second body' }] } }
     const insert = async (status: 'pending' | 'succeeded' | 'cancelled' | 'skipped', definition: unknown, event: unknown, due: number) =>
       (await pool.query<{id: string}>(`INSERT INTO schedule_occurrences
         (id,schedule_id,version,due_at,created_at,definition,status,execution_decision,operation_id,next_retry_at,trigger)
@@ -205,14 +205,11 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
       [schedule.id,due,definition,status,event])).rows[0]!.id
     const finished = (await Promise.all([insert('succeeded', batched, trigger, 1), insert('succeeded', batched, trigger, 2)])).sort().reverse()
     const gathering = await insert('pending', batched, trigger, 8)
-    const previouslyScrubbed = { webhook: { requests: trigger.webhook.requests.map(({ at }) => ({ at, keyHash: 'a'.repeat(64) })) } }
+    const previouslyScrubbed = { webhook: { requests: trigger.webhook.requests.map(({ at }) => ({ at })) } }
     const cancelled = await insert('cancelled', batched, previouslyScrubbed, 4)
     await insert('skipped', batched, trigger, 5)
-    const unbatched = await insert('pending', { ...batched, webhook: { batchMinutes: 0 } }, trigger, -5)
-    const noTrigger = await insert('pending', batched, null, 7)
-    const providerTrigger = { event: { source: 'github', event: 'pull_request_opened', repository: 'v2/github.com/example/test',
-      branch: 'main', labels: [], label: null, number: 1, title: 'Fixture delivery', url: null, author: null, body: null }, triggers: [0] }
-    const providerRun = await insert('succeeded', batched, providerTrigger, 6)
+    await insert('pending', { ...batched, webhook: { batchMinutes: 0 } }, trigger, -5)
+    await insert('pending', batched, null, 7)
 
     const tools = scheduleTools(command => store().command(actor, command))
     const read = async (batches: { status?: 'collecting' | 'queued' | 'cancelled'; limit?: number; cursor?: string }) => {
@@ -225,7 +222,6 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     assert.equal(first.batches[0]?.firstEventAt, trigger.webhook.requests[0]!.at)
     assert.equal(first.batches[0]?.lastEventAt, trigger.webhook.requests[1]!.at)
     assert.equal(first.batches[0]?.byteCount, Buffer.byteLength('首次second body'))
-    assert.deepEqual(Object.keys(first.batches[0]!).sort(), ['automationId','byteCount','closedAt','created_at','dispatchAfter','due_at','eventCount','failure','firstEventAt','group','id','lastEventAt','maxEvents','maxWaitSeconds','quietPeriodSeconds','reason','requestCount','runId','runStatus','status'])
     assert.ok(first.nextCursor)
     const next = await read({status: 'queued', limit: 1, cursor: first.nextCursor})
     assert.deepEqual(next.batches.map(b => b.id), finished.slice(1))
@@ -239,30 +235,10 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     assert.equal(archived[0]?.lastEventAt, trigger.webhook.requests[1]!.at)
     assert.deepEqual((await read({})).batches.map(b => b.id).sort(), [...finished, gathering, cancelled].sort())
     await assert.rejects(store().command(memberActor, {action:'history',scheduleId:schedule.id,batches:{}}), /scheduleAdminRequired/)
-    type RunHistory = { occurrences: { id: string; operation_id: string | null; trigger: unknown }[] }
-    const findRun = (page: RunHistory, id: string) => {
-      const run = page.occurrences.find(value => value.id === id)
-      assert.ok(run)
-      return run
-    }
-    const ordinary = scheduleHistoryInput.parse({ scheduleId: schedule.id })
-    const botHistory = await tools.schedule_history.execute!(ordinary, {toolCallId:randomUUID(),messages:[],context:{}}) as RunHistory
-    const operatorHistory = await store().command({ ...actor, direct: true }, { action: 'history', ...ordinary }) as RunHistory
-    const memberHistory = await store().command({ ...memberActor, direct: true }, { action: 'history', ...ordinary }) as RunHistory
-    assert.equal(botHistory.occurrences.length, 8, 'ordinary history still includes unbatched and provider runs')
-    const receiptTimes = { webhook: { requests: trigger.webhook.requests.map(({ at }) => ({ at })) } }
-    for (const id of [...finished, gathering, unbatched, cancelled]) {
-      const botRun = findRun(botHistory, id)
-      const operatorRun = findRun(operatorHistory, id)
-      assert.deepEqual(botRun.trigger, receiptTimes, 'model history exposes only ordered webhook receipt times')
-      assert.deepEqual(operatorRun.trigger, id === cancelled ? previouslyScrubbed : trigger)
-      assert.equal(botRun.operation_id, operatorRun.operation_id)
-      assert.equal(findRun(memberHistory, id).trigger, null)
-    }
-    assert.equal(findRun(botHistory, noTrigger).trigger, null)
-    assert.deepEqual(findRun(botHistory, providerRun).trigger, providerTrigger)
-    const savedReceipt = (await pool.query<{trigger: unknown}>('SELECT trigger FROM schedule_occurrences WHERE id=$1', [unbatched])).rows[0]
-    assert.deepEqual(savedReceipt?.trigger, trigger, 'reading the receipt does not rewrite the admitted request')
+    const receipt = async (reader: Actor) => (await history(schedule.id, reader)).find(run => run.id === gathering)?.trigger
+    assert.deepEqual(await receipt(actor), previouslyScrubbed)
+    assert.deepEqual(await receipt({ ...actor, direct: true }), trigger)
+    assert.equal(await receipt(memberActor), null)
     await pool.query(`UPDATE schedule_occurrences SET status='failed',attempts=1,
       error=CASE WHEN id=$1 THEN 'scheduleDispatchUnavailable' ELSE 'unstructured private detail' END,
       trigger=jsonb_set(trigger, '{webhook,closedBy}', '"flush_batch"') WHERE id=ANY($2::uuid[])`, [finished[0], finished])

@@ -1,11 +1,12 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
+import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { db, withDatabaseTransaction } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
-import { activeTaskWorkspaces, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
+import { activeTaskWorkspaces, allActiveMembers, taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { workspaceDb } from '@/lib/workspace-db'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { assertWorkVisibilityChange } from '@/lib/settings/work-creation'
@@ -21,15 +22,6 @@ const columns = sql`kind,id,"workspaceId","ownerId",visibility,revision,"parentK
 export function botChatResourceId(ownerId: string, botId: string | null): string {
   const hex = createHash('sha256').update(`${ownerId}:${botId ?? 'coordinator'}`).digest('hex').slice(0, 32)
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
-
-export function resourceAncestry(reference: ResourceReference) {
-  return sql`with recursive ancestry as (
-    select kind,id,"parentKind","parentId",0 as depth,array[kind||':'||id::text] as path,false as cycle
-      from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid
-    union all select p.kind,p.id,p."parentKind",p."parentId",a.depth+1,a.path||(p.kind||':'||p.id::text),(p.kind||':'||p.id::text)=any(a.path)
-      from ancestry a join resource_access_policies p on p.kind=a."parentKind" and p.id=a."parentId" where a.depth<32 and not a.cycle
-  )`
 }
 
 /** The caller has already proved the exact Workspace. All content checks,
@@ -121,7 +113,7 @@ export async function readResourceManagementMetadata(reader: IssueReader, refere
 }
 
 const grantSchema = z.object({ subjectId: z.string().min(1).max(256), capabilities: z.array(z.enum(RESOURCE_ACTIONS)).min(1).max(RESOURCE_ACTIONS.length), expiresAt: z.iso.datetime().nullable().optional() }).strict()
-export const resourceAccessChangeSchema = z.object({ expectedRevision: z.number().int().positive(), visibility: z.enum(['shared', 'private']),
+const resourceAccessChangeSchema = z.object({ expectedRevision: z.number().int().positive(), visibility: z.enum(['shared', 'private']),
   grants: z.array(grantSchema).max(200), confirmExpansion: z.boolean().default(false) }).strict()
 
 /** Owner-managed sharing. This never transfers ownership or grants access to
@@ -138,9 +130,7 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
     // blanket membership audience, including a confirmed expansion request.
     if (workspace.kind === 'personal' && value.visibility !== 'private') throw new ActionFailureError('validationGeneric')
     const subjects = value.grants.map(grant => grant.subjectId)
-    const active = subjects.length ? await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-      .where(and(eq(workspaceMembers.workspaceId, reference.workspaceId), eq(workspaceMembers.status, 'active'), inArray(workspaceMembers.userId, subjects))) : []
-    if (active.length !== subjects.length) throw new ActionFailureError('workspaceAccessDenied')
+    if (!await allActiveMembers(membership, reference.workspaceId, subjects)) throw new ActionFailureError('workspaceAccessDenied')
     return db.transaction(tx => withDatabaseTransaction(tx, async () => {
       const current = await lockResourceAccess(tx, userId, reference, 'canManageAccess', true)
       if (current.revision !== value.expectedRevision) throw new ActionFailureError('issueOutdated')
@@ -177,6 +167,7 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
           notifyStoppedPolicyRuns(tx, stopped.rows)
         }
       }
+      if (reference.kind === 'task') await (await import('@/lib/live/issue-detail')).issueAccessChanging(captureDatabaseQuery(tx), current)
       await tx.execute(sql`select set_config('mikka.acl_actor',${userId},true),set_config('mikka.acl_source','owner_access_change',true)`)
       await tx.execute(sql`update resource_access_policies set visibility=${value.visibility}
         where kind=${reference.kind} and id=${reference.id}::uuid`)
@@ -184,7 +175,6 @@ export async function changeResourceAccess(reader: IssueReader, reference: Resou
       for (const grant of value.grants) await tx.execute(sql`insert into resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities,"expiresAt")
         values(${reference.kind},${reference.id}::uuid,'account',${grant.subjectId},${sql.param([...new Set(grant.capabilities)])}::text[],${grant.expiresAt ?? null}::timestamptz)`)
       const { rows: [policy] } = await tx.execute<ResourcePolicy>(sql`select ${columns} from resource_access_policies where kind=${reference.kind} and id=${reference.id}::uuid`)
-      if (reference.kind === 'task') await (await import('@/lib/live/panels')).documentChanged(tx, reference.id)
       return resourceManagementMetadata(policy)
     }))
   })

@@ -98,7 +98,7 @@ export function prepareGitHubEnvironment(runDir: string, github: RunGitHub, path
  * existing native/helper flow; temporary legacy helper files are removed.
  */
 export async function withRunGitCredentials<T>(
-  assignment: { github?: { endpoint: string; repository: string; branch?: string; token?: string; expiresAt?: string | null }; mcp?: { token: string }; issueId: string },
+  assignment: { github?: { endpoint: string; repository: string; branch?: string; token?: string; expiresAt?: string | null }; mcp?: { token: string }; issueId: string | null },
   privateDir: string,
   work: (env: Record<string, string>, github: { defaultBranch(): Promise<string | undefined> }) => Promise<T>,
   preparedEnvironment?: Record<string, string>,
@@ -145,7 +145,7 @@ export async function agentPublishedReceipt(input: {
   input.signal?.throwIfAborted()
   // The cloud CLI committed in this exact working directory. Local runs keep
   // their repository binding; neither path imports a second shadow history.
-  if (!input.github.branch) throw new Error('No task branch to read back')
+  if (!input.github.issueId || !input.github.branch) throw new Error('No task branch to read back')
   const branch = input.github.branch
   mkdirSync(input.privateDir, { recursive: true, mode: 0o700 })
   const receiptDir = mkdtempSync(join(input.privateDir, 'github-receipt-'))

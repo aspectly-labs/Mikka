@@ -72,8 +72,6 @@
     "frontend": [
       "app/**",
       "apps/frontend/**",
-      "apps/desktop/src/renderer/**",
-      "packages/renderer-build/**",
       "apps/desktop/scripts/renderer-*.mjs",
       "public/**",
       "i18n/**",

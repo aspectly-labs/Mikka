@@ -6,7 +6,7 @@ import type { ActionErrorCode } from './action-result'
  * is well-formed and authorized, but it would change who can read a resource,
  * so it is refused until the caller replays it with `confirmAccess: true`.
  */
-export const ACTION_ERROR_STATUS: Partial<Record<ActionErrorCode, number>> = {
+const ACTION_ERROR_STATUS: Partial<Record<ActionErrorCode, number>> = {
   authRequired: 401,
   accessChangeConfirmationRequired: 409,
   artifactVersionConflict: 409,

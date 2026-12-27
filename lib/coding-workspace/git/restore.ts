@@ -3,19 +3,17 @@ import { gunzipSync } from 'node:zlib'
 import type { Pool } from 'pg'
 import { CodingWorkspaceError, type WorkspaceReadRequest } from '@mikka/protocol/coding-workspace'
 import {
-  WORKSPACE_GIT_MAX_PATCH_BYTES, WORKSPACE_GIT_OPERATION_TTL_MS, WORKSPACE_GIT_UNDO_TTL_MS, WorkspaceGitError,
+  WORKSPACE_GIT_MAX_PATCH_BYTES, WORKSPACE_GIT_OPERATION_TTL_MS, WorkspaceGitError,
   type GitCheckpointRestorePreview, type GitCheckpointRestored, type GitStatus,
 } from '@mikka/protocol/coding-workspace-git'
-import { runChanged } from '../../live/panels'
 import { requestWorkspaceRead } from '../requests'
 import { resolveReviewScope, withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
 import { gitDigest } from './evidence'
-import { claimOperation, finishOperation, insertPreview, releaseOperation, type GitOperationRow } from './ops'
-import { readCheckpointEntries } from './service'
+import { insertPreview, releaseOperation } from './ops'
+import { applyGitPreview, readCheckpointEntries, type GitDependencies } from './service'
 
-export type GitDependencies = { database: Pool; membership: Pool }
-const retryable = (error: unknown) => error instanceof CodingWorkspaceError
-  && ['workspace_machine_unavailable', 'workspace_checkout_unavailable', 'workspace_request_expired'].includes(error.code)
+export type { GitDependencies } from './service'
+
 const unavailable = (cause?: unknown) => new WorkspaceGitError('workspace_git_restore_unavailable',
   cause === undefined ? undefined : { cause })
 
@@ -70,57 +68,29 @@ export async function previewCheckpointRestore(dependencies: GitDependencies, ac
   return preview
 }
 
-async function finished(row: GitOperationRow): Promise<GitCheckpointRestored> {
-  if (row.kind !== 'restore' || row.state !== 'applied') throw new WorkspaceGitError('workspace_git_operation_conflict')
-  const receipt = row.receipt
-  if (!receipt || typeof receipt !== 'object') throw new WorkspaceGitError('workspace_git_operation_conflict')
-  return { ...(receipt as GitCheckpointRestored), undoAvailable: row.undoAvailable }
-}
-
 /** Conflicts are never applied: the plan and its conflict list are a refusal,
  * not permission to write markers into the Agent's worktree. */
 export async function restoreCheckpoint(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
   input: { operationId: string }, signal?: AbortSignal): Promise<GitCheckpointRestored> {
-  const claimed = await withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId,
-    async client => claimOperation(client, actor.userId, input.operationId), { historical: true, signal })
-  if (claimed.kind === 'finished') return finished(claimed.row)
-  const row = claimed.row
-  const payload = row.payload as { patchSha256: string; revision: { version: string }; clean: boolean
-    expected: { headSha: string; workingTreeVersion: string } } | null
-  if (row.kind !== 'restore' || !row.previewVersion || !row.checkpointId || !payload) {
-    await releaseOperation(dependencies.database, actor.userId, input.operationId, false)
-    throw new WorkspaceGitError('workspace_git_operation_conflict')
-  }
-  if (!payload.clean) {
-    await releaseOperation(dependencies.database, actor.userId, input.operationId, false)
-    throw new WorkspaceGitError('workspace_git_restore_conflict')
-  }
-  const scope = await resolveReviewScope(dependencies.database, dependencies.membership, actor, runId, repoId)
-  const { entry, patch, patchSha256 } = await checkpointPayload(dependencies.database, scope, row.checkpointId)
-  if (patchSha256 !== payload.patchSha256 || entry.revision.version !== payload.revision.version) {
-    await releaseOperation(dependencies.database, actor.userId, input.operationId, false)
-    throw unavailable()
-  }
-  const request: WorkspaceReadRequest = { kind: 'git_checkpoint_restore', operationId: input.operationId,
-    checkpointId: row.checkpointId, revision: entry.revision, patchBase64: patch.toString('base64'), patchSha256,
-    expected: payload.expected, previewVersion: row.previewVersion }
-  let restored: GitCheckpointRestored
-  try {
-    const result = await requestWorkspaceRead(dependencies.database, dependencies.membership, actor, runId, repoId, request, signal,
-      { ttlMs: 60_000 })
-    if (!result.ok) throw new CodingWorkspaceError(result.code)
-    restored = result as GitCheckpointRestored
-  } catch (error) {
-    await releaseOperation(dependencies.database, actor.userId, input.operationId, retryable(error))
-    throw error
-  }
-  // The worktree has already been rewritten. A failure while recording it
-  // leaves the row `delivering`: the stale reclaim re-observes the checkout,
-  // and a device that can no longer match the confirmed fences refuses the
-  // retry instead of writing twice.
-  return withReviewTransaction(dependencies.database, dependencies.membership, actor, runId, repoId, async client => {
-    const saved = await finishOperation(client, actor.userId, input.operationId, restored, new Date(Date.now() + WORKSPACE_GIT_UNDO_TTL_MS))
-    await runChanged(client, runId)
-    return { ...restored, undoAvailable: saved.undoAvailable }
-  }, { historical: true, signal })
+  return applyGitPreview(dependencies, actor, runId, repoId, input.operationId, 'restore', signal, async (row, previewVersion) => {
+    const payload = row.payload as { patchSha256: string; revision: { version: string }; clean: boolean
+      expected: { headSha: string; workingTreeVersion: string } }
+    if (!row.checkpointId) {
+      await releaseOperation(dependencies.database, actor.userId, input.operationId, false)
+      throw new WorkspaceGitError('workspace_git_operation_conflict')
+    }
+    if (!payload.clean) {
+      await releaseOperation(dependencies.database, actor.userId, input.operationId, false)
+      throw new WorkspaceGitError('workspace_git_restore_conflict')
+    }
+    const scope = await resolveReviewScope(dependencies.database, dependencies.membership, actor, runId, repoId)
+    const { entry, patch, patchSha256 } = await checkpointPayload(dependencies.database, scope, row.checkpointId)
+    if (patchSha256 !== payload.patchSha256 || entry.revision.version !== payload.revision.version) {
+      await releaseOperation(dependencies.database, actor.userId, input.operationId, false)
+      throw unavailable()
+    }
+    return { kind: 'git_checkpoint_restore', operationId: input.operationId,
+      checkpointId: row.checkpointId, revision: entry.revision, patchBase64: patch.toString('base64'), patchSha256,
+      expected: payload.expected, previewVersion }
+  })
 }

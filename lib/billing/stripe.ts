@@ -31,6 +31,11 @@ export function stripeConfig(env: EnvMap = runtimeEnv()): StripeConfig | null {
   }
 }
 
+/** Top-ups use inline pricing, but need webhook fulfillment and a return origin. */
+export function pointsCheckoutConfig(config: StripeConfig | null, origin: string | undefined) {
+  return config?.webhookSecret && origin ? { config, origin } : null
+}
+
 /** Ordered, deduplicated list of all configured resource_v1 Stripe price IDs (Pro → Team → Enterprise). */
 export function configuredResourcePriceIds(
   config: Pick<StripeConfig, 'resourcePriceId' | 'proResourcePriceId' | 'enterpriseResourcePriceId'> | null | undefined,
@@ -64,7 +69,7 @@ export class StripeRequestError extends Error {
 }
 
 /** Form-encodes nested params the way Stripe expects (a[b]=c, a[0][b]=c). */
-export function stripeForm(params: Record<string, unknown>, prefix = ''): string[] {
+function stripeForm(params: Record<string, unknown>, prefix = ''): string[] {
   const pairs: string[] = []
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue
