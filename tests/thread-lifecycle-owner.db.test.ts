@@ -239,8 +239,8 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
 
   await t.test('tags are normalized, live on the root, and only the owner reads or writes them', async () => {
     assert.deepEqual(lifecycle.normalizeThreadTags([' bug ', 'Bug', 'ui  polish', '']), ['bug', 'ui polish'])
-    assert.equal(lifecycle.normalizeThreadTags(['x'.repeat(lifecycle.THREAD_TAG_LENGTH + 1)]), null)
-    assert.equal(lifecycle.normalizeThreadTags(Array.from({ length: lifecycle.THREAD_TAG_MAX + 1 }, (_, i) => `t${i}`)), null)
+    assert.equal(lifecycle.normalizeThreadTags(['x'.repeat(61)]), null)
+    assert.equal(lifecycle.normalizeThreadTags(Array.from({ length: 21 }, (_, i) => `t${i}`)), null)
     assert.equal(lifecycle.normalizeThreadTags('bug'), null)
     assert.equal(lifecycle.normalizeThreadTags([1]), null)
     const { root, next, threadId } = await thread()

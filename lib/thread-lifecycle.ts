@@ -2,6 +2,7 @@ import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from './db/schema'
+import { isThreadRun } from './issue-threads'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { pool } from '@/lib/db'
@@ -28,13 +29,11 @@ import {
   hashToken,
   hasSourceRepository,
   isMovedE2BThread,
-  LOCKED_FACTORY_PREDICATE,
   queueCloudThreadRun,
   retargetThreadTaskChain,
   revokeThreadSharesForRoot,
   sealSpawnAgentDefinition,
   SHARE_PREFIX,
-  validatePatchThreadInput,
   wakeSpawnedChild,
 } from './thread-lifecycle-helpers'
 
@@ -42,8 +41,8 @@ import {
 // Resolve persisted Thread links before using those storage keys.
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-export const SPAWN_MESSAGE_COPY_LIMIT = 500
-export const SPAWN_CHUNK_COPY_LIMIT = 5_000
+const SPAWN_MESSAGE_COPY_LIMIT = 500
+const SPAWN_CHUNK_COPY_LIMIT = 5_000
 
 export class ThreadSpawnConflictError extends Error {
   readonly code = 'idempotencyKeyConflict'
@@ -340,30 +339,24 @@ export async function sharedThread(token: string): Promise<Run | null> {
 export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  const chain = await readThreadRunIds(pool, user.id, source.id)
-  if (!chain) return null
-  const root = chain.rootRunId
-  const { rows: [rootRow] } = await pool.query<{ id: string; issueId: string | null; workspaceId: string | null; threadRelation: string | null; kind: string; lockedFactoryRun: boolean }>(
-    `SELECT r.id,r."issueId",r."workspaceId",r."threadRelation",r.kind,EXISTS (
-       SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
-       WHERE a."runId"=ANY($3::uuid[]) AND ${LOCKED_FACTORY_PREDICATE}
-     ) AS "lockedFactoryRun" FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2 AND r."deletedAt" IS NULL`,
-    [root, user.id, chain.runIds])
-  if (!rootRow) return null
-  const validated = await validatePatchThreadInput(user.id, rootRow, input, isRunId)
-  if (!validated.ok) return validated.result
   if (input.taskId === undefined && input.tags === undefined && input.folder === undefined) return source
-  const previousIssueId = rootRow.issueId ?? null
+  const root = await readThreadRootRunId(pool, user.id, source.id)
+  if (!root) return null
+  let previousIssueId: string | null = null
   if (input.taskId !== undefined) {
-    const moved = await retargetThreadTaskChain({ root, taskId: input.taskId, userId: user.id, workspaceId: rootRow.workspaceId, previousIssueId })
-    if (!moved) return null
+    const { rows: [row] } = await pool.query(
+      `SELECT "issueId","workspaceId","threadRelation",kind FROM agent_runs
+       WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL`, [root, user.id])
+    if (!row || row.threadRelation === 'subagent' || !isThreadRun({ kind: row.kind })) return null
+    previousIssueId = row.issueId
+    const moved = await retargetThreadTaskChain({ root, taskId: input.taskId, userId: user.id, workspaceId: row.workspaceId, previousIssueId })
+    if (moved !== true) return moved
   }
-  if (input.tags !== undefined)
-    await pool.query(`UPDATE agent_runs SET tags=$2::jsonb WHERE id=$1 AND "userId"=$3`, [root, JSON.stringify(input.tags), user.id])
-  if (input.folder !== undefined)
-    await pool.query(`UPDATE agent_runs SET folder=$2 WHERE id=$1 AND "userId"=$3`, [root, validated.normalizedFolder ?? null, user.id])
+  if (input.tags !== undefined || input.folder !== undefined)
+    await drizzle(pool).update(agentRuns).set({ tags: input.tags, folder: input.folder })
+      .where(sql`${agentRuns.id}=${root} AND ${agentRuns.userId}=${user.id}`)
   await runListChanged(pool, root); await runChanged(pool, root)
-  if (input.taskId !== undefined && previousIssueId && previousIssueId !== input.taskId)
+  if (previousIssueId && previousIssueId !== input.taskId)
     await issueThreadsChanged(pool, previousIssueId)
   const { rows: [run] } = await pool.query(`SELECT * FROM agent_runs WHERE id=$1`, [root])
   return run ?? null
