@@ -2,46 +2,53 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { factory194Fixture } from "../../tests/helpers/factory194";
-import { factoryEventId } from "./event-id";
-import { recordMonitorIncident } from "./monitor-incidents";
-import { assertE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { recordMonitorFailure, recoverMonitorIncidents } from "./monitor-incidents";
+import { assertE2eTarget } from "../../tests/helpers/e2e-target.mjs";
+
 const db = process.env.E2E_DATABASE_URL;
-test("atomic monitor incident concurrency/replay/recovery on the tracked ledger", { skip: !db, timeout: 120000 }, async () => {
-  assert.equal(process.env.REQUIRE_DB,"1");
+if (!db && process.env.REQUIRE_DB === "1") throw new Error("Monitor incidents require isolated PostgreSQL");
+test("concurrent failures and authorized recovery share the production incident ledger", { skip: !db, timeout: 120000 }, async () => {
   assertE2eTarget(db);
   const f = await factory194Fixture(db!);
   try {
-    await f.pool.query(await readFile(new URL("../../drizzle/20261029044005_factory_195_monitor.sql",import.meta.url),"utf8"));
-    const x = await f.prepare();
-    const runId = (await f.pool.query('SELECT "runId" FROM factory_attempts WHERE "taskId"=$1 AND stage=\'execute\'',[x.task.id])).rows[0].runId;
-    const base = {ownerId:f.actor.userId,workspaceKey:"workspace",fingerprint:"f".repeat(64),checkKey:"c".repeat(64),issueId:x.task.issueId,eventId:randomUUID(),outcome:"unhealthy" as const,publicationId:randomUUID(),candidateId:x.task.candidateId!,runId,evidenceDigest:"e".repeat(64)};
-    const write = async (input: Parameters<typeof recordMonitorIncident>[1]) => {
+    for (const file of ["20261029044005_factory_195_monitor.sql", "20261031060510_monitor_followup_issues.sql"]) {
+      await f.pool.query(await readFile(new URL(`../../drizzle/${file}`, import.meta.url), "utf8"));
+    }
+    const { task } = await f.prepare();
+    const scope = { ownerId: f.actor.userId, workspaceKey: "workspace", checkKey: "c".repeat(64) };
+    const input = { ...scope, issueId: task.issueId, taskId: task.id, candidateId: task.candidateId!, fingerprint: "f".repeat(64) };
+    async function transact<T>(fn: (tx: PoolClient) => Promise<T>) {
       const tx = await f.pool.connect();
-      try { await tx.query("BEGIN"); const r=await recordMonitorIncident(tx,input); await tx.query("COMMIT"); return r; }
-      catch(e) { await tx.query("ROLLBACK"); throw e; } finally { tx.release(); }
-    };
-    const repeated = await Promise.all(Array.from({length:10},()=>write(base)));
-    assert.equal(new Set(repeated.map(r=>r.incidentId)).size,1); assert.equal(repeated.filter(r=>!r.replayed).length,1);
-    await assert.rejects(()=>write({...base,issueId:randomUUID()}),/ReplayConflict/);
-    await Promise.all(Array.from({length:10},()=>write({...base,eventId:randomUUID()})));
-    let row=(await f.pool.query('SELECT * FROM factory_monitor_incidents WHERE "userId"=$1',[f.actor.userId])).rows[0];
-    assert.equal(row.occurrences,11); assert.equal(row.issueId,x.task.issueId);
-    await write({...base,eventId:"health",outcome:"healthy"});
-    row=(await f.pool.query("SELECT * FROM factory_monitor_incidents WHERE id=$1",[row.id])).rows[0]; assert.equal(row.status,"recovered"); assert.equal(row.occurrences,11);
-    assert.equal((await f.pool.query('SELECT "userId" FROM issues WHERE id=$1',[x.task.issueId])).rows[0].userId,f.actor.userId);
-    await write({...base,eventId:"regression"});
-    assert.equal((await f.pool.query("SELECT status FROM factory_monitor_incidents WHERE id=$1",[row.id])).rows[0].status,"open");
-    // A foreign owner cannot reuse another owner's candidate and run.
-    await assert.rejects(()=>write({...base,eventId:"foreign",ownerId:"other"}),/IdentityRequired/);
-    const other = await f.prepare(), otherRun = randomUUID();
-    await f.pool.query('UPDATE factory_tasks SET "userId"=\'other\' WHERE id=$1',[other.task.id]);
-    await f.pool.query('UPDATE issues SET "userId"=\'other\' WHERE id=$1',[other.task.issueId]);
-    await f.pool.query('INSERT INTO agent_runs(id,"userId","issueId","workspaceId","sessionId",status) VALUES($1,\'other\',$2,$3,\'other-monitor\',\'succeeded\')',[otherRun,other.task.issueId,other.task.workspaceId]);
-    const foreign=await write({...base,ownerId:"other",issueId:other.task.issueId,candidateId:other.task.candidateId!,runId:otherRun}); assert.notEqual(foreign.incidentId,row.id);
-    await assert.rejects(()=>write({...base,eventId:"unknown-health",fingerprint:"b".repeat(64),outcome:"healthy"}),/IncidentRequired/);
-    const tx=await f.pool.connect(); try { await tx.query("BEGIN"); await recordMonitorIncident(tx,{...base,eventId:"rollback"}); await tx.query("ROLLBACK"); } finally {tx.release();}
-    assert.equal((await f.pool.query('SELECT count(*)::int AS n FROM factory_monitor_observations WHERE "sourceEventId"=$1',[factoryEventId("monitor-v2-observation","rollback")])).rows[0].n,0);
-    assert.equal((await write({...base,eventId:"rollback"})).replayed,false);
+      try {
+        await tx.query("BEGIN");
+        const result = await fn(tx);
+        await tx.query("COMMIT");
+        return result;
+      } catch (error) {
+        await tx.query("ROLLBACK");
+        throw error;
+      } finally { tx.release(); }
+    }
+    const fail = () => transact(tx => recordMonitorFailure(tx, input));
+    const failures = await Promise.all(Array.from({ length: 10 }, fail));
+    assert.equal(new Set(failures.map(row => row.id)).size, 1);
+    assert.deepEqual(failures.map(row => row.occurrences).sort((a, b) => a - b), Array.from({ length: 10 }, (_, i) => i + 1));
+    const second = await transact(tx => recordMonitorFailure(tx, { ...input, fingerprint: "a".repeat(64) }));
+    await assert.rejects(transact(tx => recordMonitorFailure(tx, { ...input, checkKey: "d".repeat(64) })), /IncidentConflict/);
+    const observationId = randomUUID();
+    const status = async (id = second.id) => (await f.pool.query('SELECT status, "recoveredObservationId" FROM factory_monitor_incidents WHERE id=$1', [id])).rows[0];
+    await assert.rejects(transact(tx => recoverMonitorIncidents(tx, async () => false, scope, observationId)), /factoryNotFound/);
+    assert.deepEqual(await transact(tx => recoverMonitorIncidents(tx, async () => true, { ...scope, ownerId: "other" }, observationId)), []);
+    assert.equal((await status()).status, "open");
+    const recovered = await transact(tx => recoverMonitorIncidents(tx, async (user, issue) => user === scope.ownerId && issue === task.issueId, scope, observationId));
+    assert.deepEqual(recovered, [task.issueId]);
+    assert.deepEqual(await status(), { status: "recovered", recoveredObservationId: observationId });
+    const regression = await fail();
+    assert.equal(regression.id, failures[0].id);
+    assert.equal(regression.occurrences, 11);
+    assert.deepEqual(await status(regression.id), { status: "open", recoveredObservationId: null });
+    assert.equal((await status()).status, "recovered");
   } finally { await f.close(); }
 });
