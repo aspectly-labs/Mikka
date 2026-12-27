@@ -75,7 +75,7 @@ import { mailboxInputs } from '@mikka/protocol/mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { mailboxToolResult, type RunMailbox } from '../run-mailbox'
 import { toolOutputTail, type RunChunk } from "../chunks"
-import { CLI_EXITED_EARLY, redactDiagnostic, resultDiagnostics, subscriptionFailureCategory } from "./claude-failure"
+import { CLI_EXITED_EARLY, subscriptionFailureCategory } from "./claude-failure"
 import {
   claudePermissionRules,
   runPolicy,
@@ -410,9 +410,6 @@ const QUEUED_TURN_GRACE_MS = 30_000
 /** How long a continued session may stay silent before it counts as open. */
 const CONTINUE_SILENCE_MS = 60_000
 
-/** Last part of stderr kept for error messages. */
-const STDERR_TAIL = 4000
-
 /**
  * The prompt the SDK reads: a push queue, so `send` can hand the agent a
  * message while a turn is running and `close` can end its input.
@@ -689,10 +686,6 @@ export class ClaudeAdapter implements AgentAdapter {
     /** The CLI's quota or rate-limit failure seen this turn, if any. */
     let quota: QuotaSignal | undefined
     let graceTimer: NodeJS.Timeout | undefined
-    let stderr = ""
-    let stderrArrived: () => void = () => undefined
-    const firstStderr = new Promise<void>(resolve => { stderrArrived = resolve })
-    const stderrTail = () => stderr.slice(-STDERR_TAIL).trim() || "no output"
     /** True once the session proved open, false if the CLI failed first. */
     let spoke: (value: boolean) => void = () => undefined
     const spoken = new Promise<boolean>((resolve) => (spoke = resolve))
@@ -711,25 +704,25 @@ export class ClaudeAdapter implements AgentAdapter {
       child.once("exit", off)
       return child
     }
-    const secrets = options.modelCredential ? [options.modelCredential.key] : []
-    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
-    const capture = (error: unknown) => captureClaudeRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "claude", credential: credentialSource(options), sensitiveText: [...sensitiveText, ...secrets] })
+    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.modelCredential?.key ?? "",
+      options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
+    const capture = (error: unknown) => {
+      const failure = captureClaudeRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "claude", credential: credentialSource(options), sensitiveText })
+      // Classify from the actual provider evidence, but never forward subscription prose.
+      if (options.subscriptionBinding) delete failure.providerMessage
+      return failure
+    }
     const traceContext = options.traceContext ?? daemonTracer.capture()
     const generations = new ClaudeGenerationMetrics(metrics => daemonTracer.generation(metrics, traceContext))
     const observeNative = (child: SpawnedProcess & { stderr?: Readable }) => {
-          nativeExit = new Promise<boolean>(resolve => {
-            child.once('exit', () => resolve(true))
-            // A spawn/transport error must not leave shutdown waiting for an
-            // exit that cannot arrive, or attest that a live process is gone.
-            child.once('error', () => resolve(false))
-            if (child.exitCode !== null || child.signalCode) resolve(true)
-          })
-          // Capture the actual pipe. The SDK's stderr callback can remain
-          // empty for a custom spawn, including when a result precedes exit.
-          child.stderr?.on('data', (data: Buffer | string) => {
-            stderr = (stderr + data.toString()).slice(-STDERR_TAIL * 4)
-            stderrArrived()
-          })
+      nativeExit = new Promise<boolean>(resolve => {
+        child.once('exit', () => resolve(true))
+        // A spawn error is not proof of native exit.
+        child.once('error', () => resolve(false))
+        if (child.exitCode !== null || child.signalCode) resolve(true)
+      })
+      // Drain the custom pipe without retaining credentials or echoed user input.
+      child.stderr?.resume()
     }
     let preparedMikka = preparation ? prepareMikkaMcpBridge(runMcpProfile(contextOptions(true))) : undefined
     const sdkOptions = (context: Pick<RunContext, "worktree" | "tmpDir" | "tempEnv" | "mcpServer">, append: string): Options => ({
@@ -894,21 +887,16 @@ export class ClaudeAdapter implements AgentAdapter {
           : { outcome: "succeeded", ...(plan ? { stopReason: "plan_finished" as const } : {}) },
       )
     }
-    // The native text can hold the lease: only redacted copies reach the log,
-    // and the run's error names a fixed class.
-    const subscriptionFailure = (category: string, fields: Record<string, unknown>) => {
+    const subscriptionFailure = (category: string) => {
       try {
         log.warn({
-          event: "claude_subscription_turn_failed",
-          category,
-          ...fields,
-          ...(typeof assistantError === "string" ? { assistant_error: assistantError.slice(0, 64) } : {}),
-          stderr: redactDiagnostic(stderrTail(), secrets),
+          event: "claude_subscription_turn_failed", category,
+          ...(failureDetails?.status && { api_error_status: failureDetails.status }),
         }, "claude subscription turn failed")
       } catch { /* The run's own failure still ends it. */ }
       return `${SUBSCRIPTION_EXECUTION_ERROR} (${category})`
     }
-    const diedEarly = (error: string, failure?: ProviderFailure) => {
+    const diedEarly = (error = "no output", failure?: ProviderFailure) => {
       ending = true
       providerFailure = failure ?? providerFailure ?? classifyProviderFailure({ code: assistantError })
       const handoff = ctx.readHandoff(log)
@@ -919,7 +907,7 @@ export class ClaudeAdapter implements AgentAdapter {
         handoff ?? {
           outcome: "failed",
           error: options.subscriptionBinding
-            ? subscriptionFailure(CLI_EXITED_EARLY, { detail: redactDiagnostic(error, secrets, 500) })
+            ? subscriptionFailure(CLI_EXITED_EARLY)
             : providerFailure ? providerFailureMessage(providerFailure) : `claude exited before the turn ended: ${error}`,
           ...(quota ? { quota } : {}),
           ...(providerFailure ? { providerFailure } : {}),
@@ -1025,17 +1013,9 @@ export class ClaudeAdapter implements AgentAdapter {
           failureDetails = message.is_error ? capture(message) : undefined
           providerFailure = claudeProviderFailure(message, assistantError)
           if (!message.is_error) quota = undefined
-          // stdout and stderr are separate pipes. A result can be delivered
-          // before an earlier diagnostic's data callback, so briefly drain
-          // that pipe before freezing the failure record.
-          if (message.is_error && options.subscriptionBinding && !stderr) {
-            let drainTimer: NodeJS.Timeout | undefined
-            await Promise.race([firstStderr, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, 100) })])
-            clearTimeout(drainTimer)
-          }
           lastError = message.is_error
             ? options.subscriptionBinding
-              ? subscriptionFailure(subscriptionFailureCategory(message, assistantError), resultDiagnostics(message, secrets))
+              ? subscriptionFailure(subscriptionFailureCategory(message, assistantError, failureDetails?.status))
               : providerFailure ? providerFailureMessage(providerFailure) : `Claude Code: ${resultError(message)}`
             : undefined
           assistantError = undefined
@@ -1050,7 +1030,7 @@ export class ClaudeAdapter implements AgentAdapter {
           // turn's last words and result are still on their way.
           graceTimer = setTimeout(turnEnded, QUEUED_TURN_GRACE_MS)
         }
-        if (!ending) diedEarly(stderrTail())
+        if (!ending) diedEarly()
       } catch (error) {
         generations.fail()
         if (!ending) {
@@ -1146,10 +1126,7 @@ export class ClaudeAdapter implements AgentAdapter {
         if (followUpControl?.kind === "compact") throw new Error("Original Claude session is unavailable for compaction")
         throw new Error("Original Claude question session is unavailable; refusing a fresh session")
       }
-      log.info(
-        { stderr: redactDiagnostic(stderrTail(), secrets) },
-        "could not continue the earlier claude session; starting a new one",
-      )
+      log.info("could not continue the earlier claude session; starting a new one")
       // Close the failed transport and its pending callbacks. The same live
       // run retries once with a fresh transport, retaining its trusted gate.
       await end(null, false)

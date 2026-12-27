@@ -162,14 +162,15 @@ it('disables only PR attribution in the ordinary native SDK launch', async () =>
   expect(settings.deny).toEqual([])
 })
 
-for (const [prompt, category] of [
+for (const [prompt, category, status] of [
   ["FAIL", "api_error:authentication_failed"],
   ["CRASH", "cli_exited_early"],
-  ["API_ERROR", "api_error:overloaded"],
+  ["API_ERROR", "api_error:overloaded", 529],
+  ["UPSTREAM", "api_error:unknown", 529],
   ["MAX_TURNS", "max_turns"],
-  ["IMAGE_ERROR", "image_error"],
-]) {
-  it(`names the ${prompt} failure class and redacts its native diagnostics`, async () => {
+  ["IMAGE_ERROR", "image_error", 400],
+] as const) {
+  it(`reports only the ${prompt} failure category and status without native diagnostics`, async () => {
     const { adapter, options } = await fixture()
     const childLogger = options.log.child<string>({})
     const child = vi.spyOn(options.log, 'child').mockReturnValue(childLogger)
@@ -183,14 +184,10 @@ for (const [prompt, category] of [
         outcome: "failed",
         error: `Claude subscription execution failed (${category})`
       })
-      expect(JSON.stringify(events)).not.toMatch(/mkg_|fixturesecret|private/)
       const logged = warn.mock.calls.find(([entry]) => (entry as { event?: string }).event === 'claude_subscription_turn_failed')
-      expect(logged?.[0]).toMatchObject({ category })
-      if (prompt !== "CRASH") expect(logged?.[0]).toMatchObject({ is_error: true, subtype: prompt === "MAX_TURNS" ? "error_max_turns" : expect.any(String) })
-      if (prompt === "API_ERROR") expect(logged?.[0]).toMatchObject({ subtype: "success", api_error_status: 529, terminal_reason: "api_error", assistant_error: "overloaded" })
-      if (prompt === "CRASH") expect((logged?.[0] as { stderr: string }).stderr).toContain("private upstream diagnostic [REDACTED]")
-      if (prompt === "API_ERROR") expect((logged?.[0] as { stderr: string }).stderr).toContain("upstream said Authorization: Bearer [REDACTED]")
-      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/mkg_|fixturesecret/)
+      expect(logged?.[0]).toEqual({ event: 'claude_subscription_turn_failed', category, ...(status && { api_error_status: status }) })
+      expect(JSON.stringify(events)).not.toMatch(/mkg_|fixturesecret|private|upstream said|Authorization:|API Error:/)
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/mkg_|fixturesecret|private|upstream said|Authorization:|API Error:/)
     } finally { warn.mockRestore(); child.mockRestore() }
   })
 }
