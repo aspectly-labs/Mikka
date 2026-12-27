@@ -165,16 +165,23 @@ async function closeRevoked(database: Database, rows: StoredLease[]) {
         target.sponsored = {taskId:first.taskId, repositoryKey:first.repositoryKey, operationId:first.reviewOperationId}
       }
       const receipt = await reviewSessionTransport.close(target, ids, new Date(Math.max(...group.map(row => row.expiresAt.getTime()))).toISOString(), first.kind)
-      if (receipt) {
-        await database.query(`UPDATE thread_machines SET state='paused',"runningSince"=NULL,"computeSeconds"="computeSeconds"+
-          CASE WHEN "runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-"runningSince")))::integer END,
-          lifecycle=(lifecycle-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$7::jsonb)),
-          "lifecycleAt"=clock_timestamp() WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND epoch=$5 AND "operationId"=$6`,
-        [first.runId, first.ownerId, first.workspaceId, first.sandboxId, first.machineEpoch, first.machineOperationId, JSON.stringify(receipt.checkpoint ?? null)])
-      }
-      await database.query('DELETE FROM coding_review_sessions WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
-      await database.query('UPDATE thread_machines SET "lifecycleAt"=clock_timestamp(),lifecycle=lifecycle-\'reconcileId\'-\'reconcileUntil\' WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$3',
-        [first.runId, first.machineEpoch, first.sandboxId])
+      // Only the close that consumes the lease can publish its receipt. Lock
+      // the machine first, but allow cleanup even after the machine is gone.
+      const lifecycle = "m.lifecycle-'reconcileId'-'reconcileUntil'"
+      const patch = receipt
+        ? `state='paused',"runningSince"=NULL,"computeSeconds"=m."computeSeconds"+
+            CASE WHEN m."runningSince" IS NULL THEN 0 ELSE GREATEST(0,ceil(extract(epoch FROM clock_timestamp()-m."runningSince")))::integer END,
+          lifecycle=(${lifecycle}-'sponsoredPreparedCheckpoint')||jsonb_strip_nulls(jsonb_build_object('phase','paused','sponsoredPreparedCheckpoint',$3::jsonb))`
+        : `lifecycle=${lifecycle}`
+      await database.query(`WITH locked AS (
+          SELECT "runId" FROM thread_machines WHERE "runId"=$1 FOR UPDATE
+        ), closed AS (
+          DELETE FROM coding_review_sessions s WHERE s.id=ANY($2::uuid[]) AND s."revokedAt" IS NOT NULL
+            AND s."runId"=COALESCE((SELECT "runId" FROM locked),$1)
+          RETURNING s."runId", s AS lease
+        ) UPDATE thread_machines m SET ${patch},"lifecycleAt"=clock_timestamp()
+          FROM closed c WHERE m."runId"=c."runId" AND mikka_review_owns_machine(m, c.lease)`,
+        receipt ? [first.runId, ids, JSON.stringify(receipt.checkpoint ?? null)] : [first.runId, ids])
       closed += group.length
     } catch {
       await database.query('UPDATE coding_review_sessions SET "retryAt"=clock_timestamp()+interval \'15 seconds\' WHERE id=ANY($1::uuid[]) AND "revokedAt" IS NOT NULL', [ids])
@@ -194,11 +201,15 @@ async function markRevokedRows(database: Database, target: ReviewSessionTarget, 
       SELECT DISTINCT s."runId" FROM coding_review_sessions s WHERE ${where}),
     locked AS MATERIALIZED (SELECT m."runId" FROM thread_machines m JOIN affected a ON a."runId"=m."runId"
       ORDER BY m."runId" FOR UPDATE OF m),
-    invalidated AS (UPDATE thread_machines m SET "lifecycleAt"=clock_timestamp(),lifecycle=m.lifecycle-'reconcileId'-'reconcileUntil'
-      WHERE m."runId" IN (SELECT "runId" FROM locked) RETURNING m."runId")
-    UPDATE coding_review_sessions s SET "revokedAt"=COALESCE(s."revokedAt",clock_timestamp()),reason=$${values.length + 1},"retryAt"=clock_timestamp()
-    WHERE (${where}) AND s."runId" IN (SELECT "runId" FROM invalidated UNION ALL SELECT a."runId" FROM affected a
-      WHERE NOT EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=a."runId")) RETURNING s.*`, [...values, reason])
+    fenced AS (
+      UPDATE coding_review_sessions s SET "revokedAt"=COALESCE(s."revokedAt",clock_timestamp()),reason=$${values.length + 1},"retryAt"=clock_timestamp()
+      WHERE (${where}) AND s."runId" IN (SELECT "runId" FROM locked UNION ALL SELECT a."runId" FROM affected a
+        WHERE NOT EXISTS(SELECT 1 FROM thread_machines m WHERE m."runId"=a."runId"))
+      RETURNING s."runId", s AS lease
+    ), invalidated AS (
+      UPDATE thread_machines m SET "lifecycleAt"=clock_timestamp(),lifecycle=m.lifecycle-'reconcileId'-'reconcileUntil'
+      FROM fenced f WHERE m."runId"=f."runId" AND mikka_review_owns_machine(m, f.lease)
+    ) SELECT (lease).* FROM fenced`, [...values, reason])
   return rows
 }
 

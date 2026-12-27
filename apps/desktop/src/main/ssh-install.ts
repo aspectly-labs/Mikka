@@ -10,18 +10,18 @@ import { InstallProcessError, installFailure, INSTALL_FAILURE_REASON, nodeDiscov
 export type { SshInstallState } from '@mikka/protocol/bridge'
 import { LOCAL_RECONNECT, LOCAL_TARGET, type SshInstallState } from '@mikka/protocol/bridge'
 
-export function parseTarget(raw: string) {
+function parseTarget(raw: string) {
   const match = /^(?:([A-Za-z0-9_][A-Za-z0-9_.-]*)@)?([A-Za-z0-9_][A-Za-z0-9_.-]*)(?::([0-9]{1,5}))?$/.exec(raw.trim())
   if (!match || (match[3] && (+match[3] < 1 || +match[3] > 65535))) throw new Error('Invalid SSH host')
   return { destination: `${match[1] ? `${match[1]}@` : ''}${match[2]}`, host: match[2], port: match[3] }
 }
-export function parseHosts(config: string): string[] {
+function parseHosts(config: string): string[] {
   return [...new Set(config.split(/\r?\n/).flatMap(line => {
     const match = /^\s*Host\s+(.+?)(?:\s+#.*)?$/i.exec(line)
     return match ? match[1].split(/\s+/).filter(host => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(host)) : []
   }))]
 }
-export function parseHostDetails(config: string) {
+function parseHostDetails(config: string) {
   const fields = Object.fromEntries(config.split(/\r?\n/).map(line => { const [key, ...value] = line.trim().split(/\s+/); return [key, value.join(' ')] }))
   return { user: fields.user ?? '', hostName: fields.hostname ?? '', port: Number(fields.port ?? 22) }
 }
@@ -124,14 +124,7 @@ export class SshInstaller {
    * shell, registered as a laptop. No SSH, no host key.
    */
   async beginLocal(ownerId?: string) {
-    return this.launch(async () => {
-      this.local = true
-      this.localOwnerId = ownerId
-      this.current = { id: randomUUID(), target: LOCAL_TARGET, step: 'check', status: 'running' }
-      this.report({})
-      this.pending = this.install('laptop')
-      return this.state()
-    })
+    return this.launchLocal(ownerId, LOCAL_TARGET, 'check', () => this.install('laptop'))
   }
   /**
    * The automatic setup when its daemon does not answer: restart the service,
@@ -139,27 +132,27 @@ export class SshInstaller {
    * registered again. Reported as 添加这台电脑.
    */
   async repairLocal(ownerId?: string) {
-    return this.launch(async () => {
-      this.local = true
-      this.localOwnerId = ownerId
-      this.current = { id: randomUUID(), target: LOCAL_TARGET, step: 'service', status: 'running' }
-      this.report({})
-      this.pending = this.repair()
-      return this.state()
-    })
+    return this.launchLocal(ownerId, LOCAL_TARGET, 'service', () => this.repair())
   }
   /** 重新连接 for this computer: restart its daemon service and wait until it is online. */
   async restartLocal(ownerId?: string) {
+    return this.launchLocal(ownerId, LOCAL_RECONNECT, 'service', () => this.restart())
+  }
+  private launchLocal(
+    ownerId: string | undefined,
+    target: typeof LOCAL_TARGET | typeof LOCAL_RECONNECT,
+    step: 'check' | 'service',
+    run: () => Promise<void>,
+  ) {
     return this.launch(async () => {
       this.local = true
       this.localOwnerId = ownerId
-      this.current = { id: randomUUID(), target: LOCAL_RECONNECT, step: 'service', status: 'running' }
+      this.current = { id: randomUUID(), target, step, status: 'running' }
       this.report({})
-      this.pending = this.restart()
-      return this.state()
+      this.pending = run()
     })
   }
-  private async launch(run: () => Promise<SshInstallState | null>) {
+  private async launch(run: () => Promise<void>) {
     if (this.beginning || this.current?.status === 'running' || this.current?.status === 'fingerprint') throw new Error('Installation already active')
     this.beginning = true
     try {
@@ -199,7 +192,6 @@ export class SshInstaller {
         this.pending = this.install()
       }
     } catch (error) { await this.fail(error) }
-    return this.state()
   }
   async accept(id: string) {
     if (this.current?.id !== id || this.current.status !== 'fingerprint' || !this.keyLine) throw new Error('No pending fingerprint')

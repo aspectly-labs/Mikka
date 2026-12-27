@@ -324,11 +324,11 @@ The discriminator is `verifiedTarget.kind`. New provider binding hashes cover th
 frozen policy decision's credential/issuer/revision/scope/full-evidence digest in
 addition to publication ID, full candidate, owner, grant, original publish fence,
 event, action, destination and expiry. They no longer require a human session.
-Historical human-bound V2 receipts remain read-compatible; no new human-only
-grant is issued. The reader checks recorded policy/model/ask proof consistency,
-exact passed publication and timing. Missing/reserved/uncertain, revoked/stopped,
-replacement candidate or substituted scope fails closed. Expiry after legitimate
-consumption does not erase history. The legacy V1 reader rejects production.
+Historical human-bound V2 receipts remain readable. No new human-only grant
+is issued. Publication verifies authorization at write time. The reader requires
+a successful publication for the owner's current candidate, an unrevoked
+approval and a task that has not been cancelled or revoked. Later approval
+expiry does not erase history.
 
 #195 keeps its own probes. It must prove deployment ID, exact SHA/environment,
 reference and actual production-domain routing. Provider READY is not user-flow
