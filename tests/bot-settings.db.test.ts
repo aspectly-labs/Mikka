@@ -50,6 +50,9 @@ test('bot settings', { skip: !dbUrl }, async t => {
       assert.equal((await access.botAccess(actor, inherited.id)).visibility, 'shared')
       assert.equal((await access.botAccess(actor, explicit.id)).visibility, 'private')
       await set({ allowPrivateNewWork: false })
+      await rejects(access.setBotVisibility(actor, inherited.id, 'private'), 'privateWorkNotAllowed')
+      assert.equal((await access.botAccess(actor, inherited.id)).visibility, 'shared')
+      assert.equal((await access.setBotVisibility(actor, explicit.id, 'private')).visibility, 'private')
       await assert.rejects(createOwnedBot(me, { ...look, name: 'Denied privacy', visibility: 'private' }))
       assert.equal((await pool.query('SELECT id FROM bots WHERE "workspaceId"=$1 AND name=$2', [ws.id, 'Denied privacy'])).rowCount, 0)
     } finally {

@@ -32,7 +32,7 @@ type FallbackReason = 'preference' | 'points' | 'quota'
 interface ChoiceState { chosen: boolean; fallback?: FallbackReason }
 export type BotModelChoice = ChoiceState & (
   /** Mikka 额度, a catalogue model (`vendor/model`). */
-  | { kind: 'hosted'; model: string }
+  | { kind: 'hosted'; model: CatalogModel }
   /** Nothing chosen and no subscription or key fills in (decision 2026-11-15-1900). */
   | { kind: 'none' }
   | { kind: 'subscription'; binding: BotSubscriptionChoice; quota?: BotModelQuota }
@@ -96,7 +96,8 @@ export async function resolveBotModelChoice(
   const offered = () => cached.hosted ?? hostedModels(pool, scope.ownerId)
   const credits = !preference.key && preference.selected ? parseCreditsOption(preference.selected) : null
   if (credits) {
-    if (!(await offered()).some(model => model.id === credits)) return { kind: 'none', chosen: true }
+    const model = (await offered()).find(entry => entry.id === credits)
+    if (!model) return { kind: 'none', chosen: true }
     if (isCloudEdition()) {
       const { hostedPointsRefusal } = await import('./points-fallback')
       if (await hostedPointsRefusal(scope.workspaceId)) {
@@ -104,7 +105,7 @@ export async function resolveBotModelChoice(
         if (next) return next
       }
     }
-    return { kind: 'hosted', model: credits, chosen: true }
+    return { kind: 'hosted', model, chosen: true }
   }
 
   const selected = preference.selected && !preference.key && !credits ? await settings.chatBinding(scope, preference.selected) : undefined
@@ -142,7 +143,7 @@ export async function resolveBotModelChoice(
   // Mikka Cloud keeps no silent default (decision 2026-11-15-1900).
   if (!isCloudEdition()) {
     const models = await offered()
-    if (models.length === 1) return { kind: 'hosted', model: models[0].id, ...state }
+    if (models.length === 1) return { kind: 'hosted', model: models[0], ...state }
   }
   return { kind: 'none', ...state }
 }

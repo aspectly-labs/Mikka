@@ -133,6 +133,8 @@ export const CONTEXT_CHARS_SQL = `
     length(regexp_replace(task, '[^[:ascii:]]', '', 'g')) AS "taskAscii",
     length(task) - length(regexp_replace(task, '[^[:ascii:]]', '', 'g')) AS "taskOther",
     brief.model,
+    latest."agentDefinition"->>'modelSource' AS "modelSource",
+    latest."agentDefinition"#>>'{apiKey,keyId}' AS "keyId",
     ${threadModelProjection}
   FROM brief LEFT JOIN agent_runs latest ON latest.id=$3 AND latest.id=ANY($1::uuid[])`
 

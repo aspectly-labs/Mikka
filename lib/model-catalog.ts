@@ -55,13 +55,10 @@ export function catalogModel(id: string, list: readonly CatalogModel[]): Catalog
   return list.find(model => model.id === id)
 }
 
-/** Gateway `/v1/models` entry → catalogue entry, or null for a model a chat cannot use (not a language model, no tools). */
-export function parseGatewayModel(raw: unknown): CatalogModel | null {
-  if (!raw || typeof raw !== 'object') return null
-  const entry = raw as Record<string, unknown>
-  const id = typeof entry.id === 'string' ? entry.id : ''
-  const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
-  if (typeof entry.owned_by !== 'string' || !entry.owned_by || !isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
+const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+
+/** Project only fields declared by this endpoint. Never join catalogues by name. */
+export function modelDetails(entry: Record<string, unknown>) {
   const perMillion = (value: unknown) => {
     if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return
     const n = Number(value) * 1e6
@@ -69,11 +66,38 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   }
   const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null
   const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read), cacheWrite = perMillion(price?.input_cache_write)
-  const reasoning = Array.isArray(entry.reasoning_options)
+  const options = Array.isArray(entry.reasoning_options)
     ? entry.reasoning_options.flatMap(option => option && typeof option === 'object' && Array.isArray((option as { values?: unknown }).values)
       ? ((option as { values: unknown[] }).values).filter((value): value is string => typeof value === 'string') : [])
     : []
-  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+  const capabilities = entry.capabilities as {
+    effort?: Record<string, { supported?: boolean } | boolean>
+    web_search?: { supported?: boolean }
+    pro?: { supported?: boolean }
+  } | undefined
+  const effort = capabilities?.effort
+  const reasoning = effort ? Object.entries(effort).flatMap(([level, value]) =>
+    effort.supported !== false && typeof value === 'object' && value?.supported === true ? [level] : []) : options
+  const label = entry.display_name ?? entry.displayName ?? (entry.id ? entry.name : undefined)
+  return {
+    name: typeof label === 'string' && label.trim() ? label.trim() : null,
+    contextWindow: tokenCount(entry.context_window ?? entry.max_input_tokens ?? entry.inputTokenLimit ?? entry.context_length),
+    pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) },
+    reasoning,
+    webSearch: capabilities?.web_search?.supported === true || (Array.isArray(entry.tags) && entry.tags.includes('web-search')),
+    pro: capabilities?.pro?.supported === true,
+  }
+}
+
+/** Gateway `/v1/models` entry → catalogue entry, or null for a model a chat cannot use (not a language model, no tools). */
+export function parseGatewayModel(raw: unknown): CatalogModel | null {
+  if (!raw || typeof raw !== 'object') return null
+  const entry = raw as Record<string, unknown>
+  const id = typeof entry.id === 'string' ? entry.id : ''
+  const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
+  if (typeof entry.owned_by !== 'string' || !entry.owned_by || !isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
+  const { contextWindow, pricing, reasoning } = modelDetails(entry)
+  const price = entry.pricing as Record<string, unknown> | undefined
   const variableContext = ['input', 'output', 'input_cache_read', 'input_cache_write'].some(field => {
     const tiers = price?.[`${field}_tiers`]
     return Array.isArray(tiers) && tiers.some(tier => tier.cost !== price?.[field])
@@ -82,9 +106,7 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   return {
     id, vendor: entry.owned_by,
     name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : cleanModelId(id),
-    contextWindow: count(entry.context_window), maxTokens: count(entry.max_tokens),
-    pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) },
-    tags, reasoning,
+    contextWindow, maxTokens: tokenCount(entry.max_tokens), pricing, tags, reasoning,
     ...(variableContext ? { variableContext } : {}),
     ...(price?.varies_by_provider === true ? { variableProvider: true } : {}),
     ...(speedModes && speedModes.length ? { speedModes } : {}),

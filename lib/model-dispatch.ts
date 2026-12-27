@@ -143,9 +143,10 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const quotaCheckPending = deferStaleQuota && states.get(plan.entry.id)?.quotaCheckPending ? { quotaCheckPending: true as const } : {}
   // A chat preference applies only to the exact route and model a task follows. Recheck the
   // actual key provider or subscription epoch before the run gets its immutable gateway grant.
+  const candidate = candidates.find(candidate => entryKey(candidate) === entryKey(plan.entry))
   let pro = false
   if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription' &&
-    PRO_MODELS.has(modelKeyOf(plan.model, plan.entry.source.kind === 'credits' ? 'mikka' : 'openai'))) {
+    (plan.entry.source.kind === 'credits' ? PRO_MODELS.has(modelKeyOf(plan.model, 'mikka')) : candidate?.capabilities?.pro)) {
     const keyId = plan.entry.source.kind === 'api_key' ? plan.entry.source.keyId : null
     const { rows } = await pool.query(`SELECT 1 FROM bot_model_choices c
       LEFT JOIN model_api_keys k ON k.id=c."apiKeyId"
@@ -179,13 +180,14 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
   const resolvedSpeedModes = plan.entry.source.kind === 'credits'
     ? (stored.defaultServiceTier !== 'standard' ? await creditsModelSpeedModes(plan.model) : [])
-    : (candidates.find(candidate => entryKey(candidate) === entryKey(plan.entry))?.speedModes ?? [])
+    : (candidate?.speedModes ?? [])
   const serviceTier = pro ? { pro: true as const } : stored.defaultServiceTier !== 'standard' && resolvedSpeedModes.includes(stored.defaultServiceTier)
     ? { serviceTier: stored.defaultServiceTier as ModelSpeedMode }
     : {}
   const bareModel = plan.model.includes('/') ? plan.model.split('/').pop()! : plan.model
   const effortModelId = /^claude-(?:fable|opus|sonnet|haiku)-\d+\.\d+$/.test(bareModel) ? bareModel.replace('.', '-') : bareModel
-  const effort = !pro && stored.defaultEffort !== 'medium' && supportedModelEfforts(effortModelId, plan.entry.harness).includes(stored.defaultEffort)
+  const efforts = plan.entry.source.kind === 'api_key' ? candidate?.capabilities?.efforts : supportedModelEfforts(effortModelId, plan.entry.harness)
+  const effort = !pro && stored.defaultEffort !== 'medium' && efforts?.includes(stored.defaultEffort)
     ? { effort: stored.defaultEffort }
     : {}
   if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key', ...effort, ...serviceTier, ...daybreak, ...quotaCheckPending }

@@ -8,9 +8,9 @@ import type { CatalogModel } from './model-catalog'
  * the configured LiteLLM catalogue. A self-hosted server offers its default
  * LiteLLM alias.
  */
-export async function creditsModels(ownerId?: string, catalogue?: readonly CatalogModel[]): Promise<CatalogModel[]> {
+export async function creditsModels(ownerId?: string): Promise<CatalogModel[]> {
   if (isCloudEdition()) {
-    const models = catalogue ?? await (await import('./model-catalog-server')).modelCatalog()
+    const models = await (await import('./model-catalog-server')).modelCatalog()
     return models.filter(model => model.pricing)
   }
   if (!(await (await import('./default-model')).defaultModelTarget(ownerId))) return []
@@ -21,4 +21,9 @@ export async function creditsModels(ownerId?: string, catalogue?: readonly Catal
 /** Whether a Mikka 额度 pick names a model this server offers. */
 export async function creditsModelOffered(model: string, ownerId?: string): Promise<boolean> {
   return (await creditsModels(ownerId)).some(item => item.id === model)
+}
+
+/** Credits use the exact offered id, including its vendor. */
+export async function creditsModelSpeedModes(model: string) {
+  return (await creditsModels()).find(entry => entry.id === model)?.speedModes ?? []
 }
