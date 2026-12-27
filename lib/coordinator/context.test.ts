@@ -2,7 +2,7 @@ import {compactionCut} from '../../tests/support/legacy-compaction'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { ModelMessage } from 'ai'
-import { chatItems, jsonbText, COMPACT_AT_TOKENS, estimateTokens, eventPrompt, forgetNotes, instructionsWithMemory, KEEP_RECENT_TOKENS, MEMORY_MAX_CHARS, promptMessages, rememberNote, type StoredMessage } from './context'
+import { chatItems, jsonbText, COMPACT_AT_TOKENS, estimateTokens, eventPrompt, forgetNotes, KEEP_RECENT_TOKENS, promptWithCachedContext, promptMessages, rememberNote, type StoredMessage } from './context'
 import { scheduleChatMessage } from '../schedules/chat-result'
 import { modelMessage, sourcedEventMessage } from './message-safety'
 
@@ -172,9 +172,11 @@ test('memory notes are added as list lines, removed by text, and capped', () => 
   const memory = rememberNote(rememberNote('', 'Prefers Codex for frontend')!, 'Repo mikka lives on the MacBook')!
   assert.equal(memory, '- Prefers Codex for frontend\n- Repo mikka lives on the MacBook')
   assert.deepEqual(forgetNotes(memory, 'codex'), { memory: '- Repo mikka lives on the MacBook', removed: 1 })
-  assert.equal(rememberNote('x'.repeat(MEMORY_MAX_CHARS), 'one more'), null)
-  assert.equal(instructionsWithMemory('base', ''), 'base')
-  assert.match(instructionsWithMemory('base', memory), /remember\n- Prefers Codex/)
+  const full = rememberNote('', 'x'.repeat(7998))
+  assert.equal(full?.length, 8000)
+  assert.equal(rememberNote(full!, 'one more'), null)
+  assert.equal(rememberNote('', 'x'.repeat(7999)), null)
+  assert.match(promptWithCachedContext('base', '', memory, '').instructions, /remember\n- Prefers Codex/)
 })
 
 test('events read as messages from Mikka', () => {

@@ -1,10 +1,22 @@
 import type { Pool, PoolClient } from 'pg'
+import { withExecutionDeadlineTransaction } from './db/execution-deadline'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
 import { runControlChanged } from './device-gateway-notify'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
 
 type Query = Pick<Pool | PoolClient, 'query'>
+
+/** A claim registers before taking a run lock. An endpoint change or deletion
+ * excludes new registrations, then locks affected runs before writing the key,
+ * matching the run → key order of local and cloud profile admission. */
+export function withKeyRunLock<T>(pool: Pool, keyId: string, mode: 'register' | 'revoke', work: (tx: PoolClient) => Promise<T>) {
+  return withExecutionDeadlineTransaction(pool, 'governanceWrite', async tx => {
+    const lock = mode === 'register' ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock'
+    await tx.query(`SELECT ${lock}(hashtextextended($1,0))`, [`model-api-key-runs:${keyId.toLowerCase()}`])
+    return work(tx)
+  })
+}
 
 /**
  * Withdrawing an API key stops the runs it was handed to, as

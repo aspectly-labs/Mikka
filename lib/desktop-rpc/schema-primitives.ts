@@ -20,7 +20,7 @@ import { MAX_TURN_REFS } from '@/lib/turn-usage-limits'
 import { MAX_TURN_REF_LENGTH } from '@/lib/usage-turn-ref'
 import { structuredMentionsSchema } from '@mikka/protocol/slash-commands'
 import { codexGoalRequestSchema } from '@mikka/protocol/run'
-import { threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
+import { THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
 import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullRequestSchema } from '@/lib/issue-metadata'
 import { ISSUE_STATUS_CODES, ISSUE_PRIORITY_CODES } from '@/lib/issue-meta'
 import { createIssueStateInput, deleteIssueStateInput, reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput } from '@/lib/issue-states'
@@ -28,7 +28,7 @@ import { taskDestinationSchema } from '@/lib/task-destination'
 import { BOT_DEFAULT_AGENTS, botRunsOnSchema } from '@/lib/bot-settings'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS } from '@/lib/model-routing'
 import { chatModelOptionsSchema } from '@/lib/model-picker-options'
-import { API_KEY_PRESETS, API_KEY_PROTOCOLS, customHeadersSchema } from '@/lib/model-api-key-providers'
+import { addApiKeyInput as apiKey, testApiKeyInput, detectProtocolInput, updateApiKeyInput } from '@/lib/model-api-key-providers'
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
@@ -110,27 +110,6 @@ const orderChange = z.discriminatedUnion('kind', [
   object({ kind: z.literal('effort'), effort: z.enum(MODEL_ROUTING_EFFORTS) }),
   object({ kind: z.literal('serviceTier'), serviceTier: z.enum(MODEL_SERVICE_TIERS) }),
 ])
-const apiKey = z.discriminatedUnion('provider', [
-  object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(8), name: text(60).trim().optional(), replaceId: uuid.optional() }),
-  object({ provider: z.literal('custom'), name: text(60).trim().min(1), baseUrl: text(500).trim().min(1), protocol: z.enum(API_KEY_PROTOCOLS), apiKey: text(512).trim().min(8), models: z.array(text(128).trim().min(1)).max(200).optional(), customHeaders: customHeadersSchema.optional(), replaceId: uuid.optional() }),
-])
-const testApiKeyInput = z.discriminatedUnion('provider', [
-  object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(1), name: text(60).trim().optional(), replaceId: uuid.optional() }),
-  object({ provider: z.literal('custom'), name: text(60).trim().optional(), baseUrl: text(500).trim().min(1), protocol: z.enum(API_KEY_PROTOCOLS), apiKey: text(512).trim().min(1), models: z.array(text(128).trim().min(1)).max(200).optional(), customHeaders: customHeadersSchema.optional(), replaceId: uuid.optional() }),
-])
-const detectProtocolInput = object({
-  baseUrl: text(500).trim().min(1),
-  apiKey: text(512).trim().min(1),
-  customHeaders: customHeadersSchema.optional(),
-})
-const updateApiKeyInput = object({
-  name: text(60).trim().nullable().optional(),
-  apiKey: text(512).trim().min(8).optional(),
-  baseUrl: text(500).trim().min(1).optional(),
-  protocol: z.enum(API_KEY_PROTOCOLS).optional(),
-  models: z.array(text(128).trim().min(1)).max(200).optional(),
-  customHeaders: customHeadersSchema.nullable().optional(),
-})
 const preferences = object({
   archiveIdleAfterDays: z.literal(archiveIdleDays).optional(),
   proactive: bool, pushDecide: bool, pushReview: bool, pushFinished: bool, pushBriefing: bool,
@@ -166,11 +145,6 @@ const createBotInput = tuple(object({
   name: text(200).trim().min(1), color: text(50).min(1).optional(), shape: text(50).min(1), model: text(1000).nullish(), repository: text(2048).nullish(), ...botSettingFields,
   visibility: z.enum(['shared', 'private']).optional(), subscribers: z.array(id).max(200).optional(),
 }), workspace)
-const findThreadReferencesInput = z.union([
-  tuple(uuid, text(120)),
-  tuple(uuid, text(120), z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']).optional()),
-  tuple(uuid, text(120), z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']).optional(), uuid.optional()),
-])
 
 export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>): z.ZodType {
   return tuple(z.array(object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) }))
@@ -201,7 +175,6 @@ export const rpcSchemaHelpers = {
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
-  findThreadReferencesInput,
   snapshotInput, candidatesSchema, settingsPatchInput, settingsResetInput,
   reviewRepositoryInput, reviewRepositoryKey, deviceConcurrencyInput,
   deletePasskeyInputSchema, renamePasskeyInputSchema, threadModelChoice,
@@ -212,7 +185,7 @@ export const rpcSchemaHelpers = {
   replaceDependencyRepositoriesInput, workspaceRepositoryPolicyInput,
   createOnlyCommand, dispatchReceiptInput, taskListPageInput, taskPresentationsInput,
   MAX_TURN_REFS, MAX_TURN_REF_LENGTH, structuredMentionsSchema, codexGoalRequestSchema,
-  threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
+  THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
   MODEL_ROUTING_EFFORTS, chatModelOptionsSchema, gatewayFeaturesSchema,

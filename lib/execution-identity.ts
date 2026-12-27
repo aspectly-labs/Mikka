@@ -1,3 +1,4 @@
+import { ActionFailureError } from './action-error'
 import type { Pool, PoolClient } from 'pg'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
@@ -32,6 +33,12 @@ export class ExecutionIdentityError extends Error {
   constructor(options?: ErrorOptions) { super('executionIdentityUnavailable', options); this.name = 'ExecutionIdentityError' }
 }
 export class ExecutionMcpAuthorityError extends ExecutionIdentityError {}
+
+export function rethrowIdentityFailure(error: unknown): never {
+  if (error instanceof ExecutionIdentityError) throw new ActionFailureError('executionAccountUnavailable', undefined, undefined, { cause: error })
+  throw error
+}
+
 const denied = (): never => { throw new ExecutionIdentityError() }
 
 /** Membership is in the workspace DB, not the application's DB. */

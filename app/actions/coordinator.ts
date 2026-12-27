@@ -27,7 +27,6 @@ import { bots } from '@/lib/db/schema'
 import { coordinatorEnabled } from '@/lib/coordinator/wake'
 import { coordinatorWelcome } from '@/lib/agent-welcome'
 import { handoffSuggestionToCoordinator } from '@/lib/suggestions/handoff'
-import { issueMutationsEnabled } from '@/lib/coordinator/issue-tools-enabled'
 import { cacheReadAction } from '@/lib/cache-read-action'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -214,50 +213,6 @@ export async function retryCoordinatorTurn(botId: string | null = null): Promise
  */
 export async function sendSuggestion(suggestionId: string): Promise<ActionResult<{ queued: true }>> {
   return runAction(async () => handoffSuggestionToCoordinator(await getUserId(), suggestionId))
-}
-
-/** Whether the new-task dialog can create a task; it explains itself when this is off. */
-export async function issueCreationAvailable(): Promise<boolean> {
-  return issueMutationsEnabled()
-}
-
-async function runEveSessionControl(botId: string | null, control: 'compact' | 'clear'): Promise<boolean> {
-  const user = await getUser()
-  const bot = await ownBot(user, botId)
-  if (!await coordinatorEnabled(user.id, bot.id)) throw new ActionFailureError('coordinatorUnavailable')
-  const { assertEveScope } = await import('@/lib/eve/scope')
-  const { eveInternalOrigin } = await import('@/lib/eve/server-client')
-  const { eveRetryHeaders } = await import('@/lib/eve/retry')
-  const { executeEveSessionControl } = await import('@/lib/eve/session-control')
-  const { Client } = await import('eve/client')
-  const scope = await assertEveScope({ ownerId: user.id, botId: bot.id, workspaceId: bot.workspaceId, surface: 'web' })
-  const base = new URL(eveInternalOrigin())
-  base.searchParams.set('botId', scope.botId)
-  const client = new Client({ baseUrl: base.toString(), headers: eveRetryHeaders(await headers()), redirect: 'manual' })
-  let session: Awaited<ReturnType<typeof client.sessions.create>>['session']
-  try {
-    ({ session } = await client.sessions.create())
-  } catch (error) {
-    if (error instanceof ActionFailureError) throw error
-    throw new ActionFailureError('coordinatorUnavailable', undefined, undefined, { cause: error })
-  }
-  return executeEveSessionControl(session, control)
-}
-
-/**
- * Real Eve `/compact` (#3333 Bug 2): calls the Eve session's `…/compact` HTTP route
- * (`ClientSession.compact()`) directly rather than sending a wrapped text message.
- */
-export async function compactBotChat(botId: string | null = null): Promise<ActionResult<{ compacted: boolean }>> {
-  return runAction(async () => ({ compacted: await runEveSessionControl(botId, 'compact') }))
-}
-
-/**
- * Real Eve `/clear` (#3333): clears the Eve session's conversation history via
- * `ClientSession.clear()`.
- */
-export async function clearBotChat(botId: string | null = null): Promise<ActionResult<{ cleared: boolean }>> {
-  return runAction(async () => ({ cleared: await runEveSessionControl(botId, 'clear') }))
 }
 
 /** Unified `/` commands for an Eve Bot / Coordinator chat (#3333). */

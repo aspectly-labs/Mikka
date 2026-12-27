@@ -40,10 +40,10 @@ test('native step imports compile workspace protocol and keep API adapters and p
       import { createRequestScope, runRequestScope } from '@/apps/api/src/context';
       import { trace } from '@opentelemetry/api';
       import { after } from '@/lib/server-runtime/server';
-      import { ACCOUNT_ROUTES, connectedAccount } from '@mikka/protocol';
+      import { DEVICE_ROUTES, deviceRegistration } from '@mikka/protocol';
       import { telemetryId } from '@mikka/protocol/trace-context';
       import pg from 'pg';
-      export { trace, pg, createElement, after, ACCOUNT_ROUTES, connectedAccount, telemetryId };
+      export { trace, pg, createElement, after, DEVICE_ROUTES, deviceRegistration, telemetryId };
       export async function check() {
         let calls = 0; const memo = cache(() => ++calls);
         return runRequestScope(createRequestScope(new Request('http://localhost/fixture', { headers: { 'x-fixture': 'adapter' } })), async () => {
@@ -64,7 +64,7 @@ test('native step imports compile workspace protocol and keep API adapters and p
         import assert from 'node:assert/strict'; import {trace} from '@opentelemetry/api'; import pg from 'pg'; import {createElement} from 'react'; import {z} from 'zod';
         const step = await import(${JSON.stringify(pathToFileURL(filename).href)});
         assert.equal(step.trace, trace); assert.equal(step.pg, pg); assert.equal(step.createElement, createElement); assert.equal(typeof step.after, 'function');
-        assert.equal(step.ACCOUNT_ROUTES.list, '/v1/me/accounts'); assert.equal(step.telemetryId('run_1512'), true); assert.ok(step.connectedAccount instanceof z.ZodObject);
+        assert.equal(step.DEVICE_ROUTES.register, '/v1/devices/register'); assert.equal(step.telemetryId('run_1512'), true); assert.ok(step.deviceRegistration instanceof z.ZodObject);
         assert.deepEqual(await step.check(), {version:${version}, value:'adapter', memo:[1,1], basePath:'/mikka'});
         console.log('native-aliases-ok');
       `)
@@ -80,10 +80,10 @@ test('the actual Workflow LocalBuilder output loads natively and answers GET/HEA
     await writeFile(join(temporary, 'package.json'), JSON.stringify({ name: 'mikka-workflow-dev-alias-fixture', type: 'module' }))
     await writeFile(join(temporary, 'fixture.ts'), `
       import { RouteResponse } from '@/lib/server-runtime/server';
-      import { ACCOUNT_ROUTES } from '@mikka/protocol';
+      import { DEVICE_ROUTES } from '@mikka/protocol';
       export async function aliasStep() {
         'use step';
-        return RouteResponse.json({route:ACCOUNT_ROUTES.list}).status;
+        return RouteResponse.json({route:DEVICE_ROUTES.register}).status;
       }
       export async function aliasWorkflow() {
         'use workflow';

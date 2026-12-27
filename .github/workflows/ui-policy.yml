@@ -1,10 +1,13 @@
 name: CI
 
-# Pull requests to main run selected source and unit checks. Merge queue candidates
-# (merge_group or authenticated Mergify batch PRs) also run database shards
-# and applicable acceptance on the combined commit.
-# Main retains each distinct postmerge run. The daily schedule has no diff, so
-# the selector selects every lane; jobs bound to another event (merge-group
+# Ordinary pull requests targeting main run the fast PR-tier gates (Source checks
+# and PR screenshot declaration) and defer heavy duplicate lanes (Core unit shards,
+# Integration, Daemon, Desktop, Analytics, Workspace governance, DB shards,
+# candidate acceptance, and Node runtime compatibility) to the merge queue.
+# Merge queue candidates (merge_group or authenticated Mergify batch PRs),
+# ready PRs targeting non-main branches, main pushes, and manual/scheduled runs
+# run the full selected suite on the combined commit.
+# The daily schedule selects every lane. Jobs bound to another event (merge-group
 # candidate and governance checks, PR screenshots, push-only cloud secret access)
 # still skip, and the schedule adds the offline browser journeys. `CI OK` is the single
 # aggregate; keep the older protected check names until branch protection
@@ -24,10 +27,14 @@ permissions:
   issues: read
 
 concurrency:
-  # Main commits need unique groups: a new pending run must not evict an older
-  # pending run (cancel-in-progress: false alone does not guarantee that).
-  group: ui-policy-${{ github.event_name }}-${{ github.ref }}${{ github.ref == 'refs/heads/main' && format('-{0}', github.run_id) || '' }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  # Mergify pushes each PR in a tested batch separately. Coalesce those first
+  # attempts by ref. Keep every other main run isolated, including release retries.
+  group: >-
+    ui-policy-${{ github.event_name }}-${{
+      (github.ref != 'refs/heads/main' ||
+       (github.event_name == 'push' && github.actor == 'mergify[bot]' && github.run_attempt == '1'))
+      && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   # Existing accounting/admission suites exercise the hosted deployment.
@@ -90,7 +97,7 @@ jobs:
   ui-policy-full:
     name: Core unit checks (${{ matrix.shard }})
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
+    if: needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))
     permissions:
       contents: read
       id-token: write
@@ -145,7 +152,7 @@ jobs:
   ui-policy-integrations:
     name: Integration unit checks
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
+    if: needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))
     # Fixed standard Linux image; host namespace/security policy stays unchanged.
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -279,7 +286,7 @@ jobs:
       issues: read
       id-token: write
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.daemon == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
+    if: needs.changes.result == 'success' && needs.changes.outputs.daemon == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))
     # Fixed standard Linux image; host namespace/security policy stays unchanged.
     runs-on: ubuntu-22.04
     timeout-minutes: 20
@@ -304,7 +311,7 @@ jobs:
           MIKKA_DAEMON_JUNIT_REPORT: ${{ github.workspace }}/.cache/mergify/daemon-unit.xml
       - name: Report daemon Vitest results to Mergify
         if: (success() || failure()) && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('.cache/mergify/daemon-unit.xml') != ''
-        uses: mergifyio/gha-mergify-ci@5625774daa1b173b8ce7786a54681ba713997df4 # v31
+        uses: Mergifyio/gha-mergify-ci@9ecacaa15f192c2ff89b105e4caeaf48f459858d # v38
         with:
           report_path: .cache/mergify/daemon-unit.xml
           test_step_outcome: ${{ steps.daemon-unit-tests.outcome }}
@@ -404,14 +411,12 @@ jobs:
     uses: ./.github/workflows/local-device-node22.yml
 
   desktop-checks:
-    # Path-routed like Orca: on a pull request the trusted selector reports
-    # `desktop` only for apps/desktop, the workspace packages it links,
-    # desktop.yml, .npmrc, the paths desktop.yml runs, the Nx closure of
-    # @mikka/desktop and lockfile or manifest changes that reach it
-    # (scripts/ci/select.mjs, desktop-inputs.mjs); merge groups and the daily run
-    # keep the broad rule (global inputs too). Main pushes rely on the merge-queue run.
+    # Ordinary PRs targeting main defer Desktop to the merge queue so each PR
+    # does not duplicate the PG17/Electron/build smoke before batch validation.
+    # Mergify batches, merge_group, non-main ready PRs and scheduled/manual runs
+    # keep full Desktop coverage; main pushes rely on the merge-queue run.
     needs: changes
-    if: needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && github.event_name != 'push' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')
+    if: needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))
     uses: ./.github/workflows/desktop.yml
     with:
       selected: true
@@ -447,15 +452,15 @@ jobs:
       - name: Require every selected CI job
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          EXPECT_CORE: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) }}
-          EXPECT_INTEGRATION: ${{ needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) }}
+          EXPECT_CORE: ${{ needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') }}
+          EXPECT_INTEGRATION: ${{ needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') }}
           EXPECT_SOURCE: ${{ needs.changes.outputs.source }}
-          EXPECT_DAEMON: ${{ needs.changes.outputs.daemon }}
+          EXPECT_DAEMON: ${{ needs.changes.outputs.daemon == 'true' && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') }}
           EXPECT_ANALYTICS: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') && needs.changes.outputs.analytics == 'true' }}
           EXPECT_GOVERNANCE: ${{ (github.event_name == 'merge_group' || needs.changes.outputs.mergify_batch == 'true' || (github.event_name == 'pull_request' && github.base_ref != 'main')) && needs.changes.outputs.db == 'true' }}
           EXPECT_CANDIDATE: ${{ (github.event_name == 'merge_group' || needs.changes.outputs.mergify_batch == 'true') }}
           EXPECT_SCREENSHOTS: ${{ github.event_name == 'pull_request' && needs.changes.outputs.mergify_batch != 'true' }}
-          EXPECT_DESKTOP: ${{ github.event_name != 'push' && needs.changes.outputs.desktop == 'true' }}
+          EXPECT_DESKTOP: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || github.base_ref != 'main' || needs.changes.outputs.mergify_batch == 'true') && needs.changes.outputs.desktop == 'true' }}
           EXPECT_RUNTIME: ${{ needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' }}
           RUNTIME: ${{ needs.runtime-compatibility-checks.result }}
           DESKTOP: ${{ needs.desktop-checks.result }}
@@ -719,15 +724,15 @@ jobs:
           CI_OK_NEEDS: ${{ toJSON(needs) }}
           CI_OK_EXPECT_CHANGES: 'true'
           CI_OK_EXPECT_CLOUD_SECRET_ACCESS: ${{ needs.changes.result == 'success' && needs.changes.outputs.docs_only != 'true' && github.event_name == 'push' && (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && github.ref != 'refs/heads/wabi/issue-116-migration-prerequisite' }}
-          CI_OK_EXPECT_UI_POLICY_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
-          CI_OK_EXPECT_UI_POLICY_INTEGRATIONS: ${{ needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
+          CI_OK_EXPECT_UI_POLICY_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.core == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}
+          CI_OK_EXPECT_UI_POLICY_INTEGRATIONS: ${{ needs.changes.result == 'success' && needs.changes.outputs.integration == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}
           CI_OK_EXPECT_SOURCE_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.source == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
-          CI_OK_EXPECT_DAEMON_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.daemon == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
+          CI_OK_EXPECT_DAEMON_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.daemon == 'true' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}
           CI_OK_EXPECT_ANALYTICS_CHECKS: ${{ github.event_name != 'push' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) && needs.changes.outputs.analytics == 'true' }}
           CI_OK_EXPECT_WORKSPACE_GOVERNANCE_CHECKS: ${{ (github.event_name == 'merge_group' || needs.changes.outputs.mergify_batch == 'true' || (github.event_name == 'pull_request' && github.base_ref != 'main' && github.event.pull_request.draft != true)) && needs.changes.result == 'success' && needs.changes.outputs.db == 'true' }}
           CI_OK_EXPECT_FRONTEND_SCREENSHOTS: ${{ github.event_name == 'pull_request' && needs.changes.outputs.mergify_batch != 'true' && needs.changes.result == 'success' }}
           CI_OK_EXPECT_CANDIDATE_CHECKS: ${{ (github.event_name == 'merge_group' || needs.changes.outputs.mergify_batch == 'true') }}
-          CI_OK_EXPECT_DESKTOP_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && github.event_name != 'push' && (github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true') }}
+          CI_OK_EXPECT_DESKTOP_CHECKS: ${{ needs.changes.result == 'success' && needs.changes.outputs.desktop == 'true' && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}
           CI_OK_EXPECT_RUNTIME_COMPATIBILITY_CHECKS: ${{ needs.changes.outputs.mergify_batch == 'true' && needs.changes.outputs.docs_only != 'true' }}
           CI_OK_EXPECT_UI_POLICY: 'true'
           CI_OK_EXPECT_BROWSER_TESTS_FULL: ${{ needs.changes.result == 'success' && needs.changes.outputs.db == 'true' && (github.event_name != 'push' || !needs.changes.outputs.reused_run) && (github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true)) }}

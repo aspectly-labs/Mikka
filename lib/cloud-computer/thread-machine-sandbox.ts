@@ -13,8 +13,7 @@ import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
 import { runtimeRequestOptions, bootstrapOfficialInstance, isOfficialE2BTemplate } from '@/lib/computer/official-runtime'
 import { threadLifecycleProvider, threadSnapshotsEnabled } from './thread-lifecycle-provider'
 import { hostedSnapshot } from './sponsored-task'
-import { portableTaskArchiveEnabled, stageE2BTaskWorkspace } from './e2b-task-workspace-archive'
-import { loadTaskWorkspaceArchive } from './task-workspace-archive-store'
+import { loadTaskWorkspaceArchive, portableTaskArchiveEnabled } from './task-workspace-archive-store'
 import { recordCancelledThreadSessionEnd } from './thread-machine-sessions'
 import { isE2bSnapshotUnusable, type ThreadMachineActionResult, type ThreadMachineRecord } from './machine-types'
 import {
@@ -180,7 +179,7 @@ export async function acquireAndRecordSandbox(
     sandbox = created.sandbox
     machine = created.machine
   }
-  const anonymousFreshMachine = fresh && !machine.environmentSnapshotId && ['claude', 'codex'].includes(cloudTemplateOrigin(machine.snapshotId)?.kind ?? '')
+  const freshOfficialMachine = fresh && !machine.environmentSnapshotId && ['claude', 'codex'].includes(cloudTemplateOrigin(machine.snapshotId)?.kind ?? '')
   st.refreshPhase = st.timings.next('record_sandbox')
   if (!await recordThreadSandbox(pool, runId, sandbox.sandboxId, leaseId, machine.operationId, Boolean(portableWorkspace))) {
     await retireUnclaimedSandbox(st, machine, sandbox.sandboxId)
@@ -208,6 +207,7 @@ export async function acquireAndRecordSandbox(
     await bootstrapOfficialInstance(sandbox, machine.snapshotId)
   }
   if (portableWorkspace) {
+    const { stageE2BTaskWorkspace } = await import('./e2b-task-workspace-archive')
     const receipt = await stageE2BTaskWorkspace(sandbox, runId, portableWorkspace, AbortSignal.timeout(120_000))
     const staged = await client.query(`UPDATE thread_machines SET lifecycle=(lifecycle-'portableWorkspaceRestorePending')||jsonb_build_object('portableWorkspaceRestore',$5::jsonb)
       WHERE "runId"=$1 AND "workerLeaseId"=$2 AND "operationId"=$3 AND "sandboxId"=$4 AND state<>'ended'`,
@@ -216,5 +216,5 @@ export async function acquireAndRecordSandbox(
   }
   if (!st.standalone && !machine.sandboxId && !repositoryTask && threadMachineTemplateKind(machine) && run.repoPath === botWorkspacePath(run.runtimeBotId))
     await initializeBotWorkspace(sandbox, run.runtimeBotId)
-  return { early: undefined, sandbox, machine, anonymousFreshMachine }
+  return { early: undefined, sandbox, machine, freshOfficialMachine }
 }

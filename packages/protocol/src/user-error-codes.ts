@@ -4,7 +4,7 @@
 // detail has a line in messages/zh-CN.json and messages/en.json under
 // `RunErrors.<code>.default` and `RunErrors.<code>.<detail>`;
 // scripts/error-cause-policy.mjs fails CI otherwise. Subscription refusal
-// codes (lib/subscription-refusal.ts) keep their own Coordinator copy.
+// codes (lib/primitives/error-input.ts) keep their own Coordinator copy.
 //
 // No imports: the CI guard loads this file directly with Node.
 export const USER_ERROR_CODES = {
@@ -125,7 +125,7 @@ export const USER_ERROR_CODES = {
   map_unavailable: ["database", "signing_key"],
   map_auth_required: [],
 
-  /** A subscription run on the bot owner's own device (subscription-local-runner.ts). */
+  /** A subscription run on the bot owner's own device (local-adapters.ts). */
   subscription_local_runtime_unavailable: [
     "assignment_invalid",
     "run_closed",
