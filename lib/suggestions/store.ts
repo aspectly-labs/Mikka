@@ -279,7 +279,7 @@ export async function writeFirstBriefing(userId: string, timeZoneName: string | 
 }
 
 /** The suggestions a briefing names, in its order, skipping any since dismissed. */
-export async function briefingHighlights(userId: string, ids: readonly string[]) {
+async function briefingHighlights(userId: string, ids: readonly string[]) {
   if (!ids.length) return []
   const rows = await db.select().from(suggestions).where(and(eq(suggestions.userId, userId), inArray(suggestions.id, [...ids]), isNull(suggestions.dismissedAt), sql`not exists (select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=${suggestions.id})`))
   return ids.flatMap(id => rows.filter(row => row.id === id))

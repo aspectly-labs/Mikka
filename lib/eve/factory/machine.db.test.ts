@@ -37,6 +37,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
 
   // Local HTTP mock for the internal Cloudflare task-machine bridge.
   let failOpen = false
+  let failCleanup = false
   let nextMeterSample: Omit<Extract<MeterSample, { provisionedMs: number }>, 'index' | 'observedAt'> = {
     provisionedMs: 120_000,
     activeVcpuMs: 30_000,
@@ -72,6 +73,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
       return reply({ state: 'running', instanceId })
     }
     if (path === '/v1/status') {
+      if (failCleanup) return reply({ error: 'cleanup_outage' }, 503)
       const state = startedOps.get(body.grant.operationId)
       if (!state) return reply({ state: 'absent' })
       return reply(state.stopped
@@ -79,6 +81,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
         : { state: 'running', instanceId: state.instanceId })
     }
     if (path === '/v1/park') {
+      if (failCleanup) return reply({ error: 'cleanup_outage' }, 503)
       parkedOperations.push(body.grant.operationId)
       const state = startedOps.get(body.grant.operationId)
       if (!state) return reply({ state: 'absent' })
@@ -86,6 +89,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
       return reply({ state: 'stopped', instanceId: state.instanceId, stoppedAt: new Date().toISOString(), outcome: 'settled' })
     }
     if (path === '/v1/compute-meter') {
+      if (failCleanup) return reply({ error: 'cleanup_outage' }, 503)
       const idx = body.index ?? 0
       meterRequests.push({ operationId: body.grant.operationId, index: idx, rollover: Boolean(body.rollover) })
       const state = startedOps.get(body.grant.operationId)
@@ -308,6 +312,18 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
     [`machine:${failedRun.runId}:${failedOpId}:0`],
   )
   assert.deepEqual(failedRow, { state: 'settled', cost: 0, outcome: 'not_started' })
+
+  // 3b) Simultaneous open + cleanup outage preserves the original CloudflareTaskProviderError (never wraps in AggregateError).
+  const { CloudflareTaskProviderError } = await import('../cloudflare-task-bridge')
+  failOpen = true
+  failCleanup = true
+  const outageRun = await seedFactoryRun({ metered: true })
+  await assert.rejects(
+    () => openEveFactoryMachine(pool, actor, outageRun.runId),
+    (error: unknown) => !(error instanceof AggregateError) && error instanceof CloudflareTaskProviderError && error.status === 503,
+  )
+  failOpen = false
+  failCleanup = false
 
   // 4) Legacy run without taskCompute still falls back to legacy prepaid chunk billing.
   const legacyRun = await seedFactoryRun({ metered: false })

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { PublicationError } from '@/lib/run-publication-result'
 
 export type ReviewCheckState = 'passed' | 'failed' | 'pending' | 'skipped'
-export type ReviewCheck = { id: number; state: ReviewCheckState; at: string }
+type ReviewCheck = { id: number; state: ReviewCheckState; at: string }
 export type ReviewChecks = { headSha: string; complete: boolean; updatedAt: string; entries: Record<string, ReviewCheck> }
 export type ReviewCheckCounts = Record<ReviewCheckState, number>
 const sha = z.string().regex(/^[a-f0-9]{40,64}$/i)

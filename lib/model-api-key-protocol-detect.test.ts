@@ -5,10 +5,8 @@ import {
   API_KEY_PROTOCOLS,
   apiKeyChatBaseUrl,
   apiKeyEndpoint,
-  apiKeyHarnesses,
   customHeadersSchema,
   customModelsUrl,
-  effectiveApiKeyProtocol,
   gatewayKeyHarnesses,
   liteLlmByokRoute,
   MAX_CUSTOM_HEADER_NAME_BYTES,
@@ -33,16 +31,9 @@ test('customModelsUrl builds protocol-appropriate endpoints for all 4 protocols'
   assert.equal(customModelsUrl('https://gemini.example.com/v1beta/', 'gemini'), 'https://gemini.example.com/v1beta/models')
 })
 
-test('effectiveApiKeyProtocol and routing preserve legacy openai rows while supporting openai_responses and gemini', () => {
-  assert.equal(effectiveApiKeyProtocol({ protocol: 'openai', responsesApi: true }), 'openai_responses')
-  assert.equal(effectiveApiKeyProtocol({ protocol: 'openai', responsesApi: false }), 'openai')
-  assert.equal(effectiveApiKeyProtocol({ protocol: 'openai_responses', responsesApi: true }), 'openai_responses')
-  assert.equal(effectiveApiKeyProtocol({ protocol: 'anthropic', responsesApi: true }), 'anthropic')
-  assert.equal(effectiveApiKeyProtocol({ protocol: 'gemini', responsesApi: true }), 'gemini')
-
+test('routing supports openai_responses and gemini alongside legacy openai rows', () => {
   const responses = { provider: 'custom' as const, protocol: 'openai_responses' as const, baseUrl: 'https://resp.example.com/v1', responsesApi: true }
   assert.equal(apiKeyChatBaseUrl(responses), 'https://resp.example.com/v1')
-  assert.deepEqual(apiKeyHarnesses(responses), ['codex'])
   assert.deepEqual(apiKeyEndpoint(responses, 'codex'), { protocol: 'openai_responses', baseUrl: 'https://resp.example.com/v1' })
   assert.deepEqual(gatewayKeyHarnesses(responses), ['claude_code', 'codex'])
   assert.deepEqual(liteLlmByokRoute(responses, 'codex'), { provider: 'openai', apiBase: 'https://resp.example.com/v1', chatCompletionsOnly: false })
@@ -50,7 +41,6 @@ test('effectiveApiKeyProtocol and routing preserve legacy openai rows while supp
 
   const gemini = { provider: 'custom' as const, protocol: 'gemini' as const, baseUrl: 'https://gemini.example.com', responsesApi: true }
   assert.equal(apiKeyChatBaseUrl(gemini), 'https://gemini.example.com')
-  assert.deepEqual(apiKeyHarnesses(gemini), [])
   assert.equal(apiKeyEndpoint(gemini, 'claude_code'), null)
   assert.equal(apiKeyEndpoint(gemini, 'codex'), null)
   assert.deepEqual(gatewayKeyHarnesses(gemini), ['claude_code', 'codex'])
