@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { assertE2eTarget } from "../tests/helpers/e2e-target.mjs";
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_EDITION = 'cloud'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
@@ -15,16 +16,13 @@ process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
  * unavailable, and the next run freezes the model the person picked.
  */
 const databaseURL = process.env.E2E_DATABASE_URL;
-if (process.env.REQUIRE_DB === "1" && !databaseURL)
-  throw new Error("Bot model menu database test URL required");
+if (databaseURL || process.env.REQUIRE_DB === "1") assertE2eTarget(databaseURL);
 
 const FUTURE = "2099-01-01T00:00:00.000Z";
 const quota = (used: number, resetsAt: string, provider = "claude") =>
   JSON.stringify({ vendor: provider === "codex" ? "codex" : "claude_code", source: "official", status: "ok", plan: provider === "codex" ? "Pro" : "Max", windows: [{ kind: "five_hour", used, resetsAt }], observedAt: new Date().toISOString() });
 
 test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailable, next run", { skip: !databaseURL }, async t => {
-  assert.ok(["127.0.0.1", "localhost"].includes(new URL(databaseURL!).hostname));
-  assert.equal(new URL(databaseURL!).pathname, "/mikka_e2e");
   const admin = new Pool({ connectionString: databaseURL });
   const schema = `bot_menu_${randomUUID().replaceAll("-", "")}`;
   await admin.query(`CREATE SCHEMA ${schema}`);

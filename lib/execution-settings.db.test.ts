@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
+import { assertE2eTarget } from "../tests/helpers/e2e-target.mjs";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { ExecutionSettings } from "./execution-settings";
 import { createRequestScope, runRequestScope } from "../apps/api/src/context";
@@ -63,16 +64,11 @@ async function beforeDeadline<T>(pending: Promise<T>, message: string): Promise<
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 const databaseURL = process.env.E2E_DATABASE_URL;
-if (process.env.REQUIRE_DB === "1" && !databaseURL)
-  throw new Error("Execution settings database test URL required");
+if (databaseURL || process.env.REQUIRE_DB === "1") assertE2eTarget(databaseURL);
 test(
   "execution settings: migration replay, CRUD, ordering, owner and workspace boundaries",
   { skip: !databaseURL },
   async t => {
-    assert.ok(
-      ["127.0.0.1", "localhost"].includes(new URL(databaseURL!).hostname),
-    );
-    assert.equal(new URL(databaseURL!).pathname, "/mikka_e2e");
     const admin = new Pool({ connectionString: databaseURL });
     const schema = `execution_${randomUUID().replaceAll("-", "")}`;
     await admin.query(`CREATE SCHEMA ${schema}`);
