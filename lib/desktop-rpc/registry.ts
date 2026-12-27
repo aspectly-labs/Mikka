@@ -22,7 +22,6 @@ import * as issuePrefix from '@/app/actions/issue-prefix'
 import * as issueStates from '@/app/actions/issue-states'
 import * as issues from '@/app/actions/issues'
 import * as linearSync from '@/app/actions/linear-sync'
-import * as linkPreview from '@/app/actions/link-preview'
 import * as listViews from '@/app/actions/list-views'
 import * as memory from '@/app/actions/memory'
 import * as modelApiKeys from '@/app/actions/model-api-keys'
@@ -101,7 +100,6 @@ const modules: Record<string, Record<string, Handler>> = {
   'issue-states': issueStates,
   issues,
   'linear-sync': linearSync,
-  'link-preview': linkPreview,
   'list-views': listViews,
   memory,
   'model-api-keys': { ...modelApiKeys, refreshApiKeyDaybreak: modelApiKeys.refreshApiKeyDaybreakAction },

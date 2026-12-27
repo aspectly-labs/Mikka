@@ -3510,20 +3510,6 @@
     "test": "lib/task-work-read.test.ts",
     "suite": "test:factory-activity"
   },
-  "lib/link-preview-batch.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Bounds how many links one batched preview request carries. A constant shared by the web and desktop clients; no installation dependency.",
-    "test": "lib/link-preview.test.ts",
-    "suite": "test:coordinator-events"
-  },
-  "app/actions/link-preview.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Fetch a public web page's Open Graph title, summary and image for a signed-in person's chat citation. Private and loopback addresses are refused, so the installation never becomes an open proxy.",
-    "test": "lib/link-preview.test.ts",
-    "suite": "test:coordinator-events"
-  },
   "lib/issue-access.ts": {
     "mode": "built-in",
     "environment": [],
@@ -3544,13 +3530,6 @@
     "behavior": "Cancels a deleted account’s Stripe subscription before its workspace row is removed, so the installation stops billing a person who no longer has an account. Needs no installation dependency when the workspace has no customer.",
     "test": "lib/account/owner-cleanup.db.test.ts",
     "suite": "test:account-db"
-  },
-  "lib/link-preview.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Fetches a link preview from a public address only. Every connection resolves the host and refuses a private answer at dial time, so the installation never reaches an internal or metadata address on a person’s behalf.",
-    "test": "lib/link-preview.test.ts",
-    "suite": "test:coordinator-events"
   },
   "apps/api/scripts/dev-preflight.mjs": {
     "mode": "built-in",

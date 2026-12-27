@@ -250,8 +250,6 @@ export const desktopActionSchemas = {
   'issues.setIssueScope': s.tuple(s.object({ id: s.uuid, revision: s.positive, scope: z.enum(['personal', 'workspace']) })),
   'linear-sync.startLinearOAuth': s.none,
   'linear-sync.disconnectLinearAccount': s.none,
-  'link-preview.getLinkPreview': s.tuple(z.url({ protocol: /^https?$/ }).max(2048)),
-  'link-preview.getLinkPreviews': s.tuple(z.array(z.url({ protocol: /^https?$/ }).max(2048)).max(200)),
   'memory.getMemory': s.none,
   'memory.setMemory': s.tuple(s.bool),
   'memory.clearMemory': s.none,

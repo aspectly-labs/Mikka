@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 329,
+  "unfrozenCount": 327,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -242,8 +242,6 @@
     "issues.syncIssueList",
     "linear-sync.disconnectLinearAccount",
     "linear-sync.startLinearOAuth",
-    "link-preview.getLinkPreview",
-    "link-preview.getLinkPreviews",
     "list-views.deleteSavedView",
     "list-views.listSavedViews",
     "list-views.saveView",
