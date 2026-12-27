@@ -191,7 +191,10 @@ before(async () => {
     syncWorkspaceTaskPrefix: async () => {},
   } })
   mock.module(file('./live/lists.ts'), { namedExports: { issueListChanged: async () => {} } })
-  mock.module(file('./live/issue-detail.ts'), { namedExports: { issueRelationsChanged: async () => {}, relationIds: () => [] } })
+  mock.module(file('./live/issue-detail.ts'), { namedExports: {
+    issueRelationsChanged: async () => {}, relationIds: () => [],
+    issueDeletionChanged: () => assert.fail('Editing a relation must not publish a deletion'),
+  } })
   ;({ updateIssueRelation } = await import('../app/actions/issue-operations'))
 })
 

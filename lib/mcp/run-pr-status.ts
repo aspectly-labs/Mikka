@@ -16,7 +16,7 @@ import { reviewCheckDetails, type ReviewCheckState } from '@/lib/github/review-c
 
 const githubPullNumber = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d*)\/?$/
 
-export interface RunPrStatusPullRequest {
+interface RunPrStatusPullRequest {
   url: string
   number: number | null
   state: 'open' | 'draft' | 'merged' | 'closed'

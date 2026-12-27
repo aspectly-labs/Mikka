@@ -22,6 +22,7 @@ test('each MCP event write wakes once, after its durable row is visible', { skip
   const { workspacePool } = await import('../workspace-db')
   const scope = createRequestDatabaseScope(target!)
   const reader = new Pool({ connectionString: target })
+  t.after(async () => (await import('../builtin-gateway/runtime')).builtinGateway()?.stop())
   t.after(async () => { await Promise.all([scope.close(), pool.end(), workspacePool.end(), reader.end()]) })
   const { coordinatorWakeTransport } = await import('../coordinator/wake-after-commit')
   t.after(() => { delete coordinatorWakeTransport.wake })

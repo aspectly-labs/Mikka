@@ -100,7 +100,7 @@ export async function readFactoryActivityDocuments(
       id: `artifact:${document.artifactId}:v${document.version}:${document.attemptId}`,
       title: maskFactoryNote(document.title).slice(0,200),
       createdAt: new Date(document.createdAt).toISOString(),
-      url: withBasePath(workspaceLink({ artifact: document.artifactId })),
+      url: withBasePath(workspaceLink({ artifact: document.artifactId }, task.workspaceId ?? undefined)),
       downloadUrl: withBasePath(`/api/artifacts/${document.artifactId}/versions/${document.version}/download`),
     }
   })

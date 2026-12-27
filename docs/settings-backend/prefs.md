@@ -10,7 +10,7 @@ Migration: `drizzle/20261029213936_settings_preferences.sql`. Every new column h
 | `user_preferences` | `personalInstructions` | `''` | The person's instructions for the Coordinator and their Bots, at most 2000 characters |
 | `user_preferences` | `dailySuggestions` | `true` | 每日建议 (the 08:00 briefing) |
 | `user_preferences` | `organizationInvitationEmails` | `true` | Send organization invitation emails to this account’s verified address when the installation enables invitation mail. Invites remain available in the recipient’s invitation list. |
-| `user_preferences` | `suggestionSources` | `{}` | `{ app: false }` for each Composio app turned off as a source; a missing app is on |
+| `user_preferences` | `suggestionSources` | `{}` | `{ app: false }` for each Composio app turned off as a source. A missing app is on |
 | `user_time_zones` | `source` | `'auto'` | `'auto'` (browser/IP decides) or `'manual'` (picked in Settings) |
 | `user_time_zones` | `detectedTimeZone` | null, backfilled from `timeZone` for existing rows | The zone the browser or IP last reported |
 
@@ -21,7 +21,6 @@ Migration: `drizzle/20261029213936_settings_preferences.sql`. Every new column h
 | `timeZoneInvalid` | 时区名称无效。 | `setTimeZone` with anything other than a canonical IANA name, `UTC` or `'auto'` |
 | `personalInstructionsTooLong` | 个人指令不能超过 2000 字。 | `updatePreferences` with personal instructions over 2000 characters (code points, after trimming) |
 | `dailySuggestionsNeedMemory` | 每日建议需要先打开记忆。 | `updatePreferences` turning on `dailySuggestions` while `memoryEnabled` is or becomes false |
-| `suggestionSourceInvalid` | 不支持该数据来源。 | `setSuggestionSource` with an app outside `gmail`, `googlecalendar`, `notion` or `slack` |
 
 `authRequired` (no session), `validationGeneric` (malformed input) and `generic` already existed.
 
@@ -39,7 +38,7 @@ dailySuggestions: boolean   // always false while memoryEnabled is false
 
 ### `updatePreferences(patch: unknown): Promise<ActionResult<Preferences>>`
 
-- **Input:** a partial patch of `proactive`, `pushDecide`, `pushReview`, `pushFinished`, `pushBriefing`, `pushWhen`, `memoryEnabled`, `sendKey`, `personalInstructions` and `dailySuggestions`. Unknown keys are refused, and `suggestionSources` has its own action. `personalInstructions` is trimmed, and saving `''` clears it.
+- **Input:** a partial patch of `proactive`, `pushDecide`, `pushReview`, `pushFinished`, `pushBriefing`, `pushWhen`, `memoryEnabled`, `sendKey`, `personalInstructions` and `dailySuggestions`. Unknown keys, including `suggestionSources`, are refused. `personalInstructions` is trimmed, and saving `''` clears it.
 - **Returns:** all preferences after the save.
 - **Errors:** `authRequired`, `validationGeneric`, `personalInstructionsTooLong`, `dailySuggestionsNeedMemory`. A malformed patch used to throw. It now returns `validationGeneric`.
 - **Side effects:**
@@ -61,40 +60,25 @@ interface TimeZoneSetting {
 - **Errors:** `authRequired`.
 - **Side effects:** none.
 
+### `reportTimeZone(timeZone: string): Promise<ActionResult<TimeZoneSetting>>`
+
+The browser and Desktop RPCs expose `preferences.getTimeZoneSetting` with no arguments, `preferences.reportTimeZone` with the detected zone, and `preferences.setTimeZone` with a manual choice or `auto`. Report the browser zone on the first authenticated session after upgrade, sign-in and zone changes. This initializes missing accounts and returns the effective setting. An invalid detection returns `timeZoneInvalid`.
+
 ### `setTimeZone(timeZone: unknown): Promise<ActionResult<TimeZoneSetting>>`
 
 - **Input:** a canonical IANA name (`Intl.supportedValuesOf('timeZone')` or `UTC`), or `'auto'`.
 - **Returns:** the setting after the change.
 - **Errors:** `authRequired`, `timeZoneInvalid`.
 - **Side effects:**
-  - A name stores `source = 'manual'`. After that, `recordTimeZone` never replaces it. The browser report (`GET /api/suggestions?tz=`) and the IP guess from the connect callbacks only update `detectedTimeZone`, and the IP guess only fills it when it is empty.
-  - `GET /api/suggestions` and the first briefing written on connect use the manual zone instead of the browser or IP zone.
+  - A name stores `source = 'manual'`. Browser reports and the IP guess from connect callbacks only update `detectedTimeZone`, and the IP guess only fills it when empty.
+  - Explicit `POST /api/suggestions` refreshes and the first briefing written on connect honor the manual zone.
   - `'auto'` switches back to `detectedTimeZone`. If nothing was ever detected, it removes the row, the same state as a person who never reported a zone: no scheduled briefing, and the lazy path still serves them.
 
-### `getAttentionToday(): Promise<ActionResult<{ notified: number; limit: number }>>`
+## Reminders and suggestion sources
 
-- **Returns:** how many `notify` spends (`attention_log.action = 'notify'`, `spends = true`) the person has in the notify budget's window, and `BUDGETS.notify.limit` (24, `lib/attention/budget.ts`). The window is the last 24 hours, the same rolling window and count `budgetState` uses. It comes from `notifiedToday` in `lib/attention/store.ts`.
-- **Errors:** `authRequired`.
-- **Side effects:** none.
+`GET /api/coordinator/attention` returns the signed-in person's handoff and notification budgets. Only spending events in the rolling 24-hour window count toward each limit.
 
-### `listSuggestionSources(): Promise<ActionResult<{ sources: SuggestionSourceView[] }>>`
-
-```ts
-interface SuggestionSourceView { app: 'gmail' | 'googlecalendar' | 'notion' | 'slack'; connected: boolean; enabled: boolean }
-```
-
-- **Returns:** every Composio app (`COMPOSIO_APP_IDS`), in that order. `connected` means the person has an active, enabled Composio account for the app (`connectedComposioApps` in `lib/suggestions/sources.ts`). Without Composio configured, every app is `connected: false`. `enabled` defaults to true.
-- **Errors:** `authRequired`. Reading Composio fails with `generic`, and the cause is logged.
-- **Side effects:** none.
-
-### `setSuggestionSource(app: unknown, enabled: unknown): Promise<ActionResult<{ app; enabled: boolean }>>`
-
-- **Errors:** `authRequired`, `suggestionSourceInvalid`, `validationGeneric` (when `enabled` is not a boolean).
-- **Side effects:**
-  - Merges `{ [app]: enabled }` into `user_preferences.suggestionSources`, so the other apps and preferences stay as they are.
-  - Notifications from an app that is off are dropped before anything is stored: `ingestNotifications` calls `keepEnabledSources` (`lib/suggestions/source-settings.ts`). That covers webhooks, reconciliation and the first read on connect, so nothing from that app reaches 建议, the daily briefing, attention handoffs or fact extraction.
-  - When Gmail is off, the first briefing on connect does not read Gmail at all.
-  - GitHub and Linear are not Composio apps and have no switch here.
+`suggestionSources` stays private to suggestion processing. Existing opt-outs for Gmail, Google Calendar, Notion and Slack still apply before scoring or storing any notification. On connect, the first briefing also skips the Gmail fetch when Gmail is disabled. GitHub and Linear use independent connections.
 
 ## `app/actions/memory.ts`
 
@@ -203,17 +187,11 @@ The person wrote these in Settings ... they never override the rules, safety pol
 
 ## Send key
 
-`lib/send-key.ts` `sendsMessage(event, sendKey)` decides when a keydown sends:
-
-- `'enter'`: Enter sends and Shift+Enter breaks the line, as before.
-- `'modEnter'`: ⌘/Ctrl+Enter sends and Enter breaks the line.
-- Nothing sends while an IME is composing.
-
-`ChatComposer` (`components/coordinator/chat-composer.tsx`) takes an optional `sendKey` prop that defaults to `'enter'`. Its callers (`coordinator-chat.tsx`, `issue-thread-panel.tsx`) still have to pass `getPreferences().sendKey`. That wiring was out of scope here.
+The server stores `enter` or `modEnter` and defaults to `enter`. The client handles key events and IME composition.
 
 ## Tests
 
-- `pnpm test:settings-prefs` (`lib/settings-preferences.test.ts`, no database): send-key rules, prompt placement and escaping, IANA validation, patch parsing and error codes.
+- `pnpm test:settings-prefs` (`lib/settings-preferences.test.ts`, no database): send-key values, prompt placement and escaping, IANA validation, patch parsing and error codes.
 - `pnpm test:settings-prefs-db` (`tests/settings-preferences.db.test.ts`): every action against a real Postgres, with only the session and Composio stubbed.
   - It checks that every action needs a session and covers the preference rules, the time zone source, 提醒 counting, 删除全部记忆, the source switches and filtering, and that the cron, lazy and first briefings skip a person with 每日建议 off.
   - It checks that `preparePrompt` for the Coordinator and for a Bot contains the instructions after saving and drops them after clearing.

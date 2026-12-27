@@ -48,7 +48,10 @@ export const eveGoalRoutes = [
     if (!target?.session || target.session.id !== args.params.sessionId) {
       return Response.json({ error: 'notFound' }, { status: 404 })
     }
-    const input = botGoalControlSchema.safeParse(await request.json().catch(() => null))
+    let raw: unknown
+    try { raw = await request.json() }
+    catch { return Response.json({ error: 'validationGeneric' }, { status: 400 }) }
+    const input = botGoalControlSchema.safeParse(raw)
     if (!input.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
     const { scope, session } = target
     const { recordEveGoalControl } = await import('./goal-store')

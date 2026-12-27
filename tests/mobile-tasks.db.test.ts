@@ -4,7 +4,7 @@ import test, { mock } from 'node:test'
 import { SpanKind, context as traceContext, trace } from '@opentelemetry/api'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { Pool } from 'pg'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedPersonalWorkspace, seedRun, seedWorkRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { measured, readMetrics } from './helpers/read-metrics'
 
 type ReadOptions = { bearer?: string | null; workspaceId?: string | null; cookie?: string; headers?: Record<string, string>; method?: string; body?: unknown }
@@ -81,9 +81,9 @@ test('mobile task endpoints with real task ACL, current workspace membership and
   }
   const issueId = await workspaceTask()
   await pool.query(`update issues set title='Full title',"shortTitle"='Short title',"shortTitleFrom"='Full title',content=$2,"createdAt"='2026-01-01T00:00:00Z' where id=$1`, [issueId, { type: 'doc', attrs: { mikka: { pullRequests: [{ url: 'https://github.com/acme/app/pull/1', state: 'open' }] } }, content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Description' }] }] }])
-  const bot = await seedBot(pool, teamWorkspace.id, owner, 'Dispatcher'), agent = await seedAgent(pool, owner)
-  const first = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId, status: 'failed' })
-  const latest = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId })
+  const bot = await seedBoundBot(pool, teamWorkspace.id, owner, { name: 'Dispatcher' }), agent = await seedAgent(pool, owner)
+  const first = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId, status: 'failed' })
+  const latest = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId })
   await pool.query(`update agent_runs set "createdAt"='2026-01-02T00:00:00Z',"threadReplacedBy"=$2,error='PRIVATE_RAW_ERROR' where id=$1`, [first, latest])
   await pool.query(`update agent_runs set "createdAt"=now(),outcome='idle',"agentDefinition"='{"harness":"codex","model":"fixture-model","modelDispatch":{"location":"cloud"}}' where id=$1`, [latest])
   const noRun = await workspaceTask()
@@ -93,10 +93,10 @@ test('mobile task endpoints with real task ACL, current workspace membership and
   const personalTask = await seedIssue(pool, owner, own.id)
   const unlinkedTask = await workspaceTask(teamWorkspace.id, false)
   const secondTask = await workspaceTask(secondWorkspace.id, false)
-  const personalBot = await seedBot(pool, own.id, owner, 'Personal dispatcher')
-  const secondBot = await seedBot(pool, secondWorkspace.id, owner, 'Second dispatcher')
-  const personalRun = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: own.id, botId: personalBot, issueId: personalTask })
-  const secondRun = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: secondWorkspace.id, botId: secondBot, issueId: secondTask })
+  const personalBot = await seedBoundBot(pool, own.id, owner, { name: 'Personal dispatcher' })
+  const secondBot = await seedBoundBot(pool, secondWorkspace.id, owner, { name: 'Second dispatcher' })
+  const personalRun = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: own.id, botId: personalBot, issueId: personalTask })
+  const secondRun = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: secondWorkspace.id, botId: secondBot, issueId: secondTask })
   await pool.query(`insert into user_schedules (id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status,next_at) values ($1,$2,$3,$4,$5,$6,$7,$7,'active','2030-01-01T10:00:00Z')`, [randomUUID(), owner, own.id, personalBot, randomUUID(), randomUUID(), { title: 'Personal daily task', timezone: 'UTC', timing: { kind: 'daily', time: '10:00', fold: 'earlier', gap: 'skip' }, task: { kind: 'issue_snapshot', issueId: personalTask }, misfire: 'skip', maxLatenessMinutes: 60 }])
   const artifactIds: string[] = []
   for (const [workspaceId, taskId, runId] of [[own.id, personalTask, personalRun], [teamWorkspace.id, issueId, latest], [secondWorkspace.id, secondTask, secondRun]]) {
@@ -206,7 +206,7 @@ test('mobile task endpoints with real task ACL, current workspace membership and
       assert.equal(response.status, 200)
       return (await response.json()).items.map((row: { id: string }) => row.id)
     }
-    const idle = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: selected, botId: bot, status: 'succeeded' })
+    const idle = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: selected, botId: bot, status: 'succeeded' })
     await pool.query(`UPDATE agent_runs SET "createdAt"=now()-interval '9 days',"updatedAt"=now()-interval '9 days' WHERE id=$1`, [idle])
     const ownDays = (await (await readPreference()).json()).archiveIdleAfterDays
     const otherDays = (await (await readPreference({ bearer: peer.token })).json()).archiveIdleAfterDays
@@ -239,13 +239,16 @@ test('mobile task endpoints with real task ACL, current workspace membership and
   })
   await t.test('the native Bot detail ranks eight of fifty conversations, distinguishes overflow and enforces the workspace and owner', async () => {
     const { GET: directory } = await import('../app/api/mobile/conversations/route')
-    const childBot = await seedBot(pool, teamWorkspace.id, owner)
-    const ids = Array.from({ length: 50 }, () => randomUUID())
-    await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","botId",status,title,"titleSource","createdAt","updatedAt","conversationPinnedAt","conversationArchivedAt")
-      SELECT id,$2,$3,$4,$5,CASE n WHEN 7 THEN 'waiting_input' WHEN 3 THEN 'running' ELSE 'succeeded' END,
-        'Bot conversation '||n,'manual',now()-n*interval '1 hour',now()-n*interval '1 hour',
-        CASE WHEN n=48 THEN now() END,CASE WHEN n=1 THEN now() END
-      FROM unnest($1::uuid[]) WITH ORDINALITY input(id,n)`, [ids, owner, teamWorkspace.id, agent, childBot])
+    const childBot = await seedBoundBot(pool, teamWorkspace.id, owner)
+    const ids: string[] = []
+    for (let n = 1; n <= 50; n++) {
+      ids.push(await seedWorkRun(pool, { userId: owner, workspaceId: teamWorkspace.id, agentId: agent, botId: childBot,
+        status: n === 7 ? 'waiting_input' : n === 3 ? 'running' : 'succeeded' }))
+    }
+    await pool.query(`UPDATE agent_runs r SET title='Bot conversation '||n,"titleSource"='manual',
+        "createdAt"=now()-n*interval '1 hour',"updatedAt"=now()-n*interval '1 hour',
+        "conversationPinnedAt"=CASE WHEN n=48 THEN now() END,"conversationArchivedAt"=CASE WHEN n=1 THEN now() END
+      FROM unnest($1::uuid[]) WITH ORDINALITY input(id,n) WHERE r.id=input.id`, [ids])
     const read = (options?: ReadOptions, id: string = childBot) => run('/api/mobile/conversations?' + new URLSearchParams({
       view: 'botChildren', workspaceId: teamWorkspace.id, botId: id,
     }), directory, { workspaceId: teamWorkspace.id, ...options })
@@ -343,7 +346,7 @@ test('mobile task endpoints with real task ACL, current workspace membership and
     }
   })
   await t.test('a thread without a task lists its own runs\' evidence for its owner only, in its own workspace', async () => {
-    const thread = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot })
+    const thread = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot })
     const capture = randomUUID(), document = randomUUID()
     await pool.query(`INSERT INTO run_captures(id,"userId","runId",kind,"contentType",source,status,title,size,"inlineContent","storageKey",sha256)
       VALUES($1,$2,$3,'image','image/png','local','ready','Preview',4,$4,$5,'0')`, [capture, owner, thread, Buffer.from('PNG!'), 'fixture/' + capture])
@@ -601,7 +604,7 @@ test('mobile task endpoints with real task ACL, current workspace membership and
 
   await t.test('all task states/reasons are projected identically by real GET routes', async () => {
     const id = await workspaceTask()
-    const runId = await seedRun(pool, { userId: owner, agentId: agent, issueId: id })
+    const runId = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, issueId: id })
     const scenarios = [
       ['todo', 'waiting_input', null, null, null, 'waiting', 'needs_input', 'pending'],
       ['todo', 'paused', null, 'human_control', null, 'waiting', 'approval', 'pending'],
@@ -1100,9 +1103,9 @@ test('mobile task endpoints with real task ACL, current workspace membership and
     const zeroThreadTask = await workspaceTask()
     const workTask = await workspaceTask()
     await pool.query(`update issues set status='doing' where id=$1`, [workTask])
-    const mainRun = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId: workTask, status: 'succeeded' })
-    const sideRun = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId: workTask, status: 'running' })
-    const subagentRun = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId: workTask, status: 'running' })
+    const mainRun = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId: workTask, status: 'succeeded' })
+    const sideRun = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId: workTask, status: 'running' })
+    const subagentRun = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: teamWorkspace.id, botId: bot, issueId: workTask, status: 'running' })
     await pool.query(`update agent_runs set "createdAt"='2026-01-03T00:00:00Z',"threadRelation"=null where id=$1`, [mainRun])
     await pool.query(`update agent_runs set "createdAt"='2026-01-04T00:00:00Z',"threadRelation"='side' where id=$1`, [sideRun])
     await pool.query(`update agent_runs set "createdAt"='2026-01-05T00:00:00Z',"threadRelation"='subagent' where id=$1`, [subagentRun])

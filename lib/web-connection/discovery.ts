@@ -1,3 +1,4 @@
+import { boundedJson } from '@mikka/protocol/bounded-json'
 import { canonicalWebServer, WEB_CONNECTION_PROTOCOL } from './policy'
 
 export type WebServer = { url: string; name: string; version: string; edition: 'cloud' | 'community'; signIn: { email: boolean; google: boolean; github: boolean } }
@@ -12,20 +13,11 @@ const field = (value: unknown, max: number) => typeof value === 'string' && valu
 const record = (value: unknown): Record<string, unknown> | null => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 
 async function json(response: Response): Promise<unknown> {
-  if (!response.headers.get('content-type')?.toLowerCase().includes('application/json') || Number(response.headers.get('content-length')) > 65_536 || !response.body) return null
-  const reader = response.body.getReader(), chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const next = await reader.read()
-    if (next.done) break
-    size += next.value.byteLength
-    if (size > 65_536) { await reader.cancel(); return null }
-    chunks.push(next.value)
+  if (!response.headers.get('content-type')?.toLowerCase().includes('application/json')) return null
+  try { return await boundedJson(response, 65_536) } catch (error) {
+    if (error instanceof RangeError || error instanceof SyntaxError || error instanceof TypeError) return null
+    throw error
   }
-  const bytes = new Uint8Array(size)
-  let offset = 0
-  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
-  try { return JSON.parse(new TextDecoder().decode(bytes)) } catch { return null }
 }
 
 /** A browser probes directly: the cloud never fetches a supplied address and

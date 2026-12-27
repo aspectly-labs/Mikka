@@ -232,7 +232,7 @@ export const criterionVerificationStatus = (criterion: RunCriterion): CriterionS
   criterion.status ?? (criterion.passed ? "passed" : "failed")
 
 /** Host-observed session exit and the final authenticated workspace upload. */
-export const runSafePoint = z.object({
+const exitedSafePoint = z.object({
   observedAt: z.iso.datetime({ offset: true }),
   session: z.literal('exited'),
   checkpoint: z.enum(['ready', 'unavailable']),
@@ -240,6 +240,16 @@ export const runSafePoint = z.object({
 }).strict().refine(value => value.checkpoint === 'ready'
   ? value.checkpointTakenAt !== undefined && Date.parse(value.observedAt) >= Date.parse(value.checkpointTakenAt)
   : value.checkpointTakenAt === undefined, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
+
+/** #4072, ADR 2026-12-06-1325. A drained preparation can release the
+ * original machine. It proves neither a process exit nor a portable upload. */
+export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, z.strictObject({
+  observedAt: z.iso.datetime({ offset: true }),
+  session: z.literal('not_started'),
+  workspace: z.enum(['absent', 'ready']),
+  checkpoint: z.literal('unavailable'),
+  checkpointTakenAt: z.never().optional(),
+})])
 
 /**
  * The handoff report sent with every run completion. The agent fills what
@@ -364,12 +374,16 @@ export const runCompletePath = (runId: string) =>
   `/v1/runs/${encodeURIComponent(runId)}/complete`
 export const RUN_COMPLETE_ROUTE = "/v1/runs/:runId/complete"
 
+function validPrelaunchStop(body: { stopReason: string; report?: { safePoint?: z.infer<typeof runSafePoint> } }) {
+  return body.report?.safePoint?.session !== 'not_started' || body.stopReason === 'cancelled'
+}
+
 /** What the daemon sends: always with a report. */
 export const runCompletion = z.object({
   stopReason: runStopReason,
   report: runReport,
   failureDetails: runFailureSchema.optional(),
-})
+}).refine(validPrelaunchStop, { path: ['report', 'safePoint'], message: 'Only cancellation can report an unstarted session' })
 export type RunCompletion = z.infer<typeof runCompletion>
 
 /**
@@ -378,6 +392,7 @@ export type RunCompletion = z.infer<typeof runCompletion>
  */
 export const runCompleteRequest = z
   .object({ stopReason: runStopReason, report: runReport.optional(), failureDetails: runFailureSchema.optional() })
+  .refine(validPrelaunchStop, { path: ['report', 'safePoint'], message: 'Only cancellation can report an unstarted session' })
   .refine((body) => body.stopReason !== "submitted" || body.report, {
     message: "A submitted run needs a report.",
     path: ["report"],

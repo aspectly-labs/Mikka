@@ -14,7 +14,7 @@ import { sql, type SQL } from 'drizzle-orm'
 import type { ActivityActor } from './activity-actor'
 
 export type AdvanceTarget = 'doing' | 'review' | 'done'
-export const STATUS_ADVANCE_ORDER = ['backlog', 'todo', 'doing', 'review', 'done'] as const
+const STATUS_ADVANCE_ORDER = ['backlog', 'todo', 'doing', 'review', 'done'] as const
 
 /** Whether moving `current` to `target` is a step forward. Pure: closed-by-hand and unknown statuses never move. */
 export function advancesTo(current: string, target: AdvanceTarget): boolean {
@@ -28,7 +28,7 @@ const PERSON_CHANGED = (issue: string, since: string) => `EXISTS (
     AND v.status IS DISTINCT FROM (SELECT p.status FROM issue_versions p WHERE p."issueId"=v."issueId" AND p.revision<v.revision ORDER BY p.revision DESC LIMIT 1))`
 
 /** $1 issue id, $2 target status, $3 when the work began (or null), $4 the actor ID and $5 the actor type recorded on the version. */
-export const ADVANCE_ISSUE_STATUS = `WITH target AS (
+const ADVANCE_ISSUE_STATUS = `WITH target AS (
   SELECT i.id FROM issues i WHERE i.id=$1
     AND array_position(ARRAY['backlog','todo','doing','review','done'], i.status) < array_position(ARRAY['backlog','todo','doing','review','done'], $2::text)
     AND ($3::timestamptz IS NULL OR NOT ${PERSON_CHANGED('i.id', '$3::timestamptz')})
