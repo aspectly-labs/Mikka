@@ -213,9 +213,6 @@ export const localDevice = z.object({
 })
 export type LocalDevice = z.infer<typeof localDevice>
 
-/** Which workspace the daemon should serve; main signs it in for that one. */
-export const deviceLinkRequest = z.object({ workspaceId: z.uuid() })
-
 /** A folder the person picked to allow-list, checked to be a git repo. */
 export const pickedRepo = z.object({
   /** The repo's top level (a subfolder pick resolves to it). */
