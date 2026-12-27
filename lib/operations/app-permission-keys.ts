@@ -20,7 +20,7 @@ export const APPROVAL_WRITE_ACTIONS: Readonly<Record<string, string>> = {
 export const LEGACY_WRITE_ACTIONS: Readonly<Record<string, string>> = { ...WRITE_TOOL_APPS, ...APPROVAL_WRITE_ACTIONS }
 
 /** Allow or deny only; there is no ask (ADR 2026-11-27-1615). */
-export type AppPermissionValue = 'allow' | 'deny'
+type AppPermissionValue = 'allow' | 'deny'
 
 /** The keys that carry one app's choice: the app itself, then every first-class write tool in it. */
 export function appPermissionKeys(app: string): string[] {
@@ -60,18 +60,4 @@ export function withAppPermission(
     else next[key] = value
   }
   return next
-}
-
-/** The setting keys one app tool call consults: its own slug, its app key and its legacy action. */
-export function appCallSettingKeys(toolSlug: string, toolkit: string): string[] {
-  return [...new Set([toolSlug, ...appPermissionKeys(toolkit)])]
-}
-
-/** One save applies the same choice to every selected app, each on all of its keys. */
-export function withAppPermissions(
-  permissions: Record<string, AppPermissionValue>,
-  apps: readonly string[],
-  value: AppPermissionValue | null,
-): Record<string, AppPermissionValue> {
-  return apps.reduce((next, app) => withAppPermission(next, app, value), permissions)
 }

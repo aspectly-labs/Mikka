@@ -4,7 +4,6 @@
  * No server imports, so the guide and its tests share the rules.
  */
 export const ONBOARDING_STEPS = ['workspace', 'local-agents', 'model', 'recommended', 'invite', 'plan'] as const
-export type OnboardingStepId = (typeof ONBOARDING_STEPS)[number]
 type OnboardingStepStatus = 'done' | 'skipped'
 export type OnboardingProgress = { step: number; status: Record<number, OnboardingStepStatus> }
 

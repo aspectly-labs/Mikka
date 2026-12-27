@@ -128,16 +128,14 @@ export async function fenceWorkspaceLive(workspaceId: string) {
     })
   })
   armDueTimerSoon('audit-retention')
-  if (liveGatewayConfig(runtimeEnv())) return drainLiveRevocations({ workspaceId })
-  return { delivered: 0, failed: 0, pending: true }
+  return drainLiveRevocations({ workspaceId })
 }
 
 /** Binding changes cannot revive old tickets, even after a later detach. */
 export async function retireWorkspaceLiveBinding(workspaceId: string, organizationId: string | null) {
   await writeTransaction(pool, tx => revokeWorkspaceLiveCapabilities(tx, workspaceId, organizationId))
   armDueTimerSoon('audit-retention')
-  if (liveGatewayConfig(runtimeEnv())) return drainLiveRevocations({ workspaceId })
-  return { delivered: 0, failed: 0, pending: true }
+  return drainLiveRevocations({ workspaceId })
 }
 
 export async function drainOrganizationLiveRevocations(organizationId: string) {
@@ -146,8 +144,7 @@ export async function drainOrganizationLiveRevocations(organizationId: string) {
   const links = await workspaceDb.select({ workspaceId: organizationWorkspaces.workspaceId }).from(organizationWorkspaces)
     .where(eq(organizationWorkspaces.organizationId, organizationId))
   for (const link of links) await fenceWorkspaceLive(link.workspaceId)
-  if (liveGatewayConfig(runtimeEnv())) return drainLiveRevocations({ organizationId })
-  return { delivered: 0, failed: 0, pending: true }
+  return drainLiveRevocations({ organizationId })
 }
 
 /** Better Auth/native SLO call this only after their Auth commit. The
@@ -184,9 +181,9 @@ export async function drainLiveRevocations(filter: RevokeFilter = {}, force = tr
   // No checkout or row lock is retained during revocation transport. The
   // capability is already revoked; duplicate controls are idempotent.
   for (let start = 0; start < rows.length; start += 4) await Promise.all(rows.slice(start, start + 4).map(async row => {
-    let acknowledged = false
-    try { acknowledged = await deliver(row.channel) } catch { /* keep the durable retry */ }
-    if (!acknowledged) { failed++; return }
+    try {
+      if (!await deliver(row.channel)) { failed++; return }
+    } catch { failed++; return } // keep the durable retry
     await pool.query('update enterprise_live_capabilities set "deliveredAt"=now() where channel=$1 and "revokedAt" is not null and "deliveredAt" is null', [row.channel])
     delivered++
   }))

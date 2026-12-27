@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { codePushBody, pushAllowed, pushBody } from './mobile-push'
+import { codePushBody, pushBody } from './mobile-push'
+import { pushAllowed } from './push-allowed'
 import { DEFAULT_PREFERENCES } from './preferences'
 
 test('defaults push decisions and finished threads (线程完成 on by default)', () => {
