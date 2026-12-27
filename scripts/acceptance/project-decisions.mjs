@@ -14,7 +14,7 @@ import {
   AcceptanceError as ProviderAcceptanceError, assertRunEvidence, assertWorkspaceIdle,
   caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, verifyCheckRuns,
 } from './model-order-cases.mjs'
-import { discoverRpcActions, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
+import { discoverRpcActions, ownedThreadId, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
 import { publicRepositoryId } from '../cloudflare-source.mjs'
 import { lastPublishedRelease, runtimeInputsDigest } from '../e2b/runtime-inputs.mjs'
 import { assertReportIdentity, downloadReleaseReport, readReleaseArtifact, TEMPLATE_KINDS } from '../e2b/runtime-report.mjs'
@@ -597,8 +597,10 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
                 + '. Continue on this same run and actual project association. Then submit one markdown Artifact named ' + marker + '.md with exact UTF-8 content '
                 + JSON.stringify(finalContent) + '. Do not create another issue/task or record through the human HTTP endpoint.'
               await pin()
+              const threadId = ownedThreadId(detail, issue.id, runId)
+              check(threadId, 'run_scope', 'failed')
               const acknowledged = await action('replyToThread', [{
-                threadId: runId, text: followup, expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: directionToken,
+                threadId, text: followup, expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId, requestId: directionToken,
               }])
               check(acknowledged.sent === true && acknowledged.continued === false
                 && !acknowledged.blocked && acknowledged.runId === runId, 'steer_not_queued')
@@ -658,9 +660,11 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
             await action('stopCoordinatorTurn', [bot.id])
             const page = await action('listConversations', [{ botId: bot.id, archived: 'any' }])
             check(Array.isArray(page.items) && page.items.length <= 100 && page.cursor === null, 'cleanup_incomplete', 'failed')
+            const directory = new Map()
             for (const thread of page.items) {
               if (thread.kind === 'chat') continue
-              check(thread.kind === 'run' && thread.botId === bot.id && uuid(thread.id), 'run_scope', 'failed')
+              check(thread.kind === 'run' && thread.botId === bot.id && uuid(thread.id) && uuid(thread.threadId), 'run_scope', 'failed')
+              directory.set(thread.id, thread.threadId)
               runIds.add(thread.id)
             }
             for (const id of runIds) {
@@ -699,7 +703,11 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
                 && found.run.executionIdentity?.requester === ownerId && found.run.executionIdentity?.workspaceId === workspaceId,
               'run_scope', 'failed')
               if (terminalRuns.has(found.run.status)) continue
-              const stopped = await action('stopThread', [{ threadId: id, expectedLatestRunId: id }])
+              const detail = await action('getIssueThread', [found.run.issueId, id])
+              const threadId = ownedThreadId(detail, found.run.issueId, id)
+              check(threadId && (!directory.has(detail.thread.rootRunId) || directory.get(detail.thread.rootRunId) === threadId),
+                'run_scope', 'failed')
+              const stopped = await action('stopThread', [{ threadId, expectedLatestRunId: id }])
               check(Array.isArray(stopped.stoppedRunIds), 'cleanup_incomplete', 'failed')
             }
             const chat = await readChatState(action, bot.id)

@@ -22,6 +22,7 @@ import { liveInvalidation, liveReadiness } from '@mikka/protocol/live'
 import en from '../../messages/en.json' with { type: 'json' }
 import zh from '../../messages/zh-CN.json' with { type: 'json' }
 import { responseCookieJar } from './response-cookie-jar.mjs'
+import { ownedThreadId } from './rpc-actions.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 
 export const ORIGIN = 'https://app.aspectlylabs.com'
@@ -700,7 +701,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       for (const runId of runIds) {
         const found = await read('/api/runs/' + runId + '/evidence', { cleanup: true })
         const run = ownRun(found, runId)
-        if (cleanup) proofs.set(runId, { ...(proofs.get(runId) ?? { runId }), status: run.status })
+        if (cleanup) proofs.set(runId, { ...(proofs.get(runId) ?? { runId }), status: run.status, issueId: run.issueId })
         else proofs.set(runId, runProof(found, { item, ownerId, workspaceId, botId, issueId: [...issueIds][0], profileId: fixture.profileId }))
       }
       result.workflowRunIds = [...workflowIds]
@@ -734,7 +735,10 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
               eventId: fixture.profileId, action: 'cancel', reason: 'Issue #1512 bounded acceptance completed; retain evidence.' }, cleanup: true })
           }
           for (const proof of proofs.values()) if (!nativeTerminal.has(proof.status)) {
-            const stopped = await rpc('agents.stopThread', [{ threadId: proof.runId, expectedLatestRunId: proof.runId }], { cleanup: true })
+            const detail = await rpc('agents.getIssueThread', [proof.issueId, proof.runId], { cleanup: true })
+            const threadId = ownedThreadId(detail, proof.issueId, proof.runId)
+            check(threadId, 'run_scope')
+            const stopped = await rpc('agents.stopThread', [{ threadId, expectedLatestRunId: proof.runId }], { cleanup: true })
             check(Array.isArray(stopped.stoppedRunIds), 'cleanup_incomplete')
           }
           const deadline = now() + 60_000

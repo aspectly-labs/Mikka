@@ -525,16 +525,19 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         const bot = bots.find(bot => bot.id === value.botId)
         assert.equal(value.archived, 'any')
         const visible = bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key')
-        return rpc({ items: visible ? [{ kind: 'run', botId: bot.id, id: bot.runId }] : [], cursor: null })
+        return rpc({ items: visible ? [{ kind: 'run', botId: bot.id, id: bot.runId, threadId: bot.threadId, issueId: bot.issueId }] : [], cursor: null })
       }
       if (name === 'getIssueThread') {
         const bot = botForRun(args[1])
         sequence.push('working:' + bot.item.id)
         const working = !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped
-        return rpc({ thread: { rootRunId: args[1], latestRunId: args[1], status: working ? 'running' : 'succeeded', modelFallback: [] }, chunks: [] })
+        assert.equal(args[0], bot.issueId)
+        return rpc({ thread: { issueId: bot.issueId, threadId: bot.threadId, ownedByCurrentUser: true,
+          rootRunId: bot.runId, latestRunId: args[1], status: working ? 'running' : 'succeeded', modelFallback: [] }, chunks: [] })
       }
       if (name === 'replyToThread') {
-        const bot = botForRun(value.threadId)
+        const bot = bots.find(row => row.threadId === value.threadId)
+        assert.ok(bot, 'steer a persisted thread, never a run ID')
         assert.ok(sequence.includes('working:' + bot.item.id), 'steering requires a prior working observation')
         assert.equal(value.expectedOwnerId, OWNER)
         assert.equal(value.expectedWorkspaceId, WS)
@@ -545,9 +548,11 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         return rpc({ sent: true, continued: false, runId: bot.runId })
       }
       if (name === 'stopThread') {
-        assert.equal(value.threadId, value.expectedLatestRunId)
-        botForRun(value.threadId).stopped = true
-        return rpc({ stoppedRunIds: [value.threadId] })
+        const bot = botForRun(value.expectedLatestRunId)
+        assert.equal(value.threadId, bot.threadId)
+        assert.notEqual(value.threadId, value.expectedLatestRunId)
+        bot.stopped = true
+        return rpc({ stoppedRunIds: [value.expectedLatestRunId] })
       }
       if (name === 'changeModelOrder') {
         if (value.kind === 'remove') entries = entries.filter(entry => entry.id !== value.id)
@@ -567,7 +572,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
     if (path === '/api/bots' && method === 'POST') {
       const item = CASES.find(item => body.name.endsWith(item.id)), issue = issues.at(-1), project = projects.at(-1)
       const bot = { ...body, id: ids(), ownerId: OWNER, workspaceId: WS, item, issueId: issue.id, projectId: project.id,
-        taskId: ids(), runId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
+        taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
         chooseId: ids(), redirectId: ids(), sourceRef: ids(), botDecisionId: ids() }
       bots.push(bot); return Response.json(bot)
     }
@@ -759,6 +764,8 @@ test('an ended thread cannot pass as mid-run steering and does not stop the othe
     ...f, newId: () => DIRECTION })
   assert.equal(report.cases[1].code, 'mid_run_window_missed')
   assert.equal(report.cases[1].status, 'blocked')
+  assert.equal(f.bots.find(bot => bot.item.id === 'official_claude').stopped, true)
+  assert.equal(report.cases[1].cleanup.orderRestored, true)
   assert.ok(!f.sequence.includes('steered:official_claude'))
   assert.equal(report.cases[2].status, 'pass')
 })

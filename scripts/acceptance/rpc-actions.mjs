@@ -98,6 +98,17 @@ export function rpcResult(data) {
   try { return { result: decode(data.result) } } catch { return { failure: 'response_invalid' } }
 }
 
+const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+
+/** Thread commands address the persisted Thread. A run identifies only the
+ * observed attempt, and the owner may already have started another one. */
+export function ownedThreadId(detail, issueId, observedRunId) {
+  const thread = detail?.thread
+  return thread?.ownedByCurrentUser === true && uuid(thread.threadId)
+    && (issueId === null || uuid(issueId)) && thread.issueId === issueId
+    && uuid(observedRunId) && thread.latestRunId === observedRunId ? thread.threadId : null
+}
+
 /** Use the same authenticated action envelope as the browser. The account
  * owns cookies, origin checking and timeouts. Never report a response body. */
 export async function accountRpc(account, action, args, signal) {

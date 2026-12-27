@@ -83,6 +83,9 @@ test('an open thread\'s later reads leave its prompt and report in the database 
 
     await t.test('a persisted Thread link opens the same history with or without a Task hint', async () => {
       const { listThreadPulls, setThreadPullMergeWhenReady, syncThreadPullMerges } = await import('../app/actions/agents')
+      const { ownedThreadId } = await import('../scripts/acceptance/rpc-actions.mjs')
+      assert.equal(ownedThreadId(first.value, issue, run), threadId)
+      assert.equal(ownedThreadId(first.value, issue, randomUUID()), null)
       assert.deepEqual(await as(() => findThreadIssue(threadId)), { issueId: issue, threadId })
       await assert.rejects(as(() => stopThread({ threadId, expectedLatestRunId: randomUUID() })), { code: 'threadReplaced' })
       await assert.rejects(as(() => stopThread({ threadId: run, expectedLatestRunId: run })), { code: 'runNotFound' })

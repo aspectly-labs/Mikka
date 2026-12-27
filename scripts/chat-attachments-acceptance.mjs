@@ -1,4 +1,4 @@
-import { accountRpc } from './acceptance/rpc-actions.mjs'
+import { accountRpc, ownedThreadId } from './acceptance/rpc-actions.mjs'
 import { submitEveMessage } from './acceptance/eve-session.mjs'
 // API acceptance of private chat files against an attested, runner-owned local build.
 // Uses the normal account lease and auth routes; no browser interaction tests.
@@ -219,9 +219,9 @@ try {
     201,
   )
   checks.push('real group attachment-only send')
-  const { seedAgent, seedRun } = await import('../tests/support/workspace-admin-db.ts')
+  const { seedAgent, seedWorkRun } = await import('../tests/support/workspace-admin-db.ts')
   const agentId = await seedAgent(database, owner.userId)
-  const runId = await seedRun(database, { userId: owner.userId, agentId, botId: bot.id, status: 'running' })
+  const runId = await seedWorkRun(database, { workspaceId: bot.workspaceId, userId: owner.userId, agentId, botId: bot.id, status: 'running' })
   const threadUpload = await (
     await assertStatus(
       await owner.request(
@@ -247,8 +247,11 @@ try {
       200,
     )
   ).json()
+  const detail = await accountRpc(owner, 'agents.getIssueThread', [null, runId])
+  const threadId = ownedThreadId(detail, null, runId)
+  assert.ok(threadId, 'Expected an owned thread for this standalone run')
   const reply = await accountRpc(owner, 'agents.replyToThread', [{
-    threadId: runId, expectedOwnerId: owner.userId, expectedWorkspaceId: bot.workspaceId,
+    threadId, expectedOwnerId: owner.userId, expectedWorkspaceId: bot.workspaceId,
     text: `[mikka-file:${threadFile.id}:${encodeURIComponent(threadFile.name)}]`, requestId: randomUUID(),
   }])
   assert.equal(reply.sent, true)

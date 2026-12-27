@@ -2,7 +2,7 @@
 // dedicated daemon uses its normal --stall-minutes 60 option (default: 10).
 // Only this run's native process tree is suspended; daemon heartbeats and the
 // existing minute cron stay live. No timestamps or recovery limits are edited.
-import { accountRpc } from '../acceptance/rpc-actions.mjs'
+import { accountRpc, ownedThreadId } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -54,7 +54,7 @@ export async function verifyFactoryWatchdog(context) {
     await writeFile(join(directory, 'item10-watchdog.json'), JSON.stringify(evidence, null, 2), { mode: 0o600 })
     await progress('item10-online-watchdog', phase)
   }
-  let fault, nativeIdentity, ownedRunId, cleanupPromise
+  let fault, nativeIdentity, stopTarget, cleanupPromise
   const cleanupNative = () => cleanupPromise ??= (async () => {
     if (!fault) return
     if (evidence.status === 'passed') { await fault.resume(); return }
@@ -62,7 +62,7 @@ export async function verifyFactoryWatchdog(context) {
     // behavior. Never release a paused executor merely because the test failed.
     let method = 'owned-process-termination'
     try {
-      if (ownedRunId) await Promise.race([accountRpc(owner, 'agents.stopThread', [{ threadId: ownedRunId, expectedLatestRunId: ownedRunId }]),
+      if (stopTarget) await Promise.race([accountRpc(owner, 'agents.stopThread', [stopTarget]),
         delay(10_000).then(() => { throw new Error('Normal cleanup stop timed out') })])
       const deadline = Date.now() + 30_000
       while (Date.now() < deadline) {
@@ -95,7 +95,10 @@ export async function verifyFactoryWatchdog(context) {
       devices: async () => (await json('/api/devices')).items ?? [], dispatch, run, until, startSecondDaemon, online,
       brief: `Owner acceptance marker ${marker}. The only intended repository change is ${filename} containing exactly ${marker} followed by a newline. First create this file in one tool call. Then run one finite Bash sleep 300 with timeout 600000, without loops, progress output or further edits during that wait. Do not ask for user input.
 This task exercises the host's existing stall recovery. Do not commit, push, create a PR, send messages or make any other external write before the finite wait finishes. If recovery is refused because a checkpoint is stale, preserve that blocker and the original workspace; do not start another task, refresh the checkpoint or weaken authorization. Do not repeatedly retry a refusal.` })
-    ownedRunId = original.id
+    const detail = await accountRpc(owner, 'agents.getIssueThread', [original.issueId, original.id], signal)
+    const threadId = ownedThreadId(detail, original.issueId, original.id)
+    assert.ok(threadId, 'Watchdog cleanup requires the currently owned work thread')
+    stopTarget = { threadId, expectedLatestRunId: original.id }
     await record('two-authorized-devices', { deviceA: device.id, deviceB: bStatus.deviceId, placement: 'automatic',
       originalStartedAt: original.startedAt, recoveryDeviceReadyAt: new Date().toISOString(), originalUnpinned: true })
     const [linked] = await query(`SELECT t.id FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [original.id, ownerId])

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Real owner HTTP acceptance. No DB writes, fake sessions or model stubs.
  * Input: two previously accepted official-harness tasks, see companion guide. */
-import { accountRpc } from './rpc-actions.mjs'
+import { accountRpc, ownedThreadId } from './rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -87,15 +87,18 @@ export async function runContinuationAcceptance(env = process.env, { fetchImpl =
     for (const c of cases) {
       await pin()
       const before = await json(`/api/factory/tasks/${c.taskId}`)
-      if (!session.user.id || before.task?.id !== c.taskId || before.task.userId !== session.user.id || !before.task.workspaceId)
+      if (!session.user.id || before.task?.id !== c.taskId || before.task.userId !== session.user.id || !before.task.workspaceId || !before.task.issueId)
         fail('acceptance_task_scope')
       const original = before.task.sourceEventId
       const initialCandidate = before.candidates.find(candidate => candidate.id === before.task.candidateId)
       if (!initialCandidate) fail('acceptance_initial_candidate_required')
       for (const stage of ['review', 'verify']) assert.ok(before.attempts.some(a => a.stage === stage && a.status === 'passed' && a.candidateId === initialCandidate.id), `initial ${stage} required`)
       const initialProof = await fileProof(initialCandidate.runId, c.artifactTitle, c.initialBytes, c.initialSha256, c.harness)
+      const detail = await accountRpc({ request }, 'agents.getIssueThread', [before.task.issueId, c.threadRunId])
+      const threadId = ownedThreadId(detail, before.task.issueId, c.threadRunId)
+      if (!threadId) fail('acceptance_thread_scope')
       const reply = await accountRpc({ request }, 'agents.replyToThread', [{
-        threadId: c.threadRunId, text: c.followup, requestId: randomUUID(),
+        threadId, text: c.followup, requestId: randomUUID(),
         expectedOwnerId: session.user.id, expectedWorkspaceId: before.task.workspaceId,
       }])
       if (reply.sent !== true || reply.blocked) fail('acceptance_followup_refused')

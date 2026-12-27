@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { runContinuationAcceptance } from './factory-continuation.mjs'
+import { ownedThreadId } from './rpc-actions.mjs'
 
 const env = { MIKKA_TEST_ACCOUNT_EMAIL: 'alexjiang20232024@gmail.com', MIKKA_TEST_ACCOUNT_PASSWORD: 'synthetic-test-credential',
   MIKKA_EXPECTED_DEPLOYMENT_SHA: 'a'.repeat(40), MIKKA_EXPECTED_BUILD: 'a'.repeat(40), MIKKA_CONTINUATION_CASES_FILE: '/must-not-read-before-preflight' }
@@ -62,13 +63,24 @@ test('a wrong authenticated identity signs out only the transient session and ne
   assert.equal(calls.length, 4)
 })
 
-test('continuation binds the verified owner and task workspace to one RPC after checking the artifact', async t => {
+test('thread writes reject replaced runs, foreign or missing bindings and the wrong Task', () => {
+  const issueId = randomUUID(), runId = randomUUID(), threadId = randomUUID()
+  const thread = { issueId, latestRunId: runId, threadId, ownedByCurrentUser: true }
+  assert.equal(ownedThreadId({ thread }, issueId, runId), threadId)
+  assert.equal(ownedThreadId({ thread: { ...thread, issueId: null } }, null, runId), threadId)
+  for (const mismatch of [{ latestRunId: randomUUID() }, { ownedByCurrentUser: false },
+    { issueId: randomUUID() }, { issueId: null }, { threadId: undefined }])
+    assert.equal(ownedThreadId({ thread: { ...thread, ...mismatch } }, issueId, runId), null)
+})
+
+test('continuation binds the verified owner and task workspace to the persistent Thread after checking the artifact', async t => {
   const configured = await prepared(t)
   const cases = JSON.parse(await readFile(configured.MIKKA_CONTINUATION_CASES_FILE, 'utf8'))
   const first = cases[0], bytes = Buffer.alloc(first.initialBytes)
   first.initialSha256 = createHash('sha256').update(bytes).digest('hex')
   await writeFile(configured.MIKKA_CONTINUATION_CASES_FILE, JSON.stringify(cases))
   const userId = randomUUID(), workspaceId = randomUUID(), candidateId = randomUUID(), runId = randomUUID()
+  const issueId = randomUUID(), threadId = randomUUID()
   for (const scope of [{ userId }, { userId: randomUUID(), workspaceId }, { userId, workspaceId }]) {
     const bound = scope.userId === userId && scope.workspaceId === workspaceId
     const calls = []
@@ -80,7 +92,7 @@ test('continuation binds the verified owner and task workspace to one RPC after 
       if (path === '/auth/get-session') return Response.json({ user: { id: userId, email: configured.MIKKA_TEST_ACCOUNT_EMAIL } })
       if (path === '/auth/sign-out') return Response.json({})
       if (path === `/factory/tasks/${first.taskId}`) return Response.json({
-        task: { id: first.taskId, candidateId, ...scope }, candidates: [{ id: candidateId, runId }],
+        task: { id: first.taskId, issueId, candidateId, ...scope }, candidates: [{ id: candidateId, runId }],
         attempts: ['review', 'verify'].map(stage => ({ stage, status: 'passed', candidateId })),
       })
       if (path === `/runs/${runId}/evidence`) return Response.json({
@@ -91,14 +103,21 @@ test('continuation binds the verified owner and task workspace to one RPC after 
       assert.equal(path, '/rpc')
       assert.equal(init.headers.cookie, 'fixture=session')
       assert.equal(init.headers['x-mikka-rpc'], '1')
-      const { action, args: [{ requestId, ...target }] } = JSON.parse(init.body)
+      const { action, args, version } = JSON.parse(init.body)
+      if (action === 'agents.getIssueThread') {
+        assert.deepEqual(args, [issueId, first.threadRunId])
+        return Response.json({ ok: true, version, result: { thread: {
+          issueId, threadId, ownedByCurrentUser: true, latestRunId: first.threadRunId,
+        } } })
+      }
+      const [{ requestId, ...target }] = args
       assert.equal(action, 'agents.replyToThread')
       assert.match(requestId, /^[0-9a-f-]{36}$/)
-      assert.deepEqual(target, { threadId: first.threadRunId, text: first.followup, expectedOwnerId: userId, expectedWorkspaceId: workspaceId })
+      assert.deepEqual(target, { threadId, text: first.followup, expectedOwnerId: userId, expectedWorkspaceId: workspaceId })
       return new Response(null, { status: 403 })
     } }), bound ? /RPC agents[.]replyToThread: HTTP 403/ : /acceptance_task_scope/)
     assert.equal(calls.at(-1), '/auth/sign-out')
-    assert.equal(calls.filter(path => path === '/rpc').length, bound ? 1 : 0)
+    assert.equal(calls.filter(path => path === '/rpc').length, bound ? 2 : 0)
     assert.equal(calls.includes('/artifacts/fixture'), bound)
   }
 })
