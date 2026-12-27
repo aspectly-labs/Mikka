@@ -8,7 +8,7 @@ import {
   factoryCheckIndependent,
   FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION,
 } from "./check-independence";
-import { fixture } from "./test-support/check-ancestry-fixture";
+import { fixture } from "../../tests/support/check-ancestry-fixture";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 // Only the already-authorized Actions ephemeral service. No application/cloud

@@ -56,6 +56,9 @@ test('requires cookie sessions and rejects run/device bearer credentials before 
 test('requires the same origin and strict bounded input before authorization or writes', async () => {
   assert.equal((await patch('pnpm check', { origin: 'https://evil.example' })).status, 403)
   assert.equal((await patch('pnpm check', { origin: '' })).status, 403)
+  const omittedOrigin = new Request(`${origin}/api/integrations/github/repositories/verification`, { method: 'PATCH', headers: { cookie: 'session=synthetic', 'content-type': 'application/json' }, body: '{}' })
+  assert.equal((await route.PATCH(omittedOrigin)).status, 403)
+  assert.equal((await route.PATCH(request('PATCH', {}, { authorization: `Bearer mkp_${'a'.repeat(43)}` }))).status, 401)
   for (const body of [null, {}, { repository: 'acme/repo', verifyCommand: 3 }, { repository: 'acme/repo', verifyCommand: 'x'.repeat(2001) }, { repository: 'acme/repo', verifyCommand: 'ok', userId: 'peer' }, { repository: 'https://github.com/acme/repo', verifyCommand: 'ok' }]) {
     assert.equal((await route.PATCH(request('PATCH', body))).status, 400)
   }
