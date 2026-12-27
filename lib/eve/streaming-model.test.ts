@@ -57,3 +57,38 @@ test('reasoning signatures survive metadata appended at the end of the block', a
   ])).doGenerate({ prompt: [] })
   assert.deepEqual(result.content[0].providerMetadata, { anthropic: { signature: 'fixture-signature', anotherField: true } })
 })
+
+test('pre-aborted signal throws before awaiting first chunk and cancel rejections never mask stream errors', async () => {
+  let reads = 0
+  const hangingModel: Model = {
+    specificationVersion: 'v4', provider: 'mikka.subscription', modelId: 'fixture-hanging', supportedUrls: {},
+    doGenerate: async () => { throw new Error('subscription_stream_required') },
+    doStream: async () => ({
+      stream: new ReadableStream<Part>({
+        pull() { reads++; return new Promise(() => {}) },
+        cancel() { return Promise.reject(new Error('cancel_failed')) },
+      }, { highWaterMark: 0 }),
+    }),
+  }
+  const abort = new AbortController(); abort.abort()
+  await assert.rejects(
+    Promise.resolve(streamingModel(hangingModel).doGenerate({ prompt: [], abortSignal: abort.signal })),
+    { name: 'AbortError' },
+  )
+  assert.equal(reads, 0, 'pre-aborted signal must not wait for the first chunk')
+
+  const failingCancelModel: Model = {
+    specificationVersion: 'v4', provider: 'mikka.subscription', modelId: 'fixture-failing-cancel', supportedUrls: {},
+    doGenerate: async () => { throw new Error('subscription_stream_required') },
+    doStream: async () => ({
+      stream: new ReadableStream<Part>({
+        start(controller) { controller.enqueue({ type: 'error', error: new Error('provider-refusal') } as Part) },
+        cancel() { return Promise.reject(new Error('cancel_mask_attempt')) },
+      }),
+    }),
+  }
+  await assert.rejects(
+    Promise.resolve(streamingModel(failingCancelModel).doGenerate({ prompt: [] })),
+    /subscription_generation_failed/,
+  )
+})

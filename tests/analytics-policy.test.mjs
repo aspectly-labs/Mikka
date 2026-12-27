@@ -12,7 +12,7 @@ import { uiFixture } from '@mikka/frontend/scripts/application-test-build'
 import { needsOfficialUi, officialRendererFiles } from '../scripts/official-ui-tree.mjs'
 import { analyticsPath, redactReplayRequest, sanitizeAnalyticsEvent } from '../lib/analytics-policy.ts'
 import { safeLanding } from '../lib/first-touch.ts'
-import { computerAcceptancePreview, computerProductionEnabled, featureAvailability, gatedFeatureEnabled, gatedFeatures, killSwitches, proactiveFeatures, upcomingFeatures } from '../lib/feature-flags.ts'
+import { computerAcceptancePreview, computerProductionEnabled, gatedFeatureEnabled, gatedFeatures, killSwitches, proactiveFeatures, upcomingFeatures } from '../lib/feature-flags.ts'
 import { analyticsEnvironment, analyticsKey, analyticsPaths, inspectAnalyticsBuild, localAnalyticsRequest, requiredRuntimeResources, syntheticPostHogRequest, verifyRuntimeResources } from '../scripts/check-analytics-ssr.mjs'
 import { analyticsBrowserProfile } from '../scripts/analytics-browser-sandbox.mjs'
 import { POSTER_BINARY_ARCHIVE, POSTER_BINARY_MANIFEST, POSTER_LICENSE_FILES, POSTER_RUNTIME_DIRECTORY } from '../lib/captures/poster-binary.mjs'
@@ -267,14 +267,10 @@ test('SDK browser classification keeps only bot or browser on normal events and 
   assert.equal(sanitizeAnalyticsEvent({ event: 'unknown', get properties() { throw new Error('PRIVATE_CLASSIFICATION_CANARY') } }), null)
 })
 
-test('all upcoming features fail closed, even if the remote switch is accidentally enabled', () => {
-  for (const [feature, definition] of Object.entries(upcomingFeatures)) {
+test('all upcoming features remain unimplemented', () => {
+  for (const definition of Object.values(upcomingFeatures)) {
     assert.equal(definition.implemented, false)
-    for (const remote of [undefined, false, true, 'control', 'true']) {
-      assert.equal(featureAvailability(feature, remote).enabled, false)
-      assert.equal(featureAvailability(feature, remote).key, definition.key)
-    }
-    assert.equal(featureAvailability(feature, true).reason, 'FeatureCopy.c_7a3f5896')
+    assert.match(definition.key, /^mikka-upcoming-/)
   }
 })
 

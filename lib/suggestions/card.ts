@@ -26,7 +26,7 @@ export const CARD_SOURCES = ['gmail', 'slack', 'notion', 'github', 'linear'] as 
 export const CARD_ACTIONS = ['reply', 'review', 'handle', 'read'] as const satisfies readonly SuggestionAction[]
 
 /** How each app is written when a sentence mentions it. */
-export const SOURCE_NAMES: Record<SuggestionSource, string> = { gmail: 'Gmail', slack: 'Slack', notion: 'Notion', github: 'GitHub', linear: 'Linear' }
+const SOURCE_NAMES: Record<SuggestionSource, string> = { gmail: 'Gmail', slack: 'Slack', notion: 'Notion', github: 'GitHub', linear: 'Linear' }
 
 /** How many characters each quoted value keeps. */
 export const CARD_LIMITS = { title: 200, actionTitle: 200, actor: 100, url: 500 } as const
