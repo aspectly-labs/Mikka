@@ -16,7 +16,6 @@ import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import {
   defaultOrderByAgent,
   entryKey,
-  latestDefaultCandidates,
   sourceId as entrySourceId,
   type OrderCandidate,
   type OrderEntry,
@@ -84,17 +83,18 @@ export async function orderCandidates(
   const settings = new ExecutionSettings(query as Pool)
   const rows = cached.rows ?? await settings.modelCandidates(scope, query)
   // A subscription serves its owner only (decision 2026-11-17): no teammate's account is a candidate.
-  // Each account's models in the order the account listed them (its catalogue): the default takes the first Codex model.
-  const connectionIds = [...new Set(rows.map(row => String(row.connectionId)))]
+  // Binding timestamps can interleave accounts. Keep account order and rank each account's models together.
+  const accounts = Map.groupBy(rows, row => String(row.connectionId))
+  const connectionIds = [...accounts.keys()]
   const catalogRows = connectionIds.length ? (await query.query<{ id: string; models: unknown }>(
     `SELECT id::text AS id,"modelCatalog"->'models' AS models FROM byos_connections WHERE id::text = ANY($1) AND "ownerId"=ANY($2::text[])`,
     [connectionIds, [...new Set(rows.map(row => String(row.ownerId)))]])).rows : []
   const usableKeys = cached.keys ?? await usableApiKeys(query, scope.ownerId, scope.workspaceId)
   const listed = new Map(catalogRows.map(row => [row.id, Array.isArray(row.models) ? row.models.map(String) : []]))
   const rank = (connectionId: string, model: string) => { const at = listed.get(connectionId)?.indexOf(model) ?? -1; return at < 0 ? Number.MAX_SAFE_INTEGER : at }
-  const subscriptions = rows.map(subscriptionCandidate).map((item, at) => ({ item, at })).sort((a, b) => a.item.source.connectionId === b.item.source.connectionId
-    ? rank(a.item.source.connectionId, a.item.model) - rank(b.item.source.connectionId, b.item.model) || a.at - b.at
-    : a.at - b.at).map(({ item }) => item)
+  const subscriptions = Array.from(accounts, ([id, bindings]) =>
+    bindings.sort((a, b) => rank(id, String(a.modelId)) - rank(id, String(b.modelId))),
+  ).flat().map(subscriptionCandidate)
   // Through LiteLLM, any OpenAI-compatible key serves both Claude Code and Codex; Anthropic-protocol keys serve Claude Code.
   const keys = usableKeys.flatMap(key => key.models.flatMap(model =>
     gatewayKeyHarnesses(key).map(harness => apiKeyCandidate(key, model, harness as OrderHarness))))
@@ -173,11 +173,8 @@ export async function readOrder(
 ): Promise<{ location: RunLocation; customized: boolean; preferredHarness: OrderHarness; autoModelRouting: boolean; defaultEffort: ModelRoutingEffort; defaultServiceTier: ModelServiceTier; entries: StoredEntry[] }> {
   const settings = await settingsRow(query, scope)
   if (!settings.customized) {
-    const available = latestDefaultCandidates(candidates ?? await orderCandidates(query, scope))
-    const defaults = defaultOrderByAgent(available, settings.preferredHarness)
-    // Each Agent's default list. The lighter models it once added for the
-    // retired difficulty routing are no longer included (decision 2026-11-15-1630).
-    const list = [...new Map(defaults.map(item => [entryKey(item), item])).values()]
+    const available = candidates ?? await orderCandidates(query, scope)
+    const list = defaultOrderByAgent(available, settings.preferredHarness)
     // The entry is also frozen in a run's JSONB definition. Keep the NUL-separated
     // identity key in memory, but give its opaque row id a stable JSONB-safe form.
     return { ...settings, entries: list.map(item => ({ id: `default:${encodeURIComponent(entryKey(item))}`, harness: item.harness, model: item.model, source: item.source })) }
