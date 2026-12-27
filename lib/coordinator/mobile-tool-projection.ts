@@ -18,7 +18,6 @@ import {
   type ToolClassification,
 } from './mobile-tool-classify'
 import {
-  classifyShellCommand,
   extractCwd,
   extractRawShellCommand,
   isShellToolName,
@@ -103,7 +102,7 @@ type CodexToolProjectionFields = {
  * `/api/mobile/chat` tool entry: `ChatTool` had no prior `kind` or `status`, so both
  * `kind`/`status` and `codexKind`/`codexStatus` are additive and identical.
  */
-export type MobileChatTool = ChatTool &
+type MobileChatTool = ChatTool &
   CodexToolProjectionFields & {
     kind: CodexToolKind
     status: CodexToolStatus
@@ -114,7 +113,7 @@ export type MobileChatTool = ChatTool &
  * and `ThreadStep.status` (`running`, `ok`, `failed`) for installed clients while adding Codex
  * 1:1 fields (`codexKind`, `codexStatus`, `commandActions`, `aggregatedOutput`, `fileChanges`, …).
  */
-export type MobileThreadStep = ThreadStep & Omit<CodexToolProjectionFields, 'detail'>
+type MobileThreadStep = ThreadStep & Omit<CodexToolProjectionFields, 'detail'>
 
 export type MobileThreadItem =
   | Exclude<ThreadItem, { kind: 'steps' }>
@@ -138,11 +137,6 @@ export type EnrichMobileThreadOptions = {
   contextByCallId?: ReadonlyMap<string, ThreadStepChunkContext>
 }
 
-/** Strips outer shell invocation wrappers such as `/bin/zsh -lc '...'` without redacting content. */
-export function unwrapShellCommand(raw: string): string {
-  return classifyShellCommand(raw).command
-}
-
 /** Unwraps Codex `{ output, exitCode }` envelope once when `step.exitCode` is recorded. */
 function stepRawOutput(step: Pick<ThreadStep, 'output' | 'exitCode'>): string | undefined {
   const output = step.output
@@ -154,6 +148,23 @@ function stepRawOutput(step: Pick<ThreadStep, 'output' | 'exitCode'>): string | 
   }
 }
 
+function resolveCodexStatus(opts: {
+  running: boolean
+  interrupted: boolean
+  outStatus?: CodexToolStatus
+  failed: boolean
+  declined: boolean
+}): { codexStatus: CodexToolStatus; interrupted?: true } {
+  if (opts.running) {
+    return opts.interrupted ? { codexStatus: 'declined', interrupted: true } : { codexStatus: 'running' }
+  }
+  if (opts.outStatus === 'declined') return { codexStatus: 'declined' }
+  if (opts.outStatus === 'failed' || opts.failed) {
+    return { codexStatus: opts.declined ? 'declined' : 'failed' }
+  }
+  return { codexStatus: 'completed' }
+}
+
 function assembleProjectionFields(
   cls: ToolClassification,
   meta: {
@@ -162,12 +173,22 @@ function assembleProjectionFields(
     exitCode?: number | null
     aggregatedOutput?: string
     timing: { startedAtMs?: number; completedAtMs?: number; durationMs?: number }
-    parsedArguments?: unknown
-    parsedResult?: unknown
-    error?: string
+    rawArgs?: unknown
+    rawResult?: unknown
+    errorSource?: string
   },
 ): Omit<CodexToolProjectionFields, 'detail'> {
+  const failed = meta.codexStatus === 'failed' || meta.codexStatus === 'declined'
   const fileChange = cls.fileChanges?.[0]
+  const parsedArguments = meta.rawArgs !== undefined ? parseBoundedPayload(meta.rawArgs) : undefined
+  const parsedResult = !failed && meta.rawResult !== undefined ? parseBoundedPayload(meta.rawResult) : undefined
+  const error = failed
+    ? nonEmptyString(
+        meta.errorSource ?? (typeof meta.exitCode === 'number' && meta.exitCode !== 0 ? `Exit code ${meta.exitCode}` : undefined),
+        MAX_ERROR_CHARS,
+        false,
+      )
+    : undefined
   return {
     codexKind: cls.codexKind,
     codexStatus: meta.codexStatus,
@@ -187,9 +208,9 @@ function assembleProjectionFields(
     ...(cls.mcpTool ? { tool: cls.mcpTool } : {}),
     ...(cls.agentAction ? { agentAction: cls.agentAction } : {}),
     ...(cls.targetThreadId ? { targetThreadId: cls.targetThreadId } : {}),
-    ...(meta.parsedArguments !== undefined ? { arguments: meta.parsedArguments } : {}),
-    ...(meta.parsedResult !== undefined ? { result: meta.parsedResult } : {}),
-    ...(meta.error ? { error: meta.error } : {}),
+    ...(parsedArguments !== undefined ? { arguments: parsedArguments } : {}),
+    ...(parsedResult !== undefined ? { result: parsedResult } : {}),
+    ...(error ? { error } : {}),
   }
 }
 
@@ -212,18 +233,16 @@ export function extractThreadStepContext(
     if (type === 'data-file-change' && lastPatchCallId !== null) {
       const data = recordOf(chunk.data)
       const filePath = nonEmptyString(data.path, 400, false)
-      if (filePath) {
+      const target = filePath ? map.get(lastPatchCallId) : undefined
+      if (filePath && target) {
         const change = typeof data.change === 'string' ? data.change.toLowerCase() : ''
         const changeKind: CodexFileChangeKind = change === 'added' || change === 'add'
           ? 'add'
           : change === 'deleted' || change === 'delete'
             ? 'delete'
             : 'update'
-        const target = map.get(lastPatchCallId)
-        if (target) {
-          target.fileChangeEvents ??= []
-          target.fileChangeEvents.push({ path: filePath, changeKind })
-        }
+        target.fileChangeEvents ??= []
+        target.fileChangeEvents.push({ path: filePath, changeKind })
       }
       continue
     }
@@ -236,7 +255,10 @@ export function extractThreadStepContext(
     const callId = String(chunk.toolCallId)
     const atMs = validTimestampMs(row.at)
     let entry = map.get(callId)
-    if (!entry) { entry = {}; map.set(callId, entry) }
+    if (!entry) {
+      entry = {}
+      map.set(callId, entry)
+    }
 
     if (type === 'tool-input-start' || type === 'tool-input-available' || type === 'tool-input-error') {
       lastPatchCallId = null
@@ -297,39 +319,31 @@ export function enrichMobileChatTool(
     : { aggregatedOutput: undefined, exitCode: validExitCode(outputFields.exitCode ?? outputFields.exit_code) }
 
   const failure = toolFailure(baseTool)
-  const outStatus = lower === 'apply_patch' ? structuredOutputStatus(baseTool.output) : undefined
   const rawErrorText = baseTool.errorCode && baseTool.errorDetail
     ? `${baseTool.errorCode} (${baseTool.errorDetail})`
     : baseTool.errorCode ?? failure.reason ?? (baseTool.state === 'error' ? nonEmptyString(baseTool.output, MAX_ERROR_CHARS, false) : undefined)
 
-  let status: CodexToolStatus
-  let interrupted: true | undefined
-  if (baseTool.state === 'running') {
-    status = opts.itemStopped ? 'declined' : 'running'
-    if (opts.itemStopped) interrupted = true
-  } else if (outStatus === 'declined') {
-    status = 'declined'
-  } else if (baseTool.state === 'error' || failure.failed || (typeof exitCode === 'number' && exitCode !== 0) || outStatus === 'failed') {
-    status = isDeclinedError(baseTool.errorCode, baseTool.errorDetail, rawErrorText) ? 'declined' : 'failed'
-  } else {
-    status = 'completed'
-  }
+  const { codexStatus, interrupted } = resolveCodexStatus({
+    running: baseTool.state === 'running',
+    interrupted: Boolean(opts.itemStopped),
+    outStatus: lower === 'apply_patch' ? structuredOutputStatus(baseTool.output) : undefined,
+    failed: baseTool.state === 'error' || failure.failed || (typeof exitCode === 'number' && exitCode !== 0),
+    declined: isDeclinedError(baseTool.errorCode, baseTool.errorDetail, rawErrorText),
+  })
 
   const fields = assembleProjectionFields(cls, {
-    codexStatus: status, interrupted, exitCode, aggregatedOutput,
+    codexStatus, interrupted, exitCode, aggregatedOutput,
     timing: resolveTiming({ startedAtMs: rawStart, completedAtMs: rawEnd, durationMs: rawDuration, ms: rawMs }),
-    parsedArguments: !isShellDerived ? parseBoundedPayload(baseTool.input) : undefined,
-    parsedResult: !isShellDerived && status !== 'failed' && status !== 'declined' ? parseBoundedPayload(baseTool.output) : undefined,
-    error: status === 'failed' || status === 'declined'
-      ? nonEmptyString(rawErrorText ?? (typeof exitCode === 'number' && exitCode !== 0 ? `Exit code ${exitCode}` : undefined), MAX_ERROR_CHARS, false)
-      : undefined,
+    rawArgs: isShellDerived ? undefined : baseTool.input,
+    rawResult: isShellDerived ? undefined : baseTool.output,
+    errorSource: rawErrorText,
   })
   const detail = buildCompactDetail(cls.codexKind, {
     command: cls.command, path: cls.path, query: cls.query, url: cls.url,
     quote: baseTool.quote, target: baseTool.target, server: cls.server, tool: cls.mcpTool, fileChange: fields.fileChange,
   })
 
-  return { ...baseTool, ...fields, kind: cls.codexKind, status, ...(detail ? { detail } : {}) }
+  return { ...baseTool, ...fields, kind: cls.codexKind, status: codexStatus, ...(detail ? { detail } : {}) }
 }
 
 /** Enriches all `activity.tools[]` across `/api/mobile/chat` items without mutating cached rows. */
@@ -379,36 +393,22 @@ export function enrichMobileThreadStep(
   const aggregatedOutput = isShellStep && rawOutput !== undefined && rawOutput.length > 0
     ? truncateMiddle(rawOutput, MAX_OUTPUT_CHARS)
     : undefined
+  const failureText = ctx?.errorText ?? (isShellStep ? aggregatedOutput : rawOutput)
 
-  const outStatus = lower === 'apply_patch' ? structuredOutputStatus(rawOutput) : undefined
-  const hasFailed = step.failed || step.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0) || Boolean(ctx?.errorText)
-
-  let codexStatus: CodexToolStatus
-  let interrupted: true | undefined
-  if (step.status === 'running') {
-    codexStatus = opts.active === false ? 'declined' : 'running'
-    if (opts.active === false) interrupted = true
-  } else if (outStatus === 'declined') {
-    codexStatus = 'declined'
-  } else if (outStatus === 'failed' || hasFailed) {
-    const failureText = ctx?.errorText ?? (isShellStep ? aggregatedOutput : rawOutput)
-    codexStatus = isDeclinedError(undefined, undefined, failureText) ? 'declined' : 'failed'
-  } else {
-    codexStatus = 'completed'
-  }
+  const { codexStatus, interrupted } = resolveCodexStatus({
+    running: step.status === 'running',
+    interrupted: opts.active === false,
+    outStatus: lower === 'apply_patch' ? structuredOutputStatus(rawOutput) : undefined,
+    failed: Boolean(step.failed || step.status === 'failed' || (typeof exitCode === 'number' && exitCode !== 0) || ctx?.errorText),
+    declined: isDeclinedError(undefined, undefined, failureText),
+  })
 
   const fields = assembleProjectionFields(cls, {
     codexStatus, interrupted, exitCode, aggregatedOutput,
     timing: resolveTiming({ startedAtMs: ctx?.startedAtMs, completedAtMs: ctx?.completedAtMs, ms: step.ms }),
-    parsedArguments: !isShellStep ? parseBoundedPayload(rawInputSource) : undefined,
-    parsedResult: !isShellStep && codexStatus !== 'failed' && codexStatus !== 'declined' ? parseBoundedPayload(rawOutput) : undefined,
-    error: codexStatus === 'failed' || codexStatus === 'declined'
-      ? nonEmptyString(
-          ctx?.errorText ?? (isShellStep ? aggregatedOutput : rawOutput) ?? (typeof exitCode === 'number' && exitCode !== 0 ? `Exit code ${exitCode}` : undefined),
-          MAX_ERROR_CHARS,
-          false,
-        )
-      : undefined,
+    rawArgs: isShellStep ? undefined : rawInputSource,
+    rawResult: isShellStep ? undefined : rawOutput,
+    errorSource: failureText,
   })
   const detail = buildCompactDetail(cls.codexKind, {
     command: cls.command, path: cls.path, query: cls.query, url: cls.url,
