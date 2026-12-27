@@ -207,29 +207,28 @@ async function publishThreadArchive(client: PoolClient, hash: string, input: {
 /** Delete at most one expired unreachable object per call. Old IDs stay retired. */
 export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
   return withPoolTransaction(pool, async client => {
-    const { rows: [object] } = await client.query<{ scopeHash: string; id: string }>(`
-      SELECT o."scopeHash", o.id FROM task_workspace_archive_objects o
+    const { rows: [object] } = await client.query<{ scopeHash: string; id: string; headThreadId: string | null }>(`
+      SELECT o."scopeHash", o.id, o."headThreadId" FROM task_workspace_archive_objects o
       WHERE o."deletedAt" IS NULL AND (o."expiresAt" <= now() OR o."headRunId" IS NOT NULL)
-        AND NOT (o."headIssueId" IS NOT NULL AND EXISTS (
-          SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM task_workspace_archives a WHERE a."scopeHash"=o."scopeHash" AND a."archiveId"=o.id)
       ORDER BY o."expiresAt", o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`)
-    let deleted = false
-    if (object) {
-      const parts = [object.scopeHash, object.id]
-      // Recheck after acquiring the reservation lock. Publishers also hold it.
-      const { rowCount: reachable } = await client.query(`SELECT 1 FROM task_workspace_archives
-        WHERE "scopeHash"=$1 AND "archiveId"=$2
-        UNION ALL SELECT 1 FROM task_workspace_archive_objects o
-        JOIN threads t ON t.id=o."headThreadId" AND t.owner_id IS NOT NULL
-        WHERE o."scopeHash"=$1 AND o.id=$2 AND o."headIssueId" IS NOT NULL`, parts)
-      if (!reachable) {
-        await deleteArtifactObject(objectKey(object.scopeHash, object.id), signal, 'task-workspaces')
-        await client.query(`UPDATE task_workspace_archive_objects SET "deletedAt"=now() WHERE "scopeHash"=$1 AND id=$2`, parts)
-        deleted = true
-      }
+    if (!object) return false
+
+    // A Thread can outlive its Task. Lock unowned custody through deletion,
+    // skipping transfers and the reverse lock order of ON DELETE SET NULL.
+    if (object.headThreadId) {
+      const unowned = await client.query('SELECT 1 FROM threads WHERE id=$1 AND owner_id IS NULL FOR SHARE SKIP LOCKED', [object.headThreadId])
+      if (!unowned.rowCount) return false
     }
-    return deleted
+    // Legacy publishers also hold the reservation. Read their committed pointer after locking.
+    const parts = [object.scopeHash, object.id]
+    const legacy = await client.query('SELECT 1 FROM task_workspace_archives WHERE "scopeHash"=$1 AND "archiveId"=$2', parts)
+    if (legacy.rowCount) return false
+
+    await deleteArtifactObject(objectKey(object.scopeHash, object.id), signal, 'task-workspaces')
+    await client.query(`UPDATE task_workspace_archive_objects SET "deletedAt"=now() WHERE "scopeHash"=$1 AND id=$2`, parts)
+    return true
   })
 }
 
