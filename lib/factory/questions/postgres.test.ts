@@ -16,6 +16,7 @@ import { createThread } from "../../threads/store";
 import { orderMigrations } from "../../../scripts/migration-order.mjs";
 import { FactoryError } from "../contract";
 import { factoryEventId } from "../event-id";
+import { handleFactory } from "../http";
 import { questionFingerprint } from "./contract";
 import { ActionFailureError } from "../../action-error";
 import { createFactoryStore } from "../store";
@@ -1784,7 +1785,7 @@ test(
         assert.deepEqual(run, { status: "queued", leaseExpiresAt: null });
       });
       await t.test(
-        "missing continuation blocks durably and retains its answer",
+        "a missing continuation retains its answer and blocks ordinary owner retry",
         async () => {
           const f = await fixture();
           const request = facts(f);
@@ -1801,24 +1802,33 @@ test(
           assert.equal((await service.read(userId, f.questionId)).status, "resuming");
           const reconcile = createFactoryReconciler(pool, store, service, {}, null, undefined, factoryTaskWorkspaceBoundary(pool, null));
           await reconcile(userId);
-          assert.equal(
-            (await questions.read(userId, f.questionId)).status,
-            "blocked",
-          );
-          assert.equal(
-            (await questions.read(userId, f.questionId)).answerId,
-            request.answerId,
-          );
-          assert.equal(
-            (await store.read(userId, f.task.id)).task.status,
-            "blocked",
-          );
           const settled = await questions.read(userId, f.questionId);
           const blocked = await store.read(userId, f.task.id);
+          assert.equal(settled.status, "blocked");
+          assert.equal(settled.answerId, request.answerId);
+          assert.equal(blocked.task.status, "blocked");
+          const { id: taskId, revision } = blocked.task;
+          const current = blocked.attempts.find(attempt => attempt.id === blocked.task.attemptId);
+          assert.equal(current?.runId, answer.continuationRunId);
+          const runs = async () => (await pool.query(
+            'SELECT id, status, "leaseExpiresAt" FROM agent_runs WHERE "issueId"=$1 ORDER BY id', [f.issueId],
+          )).rows;
+          const before = await runs();
+          assert.deepEqual(before.map(run => run.id), [f.runId]);
+          const retry = await handleFactory(store, {
+            userId, method: "POST", taskId, origin: "https://fixture.invalid",
+            url: `https://fixture.invalid/api/factory/tasks/${taskId}`,
+            body: { action: "retry", binding: { taskId, revision }, eventId: randomUUID(), reason: "Owner retry" },
+          });
+          assert.equal(retry.status, 409);
+          assert.deepEqual(retry.body, { error: "factoryQuestionContinuationUnavailable" });
+          assert.deepEqual(await store.read(userId, taskId), blocked);
+          assert.deepEqual(await service.read(userId, f.questionId), settled);
+          assert.deepEqual(await runs(), before);
           await reconcile(userId);
           assert.deepEqual(await service.settle(userId, answer.continuationRunId), settled);
           assert.deepEqual(await store.read(userId, f.task.id), blocked);
-          assert.equal((await pool.query('SELECT count(*)::int n FROM agent_runs WHERE "questionContinuation"->>\'questionId\'=$1', [f.questionId])).rows[0].n, 0);
+          assert.deepEqual(await runs(), before);
         },
       );
       await t.test(
