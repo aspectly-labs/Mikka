@@ -25,10 +25,10 @@ let service: typeof import('./service')
 before(async () => { registry = await import('../../workflows/coordinator/tools'); service = await import('./service') })
 
 test('a new builtin execution retains every existing core tool from the real integration factories', () => {
-  const previous = registry.coordinatorTools('synthetic-owner', COORDINATOR_BOT, undefined, { coordinator: true })
+  const previous = registry.coordinatorTools('synthetic-owner', COORDINATOR_BOT)
   assert.ok(previous.read_gmail_message, 'the existing host exposes Gmail full reads')
   const execution: AgentExecution = { id: '10000000-0000-4000-8000-000000000001', status: 'running', snapshot: makeSnapshot('10000000-0000-4000-8000-000000000002', 1, DEFAULT_AGENT_DEFINITION, 'host', { harness: 'ai_sdk', model: 'existing' }) }
-  const versioned = registry.coordinatorTools('synthetic-owner', COORDINATOR_BOT, undefined, { coordinator: true,  execution })
+  const versioned = registry.coordinatorTools('synthetic-owner', COORDINATOR_BOT, undefined, { execution })
   assert.deepEqual(Object.keys(versioned).sort(), [...Object.keys(previous), 'load_skill', 'read_personal_skill'].sort())
 })
 
@@ -62,7 +62,7 @@ test('read_personal_skill is offered to a versioned round and calls its own step
   // the agent-kit definition and would answer skillNotAssigned for every
   // personally installed skill.
   const run = execution()
-  const tools = registry.coordinatorTools(owner, bot, scope, { coordinator: true, execution: run })
+  const tools = registry.coordinatorTools(owner, bot, scope, { execution: run })
   assert.ok(tools.read_personal_skill, 'the tool is in the versioned catalogue')
   const skillId = '10000000-0000-4000-8000-000000000010'
   await invoke(tools, 'read_personal_skill', { skillId })
@@ -85,9 +85,10 @@ test('all exposed tool schemas have object roots and skill evaluation retains st
   const previous = factoryGateKeys.map(key => process.env[key])
   try {
     for (const key of factoryGateKeys) process.env[key] = '1'
-    const run = execution()
+    const definition = builtinAgentDefinition({ computerEnabled: true })
+    const run = execution(parseDefinition({ ...definition, tools: [...definition.tools, 'append_notion_paragraph'] }))
     run.snapshot.runtime = { harness: 'ai_sdk', model: 'openai/gpt-6-luna' }
-    const tools = registry.createCoordinatorRegistry(owner, COORDINATOR_BOT, scope, { coordinator: true,  execution: run, computerEnabled: true, mailboxEnabled: true, writeEnabled: true })
+    const tools = registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { execution: run, computerEnabled: true, mailboxEnabled: true, writeEnabled: true })
     assert.equal(tools.skill_evaluation, undefined, 'owner-level evaluations are not Bot capabilities')
     assert.ok(tools.append_notion_paragraph)
     for (const [name, tool] of Object.entries(tools)) assert.equal((await asSchema(tool.inputSchema).jsonSchema).type, 'object', name)
@@ -211,9 +212,8 @@ test('Factory gates narrow frozen grants, preserve ordinary tools and keep named
       process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = lifecycle ? '1' : '0'
       for (const botId of [COORDINATOR_BOT, bot]) for (const definition of definitions) {
         calls.length = 0
-        const coordinator = botId === COORDINATOR_BOT
         const run = execution(definition), snapshot = JSON.stringify(run.snapshot)
-        const tools = registry.coordinatorTools(owner, botId, scope, {coordinator, execution: run})
+        const tools = registry.coordinatorTools(owner, botId, scope, {execution: run})
         const availableFactoryTools = new Set<string>(issues && routing ? [
           ...scopedRoutingFactoryTools,
           ...(lifecycle ? scopedLifecycleFactoryTools : []),
@@ -236,7 +236,7 @@ test('Factory gates narrow frozen grants, preserve ordinary tools and keep named
     }
     const unknown = execution()
     unknown.snapshot.effectiveTools = [...unknown.snapshot.effectiveTools, 'unknown_factory_capability']
-    assert.throws(() => registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { coordinator: true, execution: unknown}), /agentToolUnavailable:unknown_factory_capability/)
+    assert.throws(() => registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { execution: unknown}), /agentToolUnavailable:unknown_factory_capability/)
   } finally {
     factoryGateKeys.forEach((key, i) => { if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i] })
   }
@@ -274,7 +274,7 @@ test('Factory dispatch and ordinary dispatch keep separate host entry points and
   try {
   for (const key of factoryGateKeys) process.env[key] = '1'
   calls.length = 0
-  const tools = registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { coordinator: true, execution: execution()})
+  const tools = registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { execution: execution()})
   const ordinary = {agentId: bot, repo: 'https://github.com/synthetic-owner/synthetic-repository.git', issueId: bot, model: {harness: 'codex' as const}}
   const factory = {agentId: bot, deviceRepoId: bot, binding: {taskId: bot, issueId: bot, attemptId: bot, revision: 1, candidateId: null}}
   assert.equal((await asSchema(tools.dispatch_run.inputSchema).validate!(ordinary)).success, true)
@@ -288,7 +288,7 @@ test('Factory dispatch and ordinary dispatch keep separate host entry points and
   ])
   const saved = execution(parseDefinition({...DEFAULT_AGENT_DEFINITION, tools: DEFAULT_AGENT_DEFINITION.tools.filter(name => !(FACTORY_TOOL_IDS as readonly string[]).includes(name))}))
   const snapshot = JSON.stringify(saved)
-  const replayed = registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { coordinator: true, execution: saved})
+  const replayed = registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { execution: saved})
   assert.ok(replayed.dispatch_run)
   for (const name of FACTORY_TOOL_IDS) assert.equal(replayed[name], undefined)
   assert.equal(JSON.stringify(saved), snapshot)
@@ -345,7 +345,7 @@ test('repository discovery adds workspace facts only for hosted turns that omit 
   await invoke(native, 'find_repository', input)
   assert.deepEqual(calls, [{name: 'find-repository', args: [owner, input, scope]}])
 
-  for (const options of [{}, {coordinator: true}, {execution: execution()}]) {
+  for (const options of [{}, {execution: execution()}]) {
     calls.length = 0
     const legacyOrSlack = registry.coordinatorTools(owner, bot, undefined, options)
     await invoke(legacyOrSlack, 'find_repository', input)
@@ -363,7 +363,7 @@ test('Factory task readers distinguish receipt IDs without changing validation, 
   const originalDescription = "Read this chat’s task, exact operation binding and retained execution evidence. V2 uses one public stage with optional needsYou; clarification records missing information/permissions and needsSpec. Use binding for subsequent controls. Older tasks keep their legacy contract."
   const cases = [
     { name: 'named Bot', tools: registry.coordinatorTools(owner, bot, scope, { switches, execution: execution() }), botId: bot },
-    { name: 'Coordinator', tools: registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { switches, coordinator: true, execution: execution() }), botId: COORDINATOR_BOT },
+    { name: 'Coordinator', tools: registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { switches, execution: execution() }), botId: COORDINATOR_BOT },
   ]
   for (const item of cases) await t.test(item.name, async () => {
     const read = item.tools.get_factory_task

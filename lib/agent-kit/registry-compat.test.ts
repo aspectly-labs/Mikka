@@ -61,7 +61,7 @@ test('native subscription requests retain the run snapshot after Agent harness/d
 })
 
 test('registration and execution wrappers keep a readable display name for every enabled tool', () => {
- const tools=registry.createCoordinatorRegistry(owner,botId,undefined,{coordinator:true,computerEnabled:true,switches:{issueTools:true,factoryRouting:true,factoryLifecycle:true}})
+ const tools=registry.coordinatorTools(owner,botId,undefined,{computerEnabled:true,switches:{issueTools:true,factoryRouting:true,factoryLifecycle:true}})
  for(const [name,definition] of Object.entries(tools)) {
   const displayName=(definition as {displayName?:unknown}).displayName
   assert.equal(typeof displayName,'string',name)
@@ -75,7 +75,7 @@ test('registration and execution wrappers keep a readable display name for every
 
 test('dispatch tools carry the entry provenance to the host step',async()=>{
  const originRef={kind:'telegram' as const,chatId:'42',messageId:7}
- const tools=registry.createCoordinatorRegistry(owner,botId,undefined,{computerEnabled:true,origin:'telegram',originRef})
+ const tools=registry.coordinatorTools(owner,botId,undefined,{computerEnabled:true,origin:'telegram',originRef})
  const call=tools.dispatch_run!.execute as unknown as (input:unknown,options:typeof context)=>Promise<unknown>
  await call({issueId,repo:'octo/repo'},context)
  const runArgs=dispatched.mock.calls[0].arguments as unknown[]
