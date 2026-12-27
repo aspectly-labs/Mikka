@@ -15,7 +15,7 @@ const OWNER = 'synthetic-owner'
 const CASES = definitions.map(item => ({ ...item, model: 'remote-' + item.provider }))
 const id = n => '10000000-0000-4000-8000-' + n.toString(16).padStart(12, '0')
 const WS = id(1), PROJECT = id(2), ISSUE = id(3), BOT = id(4), RUN = id(5)
-const KEY = id(6), CLAUDE = id(7), CODEX = id(8), DIRECTION = id(9)
+const CLAUDE = id(7), CODEX = id(8), DIRECTION = id(9)
 const EPOCH = Date.parse('2026-11-04T12:00:00Z')
 const env = (mode = 'preflight') => ({
   GITHUB_REPOSITORY: REPOSITORY, GITHUB_REF: 'refs/heads/main', GITHUB_EVENT_NAME: 'workflow_dispatch',
@@ -400,26 +400,21 @@ test('workflow attests before OIDC and uploads only two explicit sanitized repor
   assert.ok(!workflow.includes('path: .cache'))
 })
 
-function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
+function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, paidFallback = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
   let tick = EPOCH, counter = 100, orderCounter = 500
   const ids = () => id(counter++)
   const sources = CASES.map((item, index) => ({
     id: id(20 + index), model: item.model, harness: item.harness, provider: item.provider, credentialOwnerId: OWNER,
-    source: item.kind === 'api_key' ? { kind: 'api_key', keyId: KEY } : { kind: 'subscription', connectionId: item.provider === 'claude' ? CLAUDE : CODEX },
+    source: { kind: 'subscription', connectionId: item.provider === 'claude' ? CLAUDE : CODEX },
   }))
   let entries = sources.map(value => ({ ...value }))
   const projects = [], issues = [], bots = [], calls = [], sequence = []
-  const order = () => ({ location: 'cloud', cloudReady: true, customized: true, entries: entries.map(entry => ({
-    ...entry, ...(entry.source.kind === 'api_key' && !providerFailureAtChat ? { block: { reason: 'balance' } } : {}),
-  })), candidates: sources, cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) })
-  const groups = CASES.map(({ provider, kind, model }, i) => {
-    const { keyId, connectionId } = sources[i].source
-    const route = { source: keyId ? 'byok' : 'subscription', connectionId: keyId ?? connectionId }
-    const id = keyId ? 'apikey:' + keyId + ':' + model : connectionId
-    return { kind: kind === 'api_key' ? 'apiKey' : kind, provider, options: [{ id, provider, modelId: model, route }] }
-  })
+  const order = () => ({ location: 'cloud', cloudReady: true, customized: true, entries, candidates: sources,
+    cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) })
+  const groups = sources.map(({ provider, model, source }) => ({ kind: 'subscription', provider,
+    options: [{ id: source.connectionId, provider, modelId: model, route: { source: 'subscription', connectionId: source.connectionId } }] }))
   const menu = bot => ({ groups, current: bot?.chosen ? { ...groups.find(group => group.provider === bot.item.provider).options[0],
-    chosen: true, kind: bot.item.kind === 'api_key' ? 'apiKey' : 'subscription', available: true } : null })
+    chosen: true, kind: 'subscription', available: true } : null })
   const botForRun = runId => bots.find(bot => [bot.runId, bot.reviewId, bot.verifyId].includes(runId))
   const task = bot => ({
     task: { id: bot.taskId, issueId: bot.issueId, userId: OWNER, botId: bot.id, revision: 1, sourceEventId: id(90),
@@ -444,7 +439,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
       url: '/mikka/api/artifacts/' + bot.artifactId + '/versions/1/download' }] : [] }
   }
   const records = bot => {
-    if (!bot?.sent || (providerFailureAtChat && bot.item.kind === 'api_key')) return []
+    if (!bot?.sent || (providerFailureAtChat && bot.item.provider === 'claude')) return []
     const base = { projectId: bot.projectId, workspaceId: WS, issueId: bot.issueId, ownerId: OWNER,
       captureMode: 'live', provenance: 'recorded', recordStatus: 'active', reason: 'private-reason', summary: 'private-summary',
       runId: bot.runId, recordedBy: { kind: 'agent', id: bot.runId, userId: OWNER, botId: bot.id, runId: bot.runId,
@@ -516,7 +511,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
       if (name === 'stopCoordinatorTurn') return rpc({ stopped: true })
       if (name === 'syncCoordinatorChat') {
         const bot = bots.find(bot => bot.id === value)
-        const failed = providerFailureAtChat && bot?.sent && bot.item.kind === 'api_key'
+        const failed = providerFailureAtChat && bot?.sent && bot.item.provider === 'claude'
         return rpc({ chat: { botId: value, working: false, error: failed ? 'private-provider-error-sentinel' : null,
           items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [] } })
       }
@@ -524,7 +519,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
         if (incompleteCleanup === 'directory') return rpc({ items: [], cursor: 'more' })
         const bot = bots.find(bot => bot.id === value.botId)
         assert.equal(value.archived, 'any')
-        const visible = bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key')
+        const visible = bot.sent && !(providerFailureAtChat && bot.item.provider === 'claude')
         return rpc({ items: visible ? [{ kind: 'run', botId: bot.id, id: bot.runId, threadId: bot.threadId, issueId: bot.issueId }] : [], cursor: null })
       }
       if (name === 'getIssueThread') {
@@ -563,7 +558,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
       }
     }
     if (path === '/api/settings/model-order') return Response.json(order())
-    if (path === '/api/settings/api-keys') return Response.json({ keys: [{ id: KEY, provider: 'deepseek' }] })
+    if (path === '/api/settings/api-keys') return Response.json({ apiKeyAfterQuota: paidFallback })
     if (path === '/api/subscriptions') return Response.json({ connections: [
       { id: CLAUDE, provider: 'claude', state: 'connected', paused: false },
       { id: CODEX, provider: 'codex', state: 'connected', paused: false },
@@ -587,7 +582,7 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
     }
     if (path === '/api/factory/tasks') {
       const bot = bots.find(bot => bot.issueId === url.searchParams.get('issueId'))
-      return Response.json({ issueId: url.searchParams.get('issueId'), tasks: bot?.sent && !(providerFailureAtChat && bot.item.kind === 'api_key') ? [{ id: bot.taskId }] : [] })
+      return Response.json({ issueId: url.searchParams.get('issueId'), tasks: bot?.sent && !(providerFailureAtChat && bot.item.provider === 'claude') ? [{ id: bot.taskId }] : [] })
     }
     if (/^\/api\/factory\/tasks\/[^/]+$/.test(path)) {
       const bot = bots.find(bot => bot.taskId === path.split('/').at(-1))
@@ -611,13 +606,11 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
   return { calls, sequence, projects, bots, fetchImpl, now: () => tick, wait: async ms => { tick += ms } }
 }
 
-test('DeepSeek balance blocker is independent; preflight checks both subscriptions and signs out', async () => {
+test('preflight checks both subscriptions and signs out without paid cases', async () => {
   const f = fixture()
   const report = await runProjectDecisionsAcceptance({ env: env(), event: event(), attestation: attestation(), ...f })
-  assert.deepEqual(report.cases.map(item => item.status), ['blocked', 'ready', 'ready'])
-  assert.equal(report.cases[0].code, 'source_blocked')
-  assert.equal(report.cases[0].block, 'balance')
-  assert.equal(report.status, 'partial')
+  assert.deepEqual(report.cases.map(item => [item.case, item.status]), [['official_claude', 'ready'], ['official_codex', 'ready']])
+  assert.equal(report.status, 'ready')
   assert.equal(report.sessionClosed, true)
   assert.equal(f.projects.length, 0)
   assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && [refs.getBotModelMenu, refs.pollThreads].includes(call.action)) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
@@ -628,7 +621,7 @@ test('DeepSeek balance blocker is independent; preflight checks both subscriptio
 test('a paused standalone owner run blocks fixture creation and model changes even with idle Bots', async () => {
   const f = fixture({ active: true, standalone: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
-  assert.equal(report.cases[1].code, 'workspace_busy')
+  assert.equal(report.cases[0].code, 'workspace_busy')
   assert.equal(f.projects.length, 0)
   assert.equal(f.calls.some(call => call.action === refs.changeModelOrder), false)
 })
@@ -638,7 +631,7 @@ test('an incomplete directory or a Factory task between attempts blocks restorat
     const f = fixture({ active: true, noWorking: true, incompleteCleanup })
     const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
       ...f, newId: () => DIRECTION })
-    const failed = report.cases[1]
+    const failed = report.cases[0]
     assert.equal(failed.code, 'cleanup_incomplete')
     assert.equal(failed.cleanup.state, 'incomplete')
     assert.equal(failed.cleanup.orderRestored, false)
@@ -652,7 +645,7 @@ test('a lost first model-order receipt cannot claim restoration or authorize a s
   const f = fixture({ active: true, lostModelReceipt: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  const failed = report.cases[1]
+  const failed = report.cases[0]
   assert.equal(failed.code, 'order_restore_conflict')
   assert.equal(failed.cleanup.orderRestored, false)
   assert.equal(f.calls.filter(call => call.action === refs.changeModelOrder).length, 1)
@@ -663,7 +656,7 @@ test('independent work arriving during a case also blocks model restoration', as
   const f = fixture({ active: true, standalone: 'restore' })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  const failed = report.cases[1]
+  const failed = report.cases[0]
   assert.equal(failed.cleanup.state, 'stopped_evidence_retained')
   assert.equal(failed.cleanup.failure.code, 'workspace_busy')
   assert.equal(failed.cleanup.orderRestored, false)
@@ -674,11 +667,11 @@ test('active subscriptions need working-time steering, same-run decisions, one B
   const f = fixture({ active: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'source_blocked'], ['pass', undefined], ['pass', undefined]])
-  assert.equal(report.status, 'partial', 'blocked DeepSeek is never called a pass')
+  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['pass', undefined], ['pass', undefined]])
+  assert.equal(report.status, 'pass')
   assert.equal(report.botRecord.actor, 'bot')
   assert.equal(f.bots.filter(bot => bot.botRecord).length, 1)
-  for (const result of report.cases.slice(1)) {
+  for (const result of report.cases) {
     assert.equal(result.midRun.observedWorking, true)
     assert.deepEqual(result.decisions.map(decision => decision.kind), ['choose', 'redirect'])
     assert.equal(result.decisions[1].source.id, result.runId)
@@ -715,7 +708,7 @@ test('a promotion after the version check cannot move fixture reads or writes to
   }
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, fetchImpl, newId: () => DIRECTION })
-  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'source_blocked'], ['pass', undefined], ['pass', undefined]])
+  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['pass', undefined], ['pass', undefined]])
   assert.equal(report.actionDiscovery.deploymentId, OLD)
   assert.ok(promotedAt > 0, 'the current release changed during the run')
   const scoped = call => call.path.startsWith('/mikka/api/') && call.path !== '/mikka/api/version' && !call.path.startsWith('/mikka/api/auth/')
@@ -789,27 +782,24 @@ test('chat reader accepts only its normal route and shape while preserving live 
 })
 
 
-test('a missing or stale API confirmation cannot create a paid case or stop the subscriptions', async () => {
-  for (const approved_api_model of [undefined, 'retired-model']) {
-    const f = fixture({ active: true, providerFailureAtChat: true })
-    const report = await runProjectDecisionsAcceptance({ env: env('active'), event: { inputs: { mode: 'active', approved_api_model } },
-      attestation: attestation('active'), ...f, newId: () => DIRECTION })
-    assert.equal(report.cases[0].code, 'api_model_approval_required')
-    assert.deepEqual(f.bots.map(bot => bot.item.kind), ['subscription', 'subscription'])
-  }
+test('the driver refuses a paid fallback before model selection or dispatch', async () => {
+  const f = fixture({ active: true, paidFallback: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
+  assert.deepEqual(report.cases.map(item => item.code), ['paid_fallback_enabled', 'paid_fallback_enabled'])
+  assert.equal(f.bots.length, 0)
+  assert.equal(f.calls.some(call => call.action === refs.changeModelOrder || call.action === refs.chooseBotModel), false)
 })
 
-test('the operator confirms the preflight API model and a provider error cannot block later subscriptions', async () => {
-  const read = await runProjectDecisionsAcceptance({ env: env(), event: event(), attestation: attestation(), ...fixture({ providerFailureAtChat: true }) })
+test('a provider error in the first subscription cannot block cleanup or the second subscription', async () => {
   const f = fixture({ active: true, providerFailureAtChat: true })
-  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: { inputs: { mode: 'active', approved_api_model: read.cases[0].model } }, attestation: attestation('active'),
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'provider_refused'], ['pass', undefined], ['pass', undefined]])
+  assert.deepEqual(report.cases.map(item => [item.status, item.code]), [['blocked', 'provider_refused'], ['pass', undefined]])
   assert.equal(report.cases[0].providerStatus, undefined, 'a chat failure cannot prove an upstream HTTP status')
   assert.equal(report.cases[0].cleanup.state, 'stopped_evidence_retained')
   assert.equal(report.cases[0].cleanup.orderRestored, true)
   assert.equal(report.cases[0].cleanup.failure, undefined)
-  assert.deepEqual(f.sequence.filter(item => item.startsWith('sent:')), ['sent:api_deepseek', 'sent:official_claude', 'sent:official_codex'])
+  assert.deepEqual(f.sequence.filter(item => item.startsWith('sent:')), ['sent:official_claude', 'sent:official_codex'])
   assert.equal(report.sessionClosed, true)
   for (const forbidden of ['private-provider-error-sentinel', 'private-user-message-sentinel'])
     assert.ok(!JSON.stringify(report).includes(forbidden))
@@ -819,12 +809,12 @@ test('an ended thread cannot pass as mid-run steering and does not stop the othe
   const f = fixture({ active: true, noWorking: true })
   const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
     ...f, newId: () => DIRECTION })
-  assert.equal(report.cases[1].code, 'mid_run_window_missed')
-  assert.equal(report.cases[1].status, 'blocked')
+  assert.equal(report.cases[0].code, 'mid_run_window_missed')
+  assert.equal(report.cases[0].status, 'blocked')
   assert.equal(f.bots.find(bot => bot.item.id === 'official_claude').stopped, true)
-  assert.equal(report.cases[1].cleanup.orderRestored, true)
+  assert.equal(report.cases[0].cleanup.orderRestored, true)
   assert.ok(!f.sequence.includes('steered:official_claude'))
-  assert.equal(report.cases[2].status, 'pass')
+  assert.equal(report.cases[1].status, 'pass')
 })
 
 test('artifact download enforces a small byte bound before retaining arbitrary model output', async () => {
@@ -836,8 +826,8 @@ test('native message admission requires HTTP 202 and its actual receipt', async 
   for (const options of [{ submitStatus: 200 }, { invalidSubmitReceipt: true }]) {
     const f = fixture({ active: true, ...options })
     const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
-    assert.equal(report.cases.slice(1).every(row => row.status === 'blocked'), true)
-    assert.equal(report.cases.slice(1).every(row => row.code === (options.submitStatus ? 'http_refused' : 'response_invalid')), true)
+    assert.equal(report.cases.every(row => row.status === 'blocked'), true)
+    assert.equal(report.cases.every(row => row.code === (options.submitStatus ? 'http_refused' : 'response_invalid')), true)
     assert.equal(report.sessionClosed, true)
   }
 })

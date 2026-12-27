@@ -4,13 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Read-only preflight, or three independent real model cases
+        description: Read-only preflight or the two official subscription cases
         type: choice
         options: [preflight, active]
         default: preflight
-      approved_api_model:
-        description: For active mode, enter the exact DeepSeek model ID from preflight to authorize its API charge. Leave blank to block that case.
-        type: string
 permissions:
   contents: read
 concurrency:
@@ -59,7 +56,7 @@ jobs:
           secret-path: /
           recursive: false
           include-imports: false
-      - name: Run independent API and official subscription decision cases
+      - name: Run the official subscription decision cases
         if: steps.attest.outputs.ready == 'true'
         run: node scripts/acceptance/project-decisions.mjs
       - if: always()

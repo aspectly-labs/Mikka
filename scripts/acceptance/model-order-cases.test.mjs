@@ -11,7 +11,7 @@ const KEY = '10000000-0000-4000-8000-000000000005'
 const CLAUDE = '10000000-0000-4000-8000-000000000006'
 const CODEX = '10000000-0000-4000-8000-000000000007'
 const BINDING = '10000000-0000-4000-8000-000000000008'
-// The three smoke-owner cases the drivers run (project-decisions.mjs CASES).
+// Only the read-only readiness driver includes the owner's API-key metadata.
 const CASES = [
   { id: 'api_deepseek', model: 'deepseek-flash', provider: 'deepseek', harness: 'claude_code', kind: 'api_key' },
   { id: 'official_claude', model: 'claude-haiku-5-5', provider: 'claude', harness: 'claude_code', kind: 'subscription' },
@@ -61,37 +61,35 @@ test('the order comparison includes identities, harness, order and location but 
   assert.notEqual(orderFingerprint(before), orderFingerprint(after))
 })
 
-test('every case limits the producer and later Factory selections to its exact own small-model order', () => {
+test('Factory order limits the producer and checks to the selected account candidate', () => {
   const state = inventory()
   const opus = { ...state.order.candidates[1], model: 'claude-opus', source: { kind: 'subscription', connectionId: BINDING }, credentialOwnerId: 'other-member' }
   state.order.candidates.push(opus)
   state.order.entries.unshift({ ...opus, id: 'shared-opus', block: null })
   for (const item of CASES.slice(1)) {
     const selected = ownedSource(item, state)
-    const plan = caseOrderPlan(state.order, [selected], OWNER)
+    const plan = caseOrderPlan(state.order, selected, OWNER)
     assert.equal(plan.already, false)
     assert.deepEqual(plan.wanted.map(entry => [entry.model, entry.credentialOwnerId]), [[item.model, OWNER]])
-    assert.throws(() => caseOrderPlan({ ...state.order, customized: false }, [selected], OWNER), /order_restore_unavailable/)
+    assert.throws(() => caseOrderPlan({ ...state.order, customized: false }, selected, OWNER), /order_restore_unavailable/)
   }
-  const first = ownedSource(CASES[0], state), next = ownedSource(CASES[2], state)
-  const fallback = caseOrderPlan(state.order, [first, next], OWNER)
-  assert.deepEqual(fallback.wanted.map(entry => entry.model), ['deepseek-flash', 'gpt-6-luna'])
-  assert.throws(() => caseOrderPlan(state.order, [{ ...next, credentialOwnerId: 'other-member' }], OWNER), /run_identity/)
+  assert.throws(() => caseOrderPlan(state.order, opus, OWNER), /run_identity/)
+  assert.throws(() => caseOrderPlan(state.order, { ...state.order.candidates[1], model: 'unlisted' }, OWNER), /run_identity/)
 })
 
 function evidence(item = CASES[1]) {
-  const resourceId = item.kind === 'api_key' ? KEY : BINDING
+  const resourceId = BINDING
   return { run: { id: RUN, issueId: ISSUE, botId: BOT, status: 'succeeded', model: item.model, harness: item.harness,
-    credentialType: item.kind, subscriptionRoute: item.kind === 'api_key' ? null : item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli',
+    credentialType: item.kind, subscriptionRoute: item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli',
     executionIdentity: { version: 1, requester: OWNER, executionPrincipal: OWNER, outputOwner: OWNER, botId: BOT, botOwner: OWNER,
       workspaceId: WS, personalResourcePolicy: 'requester_only',
       resourceBindings: [{ kind: item.kind, id: resourceId, ownerId: OWNER, access: 'owner' }],
       billingAccount: { model: { kind: item.kind, ownerId: OWNER, resourceId }, runtime: { kind: 'e2b', ownerId: OWNER } } } }, artifacts: [] }
 }
-const scope = (item = CASES[1]) => ({ ownerId: OWNER, workspaceId: WS, botId: BOT, issueId: ISSUE, model: item.model, harness: item.harness, kind: item.kind, keyId: KEY })
+const scope = (item = CASES[1]) => ({ ownerId: OWNER, workspaceId: WS, botId: BOT, issueId: ISSUE, model: item.model, harness: item.harness })
 
 test('frozen execution evidence must match owner, workspace, bot, model and official CLI route', () => {
-  for (const item of CASES) assert.equal(assertRunEvidence(evidence(item), scope(item)).model, item.model)
+  for (const item of CASES.slice(1)) assert.equal(assertRunEvidence(evidence(item), scope(item)).model, item.model)
   for (const mutate of [
     value => { value.run.botId = CODEX }, value => { value.run.issueId = CODEX },
     value => { value.run.model = 'claude-opus' }, value => { value.run.subscriptionRoute = 'openai_siwc' },
@@ -102,8 +100,8 @@ test('frozen execution evidence must match owner, workspace, bot, model and offi
     value => { value.run.executionIdentity.resourceBindings[0].access = 'workspace_share' },
     value => { value.run.executionIdentity.billingAccount.runtime.ownerId = 'other-user' },
   ]) { const value = evidence(); mutate(value); assert.throws(() => assertRunEvidence(value, scope())) }
-  const wrongKey = evidence(CASES[0]); wrongKey.run.executionIdentity.billingAccount.model.resourceId = CODEX
-  assert.throws(() => assertRunEvidence(wrongKey, scope(CASES[0])), /run_identity/)
+  const wrongBinding = evidence(); wrongBinding.run.executionIdentity.billingAccount.model.resourceId = CODEX
+  assert.throws(() => assertRunEvidence(wrongBinding, scope()), /run_identity/)
 })
 
 test('passed review and verify receipts still require selected model, own-source and native-route evidence', async () => {

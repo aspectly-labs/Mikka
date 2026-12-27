@@ -677,7 +677,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         else {
           check(run.agentProfile.version === 1, 'run_profile')
           const proof = assertRunEvidence(found, { ownerId, workspaceId, botId, issueId: [...issueIds][0],
-            harness: item.harness, model: result.model, kind: 'subscription' })
+            harness: item.harness, model: result.model })
           proofs.set(runId, { ...proof, profileId: fixture.profileId })
         }
       }

@@ -51,17 +51,14 @@ export function orderFingerprint(order) {
 }
 
 /** Factory checks select from the order again, without the producer's explicit
- * model. The entire temporary order contains only this case's own sources. */
-export function caseOrderPlan(order, wanted, ownerId) {
-  check(wanted.length > 0 && wanted.length <= 2 && wanted.every(entry => entry.credentialOwnerId === ownerId
-    && modelId(entry.model) && (entry.source?.kind === 'api_key' ? entry.harness === 'claude_code'
-      : entry.source?.kind === 'subscription' && SUBSCRIPTION_CASES.some(item => item.harness === entry.harness))
-    && order.candidates.some(candidate => entryKey(candidate) === entryKey(entry)
-      && candidate.credentialOwnerId === ownerId)), 'run_identity')
-  const already = JSON.stringify(order.entries.map(entryKey)) === JSON.stringify(wanted.map(entryKey))
-  if (!already) check(order.customized === true && Array.isArray(order.candidates)
+ * model. The temporary order may contain only the verified subscription. */
+export function caseOrderPlan(order, source, ownerId) {
+  check(source.credentialOwnerId === ownerId && order.candidates.some(candidate =>
+    candidate.credentialOwnerId === ownerId && entryKey(candidate) === entryKey(source)), 'run_identity')
+  const already = order.entries.length === 1 && entryKey(order.entries[0]) === entryKey(source)
+  if (!already) check(order.customized === true
     && order.entries.every(entry => order.candidates.some(candidate => entryKey(candidate) === entryKey(entry))), 'order_restore_unavailable')
-  return { already, wanted }
+  return { already, wanted: [source] }
 }
 
 export function ownedSource(item, { order, keys, connections, ownerId }) {
@@ -90,20 +87,19 @@ export function ownRunIdentity(identity, { ownerId, botId, workspaceId }) {
     && identity.workspaceId === workspaceId && identity.personalResourcePolicy === 'requester_only'
 }
 
-export function assertRunEvidence(found, { ownerId, workspaceId, botId, issueId, model, harness, kind, keyId }) {
+export function assertRunEvidence(found, { ownerId, workspaceId, botId, issueId, model, harness }) {
   const run = found?.run, identity = run?.executionIdentity
   check(uuid(run?.id) && run.botId === botId && run.issueId === issueId && runStatuses.has(run.status), 'run_scope', 'failed')
   check(modelId(model) && run.model === model && run.harness === harness, 'run_model', 'failed')
-  check(run.credentialType === kind && (kind === 'api_key' ? !run.subscriptionRoute
-    : run.subscriptionRoute === (harness === 'codex' ? 'codex_cli' : 'claude_code_cli')), 'run_credential', 'failed')
+  check(run.credentialType === 'subscription' && run.subscriptionRoute === (harness === 'codex' ? 'codex_cli' : 'claude_code_cli'),
+    'run_credential', 'failed')
   check(ownRunIdentity(identity, { ownerId, botId, workspaceId }), 'run_identity', 'failed')
   const payer = identity.billingAccount?.model, runtime = identity.billingAccount?.runtime
-  const resource = identity.resourceBindings?.find(item => item.kind === kind && item.id === payer?.resourceId)
-  check(payer?.kind === kind && payer.ownerId === ownerId && resource?.ownerId === ownerId && resource.access === 'owner'
-    && (kind !== 'api_key' || payer.resourceId === keyId)
+  const resource = identity.resourceBindings?.find(item => item.kind === 'subscription' && item.id === payer?.resourceId)
+  check(payer?.kind === 'subscription' && payer.ownerId === ownerId && resource?.ownerId === ownerId && resource.access === 'owner'
     && runtime?.kind === 'e2b' && runtime.ownerId === ownerId, 'run_identity', 'failed')
   return { runId: run.id, status: run.status, harness: run.harness, model: run.model, credentialType: run.credentialType,
-    subscriptionRoute: run.subscriptionRoute ?? null, ownModelAccount: true, ownRuntimeAccount: true, workspaceMatched: true }
+    subscriptionRoute: run.subscriptionRoute, ownModelAccount: true, ownRuntimeAccount: true, workspaceMatched: true }
 }
 
 /** A passed Factory check alone does not prove which account/model did it. */

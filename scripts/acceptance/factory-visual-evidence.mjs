@@ -262,7 +262,7 @@ export async function attestAcceptance(env, event, dependencies = {}) {
 export function executionProof(evidence, { item, scope, profile, issueId, runId }) {
   const run = evidence?.run, identity = run?.executionIdentity
   try {
-    assertRunEvidence(evidence, { ...scope, issueId, harness: item.harness, model: item.model, kind: 'subscription' })
+    assertRunEvidence(evidence, { ...scope, issueId, harness: item.harness, model: item.model })
   } catch (cause) { throw new AcceptanceError('scope', cause) }
   const devices = identity.resourceBindings.filter(value => value.kind === 'device')
   const subscriptions = identity.resourceBindings.filter(value => value.kind === 'subscription')
