@@ -4,7 +4,8 @@ import type { PoolClient } from 'pg'
 import type { Harness } from '@mikka/protocol/harness'
 import { isNativeThreadPlanHarness } from '@mikka/protocol/slash-commands'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
-import { agents, agentRuns, deviceRepos, factoryAttempts, issues, threads } from '../db/schema'
+import { agents, agentRuns, bots, deviceRepos, factoryAttempts, issues, runPublications, threads } from '../db/schema'
+import { issueVisibilityPredicate } from '../issue-visibility-policy'
 
 /** A retired task can leave a run with a null issue. Only a thread with
  * its own standalone admission receipt can authorize task-free execution. */
@@ -207,4 +208,53 @@ export async function hasNativeMachineHistory(client: PoolClient, actor: Machine
         OR source."deviceTokenId" IS NOT NULL OR source."worktreePath" IS NOT NULL OR EXISTS(SELECT 1 FROM byos_native_runs n WHERE n."runId"=source.id))
     LIMIT 1`)
   return Boolean((await client.query(statement.sql, statement.params)).rowCount)
+}
+
+/** Admission and execution use the same receipt and current task access. */
+export async function publishedThreadPull(q: Pick<PoolClient, 'query'>, target: Owner & { repo: string; number: number } & (
+  | { runIds: readonly string[]; headSha: string | null }
+  | { id: string; taskId: string; runId: string; lock?: boolean }
+)) {
+  const { ownerId, workspaceId } = target
+  const runIds = 'runIds' in target ? target.runIds : [target.runId]
+  const url = `https://github.com/${target.repo}/pull/${target.number}`.toLowerCase()
+  const filter = 'id' in target
+    ? sql`AND p."issueId"=${target.taskId} AND EXISTS (
+        SELECT 1 FROM thread_pull_merge_intents WHERE id=${target.id} AND state='armed'
+        ${target.lock ? sql`FOR UPDATE SKIP LOCKED` : sql``})`
+    : target.headSha ? sql`AND p."pullRequest"->>'headSha'=${target.headSha}` : sql``
+  const lock = 'id' in target
+    ? target.lock ? sql`FOR SHARE OF ${issues},t,r,p SKIP LOCKED` : sql``
+    : sql`FOR UPDATE OF t FOR SHARE OF ${issues},r,p`
+  const query = dialect.sqlToQuery(sql`SELECT p."runId",p."issueId",p."pullRequest"->>'headSha' AS "headSha"
+    FROM ${runPublications} p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
+    JOIN ${threads} t ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId" AND t.issue_id=p."issueId"
+    JOIN ${issues} ON issues.id=p."issueId" AND issues."workspaceId"=r."workspaceId"
+    WHERE p.status='published' AND p."runId"=ANY(${sql.param(runIds)}::uuid[])
+      AND lower(rtrim(p."pullRequest"->>'url','/'))=${url}
+      AND r."userId"=${ownerId} AND r."workspaceId"=${workspaceId}
+      AND r."deletedAt" IS NULL AND r."threadReplacedBy" IS NULL AND t.archived_at IS NULL
+      AND (r."botId" IS NULL OR EXISTS (SELECT 1 FROM ${bots} b WHERE b.id=r."botId"
+        AND b."ownerId"=r."userId" AND b."workspaceId"=r."workspaceId" AND b."archivedAt" IS NULL))
+      AND ${issueVisibilityPredicate(ownerId, [workspaceId])} ${filter}
+    ORDER BY p."createdAt" DESC,p."runId" LIMIT 1 ${lock}`)
+  const { rows } = await q.query<{ runId: string; issueId: string; headSha: string | null }>(query.sql, query.params)
+  return rows[0]
+}
+
+export type PendingPullMerge = { id: string; ownerId: string; workspaceId: string; runId: string }
+
+/** A verified review invalidates the PR badge and wakes any intent in the same owner’s published run. */
+export async function publishedPullReviewTargets(q: Pick<PoolClient, 'query'>, repo: string, number: number) {
+  type Target = { issueId: string } & (PendingPullMerge | { id: null })
+  const query = dialect.sqlToQuery(sql`SELECT DISTINCT p."issueId", i.id, i."ownerId", i."workspaceId", i."runId"
+    FROM ${runPublications} p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
+    LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId" AND i."ownerId"=p."userId" AND i."workspaceId"=r."workspaceId"
+      AND i.state='armed' AND lower(i.repo)=${repo} AND i.number=${number}
+    WHERE p.status='published' AND p."remoteKey"=${'v2/github.com/'+repo} AND p."issueId" IS NOT NULL
+      AND lower(rtrim(p."pullRequest"->>'url','/'))=${'https://github.com/'+repo+'/pull/'+number} LIMIT 50`)
+  const { rows } = await q.query<Target>(query.sql, query.params)
+  return { issueIds: rows.map(row => row.issueId), pending: rows.filter(row => row.id !== null) }
 }

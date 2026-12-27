@@ -68,8 +68,12 @@ export function command(bin, args, options = {}) {
   try {
     output = execFileSync(bin, args, { cwd, env, timeout: 900000, maxBuffer: 16 * 1024 * 1024, ...rest, stdio: ['pipe', 'pipe', 'pipe'] })
   } catch (error) {
+    // Child diagnostics can contain private paths and source. Publish only known categories.
+    const frontend = stage === 'FRONTEND'
+      ? /^MIKKA_FRONTEND_FAILURE=(UI_CONFIGURATION|PARSE_ERROR|MISSING_EXPORT|UNRESOLVED_IMPORT|UNRESOLVED_ENTRY|PLUGIN_ERROR|BUNDLE_ERROR|BUILD_ERROR)$/m.exec(error.stderr)?.[1]
+      : undefined
     console.error('MIKKA_CF_OCI_STAGE=' + JSON.stringify({ stage, status: 'failed', elapsedMs: Date.now() - started, exit: error.status ?? null,
-      code: /^[A-Z0-9_]+$/.test(error.code ?? '') ? error.code : null }))
+      code: frontend ?? (/^[A-Z0-9_]+$/.test(error.code ?? '') ? error.code : null) }))
     fail('CF_OCI_STAGE_' + stage + '_FAILED')
   }
   console.log('MIKKA_CF_OCI_STAGE=' + JSON.stringify({ stage, status: 'passed', elapsedMs: Date.now() - started }))
