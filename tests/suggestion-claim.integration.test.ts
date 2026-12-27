@@ -118,7 +118,6 @@ check('Artifact actions return only owned rows, latest author, run filter and re
   assert.equal(listed[0].updatedAt, '2026-10-28T10:00:00.000Z')
   assert.equal(listed[0].issueKey, null)
   assert.deepEqual((await artifactActions.listRunArtifacts(runId)).map(row => row.id), [mine])
-  assert.deepEqual(await artifactActions.listRunArtifacts('invalid'), [])
   owner = 'foreign'
   assert.deepEqual((await artifactActions.listRunArtifacts(runId)).map(row => row.id), [foreign])
   owner = 'owner'

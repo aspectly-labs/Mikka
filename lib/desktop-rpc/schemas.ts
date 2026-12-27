@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { THREAD_TITLE_TRIGGERS, TITLE_INSTRUCTIONS_MAX } from '@/lib/thread-title'
+import { usageMonth } from '@/lib/usage/month'
 import { threadPullMergeInput } from '@/lib/pull-directory-mutations'
 import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 import { createTokenInput } from '@/lib/tokens/format'
@@ -14,6 +16,14 @@ const documentExchange = s.object({
   restore: s.object({ versionId: s.uuid, revision: s.positive, documentVersion: s.version }).optional(),
 })
 export type DocumentExchangeInput = z.output<typeof documentExchange>
+
+const threadTitleInput = s.object({
+  workspaceId: s.workspace,
+  scope: z.enum(['workspace', 'mine']),
+  instructions: s.text(TITLE_INSTRUCTIONS_MAX).optional(),
+  triggers: z.enum(THREAD_TITLE_TRIGGERS).nullable().optional(),
+})
+export type ThreadTitleInput = z.output<typeof threadTitleInput>
 
 const threadTarget = s.tuple(s.uuid.nullable(), s.uuid)
 
@@ -215,7 +225,7 @@ export const desktopActionSchemas = {
   'bots.getBotInstructions': s.tuple(s.uuid, s.workspace),
   'review-settings.getCodeReviewRepositories': s.oneId,
   'thread-title-settings.getThreadTitleSettings': s.inWorkspace,
-  'thread-title-settings.saveThreadTitleSettings': s.tuple(s.object({ workspaceId: s.workspace, scope: z.enum(['workspace', 'mine']), instructions: s.text(1000).optional(), triggers: z.enum(['first_run_ended', 'pull_opened', 'either']).nullable().optional() })),
+  'thread-title-settings.saveThreadTitleSettings': s.tuple(threadTitleInput),
   'issues.listIssues': s.none,
   'issues.pollIssues': s.tuple(s.version.optional(), s.listPositions(100).optional()),
   'issues.syncIssueList': s.tuple(s.version.optional(), s.listPositions(100).optional()),
@@ -337,7 +347,7 @@ export const desktopActionSchemas = {
     name: s.text(200).trim().min(1), expiresAt: z.iso.datetime().nullish(), scopes: createTokenInput.shape.scopes,
   }), s.workspace),
   'tokens.revokeAccessToken': s.tuple(s.object({ id: s.uuid }), s.workspace),
-  'usage.getUsage': s.tuple(z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(), s.workspace),
+  'usage.getUsage': s.tuple(usageMonth.optional(), s.workspace),
   'usage.readTurnUsage': s.tuple(z.array(s.text(s.MAX_TURN_REF_LENGTH)).max(s.MAX_TURN_REFS), s.workspace),
   'user-secrets.listMySecrets': s.inWorkspace,
   'user-secrets.createMySecret': s.tuple(s.object({ ...s.secretBase, overrideWorkspace: s.bool.optional() }), s.workspace),

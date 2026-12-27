@@ -1,7 +1,6 @@
 'use server'
 import { getTranslations } from '@/lib/intl/i18n-server'
 import { and, eq, inArray } from 'drizzle-orm'
-import { z } from 'zod'
 import { requireIssueAccess, requireUser } from '@/lib/issue-access'
 import { workspaceDb } from '@/lib/workspace-db'
 import { teamIssues, teamProjects } from '@/lib/db/team-schema'
@@ -31,7 +30,6 @@ async function result<T>(operation: () => Promise<T>) {
 export async function getIssueTeam(id: string) { return (await requireIssueAccess(id)).teamId }
 export async function setIssueTeam(input: { issueId: string; teamId: string | null; expectedTeamId: string | null }) {
   return result(async () => {
-    z.object({ issueId: z.uuid(), teamId: z.uuid().nullable(), expectedTeamId: z.uuid().nullable() }).parse(input)
     const { issue, user } = await requireIssueAccess(input.issueId)
     if (!issue.workspaceId || issue.ownershipState !== 'bound') throw new ActionFailureError('workspaceAccessDenied')
     let reviewIds: string[] = []
@@ -77,28 +75,27 @@ export async function listProjectTeams() {
 }
 export async function setProjectTeams(input: { projectId: string; revision: number; teamIds: string[]; primaryTeamId: string | null }) {
   return result(async () => {
-    const parsed = z.object({ projectId: z.uuid(), revision: z.number().int().positive(), teamIds: z.array(z.uuid()).max(100), primaryTeamId: z.uuid().nullable() }).parse(input)
-    const ids = [...new Set(parsed.teamIds)]
-    if (parsed.primaryTeamId && !ids.includes(parsed.primaryTeamId)) throw new ActionFailureError('issueMetadataInvalid')
+    const ids = [...new Set(input.teamIds)]
+    if (input.primaryTeamId && !ids.includes(input.primaryTeamId)) throw new ActionFailureError('issueMetadataInvalid')
     const user = await requireUser()
     const { workspace } = await loadWorkspaceContext(undefined, user)
-    const reference = (await accessibleProjectReferences(user, workspace.id)).find(item => item.id === parsed.projectId)
+    const reference = (await accessibleProjectReferences(user, workspace.id)).find(item => item.id === input.projectId)
     if (!reference) throw new ActionFailureError('projectNotFound')
     return withTaskWorkspace(user, workspace.id, async (tenant, tx) => {
       await lockTeamRelations(tx)
-      const project = await requireProjectWrite(tx, user, parsed.projectId, tenant.id)
-      if (project.revision !== parsed.revision) throw new ActionFailureError('projectStale')
+      const project = await requireProjectWrite(tx, user, input.projectId, tenant.id)
+      if (project.revision !== input.revision) throw new ActionFailureError('projectStale')
       if (tenant.kind === 'personal' && ids.length) throw new ActionFailureError('workspaceAccessDenied')
       for (const id of ids) {
         const team = await requireActiveTeam(tx, id, user.id, false, tenant.id)
         if (team.workspaceId !== tenant.id) throw new ActionFailureError('workspaceAccessDenied')
       }
       return withResourceAccess(user, reference, 'canSteer', async () => {
-        const [updated] = await tx.update(projects).set({ revision: parsed.revision + 1, updatedAt: new Date() })
-          .where(and(eq(projects.id, project.id), eq(projects.workspaceId, tenant.id), eq(projects.revision, parsed.revision))).returning()
+        const [updated] = await tx.update(projects).set({ revision: input.revision + 1, updatedAt: new Date() })
+          .where(and(eq(projects.id, project.id), eq(projects.workspaceId, tenant.id), eq(projects.revision, input.revision))).returning()
         if (!updated) throw new ActionFailureError('projectStale')
         await tx.delete(teamProjects).where(eq(teamProjects.projectId, project.id))
-        if (ids.length) await tx.insert(teamProjects).values(ids.map(teamId => ({ projectId: project.id, teamId, workspaceId: tenant.id, userId: project.userId, isPrimary: teamId === parsed.primaryTeamId })))
+        if (ids.length) await tx.insert(teamProjects).values(ids.map(teamId => ({ projectId: project.id, teamId, workspaceId: tenant.id, userId: project.userId, isPrimary: teamId === input.primaryTeamId })))
         const t = await getTranslations()
         await tx.insert(projectEvents).values({ id: crypto.randomUUID(), projectId: project.id, userId: user.id, message: ids.length ? t('FeatureCopy.c_7cc606e0') : t('FeatureCopy.c_c8d00bc5') })
         await (await import('@/lib/live/project-map')).projectMapChanged(tx, project.id)
