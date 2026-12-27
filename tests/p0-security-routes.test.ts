@@ -449,10 +449,7 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
   }), connParams)).status, 403)
 })
 
-test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-policy forwards enterprisePrincipal', async () => {
-  const mobileHome = await import('../app/api/mobile/home/route')
-  const mobileSettings = await import('../app/api/mobile/settings/route')
-  const mobileBots = await import('../app/api/mobile/bots/route')
+test('P0 #3: WorkspaceError returns 403/409 across guarded routes and computer-policy forwards enterprisePrincipal', async () => {
   const artifacts = await import('../app/api/artifacts/[artifactId]/route')
   const computerRuns = await import('../app/api/bots/[botId]/computer/runs/route')
   const computerRuntimes = await import('../app/api/bots/[botId]/computer/runtimes/route')
@@ -465,11 +462,6 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
   workspaceError = new WorkspaceError('workspaceAccessDenied')
 
   const checks: Array<[string, Promise<Response>]> = [
-    ['GET /api/mobile/home', mobileHome.GET(new Request(`${ORIGIN}/api/mobile/home`))],
-    ['GET /api/mobile/settings', mobileSettings.GET(new Request(`${ORIGIN}/api/mobile/settings`))],
-    ['POST /api/mobile/bots', mobileBots.POST(new Request(`${ORIGIN}/api/mobile/bots`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Bot' }),
-    }))],
     ['DELETE /api/artifacts/[artifactId]', artifacts.DELETE(
       new Request(`${ORIGIN}/api/artifacts/${ART_1}`, { method: 'DELETE', headers: { origin: ORIGIN } }),
       { params: Promise.resolve({ artifactId: ART_1 }) },
@@ -520,7 +512,10 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
 
   // Non-denial WorkspaceError maps to 409.
   workspaceError = new WorkspaceError('workspacePersonal')
-  const conflict = await mobileHome.GET(new Request(`${ORIGIN}/api/mobile/home`))
+  const conflict = await artifacts.DELETE(
+    new Request(`${ORIGIN}/api/artifacts/${ART_1}`, { method: 'DELETE', headers: { origin: ORIGIN } }),
+    { params: Promise.resolve({ artifactId: ART_1 }) },
+  )
   assert.equal(conflict.status, 409)
   assert.deepEqual(await conflict.json(), { error: 'workspacePersonal' })
 

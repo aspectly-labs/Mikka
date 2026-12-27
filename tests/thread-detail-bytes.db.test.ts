@@ -187,7 +187,7 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     })
     await t.test('GitHub event receipts retain their system metadata on both thread reads', async () => {
       const { submitThreadOnce } = await import('../lib/thread-submission')
-      const { readRunMessages } = await import('../lib/agent-runs')
+      const { readRunMessages } = await import('../lib/agent-runs-messages')
       const event = { kind: 'github_event', id: 'check_suite:42', pullNumber: 7,
         pullUrl: 'https://github.com/example/repository/pull/7', headSha: 'a'.repeat(40),
         event: 'ci_completed', occurredAt: '2026-11-20T12:01:00.000Z' } as const

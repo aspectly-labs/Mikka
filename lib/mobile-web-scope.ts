@@ -2,7 +2,7 @@ import { isCloudEdition } from './edition'
 import { mobileMembersPage, mobileWebTarget } from './mobile-web-target'
 import { getPublicUiOverlaySha } from './env/public'
 
-export function pairedMobileCloudUI() {
+function pairedMobileCloudUI() {
   return isCloudEdition() && /^[0-9a-f]{40}$/i.test(getPublicUiOverlaySha())
 }
 
@@ -12,7 +12,8 @@ export class MobileWebScopeError extends Error { constructor() { super('mobile_h
  * identity comes from owner-scoped metadata, never an asserted workspace. */
 export async function mobileWebWorkspace(userId: string, target: string, sessionId: string): Promise<string | null> {
   const url = new URL(mobileWebTarget(target), 'https://mikka.invalid')
-  if (url.searchParams.get('section') === 'organization' && !pairedMobileCloudUI()) throw new MobileWebScopeError()
+  const organization = url.searchParams.get('section') === 'organization'
+  if (organization && !pairedMobileCloudUI()) throw new MobileWebScopeError()
   let workspaceId = url.searchParams.get('workspace')
   const botId = url.searchParams.get('bot')
   if (botId) {
@@ -31,9 +32,13 @@ export async function mobileWebWorkspace(userId: string, target: string, session
       const members = url.pathname === mobileMembersPage
       if (members && !isCloudEdition()) throw new MobileWebScopeError()
       await workspaceDb.transaction(async tx => {
-        const row = await requireWorkspace(tx, selected, userId, members, members ? { kind: 'session', sessionId } : undefined)
+        const row = await requireWorkspace(tx, selected, userId, members, members || organization ? { kind: 'session', sessionId } : undefined)
         if (members && row.workspace.kind !== 'team') throw new MobileWebScopeError()
       })
+      if (organization) {
+        const { isWorkspaceBoundToOrganization } = await import('./governance/organizations')
+        if (!await isWorkspaceBoundToOrganization(selected)) throw new MobileWebScopeError()
+      }
     }
     catch (error) { throw Object.assign(new MobileWebScopeError(), { cause: error }) }
   }

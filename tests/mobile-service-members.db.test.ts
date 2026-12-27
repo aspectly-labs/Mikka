@@ -13,7 +13,7 @@ import { createApiHandler } from '../apps/api/src/application'
 import { routes } from '../apps/api/generated/routes'
 import { dbUrl, seedPersonalWorkspace, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
-test('mobile Settings and confirmed browser handoff require a current team administrator on the serving host', { skip: !dbUrl }, async t => {
+test('confirmed browser handoff require a current team administrator on the serving host', { skip: !dbUrl }, async t => {
   // Resolve headers, locale and request context exactly as the registered API runtime does.
   const aliases: Record<string, string> = apiAliases
   const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -62,7 +62,7 @@ test('mobile Settings and confirmed browser handoff require a current team admin
   const { withBasePath } = await import('../lib/base-path')
   const personal = await seedPersonalWorkspace(pool, owner)
   const api = origin + '/mikka/api/'
-  await t.test('native profile edits and the Web workspace read the current name across two signed sessions', async () => {
+  await t.test('profile edits and the Web workspace read the current name across two signed sessions', async () => {
     const second = await sessionCookie(owner)
     const initial = await fetch(api + 'auth/get-session', { headers: { cookie: second } })
     assert.equal(initial.status, 200)
@@ -76,7 +76,6 @@ test('mobile Settings and confirmed browser handoff require a current team admin
       if (!response.ok) throw new Error('rpc ' + response.status)
       return response.json()
     }
-    // What the iOS app's profile screen sends and the receipt it requires.
     const save = async (name: string, credentials: string) => {
       const receipt = await rpc(credentials, { version: DESKTOP_RPC_VERSION, action: 'account.updateDisplayName', args: [name] })
       if (receipt?.version !== DESKTOP_RPC_VERSION || receipt.ok !== true || receipt.result?.error || typeof receipt.result?.name !== 'string' || !receipt.result.name.trim()) {
@@ -86,38 +85,13 @@ test('mobile Settings and confirmed browser handoff require a current team admin
     }
     await assert.rejects(save('x'.repeat(81), cookie))
     assert.equal(await save(' Native edit ', cookie), 'Native edit')
-    const native = () => fetch(api + 'mobile/settings?view=profile', { headers: { cookie: cached } }).then(response => {
-      assert.equal(response.status, 200)
-      return response.json()
-    })
-    assert.equal((await native()).user.name, 'Native edit')
     const web = await rpc(cached, { version: DESKTOP_RPC_VERSION, action: 'desktop.bootstrap', args: [] })
     assert.equal(web.result.user.name, 'Native edit')
     await rpc(cookie, { version: DESKTOP_RPC_VERSION, action: 'account.updateDisplayName', args: ['Web edit'] })
-    assert.equal((await native()).user.name, 'Web edit')
+    const changed = await rpc(cached, { version: DESKTOP_RPC_VERSION, action: 'desktop.bootstrap', args: [] })
+    assert.equal(changed.result.user.name, 'Web edit')
   })
 
-  const settings = async (credentials: string, workspaceId: string) => {
-    const response = await fetch(api + 'mobile/settings', { headers: { cookie: credentials, 'x-mikka-workspace-id': workspaceId } })
-    assert.equal(response.status, 200)
-    return (await response.json()).workspace
-  }
-  await t.test('the profile and Coordinator memory come from the same selected workspace', async () => {
-    const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
-    for (const workspaceId of [first.id, personal]) {
-      const { botId } = await coordinatorBot(owner, workspaceId)
-      await pool.query('INSERT INTO coordinator_sessions ("userId","botId",memory) VALUES ($1,$2,$3) ON CONFLICT ("userId","botId") DO UPDATE SET memory=excluded.memory',
-        [owner, botId, 'memory of ' + workspaceId])
-    }
-    for (const workspaceId of [personal, first.id]) {
-      const request = new Request(api + 'mobile/settings?view=profile', { headers: { cookie, 'x-mikka-workspace-id': workspaceId } })
-      const response = await app.fetch(request)
-      assert.equal(response.status, 200)
-      const profile = await response.json()
-      assert.equal(profile.workspace.id, workspaceId)
-      assert.equal(profile.memory, 'memory of ' + workspaceId)
-    }
-  })
   const members = (id: string) => '/settings/members?workspace=' + id
   const open = async (credentials: string, workspaceId: string, to = members(workspaceId)) => {
     const generated = await fetch(api + 'auth/one-time-token/generate', { headers: { cookie: credentials } })
@@ -137,26 +111,12 @@ test('mobile Settings and confirmed browser handoff require a current team admin
       headers: { cookie: [pending[0].split(';')[0], browserCookie].filter(Boolean).join('; '), origin }, body: new URLSearchParams({ csrf }) })
   }
   process.env.MIKKA_EDITION = 'community'
-  assert.equal((await settings(cookie, first.id)).serviceIdentityManagementPath, undefined)
   assert.equal((await open(cookie, first.id)).status, 403)
   process.env.MIKKA_EDITION = 'cloud'
-  assert.equal((await settings(cookie, first.id)).serviceIdentityManagementPath, members(first.id))
-  assert.equal((await settings(cookie, personal)).serviceIdentityManagementPath, undefined)
-  assert.equal((await settings(memberCookie, first.id)).serviceIdentityManagementPath, undefined)
   const { createLegacyPersonalAccessToken } = await import('../lib/tokens/store')
   const pat = await createLegacyPersonalAccessToken(owner, first.id, { name: 'Mobile handoff fixture' })
-  await t.test('personal Files is advertised by paired cloud settings and confirms the member workspace', async () => {
+  await t.test('opening Files confirms the member workspace', async () => {
     const target = `/?section=artifacts&workspace=${first.id}`
-    const available = async (headers: Record<string, string>) => {
-      const r = await fetch(api + 'mobile/settings?view=profile', { headers: { ...headers, 'x-mikka-workspace-id': first.id } })
-      assert.equal(r.status, 200)
-      return (await r.json()).personalFilesAvailable
-    }
-    delete process.env.MIKKA_UI_OVERLAY_SHA
-    assert.equal(await available({ cookie: memberCookie }), false)
-    process.env.MIKKA_UI_OVERLAY_SHA = 'a'.repeat(40)
-    assert.equal(await available({ cookie: memberCookie }), true)
-    assert.equal(await available({ authorization: 'Bearer ' + pat.token }), false)
     const bare = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: target }), { redirect: 'manual' })
     assert.equal(bare.status, 403)
     const accepted = await confirm(await open(memberCookie, first.id, target))
@@ -164,26 +124,15 @@ test('mobile Settings and confirmed browser handoff require a current team admin
     assert.equal(accepted.headers.get('location'), origin + '/mikka' + target.slice(1))
     const foreign = await open(memberCookie, second.id, `/?section=artifacts&workspace=${second.id}`)
     assert.equal(foreign.status, 403)
-    process.env.MIKKA_EDITION = 'community'
-    assert.equal(await available({ cookie: memberCookie }), false)
-    process.env.MIKKA_EDITION = 'cloud'
   })
   await t.test('Organization settings requires both a paired human session and a bound organization on the selected workspace', async () => {
     const target = `/settings?section=organization&workspace=${first.id}`
-    const available = async (headers: Record<string, string>) => {
-      const response = await fetch(api + 'mobile/settings?view=profile', { headers: { ...headers, 'x-mikka-workspace-id': first.id } })
-      assert.equal(response.status, 200)
-      return (await response.json()).organizationSettingsAvailable
-    }
     process.env.MIKKA_UI_OVERLAY_SHA = 'a'.repeat(40)
-    // Unbound team workspace must not advertise Organization settings.
-    assert.equal(await available({ cookie: memberCookie }), false)
+    assert.equal((await open(memberCookie, first.id, target)).status, 403, 'an unbound team cannot open Organization settings')
     const orgId = randomUUID()
     await pool.query('INSERT INTO mikka_organizations (id, name, "createdBy") VALUES ($1, $2, $3)', [orgId, 'Mobile Bound Org', owner])
     await pool.query('INSERT INTO mikka_organization_workspaces ("workspaceId", "organizationId") VALUES ($1, $2)', [first.id, orgId])
     try {
-      assert.equal(await available({ cookie: memberCookie }), true)
-      assert.equal(await available({ authorization: 'Bearer ' + pat.token }), false)
       const bare = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: target }), { redirect: 'manual' })
       assert.equal(bare.status, 403)
       const accepted = await confirm(await open(memberCookie, first.id, target))
@@ -191,15 +140,15 @@ test('mobile Settings and confirmed browser handoff require a current team admin
       assert.equal(accepted.headers.get('location'), origin + withBasePath(target))
       assert.equal((await open(memberCookie, second.id, `/settings?section=organization&workspace=${second.id}`)).status, 403)
       delete process.env.MIKKA_UI_OVERLAY_SHA
-      assert.equal(await available({ cookie: memberCookie }), false)
       assert.equal((await open(memberCookie, first.id, target)).status, 403)
     } finally {
       await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [orgId])
     }
   })
-  const patSettings = await fetch(api + 'mobile/settings', { headers: { authorization: 'Bearer ' + pat.token, 'x-mikka-workspace-id': first.id } })
-  assert.equal(patSettings.status, 200)
-  assert.equal((await patSettings.json()).workspace.serviceIdentityManagementPath, undefined)
+  const patOpen = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: members(first.id) }), {
+    redirect: 'manual', headers: { authorization: 'Bearer ' + pat.token },
+  })
+  assert.equal(patOpen.status, 403, 'a PAT cannot mint a human web handoff')
   assert.equal((await open(cookie, personal)).status, 403)
   assert.equal((await open(memberCookie, first.id)).status, 403)
   assert.equal((await open(memberCookie, second.id)).status, 403)

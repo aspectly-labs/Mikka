@@ -19,7 +19,8 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
   const { actAs } = await import('../lib/acting-user')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
   const { exchangeDocument } = await import('../app/actions/collaboration')
-  const { mobileCommentExchange } = await import('../lib/mobile-task-edit')
+  const { issueDocumentSeed } = await import('../lib/issue-document-seed')
+  const { serverIssueSchema } = await import('../lib/issue-editor-schema-snapshot')
   const actions = await import('../app/actions/task-comments')
   const files = await import('../lib/task-attachments/store')
   const { replyToThread, addThread } = await import('../lib/rich-text/comments-model')
@@ -33,7 +34,8 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
   const teamRow = await seedTeam(workspacePool, team.id, owner)
   const task = await seedIssue(pool, owner, team.id)
   await workspacePool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [task, teamRow.id, team.id, owner])
-  await pool.query('update issues set content=$2 where id=$1', [task, { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Description' }] }] }])
+  const description = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Description' }] }] }
+  await pool.query('update issues set content=$2 where id=$1', [task, description])
   // `reader` may read the task but not write on it.
   await pool.query(`update resource_access_policies set visibility='private' where kind='task' and id=$1`, [task])
   await pool.query(`insert into resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities) values('task',$1,'account',$2,ARRAY['canReadContent','canSteer']),('task',$1,'account',$3,ARRAY['canReadContent'])`, [task, member, reader])
@@ -55,18 +57,24 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
   const write = (userId: string, change: (doc: Y.Doc) => void, inlineFiles?: 1) => as(userId, async () => {
     const doc = new Y.Doc()
     try {
-      Y.applyUpdate(doc, Buffer.from((await state())!, 'base64'))
+      const saved = await state()
+      const initial = saved ? Buffer.from(saved, 'base64') : issueDocumentSeed(serverIssueSchema(), description, task)
+      assert.ok(initial)
+      Y.applyUpdate(doc, initial)
+      const seed = saved ? undefined : Buffer.from(initial).toString('base64')
       const vector = Y.encodeStateVector(doc)
       change(doc)
-      return exchangeDocument({ id: task, update: Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString('base64'), inlineFiles })
+      return exchangeDocument({ id: task, seed, update: Buffer.from(Y.encodeStateAsUpdate(doc, vector)).toString('base64'), inlineFiles })
     } finally { doc.destroy() }
   })
   const reactionRows = async () => (await pool.query('select "threadId","messageId","userId",emoji from task_comment_reactions where "taskId"=$1 order by "threadId","messageId","userId",emoji', [task])).rows
 
   // The owner's first comment initializes the document; the member replies.
-  const first = mobileCommentExchange({ id: task, content: (await pool.query('select content from issues where id=$1', [task])).rows[0].content, initialized: false,
-    threadId: 'discussion-a', authorUserId: owner, body: 'Owner comment', at: new Date().toISOString() })!
-  await as(owner, () => exchangeDocument(first))
+  const postedAt = new Date().toISOString()
+  await write(owner, doc => addThread(doc, {
+    id: 'discussion-a', author: '', createdAt: postedAt,
+    messages: [{ author: '', body: 'Owner comment', at: postedAt }],
+  }, 'test'))
   await write(member, doc => { replyToThread(doc, 'discussion-a', { id: 'reply-a1', author: '', body: 'Member reply', at: new Date().toISOString() }) })
   const ownerComment = { taskId: task, threadId: 'discussion-a', messageId: 'discussion-a-1' }
   const memberReply = { taskId: task, threadId: 'discussion-a', messageId: 'reply-a1' }
