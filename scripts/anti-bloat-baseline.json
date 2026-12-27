@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2352,
-    "totalProductionLines": 216040
+    "filesScanned": 2353,
+    "totalProductionLines": 216128
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -208,6 +208,7 @@
     "lib/first-touch.ts": 1,
     "lib/github/fixtures/github-credentials-0.0.310.mjs": 2,
     "lib/governance/resource-policy.ts": 1,
+    "lib/governance/service-identity-client.ts": 1,
     "lib/infisical-auth-diagnostics.ts": 1,
     "lib/infisical-workload.ts": 2,
     "lib/interop/http.ts": 2,

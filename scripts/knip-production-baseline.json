@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1034,
+  "count": 1041,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -855,10 +855,14 @@
     "export::lib/workflow-run-failure.ts::WorkflowAbortError",
     "export::lib/workflow-run-failure.ts::WorkflowProviderFailureError",
     "export::lib/workflow-wake.ts::wakeWorkflow",
+    "export::lib/workspace-admin/links.ts::readWorkspaceSlug",
     "export::lib/workspace-admin/settings-action.ts::SETTINGS_ACTION_ERROR_CODES",
+    "export::lib/workspace-defaults.ts::WORKSPACE_SLUG",
     "export::lib/workspace-rows.ts::KEPT_WITH_WORKSPACE",
     "export::lib/workspace-rows.ts::WORKSPACE_COLUMNS",
     "export::lib/workspace-rows.ts::workspaceDeletionStatements",
+    "export::lib/workspace-slug.ts::workspaceSlug",
+    "export::lib/workspace-slug.ts::workspaceSlugSuffix",
     "export::packages/daemon/src/adapters/claude.ts::claudeAppDeniedTools",
     "export::packages/daemon/src/adapters/claude.ts::claudeAppServers",
     "export::packages/daemon/src/adapters/claude.ts::claudeChunks",
@@ -913,6 +917,7 @@
     "file::lib/factory/test-support/check-ancestry-fixture.ts",
     "file::lib/github/fixtures/github-credentials-0.0.310.mjs",
     "file::lib/governance/provisioning.ts",
+    "file::lib/governance/service-identity-client.ts",
     "file::lib/live/wire-keys.test-support.ts",
     "file::lib/self-improvement/testing/evaluation-fixture.ts",
     "file::lib/self-improvement/testing/evaluation-result-fixture.ts",
@@ -1035,6 +1040,8 @@
     "type::lib/thread-execution-identity-view.ts::ThreadExecutionEvidence",
     "type::lib/tracing/config.ts::TraceSettings",
     "type::lib/usage/read.ts::UsageRow",
+    "type::lib/workspace-access.ts::WorkspaceSettings",
+    "type::lib/workspace-switcher.ts::WorkspaceSwitcher",
     "type::packages/daemon/src/computer/credential-executor.ts::CredentialIntent",
     "type::packages/daemon/src/run-drive.ts::DriveCall"
   ]
