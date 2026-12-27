@@ -1628,6 +1628,56 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.equal((await pool.query('SELECT "removedAt" FROM devices WHERE id=$1', [device])).rows[0].removedAt, null);
     });
 
+    await t.test("parking inside an unobserved existing PoolClient commits without throwing on commit effects", async () => {
+      const issueId = await task();
+      const runId = await run(issueId, { status: "succeeded" });
+      const device = randomUUID();
+      await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,'Thread computer','cloud',true)`, [device, owner]);
+      await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-unobserved-existing','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
+      const unobservedPool = new Pool({ connectionString: target.toString(), max: 1 });
+      const existing = await unobservedPool.connect();
+      const paused: string[] = [];
+      try {
+        await existing.query('BEGIN');
+        await parkThreadMachine(pool, actor, runId, async id => { paused.push(id); }, async () => null, existing);
+        await existing.query('COMMIT');
+      } finally {
+        existing.release();
+        await unobservedPool.end();
+      }
+      assert.deepEqual(paused, ['sandbox-unobserved-existing']);
+      assert.equal((await machine(runId)).state, 'paused');
+    });
+
+    await t.test("a transient DB error recording pause_failed never masks the primary pause error", async () => {
+      const issueId = await task();
+      const runId = await run(issueId, { status: "succeeded" });
+      const device = randomUUID();
+      await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,'Thread computer','cloud',true)`, [device, owner]);
+      await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-transient-fail','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
+      let sawRecordFailureQuery = false;
+      const flakyPool = new Proxy(pool, {
+        get(targetPool, prop, receiver) {
+          if (prop === 'query') {
+            return (...args: unknown[]) => {
+              if (typeof args[0] === 'string' && args[0].includes("'pause_failed'")) {
+                sawRecordFailureQuery = true;
+                return Promise.reject(new Error('transient DB outage during recordParkFailure'));
+              }
+              return (targetPool.query as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          const value = Reflect.get(targetPool, prop, receiver);
+          return typeof value === 'function' ? value.bind(targetPool) : value;
+        },
+      });
+      await assert.rejects(
+        parkThreadMachine(flakyPool, actor, runId, async () => { throw new Error('503 primary pause refusal'); }, async () => null),
+        /503 primary pause refusal/,
+      );
+      assert.equal(sawRecordFailureQuery, true);
+    });
+
     await t.test('parking refuses an active execution lease before touching the provider', async () => {
       const issueId = await task(), before = await parked(issueId);
       await pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '2 minutes' WHERE id=$1`, [before.runId]);
