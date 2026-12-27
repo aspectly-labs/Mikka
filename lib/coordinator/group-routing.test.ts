@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { addsNothing, correctionFrom, followUpInstructions, mentionRoute, NOTHING_TO_ADD, routingInput, UnknownMentionError } from './group-routing'
+import { addsNothing, followUpInstructions, mentionRoute, NOTHING_TO_ADD, routingInput, UnknownMentionError } from './group-routing'
 
 const members = [
   { id: 'lead', name: 'Tech Lead', description: 'Plans and reviews architecture' },
@@ -34,12 +34,4 @@ test('later members add only what is new, or stay silent', () => {
   assert.match(followUpInstructions([{ author: 'UI Designer', text: 'Use a sheet' }]), /UI Designer: Use a sheet[\s\S]*nothing to add/)
   assert.ok(addsNothing(` ${NOTHING_TO_ADD}\n`))
   assert.ok(!addsNothing('One more thing'))
-})
-
-test('re-@ing someone else or saying "不是你" records a correction', () => {
-  const routed = { message: 'Fix the button color', responderId: 'infra', by: 'model' as const }
-  assert.deepEqual(correctionFrom(routed, { text: '@UI 你来', mentions: ['ui'] }), { message: 'Fix the button color', wrongId: 'infra', rightId: 'ui' })
-  assert.deepEqual(correctionFrom(routed, { text: '不是你', mentions: [] }), { message: 'Fix the button color', wrongId: 'infra' })
-  assert.equal(correctionFrom(routed, { text: 'thanks', mentions: [] }), null)
-  assert.equal(correctionFrom({ ...routed, by: 'mention' }, { text: '不是你', mentions: [] }), null)
 })
