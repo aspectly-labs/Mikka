@@ -1320,7 +1320,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition
     }
   })
-  await t.test('real OIDC Web PKCE handoff retains only verified SSO assurance for live tickets and cache access', async t => {
+  await t.test('real OIDC Web PKCE handoff retains only verified SSO assurance for live tickets and cache access', async () => {
     const web = await webHandoffFixture()
     const { applicationContext, sessions, handoff } = web
     const { readSessionLiveTicket } = await import('../live/session-ticket')
@@ -1835,7 +1835,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     const nextUser = (await pool.query('select "userId" from enterprise_scim_user where id=$1', [nextId])).rows[0].userId
     assert.equal((await pool.query('select status from mikka_organization_members where "organizationId"=$1 and "userId"=$2', [otherOrganizationId, nextUser])).rows[0].status, 'active')
   })
-  await t.test('SCIM disable revokes two organization workspaces and PATs while retaining personal/other organization identity', async t => {
+  await t.test('SCIM disable revokes two organization workspaces and PATs while retaining personal/other organization identity', async () => {
     const wsA = randomUUID(), wsB = randomUUID(), personal = randomUUID(), other = randomUUID()
     for (const [id, kind, org] of [[wsA, 'team', organizationId], [wsB, 'team', organizationId], [personal, 'personal', null], [other, 'team', otherOrganizationId]]) {
       await pool.query('insert into mikka_workspaces (id,"userId",name,kind) values ($1,$2,\'Scoped identity fixture\',$3)', [id, userId, kind])
