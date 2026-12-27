@@ -1,7 +1,6 @@
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
-import { runQuestion } from '@mikka/protocol/run'
+import { claudePlanQuestion, planQuestionExit } from './plan-question'
 import { meetsMinimumVersion } from '@mikka/protocol/version'
-import { z } from 'zod'
 import { prepareMikkaMcpBridge } from '../agents/mikka-mcp-bridge'
 import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
 import { DAEMON_VERSION } from "../paths"
@@ -29,7 +28,7 @@ import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { daemonTracer, runIdHash } from "../tracing"
 import { ClaudeGenerationMetrics } from './generation-metrics'
-import { prepareClaudeSession, ClaudeProjectSettingsNotClaimable, type ClaudePrewarmBinding, type ClaudePreparation } from './claude-prewarm'
+import { ClaudePrompts, prepareClaudeSession, ClaudeProjectSettingsNotClaimable, type ClaudePrewarmBinding, type ClaudePreparation } from './claude-prewarm'
 import { hasActiveClaudeGoal } from './claude-native-goal'
 import { runRuntimeTimings } from '../run-runtime-timing'
 import type { Readable } from "node:stream"
@@ -40,7 +39,6 @@ import {
   createSdkMcpServer,
   type SDKMessage,
   type SDKResultMessage,
-  type SDKUserMessage,
   type Options,
   type SpawnOptions,
   type SpawnedProcess,
@@ -405,57 +403,6 @@ const QUEUED_TURN_GRACE_MS = 30_000
 const CONTINUE_SILENCE_MS = 60_000
 
 /**
- * The prompt the SDK reads: a push queue, so `send` can hand the agent a
- * message while a turn is running and `close` can end its input.
- */
-class PromptQueue implements AsyncIterable<SDKUserMessage> {
-  private items: SDKUserMessage[] = []
-  private waiter: (() => void) | null = null
-  private closed = false
-
-  constructor(private readonly sessionId: string) {}
-
-  push(text: string, opts?: { clientComposed?: true }) {
-    if (this.closed) throw new Error("The Claude session already ended")
-    const uuid = randomUUID()
-    this.items.push({
-      type: "user",
-      uuid,
-      ...(opts?.clientComposed ? { client_composed: true } : {}),
-      message: { role: "user", content: [{ type: "text", text }] },
-      parent_tool_use_id: null,
-      session_id: this.sessionId,
-    })
-    this.wake()
-    return uuid
-  }
-
-  close() {
-    this.closed = true
-    this.wake()
-  }
-
-  private wake() {
-    this.waiter?.()
-    this.waiter = null
-  }
-
-  async *[Symbol.asyncIterator](): AsyncGenerator<SDKUserMessage> {
-    for (;;) {
-      const next = this.items.shift()
-      if (next) {
-        yield next
-        continue
-      }
-      if (this.closed) return
-      await new Promise<void>((resolve) => {
-        this.waiter = resolve
-      })
-    }
-  }
-}
-
-/**
  * Whether a message proves the session opened. A session the CLI does not
  * have fails before it says anything: it reports the error and exits.
  */
@@ -489,34 +436,6 @@ function claudePrewarmOptionsKey(options: SessionOptions) {
     standaloneThread: options.standaloneThread,
     kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume,
     mailbox: options.mailbox?.tools })
-}
-
-const planQuestions = z.object({
-  questions: z.array(z.object({
-    question: z.string().trim().min(1).max(4_000),
-    multiSelect: z.boolean(),
-    options: z.array(z.object({
-      label: z.string().trim().min(1).max(4_000),
-      description: z.string().trim().max(4_000),
-    })).min(2).max(4),
-  })).min(1).max(4),
-})
-
-function claudePlanQuestion(input: unknown) {
-  const parsed = planQuestions.safeParse(input)
-  if (!parsed.success) return undefined
-  const [first, ...others] = parsed.data.questions
-  const choices = (question: typeof first) => question.options.map(option =>
-    option.description ? `${option.label} — ${option.description}` : option.label,
-  ).join('\n')
-  const single = !others.length && !first.multiSelect
-  const result = runQuestion.safeParse({
-    questionId: randomUUID(),
-    kind: 'decision',
-    question: single ? first.question : parsed.data.questions.map(question => `${question.question}\n${choices(question)}`).join('\n\n'),
-    ...(single ? { context: choices(first), options: [...new Set(first.options.map(option => option.label))] } : {}),
-  })
-  return result.success ? result.data : undefined
 }
 
 const planCommand: AvailableCommand = {
@@ -596,20 +515,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const computerMcp = plan ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
     const binary = this.options.binary ?? (this.options.spawnHosted ? undefined : await this.options.ensureBinary?.())
     const contextOptions = (): RunContextOptions => ({
-      github: options.github,
-      githubEnvironment: options.githubEnvironment,
-      mcp: options.mcp,
-      mcpHttpObservationUrl: options.mcpHttpObservationUrl,
-      apps: options.apps,
-      githubRuntime: options.githubRuntime,
-      machineEnvironment: options.machineEnvironment,
-      childPath: options.env.PATH,
-      mailboxEnabled: Boolean(options.mailbox),
-      harness: "claude_code",
-      ...sessionRunContext(options),
-      standaloneThread: options.standaloneThread,
-      factoryCheck: options.factoryCheck,
-      verifyCommand: options.verifyCommand,
+      ...sessionRunContext(options, this.harness),
       runDir,
       privateDir: paths.privateDir,
     })
@@ -653,8 +559,6 @@ export class ClaudeAdapter implements AgentAdapter {
       for (const s of options.repositorySkills ?? []) names.add(s)
       return [...names]
     }
-    let prompts: Pick<PromptQueue, "push" | "close"> = new PromptQueue(sessionId)
-    let closePrepared: (() => Promise<void>) | undefined
     let firstPromptId: string | undefined
     let written = 0
     let results = 0
@@ -755,15 +659,7 @@ export class ClaudeAdapter implements AgentAdapter {
             if (!question || !await approval.checkLive() || approval.revoked || ending) {
               return { behavior: "deny" as const, message: "This tool is unavailable in Plan mode." }
             }
-            if (options.canAskPlanQuestion) {
-              void end({ outcome: "succeeded", stopReason: "asked_human", report: { question, openQuestions: [question.question] } })
-            } else {
-              const id = question.questionId
-              queue.chunk({ type: "text-start", id })
-              queue.chunk({ type: "text-delta", id, delta: [question.question, question.context, "`/plan …`"].filter(Boolean).join("\n\n") })
-              queue.chunk({ type: "text-end", id })
-              void end({ outcome: "succeeded", stopReason: "plan_finished" })
-            }
+            void end(planQuestionExit(question, options.canAskPlanQuestion, queue))
             return { behavior: "deny" as const, message: "The planning turn is waiting for an answer.", interrupt: true }
           },
         } : {
@@ -783,7 +679,15 @@ export class ClaudeAdapter implements AgentAdapter {
           return child
         },
     })
-    let session: ReturnType<typeof query>
+    const openQuery = () => {
+      const prompt = new ClaudePrompts(sessionId)
+      return {
+        query: query({ prompt, options: sdkOptions(ctx, ctx.instructions()) }),
+        send: prompt.push.bind(prompt),
+        close: () => prompt.close(),
+      }
+    }
+    let transport
     if (preparation) {
       const { binding, control } = preparation
       // Only instructions, prompt attachments and validated Git metadata may
@@ -812,7 +716,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ctx = new RunContext(contextOptions())
         ctx.clearHandoff()
         try {
-          const claimed = await prepared.consume({ binding, appendSystemPrompt: ctx.instructions(),
+          transport = await prepared.consume({ binding, appendSystemPrompt: ctx.instructions(),
             verify: async (_query, signal) => {
               const assertLive = () => {
                 signal.throwIfAborted()
@@ -824,9 +728,6 @@ export class ClaudeAdapter implements AgentAdapter {
                 runMcpBackendContext(contextOptions(), ctx, sdkOptions(ctx, '').env ?? {}), { signal, assertLive })
             },
           })
-          session = claimed.query
-          closePrepared = claimed.close
-          prompts = { push: claimed.send, close: () => { void claimed.close().catch(() => undefined) } }
         } catch (error) {
           // consume already drained this precise refused claim. No other
           // initialization, auth, binding, cancellation or post-input error
@@ -836,11 +737,11 @@ export class ClaudeAdapter implements AgentAdapter {
           if (!await approval.checkLive()) throw Error('Run tool approval unavailable', { cause: error })
           await preparedMikka?.close()
           preparedMikka = undefined
-          session = query({ prompt: prompts as PromptQueue, options: sdkOptions(ctx, ctx.instructions()) })
+          transport = openQuery()
         }
       } catch (error) { await Promise.all([prepared.cancel(), preparedMikka?.close()]); throw error }
-    } else session = query({ prompt: prompts as PromptQueue, options: sdkOptions(ctx!, ctx!.instructions()) })
-
+    } else transport = openQuery()
+    const { query: session, send, close: closeInput } = transport
 
     /** The CLI and everything it started are gone before the exit is told. */
     let ended: Promise<void> | undefined
@@ -850,11 +751,13 @@ export class ClaudeAdapter implements AgentAdapter {
       ending = true
       if (revokeRunGate) options.toolApproval?.revoke()
       clearTimeout(graceTimer)
-      prompts.close()
+      const inputClosed = Promise.resolve(closeInput())
+      // Keep cancellation observed until the SDK stream and native process settle.
+      void inputClosed.catch(() => undefined)
       session.close()
       await gone
       const processExited = await nativeExit
-      await Promise.all([closePrepared?.(), preparedMikka?.close()])
+      await Promise.all([inputClosed, preparedMikka?.close()])
       wipeRunCredentials(runDir)
       if (event) {
         const { failureDetails: supplied, ...terminal } = event
@@ -1050,55 +953,44 @@ export class ClaudeAdapter implements AgentAdapter {
         offRevoke?.()
       }
     }
-    const emitBlockedCommand = (command: string, originalText: string, reason: "dangerous_passthrough" | "terminal_only" | "host_owned") => {
-      queue.chunk({
-        type: "data-system-event",
-        data: {
-          kind: "command_blocked",
-          command,
-          originalText,
-          validCommands: availableCommands.map(c => c.name),
-          reason,
-        },
-      })
-    }
-    const assertOpen = () => {
-      if (ending || approval.revoked) throw new Error("The Claude session already ended")
-    }
-
-    if (followUpControl?.kind === "compact") {
-      const raw = followUpControl.instructions?.trim() ? `/compact ${followUpControl.instructions.trim()}` : "/compact"
-      firstPromptId = prompts.push(raw)
-      written++
-    } else if (followUpControl?.kind === "slash") {
-      const blocked = isBlockedClaudeCommand(followUpControl.name, terminalSlashCommands)
-      if (blocked.blocked) {
-        emitBlockedCommand(blocked.canonical, firstMessage, blocked.reason)
-        checkingContinuation = false
-        await end({ outcome: "succeeded" })
-        return {
-          sessionId,
-          get runtimeModel() { return runtimeModel },
-          events: () => queue.drain(),
-          async send() { throw new Error("The Claude session already ended") },
-          async compact() { throw new Error("The Claude session already ended") },
-          async cancel() { await end({ outcome: "cancelled" }) },
-          async detach() { await end(null) },
+    const write = (text: string, control?: typeof followUpControl, first = false) => {
+      if (!first && (ending || approval.revoked)) throw new Error("The Claude session already ended")
+      let literal = control?.kind === "client_composed"
+      if (control?.kind === "compact") {
+        const instructions = control.instructions?.trim()
+        text = instructions ? `/compact ${instructions}` : "/compact"
+      } else if (!literal) {
+        const command = control?.kind === "slash" ? control : !first && parseLeadingSlashCommand(text)
+        if (command) {
+          const blocked = isBlockedClaudeCommand(command.name, terminalSlashCommands)
+          if (blocked.blocked) {
+            queue.chunk({
+              type: "data-system-event",
+              data: { kind: "command_blocked", command: blocked.canonical, originalText: text,
+                validCommands: availableCommands.map(c => c.name), reason: blocked.reason },
+            })
+            return
+          }
+          // Only a host-selected command may reach the CLI as a raw slash command.
+          if (control?.kind === "slash") {
+            const args = control.args?.trim()
+            text = `/${normalizeCommandName(control.name)}${args ? ` ${args}` : ""}`
+          } else literal = true
+        } else {
+          text = resolveSkillMentionsForHarness("claude_code", text, knownSkillNames()).text
+          literal = first && parseLeadingSlashCommand(text) !== null
         }
       }
-      const raw = `/${normalizeCommandName(followUpControl.name)}${followUpControl.args?.trim() ? ` ${followUpControl.args.trim()}` : ""}`
-      firstPromptId = prompts.push(raw)
+      sensitiveText.push(text)
       written++
-    } else if (followUpControl?.kind === "client_composed") {
-      firstPromptId = prompts.push(firstMessage, { clientComposed: true })
-      written++
-    } else {
-      const resolvedFirst = resolveSkillMentionsForHarness("claude_code", firstMessage, knownSkillNames()).text
-      const startsWithSlash = parseLeadingSlashCommand(resolvedFirst) !== null
-      firstPromptId = prompts.push(resolvedFirst, startsWithSlash ? { clientComposed: true } : undefined)
-      written++
+      return send(text, literal ? { clientComposed: true } : undefined)
     }
-    if (mode === "continue" && !(await untilSpoken(spoken))) {
+
+    firstPromptId = write(firstMessage, followUpControl, true)
+    if (!firstPromptId) {
+      checkingContinuation = false
+      await end({ outcome: "succeeded" })
+    } else if (mode === "continue" && !(await untilSpoken(spoken))) {
       if (providerFailure) {
         await end(null)
         throw Object.assign(new ProviderFailureError(providerFailure), { failureDetails })
@@ -1116,58 +1008,18 @@ export class ClaudeAdapter implements AgentAdapter {
       return this.open(randomUUID(), "new", options.prompt ?? "", options)
     }
     checkingContinuation = false
-    log.info({ mode, sandbox: "claude-code" }, "claude session started")
+    if (firstPromptId) log.info({ mode, sandbox: "claude-code" }, "claude session started")
 
     return {
       sessionId,
       get runtimeModel() { return runtimeModel },
       events: () => queue.drain(),
       async send(text, modeOrOptions) {
-        assertOpen()
-        const sendOpts = normalizeSendOptions(modeOrOptions)
-        if (sendOpts.clientComposed) {
-          sensitiveText.push(text)
-          written++
-          prompts.push(text, { clientComposed: true })
-          return
-        }
-        if (sendOpts.slashCommand) {
-          const blocked = isBlockedClaudeCommand(sendOpts.slashCommand.name, terminalSlashCommands)
-          if (blocked.blocked) {
-            emitBlockedCommand(blocked.canonical, text, blocked.reason)
-            return
-          }
-          const raw = `/${normalizeCommandName(sendOpts.slashCommand.name)}${sendOpts.slashCommand.args?.trim() ? ` ${sendOpts.slashCommand.args.trim()}` : ""}`
-          sensitiveText.push(raw)
-          written++
-          prompts.push(raw)
-          return
-        }
-        const parsedLeading = parseLeadingSlashCommand(text)
-        if (parsedLeading) {
-          const blocked = isBlockedClaudeCommand(parsedLeading.name, terminalSlashCommands)
-          if (blocked.blocked) {
-            emitBlockedCommand(blocked.canonical, text, blocked.reason)
-            return
-          }
-          // Ordinary messages that happen to start with `/` never pass through as CLI commands.
-          sensitiveText.push(text)
-          written++
-          prompts.push(text, { clientComposed: true })
-          return
-        }
-        const resolved = resolveSkillMentionsForHarness("claude_code", text, knownSkillNames()).text
-        sensitiveText.push(resolved)
-        written++
-        prompts.push(resolved)
+        const { clientComposed, slashCommand } = normalizeSendOptions(modeOrOptions)
+        write(text, clientComposed ? { kind: "client_composed" } : slashCommand && { ...slashCommand, kind: "slash" })
       },
       async compact(instructions) {
-        assertOpen()
-        const raw = instructions?.trim() ? `/compact ${instructions.trim()}` : "/compact"
-        sensitiveText.push(raw)
-        written++
-        // Real /compact on Claude Code: raw user turn with no JSON wrapper and no client_composed (#3333 Bug 2).
-        prompts.push(raw)
+        write("", { kind: "compact", instructions })
       },
       async cancel() {
         await end({ outcome: "cancelled" })

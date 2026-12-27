@@ -349,7 +349,6 @@
   },
   "lib/agent-runs.ts": {
     "fingerprints": {
-      "18593ab3b61aa0bbcba7996b": 1,
       "8d1929cb32aceb3eb68b7a8e": 1,
       "a3282419869a6cfa2e966882": 1
     }
@@ -897,7 +896,6 @@
     "fingerprints": {
       "16db4021cccb2ab980f3460d": 1,
       "1c71dbb8ee750d1c29195c21": 1,
-      "b6b0dda39670aaad4584c463": 1,
       "ed153de4603d21f03826b2f7": 1
     }
   },
@@ -968,8 +966,7 @@
   },
   "lib/coordinator/store.ts": {
     "fingerprints": {
-      "83d9b06a257da648d88e62af": 1,
-      "843716dae5daadff44dfa14b": 1
+      "83d9b06a257da648d88e62af": 1
     }
   },
   "lib/coordinator/wake.ts": {
@@ -999,12 +996,6 @@
       "83d9b06a257da648d88e62af": 1,
       "a96478a5ee1eb33cab82cd0c": 1,
       "adf127669440d6bef53bb951": 1
-    }
-  },
-  "lib/desktop-rpc/read-batch-contract.ts": {
-    "fingerprints": {
-      "79a950fce4598ae672b6760b": 1,
-      "c9d87d070f486bc447ddf8d1": 3
     }
   },
   "lib/device-gateway-notify.ts": {

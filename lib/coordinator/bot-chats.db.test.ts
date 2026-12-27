@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
+import { listOwnerBots } from './coordinator-bot'
 import { seedCoordinator } from '../../tests/support/coordinator-bot'
 import { captureRunFailure } from '@mikka/protocol/run-failure'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
@@ -26,7 +27,7 @@ if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=
 const dbTest = databaseUrl ? test : test.skip
 if (databaseUrl) await ownLiveRuntime(test)
 
-dbTest('trusted host notices and legacy receipts keep masked display projection across chatView and botChatSnapshot', async t => {
+dbTest('trusted host notices and legacy receipts keep masked display projection in chatView', async t => {
   const [{ createRequestDatabaseScope, db }, schema, store, { recordPersonalSubmission }, { eq, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('../coordinator-submission'), import('drizzle-orm'),
   ])
@@ -44,7 +45,6 @@ dbTest('trusted host notices and legacy receipts keep masked display projection 
     await db.insert(schema.coordinatorMessages).values({ id: noticeId, userId: owner, botId, position: 1, message: notice })
     const view = await store.chatView(owner, 200, botId)
     assert.deepEqual([view.items[0].from, view.items[0].text, view.items[0].notice?.kind], ['event', '', 'quotaSwitch'])
-    assert.equal((await store.botChatSnapshot(owner)).items[botId].line, null)
     assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }),
       [{ id: noticeId, role: 'user', text: notice.content }], 'the importer leaves presentation metadata in storage')
 
@@ -58,7 +58,6 @@ dbTest('trusted host notices and legacy receipts keep masked display projection 
     })
     const history = await store.chatView(owner, 200, botId)
     assert.equal(history.items.find(item => item.from === 'person')?.text, masked, 'legacy authenticated input uses its bound receipt and existing credential mask')
-    assert.equal(((await store.botChatSnapshot(owner)).items)[botId].line, masked, 'legacy list preview shares the same masked receipt projection')
     assert.ok(!JSON.stringify(history).includes(token), 'legacy recovery cannot reintroduce an unmasked event credential')
   })
 })
@@ -85,16 +84,18 @@ dbTest('failed wake state stays with its owner and bot, and active leases/replie
     await recordCoordinatorEvent(db, userMessageEvent(owner, 'Separate Coordinator request', { botId: coordinator }))
     await recordCoordinatorEvent(db, userMessageEvent(peer, 'Peer private request', { botId: peerBotId }))
     const botEvents = and(eq(schema.coordinatorEvents.userId, owner), eq(schema.coordinatorEvents.botId, botId))
-    assert.equal(((await store.botChatSnapshot(owner)).items)[botId].working, true, 'a new pending bot has a spinner even before its session exists')
+    assert.equal((await store.chatVersionState(owner, 200, botId)).working, true, 'pending input starts work even before a session exists')
     await db.update(schema.coordinatorEvents).set({ wakeAttempts: 1, wakeLeaseUntil: new Date(Date.now() - 1) }).where(botEvents)
     const unconfirmed = await store.chatView(owner, 200, botId)
     assert.equal(unconfirmed.cursor, 0, 'pending input is outside the stored cursor')
     assert.equal(unconfirmed.streamRunId, undefined, 'pending wake never grants a stream run')
     assert.deepEqual([unconfirmed.working, unconfirmed.error], [false, 'wake_start_unconfirmed'])
     assert.deepEqual(unconfirmed.items.map(item => [item.text, item.pending]), [['Original pending request', true]])
-    assert.equal(((await store.botChatSnapshot(owner)).items)[botId].working, false)
+    assert.equal((await store.chatVersionState(owner, 200, botId)).working, false)
     assert.equal((await store.chatView(owner, 200, coordinator)).working, true, 'another chat keeps its own pending state')
-    assert.deepEqual(Object.keys((await store.botChatSnapshot(owner)).items).sort(), [botId, coordinator].sort(), 'peer bot metadata stays private')
+    const bots = await listOwnerBots(owner, await fixtureWorkspace(owner))
+    assert.deepEqual(bots.map(bot => bot.id).sort(), [botId, coordinator].sort(), 'peer bot metadata stays private')
+    await assert.rejects(store.chatView(owner, 200, peerBotId), { code: 'botNotFound' })
     assert.equal((await store.chatView(peer, 200, peerBotId)).working, true)
     await db.update(schema.coordinatorEvents).set({ wakeLastError: 'wake_failed', wakeLeaseUntil: null }).where(botEvents)
     assert.equal((await store.chatView(owner, 200, botId)).error, 'wake_failed')
@@ -158,6 +159,7 @@ dbTest('a bot and the Coordinator keep their own conversation, inbox and memory'
     const botView = await store.chatView(userId, 200, botId)
     assert.deepEqual(botView.items.map(item => item.text), ['to Writer', 'Writer here'])
     assert.deepEqual(botView.items.map(item => item.position), [1, 2])
+    assert.equal(botView.working, false)
     const coordinatorView = await store.chatView(userId, 200, coordinator)
     assert.deepEqual(coordinatorView.items.map(item => item.text), ['to the Coordinator', 'Coordinator here'])
     assert.deepEqual(coordinatorView.items.map(item => item.position), [1, 2])
@@ -167,12 +169,6 @@ dbTest('a bot and the Coordinator keep their own conversation, inbox and memory'
     assert.equal((await loadProductPromptContext(userId, botId)).memory, '- likes short replies')
     assert.equal((await loadProductPromptContext(userId, coordinator)).memory, '', "a bot's memory is its own")
     assert.deepEqual(await loadProductPromptContext(userId + '-other', botId), { memory: '', personalInstructions: '', memoryEnabled: true })
-
-    const summaries = (await store.botChatSnapshot(userId)).items
-    assert.deepEqual(Object.keys(summaries).sort(), [botId, coordinator].sort())
-    assert.equal(summaries[coordinator].line, 'Coordinator here')
-    assert.equal(summaries[botId].line, 'Writer here')
-    assert.equal(summaries[botId].working, false)
   })
 })
 
@@ -385,7 +381,9 @@ dbTest('structured failures survive a fresh chat read and stay out of model/list
     assert.deepEqual(chat.failureDetails, storedFailure, 'a new request/database scope reads the persisted record')
     assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }),
       [{ id: failedId, role: 'user', text: 'A private synthetic request for the bot.' }], 'failure details stay in storage')
-    assert.doesNotMatch(JSON.stringify((await store.botChatSnapshot(owner)).items), /providerMessage|The provider does not support/)
+    const bots = await listOwnerBots(owner, await fixtureWorkspace(owner))
+    assert.deepEqual(bots.map(bot => bot.id), [botId])
+    assert.doesNotMatch(JSON.stringify(bots), /providerMessage|The provider does not support|private synthetic request/)
     await assert.rejects(store.chatView('another-owner', 200, botId), { code: 'botNotFound' }, 'a foreign owner is refused before any failure details can be read')
     const altered = { ...chat.failureDetails!, occurredAt: new Date(Date.parse(chat.failureDetails!.occurredAt) + 1000).toISOString() }
     await db.update(schema.coordinatorSessions).set({ lastFailure: altered }).where(eq(schema.coordinatorSessions.botId, botId))

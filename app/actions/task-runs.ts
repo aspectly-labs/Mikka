@@ -364,10 +364,3 @@ export async function listConversations(input: DirectoryInput) {
   if (!project) throw new ActionFailureError('projectNotFound')
   return conversationDirectory(pool, reader, workspaceId, input, { projectIssueIds: project.issueIds })
 }
-
-export async function listConversationSidebar() {
-  const { reader, workspaceId } = await conversationActor()
-  const { conversationSidebar } = await import('@/lib/conversation-directory')
-  const { pool } = await import('@/lib/db')
-  return conversationSidebar(pool, reader, workspaceId, undefined, { nestChecks: true })
-}
