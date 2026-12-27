@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import type { TeamSkillStore } from './team-skills'
 import type { createSkillAssignments } from './assignments'
@@ -28,15 +29,11 @@ export function createTeamSkillHandler(dependencies:{
         if(!z.uuid().safeParse(versionId).success)return reply({error:'invalid'},422)
         return reply(await dependencies.store.read(scope,versionId,inspect))
       }
-      const reader=request.body?.getReader()
-      if(!reader)return reply({error:'invalid'},422)
-      const chunks:Uint8Array[]=[];let bytes=0
-      try {
-        for(;;){const next=await reader.read();if(next.done)break;bytes+=next.value.byteLength
-          if(bytes>128_000)return reply({error:'bodyTooLarge'},413);chunks.push(next.value)}
-      } finally {await reader.cancel()}
+      if(!request.body)return reply({error:'invalid'},422)
+      const bytes=await boundedBytes(request.body,128_000)
+      if(!bytes)return reply({error:'bodyTooLarge'},413)
       let input:unknown
-      try{input=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)))}catch{return reply({error:'invalid'},422)}
+      try{input=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))}catch{return reply({error:'invalid'},422)}
       const parsed=command.safeParse(input)
       if(!parsed.success)return reply({error:'invalid'},422)
       const value=parsed.data

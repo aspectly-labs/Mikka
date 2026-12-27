@@ -21,7 +21,9 @@ import { ownerListChanged } from '@/lib/live/lists'
 async function handlePOST(request: Request) {
   const caller = await authenticateDevice(request)
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  const parsed = deviceRegistration.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { return RouteResponse.json({ error: 'Invalid registration.' }, { status: 400 }) }
+  const parsed = deviceRegistration.safeParse(raw)
   if (!parsed.success) return RouteResponse.json({ error: 'Invalid registration.' }, { status: 400 })
   const info = parsed.data
   // Also verify registration metadata: a newer/missing transport header cannot

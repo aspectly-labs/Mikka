@@ -13,6 +13,7 @@ import { taskTitleInputSchema } from '../task-title-input'
 import { taskRunSettingsSchema, type TaskRunSettings } from '../task-run-settings-schema'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
+import { factoryExecutionEnvelopeSchema, type FactoryExecutionEnvelope } from '../factory/execution-envelope'
 
 /** Personal Coordinator HTTP contract. Question/approval fields are not supported. */
 export const personalSubmissionInput = z.object({
@@ -64,6 +65,7 @@ export type PersonalSubmissionOptions = {
   planSessionId?: string
   retryOf?: number
   taskRequestSourceEventId?: string
+  factoryExecution?: FactoryExecutionEnvelope
   schedule?: {
     scheduleId: string
     occurrenceId: string
@@ -97,13 +99,14 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
   const mentions = options.mentions?.length ? (await import('@mikka/protocol/slash-commands')).structuredMentionsSchema.parse(options.mentions) : undefined
   const retryOf = z.number().int().positive().optional().parse(options.retryOf)
   const taskRequestSourceEventId=z.uuid().optional().parse(options.taskRequestSourceEventId)
+  const factoryExecution = factoryExecutionEnvelopeSchema.optional().parse(options.factoryExecution)
   // An automation's run: the person's own request, sent by their schedule.
   const schedule=z.object({ scheduleId: z.uuid(), occurrenceId: z.uuid(), event: z.literal(true).optional(), webhook: z.literal(true).optional(), linear: z.literal(true).optional(), slack: z.literal(true).optional(), codeReview: z.literal(true).optional() }).strict().optional().parse(options.schedule)
   const dedupeKey = submissionId
     ? submissionKey(userId, botId, submissionId)
     : `user_message:${randomUUID()}`
   const planSessionId = options.planMode ? options.planSessionId : undefined
-  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(threadRunSettings ? { threadRunSettings } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
+  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(threadRunSettings ? { threadRunSettings } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(factoryExecution?{factoryExecution}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
   const [inserted] = await executor.insert(coordinatorEvents).values({ id: randomUUID(), ...event })
     .onConflictDoNothing({ target: coordinatorEvents.dedupeKey }).returning({ id: coordinatorEvents.id })
   if (inserted) return { duplicate: false, eventId: inserted.id }

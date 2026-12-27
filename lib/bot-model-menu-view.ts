@@ -29,7 +29,7 @@ export function parseApiKeyOption(id: string): { keyId: string; model: string } 
 }
 
 /** The menu's groups, in the order they appear. `hosted` is Mikka 额度: the catalogue's models. */
-export type BotModelGroupKind = 'hosted' | 'subscription' | 'apiKey' | 'shared'
+type BotModelGroupKind = 'hosted' | 'subscription' | 'apiKey' | 'shared'
 
 export interface BotModelMenuOption {
   modelKey?: string
@@ -61,7 +61,7 @@ export interface BotModelMenuOption {
  * byos_connections id; `byok` is a model_api_keys id, the person's own or the workspace's key.
  * `label` names the connection as the person knows it (account label, key name and masked suffix); empty for credits.
  */
-export interface BotModelRoute {
+interface BotModelRoute {
   kind?: 'credits' | 'plan' | 'key'
   source: 'credits' | 'subscription' | 'byok'
   connectionId: string | null
@@ -71,7 +71,7 @@ export interface BotModelRoute {
 }
 
 /** Why an option cannot run now: its subscription's usage limit (until `resetsAt`, when known) or no Mikka 额度 left. */
-export type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' }
+type BotModelUnavailable = { reason: 'quota'; resetsAt: string | null } | { reason: 'points' }
 
 export interface BotModelMenuGroup {
   kind: BotModelGroupKind
@@ -163,33 +163,5 @@ export interface BotModelMenu {
   chat?: { modes?: ModelModes; effort: import('./model-routing').ModelRoutingEffort | null; serviceTier: import('./model-routing').ModelSpeedMode | 'standard' | null }
 }
 
-/** The option the chip and the menu's check mark stand for. */
-export function isCurrent(menu: Pick<BotModelMenu, 'current'>, option: BotModelMenuOption) {
-  return menu.current.id === option.id
-}
-
-/**
- * The menu as it reads the moment the person picks `id`, before the server answers: the chip and the check mark move
- * at once. Only what the menu already knows is claimed (the option, its group's kind and label); a fallback or a used-up
- * quota is the server's to say when it answers. Null when the menu has no such option.
- */
-export function withChosenModel(menu: BotModelMenu, id: string): BotModelMenu | null {
-  for (const group of menu.groups) {
-    const option = group.options.find(item => item.id === id)
-    if (option) return { ...menu, current: { ...option, kind: group.kind, chosen: true, available: true, ...(group.credentialLabel ? { credentialLabel: group.credentialLabel } : {}) } }
-  }
-  return null
-}
-
 /** Nothing chosen: what the menu reports when no choice, subscription or key applies. */
 export const NO_MODEL: BotModelCurrent = { id: '', modelId: '', provider: '', kind: 'none', chosen: false, available: false }
-
-
-/**
- * The person's own subscription a refused Mikka 额度 turn can move to (decision
- * 2240): the first in the menu's order, its first model. Null with none.
- */
-export function ownSubscriptionOption(menu: Pick<BotModelMenu, 'groups'>): { option: string; provider: string; plan: string | null } | null {
-  const group = menu.groups.find(item => item.kind === 'subscription' && item.owner === undefined && item.options.length > 0)
-  return group ? { option: group.options[0].id, provider: group.provider ?? group.options[0].provider, plan: group.plan ?? null } : null
-}

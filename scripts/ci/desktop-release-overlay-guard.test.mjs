@@ -1,4 +1,4 @@
-// The signed Desktop release must never run code from the private UI checkout while signing or notarization
+// The signed Desktop release must never run code from the frontend checkout while signing or notarization
 // credentials are in the job: the renderer (which compiles the checkout) is built before the first credential,
 // packaging only wraps that output, and MIKKA_TRACK_OWNER (the switch that imports the checkout's Vite plugin,
 // apps/frontend/vite.config.mjs trackOwnerPlugins) is never set in the release.
@@ -17,7 +17,7 @@ const desktopScripts = JSON.parse(read('apps/desktop/package.json')).scripts
 const CREDENTIAL = /^(?:APPLE_|ASC_|CSC_)/
 const readsCredential = step => CREDENTIAL.test(step.with?.['secret-name'] ?? '') ||
   /\b(?:CSC_LINK|CSC_KEY_PASSWORD|APPLE_API_KEY|AuthKey\.p8|APPLE_APP_SPECIFIC_PASSWORD)\b/.test(step.run ?? '')
-// Commands that compile or load the private checkout's code.
+// Commands that compile or load the frontend checkout's code.
 const BUILDS_CHECKOUT = /scripts\/build\.mjs|build-renderer|apps\/frontend\/scripts\/build|\bvite\b|--filter @mikka\/desktop (?:build|package(?::mac|:dir)?)(?=\s|$)|\.hosted-ui\//
 
 test('the Desktop release builds the renderer before the first signing credential and never after', () => {

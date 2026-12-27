@@ -6,7 +6,7 @@ import { runtimeRefreshRefusal } from './runtime-refresh-refusal'
 import { recordCloudBootstrapPhases } from './startup-tracing'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
-export const OFFICIAL_E2B_TEMPLATES = ['desktop', 'claude', 'codex'] as const
+const OFFICIAL_E2B_TEMPLATES = ['desktop', 'claude', 'codex'] as const
 export type OfficialE2BTemplate = typeof OFFICIAL_E2B_TEMPLATES[number]
 export function isOfficialE2BTemplate(template: string): template is OfficialE2BTemplate {
   return (OFFICIAL_E2B_TEMPLATES as readonly string[]).includes(template)
@@ -45,7 +45,9 @@ export async function bootstrapOfficialInstance(sandbox: Pick<Sandbox, 'commands
   if (!isOfficialE2BTemplate(template) || !commit || !/^[a-f0-9]{40}$/.test(commit) || !sha || !/^[a-f0-9]{40}$/.test(sha)) throw new Error('Official worker release is not configured')
   const source = await script()
   const startedAt = Date.now()
-  const result = await sandbox.commands.run(`bash -s -- ${commit} ${sha} ${template} <<'MIKKA_OFFICIAL_INSTANCE_BOOTSTRAP'\n${source}\nMIKKA_OFFICIAL_INSTANCE_BOOTSTRAP`, { user: 'root', timeoutMs: 300_000 })
+  // Keep the guest-side deadline shorter than the SDK timeout; a lost SDK
+  // connection is not proof that the remote bootstrap process exited.
+  const result = await sandbox.commands.run(`timeout --signal=TERM --kill-after=3s 295s bash -s -- ${commit} ${sha} ${template} <<'MIKKA_OFFICIAL_INSTANCE_BOOTSTRAP'\n${source}\nMIKKA_OFFICIAL_INSTANCE_BOOTSTRAP`, { user: 'root', timeoutMs: 300_000 })
   recordCloudBootstrapPhases(result.stdout, startedAt, Date.now())
   if (!result.stdout.includes(`mikka-official-instance-ready ${commit} ${sha}`)) {
     // Idempotent creation can return an already-installed instance. Verify its

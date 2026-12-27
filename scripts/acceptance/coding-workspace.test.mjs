@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import test from 'node:test'
+import { desktopActionSchemas } from '../../lib/desktop-rpc/schemas.ts'
+import { desktopActionOutputSchemas } from '../../lib/desktop-rpc/output-schemas.ts'
 import { assertRunScope, createWorkspaceProbe, nativeProbeCommand, nativeReceipt, readOptions, runCodingWorkspaceAcceptance } from './coding-workspace.mjs'
 
 const sha = value => createHash('sha256').update(value).digest('hex')
@@ -73,10 +75,14 @@ function fixture(harness = 'claude_code', changes = {}) {
         observedAt: at(0), availability: 'online', files: [file], omitted: 0 })
       assert.fail(`Unexpected fixture path ${url.pathname}`)
     },
-    async rpc(action, args) {
+    async rpc(action, args, extra) {
       calls.push({ type: 'rpc', action, args })
       if (action === 'teams.listTeams') return changes.noTeam ? [] : [{ id: id(8), workspaceId: scope.workspaceId }]
-      if (action === 'issues.createIssueForTeam') return { issue: { id: record.issueId } }
+      if (action === 'issues.createTaskOnly') {
+        const [command] = desktopActionSchemas[action].parse(args)
+        assert.equal(extra.headers['Idempotency-Key'], command.requestId)
+        return desktopActionOutputSchemas[action].parse({ version: 1, taskId: record.issueId, identifier: 'TEAM-1', dispatch: null })
+      }
       if (action === 'issues.getIssue') return { issue: { id: record.issueId, title: record.title, revision: 1 } }
       if (action === 'issue-operations.setIssueDeleted') { if (changes.failDelete) throw Error('PRIVATE_DELETE_FAILURE'); return { ok: true } }
       if (action === 'agents.getIssueThread') return detail(false)
@@ -159,12 +165,15 @@ test('Codex failed native exit and input/output reversal cannot supply evidence'
 
 test('the first worktree push starts identity then parallel tree/search before any native receipt', { timeout: 3000 }, async () => {
   const f = fixture('claude_code', { parallelTree: true })
-  await f.probe.createIssue({ title: f.record.title, status: 'todo', priority: 'low' })
+  const created = await f.probe.createIssue({ title: f.record.title, status: 'todo', priority: 'low' })
+  assert.equal(created.issue.id, f.record.issueId)
   assert.equal(await f.probe.observe(f.detail(false), f.live), false)
   assert.deepEqual(f.record.codingWorkspace.requests.map(row => row.operation), ['teams', 'issue_create', 'identity', 'tree', 'search', 'policy', 'file', 'mention_create', 'mention_resolve'])
   assert.equal(f.record.codingWorkspace.active, 'passed')
-  const create = f.calls.find(call => call.action === 'issues.createIssueForTeam')
+  const create = f.calls.find(call => call.action === 'issues.createTaskOnly')
   assert.equal(create.args[0].teamId, id(8))
+  assert.equal(create.args[0].workspaceId, f.scope.workspaceId)
+  assert.equal(create.args[0].content.content[0].content[0].text, f.probe.instructions)
   assert.ok(!f.calls.some(call => call.action === 'issues.saveIssue'))
   assert.equal(await f.probe.observe(f.detail(), f.live), true)
   assert.equal(f.calls.filter(call => call.path?.endsWith('/identity')).length, 1, 'push replay never repeats the probe')

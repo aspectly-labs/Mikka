@@ -1,6 +1,5 @@
 import type { Pool } from 'pg'
 import { billableExecution } from '../tenant-data/thread-bindings'
-import { readOwnedThread } from '../thread-lifecycle-owner'
 import type { BillingAttribution } from './resource-budgets'
 
 /** A credit hold must carry every resource used by budget admission. The
@@ -11,10 +10,8 @@ export async function executionBillingScope(
 ): Promise<BillingAttribution | null> {
   const actor = { ownerId, workspaceId, runId }
   const run = await billableExecution(query, actor, runId)
-  if (!run) return null
-  const threadId = typeof run.thread_id === 'string' ? run.thread_id : (await readOwnedThread(query, actor))?.threadId
-  if (!threadId) return null
+  if (typeof run?.thread_id !== 'string') return null
   const projectId = typeof run.projectId === 'string' ? run.projectId : null
-  return { workspaceId, ownerId, actorId: ownerId, runId, threadId, projectId,
+  return { workspaceId, ownerId, actorId: ownerId, runId, threadId: run.thread_id, projectId,
     billingSource: 'credits', attributionComplete: true }
 }

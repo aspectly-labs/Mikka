@@ -8,7 +8,10 @@ import { productionFlagDefault, taskProviderFlag } from '../feature-flags'
 import type { Plan } from '../governance/policy'
 import { posthogConfig } from '../posthog-config'
 import { serverTaskProviderVariant } from '../posthog-server'
-import { DEFAULT_MACHINE_SIZE, machineSkuGeometry, provisionableMachineSize, type E2BMachineSize, type MachineGeometry, type MachineProvider, type MachineSize, type MachineSku } from './machine-pricing'
+import {
+  DEFAULT_MACHINE_SIZE, E2B_MACHINE_SIZES, MACHINE_SIZES, machineSkuGeometry, provisionableMachineSize,
+  type E2BMachineSize, type MachineGeometry, type MachineProvider, type MachineSize, type MachineSku,
+} from './machine-pricing'
 
 export const taskProviderUnavailableMessage = (provider: MachineProvider) =>
   `${provider === 'cloudflare' ? 'Cloudflare' : 'E2B'} coding task unavailable. Retry the run.`
@@ -48,8 +51,7 @@ export async function selectTaskProvider(
   return { provider: fallback === 'cloudflare' ? fallback : 'e2b', source: 'default' }
 }
 
-const e2bSizes: E2BMachineSize[] = ['small', 'medium', 'large', 'ultra']
-const cloudflareSizes: MachineSize[] = ['standard-1', 'standard-2', 'standard-3', 'standard-4', 'standard-4-16']
+const cloudflareSizes = Object.keys(MACHINE_SIZES) as MachineSize[]
 
 const hardwareLimit = z.strictObject({ vcpu: z.number().positive(), ramGib: z.number().positive() })
 const hardwareLimitsByPlan = z.strictObject({
@@ -115,7 +117,7 @@ export function taskComputeSku(provider: MachineProvider, requested: { cloudflar
   const e2b = requested.e2b ? { provider: 'e2b' as const, size: requested.e2b } : undefined
   const catalog: MachineSku[] = provider === 'cloudflare'
     ? cloudflareSizes.filter(size => provisionableMachineSize(size, verifiedQuota).size === size).map(size => ({ provider, size }))
-    : e2bSizes.map(size => ({ provider, size }))
+    : E2B_MACHINE_SIZES.map(size => ({ provider, size }))
   const intended = provider === 'cloudflare'
     ? cloudflare ? { provider, size: provisionableMachineSize(cloudflare.size, verifiedQuota).size }
       : chooseSku(catalog, e2b, { provider, size: DEFAULT_MACHINE_SIZE })

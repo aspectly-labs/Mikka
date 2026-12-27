@@ -1,4 +1,3 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { cloudComputerTasksEnabled } from '@/lib/cloud-computer-flag'
 import { auth, apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
@@ -43,7 +42,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string }>
   async ({ request, session, params }) => handle(session)(request, params.workspaceId),
 )
 
-const POSTBody = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
+export const POST = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
@@ -53,6 +52,3 @@ const POSTBody = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
   },
   async ({ request, session, params }) => handle(session, true)(request, params.workspaceId),
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const POST = freshSessionRoute(POSTBody)

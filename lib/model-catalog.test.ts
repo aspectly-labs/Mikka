@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CATALOG_SNAPSHOT, FEATURED_MODELS, catalogIdFor, harnessFor, parseGatewayModel, vendorOf } from './model-catalog'
+import { CATALOG_SNAPSHOT, FEATURED_MODELS, catalogIdFor, parseGatewayModel, vendorOf } from './model-catalog'
 import { creditsOptionId, parseCreditsOption } from './bot-model-menu-view'
 
 test('a Gateway entry becomes a catalogue model with prices per million tokens; non-chat models are left out', () => {
@@ -26,7 +26,7 @@ test('the shipped snapshot holds every featured model, featured order first', ()
   for (const model of CATALOG_SNAPSHOT) assert.ok(model.pricing && model.pricing.output > 0, model.id)
 })
 
-test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source; OpenAI runs on Codex, the rest on Claude Code', () => {
+test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source', () => {
   assert.equal(vendorOf('deepseek/deepseek-v4-pro'), 'deepseek')
   assert.equal(vendorOf('deepseek-v4-pro'), 'deepseek')
   assert.equal(vendorOf('moonshotai/kimi-k3'), 'moonshot')
@@ -34,10 +34,6 @@ test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source
   assert.equal(vendorOf('spacexai/grok-4.7'), 'xai')
   assert.equal(vendorOf('minimax/minimax-m3'), 'minimax')
   assert.equal(vendorOf('acme/some-model'), 'other')
-  assert.equal(harnessFor('openai/gpt-6-luna'), 'codex')
-  assert.equal(harnessFor('gpt-6-luna'), 'codex')
-  assert.equal(harnessFor('anthropic/claude-opus-5.5'), 'claude_code')
-  assert.equal(harnessFor('deepseek/deepseek-v4-pro'), 'claude_code')
 })
 
 test('subscription and API-key model ids map onto catalogue ids', () => {

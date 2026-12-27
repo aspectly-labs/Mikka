@@ -39,7 +39,7 @@ export class RunRecoveryDegradedError extends Error {
  * to the sweeps whose work is due (lib/run-recovery-due.ts, #1371); a skipped
  * sweep reports null.
  */
-export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => unknown, only?: ReadonlySet<RunRecoverySweep>, options?: { skipTaskWorkspaceArchives?: boolean }) {
+export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => unknown, only?: ReadonlySet<RunRecoverySweep>) {
   const runs = (sweep: RunRecoverySweep) => !only || only.has(sweep)
   const failures: string[] = []
   // Backstop for a lost `disconnected` report, in the cron sweep only (no `only`):
@@ -58,19 +58,21 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
   // The same durable owner follows create/resume, pause retries and retention,
   // including running machines whose individual Workflow ended or disappeared.
   const taskMachines = runs('taskMachines') ? await swept('taskMachines', reconcileDueThreadMachines(pool), failures) : null
-  if (!only && !options?.skipTaskWorkspaceArchives) await swept('taskWorkspaceArchives', (async () => {
+  if (!only) await swept('taskWorkspaceArchives', (async () => {
     const { portableTaskArchiveEnabled } = await import('@/lib/cloud-computer/e2b-task-workspace-archive')
     if (!portableTaskArchiveEnabled()) return
-    const { sweepDueTaskWorkspaceArchives } = await import('@/lib/cloud-computer/task-workspace-archive-store')
-    await sweepDueTaskWorkspaceArchives(pool)
+    const { pruneTaskWorkspaceArchives } = await import('@/lib/cloud-computer/task-workspace-archive-store')
+    const signal = AbortSignal.timeout(15_000)
+    for (let index = 0; index < 10 && await pruneTaskWorkspaceArchives(pool, signal); index++) { /* bounded cleanup */ }
   })(), failures)
   // Sandboxes of deleted workspaces whose kill did not go through are killed again.
   const sandboxKills = runs('sandboxKills') ? await swept('sandboxKills', retrySandboxKills(pool), failures) : null
-  // Report-only, in the slow sweep: sandboxes the instance account keeps that no machine knows, and kills that keep failing.
+  // In the slow sweep: verified superseded thread sandboxes enter kill custody; unknown leftovers and stuck kills are reported.
   if (!only) await swept('orphanSandboxes', (async () => {
     const { reportOrphanSandboxes } = await import('@/lib/cloud-computer/orphan-sandboxes')
     await reportOrphanSandboxes(pool)
   })(), failures)
+  if (runs('standaloneReplies')) await swept('standaloneReplies', (await import('./thread-delivery-queue')).recoverStandaloneReplies(pool), failures)
   if (runs('threadEvents') && eveEventSubscriptionsEnabled()) {
     await swept('threadEvents', (await import('./thread-delivery-queue')).recoverGitHubThreadEvents(pool), failures)
   }
