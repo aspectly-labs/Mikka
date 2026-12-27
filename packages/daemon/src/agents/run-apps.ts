@@ -17,7 +17,7 @@ export interface RunApps {
 export type RunMcp = Pick<NonNullable<RunAssignment['mcp']>, 'url' | 'token' | 'decisionCatalogue'> & { traceparent?: string }
 
 export interface RunMcpOptions {
-  /** Trusted server-issued app entries. Their Mikka host joins the run's reachable hosts. */
+  /** Trusted server-issued app entries. */
   apps?: RunApps
   /** Host-issued task authority exists independently of optional app connections. */
   mcp?: RunMcp
@@ -42,9 +42,6 @@ export function runMcpOptions(claim: RunAssignment['mcp'], traceContext?: RunTra
   const apps = names.map(name => ({ name, url: new URL(base.pathname.replace(MCP_PATH, `/api/runs/mcp/${name}`), base).href }))
   return { mcp, apps: { token, apps, ...(servers?.length ? { servers } : {}) } }
 }
-
-/** The Mikka server host the app entries reach. */
-export const runAppsHost = (apps?: RunApps) => apps?.apps[0] ? new URL(apps.apps[0].url).host : undefined
 
 export const registeredRunAppServer = (apps: RunApps | undefined, name: string) => Boolean(apps?.apps.some(app=>app.name === name) || apps?.servers?.some(server=>server.name === name))
 

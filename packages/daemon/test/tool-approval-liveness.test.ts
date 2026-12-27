@@ -7,7 +7,6 @@ import { join, resolve } from "node:path"
 import { resolveAgentSettings } from "@mikka/protocol/agent-policy"
 import { afterEach, expect, it, vi } from "vitest"
 
-import { NoSandbox } from "../src/agents/sandbox"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import { Daemon } from "../src/main"
 import { MemoryServer } from "../src/server-link"
@@ -46,7 +45,7 @@ async function boot(answer: (body: { policyRevision: string }) => Response | Pro
   const daemon = await new Daemon({
     dataDir: tempDir(), flavor: "dev", link, credential: "cred",
     harnesses: [{ harness: "claude_code", installed: true, version: "fake" }],
-    agentSandbox: new NoSandbox(), harnessBinaries: { claude_code: CLAUDE },
+    harnessBinaries: { claude_code: CLAUDE },
   }).start()
   daemons.push(daemon)
   await daemon.syncWithServer()

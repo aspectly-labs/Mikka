@@ -53,7 +53,6 @@ import { prepareLocalGitHub } from './agents/local-github'
 import { runPaths } from "./agents/run-context"
 import { CAPTURES_DIR, CaptureUploader } from "./captures"
 import { runVerify } from "./agents/verify"
-import { NoSandbox, type AgentSandbox } from "./agents/sandbox"
 import { buildChildEnv } from "./env"
 import { verifyExpectedOrigin } from "./fs-browse"
 import {
@@ -143,11 +142,8 @@ export interface DaemonOptions {
    * Subscription-quota reader. Omitted or `null`: no polling.
    */
   quotaSource?: QuotaSource | null
-  /**
-   * How real agent CLIs start; they run directly by default (decision
-   * 2026-11-01-2335). `null` offers only the mock harness.
-   */
-  agentSandbox?: AgentSandbox | null
+  /** `null` disables local harnesses, computer detection and the local CLI verifier. */
+  agentSandbox?: null
   /** Override a harness CLI binary (tests use fake CLIs). */
   harnessBinaries?: Partial<Record<"claude_code" | "codex" | "cursor", string>>
   /**
@@ -238,7 +234,7 @@ export class Daemon {
   private stopPromise: Promise<void> | null = null
   private starting: Promise<Daemon> | null = null
   private adapters = new Map<Harness, AgentAdapter>()
-  private readonly sandbox: AgentSandbox | null
+  private readonly localAgents: boolean
   /** Registered (or re-registered) with the server since this start. */
   private registered = false
   /** Run ids the server sent that were refused as unsafe (reported once). */
@@ -295,12 +291,13 @@ export class Daemon {
   private initialRepositorySync?: { runId: string; ready: Promise<void>; repository?: Promise<DeviceRepo | undefined>; received?: (repo?: DeviceRepo) => void }
 
   constructor(private readonly options: DaemonOptions) {
+    // A JavaScript embedder may still require its own launcher. Never bypass it.
+    if (options.agentSandbox != null) throw new TypeError("Custom agent launchers are unsupported")
     this.paths = daemonPaths(options.dataDir)
     this.log = options.log ?? createLogger({ dir: this.paths.logs })
     this.initialRunHint = options.initialRunId
     // Hosted subscriptions start their CLIs through the hosted runner.
-    this.sandbox = options.hostedSubscriptions ? null
-      : options.agentSandbox === undefined ? new NoSandbox() : options.agentSandbox
+    this.localAgents = !options.hostedSubscriptions && options.agentSandbox !== null
   }
 
   async start() {
@@ -351,7 +348,7 @@ export class Daemon {
     // Any route's 426 stops the daemon before its next request.
     this.options.link.onUpgradeRequired?.(latest => this.enterUpdateRequired(latest))
     if (this.stopped) throw new Error("daemon stopped during startup")
-    if (this.sandbox) this.localComputerDriver = await detectComputerDriver()
+    if (this.localAgents) this.localComputerDriver = await detectComputerDriver()
     if (this.localComputerDriver) {
       this.localComputerBroker = new ComputerBroker({
         driver: this.localComputerDriver,
@@ -444,9 +441,8 @@ export class Daemon {
     }
     await this.cloudComputerBroker?.listen()
     if (this.stopped) throw new Error("daemon stopped during startup")
-    const local = this.sandbox ? createLocalAdapters({
+    const local = this.localAgents ? createLocalAdapters({
       stateDir: paths.adapterState,
-      sandbox: this.sandbox,
       store: this.harnessStore(),
       binaries: this.options.harnessBinaries,
       journal: this.journal,
@@ -1235,7 +1231,7 @@ export class Daemon {
     // boundary and bind its lifetime to the run's authenticated gate.
     if (typeof this.options.link.prepareRunToolApproval !== 'function') return undefined
     if (this.options.hostedSubscriptions) return true
-    if (!this.sandbox) return undefined
+    if (!this.localAgents) return undefined
     return info.harness === 'claude_code' || info.harness === 'codex' ? true : undefined
   }
 
@@ -1360,30 +1356,25 @@ export class Daemon {
 
   /** Run the repository's verify command; without a CLI starter, only mock runs exist. */
   private verifier(): SupervisorDeps["verify"] {
-    const sandbox = this.sandbox
-    if (!sandbox) return undefined
+    if (!this.localAgents) return undefined
     return ({
       runId,
       worktree,
-      repo,
       command,
       timeoutMs,
       signal,
-      readOnly,
       githubEnvironment,
     }) => {
       const paths = runPaths(this.paths.adapterState, runId)
-      return runVerify(sandbox, {
+      return runVerify({
         command,
         worktree: realpathSync(worktree),
         tmpRoot: join(this.paths.adapterState, "verify", runId),
         privateDir: paths.privateDir,
         pidFile: paths.pidFile.replace(/\.pgid$/, ".verify.pgid"),
-        networkAllow: repo.networkAllow,
         env: { ...buildChildEnv(), ...githubEnvironment, MIKKA_HANDOFF_FILE: join(paths.runDir, "handoff.json") },
         timeoutMs,
         signal,
-        readOnly,
       })
     }
   }
