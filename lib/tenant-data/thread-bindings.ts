@@ -130,6 +130,27 @@ export function fenceSupersededFactoryRuns(tx: Pick<PoolClient, 'query'>,
 
 type MachineOwner = { userId: string; workspaceId: string }
 
+export async function lockQueuedFactoryMachine(tx: Pick<PoolClient, 'query'>, actor: MachineOwner, runId: string, snapshotId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT m.state,m."sandboxId",(m.lifecycle->>'sponsoredUntil')::timestamptz AS "sponsoredUntil",
+     m.lifecycle->>'sponsoredSize' AS "sponsoredSize",
+     m."operationId",
+     r."agentDefinition"#>>'{taskCompute,provider}' AS "taskComputeProvider",
+     r."agentDefinition"#>>'{taskCompute,size}' AS "taskComputeSize",
+     repo."repoPath" AS "repositoryKey"
+    FROM thread_machines m
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
+    LEFT JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
+    WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."snapshotId"=${snapshotId}
+      AND r.status='queued' AND r."stopRequestedAt" IS NULL
+    FOR UPDATE OF m`)
+  const { rows: [row] } = await tx.query<{
+    state: string; sandboxId: string | null; sponsoredUntil: Date | null
+    sponsoredSize: string | null; operationId: string
+    taskComputeProvider: string | null; taskComputeSize: string | null; repositoryKey: string | null
+  }>(statement.sql, statement.params)
+  return row
+}
+
 export async function stopObservedRun(client: PoolClient, actor: MachineOwner,
   row: { runId: string; epoch: number; sandboxId: string | null }, cause: string, claimId: string, now: number) {
   const machine = sql`m."runId"=${row.runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}`

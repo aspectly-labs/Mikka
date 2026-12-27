@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { PaidResourceError } from '../../abuse/policy'
+import { lockQueuedFactoryMachine } from '../../tenant-data/thread-bindings'
 import { writeTransaction } from '../../operations/write-transaction'
 import { armDueTimerAfterCommit } from '../../due-timer'
 import { hostedSnapshot, verifiedMachineQuota, type TaskMachineActor } from '../../cloud-computer/sponsored-task'
@@ -33,25 +34,7 @@ export async function openEveFactoryMachine(
 ): Promise<{ connection: SandboxConnection; operationId: string }> {
   const handoff = await writeTransaction(pool, async tx => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['eve-factory-machine:' + runId])
-    const { rows: [row] } = await tx.query<{
-      state: string; sandboxId: string | null; sponsoredUntil: Date | null
-      sponsoredSize: string | null; operationId: string
-      taskComputeProvider: string | null; taskComputeSize: string | null; repositoryKey: string | null
-    }>(
-      `SELECT m.state,m."sandboxId",(m.lifecycle->>'sponsoredUntil')::timestamptz AS "sponsoredUntil",
-        m.lifecycle->>'sponsoredSize' AS "sponsoredSize",
-        m."operationId",
-        r."agentDefinition"#>>'{taskCompute,provider}' AS "taskComputeProvider",
-        r."agentDefinition"#>>'{taskCompute,size}' AS "taskComputeSize",
-        repo."repoPath" AS "repositoryKey"
-       FROM thread_machines m
-       JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
-       LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
-       WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."snapshotId"=$4
-         AND r.status='queued' AND r."stopRequestedAt" IS NULL
-       FOR UPDATE OF m`,
-      [runId, actor.userId, actor.workspaceId, hostedSnapshot],
-    )
+    const row = await lockQueuedFactoryMachine(tx, actor, runId, hostedSnapshot)
     if (!row || (row.state === 'running' && row.sandboxId && row.sponsoredUntil && row.sponsoredUntil.getTime() > Date.now())) {
       return null
     }
