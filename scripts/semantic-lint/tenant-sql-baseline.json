@@ -2416,12 +2416,6 @@
       "b8919b4b7c5bc0a4492164e0": 1
     }
   },
-  "lib/thread-reference-search.ts": {
-    "fingerprints": {
-      "8085db49a38abe4f661998f9": 1,
-      "c015f82069b32ef0d873a7ad": 1
-    }
-  },
   "lib/thread-references-server.ts": {
     "fingerprints": {
       "2054093d2b6a09964ef3dc93": 1,
