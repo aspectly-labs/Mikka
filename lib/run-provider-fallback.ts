@@ -5,21 +5,18 @@ import type { Pool, PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { providerFailureSchema, type ProviderFailure } from '@mikka/protocol/provider-failure'
 import { hasNativeThreadGoal, emptyRunReport, runReport, type RunCompleteRequest } from '@mikka/protocol/run'
-import type { RunPolicy } from '@mikka/protocol/agent-policy'
 import type { agentRuns } from './db/schema'
 import { withDatabaseClient } from './db'
-import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
-import { workerDefinitionDigest } from './agent-kit/worker-digest'
+import { withPoolTransaction } from './db/pool-transaction'
+import { providerContinuationDefinition, workerModelDispatchFromTarget } from './agent-kit/worker'
 import { digest } from './agent-kit/definition'
 import { executionIdentitySchema, freezeExecutionIdentity, type ExecutionIdentity } from './execution-identity'
 import { entryKey, type OrderEntry, type SkippedEntry } from './model-order-plan'
 import { credentialStates, orderCandidates, readOrder } from './model-order'
 import { bindAgentToConnection, modelUnavailableCard, resolveModelDispatch, type ModelDispatch } from './model-dispatch'
-import type { ModelRoutingEffort, ModelRoutingSnapshot, ModelSpeedMode } from './model-routing'
 import { modelFallbackRecordSchema, type ModelFallbackChoice, type ModelFallbackRecord } from './run-model-fallback-view'
 import { lockFactoryCompletionTasks } from './run-completion-effects'
 import { lockCliAgentPolicy, lockCliTaskScope, providerContinuationPolicy } from './agent-tool-approval/policy-store'
-import { intersectRunPolicy } from './run-assignment-policy'
 import { providerContinuationPrompt } from './run-retry'
 import { recordCoordinatorEvent } from './coordinator-event-store'
 import { runFinishedEvent } from './coordinator-events'
@@ -42,10 +39,8 @@ const choice = (entry: OrderEntry): ModelFallbackChoice => ({ harness: entry.har
  * else its dispatch entry's, else the run's own. A retry never takes the other. */
 const threadHarness = (run: Run): OrderEntry['harness'] => profileHarness(run.agentDefinition?.agentProfile)
   ?? run.agentDefinition?.modelDispatch?.entry?.harness ?? (run.agentDefinition?.harness === 'codex' ? 'codex' : 'claude_code')
-const record = (run: Run): ModelFallbackRecord | undefined => {
-  const value = modelFallbackRecordSchema.safeParse((run.report as Record<string, unknown> | null)?.modelFallback)
-  return value.success ? value.data : undefined
-}
+const record = (run: { report: unknown }) =>
+  modelFallbackRecordSchema.safeParse((run.report as Record<string, unknown> | null)?.modelFallback).data
 
 /** Only an explicit runtime provider boundary can enter this path. Model/tool
  * text and arbitrary error summaries are deliberately not classified here. */
@@ -75,31 +70,6 @@ export function pendingProviderFallback(run: Run, failure: ProviderFailure): Mod
 const standingIdentity = (identity: ExecutionIdentity) => ({ requester: identity.requester, botId: identity.botId, botOwner: identity.botOwner,
   executionPrincipal: identity.executionPrincipal, workspaceId: identity.workspaceId, outputOwner: identity.outputOwner,
   personalResourcePolicy: identity.personalResourcePolicy, mcp: identity.resourceBindings.filter(binding => binding.kind === 'mcp') })
-
-/** Preserve the original brief/standing tools and permissions, taking only the
- * newly admitted model, credential, placement and repository receipt. */
-export function providerContinuationDefinition(source: WorkerDefinitionSnapshot, admitted: WorkerDefinitionSnapshot, prompt: string, policyCeiling?: RunPolicy): WorkerDefinitionSnapshot {
-  const { apiKey: _key, subscription: _subscription, executionIdentity: _identity, repositoryAdmission: _admission,
-    allowLocalRecovery: _local, profileOriginRunId: _profileOrigin, taskCompute: _compute, taskMachine: _placement, ...standing } = structuredClone(source)
-  const { routing: _previousRouting, serviceTier: _previousTier, effort: _previousEffort, pro: _previousPro, cyberAccessProgram: _previousCyber, ...dispatch } = source.modelDispatch!
-  const definition: WorkerDefinitionSnapshot = { ...standing, harness: admitted.harness, model: admitted.model,
-    modelSource: admitted.modelSource, cliModelSelection: 'explicit', promptDigest: digest(prompt),
-    ...(source.agentProfile && admitted.modelDispatch?.entry ? { agentProfile: { ...structuredClone(source.agentProfile), targetEntry: structuredClone(admitted.modelDispatch.entry) } } : {}),
-    ...(policyCeiling ? { policyCeiling: source.policyCeiling ? intersectRunPolicy(policyCeiling, source.policyCeiling) : policyCeiling } : {}),
-    modelDispatch: { ...dispatch, mode: 'preference', entry: admitted.modelDispatch?.entry,
-      ...(admitted.modelDispatch?.pro ? { pro: true as const } : {}),
-      ...(admitted.modelDispatch?.cyberAccessProgram ? { cyberAccessProgram: admitted.modelDispatch.cyberAccessProgram } : {}),
-      ...(admitted.modelDispatch?.effort ? { effort: admitted.modelDispatch.effort } : {}),
-      ...(admitted.modelDispatch?.serviceTier ? { serviceTier: admitted.modelDispatch.serviceTier } : {}),
-      ...(admitted.modelDispatch?.routing ? { routing: structuredClone(admitted.modelDispatch.routing) } : {}) },
-    ...(admitted.apiKey ? { apiKey: admitted.apiKey } : {}), ...(admitted.subscription ? { subscription: admitted.subscription } : {}),
-    ...(admitted.repositoryAdmission ? { repositoryAdmission: admitted.repositoryAdmission } : {}),
-    ...(admitted.taskCompute ? { taskCompute: admitted.taskCompute } : {}),
-    ...(admitted.taskMachine ? { taskMachine: admitted.taskMachine } : {}),
-    ...(source.allowLocalRecovery && admitted.allowLocalRecovery ? { allowLocalRecovery: true } : {}) }
-  definition.definitionDigest = workerDefinitionDigest(definition)
-  return definition
-}
 
 /** Factory accepts changed models only with the committed host receipt and an
  * otherwise unchanged standing definition and requester/workspace identity. */
@@ -165,8 +135,7 @@ async function attemptedEntries(query: Query, run: Run, entries: OrderEntry[]): 
     SELECT report,"agentDefinition"->'modelDispatch'->'entry' AS entry FROM chain`, [run.id, run.userId, run.issueId, run.botId])
   const attempted = new Set<string>()
   for (const row of rows) {
-    const receipt = modelFallbackRecordSchema.safeParse((row.report as Record<string, unknown> | null)?.modelFallback)
-    if (receipt.success) for (const key of receipt.data.attempted ?? []) attempted.add(key)
+    for (const key of record(row)?.attempted ?? []) attempted.add(key)
     if (row.entry) attempted.add(attemptKey(row.entry))
   }
   const current = run.agentDefinition?.modelDispatch?.entry
@@ -187,53 +156,30 @@ function reasonLine(reason: string): string {
   } as Record<string, string>)[reason] ?? copy.needsModelUnavailable
 }
 
-async function unavailableRecord(pool: Pool, scope: Scope, run: Run, attempted: Set<string>, skipped: SkippedEntry[] = [], ownerPinned = false): Promise<ModelFallbackRecord> {
-  const candidates = await orderCandidates(pool, scope), harness = threadHarness(run)
-  // Only this thread's own Agent's list: the other Agent is never offered as a way out.
-  const entries = (await readOrder(pool, scope, candidates)).entries.filter(entry => entry.harness === harness)
-  const states = await credentialStates(pool, scope, entries, candidates, undefined, { probe: false })
-  const receipt = record(run) ?? pendingProviderFallback(run, providerFailureSchema.parse(run.report?.providerFailure))
-  const picked = ownerPinned || run.agentDefinition?.modelDispatch?.mode !== 'preference'
-  const failure = providerFailureSchema.parse(run.report?.providerFailure)
-  // An explicit pick never probes the rest of the order. Its card can explain
-  // that model's failure, but cannot claim healthy, untried models have no place.
-  const reasons = picked ? [{ choice: receipt.from, reason: failure.kind === 'balance' ? 'balance'
-    : failure.kind === 'auth' ? receipt.from.source === 'subscription' ? 'expired' : 'keyRefused' : 'providerUnavailable' }] : entries.map(entry => {
-    const state = states.get(entry.id)?.credential
-    const reason = state && !state.usable ? state.reason : skipped.find(item => attemptKey(item.entry) === attemptKey(entry))?.block.reason
-      ?? (attempted.has(attemptKey(entry)) ? 'alreadyTried' : 'noDevice')
-    return { choice: choice(entry), reason }
-  })
+function unavailableRecord(
+  receipt: ModelFallbackRecord, state: 'picked' | 'blocked', reasons: NonNullable<ModelFallbackRecord['reasons']>,
+): ModelFallbackRecord {
   const card = modelUnavailableCard('unavailable')
-  card.description = [picked ? defaultAgentCopy.needsModelPinned : card.description,
+  card.description = [state === 'picked' ? defaultAgentCopy.needsModelPinned : card.description,
     ...reasons.map(item => `${item.choice.harness === 'codex' ? 'Codex' : 'Claude Code'} · ${item.choice.model}：${reasonLine(item.reason)}`)].join('\n')
-  return { ...receipt, state: picked ? 'picked' : 'blocked', attempted: [...attempted], card, reasons }
+  return { ...receipt, state, card, reasons }
 }
 
-type FallbackTarget = {
-  agentId: string; deviceId: string; deviceRepoId: string; model: string; entry: OrderEntry
-  routing?: ModelRoutingSnapshot; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode
-  cyberAccessProgram?: import('./model-capabilities').CyberAccessProgram
-  subscriptionBindingId?: string; cloud: boolean; botId: string | null; workspaceId: string
-}
+type FallbackTarget = NonNullable<Awaited<ReturnType<typeof prepareFallbackTarget>>>
 
 async function createProviderContinuationRun(
   pool: Pool, client: PoolClient, source: Run,
   issue: { title: string; content: Parameters<typeof import('./tiptap-text').tiptapToText>[0] }, target: FallbackTarget,
 ) {
   const policyCeiling = await providerContinuationPolicy(client, source.userId, source.id)
-  const { routing: _previousRouting, serviceTier: _previousTier, effort: _previousEffort, pro: _previousPro, cyberAccessProgram: _previousCyber, ...dispatch } = source.agentDefinition!.modelDispatch!
-  const nextEffort = source.agentDefinition!.agentProfile?.effort ? undefined : target.effort
-  const modelDispatch = {
-    ...dispatch, mode: 'preference' as const, entry: target.entry,
-    ...(nextEffort ? { effort: nextEffort } : {}),
-    ...(target.serviceTier ? { serviceTier: target.serviceTier } : {}),
-    ...(target.cyberAccessProgram ? { cyberAccessProgram: target.cyberAccessProgram } : {}),
-  }
+  const { location, followed } = source.agentDefinition!.modelDispatch!
+  const modelDispatch = workerModelDispatchFromTarget(target, {
+    mode: 'preference', location, followed, profileEffort: source.agentDefinition!.agentProfile?.effort,
+  })
   const selection = { model: target.model, modelDispatch, ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
     ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
   let runId: string
-  if (target.cloud && target.botId) {
+  if (target.kind === 'cloud' && target.botId) {
     const [{ queueCloudRun }, { tiptapToText }] = await Promise.all([import('./computer/queue-run'), import('./tiptap-text')])
     const queued = await queueCloudRun(pool, { userId: source.userId, workspaceId: target.workspaceId }, {
       ...selection, botId: target.botId, issueId: source.issueId!, agentId: target.agentId, deviceRepoId: target.deviceRepoId,
@@ -277,56 +223,44 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
   if (!original.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   const { withProjectResourceLease } = await import('./project-resources/store')
   return withProjectResourceLease(original.userId, original.workspaceId, async () => {
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
+    const result = await withPoolTransaction(pool, async client => {
       if (target && original.issueId) {
         const task = await lockCliTaskScope(client, original.userId, original.issueId)
         for (const agentId of [...new Set([original.agentId, target.agentId].filter((id): id is string => Boolean(id)))].sort())
           await lockCliAgentPolicy(client, original.userId, agentId, original.botId, task)
       }
-      if (target?.cloud) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${target.workspaceId}`])
+      if (target?.kind === 'cloud') await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${target.workspaceId}`])
       await lockFactoryCompletionTasks(client, original.userId, original.id)
       const { rows: [issue] } = await client.query('SELECT * FROM issues WHERE id=$1 FOR UPDATE', [original.issueId])
       const { rows: [source] } = await client.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [original.id, original.userId])
-      if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed') { await client.query('COMMIT'); return null }
+      if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed') return null
       const prior = record(source)
-      if (prior?.state !== 'pending') {
-        // A resource refusal racing another completed handoff cannot authorize
-        // launching that child. Keep the committed receipt without rewriting it.
-        const next = receipt.state !== 'stopped' && prior?.retryRunId ? await readSource(client, source.userId, prior.retryRunId) : null
-        await client.query('COMMIT')
-        return next?.deviceId && next.status === 'queued' && !next.stopRequestedAt && await providerContinuationLaunchMatches(client, source, next)
-          ? { runId: next.id, previousRunId: source.id, deviceId: next.deviceId, cloud: next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind === 'e2b', workspaceId: next.agentDefinition?.executionIdentity?.workspaceId ?? '' } : null
+      // Recheck a winning handoff after releasing the run lock, still under the
+      // workspace lease. A refusal never grants a concurrent launch.
+      if (prior?.state !== 'pending')
+        return prior?.state === 'switched' && receipt.state !== 'stopped' ? { source, prior } : null
+      let retired = Boolean(source.stopRequestedAt || !issue || ['done', 'cancelled', 'canceled'].includes(issue.status) ||
+        !await (await import('./run-completion')).mayCompleteIssue(issue, source.userId))
+      if (!retired) {
+        const { rows: tasks } = await client.query(`SELECT t.status,t."sourceEventId" AS "requestEpoch",a.output->>'requestEpoch' AS epoch,t."attemptId",a.id FROM factory_attempts a
+          JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2`, [source.id, source.userId])
+        retired = tasks.some(task => task.status !== 'running' || (task.epoch && task.requestEpoch !== task.epoch) || task.attemptId !== task.id)
       }
-      const stopped = async () => {
-        // Retirement, cancellation and a replaced Factory request are terminal
-        // for this intent. Do not leave the thread polling a handoff that can no
-        // longer be authorized, and do not emit a model-setup request for it.
-        await client.query(`UPDATE agent_runs SET report=report||jsonb_build_object('modelFallback',$3::jsonb),"updatedAt"=now()
-          WHERE id=$1 AND "userId"=$2`, [source.id, source.userId, JSON.stringify({ ...prior, state: 'stopped' })])
-        await runListChanged(client, source.id)
-        await runChanged(client, source.id)
-        await client.query('COMMIT')
-        return null
-      }
-      if (source.stopRequestedAt || !issue || ['done', 'cancelled', 'canceled'].includes(issue.status) ||
-        !await (await import('./run-completion')).mayCompleteIssue(issue, source.userId)) return await stopped()
-      const { rows: tasks } = await client.query(`SELECT t.status,t."sourceEventId" AS "requestEpoch",a.output->>'requestEpoch' AS epoch,t."attemptId",a.id FROM factory_attempts a
-        JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2`, [source.id, source.userId])
-      if (tasks.some(task => task.status !== 'running' || (task.epoch && task.requestEpoch !== task.epoch) || task.attemptId !== task.id)) return await stopped()
-      if (target && await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(client, source.userId, source.id))
+      // Settle cancelled or replaced attempts silently. They need no setup card.
+      if (retired) receipt = { ...prior, state: 'stopped' }
+      else if (target && await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(client, source.userId, source.id))
         throw new ActionFailureError('runInvalid')
-      let continuation: Continuation | null = null
-      await withDatabaseClient(client, async () => {
-        if (target && source.agentDefinition && source.issueId) {
+      return withDatabaseClient(client, async () => {
+        let continuation: Continuation | null = null
+        if (!retired && target && source.agentDefinition && source.issueId) {
           const created = await createProviderContinuationRun(pool, client, source, issue, target)
           receipt = { ...receipt, state: 'switched', to: choice(target.entry), retryRunId: created.runId, nextDefinitionDigest: created.definitionDigest }
-          continuation = { runId: created.runId, previousRunId: source.id, deviceId: target.deviceId, cloud: target.cloud, workspaceId: target.workspaceId }
+          continuation = { runId: created.runId, previousRunId: source.id, deviceId: target.deviceId, cloud: target.kind === 'cloud', workspaceId: target.workspaceId }
         }
         await client.query(`UPDATE agent_runs SET report=COALESCE(report,'{}'::jsonb)||jsonb_build_object('modelFallback',$3::jsonb),"updatedAt"=now() WHERE id=$1 AND "userId"=$2`, [source.id, source.userId, JSON.stringify(receipt)])
         await runListChanged(client, source.id)
         await runChanged(client, source.id)
+        if (retired) return null
         if (receipt.state === 'switched' && receipt.retryRunId)
           await (await import('./factory/store')).adoptProviderContinuation(client, source.userId, source.id, receipt.retryRunId)
         const event = receipt.state === 'switched' ? {
@@ -339,11 +273,20 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
           modelFallback: { state: receipt.state, fallback: receipt.fallback, from: receipt.from, reasons: receipt.reasons },
         } }
         await recordCoordinatorEvent(drizzle(client), event)
+        return continuation
       })
-      await client.query('COMMIT')
-      return continuation
-    } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    })
+    return result && 'prior' in result ? replayContinuation(pool, result.source, result.prior) : result
   })
+}
+
+async function replayContinuation(pool: Pool, source: Run, receipt: ModelFallbackRecord): Promise<Continuation | null> {
+  const next = receipt.retryRunId ? await readSource(pool, source.userId, receipt.retryRunId) : null
+  if (!source.workspaceId || !next?.deviceId || next.workspaceId !== source.workspaceId || next.stopRequestedAt ||
+    next.status !== 'queued' || !await providerContinuationLaunchMatches(pool, source, next)) return null
+  await assertRunProjectResources(pool, next)
+  return { runId: next.id, previousRunId: source.id, deviceId: next.deviceId,
+    cloud: next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind === 'e2b', workspaceId: source.workspaceId }
 }
 
 /** The existing dispatcher retains all owner, workspace, location and device
@@ -360,14 +303,7 @@ export async function recoverProviderFailure(pool: Pool, userId: string, runId: 
   try {
     const { withProjectResourceLease } = await import('./project-resources/store')
     return await withProjectResourceLease(userId, workspaceId, async () => {
-      if (initial.state === 'switched') {
-        const next = initial.retryRunId ? await readSource(pool, userId, initial.retryRunId) : null
-        if (!next?.deviceId || next.workspaceId !== workspaceId || next.stopRequestedAt || next.status !== 'queued' ||
-          !await providerContinuationLaunchMatches(pool, source, next)) return null
-        await assertRunProjectResources(pool, next)
-        return { runId: next.id, previousRunId: source.id, deviceId: next.deviceId,
-          cloud: next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind === 'e2b', workspaceId }
-      }
+      if (initial.state === 'switched') return replayContinuation(pool, source, initial)
       // Refuse an obsolete source before choosing credentials or preparing a
       // runtime. The same lease pins resources through the handoff's commit.
       await assertRunProjectResources(pool, source)
@@ -385,11 +321,11 @@ export async function recoverProviderFailure(pool: Pool, userId: string, runId: 
 async function prepareFallbackTarget(
   pool: Pool, scope: Scope, source: Run, origin: { remoteUrl: string | null },
   selected: Exclude<ModelDispatch, { kind: 'none' }>, checkpointUnavailable: boolean,
-): Promise<FallbackTarget | undefined> {
+) {
   const userId = source.userId
   if (selected.kind === 'device' && origin.remoteUrl) {
     const repo = await (await import('./device-repositories')).ensureDeviceRepository(userId, selected.deviceId, origin.remoteUrl)
-    return { ...selected, deviceRepoId: repo.id, cloud: false, botId: scope.botId, workspaceId: scope.workspaceId }
+    return { ...selected, deviceRepoId: repo.id, botId: scope.botId, workspaceId: scope.workspaceId }
   }
   if (selected.kind !== 'cloud' || checkpointUnavailable) return undefined
   const botId = scope.botId ?? await (await import('./computer/auto-runtime')).ensureCoordinatorBot(pool, { userId, workspaceId: scope.workspaceId })
@@ -412,38 +348,54 @@ async function prepareFallbackTarget(
   [botId, userId, scope.workspaceId, selected.harness, ready.agentId])
   if (!current) return undefined
   const repoId = origin.remoteUrl ? (await (await import('./device-repositories')).ensureDeviceRepository(userId, current.deviceId, origin.remoteUrl)).id : current.repoId
-  return { agentId: ready.agentId, deviceId: current.deviceId, deviceRepoId: repoId, model: selected.model, entry: selected.entry,
-    ...(selected.effort ? { effort: selected.effort } : {}), ...(selected.serviceTier ? { serviceTier: selected.serviceTier } : {}),
-    ...(selected.cyberAccessProgram ? { cyberAccessProgram: selected.cyberAccessProgram } : {}), ...(binding ? { subscriptionBindingId: binding } : {}),
-    cloud: true, botId, workspaceId: scope.workspaceId }
+  return {
+    ...selected, agentId: ready.agentId, deviceId: current.deviceId, deviceRepoId: repoId,
+    subscriptionBindingId: binding, botId, workspaceId: scope.workspaceId,
+  }
 }
 
 async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial: ModelFallbackRecord): Promise<Continuation | null> {
   const userId = source.userId
-  // The thread's own Agent's list, in order: what came before this run is what was tried.
-  // The other Agent's list is never a fallback (decision 2026-11-17-1800).
+  // The host can pin an otherwise preference-driven check. Neither a pin nor
+  // an explicit pick attempted any other model from the current settings.
+  const pinned = await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(pool, userId, source.id)
+  if (pinned || source.agentDefinition?.modelDispatch?.mode !== 'preference') {
+    const { kind } = providerFailureSchema.parse(source.report?.providerFailure)
+    const reason = kind === 'balance' ? 'balance'
+      : kind === 'auth' ? initial.from.source === 'subscription' ? 'expired' : 'keyRefused' : 'providerUnavailable'
+    return settle(pool, source, unavailableRecord(initial, 'picked', [{ choice: initial.from, reason }]))
+  }
   const scope = await fallbackScope(pool, source), stored = await readOrder(pool, scope), harness = threadHarness(source)
   const attempted = await attemptedEntries(pool, source, stored.entries.filter(entry => entry.harness === harness))
-  // The Owner requested these checks on their original subscription/model.
-  // Keep the historical preference snapshot intact; the host receipt pins
-  // this round before any alternate model selection or runtime preparation.
-  if (await (await import('./factory/candidate-recheck')).candidateRecheckPinsRun(pool, userId, source.id))
-    return settle(pool, source, await unavailableRecord(pool, scope, source, attempted, [], true))
-  if (source.agentDefinition?.modelDispatch?.mode !== 'preference' || source.questionContinuation || profileFixedModel(source.agentDefinition?.agentProfile) !== undefined)
-    return settle(pool, source, await unavailableRecord(pool, scope, source, attempted))
+  const skipped: SkippedEntry[] = []
+  const blocked = async (remaining: SkippedEntry[] = []) => {
+    const rejected = skipped.concat(remaining)
+    // Re-read visible choices after admission. Removed credentials or models
+    // must not reappear on this thread's card (decision 2026-11-17-1800).
+    const candidates = await orderCandidates(pool, scope)
+    const entries = (await readOrder(pool, scope, candidates)).entries.filter(entry => entry.harness === harness)
+    const states = await credentialStates(pool, scope, entries, candidates, undefined, { probe: false })
+    const reasons = entries.map(entry => {
+      const state = states.get(entry.id)?.credential
+      const reason = state && !state.usable ? state.reason : rejected.find(item => entryKey(item.entry) === entryKey(entry))?.block.reason
+        ?? (attempted.has(attemptKey(entry)) ? 'alreadyTried' : 'noDevice')
+      return { choice: choice(entry), reason }
+    })
+    return settle(pool, source, unavailableRecord({ ...initial, attempted: [...attempted] }, 'blocked', reasons))
+  }
+  if (source.questionContinuation || profileFixedModel(source.agentDefinition.agentProfile) !== undefined) return blocked()
   const { rows: [origin] } = await pool.query<{ kind: string; repoPath: string | null; remoteUrl: string | null }>(`SELECT d.kind,repo."repoPath",repo."remoteUrl" FROM devices d
     LEFT JOIN device_repos repo ON repo.id=$3 AND repo."userId"=$2 WHERE d.id=$1 AND d."ownerId"=$2`, [source.deviceId, source.userId, source.deviceRepoId])
-  if (!origin) return settle(pool, source, await unavailableRecord(pool, scope, source, attempted))
+  if (!origin) return blocked()
   const location = origin.kind === 'cloud' && !source.agentDefinition.allowLocalRecovery ? 'cloud' : source.agentDefinition.modelDispatch.location
   // A monitor's candidate environment is fixed. Its next model must run on that same machine; Factory admission rechecks the exact repository.
   const monitor = (await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
     WHERE t."userId"=$1 AND a."runId"=$2 AND t.stage='monitor'`, [userId, source.id])).rowCount !== 0
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
-  const skipped: SkippedEntry[] = []
   for (let index = 0; index <= stored.entries.length; index++) {
     const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? ((monitor || checkpointUnavailable) && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),
       { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
-    if (selected.kind === 'none') return settle(pool, source, await unavailableRecord(pool, scope, source, attempted, [...skipped, ...selected.skipped ?? []]))
+    if (selected.kind === 'none') return blocked(selected.skipped)
     attempted.add(attemptKey(selected.entry))
     const skip = (reason: 'missing' | 'noDevice' = 'noDevice') => { skipped.push({ entry: selected.entry, block: { usable: false, reason } }) }
     try {
@@ -469,7 +421,7 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     }
     skip()
   }
-  return settle(pool, source, await unavailableRecord(pool, scope, source, attempted, skipped))
+  return blocked()
 }
 
 /** Commit the handoff before acknowledging the completed worker. Parking the

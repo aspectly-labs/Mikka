@@ -578,7 +578,8 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
         ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...(target.source.kind === 'api_key' ? { apiKeyId: target.source.keyId } : {}),
       }, tx)
       const child = (await tx.query('SELECT * FROM agent_runs WHERE id=$1', [queued.runId])).rows[0]
-      const { providerContinuationDefinition, providerContinuationMatches, providerContinuationLaunchMatches } = await import('../run-provider-fallback')
+      const { providerContinuationDefinition } = await import('../agent-kit/worker')
+      const { providerContinuationMatches, providerContinuationLaunchMatches } = await import('../run-provider-fallback')
       const prompt = (await import('../run-retry')).providerContinuationPrompt(run.prompt)
       const definition = providerContinuationDefinition(run.agentDefinition, child.agentDefinition, prompt)
       definition.executionIdentity = await (await import('../execution-identity')).freezeExecutionIdentity(tx, { ...child, agentDefinition: definition }, undefined, f.workspaceId)
