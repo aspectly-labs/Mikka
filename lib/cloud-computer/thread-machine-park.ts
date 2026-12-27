@@ -18,8 +18,7 @@ import { logThreadLifecycle } from './thread-lifecycle-log'
 import { threadSnapshotsEnabled } from './thread-lifecycle-provider'
 import { saveWorkerTail } from './thread-worker-logs'
 import { hostedSnapshot } from './sponsored-task'
-import { captureE2BTaskWorkspace, portableTaskArchiveEnabled } from './e2b-task-workspace-archive'
-import { prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
+import { portableTaskArchiveEnabled, prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
 import type { Actor } from './subagents'
 import {
   cancelQuietly, isBoundThreadMachine, isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
@@ -59,7 +58,7 @@ async function capturePortableArchive(pool: Pool, actor: Actor, runId: string, m
   const signal = AbortSignal.timeout(120_000)
   const { manifest, stream, dispose } = machine.snapshotId === hostedSnapshot
     ? await (await import('../eve/cloudflare-task-bridge')).captureOwnedCloudflareTaskWorkspace(pool, actor, runId, machine.operationId, mask, signal)
-    : await captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, machine.sandboxId), runId, mask, signal)
+    : await (await import('./e2b-task-workspace-archive')).captureE2BTaskWorkspace(await threadMachineArchiveProvider.connectRunning(actor.userId, machine.sandboxId), runId, mask, signal)
   try { return await prepareTaskWorkspaceArchive(pool, scope, manifest, stream, signal) }
   finally {
     void cancelQuietly(stream)
@@ -205,8 +204,7 @@ export async function parkThreadMachine(
       await pauseBoundMachine(existing, actor, runId, state, pause, readTail, true)
     }
     const reportPause = await writeParkedRow(existing, runId, state, intent)
-    // boundary-fallback: fixtures without commit observation do not emit a success receipt
-    try { afterDatabaseCommit(existing, `thread-machine-park:${runId}`, reportPause) } catch { /* noop */ }
+    afterDatabaseCommit(existing, `thread-machine-park:${runId}`, reportPause)
     return undefined
   }
 

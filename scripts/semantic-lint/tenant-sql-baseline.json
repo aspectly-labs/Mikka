@@ -1374,11 +1374,10 @@
   "lib/factory/checks.ts": {
     "fingerprints": {
       "1dd8268deb730b4b1f61e560": 1,
-      "1f9d16de1347075130810a08": 2,
+      "1f9d16de1347075130810a08": 1,
       "7dbc4b74417dc27bcc34b34a": 1,
       "adb05b6e501476ad44dcf2b1": 1,
       "b2fef9af001980c166f05db3": 1,
-      "d3f6ac107951226691d36b7a": 1,
       "ddefa418254f16a09d6abd3a": 1,
       "df24e59f08fd7b0dccb81f50": 1,
       "e7f2f98ef1a0371d44de4b8f": 1,
@@ -1409,13 +1408,6 @@
     "fingerprints": {
       "5c2d41f508e2c227feba31f8": 1,
       "d8d78d453b2dd54daf2f6de3": 1
-    }
-  },
-  "lib/factory/dispatch-recovery.ts": {
-    "fingerprints": {
-      "832e8cde0be22a37f3cec22c": 1,
-      "9ab5f2ca202debc6d4f684ab": 1,
-      "bc0fbf09b2e23db93e7e4b15": 3
     }
   },
   "lib/factory/dispatch.ts": {
@@ -1740,7 +1732,6 @@
   "lib/github/publication-webhook.ts": {
     "fingerprints": {
       "97b983cc25120e576b7bec36": 3,
-      "9b50105aed3d80339b74c3be": 1,
       "dce4f050f8c11eb5b76c4fe8": 1
     }
   },
@@ -2419,12 +2410,6 @@
   "lib/thread-plan-read.ts": {
     "fingerprints": {
       "b8919b4b7c5bc0a4492164e0": 1
-    }
-  },
-  "lib/thread-reference-search.ts": {
-    "fingerprints": {
-      "8085db49a38abe4f661998f9": 1,
-      "c015f82069b32ef0d873a7ad": 1
     }
   },
   "lib/thread-references-server.ts": {

@@ -2,9 +2,8 @@ import { describe, expect, it } from "vitest"
 
 import {
   planHandoff,
-  planPriorityValue,
+  planSplit,
   planSplitProblem,
-  specDoc,
   type PlanSplit,
 } from "./plan"
 
@@ -83,6 +82,7 @@ describe("planHandoff", () => {
     expect(parsed.success).toBe(true)
     // The optional fields the agent may leave out come back filled in.
     expect(parsed.data?.spec.summary).toBe("")
+    expect(parsed.data?.spec.sections).toEqual([{ heading: "Goals", items: ["a"] }])
     expect(parsed.data?.split.issues[0]?.blockedBy).toEqual([])
   })
 
@@ -111,27 +111,14 @@ describe("planHandoff", () => {
   })
 })
 
-describe("specDoc", () => {
-  it("puts the summary first, then a heading and its bullets per section", () => {
-    const doc = specDoc({
-      title: "Planner",
-      summary: "What changes.",
-      sections: [{ heading: "Goals", items: ["one", "two"] }],
-    })
-    expect(doc.type).toBe("doc")
-    expect(doc.content).toHaveLength(3)
-    expect(doc.content[1]).toMatchObject({
-      type: "heading",
-      content: [{ text: "Goals" }],
-    })
-    expect(doc.content[2]).toMatchObject({ type: "bulletList" })
+it("keeps named plan priorities and refuses a numeric sidebar rank", () => {
+  const parsed = planSplit.parse({
+    issues: [
+      issue({ priority: undefined }),
+      issue({ key: "b", priority: "urgent" }),
+      issue({ key: "c", priority: "low" }),
+    ],
   })
-})
-
-describe("planPriorityValue", () => {
-  it("stores the sidebar's own order", () => {
-    expect(planPriorityValue("none")).toBe(0)
-    expect(planPriorityValue("urgent")).toBe(1)
-    expect(planPriorityValue("low")).toBe(4)
-  })
+  expect(parsed.issues.map(item => item.priority)).toEqual(["none", "urgent", "low"])
+  expect(planSplit.safeParse({ issues: [{ ...issue(), priority: 1 }] }).success).toBe(false)
 })
