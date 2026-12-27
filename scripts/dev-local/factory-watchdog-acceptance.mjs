@@ -203,7 +203,8 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
     assert.ok(receipt && receipt.result.goal.text.includes(marker), 'The recovery omitted the current goal/checkpoint handoff')
     assert.ok(time(retry.createdAt) - time(receipt.result.checkpoint.storedAt) > 30 * 60_000)
     const view = await accountRpc(owner, 'agents.getIssueThread', [null, retry.id], signal)
-    assert.equal(view.thread.detail?.summary, STALE_CHECKPOINT, 'The ordinary owner API must show the actionable recovery blocker')
+    const publicSummary = view.thread.detail?.summary
+    assert.equal(publicSummary, STALE_CHECKPOINT, 'The ordinary owner API must show the actionable recovery blocker')
     const stableCounts = async () => {
       const current = (await json(`/api/factory/tasks/${task.id}`)).task
       assert.equal(current.sourceEventId, task.sourceEventId)
@@ -228,7 +229,7 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
       return value.deliveredNotifications === 1 && value.coordinatorInboxPackets === 1 ? value : null
     })
     await record('bounded-checkpoint-block', { retryRunId: retry.id, handoffDigest: receipt.request.digest,
-      blockCode: 'checkpointRecoveryUnavailable', publicSummary: view.summary, modelStartedOnB: false, counts,
+      blockCode: 'checkpointRecoveryUnavailable', publicSummary, modelStartedOnB: false, counts,
       notificationBoundary: 'One durable blocked-run event and one Coordinator inbox delivery; normal owner Thread API confirms the blocker. Assistant prose is not counted as a fixed number of bubbles.' })
     await delay(125_000, undefined, { signal })
     assert.deepEqual(await stableCounts(), counts, 'Repeated independent minute schedules duplicated a recovery/effect/notification')
