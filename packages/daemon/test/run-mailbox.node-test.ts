@@ -19,7 +19,6 @@ import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import type { JournalEntry } from '../src/runs/journal'
 import type { StartOptions, AgentSession } from '../src/adapters/types'
 import { loseDeviceSession } from './helpers'
-import { getEventListeners } from 'node:events'
 
 // Synthetic process fixtures and retained local Git worktrees only.
 // No database, Docker, login or network fetch.
@@ -153,11 +152,13 @@ for (const mode of ['stop', 'lease-expiry', 'shutdown']) test(`Supervisor handsh
   assert.equal(h.records.filter(record => record.kind === 'complete').length, mode === 'shutdown' ? 0 : 1)
 })
 
-test('explicit mailbox close removes its run abort listener without retaining authority', async () => {
+test('closing a mailbox stops calls even when its run is still active', async () => {
   const f = fixture(), mailbox = (await f.create())!
-  assert.equal(getEventListeners(f.abort.signal, 'abort').length, 1)
-  await mailbox.close(); await mailbox.close()
-  assert.equal(getEventListeners(f.abort.signal, 'abort').length, 0)
+  await mailbox.close()
+  const before = f.state.requests
+  const reply = await mailbox.request({ operation: 'call', name: 'mailbox_inbox', arguments: {} })
+  assert.equal((reply as { isError: boolean }).isError, true)
+  assert.equal(f.state.requests, before)
 })
 
 test('capability defaults off and arbitrary host/path/credentials never receive a request', async () => {

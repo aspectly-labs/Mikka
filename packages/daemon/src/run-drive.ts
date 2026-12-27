@@ -12,7 +12,7 @@ import { z } from 'zod'
 import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
 import type { RunAssignment } from '@mikka/protocol'
 import { writeJsonAtomic } from './fs-util'
-import { trustedServerEndpoint } from './trusted-endpoint'
+import { runMcp } from './run-mcp'
 
 const MAX_FILES = 2000
 const STATE_DIR = '.state'
@@ -289,38 +289,14 @@ export async function createRunDrive(host: {
 }): Promise<RunDrive | undefined> {
   const assigned = host.assignment.mcp
   if (!assigned) return undefined
-  let endpoint: URL
-  try { endpoint = new URL(assigned.url) } catch { return undefined }
-  if (endpoint.href !== host.endpoint.href || !trustedServerEndpoint(endpoint) || !/^mkw_[A-Za-z0-9_-]{43}$/.test(assigned.token)) return undefined
-  let nextId = 0, session: string | null = null, version = '2025-03-26'
-  const rpc = async (method: string, params: unknown, notification = false) => {
-    const id = ++nextId
-    const response = await host.fetch(endpoint, { method: 'POST', redirect: 'error',
-      headers: { ...host.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${assigned.token}`,
-        'MCP-Protocol-Version': version, ...(session ? { 'Mcp-Session-Id': session } : {}) },
-      signal: AbortSignal.any([host.signal, AbortSignal.timeout(30_000)]),
-      body: JSON.stringify({ jsonrpc: '2.0', ...(!notification ? { id } : {}), method, params }) })
-    if (!response.ok) { await response.body?.cancel(); throw new Error(`drive rpc ${response.status}`) }
-    const sid = response.headers.get('mcp-session-id')
-    if (sid && sid.length <= 256 && !/[\r\n]/.test(sid)) session = sid
-    if (notification) { await response.body?.cancel(); return null }
-    const text = await response.text()
-    if (text.length > 8 * 1024 * 1024) throw new Error('drive rpc too large')
-    const packet = response.headers.get('content-type')?.split(';')[0] === 'text/event-stream'
-      ? JSON.parse(text.split(/\r?\n/).find(line => line.startsWith('data:'))?.slice(5) ?? 'null') : JSON.parse(text)
-    if (packet?.jsonrpc !== '2.0' || packet.id !== id || packet.error || !packet.result) throw new Error('drive rpc failed')
-    return packet.result
-  }
-  const call = async (name: string, args: Record<string, unknown>) => {
-    const result = await rpc('tools/call', { name, arguments: args }) as { isError?: boolean; content?: { type: string; text: string }[] }
-    const text = result.content?.find(part => part.type === 'text')?.text
-    if (typeof text !== 'string') throw new Error('drive tool result missing')
-    return { isError: result.isError === true, value: JSON.parse(text) as Record<string, unknown> }
-  }
   try {
-    const initialized = await rpc('initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'mikka-run-drive', version: '1' } })
-    if (['2025-03-26', '2025-06-18', '2025-11-25'].includes(initialized.protocolVersion)) version = initialized.protocolVersion
-    await rpc('notifications/initialized', {}, true)
+    const { rpc } = await runMcp(host, assigned, 'drive')
+    const call = async (name: string, args: Record<string, unknown>) => {
+      const result = await rpc('tools/call', { name, arguments: args }) as { isError?: boolean; content?: { type: string; text: string }[] }
+      const text = result.content?.find(part => part.type === 'text')?.text
+      if (typeof text !== 'string') throw new Error('drive tool result missing')
+      return { isError: result.isError === true, value: JSON.parse(text) as Record<string, unknown> }
+    }
     const plan = await call('drive_sync_scopes', {})
     if (plan.isError) return undefined
     const scopes = z.array(scopeSchema).max(8).parse(plan.value.scopes)
