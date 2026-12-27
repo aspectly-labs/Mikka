@@ -14,7 +14,7 @@ import { readThreadQuestionState, type ThreadQuestionDeadline } from '@/lib/issu
 import { isReadOnlyForHuman, projectIssueThreads, threadQuestionRunId, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { parseUnifiedDiff, type ThreadChangesResult } from '@/lib/thread-changes'
 import { readThreadChunks, threadChunkCursor, type ThreadChunkCursor } from '@/lib/thread-chunks'
-import { readLatestThreadHistory, readThreadHistory } from '@/lib/thread-history-read'
+import { readLatestThreadHistory, readThreadHistory, threadHistoryKey } from '@/lib/thread-history-read'
 import { threadHistoryInput, threadHistoryPosition, type ThreadHistoryInput, type ThreadHistoryPosition } from '@/lib/thread-history'
 import { threadPromptView } from '@/lib/thread-prompt'
 import { threadReadReceipts } from '@/lib/thread-reads'
@@ -141,7 +141,7 @@ export async function readOlderIssueThreadImpl(issueId: string | null, runId: st
   const runIds = chain.attempts.slice(from).map(attempt => attempt.runId)
   if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
   const page = await readThreadHistory(runIds, 'before', position)
-  return { chain: runIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
+  return { chain: threadHistoryKey(runIds), before: page.more ? page.earliest : null, chunks: page.chunks,
     messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
 }
 
