@@ -311,7 +311,7 @@ jobs:
           MIKKA_DAEMON_JUNIT_REPORT: ${{ github.workspace }}/.cache/mergify/daemon-unit.xml
       - name: Report daemon Vitest results to Mergify
         if: (success() || failure()) && (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository) && hashFiles('.cache/mergify/daemon-unit.xml') != ''
-        uses: mergifyio/gha-mergify-ci@5625774daa1b173b8ce7786a54681ba713997df4 # v31
+        uses: Mergifyio/gha-mergify-ci@9ecacaa15f192c2ff89b105e4caeaf48f459858d # v38
         with:
           report_path: .cache/mergify/daemon-unit.xml
           test_step_outcome: ${{ steps.daemon-unit-tests.outcome }}
