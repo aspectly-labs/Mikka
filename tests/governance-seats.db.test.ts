@@ -15,7 +15,7 @@ import { acquireWorkspaceMembership } from '../lib/workspace-membership-guard'
 import { acquireHostedQuota } from '../lib/governance/hosted-quota'
 import { acceptHumanInvitation, updateHumanMembership } from '../lib/governance/member-admission'
 import { HostedUsageStore } from '../lib/abuse/store'
-import { provisionWorkspacePlan } from '../lib/governance/provisioning'
+import { provisionPlan } from '../lib/governance/provisioning'
 
 const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
@@ -119,20 +119,26 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       assert.equal((await db.transaction(tx => lockWorkspaceEntitlements(tx, id, 'cloud'))).entitlements.plan, 'free')
     })
 
-    await t.test('operator provisioning is explicit, audited, atomic and preserves over-limit humans', async () => {
+    await t.test('operator provisioning is explicit, audited, atomic and preserves over-limit humans', async t => {
+      const edition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      t.after(() => {
+        if (edition === undefined) delete process.env.MIKKA_EDITION
+        else process.env.MIKKA_EDITION = edition
+      })
       const id = await workspace(7)
       const input = { workspaceId: id, expectedPlan: 'free', plan: 'pro', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'operator-fixture' }
-      const preview = await provisionWorkspacePlan(pool, input, { mode: 'cloud' })
+      const preview = await provisionPlan(pool, 'workspace', input)
       assert.equal(preview.applied, false)
       assert.equal((await pool.query('select count(*)::int as n from mikka_workspace_entitlements where "workspaceId"=$1', [id])).rows[0].n, 0)
       assert.equal((await pool.query('select count(*)::int as n from workspace_audit_outbox where "workspaceId"=$1', [id])).rows[0].n, 0)
       await pool.query('alter table workspace_audit_outbox add constraint fixture_refuse_audit check (false) not valid')
-      await assert.rejects(provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true }))
+      await assert.rejects(provisionPlan(pool, 'workspace', input, { apply: true }))
       await pool.query('alter table workspace_audit_outbox drop constraint fixture_refuse_audit')
       assert.equal((await pool.query('select count(*)::int as n from mikka_workspace_entitlements where "workspaceId"=$1', [id])).rows[0].n, 0, 'audit failure rolls the entitlement grant back')
-      await provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true })
-      await assert.rejects(provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true }), (error: unknown) => error instanceof GovernanceError && error.detail === 'plan_changed')
-      const down = await provisionWorkspacePlan(pool, { ...input, expectedPlan: 'pro', plan: 'free', seatLimit: null, reason: 'downgrade' }, { mode: 'cloud', apply: true })
+      await provisionPlan(pool, 'workspace', input, { apply: true })
+      await assert.rejects(provisionPlan(pool, 'workspace', input, { apply: true }), (error: unknown) => error instanceof GovernanceError && error.detail === 'plan_changed')
+      const down = await provisionPlan(pool, 'workspace', { ...input, expectedPlan: 'pro', plan: 'free', seatLimit: null, reason: 'downgrade' }, { apply: true })
       assert.equal(down.overLimit, false)
       assert.equal(down.activeHumans, 7)
       assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).current, 7)
@@ -141,8 +147,8 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       assert.equal(events.length, 2)
       assert.equal(events[0].payload.action, 'workspace.entitlements_changed')
       assert.deepEqual(events.map(row => row.payload.metadata.toPlan), ['pro', 'free'])
-      await assert.rejects(provisionWorkspacePlan(pool, { ...input, source: 'license' }, { mode: 'cloud', apply: true }), GovernanceError)
-      await assert.rejects(provisionWorkspacePlan(pool, { ...input, workspaceId: await workspace(1, 'personal') }, { mode: 'cloud', apply: true }), GovernanceError)
+      await assert.rejects(provisionPlan(pool, 'workspace', { ...input, source: 'license' }, { apply: true }), GovernanceError)
+      await assert.rejects(provisionPlan(pool, 'workspace', { ...input, workspaceId: await workspace(1, 'personal') }, { apply: true }), GovernanceError)
     })
 
     await t.test('the plan lease takes workspace before membership, so a concurrent suspension does not deadlock', async () => {

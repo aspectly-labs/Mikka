@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { provisionWorkspacePlan } from '../lib/governance/provisioning'
+import { provisionPlan } from '../lib/governance/provisioning'
 
 let principal: { id: string; workspaceId?: string } | null = null
 mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async (options: { query?: { disableCookieCache?: boolean } }) => {
@@ -43,7 +43,7 @@ test('Team governance HTTP handlers enforce actual entitlements and workspace bo
   const context = (workspaceId: string) => ({ params: Promise.resolve({ workspaceId }) })
   const get = (id = first.id) => governance.GET(request(id), context(id))
   const report = (query = '', id = first.id) => usage.GET(request(id, 'GET', undefined, `/usage${query}`), context(id))
-  const grant = (workspaceId: string, plan: 'free' | 'pro', expectedPlan: 'free' | 'pro') => provisionWorkspacePlan(pool, { workspaceId, plan, expectedPlan, source: 'cloud', seatLimit: plan === 'pro' ? 20 : null, expiresAt: null, reason: plan === 'pro' ? 'evaluation' : 'downgrade', operator: 'operator-fixture' }, { mode: 'cloud', apply: true })
+  const grant = (workspaceId: string, plan: 'free' | 'pro', expectedPlan: 'free' | 'pro') => provisionPlan(pool, 'workspace', { workspaceId, plan, expectedPlan, source: 'cloud', seatLimit: plan === 'pro' ? 20 : null, expiresAt: null, reason: plan === 'pro' ? 'evaluation' : 'downgrade', operator: 'operator-fixture' }, { apply: true })
 
   await t.test('Free membership remains usable and request fields cannot upgrade a plan', async () => {
     principal = { id: owner }
