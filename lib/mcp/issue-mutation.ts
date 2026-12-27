@@ -6,7 +6,7 @@ import { coordinatorEvents, devices, issueToolCalls } from '@/lib/db/schema'
 import { dispatchTaskIntent } from '@/lib/task-create-command'
 import { taskDestinationSchema } from '@/lib/task-destination'
 import { requireIssueAccess } from '@/lib/issue-access'
-import { collectIssueEffects, runIssueEffect, type IssueEffect } from '@/lib/issue-effects'
+import { runIssueEffect } from '@/lib/issue-effects'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 
 export class IssueToolCallConflict extends Error {
@@ -86,15 +86,16 @@ export async function idempotentIssueMutation<T extends { id: string } & Record<
       await requireIssueAccess(prior.issueId)
       return { result: prior.result as T, effects: prior.effects }
     }
-    const effects: IssueEffect[] = []
-    const result = await collectIssueEffects(effects, mutate)
+    const result = await mutate()
     if (event) await tx.update(coordinatorEvents).set({ issueId: result.id }).where(eq(coordinatorEvents.id, event.id))
-    await tx.insert(issueToolCalls).values({ userId, operation, toolCallId, inputHash, issueId: result.id, result, effects })
-    return { result, effects }
+    const receipt = { userId, operation, toolCallId, inputHash, issueId: result.id, result, effects: [] }
+    await tx.insert(issueToolCalls).values(receipt)
+    return receipt
   })))
-  // These effects are already safe to retry (outbox delivery, scope judgment and
-  // a lease-guarded wake). A crash before clearing the receipt reruns only them.
-  for (const effect of committed.effects) await runIssueEffect(effect)
-  if (committed.effects.length) await db.update(issueToolCalls).set({ effects: [] }).where(key)
+  // A failed wake leaves the original receipt retryable.
+  if (committed.effects.length) {
+    for (const effect of committed.effects) await runIssueEffect(effect)
+    await db.update(issueToolCalls).set({ effects: [] }).where(key)
+  }
   return committed.result
 }
