@@ -25,7 +25,7 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
   const { POST: claim } = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const { POST: mailbox } = await import('../app/v1/mailbox/route')
   const { POST: mcp } = await import('../app/api/mcp/route')
-  const { createCoordinatorRegistry } = await import('../workflows/coordinator/tools')
+  const { coordinatorTools } = await import('../workflows/coordinator/tools')
   const { mailboxCatalogue, personalMailbox } = await import('../workflows/coordinator/steps')
   const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
   const owner = `mailbox-off-ci-${process.env.GITHUB_RUN_ID}-${randomUUID()}`
@@ -109,7 +109,7 @@ test('default-off claim, MCP and Coordinator work on the tracked schema with the
     })
     await t.test('real Coordinator catalogue and callback do not load mailbox schema when off', async () => {
       const coordinator = coordinatorFixture.botId
-      const registry = createCoordinatorRegistry(owner, coordinator, undefined, { coordinator: true })
+      const registry = coordinatorTools(owner, coordinator)
       assert.ok('dispatch_run' in registry && 'send_to_run' in registry)
       assert.equal(Object.keys(registry).some(name => name.startsWith('mailbox_')), false)
       assert.deepEqual(await mailboxCatalogue(owner, coordinator, randomUUID()), [])
