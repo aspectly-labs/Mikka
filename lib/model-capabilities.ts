@@ -3,11 +3,9 @@
  * the iOS app): its reasoning levels, the provider's default level and its serving speeds. One resolver, so
  * every picker adapts to the model the same way (public decision 2026-11-25-1700).
  *
- * Levels come from the provider first: a subscription's own account catalogue (Codex `/backend-api/codex/models`
- * `supported_reasoning_levels`, Anthropic `/v1/models` `capabilities.effort`, read by
- * packages/subscription-worker/models.go) and the Gateway catalogue (`reasoning_options`) for Mikka 额度 and API
- * keys. Mikka's built-in list (lib/model-routing.ts `supportedModelEfforts`) answers only for a model no
- * catalogue describes. A level the provider lists but a Mikka run cannot carry yet (Codex's `ultra`) is kept
+ * Each route owns its evidence. API keys use the key's /models response, seats use
+ * the account catalogue and credits use the Gateway. A level the provider lists
+ * but a Mikka run cannot carry yet (Codex's `ultra`) is kept
  * apart as `providerOnly`, never offered.
  *
  * Pure and client-safe; lib/model-capabilities-server.ts reads the catalogues.
@@ -37,9 +35,9 @@ export interface ModelCapabilities {
   providerOnly?: string[]
   /** Serving speeds the provider advertises for this model on this route (`fast`, `ultrafast`). */
   speedModes: ModelSpeedMode[]
-  /** The model's context window in tokens, from the Gateway catalogue; absent when no catalogue names it. */
+  /** The model's context window in tokens, from the selected route; absent when no catalogue names it. */
   contextWindow?: number
-  /** Pro (`reasoning.mode: "pro"`) can be asked for on this route: an OpenAI model on Mikka 额度 or an API key (PRO_MODELS). */
+  /** Pro (`reasoning.mode: "pro"`) can be asked for on this route: a supported Mikka credit route or an API key that advertises it. */
   pro?: boolean
   /** The Daybreak tier this route grants for the model; absent when it grants none, and the picker shows no switch. */
   daybreak?: DaybreakTier
@@ -47,10 +45,7 @@ export interface ModelCapabilities {
 
 import { CATALOG_PRO_MODELS, catalogProviderHarness, catalogProviderLab } from './model-catalog-metadata'
 
-/**
- * The models Pro runs on, centralized in `lib/model-catalog-metadata.ts`
- * (every one is offered on credits and OpenAI API keys, never on a subscription seat).
- */
+/** Credits routes supported by the hosted Pro transport. */
 export const PRO_MODELS: ReadonlySet<string> = CATALOG_PRO_MODELS
 
 /**

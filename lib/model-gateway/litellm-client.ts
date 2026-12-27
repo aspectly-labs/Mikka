@@ -185,7 +185,7 @@ function providerFields(credential: Credential) {
 export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
   if (options.callId !== undefined && !decodeHostedCallId(options.callId)) throw new Error('hosted_call_identity_invalid')
   const config = connection()
-  if (options.pro && !PRO_MODELS.has(modelKeyOf(modelId, options.credential?.provider ?? 'mikka'))) throw new Error('model_pro_unavailable')
+  if (options.pro && (options.credential ? options.credential.provider !== 'openai' : !PRO_MODELS.has(modelKeyOf(modelId, 'mikka')))) throw new Error('model_pro_unavailable')
   if (options.cyberAccessProgram && options.credential?.provider !== 'openai') throw new Error('model_daybreak_unavailable')
   const transport: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers)
