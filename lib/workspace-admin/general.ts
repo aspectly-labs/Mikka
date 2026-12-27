@@ -176,15 +176,6 @@ export async function workspaceDeletionImpact(actorId: string, workspaceId: stri
   })
 }
 
-/** /w/<slug> fallback: the current slug of the workspace that used to have this one, for its active members. */
-export async function resolveSlugRedirect(slug: string, userId: string): Promise<string | null> {
-  const [row] = await workspaceDb.select({ slug: workspaces.slug }).from(workspaceSlugRedirects)
-    .innerJoin(workspaces, eq(workspaces.id, workspaceSlugRedirects.workspaceId))
-    .innerJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, workspaces.id), eq(workspaceMembers.userId, userId), eq(workspaceMembers.status, 'active')))
-    .where(eq(workspaceSlugRedirects.slug, slug)).limit(1)
-  return row?.slug ?? null
-}
-
 export interface WorkspaceDeletion {
   deleted: { bots: number; threads: number; tasks: number; projects: number; teams: number; invitations: number; members: number }
   /** Where the deleting admin lands next; null when they have no other workspace (one is created on the next visit). */
