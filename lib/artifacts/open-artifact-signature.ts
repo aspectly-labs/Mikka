@@ -82,6 +82,13 @@ export function signOpenArtifactBridgePayload(
   }
 }
 
+function matchesBridgeSignature(secret: string, timestampRaw: string, rawBody: string, actualHex: string): boolean {
+  const expectedHex = createHmac('sha256', secret).update(`${timestampRaw}.${rawBody}`).digest('hex')
+  const actualBuf = Buffer.from(actualHex, 'hex')
+  const expectedBuf = Buffer.from(expectedHex, 'hex')
+  return actualBuf.length === expectedBuf.length && timingSafeEqual(actualBuf, expectedBuf)
+}
+
 export function verifyOpenArtifactBridgeSignature(input: {
   rawBody: string
   timestampHeader: string | null | undefined
@@ -93,13 +100,7 @@ export function verifyOpenArtifactBridgeSignature(input: {
   if (!input.secret) return { ok: false, reason: 'missing_secret' }
   const parsed = parseBridgeSignatureHeaders(input)
   if (!parsed.ok) return parsed
-
-  const expectedHex = createHmac('sha256', input.secret)
-    .update(`${parsed.timestampRaw}.${input.rawBody}`)
-    .digest('hex')
-  const actualBuf = Buffer.from(parsed.actualHex, 'hex')
-  const expectedBuf = Buffer.from(expectedHex, 'hex')
-  if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+  if (!matchesBridgeSignature(input.secret, parsed.timestampRaw, input.rawBody, parsed.actualHex)) {
     return { ok: false, reason: 'invalid_signature' }
   }
   return { ok: true, timestamp: parsed.timestamp }
@@ -125,32 +126,21 @@ export async function verifyOpenArtifactBridgeHttpRequest(
   if (!config.bridgeSecret) {
     return { ok: false, status: 503, error: 'openArtifactBridgeNotConfigured' }
   }
-  const timestampHeader = request.headers.get(OPEN_ARTIFACT_BRIDGE_TIMESTAMP_HEADER)
-  const signatureHeader = request.headers.get(OPEN_ARTIFACT_BRIDGE_SIGNATURE_HEADER)
   // Reject unsigned, malformed, or expired requests before reading any body bytes.
-  if (
-    !parseBridgeSignatureHeaders({
-      timestampHeader,
-      signatureHeader,
-      nowSeconds: options.nowSeconds,
-      maxSkewSeconds: options.maxSkewSeconds,
-    }).ok
-  ) {
+  const parsed = parseBridgeSignatureHeaders({
+    timestampHeader: request.headers.get(OPEN_ARTIFACT_BRIDGE_TIMESTAMP_HEADER),
+    signatureHeader: request.headers.get(OPEN_ARTIFACT_BRIDGE_SIGNATURE_HEADER),
+    nowSeconds: options.nowSeconds,
+    maxSkewSeconds: options.maxSkewSeconds,
+  })
+  if (!parsed.ok) {
     return { ok: false, status: 401, error: 'invalidBridgeSignature' }
   }
   const rawBody = await readBoundedText(request, OPEN_ARTIFACT_BRIDGE_MAX_BODY_BYTES)
   if (rawBody === null) {
     return { ok: false, status: 413, error: 'payloadTooLarge' }
   }
-  const verified = verifyOpenArtifactBridgeSignature({
-    rawBody,
-    timestampHeader,
-    signatureHeader,
-    secret: config.bridgeSecret,
-    nowSeconds: options.nowSeconds,
-    maxSkewSeconds: options.maxSkewSeconds,
-  })
-  if (!verified.ok) {
+  if (!matchesBridgeSignature(config.bridgeSecret, parsed.timestampRaw, rawBody, parsed.actualHex)) {
     return { ok: false, status: 401, error: 'invalidBridgeSignature' }
   }
   let json: unknown
@@ -161,10 +151,6 @@ export async function verifyOpenArtifactBridgeHttpRequest(
   }
   return {
     ok: true,
-    payload: {
-      rawBody,
-      json,
-      timestamp: verified.timestamp,
-    },
+    payload: { rawBody, json, timestamp: parsed.timestamp },
   }
 }

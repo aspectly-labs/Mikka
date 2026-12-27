@@ -9,6 +9,7 @@ import { factoryCheckIndependent } from "./check-independence";
 import { recordMonitorFailure, recoverMonitorIncidents } from "./monitor-incidents";
 import { factoryScopeAllows, type FactoryIssueScope } from "./scope";
 import { lockSkillPublication } from "../self-improvement/activation";
+import { withPoolTransaction } from "../db/pool-transaction";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { factoryBinding, bindingSchema, FactoryError } from "./contract";
