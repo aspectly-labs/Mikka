@@ -21,7 +21,7 @@ const ownMembership = (value, ownerId) => Array.isArray(value.members)
 /** Match the existing subscription-only acceptance policy without changing it. */
 export async function personalFallbackPolicy(client, workspaceId) {
   let value
-  try { value = await client.json('/api/settings/api-keys?workspace=' + workspaceId) }
+  try { value = await client.rpc('model-api-keys.getApiKeys', [workspaceId]) }
   catch { return { code: 'startup_personal_fallback_metadata_unavailable' } }
   return value?.apiKeyAfterQuota === false ? { apiKeyAfterQuota: false }
     : { code: value?.apiKeyAfterQuota === true ? 'startup_personal_paid_fallback_enabled' : 'startup_personal_fallback_policy_unavailable' }

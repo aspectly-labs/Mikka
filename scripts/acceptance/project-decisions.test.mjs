@@ -293,6 +293,7 @@ const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.list
   syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
   pollThreads: 'task-runs.pollThreads', listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' }
 const names = Object.keys(refs)
+const reads = ['model-order.getModelOrder', 'model-api-keys.getApiKeys', 'bots.listWorkspaceBots']
 const PIN = '370cc898-local-prebuilt-1'
 const document = (pin = PIN) => '<script type="module" crossorigin src="/mikka/assets/index-aBc123.js?dpl=' + pin + '"></script>'
 // The public action list of a Vite web release (apps/frontend/scripts/build.mjs, packages/protocol/src/renderer-actions.mjs).
@@ -475,6 +476,12 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
       assert.equal(init.headers['x-mikka-rpc'], '1')
       assert.equal(body.version, 1)
       const name = names.find(name => refs[name] === body.action), args = decode(body.args)
+      if (reads.includes(body.action)) {
+        assert.deepEqual(args, [WS])
+        if (body.action === 'model-order.getModelOrder') return rpc(order())
+        if (body.action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback })
+        return rpc({ bots: [{ status: 'idle', runningThreads: 0 }] })
+      }
       assert.ok(active || ['getBotModelMenu', 'pollThreads'].includes(name), 'preflight must not mutate')
       const value = args[0]
       if (name === 'pollThreads') {
@@ -557,13 +564,10 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
         return rpc(order())
       }
     }
-    if (path === '/api/settings/model-order') return Response.json(order())
-    if (path === '/api/settings/api-keys') return Response.json({ apiKeyAfterQuota: paidFallback })
     if (path === '/api/subscriptions') return Response.json({ connections: [
       { id: CLAUDE, provider: 'claude', state: 'connected', paused: false },
       { id: CODEX, provider: 'codex', state: 'connected', paused: false },
     ] })
-    if (path === '/api/settings/workspace-bots') return Response.json({ bots: [{ status: 'idle', runningThreads: 0 }] })
     if (path === '/api/bots' && method === 'GET') return Response.json([{ id: BOT, name: 'Smoke Bot', ownerId: OWNER, workspaceId: WS }, ...bots])
     if (path === '/api/bots' && method === 'POST') {
       const item = CASES.find(item => body.name.endsWith(item.id)), issue = issues.at(-1), project = projects.at(-1)
@@ -613,7 +617,7 @@ test('preflight checks both subscriptions and signs out without paid cases', asy
   assert.equal(report.status, 'ready')
   assert.equal(report.sessionClosed, true)
   assert.equal(f.projects.length, 0)
-  assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && [refs.getBotModelMenu, refs.pollThreads].includes(call.action)) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
+  assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && [...reads, refs.getBotModelMenu, refs.pollThreads].includes(call.action)) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
   for (const secret of ['private-password-sentinel', 'private-cookie-sentinel', env().SMOKE_OWNER_EMAIL])
     assert.ok(!JSON.stringify(report).includes(secret))
 })

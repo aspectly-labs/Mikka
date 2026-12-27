@@ -171,7 +171,6 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
         assert.deepEqual(JSON.parse(init.body), { version: 1, action: 'workspace.switchWorkspace', args: [workspaceId] })
         return { version: 1, ok: true, result: { ok: true, data: { workspaceId } } }
       }
-      if (path === `/api/settings/api-keys?workspace=${workspaceId}`) return { apiKeyAfterQuota: false }
       if (path === '/api/integrations/github') return { viewerId: ownerId, connected: true, repositories: [{ fullName: config.repository }] }
       if (path.startsWith('/api/issues/search?')) return { items: [], truncated: false, nextCursor: null }
       if (path === `/api/bots/${botId}`) return bot
@@ -207,6 +206,7 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
     async rpc(name, args) {
       calls.push(name)
       if (['task-runs.pollThreads', 'task-runs.pollTaskRuns'].includes(name)) return { items: [] }
+      if (name === 'model-api-keys.getApiKeys') { assert.deepEqual(args, [workspaceId]); return { apiKeyAfterQuota: false } }
       if (name === 'model-order.getModelOrder') return { candidates: [{ harness: 'codex', model, source, credentialOwnerId: ownerId }] }
       if (name === 'bots.createBot') { bot = { ...args[0], id: botId }; return bot }
       const selected = { id: connectionId, provider: 'codex', modelId: model, route: { source: 'subscription', connectionId } }

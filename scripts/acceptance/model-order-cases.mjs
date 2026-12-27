@@ -2,6 +2,9 @@
  * acceptance drivers (project-decisions.mjs, production-readiness.mjs). They read
  * only what a caller passes in and send nothing themselves. */
 
+export const WORKSPACE_READS = Object.freeze({
+  getModelOrder: 'model-order.getModelOrder', getApiKeys: 'model-api-keys.getApiKeys', listWorkspaceBots: 'bots.listWorkspaceBots',
+})
 export const SUBSCRIPTION_CASES = Object.freeze([
   Object.freeze({ id: 'claude', harness: 'claude_code', provider: 'claude' }),
   Object.freeze({ id: 'codex', harness: 'codex', provider: 'codex' }),

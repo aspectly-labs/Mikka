@@ -799,7 +799,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     check(runs.size <= result.budget.maximumNativeRuns, 'attempt_budget_exceeded')
     const active = (await client.json(profilePath(scope.workspaceId))).profiles.filter(value => value.enabled && !value.archivedAt)
     check(active.length === 1 && active[0].id === profile.id && active[0].version === profile.version && active[0].digest === profile.digest, 'profile_conflict')
-    check((await client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`)).apiKeyAfterQuota === false, 'fallback_enabled')
+    check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])).apiKeyAfterQuota === false, 'fallback_enabled')
     result.runs = [...proofs.values()]; result.machines = [...machineProofs.values()]
     result.observedTasks = [...states.values()].map(value => ({ taskId: value.task.id, issueId: value.task.issueId, revision: value.task.revision,
       stage: value.task.stage, status: value.task.status, sourceEventId: value.task.sourceEventId, candidateId: value.task.candidateId,
@@ -832,7 +832,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     ownerId = session.user.id; result.ownerHash = hash(ownerId).slice(0, 16)
     scope = await lease.write(() => selectAcceptanceTeam(client, { ownerId }, value => { originalWorkspaceId = value })); result.team = scope.evidence
     const [threads, tasks, keys, order, profiles] = await Promise.all([client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
-      client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`), client.rpc('model-order.getModelOrder', [scope.workspaceId]),
+      client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]), client.rpc('model-order.getModelOrder', [scope.workspaceId]),
       client.json(profilePath(scope.workspaceId))])
     check(Array.isArray(threads.items) && Array.isArray(tasks.items) && [...threads.items, ...tasks.items].every(value => TERMINAL.has(value.status)), 'owner_busy')
     check(keys.apiKeyAfterQuota === false, 'fallback_enabled')

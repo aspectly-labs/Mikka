@@ -126,7 +126,7 @@ async function inventory(client, shared) {
     client.rpc('bots.listBots', []),
     client.rpc('project-resources.listProjectResources', [shared.workspaceId]), client.json('/api/integrations/github'),
     client.json('/api/factory/agent-profiles?workspaceId=' + shared.workspaceId + '&location=cloud'),
-    client.rpc('model-order.getModelOrder', [shared.workspaceId]), client.json('/api/settings/api-keys?workspace=' + shared.workspaceId),
+    client.rpc('model-order.getModelOrder', [shared.workspaceId]), client.rpc('model-api-keys.getApiKeys', [shared.workspaceId]),
   ])
   check(Array.isArray(bots) && Array.isArray(resources.environments)
     && Array.isArray(github.repositories) && github.viewerId === shared.ownerId && Array.isArray(management.profiles)

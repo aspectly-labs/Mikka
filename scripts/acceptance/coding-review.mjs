@@ -114,7 +114,7 @@ export function assertReviewCandidate(state, record) {
 async function quietAccount(client, workspaceId) {
   const [threads, tasks, keys, profiles, order, github] = await Promise.all([
     client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
-    client.json(`/api/settings/api-keys?workspace=${workspaceId}`),
+    client.rpc('model-api-keys.getApiKeys', [workspaceId]),
     client.json(`/api/factory/agent-profiles?workspaceId=${workspaceId}&location=cloud`),
     client.rpc('model-order.getModelOrder', [workspaceId]), client.json('/api/integrations/github'),
   ])
