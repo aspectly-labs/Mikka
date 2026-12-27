@@ -44,15 +44,14 @@ export async function freezeBotModel(
   let effort: ModelRoutingEffort | undefined = botEffort ?? (workspaceEffort && workspaceEffort !== "medium" ? workspaceEffort : undefined);
   // The chat's own speed (bot_model_choices.serviceTier) comes before the workspace's default.
   const savedTier = MODEL_SERVICE_TIERS.find(item => item === chatTier?.tier) ?? MODEL_SERVICE_TIERS.find(item => item === orderRow?.tier);
-  // A level the frozen model cannot take is left out (its default), checked against the provider's own catalogue
-  // (lib/model-capabilities.ts), so a model the built-in list does not know still gets the level its provider lists.
+  // Only freeze levels the selected route advertises.
   let pro = false;
   let cyberProgram: import("./model-capabilities").CyberAccessProgram | undefined;
   const allowDaybreak = !fellBack && chatTier?.daybreak === true;
   if ((effort || chatTier?.pro || allowDaybreak) && snapshot.model) {
     const capabilities = await frozenCapabilities(snapshot).catch(() => null);
     pro = chatTier?.pro === true && capabilities?.pro === true;
-    if (pro || (effort && capabilities && !capabilities.efforts.includes(effort))) effort = undefined;
+    if (pro || (effort && !capabilities?.efforts.includes(effort))) effort = undefined;
     if (allowDaybreak && snapshot.modelSelection && capabilities?.daybreak) {
       const { cyberAccessProgram } = await import("./model-capabilities");
       cyberProgram = cyberAccessProgram(capabilities.daybreak);

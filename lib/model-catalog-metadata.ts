@@ -105,13 +105,6 @@ export function catalogProviderLab(provider: string): string | undefined {
   return Object.hasOwn(PROVIDER_LABS, provider) ? PROVIDER_LABS[provider] : undefined
 }
 
-/** Native CLI harness family for a known subscription or API-key provider identifier. */
-export function catalogProviderHarness(provider?: string): OrderHarness | undefined {
-  if (provider === 'codex' || provider === 'openai') return 'codex'
-  if (provider === 'claude' || provider === 'anthropic') return 'claude_code'
-  return undefined
-}
-
 /** Whether a BYOK provider supports OpenAI-native Responses modes (Pro / Daybreak). */
 export function providerSupportsOpenAIModes(provider: string): boolean {
   return provider === 'openai'

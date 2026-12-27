@@ -2,7 +2,6 @@ import type { DynamicModelContext } from 'eve'
 import { defineState } from 'eve/context'
 import { scopeFromAuth } from './scope'
 import { subscriptionCommand, subscriptionCommandModel } from './subscription-command'
-import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort } from '../model-routing'
 import type { DefinitionSnapshot } from '../agent-kit/definition'
 import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
 import type { ScheduledRead } from '../schedules/contract'
@@ -23,10 +22,9 @@ export const turnRequest = defineState<{
  * — hosted model-gateway metering only, never the person's subscription or
  * API key — and skips Bot-runtime/policy resolution entirely. Called from the
  * turn.started hook. */
-export function eveFactoryTurnStarted(factory: { model: string; effort: string | null }, startIndex?: number) {
-  const effort = factory.effort && (MODEL_ROUTING_EFFORTS as readonly string[]).includes(factory.effort)
-    ? factory.effort as ModelRoutingEffort : undefined
-  turnModel.update(() => ({ harness: 'ai_sdk', model: factory.model, ...(effort ? { effort } : {}) }))
+export function eveFactoryTurnStarted(factory: { model: string }, startIndex?: number) {
+  // A Factory plan has no provider capability evidence for its requested effort.
+  turnModel.update(() => ({ harness: 'ai_sdk', model: factory.model }))
   turnRequest.update(() => ({ scheduledRead: null, ...(startIndex !== undefined ? { startIndex } : {}) }))
 }
 
@@ -50,10 +48,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
-    const hostedModel = withModelOptions(new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro), {
-      effort: runtime.pro ? undefined : runtime.effort,
-      serviceTier: runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast' ? runtime.serviceTier : undefined,
-    })
+    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro, runtime.effort)
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel

@@ -145,6 +145,19 @@ test('each actual reservation reaches its own LiteLLM call with the trusted nati
   assert.deepEqual(settlements.map(row => row.cost), [2000, 2000])
 })
 
+test('only the frozen effort reaches hosted generation and streaming', async () => {
+  const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice', {}, false, 'max')
+  const request = { prompt: [], providerOptions: { openai: { reasoningEffort: 'low' }, gateway: { models: ['another'] } } }
+  await wrapped.doGenerate(request)
+  const streamed = await wrapped.doStream(request)
+  await streamed.stream.pipeTo(new WritableStream())
+  assert.equal(modelOptions.length, 2)
+  for (const options of modelOptions) {
+    assert.equal((options as { reasoning: unknown }).reasoning, 'max')
+    assert.equal((options as { providerOptions: unknown }).providerOptions, undefined)
+  }
+})
+
 test('verification and zero balance prevent provider I/O, including another tool step', async () => {
   verified = false
   await assert.rejects(
@@ -202,16 +215,17 @@ test('missing provider cost is held for reconciliation, never silently free', as
     ),
     /usage_cost_unavailable/,
   )
-  assert.equal(settlements[0].cost, null)
+  assert.deepEqual(settlements, [{ id: reservations[0], cost: null }])
 })
 
 test('caller routing and credential overrides never reach LiteLLM', async () => {
   const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice')
-  await wrapped.doGenerate({ prompt: [], headers: { authorization: 'synthetic-never-forward' },
+  await wrapped.doGenerate({ prompt: [], reasoning: 'high', headers: { authorization: 'synthetic-never-forward' },
     providerOptions: { gateway: { models: ['forbidden/model'], byok: { key: 'synthetic-never-forward' } } } })
   assert.equal(generated, 1)
   assert.equal((modelOptions[0] as { providerOptions: unknown }).providerOptions, undefined)
   assert.equal((modelOptions[0] as { headers: unknown }).headers, undefined)
+  assert.equal((modelOptions[0] as { reasoning: unknown }).reasoning, undefined)
   assert.deepEqual(admissions.map(row => row.slice(0, 3)), Array(2).fill([
     { workspaceId: 'workspace', ownerId: 'alice' }, 'fixture-model', 'https://litellm.fixture.invalid/v1',
   ]))

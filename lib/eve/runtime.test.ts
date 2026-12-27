@@ -174,7 +174,7 @@ mock.module(new URL('../subscription-workflow-model.ts', import.meta.url).href, 
 } } })
 
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
-const { modelForSession, instructionsForSession, turnModel, turnPolicy, turnRequest } = await import('./runtime')
+const { eveFactoryTurnStarted, modelForSession, instructionsForSession, turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { eveGoalAuth } = await import('./goal-auth')
 const eveRequire = createRequire(new URL('../../apps/eve/package.json', import.meta.url))
 mock.module(eveRequire.resolve('eve/hooks'), { namedExports: { defineHook: (value: unknown) => value } })
@@ -208,6 +208,14 @@ beforeEach(() => {
   runtime = { harness: 'ai_sdk', model: 'fixture-model' }
   definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', tools: ['web_search'] }
   instructionCalls.length = rpcCalls.length = modelCalls.length = 0
+})
+
+test('a Factory plan cannot supply an unverified reasoning level', () => {
+  contextStorage.run(new ContextContainer(), () => {
+    const role = { model: 'fixture/model', effort: 'high' }
+    eveFactoryTurnStarted(role)
+    assert.deepEqual(turnModel.get(), { harness: 'ai_sdk', model: role.model })
+  })
 })
 
 test('the native settlement hook reads interrupted display text only for a cancelled root web turn', async () => {
