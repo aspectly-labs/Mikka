@@ -31,8 +31,8 @@ function optionalUuid(url: URL, key: string) {
 export function safeAuthReturn(value?: string) {
   if (!value || !value.startsWith('/') || value.startsWith('//')) return '/'
 
-  const url = new URL(value, internalOrigin)
-  if (url.origin !== internalOrigin || url.hash) return '/'
+  const url = URL.parse(value, internalOrigin)
+  if (!url || url.origin !== internalOrigin || url.hash) return '/'
   if (isInvitationPath(url.pathname) && !url.search) return url.pathname
   // A desktop Composio link whose browser had to sign in first: back to the connect page with the one-time intent token.
   if (url.pathname === '/api/integrations/composio/connect') {

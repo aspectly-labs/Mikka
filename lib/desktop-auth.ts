@@ -19,16 +19,12 @@ export function desktopAuthState(value: unknown): string | null {
 /** A loopback callback the Electron main process is listening on. */
 export function desktopLoopbackCallback(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 512) return null
-  try {
-    const url = new URL(value)
-    if (url.protocol !== 'http:' || (url.hostname !== LOOPBACK_IPV4 && url.hostname !== LOCALHOST_HOSTNAME) || !url.port) return null
-    if (url.username || url.password || url.search || url.hash || url.pathname !== '/auth/callback') return null
-    // Callers may send either loopback name; the Electron listener binds 127.0.0.1.
-    url.hostname = LOOPBACK_IPV4
-    return `${url.origin}${url.pathname}`
-  } catch {
-    return null
-  }
+  const url = URL.parse(value)
+  if (!url || url.protocol !== 'http:' || (url.hostname !== LOOPBACK_IPV4 && url.hostname !== LOCALHOST_HOSTNAME) || !url.port) return null
+  if (url.username || url.password || url.search || url.hash || url.pathname !== '/auth/callback') return null
+  // Callers may send either loopback name; the Electron listener binds 127.0.0.1.
+  url.hostname = LOOPBACK_IPV4
+  return `${url.origin}${url.pathname}`
 }
 
 /** A PKCE-style S256 challenge: base64url(sha256(verifier)), 43 characters. */
