@@ -5,7 +5,7 @@ import { currentRoute } from '../tracing/labels'
 import { isLiveRevisionKind, LIVE_ID } from '@mikka/protocol/live'
 import type { LiveScope } from '../live/scope'
 import { liveRevisionKey, readLiveRevisions, type LiveRef, type LiveRevisions } from '../live/revisions'
-import { readBatchOwnerRevisionKinds, readBatchWorkspaceRevisionKinds, type BatchReadAction } from './read-batch-contract'
+import { readBatchRevisionKinds, type BatchReadAction } from './read-batch-contract'
 
 type Database = Parameters<typeof readLiveRevisions>[0]
 type RevisionRead = { ref: LiveRef; resolve: (revision: number | undefined) => void; reject: (error: unknown) => void }
@@ -15,8 +15,7 @@ type BatchContext = {
   owners: Map<object, Map<string, Promise<LiveScope | null>>>
   revisions: Map<object, RevisionQueue>
   subscriptionPolicies: Map<object, Map<string, Promise<boolean>>>
-  ownerRevisionKinds: ReturnType<typeof readBatchOwnerRevisionKinds>
-  workspaceRevisionKinds: ReturnType<typeof readBatchWorkspaceRevisionKinds>
+  revisionKinds: ReturnType<typeof readBatchRevisionKinds>
 }
 const batches = new AsyncLocalStorage<BatchContext>()
 type PolicyObservation = Pick<BatchContext, 'active' | 'subscriptionPolicies'>
@@ -34,7 +33,7 @@ export async function withReadOnlyPolicyObservation<T>(read: () => Promise<T>): 
 /** Installed only by the bounded read action. Detached after-work cannot keep
  * using the batch's authority/revision observations once its items settle. */
 export async function withReadBatchContext<T>(work: () => Promise<T>, actions: readonly BatchReadAction[] = []): Promise<T> {
-  const scope: BatchContext = { active: true, owners: new Map(), revisions: new Map(), subscriptionPolicies: new Map(), ownerRevisionKinds: readBatchOwnerRevisionKinds(actions), workspaceRevisionKinds: readBatchWorkspaceRevisionKinds(actions) }
+  const scope: BatchContext = { active: true, owners: new Map(), revisions: new Map(), subscriptionPolicies: new Map(), revisionKinds: readBatchRevisionKinds(actions) }
   try { return await withPendingWorkspaceChoices(() => batches.run(scope, work)) }
   finally { scope.active = false; scope.owners.clear(); scope.revisions.clear(); scope.subscriptionPolicies.clear() }
 }
@@ -72,7 +71,7 @@ export function readBatchOwnerScope(database: object, ownerId: string, read: () 
 export async function readBatchOwnerRevisions(database: Database, refs: readonly LiveRef[], home?: LiveScope | null): Promise<LiveRevisions> {
   const scope = batches.getStore()
   if (!scope?.active) return readLiveRevisions(database, refs)
-  return plannedRevisions(scope, database, refs, home, scope.ownerRevisionKinds)
+  return plannedRevisions(scope, database, refs, home, scope.revisionKinds)
 }
 
 /** The caller has already authorized this exact workspace. Only prepared
@@ -81,7 +80,7 @@ export async function readBatchOwnerRevisions(database: Database, refs: readonly
 export async function readBatchWorkspaceRevisions(database: Database, refs: readonly LiveRef[], workspace: LiveScope | null): Promise<LiveRevisions> {
   const scope = batches.getStore()
   if (!scope?.active || /^(?:after|cron|workflow):/.test(currentRoute() ?? '')) return readLiveRevisions(database, refs)
-  return plannedRevisions(scope, database, refs, workspace, scope.workspaceRevisionKinds)
+  return plannedRevisions(scope, database, refs, workspace, scope.revisionKinds)
 }
 
 async function plannedRevisions(

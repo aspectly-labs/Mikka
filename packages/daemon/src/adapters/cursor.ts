@@ -114,12 +114,7 @@ export class CursorAdapter implements AgentAdapter {
       )
     )
     const ctx = new RunContext({
-      github: options.github,
-      githubEnvironment: options.githubEnvironment,
-      mcp: options.mcp,
-      childPath: options.env.PATH,
-      harness: "cursor",
-      ...sessionRunContext(options),
+      ...sessionRunContext(options, this.harness),
       runDir,
       privateDir: paths.privateDir,
     })

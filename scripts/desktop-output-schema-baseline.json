@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 291,
+  "unfrozenCount": 289,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -175,7 +175,6 @@
     "coordinator.coordinatorToolCall",
     "coordinator.coordinatorTurnVersions",
     "coordinator.getBotCommands",
-    "coordinator.pollBotChatSummaries",
     "coordinator.pollCoordinatorChat",
     "coordinator.retryCoordinatorTurn",
     "coordinator.reviseCoordinatorTurn",
@@ -297,7 +296,6 @@
     "task-list.setTaskUnread",
     "task-runs.deleteAllThreads",
     "task-runs.forkThreadFrom",
-    "task-runs.listConversationSidebar",
     "task-runs.listConversations",
     "task-runs.listThreadFolders",
     "task-runs.pollTaskRuns",
