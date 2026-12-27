@@ -7,10 +7,9 @@ stub('./service.ts',{agentKitEnabled:()=>false,agentKitDefaults:forbidden,agentS
 stub('../subscription-runtime.ts',{authorizeSubscriptionWorkspace:forbidden,subscriptionRuntime:forbidden})
 stub('../coordinator/bot-instructions.ts',{botInstructions:forbidden,formatBotInstructions:forbidden})
 stub('../coordinator/instructions.ts',{COORDINATOR_INSTRUCTIONS:'synthetic host'})
-stub('../coordinator/native-prompt.ts',{personalCoordinatorInstructions:forbidden})
 stub('../../workflows/coordinator/tool-scope.ts',{assertNativeToolScope:forbidden})
 test('disabled execution entry returns before scope, binding or model access',async()=>{
   const {beginAgentExecution}=await import('../../workflows/coordinator/agent-kit-steps')
-  assert.equal(await beginAgentExecution('synthetic-owner','20000000-0000-4000-8000-0000000c0de1','synthetic-workflow',0,{harness:'ai_sdk'}),null)
+  assert.equal(await beginAgentExecution('synthetic-owner','20000000-0000-4000-8000-0000000c0de1','synthetic-workflow:0'),null)
   assert.equal(effects,0)
 })
