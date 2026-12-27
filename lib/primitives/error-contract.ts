@@ -15,7 +15,7 @@
  *   and API routes share one authoritative primitive.
  */
 
-export const MIKKA_ERROR_CODES = [
+const MIKKA_ERROR_CODES = [
   'QUOTA_EXHAUSTED',
   'CREDITS_EXHAUSTED',
   'USAGE_BUDGET_EXHAUSTED',
@@ -41,7 +41,7 @@ export const MIKKA_ERROR_CODES = [
 
 type MikkaErrorCode = (typeof MIKKA_ERROR_CODES)[number]
 
-export const MIKKA_ERROR_CATEGORIES = [
+const MIKKA_ERROR_CATEGORIES = [
   'quota',
   'rate_limit',
   'model',
@@ -54,7 +54,7 @@ export const MIKKA_ERROR_CATEGORIES = [
 
 type MikkaErrorCategory = (typeof MIKKA_ERROR_CATEGORIES)[number]
 
-export const MIKKA_ERROR_HTTP_STATUSES = [
+const MIKKA_ERROR_HTTP_STATUSES = [
   400,
   401,
   403,
@@ -69,7 +69,7 @@ export const MIKKA_ERROR_HTTP_STATUSES = [
 
 type MikkaErrorHttpStatus = (typeof MIKKA_ERROR_HTTP_STATUSES)[number]
 
-export const MIKKA_ERROR_ACTION_KINDS = [
+const MIKKA_ERROR_ACTION_KINDS = [
   'none',
   'retry',
   'add_credits',
@@ -444,7 +444,7 @@ function settingsTarget(section: 'billing' | 'models', workspaceId?: string | nu
  * Normalize a timestamp or Retry-After hint into a strict ISO-8601 UTC string.
  * Rejects arbitrary/untrusted strings so secrets or prose can never pass through.
  */
-export function normalizeResetAt(
+function normalizeResetAt(
   value: unknown,
   options: { retryAfter?: unknown; now?: number } = {},
 ): string | null {
