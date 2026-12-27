@@ -1,9 +1,6 @@
 import { withThreadWorkflowAuthority } from '@/lib/enterprise/execution-authority'
 import { RetryableError } from 'workflow'
 
-/** Kept as the provider refresh interval for callers that display deadlines. */
-export const MAINTENANCE_FALLBACK_MS = 5 * 60_000
-
 /** Shared persisted reconciliation; pausing no longer abandons ownership. */
 export async function maintainThreadMachine(actor: { userId: string; workspaceId: string }, runId: string): Promise<false | number> {
   'use step'
