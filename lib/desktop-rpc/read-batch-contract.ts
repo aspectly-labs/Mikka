@@ -1,3 +1,5 @@
+import type { LiveRevisionKind } from '@mikka/protocol/live'
+
 /** Only the Native transport coalesces these existing reads. Their original
  * authorization and any ordinary first-use initialization still apply. */
 export const READ_BATCH_ACTION = 'desktop.readBatch'
@@ -9,7 +11,6 @@ export const READ_BATCH_ACTIONS = [
   'team-relations.listProjectTeams',
   'task-runs.pollTaskRuns',
   'task-runs.syncThreadList',
-  'coordinator.pollBotChatSummaries',
   'bots.pollBots',
   'coordinator.syncCoordinatorChat',
 ] as const
@@ -20,30 +21,15 @@ export function isBatchReadAction(action: unknown): action is BatchReadAction {
   return typeof action === 'string' && reads.has(action)
 }
 
-/** These readers observe the workspace their own membership check selected.
- * A Personal-home plan never supplies that authority for a selected Team. */
-const workspaceRevisionKinds = {
+const revisionKinds: Partial<Record<BatchReadAction, LiveRevisionKind>> = {
   'issues.syncIssueList': 'issue_list',
   'task-runs.pollTaskRuns': 'task_run_list',
   'task-runs.syncThreadList': 'thread_list',
-} as const
-
-/** Bot Chat summaries also observe the owner home, never a selected Team. */
-const ownerRevisionKinds = {
-  ...workspaceRevisionKinds,
-  'coordinator.pollBotChatSummaries': 'bot_chat_list',
-} as const
-
-function revisionKinds<T extends Record<string, string>>(actions: readonly BatchReadAction[], kinds: T) {
-  return [...new Set(actions.flatMap(action => Object.hasOwn(kinds, action) ? [kinds[action as keyof T]] : []))]
 }
 
-export function readBatchOwnerRevisionKinds(actions: readonly BatchReadAction[]) {
-  return revisionKinds(actions, ownerRevisionKinds)
-}
-
-export function readBatchWorkspaceRevisionKinds(actions: readonly BatchReadAction[]) {
-  return revisionKinds(actions, workspaceRevisionKinds)
+/** Owner and workspace readers resolve their own scope for these same list kinds. */
+export function readBatchRevisionKinds(actions: readonly BatchReadAction[]) {
+  return [...new Set(actions.map(action => revisionKinds[action]).filter(kind => kind !== undefined))]
 }
 
 export type ReadBatchCall = { action: BatchReadAction; args: unknown[] }
