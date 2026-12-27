@@ -50,9 +50,9 @@ test('mention pages, durable references and run reads respect the viewer and wor
     assert.deepEqual(await search('pr', '2259'), [[url, 'Checkout fix']])
     assert.equal(await search('subagent', '', workspace, 400), 'searchInvalidParam')
     const { seedWorkRun } = await import('./support/workspace-admin-db')
-    const { linkSubagentRun, readSubagentRuns } = await import('../lib/subagent-run-read')
-    const child = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace })
-    await linkSubagentRun(pool, owner, { parentRunId: run, childRunId: child, brief: 'Research' })
+    const { readSubagentRuns } = await import('../lib/subagent-run-read')
+    const child = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace,
+      parentRunId: run, threadRelation: 'subagent', brief: 'Research' })
     const children = await readSubagentRuns(pool, { ownerId: owner, workspaceId: workspace, runId: run })
     assert.deepEqual(children?.map(item => item.id), [child])
     assert.equal(await readSubagentRuns(pool, { ownerId: other, workspaceId: foreign, runId: run }), null)
