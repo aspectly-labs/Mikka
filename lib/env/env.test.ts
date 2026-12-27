@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { DEFAULT_POSTHOG_API_HOST } from '../public-env.mjs'
 import {
   DEFAULT_LOCAL_APP_ORIGIN,
   DEFAULT_LOCAL_DEV_ORIGIN,
@@ -16,7 +17,6 @@ import {
   syntheticLocalRequest,
 } from './hosts'
 import {
-  DEFAULT_POSTHOG_API_HOST,
   getNodeEnv,
   getPublicBasePath,
   getPublicPosthogHost,
