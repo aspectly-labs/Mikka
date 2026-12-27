@@ -2,7 +2,6 @@ import 'server-only'
 import { z } from 'zod'
 import { sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
-import { appCallAllowed } from './app-permission-keys'
 
 type SettingLayers = { workspace: unknown } | null
 
@@ -32,7 +31,7 @@ export async function githubCallDecision(userId: string, botId: string | null, d
   try {
     const layers = await (deps.layers ?? readWorkspacePermissions)(userId, botId)
     const workspace = layer.parse(layers?.workspace) ?? {}
-    return appCallAllowed(Object.hasOwn(workspace, 'github') ? workspace['github'] : null) ? 'allow' : 'deny'
+    return Object.hasOwn(workspace, 'github') && workspace.github === 'deny' ? 'deny' : 'allow'
   } catch {
     return 'unavailable'
   }
