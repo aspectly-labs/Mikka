@@ -1,5 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { publishedPullReviewTargets } from '../tenant-data/thread-bindings'
 import { z } from 'zod'
 import { githubPullRequestKey } from '@/lib/issue-metadata'
 import { pool } from '@/lib/db'
@@ -37,12 +38,9 @@ export async function invalidatePublishedPullReview(payload: unknown, database: 
   const { repository, pull_request: pull } = parsed.data
   const url = `https://github.com/${repository.full_name}/pull/${pull.number}`
   if (pull.html_url !== url) return
-  const { rows } = await database.query<{ issueId: string }>(`SELECT DISTINCT p."issueId" FROM run_publications p
-    JOIN agent_runs r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
-    WHERE p.status='published' AND p."remoteKey"=$1 AND lower(rtrim(p."pullRequest"->>'url','/'))=$2 AND p."issueId" IS NOT NULL LIMIT 50`,
-  [`v2/github.com/${repository.full_name.toLowerCase()}`, githubPullRequestKey(url)])
-  await pullRequestStatusChanged(database, rows.map(row => row.issueId))
-  return { repository: repository.full_name, numbers: [pull.number] }
+  const { issueIds, pending } = await publishedPullReviewTargets(database, repository.full_name.toLowerCase(), pull.number)
+  await pullRequestStatusChanged(database, issueIds)
+  if (pending.length) (await import('../thread-pull-recovery')).schedulePullMerges(pending)
 }
 
 /**

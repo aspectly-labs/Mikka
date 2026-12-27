@@ -66,7 +66,8 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
   }
   const work = async () => {
     const hint = refresh && !wake ? await (await import('./publication-webhook')).refreshPublishedPullRequest(event, payload)
-      : review ? await (await import('./publication-webhook')).invalidatePublishedPullReview(payload) : refreshed
+      : refreshed
+    if (review) await (await import('./publication-webhook')).invalidatePublishedPullReview(payload)
     if (merged) await (await import('@/lib/factory/server')).factoryMerges.pullRequestMerged(merged)
     if (hasNotifications) {
       const notifications = await (await import('@/lib/suggestions/sources')).githubWebhookNotifications(event, payload)

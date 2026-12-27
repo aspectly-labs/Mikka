@@ -232,3 +232,19 @@ export async function publishedThreadPull(q: Pick<PoolClient, 'query'>, target: 
   const { rows } = await q.query<{ runId: string; issueId: string; headSha: string | null }>(query.sql, query.params)
   return rows[0]
 }
+
+export type PendingPullMerge = { id: string; ownerId: string; workspaceId: string; runId: string }
+
+/** A verified review invalidates the PR badge and wakes any intent in the same owner’s published run. */
+export async function publishedPullReviewTargets(q: Pick<PoolClient, 'query'>, repo: string, number: number) {
+  type Target = { issueId: string } & (PendingPullMerge | { id: null })
+  const query = dialect.sqlToQuery(sql`SELECT DISTINCT p."issueId", i.id, i."ownerId", i."workspaceId", i."runId"
+    FROM ${runPublications} p
+    JOIN ${agentRuns} r ON r.id=p."runId" AND r."userId"=p."userId" AND r."issueId"=p."issueId"
+    LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId" AND i."ownerId"=p."userId" AND i."workspaceId"=r."workspaceId"
+      AND i.state='armed' AND lower(i.repo)=${repo} AND i.number=${number}
+    WHERE p.status='published' AND p."remoteKey"=${'v2/github.com/'+repo} AND p."issueId" IS NOT NULL
+      AND lower(rtrim(p."pullRequest"->>'url','/'))=${'https://github.com/'+repo+'/pull/'+number} LIMIT 50`)
+  const { rows } = await q.query<Target>(query.sql, query.params)
+  return { issueIds: rows.map(row => row.issueId), pending: rows.filter(row => row.id !== null) }
+}
