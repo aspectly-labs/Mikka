@@ -1919,7 +1919,7 @@
         "POST"
       ],
       "maxDuration": 120,
-      "sourceHash": "5d5db6dd9242fab9d8c9bbfdd480936183773407a3030be122196bd961cabc4f"
+      "sourceHash": "e41d8fe6721d6702a23719bc0296adf4a27c77bc8284815e72af845f18a6fb53"
     },
     {
       "path": "/mikka/api/me/invitations",
@@ -4305,7 +4305,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "f1b01919aa70fcddfaa92e664ddb82c5bad54924914f869ef894180415a2ea05"
+      "sourceHash": "f59a666aee64a974d9361543b03615e91743ed72881bcb18ab5f634f01e92209"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",

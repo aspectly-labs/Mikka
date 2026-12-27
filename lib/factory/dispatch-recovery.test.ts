@@ -4,8 +4,8 @@ import { recordFactoryDispatchFailure } from './dispatch-recovery';
 
 const now = Date.parse('2026-10-30T07:00:00Z');
 const queued = {
-  status: 'queued', dId: 'd', enabled: true, harness: 'codex',
-  lastSeenAt: new Date(now - 1_000), sessionOpenedAt: new Date(now - 3_600_000) as Date | null, sessionClosedAt: null as Date | null,
+  id: 'd', enabled: true, harness: 'codex',
+  sessionOpenedAt: new Date(now - 3_600_000) as Date | null, sessionClosedAt: null as Date | null,
   harnesses: [{ harness: 'codex', installed: true }],
 };
 
@@ -15,7 +15,7 @@ function record(over: Partial<typeof queued> = {}) {
 }
 
 test('dispatch follows the enabled switch and open session, without a heartbeat window', async () => {
-  assert.equal(await record({ lastSeenAt: new Date(now - 3_600_000) }), null);
+  assert.equal(await record(), null);
   assert.equal(await record({ sessionClosedAt: new Date(now - 1_000) }), 'deviceOffline');
   assert.equal(await record({ sessionOpenedAt: null }), 'deviceOffline');
   assert.equal(await record({ enabled: false }), 'deviceDisabled');

@@ -30,6 +30,10 @@ export const eveProductContext = z.object({
 }).strict()
 type ProductContext = z.infer<typeof eveProductContext>
 
+function isTaskSubmission(input: Record<string, unknown>) {
+  return Boolean(input.taskCommand || input.taskDestination || input.profileId || input.taskTitle)
+}
+
 const planDeliveryReceipt = z.object({ sessionId: z.string().min(1), deliveryId: z.string().min(1) })
 type PlanDeliveryReceipt = z.infer<typeof planDeliveryReceipt>
 export type EveEventDelivery = { sessionId: string; deliveryId: string; deferred?: true }
@@ -110,7 +114,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   const plan = command?.name.toLowerCase() === 'plan' ? command : null
   const goal = command?.name.toLowerCase() === 'goal' ? command : null
   const planMode = plan !== null || retry?.payload.planMode === true
-  const isTask = Boolean(product.taskCommand || product.taskDestination || product.profileId || product.taskTitle)
+  const isTask = isTaskSubmission(product)
   // A plan requires a fresh, read-only turn. Steering could append it to a
   // writable turn that is already executing.
   if (plan && !plan.args) throw new ActionFailureError('messageRequired')
@@ -277,21 +281,20 @@ export async function deliverEveEvent(scope: EveScope, session: Session, eventId
   savedGoal?: Awaited<ReturnType<typeof recoverEveGoalStart>>): Promise<EveEventDelivery> {
   await assertEveScope(scope)
   const goalStart = savedGoal === undefined ? await recoverEveGoalStart(scope, eventId) : savedGoal
-  const { db, pool } = await import('../db')
-  const event = (await pool.query('SELECT * FROM coordinator_events WHERE id=$1 AND "userId"=$2 AND "botId"=$3', [eventId, scope.ownerId, scope.botId])).rows[0]
-  if (!event) throw new Error('notFound')
   if (goalStart && goalStart.sessionId !== session.id) throw new Error('operationBindingConflict')
-  const planMode = event.payload.planMode === true
-  // Claim it under the chat's lock: a stop that reached it first keeps it from ever starting a turn, and a stop that
-  // comes while it is on its way finds it claimed and asks markEventAccepted to stop the turn (stop-before-turn.ts).
-  // A delivered event may be sent again (its idempotency key keeps one turn); only one the person stopped is not.
-  const recorded = await db.transaction(async tx => {
+  const [{ db }, { coordinatorEvents }] = await Promise.all([import('../db'), import('../db/schema')])
+  const deferred = { sessionId: session.id, deliveryId: '', deferred: true as const }
+  // Stop and recovery serialize on the chat. Read the event only once, under that lock.
+  const claimed = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
-    const { rows: [row] } = await tx.execute<{ stopped: string | null; accepted: boolean; replaced: boolean }>(sql`
-      SELECT payload->>'stoppedBeforeTurn' AS stopped,"deliveredAt" IS NOT NULL AS accepted,"wakeLastError"='threadReplaced' AS replaced
-      FROM coordinator_events WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)
-    if (row?.stopped === 'true' || row?.replaced) return { sessionId: session.id, deliveryId: '' }
-    if (planMode && row?.accepted) return await readPlanReceipt(tx, scope, eventId, session.id) ?? { sessionId: session.id, deliveryId: '' }
+    const [event] = await tx.select().from(coordinatorEvents)
+      .where(sql`id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)
+      .for('no key update', { skipLocked: true })
+    if (!event) return deferred
+    const { payload } = event
+    const planMode = payload.planMode === true
+    if (payload.stoppedBeforeTurn || event.wakeLastError === 'threadReplaced') return { sessionId: session.id, deliveryId: '' }
+    if (planMode && event.deliveredAt) return await readPlanReceipt(tx, scope, eventId, session.id) ?? { sessionId: session.id, deliveryId: '' }
     if (planMode && event.payload.planSessionId && event.payload.planSessionId !== session.id) {
       const retired = (await tx.execute(sql`UPDATE coordinator_events
         SET "deliveredAt"=now(),"wakeLeaseUntil"=NULL,"wakeLastError"='threadReplaced'
@@ -307,19 +310,34 @@ export async function deliverEveEvent(scope: EveScope, session: Session, eventId
     if (planMode && await eveGoalBlocksPlan(tx, scope, session.id)) {
       await tx.execute(sql`UPDATE coordinator_events SET "nextWakeAt"=now()+interval '2 minutes'
         WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL`)
-      return { sessionId: session.id, deliveryId: '', deferred: true as const }
+      return deferred
     }
-    await tx.execute(sql`UPDATE coordinator_events SET "wakeLeaseUntil"=now()+interval '2 minutes'
-      WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL`)
-    return null
+    const submissionId = z.uuid().safeParse(payload.submissionId).data
+    const ordinary = scope.surface === 'web' && event.kind === 'user_message' && payload.source === 'person'
+      && submissionId && !event.issueId && !event.runId && !goalStart && !planMode && !payload.turnPolicy
+      && !payload.schedule && !payload.retryOf && !payload.threadRunSettings && !isTaskSubmission(payload)
+    // A queued personal message needs an exclusive lease on an active, registered chat.
+    // Archive and deletion lock the Bot independently of the chat. Retry instead of waiting on them.
+    const { rows } = await tx.execute(sql`UPDATE coordinator_events SET "wakeLeaseUntil"=statement_timestamp()+interval '2 minutes'
+      WHERE id=${eventId}::uuid AND "deliveredAt" IS NULL ${ordinary ? sql`
+        AND ("wakeLeaseUntil" IS NULL OR "wakeLeaseUntil" <= statement_timestamp())
+        AND EXISTS (SELECT 1 FROM eve_sessions s JOIN bots b
+          ON b.id=s.bot_id AND b."ownerId"=s.owner_id AND b."workspaceId"=s.workspace_id
+          WHERE s.session_id=${session.id} AND s.owner_id=${scope.ownerId} AND s.bot_id=${scope.botId}::uuid
+            AND s.workspace_id=${scope.workspaceId}::uuid AND s.surface=${scope.surface}
+            AND b."archivedAt" IS NULL FOR SHARE OF b SKIP LOCKED)` : sql``}
+      RETURNING id`)
+    if (ordinary && !rows.length) return deferred
+    return { event, planMode, submissionId }
   })
-  if (recorded) return recorded
+  if (!('event' in claimed)) return claimed
+  const { event, planMode, submissionId } = claimed
   const { eventPrompt } = await import('../coordinator/context')
   const context = scheduledTaskContext(event)
   const delivery = await session.send(eventPrompt(event), {
     auth: goalStart ? eveGoalAuth(scope, goalStart.authority) : eveEventAuth(scope, event.id, planMode),
     ...(context.length ? { context } : {}),
-    idempotencyKey: goalStart?.authority.operationId ?? (planMode ? z.uuid().safeParse(event.payload.submissionId).data : undefined) ?? 'mikka-event:' + event.id, turnPolicy: 'queue',
+    idempotencyKey: goalStart?.authority.operationId ?? (planMode ? submissionId : undefined) ?? 'mikka-event:' + event.id, turnPolicy: 'queue',
   })
   if (await markEventAccepted(scope, eventId, planMode ? delivery : undefined)) {
     if (goalStart) {

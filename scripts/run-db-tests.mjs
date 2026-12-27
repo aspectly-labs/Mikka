@@ -249,7 +249,8 @@ export const OFFLINE_GUARDED = [
 ]
 // This destructive empty-database bootstrap must stay BEFORE test:e2e:setup.
 // Its workflow invocation is independently checked, not silently omitted.
-export const SERVER_BACKED = ['tests/factory-query-http.test.ts', 'tests/factory-question-http.test.ts', 'tests/factory-monitor-cycle-http.test.ts']
+export const SERVER_BACKED = ['tests/factory-query-http.test.ts', 'tests/factory-question-http.test.ts', 'tests/factory-monitor-cycle-http.test.ts',
+  'tests/factory-check-api-http.test.ts', 'tests/factory-execution-claim-http.test.ts']
 export const BOOTSTRAP = 'tests/migrate-empty-db.test.mjs'
 
 const SUMMARY_LINE = /^(?:# |ℹ )(tests|pass|fail|skipped|todo|cancelled) (\d+)\s*$/gm
@@ -505,7 +506,6 @@ export const TEMPLATE_BOUND = [
   { script: 'test:approved-writes-db', reason: 'asserts every connection is 127.0.0.1:5432/mikka_e2e' },
   { script: 'test:factory-checks-db', reason: 'asserts its database is /mikka_e2e' },
   { script: 'test:ops-db', reason: 'asserts its database is /mikka_e2e or /mikka_transport_e2e' },
-  { script: 'test:run-dispatch', reason: 'asserts its database is /mikka_e2e' },
 ]
 
 /** The per-suite clone of `template` (a loopback *_e2e URL); <= 63 bytes and *_e2e itself. */
