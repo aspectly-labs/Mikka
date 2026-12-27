@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 292,
+  "unfrozenCount": 291,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -224,7 +224,6 @@
     "issues.moveIssue",
     "issues.pollIssue",
     "issues.pollIssueActivityPage",
-    "issues.pollIssueVersionSummaries",
     "issues.pollIssues",
     "issues.promoteIssueToTeam",
     "issues.saveIssue",
