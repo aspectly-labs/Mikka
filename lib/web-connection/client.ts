@@ -17,8 +17,7 @@ const safeSession = (credential: Credential): WebServerAccount => ({ server: cre
 const validSessionToken = (value: unknown): value is string => typeof value === 'string' && tokenPattern.test(value) && !/^(?:mkp_|mka_|mkr_)/.test(value)
 const validText = (value: unknown, max = 200): value is string => typeof value === 'string' && value.length > 0 && value.length <= max
 const workspaceActions = new Set(['workspace.switchWorkspace', 'workspace.createWorkspace', 'workspace.acceptWorkspaceInvitation'])
-async function selectsWorkspace(request: Request, path: string) {
-  if (path !== '/api/desktop/rpc' || request.method !== 'POST') return false
+async function selectsWorkspace(request: Request) {
   try { return workspaceActions.has((await request.clone().json())?.action) }
   catch { return false } // The RPC handler owns malformed-body rejection.
 }
@@ -162,8 +161,9 @@ export class WebServerDirectory {
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state, challenge, callback }) })
     if (!response.ok) throw new WebConnectionError('web_connection_handoff_rejected')
     const value = await response.json() as { signInUrl?: unknown }
-    const target = typeof value.signInUrl === 'string' ? new URL(value.signInUrl, server.url) : null
-    if (!target || target.origin !== new URL(server.url).origin || target.pathname !== `${new URL(server.url).pathname.replace(/\/$/, '')}/sign-in`
+    const serverBase = new URL(server.url)
+    const target = typeof value.signInUrl === 'string' ? URL.parse(value.signInUrl, serverBase) : null
+    if (!target || target.origin !== serverBase.origin || target.pathname !== `${serverBase.pathname.replace(/\/$/, '')}/sign-in`
       || target.username || target.password || target.hash) throw new WebConnectionError('web_connection_handoff_rejected')
     if (version !== this.generation) throw new WebConnectionError('web_connection_session_changed')
     this.pending.set(state, { state, verifier, callback, server, expiresAt: this.now() + 600_000, version })
@@ -179,13 +179,11 @@ export class WebServerDirectory {
     const value = await response.json() as Record<string, unknown>
     const account = { token: value.token, user: value.user, session: value.session, server: pending.server.url }
     if (!this.validCredential(account, pending.server.url)) throw new WebConnectionError('web_connection_session_invalid')
-    if (pending.version !== this.generation || !this.servers.has(account.server)) {
+    const rejected = pending.version !== this.generation || !this.servers.has(account.server) ? 'web_connection_session_changed'
+      : this.conflicts(account.server, account.user.id) ? 'web_connection_account_conflict' : null
+    if (rejected) {
       await this.revoke(account).catch(() => {})
-      throw new WebConnectionError('web_connection_session_changed')
-    }
-    if (this.conflicts(account.server, account.user.id)) {
-      await this.revoke(account).catch(() => {})
-      throw new WebConnectionError('web_connection_account_conflict')
+      throw new WebConnectionError(rejected)
     }
     this.credentials.set(this.key(account.server, account.user.id), account)
     this.activeId = this.key(account.server, account.user.id)
@@ -272,7 +270,7 @@ export class WebServerDirectory {
     if (path.startsWith('/api/auth/')) return this.options.fetch(input, init)
     if (path === '/api/rpc') path = '/api/desktop/rpc'
     const target = `${account.server}${path}${url.search}`
-    if (new URL(target).origin !== remote.origin) throw new WebConnectionError('web_connection_origin_refused')
+    if (URL.parse(target)?.origin !== remote.origin) throw new WebConnectionError('web_connection_origin_refused')
     const source = new Request(input instanceof Request ? input : url, init)
     const headers = new Headers(source.headers)
     for (const name of ['cookie', 'authorization', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', 'x-mikka-rpc', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
@@ -286,7 +284,7 @@ export class WebServerDirectory {
     if (account.workspaceId) headers.set(WORKSPACE_SELECTION_HEADER, account.workspaceId)
     if (path === '/api/desktop/rpc') headers.set('x-mikka-desktop-protocol', '1')
     const version = this.generation, workspace = this.workspaceGeneration, sequence = ++this.requestSequence
-    const selecting = path === '/api/desktop/rpc' && source.method === 'POST' ? await selectsWorkspace(source, path) : false
+    const selecting = path === '/api/desktop/rpc' && source.method === 'POST' ? await selectsWorkspace(source) : false
     if (version !== this.generation || workspace !== this.workspaceGeneration) throw new WebConnectionError('web_connection_session_changed')
     if (selecting) this.workspaceIntent = Math.max(this.workspaceIntent, sequence)
     const intent = selecting ? sequence : undefined

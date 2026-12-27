@@ -91,7 +91,7 @@ export function deviceModel(device: PoolDevice, entry: OrderEntry): string | nul
 }
 
 export type DeviceStage = 'off' | 'offline' | 'notInstalled' | 'needsUpdate' | 'subscriptionRuntimeUnavailable' | 'ready'
-export const DEVICE_STAGES: readonly DeviceStage[] = ['off', 'offline', 'notInstalled', 'needsUpdate', 'subscriptionRuntimeUnavailable', 'ready']
+const DEVICE_STAGES: readonly DeviceStage[] = ['off', 'offline', 'notInstalled', 'needsUpdate', 'subscriptionRuntimeUnavailable', 'ready']
 
 /** What a device can do for an entry whatever its 参与调度 or whether it is online (those come first in deviceStage). */
 export function deviceSupport(device: Pick<PoolDevice, 'harnesses'>, entry: OrderEntry): Exclude<DeviceStage, 'off' | 'offline'> {
