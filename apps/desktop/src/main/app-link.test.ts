@@ -2,11 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 
-import { AppLinks, appLinkFromArgv, appLinkScheme, appLinkUrl, parseAppLink } from './app-link'
+import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { startBundledLoopback } from './bundled-loopback'
 import { startLoopbackAuth } from './loopback'
-
-const id = 'A'.repeat(32)
 
 test('each flavor has its own scheme, never the internal renderer scheme', () => {
   assert.equal(appLinkScheme('prod'), 'mikka-auth')
@@ -14,9 +12,12 @@ test('each flavor has its own scheme, never the internal renderer scheme', () =>
   assert.notEqual(appLinkScheme('prod'), 'mikka')
 })
 
-test('only the exact done path with one well-formed id parses', () => {
-  assert.equal(parseAppLink(appLinkUrl('mikka-auth', id), 'mikka-auth'), id)
-  assert.equal(parseAppLink(`MIKKA-AUTH://auth/done?id=${id}`, 'mikka-auth'), id)
+test('only the issued done path with one exact id is accepted', () => {
+  const links = new AppLinks('mikka-auth')
+  const issued = links.issue()
+  assert.match(issued, /^mikka-auth:\/\/auth\/done\?id=[A-Za-z0-9_-]{32}$/)
+  const id = new URL(issued).searchParams.get('id')
+  assert.equal(links.accepts(`MIKKA-AUTH://auth/done?id=${id}`), true)
   for (const raw of [
     `mikka-dev-auth://auth/done?id=${id}`,
     `mikka://auth/done?id=${id}`,
@@ -26,6 +27,9 @@ test('only the exact done path with one well-formed id parses', () => {
     `mikka-auth://auth/done?id=${id}&next=/settings`,
     `mikka-auth://auth/done?id=${id}&id=${id}`,
     `mikka-auth://auth/done?id=${id}#x`,
+    `mikka-auth://auth/else/../done?id=${id}`,
+    `${issued}#`,
+    `${issued}&`,
     `mikka-auth://user:pass@auth/done?id=${id}`,
     `mikka-auth://auth:1/done?id=${id}`,
     'mikka-auth://auth/done?id=short',
@@ -36,11 +40,11 @@ test('only the exact done path with one well-formed id parses', () => {
     'javascript:alert(1)',
     42,
     null,
-  ]) assert.equal(parseAppLink(raw, 'mikka-auth'), null, String(raw))
+  ]) assert.equal(links.accepts(raw), false, String(raw))
 })
 
 test('a second instance passes the link as an argument; other arguments are not links', () => {
-  const link = appLinkUrl('mikka-auth', id)
+  const link = new AppLinks('mikka-auth').issue()
   assert.equal(appLinkFromArgv(['/Applications/Mikka.exe', '--flag', link], 'mikka-auth'), link)
   assert.equal(appLinkFromArgv(['/Applications/Mikka.exe', '--flag'], 'mikka-auth'), null)
 })
@@ -49,11 +53,10 @@ test('only a link this process handed out, and only until it expires, is accepte
   let now = 1_000
   const links = new AppLinks('mikka-auth', () => now)
   const issued = links.issue()
-  assert.ok(parseAppLink(issued, 'mikka-auth'))
   assert.equal(links.accepts(issued), true)
   // The page's 「打开 Mikka」 button may open the same link again.
   assert.equal(links.accepts(issued), true)
-  assert.equal(links.accepts(appLinkUrl('mikka-auth', randomBytes(24).toString('base64url'))), false)
+  assert.equal(links.accepts(new AppLinks('mikka-auth').issue()), false)
   assert.equal(links.accepts(issued.replace('mikka-auth', 'mikka-dev-auth')), false)
   now += 10 * 60_000
   assert.equal(links.accepts(issued), false)
@@ -69,7 +72,7 @@ test('older links are dropped once too many sign-ins are pending', () => {
 test('the callback page opens the app link, then offers it as a button under a nonce-only CSP', async t => {
   const state = randomBytes(32).toString('base64url')
   const code = randomBytes(32).toString('base64url')
-  const link = appLinkUrl('mikka-dev-auth', randomBytes(24).toString('base64url'))
+  const link = new AppLinks('mikka-dev-auth').issue()
   const received: string[] = []
   const listener = await startBundledLoopback(state, value => received.push(value), link)
   t.after(() => listener.close())
@@ -93,7 +96,7 @@ test('the callback page opens the app link, then offers it as a button under a n
 
 test('the hosted callback page carries the same link in English', async t => {
   const state = 'b'.repeat(32)
-  const link = appLinkUrl('mikka-auth', id)
+  const link = new AppLinks('mikka-auth').issue()
   const listener = await startLoopbackAuth({ state, appUrl: 'https://app.aspectlylabs.com/mikka', link, onFinish: () => {} })
   t.after(() => listener.close())
   const response = await fetch(`${listener.callback}?${new URLSearchParams({ code: 'a'.repeat(32), state, next: '/' })}`, { headers: { 'Accept-Language': 'en-US' } })

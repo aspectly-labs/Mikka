@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { NotificationCenter, deniedByOs, type NotificationSink } from './notification-center'
+import { NotificationCenter, type NotificationSink } from './notification-center'
 
 function recordingSink(supported = true) {
   const shown: { title: string; body: string; onClick: () => void }[] = []
@@ -90,7 +90,7 @@ test('tracks whether the OS shows notifications from what it did with the last o
   const changes: string[] = []
   const sink: NotificationSink = {
     isSupported: () => true,
-    show: (_title, _body, _onClick, outcome) => { if (outcome) outcomes.push(outcome) },
+    show: (_title, _body, _onClick, outcome) => { outcomes.push(outcome) },
     setBadge: () => {},
   }
   const center = new NotificationCenter(sink, () => {}, () => 0, access => changes.push(access))
@@ -106,9 +106,17 @@ test('tracks whether the OS shows notifications from what it did with the last o
   assert.deepEqual(changes, ['denied', 'granted'])
 })
 
-test('deniedByOs reads macOS and Windows refusals, not other failures', () => {
-  assert.equal(deniedByOs('UNErrorCodeNotificationsNotAllowed'), true)
-  assert.equal(deniedByOs('Notifications are not authorized'), true)
-  assert.equal(deniedByOs('The notification platform is disabled'), true)
-  assert.equal(deniedByOs('Failed to create toast XML'), false)
+test('access changes only for OS permission refusals', () => {
+  for (const [error, access] of [
+    ['UNErrorCodeNotificationsNotAllowed', 'denied'],
+    ['Notifications are not authorized', 'denied'],
+    ['The notification platform is disabled', 'denied'],
+    ['Failed to create toast XML', 'unknown'],
+  ]) {
+    const { sink } = recordingSink()
+    sink.show = (_title, _body, _onClick, outcome) => outcome.failed(error)
+    const center = new NotificationCenter(sink, () => {})
+    center.show(notification('first'))
+    assert.equal(center.access(), access, error)
+  }
 })
