@@ -17,15 +17,6 @@ export const MANAGED_WEB_SEARCH_MODELS = {
   messages: 'anthropic/claude-haiku-5.5',
 } as const
 
-/**
- * Models supporting `reasoning.mode: "pro"` on Mikka Credits and OpenAI BYOK keys
- * (never on subscription seats). Keys match `modelKeyOf` (`vendor/bare`).
- */
-export const CATALOG_PRO_MODELS: ReadonlySet<string> = new Set([
-  'openai/gpt-6.2-astra', 'openai/gpt-6-astra', 'openai/gpt-6.2-sol', 'openai/gpt-6.1-sol', 'openai/gpt-6-sol',
-  'openai/gpt-6-luna', 'openai/gpt-6.1-terra', 'openai/gpt-5.6-sol', 'openai/gpt-5.6-terra', 'openai/gpt-5.6-luna',
-])
-
 const PROVIDER_LABS: Readonly<Record<string, string>> = Object.freeze({
   claude: 'anthropic',
   anthropic: 'anthropic',
@@ -38,7 +29,7 @@ export function catalogProviderLab(provider: string): string | undefined {
   return Object.hasOwn(PROVIDER_LABS, provider) ? PROVIDER_LABS[provider] : undefined
 }
 
-/** Whether a BYOK provider supports OpenAI-native Responses modes (Pro / Daybreak). */
+/** Whether a BYOK provider supports OpenAI-native Daybreak. */
 export function providerSupportsOpenAIModes(provider: string): boolean {
   return provider === 'openai'
 }

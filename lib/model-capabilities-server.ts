@@ -2,7 +2,7 @@ import 'server-only'
 import type { Pool } from 'pg'
 import { catalogIdFor, type CatalogModel } from './model-catalog'
 import { providerSupportsOpenAIModes } from './model-catalog-metadata'
-import { daybreakTierFor, modelKeyOf, PRO_MODELS, resolveModelCapabilities, type DaybreakAccess, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
+import { daybreakTierFor, resolveModelCapabilities, type DaybreakAccess, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
 import { resolveSpeedModesFromEvidence, type ModelSpeedMode } from './model-routing'
 
 /** One model on one route, as the menu and the run name it. */
@@ -21,10 +21,6 @@ interface ConnectionCatalogue {
   /** Model → the Daybreak tiers the account's catalogue offers it (`available_access_programs.cyber`, models.go). */
   daybreak: Record<string, string[]> | null
 }
-
-/** Pro on this route: Mikka 额度 or an OpenAI key, a model in PRO_MODELS. No subscription seat offers it (Capy). */
-const proOn = (route: 'credits' | 'byok', provider: string, modelId: string) =>
-  (route === 'credits' || providerSupportsOpenAIModes(provider)) && PRO_MODELS.has(modelKeyOf(modelId, provider))
 
 /** A seat's tier for a model: what its catalogue offers, Blue before Red, as Codex picks (`ModelAccessPrograms::daybreak`). */
 const seatTier = (tiers: readonly string[] | undefined): DaybreakTier | undefined =>
@@ -76,8 +72,6 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
       return resolveModelCapabilities({
         advertisedEfforts: entry?.reasoning, contextWindow: entry?.contextWindow,
         speedModes: resolveSpeedModesFromEvidence({ catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags }),
-        // Daybreak on Mikka 额度 would be Mikka's own grant; the Gateway catalogue names none, so none is offered.
-        pro: proOn('credits', 'mikka', target.modelId),
       })
     }
     if (target.source === 'byok') {
@@ -88,7 +82,6 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
         speedModes: resolveSpeedModesFromEvidence(target.advertisedSpeedModes !== undefined
           ? { advertised: target.advertisedSpeedModes }
           : { catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags }),
-        pro: target.responsesApi === true && proOn('byok', target.provider, target.modelId),
         // The key's own Daybreak access (refreshApiKeyDaybreak), Capy's per-credential `DaybreakAccess`.
         daybreak: providerSupportsOpenAIModes(target.provider) ? daybreakTierFor(target.daybreak, target.modelId) : undefined,
       })
@@ -111,8 +104,6 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
       contextWindow: (routed ?? gatewayEntry(model))?.contextWindow,
       advertisedEfforts: connection?.efforts && Object.hasOwn(connection.efforts, model) ? connection.efforts[model] : undefined,
       advertisedDefault: connection?.defaults?.[model],
-      // A seat never offers Pro; Codex's account catalogue says which Daybreak tiers it offers the model.
-      pro: false,
       daybreak: target.provider === 'codex' ? seatTier(connection?.daybreak?.[model]) : undefined,
     })
   }

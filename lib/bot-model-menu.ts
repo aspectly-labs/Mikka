@@ -137,7 +137,9 @@ export async function botModelMenu(
   ]);
   const state = { chosen: choice.chosen, ...(choice.fallback ? { fallback: choice.fallback } : {}) };
   let current: BotModelCurrent;
-  if (choice.kind === "none") {
+  if (preference.chat.modes.pro) {
+    current = NO_MODEL;
+  } else if (choice.kind === "none") {
     current = { ...NO_MODEL, ...state };
   } else if (choice.kind === "hosted") {
     current = { ...creditsOption(choice.model), kind: "hosted", ...state, available: usable, availability: usable ? "available" : "exhausted" };
@@ -191,7 +193,7 @@ export async function botModelMenu(
   const modes = current.capabilities
     ? modesFor(current.capabilities, choice.fallback ? { ...preference.chat.modes, daybreak: false } : preference.chat.modes)
     : modesFromTier(null);
-  const chat = { ...preference.chat, modes, effort: modes.pro ? null : preference.chat.effort };
+  const chat = { ...preference.chat, modes };
   const savedKey = preference.key && keys.find(key => key.id === preference.key?.keyId && (key.mine || ownerNames.has(key.ownerId)));
   const unavailableSelection = choice.fallback === "preference" && preference.selected
     ? await subscriptionPickerHealth(pool, scope.ownerId, preference.selected)
@@ -227,7 +229,7 @@ export async function setChatModelSettings(pool: Pick<Pool, "query">, scope: Exe
   if (change.modes) {
     if (!supportedModes(capabilities, change.modes) || (change.serviceTier != null && change.serviceTier !== tierForModes(change.modes)))
       throw new ActionFailureError("validationGeneric");
-    change = { ...change, serviceTier: change.serviceTier === null && !change.modes.fast && !change.modes.ultrafast ? null : tierForModes(change.modes), ...(change.modes.pro ? { effort: null } : {}) };
+    change = { ...change, serviceTier: change.serviceTier === null && !change.modes.fast && !change.modes.ultrafast ? null : tierForModes(change.modes) };
   }
   if (!change.modes && capabilities && change.serviceTier != null && !supportedModes(capabilities, modesFromTier(change.serviceTier)))
     throw new ActionFailureError("validationGeneric");
@@ -240,13 +242,12 @@ export async function setChatModelSettings(pool: Pick<Pool, "query">, scope: Exe
   }
   const effort = change.effort !== undefined, tier = change.serviceTier !== undefined;
   if (!effort && !tier && !hasModes) return;
-  await pool.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey",effort,"serviceTier",pro,daybreak) VALUES ($1,$2,$3,$4,$5,$8,$11)
+  await pool.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey",effort,"serviceTier",daybreak) VALUES ($1,$2,$3,$4,$5,$9)
     ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
-      effort = CASE WHEN (NOT $7 AND bot_model_choices.pro AND $9) THEN NULL WHEN $6 THEN EXCLUDED.effort ELSE bot_model_choices.effort END,
-      pro = CASE WHEN $7 THEN EXCLUDED.pro ELSE bot_model_choices.pro AND $9 END,
-      daybreak = CASE WHEN $10 THEN EXCLUDED.daybreak ELSE bot_model_choices.daybreak AND $12 END,
+      effort = CASE WHEN $6 THEN EXCLUDED.effort ELSE bot_model_choices.effort END,
+      daybreak = CASE WHEN $8 THEN EXCLUDED.daybreak ELSE bot_model_choices.daybreak AND $10 END,
       "serviceTier" = CASE WHEN $7 THEN EXCLUDED."serviceTier" ELSE bot_model_choices."serviceTier" END`,
-    [scope.ownerId, scope.workspaceId, botId ?? "coordinator", change.effort ?? null, change.serviceTier ?? null, effort, tier, change.modes?.pro === true, capabilities === undefined || capabilities.pro === true, hasModes, change.modes?.daybreak === true, capabilities === undefined || capabilities.daybreak !== undefined]);
+    [scope.ownerId, scope.workspaceId, botId ?? "coordinator", change.effort ?? null, change.serviceTier ?? null, effort, tier, hasModes, change.modes?.daybreak === true, capabilities === undefined || capabilities.daybreak !== undefined]);
 }
 
 /** Validate the device's route choice. Legacy callers receive the validated choice in this response only. */
@@ -389,11 +390,9 @@ export async function chooseBotModel(
   // Daybreak opt-in is bound to the active credential/model route: switching routes clears it
   // so another eligible key or subscription never silently sends `access_programs.cyber`.
   const nextRoute = await storedBotModelRoute(pool, scope, botId);
-  if (!sameStoredRoute(priorRoute, nextRoute)) {
-    await pool.query(
-      'UPDATE bot_model_choices SET daybreak=false WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3 AND daybreak=true',
-      [scope.ownerId, scope.workspaceId, botId ?? "coordinator"],
-    );
-  }
+  await pool.query(
+    'UPDATE bot_model_choices SET pro=false, daybreak=daybreak AND $4 WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3 AND (pro OR (daybreak AND NOT $4))',
+    [scope.ownerId, scope.workspaceId, botId ?? "coordinator", sameStoredRoute(priorRoute, nextRoute)],
+  );
   return botModelMenu(pool, settings, scope, botId);
 }

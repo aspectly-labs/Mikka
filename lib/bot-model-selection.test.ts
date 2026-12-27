@@ -33,16 +33,19 @@ let hostedEnabled = true
 mock.module('./enabled-models', { namedExports: { hostedModelEnabled: async () => hostedEnabled } })
 const hostedCalls: unknown[][] = []
 const hostedModel = { modelId: 'hosted-fixture' }
-mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { pool: null } })
 let savedEffort: string | null = null
 let advertisedEfforts: string[] = []
 mock.module('./model-catalog-server', { namedExports: {
   modelCatalog: async () => [{ id: CREDITS_MODEL, pricing: { input: 1, output: 2 }, reasoning: advertisedEfforts }],
 } })
 const effortReads: unknown[][] = []
-mock.module(new URL('./bot-model-effort.ts', import.meta.url).href, { namedExports: {
-  botModelEffort: async (...args: unknown[]) => { effortReads.push(args.slice(1)); return savedEffort },
-} })
+mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { pool: {
+  async query(sql: string, args: unknown[]) {
+    if (!sql.includes('FROM bot_model_choices')) return { rows: [] }
+    effortReads.push(args)
+    return { rows: [{ effort: savedEffort }] }
+  },
+} } })
 mock.module(new URL('./workspace-db.ts', import.meta.url).href, { namedExports: {
   workspaceDb: { select: () => ({ from: () => ({ where: async () => [{ userId: 'bob', name: 'Public teammate' }] }) }) },
 } })
@@ -163,7 +166,7 @@ test('the Bot\'s saved effort is frozen with the turn\'s model, read once in the
   await resolveFrozenHostedModel(scope, frozen, noSubscription)
   assert.deepEqual(hostedCalls, [[scope, CREDITS_MODEL, undefined, 'high']])
   assert.equal(workspaceCalls, 1, 'the workspace is resolved once for the model and its effort')
-  assert.deepEqual(effortReads, [[{ ownerId: 'alice', workspaceId: id(2) }, binding.consumerId]])
+  assert.deepEqual(effortReads, [['alice', id(2), binding.consumerId]])
 })
 
 test('a saved effort is omitted when the route advertises no effort levels', async () => {

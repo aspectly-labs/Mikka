@@ -25,7 +25,7 @@ export interface WorkerModelDispatch {
   followed?: true
   /** The reasoning effort the request asked for (an automation's), host-checked against the model. */
   effort?: import('../model-routing').ModelRoutingEffort
-  /** The serving speed tier (fast / ultrafast), server-verified against real model capabilities before dispatch. */
+  /** Retired mode on historical runs. */
   pro?: true
   serviceTier?: import('../model-routing').ModelSpeedMode
   /** Server-verified Daybreak program (`access_programs.cyber`) frozen on this exact route (#3315). */
@@ -41,7 +41,6 @@ export function workerModelDispatchFromTarget(
   target: {
     entry: OrderEntry
     effort?: import('../model-routing').ModelRoutingEffort
-    pro?: true
     serviceTier?: import('../model-routing').ModelSpeedMode
     cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
   },
@@ -53,14 +52,14 @@ export function workerModelDispatchFromTarget(
   },
 ): WorkerModelDispatch {
   // Explicit profile effort wins over workspace defaultEffort (claim reads modelDispatch.effort ?? agentProfile.effort).
-  const effort = target.pro || options.profileEffort ? undefined : target.effort
+  const effort = options.profileEffort ? undefined : target.effort
   return {
     mode: options.mode,
     ...(options.location ? { location: options.location } : {}),
     entry: target.entry,
     ...(options.followed ? { followed: options.followed } : {}),
     ...(effort ? { effort } : {}),
-    ...(target.pro ? { pro: true } : target.serviceTier ? { serviceTier: target.serviceTier } : {}),
+    ...(target.serviceTier ? { serviceTier: target.serviceTier } : {}),
     ...(target.cyberAccessProgram ? { cyberAccessProgram: target.cyberAccessProgram } : {}),
   }
 }

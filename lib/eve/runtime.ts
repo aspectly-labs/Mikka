@@ -39,6 +39,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
   const scope = scopeFromAuth(ctx.session.auth.current)
   const runtime = turnModel.get()
   if (!runtime || runtime.harness !== 'ai_sdk' || !runtime.model) throw new Error('subscription_model_unavailable')
+  if (runtime.pro) throw new Error('model_pro_unavailable')
   if (turnRequest.get().goal && ctx.turn) {
     const { assertEveGoalCanExecute } = await import('./goal-store')
     await assertEveGoalCanExecute(scope, { sessionId: ctx.session.id, turnId: ctx.turn.id })
@@ -48,7 +49,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
-    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro, runtime.effort)
+    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, undefined, runtime.effort)
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel
@@ -56,7 +57,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
   const [{ SubscriptionWorkflowModel }, { streamingModel }] = await Promise.all([
     import('../subscription-workflow-model'), import('./streaming-model'),
   ])
-  const basePolicy = runtime.pro && runtime.modelSelection.type === 'api_key' ? { apiKeyPro: true as const } : ctx.session.parent || turnRequest.get().scheduledRead || runtime.serviceTier === 'standard'
+  const basePolicy = ctx.session.parent || turnRequest.get().scheduledRead || runtime.serviceTier === 'standard'
     ? undefined
     : runtime.serviceTier === 'ultrafast'
       ? { codexServiceTier: 'ultrafast' as const, apiKeyServiceTier: 'ultrafast' as const }
@@ -71,7 +72,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
         ? { codexCyberAccessProgram: runtime.cyberAccessProgram }
         : undefined
   const requestPolicy = basePolicy || daybreakPolicy ? { ...basePolicy, ...daybreakPolicy } : undefined
-  const model = withModelOptions(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), { effort: runtime.pro ? undefined : runtime.effort })
+  const model = withModelOptions(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), { effort: runtime.effort })
   return runtime.nativeWebSearchBackend
     ? Object.assign(model, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
     : model

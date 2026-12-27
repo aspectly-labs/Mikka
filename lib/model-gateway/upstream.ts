@@ -27,7 +27,6 @@ export function upstreamRequest(input: {
   clientHeaders: Headers
   upstream: GatewayUpstream
   /** Server-verified serving speed tier frozen on the run, if any. */
-  pro?: boolean
   serviceTier?: 'fast' | 'ultrafast'
   /** Server-verified Daybreak program (`access_programs.cyber`) frozen on the run, if any. */
   cyberAccessProgram?: 'daybreak_blue' | 'daybreak_red'
@@ -54,16 +53,7 @@ export function upstreamRequest(input: {
     if (filtered.length) headers['anthropic-beta'] = filtered.join(',')
     else delete headers['anthropic-beta']
   }
-  // The caller can request effort or summaries; mode belongs to the host's frozen grant.
-  if (input.operation === 'responses' && body.reasoning && typeof body.reasoning === 'object') {
-    const reasoning = { ...body.reasoning as Record<string, unknown> }
-    delete reasoning.mode
-    body.reasoning = reasoning
-  }
-  if (input.pro && input.operation === 'responses') {
-    body.reasoning = { mode: 'pro' }
-    delete body.service_tier
-  } else if (input.serviceTier && input.operation !== 'count_tokens') {
+  if (input.serviceTier && input.operation !== 'count_tokens') {
     if (openaiTarget) {
       body.service_tier = input.serviceTier === 'ultrafast' ? 'ultrafast' : 'priority'
     } else if (allowAnthropicFast) {

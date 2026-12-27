@@ -37,19 +37,13 @@ export interface ModelCapabilities {
   speedModes: ModelSpeedMode[]
   /** The model's context window in tokens, from the Gateway catalogue; absent when no catalogue names it. */
   contextWindow?: number
-  /** Pro (`reasoning.mode: "pro"`) can be asked for on this route: an OpenAI model on Mikka 额度 or an API key (PRO_MODELS). */
+  /** Historical picker field. No current route advertises Pro. */
   pro?: boolean
   /** The Daybreak tier this route grants for the model; absent when it grants none, and the picker shows no switch. */
   daybreak?: DaybreakTier
 }
 
-import { CATALOG_PRO_MODELS, catalogProviderLab } from './model-catalog-metadata'
-
-/**
- * The models Pro runs on, centralized in `lib/model-catalog-metadata.ts`
- * (every one is offered on credits and OpenAI API keys, never on a subscription seat).
- */
-export const PRO_MODELS: ReadonlySet<string> = CATALOG_PRO_MODELS
+import { catalogProviderLab } from './model-catalog-metadata'
 
 /**
  * One model, whatever runs it (Capy's `lab/id-without-prefix`): the routes of the same model — Mikka 额度, a plan, a
@@ -77,14 +71,12 @@ export function resolveModelCapabilities(input: {
   speedModes?: readonly ModelSpeedMode[] | null
   /** The catalogue's context window in tokens; null or absent when it names none. */
   contextWindow?: number | null
-  /** Pro is offered on this route (see PRO_MODELS); false or absent: not offered. */
-  pro?: boolean
   /** The Daybreak tier the route's credential or seat was granted for this model. */
   daybreak?: DaybreakTier | null
 }): ModelCapabilities {
   const speedModes = [...(input.speedModes ?? [])]
   const context = {
-    pro: input.pro === true,
+    pro: false,
     ...(input.contextWindow && input.contextWindow > 0 ? { contextWindow: input.contextWindow } : {}),
     ...(input.daybreak ? { daybreak: input.daybreak } : {}),
   }
@@ -100,20 +92,14 @@ export function resolveModelCapabilities(input: {
   }
 }
 
-/** Capy's modes on a model: at most one of fast, ultrafast and pro; daybreak beside any of them. */
 export interface ModelModes { fast: boolean; ultrafast: boolean; pro: boolean; daybreak: boolean }
 export const NO_MODES: ModelModes = Object.freeze({ fast: false, ultrafast: false, pro: false, daybreak: false })
 
-/**
- * Capy's `Qq`: the modes a setup keeps on a route. Pro wins and turns fast and ultrafast off; each mode stays only when
- * the route offers it. Without capabilities, the modes as asked (exclusion still applies).
- */
-export function modesFor(capabilities: Pick<ModelCapabilities, 'speedModes' | 'pro' | 'daybreak'> | undefined, asked: Partial<ModelModes> | null | undefined): ModelModes {
-  const pro = asked?.pro === true && (capabilities ? capabilities.pro === true : true)
+export function modesFor(capabilities: Pick<ModelCapabilities, 'speedModes' | 'daybreak'> | undefined, asked: Partial<ModelModes> | null | undefined): ModelModes {
   return {
-    pro,
-    fast: !pro && asked?.ultrafast !== true && asked?.fast === true && (capabilities ? capabilities.speedModes.includes('fast') : true),
-    ultrafast: !pro && asked?.ultrafast === true && (capabilities ? capabilities.speedModes.includes('ultrafast') : true),
+    pro: false,
+    fast: asked?.ultrafast !== true && asked?.fast === true && (capabilities ? capabilities.speedModes.includes('fast') : true),
+    ultrafast: asked?.ultrafast === true && (capabilities ? capabilities.speedModes.includes('ultrafast') : true),
     daybreak: asked?.daybreak === true && (capabilities ? capabilities.daybreak !== undefined : true),
   }
 }
@@ -189,7 +175,7 @@ export function tierForModes(modes: Pick<ModelModes, 'fast' | 'ultrafast'>): Mod
 
 export function supportedModes(capabilities: ModelCapabilities | undefined, modes: ModelModes): boolean {
   return !modesConflict(modes) &&
-    (!modes.pro || capabilities?.pro === true) &&
+    !modes.pro &&
     (!modes.fast || capabilities?.speedModes.includes('fast') === true) &&
     (!modes.ultrafast || capabilities?.speedModes.includes('ultrafast') === true) &&
     (!modes.daybreak || capabilities?.daybreak !== undefined)

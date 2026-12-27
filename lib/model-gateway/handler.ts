@@ -62,6 +62,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
   const grant = token ? await dependencies.verify(token) : null
   if (!grant) return errorResponse(protocol, 401, 'model_gateway_token_invalid')
   if ((grant.harness === 'claude_code') !== (protocol === 'anthropic')) return errorResponse(protocol, 403, 'model_gateway_protocol_mismatch')
+  if (grant.pro) return errorResponse(protocol, 403, 'model_pro_unavailable')
   const length = Number(request.headers.get('content-length') ?? 0)
   if (length > MAX_BODY_BYTES) return errorResponse(protocol, 413, 'model_gateway_body_too_large')
   let body: Record<string, unknown>
@@ -71,6 +72,8 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
     const parsed: unknown = JSON.parse(text)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return errorResponse(protocol, 400, 'model_gateway_body_invalid')
     body = parsed as Record<string, unknown>
+    // Keep ordinary effort and summaries on both native paths.
+    if (body.reasoning && typeof body.reasoning === 'object') delete (body.reasoning as Record<string, unknown>).mode
   } catch { return errorResponse(protocol, 400, 'model_gateway_body_invalid') }
 
   let resolved: Awaited<ReturnType<GatewayDependencies['upstream']>> | undefined
@@ -104,7 +107,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
         protocol, operation, model: grant.model,
         body: withoutDisabledFeatures(body, resolved.features ?? {}),
         clientHeaders: request.headers, upstream: resolved.upstream,
-        ...(grant.pro ? { pro: true } : grant.serviceTier ? { serviceTier: grant.serviceTier } : {}),
+        ...(grant.serviceTier ? { serviceTier: grant.serviceTier } : {}),
         ...(grant.cyberAccessProgram && resolved.daybreakAllowed !== false ? { cyberAccessProgram: grant.cyberAccessProgram } : {}),
       })
       response = await dependencies.fetch(outgoing.url, { method: 'POST', headers: outgoing.headers, body: JSON.stringify(outgoing.body), redirect: 'error', signal: request.signal })

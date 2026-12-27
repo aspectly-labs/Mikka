@@ -3,11 +3,10 @@ import { z } from "zod";
 import { pool } from "./db";
 import { ActionFailureError } from "./action-error";
 import type { CatalogModel } from "./model-catalog";
-import { botModelEffort } from "./bot-model-effort";
 import { ExecutionSettings, executionWorkspace } from "./execution-settings";
 import { botApiKeyChoice, usableApiKeys } from "./model-api-keys";
-import { apiKeyServesBotModel, resolveBotModelChoice } from "./bot-model-choice";
-import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort, type ModelServiceTier } from "./model-routing";
+import { apiKeyServesBotModel, botModelPreference, resolveBotModelChoice } from "./bot-model-choice";
+import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort } from "./model-routing";
 import {
   freezeHostedModelSelection,
   hostedApiKeySnapshotSchema,
@@ -25,50 +24,37 @@ export async function freezeBotModel(
   const botId = scope.botId ?? await (await import("./coordinator/coordinator-bot")).chatBotId(scope.ownerId, null, workspaceId, { backfill: false });
   const { snapshot, fellBack, offer } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies);
   // The Bot's reasoning effort and serving speed tier are frozen with the turn's model.
-  const [botEffort, orderRow, chatTier] = await Promise.all([
-    botModelEffort(pool, { ownerId: scope.ownerId, workspaceId }, botId),
-    pool
-      ? pool.query<{ effort: string | null; tier: string | null }>(
-          `SELECT to_jsonb(model_order_settings)->>'defaultEffort' AS effort,
-                  to_jsonb(model_order_settings)->>'defaultServiceTier' AS tier
-           FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2`,
-          [scope.ownerId, workspaceId],
-        ).then(result => result.rows[0] ?? null, () => null)
-      : Promise.resolve(null),
-    pool
-      ? pool.query<{ tier: string | null; pro: boolean; daybreak: boolean }>(
-          'SELECT "serviceTier" AS tier, pro, (to_jsonb(bot_model_choices)->\'daybreak\' = \'true\'::jsonb) AS daybreak FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
-          [scope.ownerId, workspaceId, botId]).then(result => result.rows[0] ?? null, () => null)
-      : Promise.resolve(null),
+  const [{ chat }, orderRow] = await Promise.all([
+    botModelPreference(pool, { ownerId: scope.ownerId, workspaceId }, botId),
+    pool.query<{ effort: string | null; tier: string | null }>(
+      `SELECT to_jsonb(model_order_settings)->>'defaultEffort' AS effort,
+              to_jsonb(model_order_settings)->>'defaultServiceTier' AS tier
+       FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2`,
+      [scope.ownerId, workspaceId],
+    ).then(result => result.rows[0] ?? null, () => null),
   ]);
+  if (chat.modes.pro) throw new ActionFailureError("executionModelUnknown");
   const workspaceEffort = MODEL_ROUTING_EFFORTS.find(item => item === orderRow?.effort);
-  let effort: ModelRoutingEffort | undefined = botEffort ?? (workspaceEffort && workspaceEffort !== "medium" ? workspaceEffort : undefined);
+  let effort: ModelRoutingEffort | undefined = chat.effort ?? (workspaceEffort && workspaceEffort !== "medium" ? workspaceEffort : undefined);
   // The chat's own speed (bot_model_choices.serviceTier) comes before the workspace's default.
-  const savedTier = MODEL_SERVICE_TIERS.find(item => item === chatTier?.tier) ?? MODEL_SERVICE_TIERS.find(item => item === orderRow?.tier);
-  // Only freeze levels the selected route advertises.
-  let pro = false;
+  const savedTier = chat.serviceTier ?? MODEL_SERVICE_TIERS.find(item => item === orderRow?.tier);
   let cyberProgram: import("./model-capabilities").CyberAccessProgram | undefined;
-  const allowDaybreak = !fellBack && chatTier?.daybreak === true;
-  if ((effort || chatTier?.pro || allowDaybreak) && snapshot.model) {
-    const capabilities = await frozenCapabilities(snapshot, offer).catch(() => null);
-    pro = chatTier?.pro === true && capabilities?.pro === true;
-    if (pro || (effort && !capabilities?.efforts.includes(effort))) effort = undefined;
+  const allowDaybreak = !fellBack && chat.modes.daybreak;
+  const verifySpeed = offer && (savedTier === "fast" || savedTier === "ultrafast");
+  let serviceTier = savedTier;
+  if ((effort || allowDaybreak || verifySpeed) && snapshot.model) {
+    const capabilities = await frozenCapabilities(snapshot, offer);
+    if (verifySpeed && !capabilities?.speedModes.includes(savedTier)) serviceTier = "standard";
+    if (effort && !capabilities?.efforts.includes(effort)) effort = undefined;
     if (allowDaybreak && snapshot.modelSelection && capabilities?.daybreak) {
       const { cyberAccessProgram } = await import("./model-capabilities");
       cyberProgram = cyberAccessProgram(capabilities.daybreak);
     }
   }
-  let serviceTier: ModelServiceTier | undefined = savedTier;
-  if (!snapshot.modelSelection && snapshot.model && (savedTier === "fast" || savedTier === "ultrafast")) {
-    // Verify Mikka Credits speed capability on the Node server before freezing (keeps Workflow VM free of model-order).
-    const { creditsModelSpeedModes } = await import("./model-order");
-    const supported = await creditsModelSpeedModes(snapshot.model);
-    serviceTier = supported.includes(savedTier) ? savedTier : "standard";
-  }
   return {
     ...snapshot,
     ...(effort ? { effort } : {}),
-    ...(pro ? { pro: true as const } : serviceTier ? { serviceTier } : {}),
+    ...(serviceTier ? { serviceTier } : {}),
     ...(cyberProgram ? { cyberAccessProgram: cyberProgram } : {}),
   };
 }
