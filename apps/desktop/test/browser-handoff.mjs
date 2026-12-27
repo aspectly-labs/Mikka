@@ -39,7 +39,7 @@ export async function continueInSystemBrowser(page, external) {
 }
 
 /**
- * The official sign-in page's 「Continue as」 link for this handoff (lib/desktop-auth.ts desktopAuthReturnPath):
+ * The official sign-in page's 「Continue as」 link for this handoff:
  * `<base>/api/desktop/return?state&next&callback`, read from the sign-in URL main opened
  * (`<base>/<locale>/sign-in?desktop=1&desktop_state&desktop_callback&desktop_next`).
  */

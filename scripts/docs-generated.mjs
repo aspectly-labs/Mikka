@@ -1,3 +1,4 @@
+import { SETTINGS_SECTIONS } from '../lib/settings-sections.ts'
 import { readFileSync } from 'node:fs'
 import yaml from 'js-yaml'
 import { TASK_MACHINE_SIZES } from '@mikka/protocol/task-machine-grant'
@@ -70,9 +71,8 @@ export function machineSizes() {
 }
 
 export function settingsSections() {
-  const source = read('lib/settings-sections.ts')
-  const rows = [...source.matchAll(/\{ id: '([^']+)', group: '([^']+)', title: '([^']+)'/g)]
-    .map(([, id, group, title]) => `| \`${group}\` | \`${id}\` | ${title} |`)
+  const rows = Object.entries(SETTINGS_SECTIONS)
+    .map(([id, { group, title }]) => `| \`${group}\` | \`${id}\` | ${title} |`)
   return ['Source: `SETTINGS_SECTIONS` in `lib/settings-sections.ts`.', '', '| Group | Section id | Title |', '| --- | --- | --- |', ...rows].join('\n')
 }
 

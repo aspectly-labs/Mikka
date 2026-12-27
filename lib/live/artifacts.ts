@@ -1,6 +1,6 @@
 import type { PoolClient } from 'pg'
 import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
+import { afterLiveCommit } from './publish'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
 import { liveGatewayConfig, type LiveScope } from './scope'
 
@@ -24,12 +24,10 @@ export async function artifactTargets(database: Database, workspaceDatabase: Dat
 export async function artifactChanged(executor: object, ownerId: string, artifactId: string, deletedWorkspaceId?: string) {
   if (!liveGatewayConfig(runtimeEnv())) return
   await (await import('./project-map')).projectMapArtifactChanged(executor, artifactId)
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterDatabaseCommit(executor, `artifact:${artifactId}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      for (const target of await artifactTargets(pool, workspacePool, ownerId, artifactId, deletedWorkspaceId)) await sendLiveInvalidations(target.scope, target.events)
-    })
-  }))
+  return afterLiveCommit(executor, `artifact:${artifactId}`, async (database, workspace) => {
+    const { sendLiveInvalidations } = await import('./notify')
+    for (const target of await artifactTargets(database, workspace, ownerId, artifactId, deletedWorkspaceId)) {
+      await sendLiveInvalidations(target.scope, target.events)
+    }
+  })
 }

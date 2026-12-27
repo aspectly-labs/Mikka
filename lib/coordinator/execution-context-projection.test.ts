@@ -26,7 +26,7 @@ stub('../model-order.ts', {
     await (readDevices ? readDevices() : devices(query, scope.ownerId))
     return { location: 'local', entries: [], candidates: [], preferredHarness: 'codex', cloudReady: false, cloudModels: {} }
   },
-  dispatchOrder: (entries: unknown[]) => entries,
+  displayModelOrder: (entries: unknown[]) => entries,
 })
 stub('../model-order-plan.ts', { deviceSupport: () => 'ready' })
 stub('../secrets/e2b-owner-sql.ts', { ownE2BKeySql: () => 'true' })

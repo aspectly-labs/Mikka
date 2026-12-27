@@ -3,7 +3,7 @@ import test from 'node:test';
 import { randomUUID } from 'node:crypto';
 import { handleFactoryFlow } from './flow-http';
 import { acceptanceMarkdown } from './acceptance-report';
-import { publicFactoryStage, publicReviewSummary } from './public-flow';
+import { factoryWorkStatus, publicFactoryStage, publicFactoryState, publicReviewSummary } from './public-flow';
 import { AgentProfileError } from './agent-profile-definition';
 import { publicFactoryReceipt } from './public-receipt';
 
@@ -138,4 +138,60 @@ test('acceptance presentation uses the selected locale and retains original obse
     assert.ok(observed.content.includes(String.raw`Original observation $& \{status\}: needs an external environment.`));
     assert.deepEqual(observed.counts,{passed:0,failed:0,unverified:1});
   }
+});
+
+test('publicFactoryState fast-completes passed answer outcomes with completion=answered, zero needsYou, and canonical workStatus', () => {
+  const now = '2026-12-25T06:00:00.000Z';
+
+  // Passed answer via explicit evidence.answered or evidence.outcome or task.route.outcome -> completed/answered/done
+  const viaEvidence = publicFactoryState({ stage: 'execute', status: 'passed' }, { answered: true, finishedAt: now });
+  assert.deepEqual(viaEvidence, { stage: 'completed', completion: 'answered', workStatus: 'done' });
+
+  const viaOutcome = publicFactoryState({ stage: 'execute', status: 'passed' }, { outcome: 'answer', finishedAt: now });
+  assert.deepEqual(viaOutcome, { stage: 'completed', completion: 'answered', workStatus: 'done' });
+
+  const viaRoute = publicFactoryState({ stage: 'execute', status: 'passed', route: { flowVersion: 2, outcome: 'answer' } }, { finishedAt: now });
+  assert.deepEqual(viaRoute, { stage: 'completed', completion: 'answered', workStatus: 'done' });
+
+  // Invalid states: failed, blocked, running, or cancelled answer tasks must NEVER report completed/answered.
+  const failedAnswer = publicFactoryState({ stage: 'execute', status: 'failed' }, { answered: true, outcome: 'answer', finishedAt: now });
+  assert.equal(failedAnswer.stage, 'implement');
+  assert.equal(failedAnswer.completion, undefined);
+  assert.equal(failedAnswer.needsYou?.kind, 'failed');
+  assert.equal(failedAnswer.workStatus, 'blocked');
+
+  const runningAnswer = publicFactoryState({ stage: 'execute', status: 'running' }, { answered: true, outcome: 'answer', createdAt: now });
+  assert.equal(runningAnswer.stage, 'implement');
+  assert.equal(runningAnswer.completion, undefined);
+  assert.equal(runningAnswer.needsYou, undefined);
+  assert.equal(runningAnswer.workStatus, 'working');
+
+  const cancelledAnswer = publicFactoryState({ stage: 'execute', status: 'cancelled' }, { answered: true, outcome: 'answer', finishedAt: now });
+  assert.equal(cancelledAnswer.stage, 'cancelled');
+  assert.equal(cancelledAnswer.completion, undefined);
+  assert.equal(cancelledAnswer.workStatus, 'done');
+
+  // Pull request outcome still requires review/merge and surfaces needs_you at handoff.
+  const prHandoff = publicFactoryState({ stage: 'approval', status: 'passed' }, { outcome: 'pull_request', createdAt: now });
+  assert.equal(prHandoff.stage, 'handoff');
+  assert.equal(prHandoff.completion, undefined);
+  assert.equal(prHandoff.needsYou?.kind, 'pr_review');
+  assert.equal(prHandoff.workStatus, 'needs_you');
+
+  const prMerged = publicFactoryState({ stage: 'publish', status: 'passed' }, { outcome: 'pull_request', merged: true, finishedAt: now });
+  assert.deepEqual(prMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
+
+  const deliverableAccepted = publicFactoryState({ stage: 'approval', status: 'passed' }, { outcome: 'deliverable', accepted: true, finishedAt: now });
+  assert.deepEqual(deliverableAccepted, { stage: 'completed', completion: 'accepted', workStatus: 'done' });
+
+  // Pending task without needsYou maps to waiting; question maps to needs_you.
+  assert.equal(factoryWorkStatus({ stage: 'execute', status: 'pending' }, { stage: 'implement' }), 'waiting');
+  const question = publicFactoryState({ stage: 'clarify', status: 'waiting' }, { createdAt: now });
+  assert.equal(question.needsYou?.kind, 'question');
+  assert.equal(question.workStatus, 'needs_you');
+
+  // Regression: external GitHub PR merge where Factory attempt status is still 'pending' MUST project workStatus='done'.
+  assert.equal(factoryWorkStatus({ stage: 'approval', status: 'pending' }, { stage: 'completed', completion: 'merged' }), 'done');
+  const externallyMerged = publicFactoryState({ stage: 'approval', status: 'pending' }, { merged: true, finishedAt: now });
+  assert.deepEqual(externallyMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
 });

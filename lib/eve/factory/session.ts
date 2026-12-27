@@ -6,7 +6,7 @@ import { EVE_FACTORY_CONTRACT_VERSION, EVE_FACTORY_DISPATCH_ROLES, type EveFacto
 /** The session auth attributes an Eve Factory role session carries. Written
  * by the factory-attempts channel route from the persisted run/attempt rows —
  * never from request bytes. */
-export const eveFactorySessionSchema = z.strictObject({
+const eveFactorySessionSchema = z.strictObject({
   version: z.literal(EVE_FACTORY_CONTRACT_VERSION),
   runId: z.uuid(),
   taskId: z.uuid(),
@@ -17,7 +17,7 @@ export const eveFactorySessionSchema = z.strictObject({
   effort: z.string().min(1).max(64).nullable(),
   readOnly: z.boolean(),
 })
-export type EveFactorySession = z.infer<typeof eveFactorySessionSchema>
+type EveFactorySession = z.infer<typeof eveFactorySessionSchema>
 
 export function eveFactorySessionAuth(auth: AuthResult | null | undefined): EveFactorySession | null {
   // SessionAuthContext attributes are string-valued; the frozen role plan is

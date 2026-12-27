@@ -12,7 +12,9 @@ import { captureFailure, captureJson, deviceRun } from '@/lib/captures/device'
 async function handlePOST(request: Request, { params }: { params: Promise<{ runId: string }> }) {
   const found = await deviceRun(request, (await params).runId)
   if (found instanceof Response) return found
-  const parsed = captureUploadRequest.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { return captureJson({ error: 'Invalid capture.' }, 400) }
+  const parsed = captureUploadRequest.safeParse(raw)
   if (!parsed.success) return captureJson({ error: 'Invalid capture.' }, 400)
   const scope = { workspaceId: found.caller.scopeWorkspaceId, ownerId: found.owner.userId }
   const input = { ...parsed.data, title: await maskFor(scope, parsed.data.title),

@@ -1,3 +1,4 @@
+import { seedBoundBot, seedWorkRun } from '../../tests/support/workspace-admin-db'
 import { observePoolCommits } from '../db/commit-effects'
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
@@ -83,7 +84,7 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
     // Each person has their own Bot, computer, Agent and task.
     const fixtures = Object.fromEntries(await Promise.all([owner, peer].map(async user => {
       const ids = { bot: randomUUID(), device: randomUUID(), agent: randomUUID(), issue: randomUUID() }
-      await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'Fixture Bot\')', [ids.bot, user, workspace])
+      await seedBoundBot(pool, workspace, user, { id: ids.bot, name: 'Fixture Bot' })
       await pool.query('INSERT INTO devices(id,"ownerId",name) VALUES($1,$2,\'Fixture device\')', [ids.device, user])
       await pool.query('INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,\'Fixture Agent\',\'codex\',$3)', [ids.agent, user, ids.device])
       await pool.query('INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority) VALUES($1,$2,$3,\'MCP fixture\',\'{"type":"doc","content":[]}\',\'doing\',\'normal\')', [ids.issue, user, workspace])
@@ -93,10 +94,10 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
     const connection = await personal.createMcp(owner, createMcpSchema.parse({ name: 'Team finance', url: privateUrl, auth: { name: 'Authorization', value: `Bearer ${secret}` } }))
     const runtime = createPersonalMcpRuntime(personal, transport)
     const command = { serverId: connection.id, name: 'echo', arguments: {} }
-    const insertRun = async (user: string, definition: unknown, status = 'queued') => {
+    const insertLegacyRun = async (user: string, definition: unknown) => {
       const id = randomUUID(), f = fixtures[user]
       await pool.query('INSERT INTO agent_runs(id,"userId","botId","deviceId","agentId","issueId",status,"agentDefinition","workspaceId") VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-        [id, user, f.bot, f.device, f.agent, f.issue, status, definition === null ? null : JSON.stringify(definition), workspace])
+        [id, user, f.bot, f.device, f.agent, f.issue, 'running', JSON.stringify(definition), workspace])
       return id
     }
 
@@ -105,8 +106,8 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
     await pool.query('INSERT INTO personal_mcp_workspace_shares(id,server_id,workspace_id) VALUES($1,$2,$3)', [grantId, connection.id, workspace])
     const formerlyShared: McpAuthority = { requester: peer, workspaceId: workspace, servers: [{ id: connection.id, name: connection.name, revision: connection.revision, ownerId: owner, grantId }] }
     const legacySnapshot = { servers: [{ id: connection.id, name: connection.name, revision: connection.revision }], skills: [], mcpAuthority: formerlyShared }
-    const legacyRun = await insertRun(peer, { harness: 'codex', instructions: 'Peer task', prompt: 'Use the team resource', customMcp: formerlyShared }, 'running')
-    const ownRun = await insertRun(owner, { harness: 'codex', instructions: 'Owner task', prompt: 'Own resource', customMcp: await servers.freeze(owner, workspace) }, 'running')
+    const legacyRun = await insertLegacyRun(peer, { harness: 'codex', instructions: 'Peer task', prompt: 'Use the team resource', customMcp: formerlyShared })
+    const ownRun = await insertLegacyRun(owner, { harness: 'codex', instructions: 'Owner task', prompt: 'Own resource', customMcp: await servers.freeze(owner, workspace) })
 
     await t.test('the migration withdraws every grant, refuses new ones, stops runs holding another person\'s server and is idempotent', async () => {
       const retire = await readFile(new URL(RETIRE_SHARES, directory), 'utf8')
@@ -177,7 +178,9 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
     const execution = await kit.beginExecution(scope, 'owner-mcp-execution', 'Owner instructions only', { harness: 'ai_sdk', model: 'fixture-no-model-call' }, DEFAULT_AGENT_DEFINITION, client => personal.snapshot(owner, client, workspace))
     const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'Owner task', prompt: 'Read my own resource', parent: execution.snapshot, executionId: execution.id, allowLocalRecovery: true })
     definition.executionIdentity = await freezeExecutionIdentity(pool, { userId: owner, botId: fixtures[owner].bot, deviceId: fixtures[owner].device, agentDefinition: definition }, pool)
-    const runId = await insertRun(owner, definition), request = new Request('http://127.0.0.1/mikka/api/runs/mcp/custom_mcp')
+    const runId = await seedWorkRun(pool, { userId: owner, workspaceId: workspace, botId: scope.botId,
+      deviceId: fixtures[owner].device, agentId: fixtures[owner].agent, issueId: fixtures[owner].issue, status: 'queued', agentDefinition: definition })
+    const request = new Request('http://127.0.0.1/mikka/api/runs/mcp/custom_mcp')
     const { token } = await issueRunToken({ id: runId, userId: owner })
     const verified = await verifyRunToken(request, token); assert.ok(verified)
     const claim = createExecutionClaim(pool, async () => true)
@@ -208,7 +211,8 @@ test('a personal MCP server serves its owner only; retired workspace grants admi
       const peerConnection = await personal.createMcp(peer, createMcpSchema.parse({ name: 'Peer notes', url: 'https://mcp.acme.dev/peer', auth: { name: 'Authorization', value: 'Bearer peer-only' } }))
       const { sendToThread } = await import('@/lib/interop/threads')
       const sent = await sendToThread({ kind: 'account', userId: peer, workspaceId: workspace }, { runId, text: 'Please check the finance numbers', key: 'peer-message-1' })
-      assert.deepEqual(sent, { runId, continued: false }, 'a working thread takes the message on its own run')
+      const { rows: [thread] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, owner])
+      assert.deepEqual(sent, { threadId: thread.thread_id, runId, continued: false }, 'a working thread takes the message on its own run')
       const authority = await runMcpAuthority(owner, runId)
       assert.deepEqual(authority?.servers.map(grant => [grant.id, grant.ownerId]), [[connection.id, owner]])
       assert.equal(await runMcpAuthority(peer, runId), null, 'the sender does not become the run\'s requester')

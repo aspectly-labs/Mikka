@@ -49,7 +49,7 @@ function publicUrl(value: unknown) {
   try { const url = new URL(typeof value === 'string' ? value : ''); return url.protocol === 'https:' && !url.username && !url.password ? url.href : null } catch { return null }
 }
 
-export async function fetchAppDetail(source: AppDetailSource, slug: string): Promise<AppDetail> {
+async function fetchAppDetail(source: AppDetailSource, slug: string): Promise<AppDetail> {
   if (!isToolkitSlug(slug) || OWN_INTEGRATIONS.has(slug)) throw new PluginError('integrationToolkitNotSupported', 404)
   const toolkit = await source.retrieve(slug)
   if (toolkit.slug !== slug) throw new PluginError('integrationToolkitNotSupported', 404)

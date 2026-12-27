@@ -8,7 +8,13 @@
 # system headers, and no original file outside the prefix and /tmp changes.
 set -euo pipefail
 prefix=${1:?install prefix required}
-[[ ! -e "$prefix" && ! -L "$prefix" ]] || { echo "netfilter prefix already exists" >&2; exit 3; }
+if [[ -e "$prefix" || -L "$prefix" ]]; then
+  # Only this private root-owned build may be resumed. A stop before the
+  # completion receipt leaves partial prefix contents; make install overwrites
+  # them from the pinned sources below, while an unknown path remains refused.
+  [[ -d "$prefix" && ! -L "$prefix" && "$(stat -c %u "$prefix")" = 0 ]] || { echo "netfilter prefix untrusted" >&2; exit 3; }
+  if [[ -f "$prefix/.complete" ]] && "$prefix/sbin/nft" --version 2>/dev/null | grep -Eq '^nftables v1\.0\.9 '; then exit 0; fi
+fi
 work=$(mktemp -d /tmp/mikka-netfilter.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 fetch() {
@@ -44,3 +50,5 @@ find "$lib" -name '*.la' -delete
 "$prefix/sbin/nft" --version | grep -Eq '^nftables v1\.0\.9 '
 chown -R root:root "$prefix" 2>/dev/null || true
 chmod -R go-w "$prefix"
+touch "$prefix/.complete"
+chmod 0444 "$prefix/.complete"

@@ -17,9 +17,9 @@ import { cloudflareCredentialToken, credentialRuntimeEnvironment } from '@mikka/
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 
 export const credentialStore = new CredentialStore(pool, credentialKms('app'))
-export async function credentialActor(request: Request) {
+export async function credentialActor({ headers }: Pick<Request, 'headers'>) {
   if (!credentialVaultEnabled()) throw new CredentialError()
-  const session = await auth.api.getSession({ headers: request.headers })
+  const session = await auth.api.getSession({ headers })
   if (!session?.user) throw new CredentialError('credential_auth_required', 401)
   const context = await loadWorkspaceContext(undefined, session.user)
   const auditActor = session.tokenWorkspaceId

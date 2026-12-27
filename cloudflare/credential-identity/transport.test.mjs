@@ -92,6 +92,19 @@ test('the Broker bridge rejects public authority, alternate operations, tenant o
   assert.equal((await brokerRequest(new Request('https://broker.internal/api/fill', { ...options, headers: {} }), send)).status, 415)
 })
 
+test('rejects malformed UTF-8 without waiting for a later oversized chunk', async () => {
+  let pulls = 0
+  const body = new ReadableStream({
+    pull(controller) { controller.enqueue(++pulls === 1 ? Uint8Array.of(0xff) : new Uint8Array(12_288)) },
+  }, { highWaterMark: 0 })
+  const request = new Request('https://broker.internal/api/fill', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, duplex: 'half', body,
+  })
+  assert.equal((await brokerRequest(request, assert.fail)).status, 400)
+  assert.equal(pulls, 1)
+  assert.equal(body.locked, false)
+})
+
 test('private Broker transport failures return no provider body or lease', async () => {
   const response = await brokerRequest(new Request('https://broker.internal/api/fill', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"lease":"private"}',

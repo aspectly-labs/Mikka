@@ -37,10 +37,6 @@ mock.module(new URL('./project-resources/store.ts', import.meta.url).href, { nam
     assert.deepEqual(target, { userId: 'alice', workspaceId: id(2), repositoryKey: repository.repoPath, runtime: 'cloud', harness: 'claude_code' })
     assert.deepEqual(snapshot, projectSnapshot)
   },
-  assertFrozenProjectExecution: (frozen: ProjectExecutionSnapshot, admitted: ProjectExecutionSnapshot) => {
-    requireFixtureProjectLease('alice', id(2))
-    assert.deepEqual(frozen, projectSnapshot); assert.deepEqual(admitted, projectSnapshot)
-  },
 } })
 let keys: UsableApiKey[], saved: { keyId: string; model: string; harnesses: string[] } | undefined
 let quota: unknown, catalogOffers: boolean, sharedCatalogOffers: boolean, afterQuotaAllowed: boolean
@@ -207,14 +203,11 @@ function cloudQueueFixture() {
       }
       if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(sql) || sql.startsWith('SELECT pg_advisory_xact_lock') || sql.startsWith('INSERT INTO ')) return { rows: [], rowCount: 0 }
       if (sql.startsWith('SELECT m.')) {
-        assert.deepEqual(args, [scope.botId, scope.ownerId, id(2), id(21), id(22)])
-        assert.ok(sql.includes('b."ownerId"=$2 AND b."workspaceId"=$3') && sql.includes('FOR SHARE'))
-        return { rows: [{ deviceId: id(23), instructions: '', harness: 'claude_code', baseBranch: repository.baseBranch }], rowCount: 1 }
-      }
-      if (sql.startsWith('SELECT "repoPath","remoteUrl" FROM device_repos')) {
-        assert.deepEqual(args, [id(22), scope.ownerId, id(23)])
-        assert.ok(sql.endsWith('FOR SHARE'))
-        return { rows: [{ repoPath: repository.repoPath, remoteUrl: repository.remoteUrl }], rowCount: 1 }
+        assert.deepEqual(args, [id(21), id(22), scope.botId, scope.ownerId, id(2)])
+        assert.ok(sql.includes('("b"."id" = $3 and "b"."ownerId" = $4 and "b"."workspaceId" = $5 and "b"."archivedAt" is null)'))
+        assert.ok(sql.includes('JOIN "device_repos" repo ON repo.id=$2 AND repo."deviceId"=dev.id AND repo."userId"=b."ownerId"'))
+        assert.ok(sql.endsWith('FOR SHARE OF b,desktop,m,dev,a,runtime,repo'))
+        return { rows: [{ deviceId: id(23), instructions: '', harness: 'claude_code', ...repository }], rowCount: 1 }
       }
       // Keep real identity freezing in these queue tests: all resources belong
       // to the active requester, and only keys still in the fixture exist.

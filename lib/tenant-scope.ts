@@ -45,7 +45,3 @@ export async function tenantScopeWorkspaceIds(scope: TenantScope, requestedId?: 
   return (await activeTaskWorkspaces(scopeReader(scope), requestedId)).map(workspace => workspace.id)
 }
 
-/** Live point check used before opening or continuing protected tenant bytes. */
-export async function tenantScopeAllows(scope: TenantScope, workspaceId: string): Promise<boolean> {
-  return (await tenantScopeWorkspaceIds(scope, workspaceId)).includes(workspaceId)
-}
