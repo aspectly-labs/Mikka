@@ -22,7 +22,7 @@ Both migrations are additive and replayable (`ADD COLUMN IF NOT EXISTS`). Rollba
 ### Private Bot instructions
 
 - **REST**: `GET /api/bots/[botId]/instructions` and `PATCH /api/bots/[botId]/instructions`
-- **Desktop RPC**: `bots.getBotInstructions`, `bots.saveBotInstructions` (plus optional `instructions` in `botSettingsSchema` / `OwnedBotSettings` for the owner)
+- **Desktop RPC**: `bots.getBotInstructions` (plus optional `instructions` in `botSettingsSchema` / `OwnedBotSettings` for the owner)
 - **Access**:
   - Active workspace membership is required on the Bot's workspace.
   - Allowed for the Bot's owner (`bots.ownerId = caller`), or an active workspace `admin` when the Bot is workspace-shared (`resource_access_policies.visibility = 'shared'`) or orphaned (`bots.ownerId IS NULL`) and not a personal Coordinator (`coordinator_bots`).
