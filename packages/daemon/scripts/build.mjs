@@ -38,7 +38,7 @@ const entryPoints = {
   'coding-workspace-git-parse': 'src/coding-workspace/git-parse.ts',
   repositories: 'src/repositories.ts',
   'tool-approval': 'src/agents/tool-approval.ts',
-  'subscription-local-runner': 'src/subscription-local-runner.ts',
+  'local-adapters': 'src/local-adapters.ts',
   'rpc-server': 'src/rpc/server.ts',
   'run-mailbox': 'src/run-mailbox.ts',
   'mikka-mcp-backend': 'src/agents/mikka-mcp-backend.mjs',

@@ -98,7 +98,7 @@ describe("run homes", () => {
     const runDir = join(stateDir, "runs", "claude-isolated")
     const record = join(tempDir(), "record")
     const binary = recordingCli("fake-claude.mjs", record, join(runDir, "native-home", ".claude", ".credentials.json"))
-    const adapter = new ClaudeAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const adapter = new ClaudeAdapter({ stateDir, binary })
     const session = await adapter.start({ runId: "claude-isolated", cwd: await makeRepo(), prompt: "MODEL", env: buildChildEnv(),
       log: createLogger(), toolApproval: gate("claude-isolated"), modelCredential: { kind: "provider", protocol: "anthropic", baseUrl: "https://mikka.test/api/model-gateway/anthropic", key: "run-key-claude" } })
     expect((await runToExit(session))?.outcome).toBe("succeeded")

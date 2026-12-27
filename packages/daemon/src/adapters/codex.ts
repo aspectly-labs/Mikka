@@ -81,7 +81,7 @@ import {
   type StartOptions,
 } from "./types"
 
-export interface CodexAdapterOptions {
+interface CodexAdapterOptions {
   sandbox: AgentSandbox
   /** The daemon's adapter state dir (per-run dirs and homes live under it). */
   stateDir: string
@@ -95,8 +95,6 @@ export interface CodexAdapterOptions {
   /** Supplied only by trusted hosted infrastructure for this run. */
   computerMcp?: McpServerSpec
   computerProvider?: ComputerSpecProvider
-  /** @deprecated Ignored: the person's own `CODEX_HOME` is never read. */
-  userHome?: string
 }
 
 const SUBSCRIPTION_AUTH_ERROR = "Codex subscription authentication unavailable"

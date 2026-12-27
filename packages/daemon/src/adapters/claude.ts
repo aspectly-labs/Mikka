@@ -69,7 +69,6 @@ import {
 import { requireRunToolApproval } from "../agents/tool-approval"
 import { nativeMcpProcess, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
-import type { AgentSandbox } from "../agents/sandbox"
 import { carryHistory, ownDir, wipeRunCredentials } from "../agents/harness-home"
 import { claudeCredentialEnv, credentialDomain, credentialSource } from "../agents/run-credential"
 import { mailboxInputs } from '@mikka/protocol/mailbox'
@@ -100,9 +99,7 @@ import {
   type StartOptions,
 } from "./types"
 
-export interface ClaudeAdapterOptions {
-  /** @deprecated Ignored: the SDK starts the CLI directly (no sandbox, decision 2026-11-01-2335). */
-  sandbox?: AgentSandbox
+interface ClaudeAdapterOptions {
   /** The daemon's adapter state dir (per-run dirs live under it). */
   stateDir: string
   /**
@@ -117,8 +114,6 @@ export interface ClaudeAdapterOptions {
   /** Supplied only by trusted hosted infrastructure for this run. */
   computerMcp?: McpServerSpec
   computerProvider?: ComputerSpecProvider
-  /** @deprecated Ignored: the person's own `~/.claude` is never read. */
-  configDir?: string
 }
 
 const INITIALIZATION_TIMEOUT_MS = 30_000

@@ -197,8 +197,8 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} actual fake 
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const log = createLogger({ level: 'silent' })
   const adapter = kind === 'codex'
-    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs'), userHome: home })
-    : new ClaudeAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-claude.mjs'), configDir: join(home, '.claude') })
+    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs') })
+    : new ClaudeAdapter({ stateDir, binary: resolve('test/fakes/fake-claude.mjs') })
   const args = { to: '00000000-0000-4000-8000-000000000001', key: randomUUID(), text: 'normal peer work' }
   const calls = [
     { name: '__mailbox_catalog' }, { name: 'mailbox_recipients', foreignNotice: true },
@@ -265,8 +265,8 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} actual fake 
   assert.equal(f.state.requests, before)
   const log = createLogger({ level: 'silent' })
   const adapter = kind === 'codex'
-    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs'), userHome: home })
-    : new ClaudeAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-claude.mjs'), configDir: join(home, '.claude') })
+    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs') })
+    : new ClaudeAdapter({ stateDir, binary: resolve('test/fakes/fake-claude.mjs') })
   try {
     const session = await adapter.start({ runId: f.assignment.runId, toolApproval: syntheticApproval(f.assignment.runId), cwd: resolve('../..'), env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log, mailbox,
       prompt: 'MAILBOX_TEST ' + JSON.stringify([{ name: '__mailbox_catalog' }, { name: 'mailbox_inbox' }, { name: 'mailbox_send', arguments: { to: randomUUID(), key: randomUUID(), text: 'Not granted' } }]) })
@@ -285,8 +285,8 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} fake CLI has
   mkdirSync(home, { recursive: true, mode: 0o700 })
   const log = createLogger({ level: 'silent' })
   const adapter = kind === 'codex'
-    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs'), userHome: home })
-    : new ClaudeAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-claude.mjs'), configDir: join(home, '.claude') })
+    ? new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary: resolve('test/fakes/fake-codex.mjs') })
+    : new ClaudeAdapter({ stateDir, binary: resolve('test/fakes/fake-claude.mjs') })
   const noMailboxRunId = randomUUID()
   const session = await adapter.start({ runId: noMailboxRunId, toolApproval: syntheticApproval(noMailboxRunId), cwd: resolve('../..'), env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log, prompt: 'MAILBOX_TEST ' + JSON.stringify([{ name: '__mailbox_catalog' }, { name: 'mailbox_inbox' }]) })
   const chunks = []
@@ -330,7 +330,7 @@ test('Codex mailbox history without a host receipt fails closed regardless of th
     for (const version of ['0.162.0', '0.163.0-alpha', '0.164.0']) {
       const binary = join(dir, 'codex-' + version + '.mjs')
       writeFileSync(binary, original.replace('codex_cli_rs/0.163.0', 'codex_cli_rs/' + version), { mode: 0o700 })
-      const adapter = new CodexAdapter({ sandbox: new NoSandbox(), stateDir: join(dir, version), binary, userHome: home })
+      const adapter = new CodexAdapter({ sandbox: new NoSandbox(), stateDir: join(dir, version), binary })
       const runId = randomUUID()
       const options = { runId, toolApproval: syntheticApproval(runId), cwd: resolve('../..'), env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log, mailbox, prompt: 'No provider invocation' }
       await assert.rejects(adapter.resume('another-history', options), /Run mailbox/)
