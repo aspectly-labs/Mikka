@@ -14,7 +14,7 @@ export const SAMPLE_RATE = 0.01
 /** Rare large reads must not disappear between random samples during an incident. */
 export const LARGE_RESULT_BYTES = 64 * 1024
 
-const sampling = () => { try { return deploymentSwitch('dbEgressSample') } catch { return false } }
+const sampling = () => deploymentSwitch('dbEgressSample')
 
 export type DbSample = { level: 'info'; msg: 'db_sample'; timestamp: string; sampleRate: number; route: string | null; command: string; tables: string[]; statement: string; rows: number; bytes: number }
 
@@ -42,7 +42,6 @@ export function describeSample(text: string, result: QueryResult | QueryResult[]
 }
 
 const instrumented = new WeakSet<PoolClient>()
-
 
 /** Fixed Server Action names only; never include arguments or user IDs. */
 export function withDatabaseOperation<T>(operation: string, read: () => T): T {

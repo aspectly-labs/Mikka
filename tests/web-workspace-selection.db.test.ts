@@ -227,6 +227,22 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
       assert.equal(await submit(beta, beta, source.rows[0].botId), null, 'a matching expectation does not grant a same-owner foreign Bot')
       assert.deepEqual(await stored(), recorded, 'replays retain the original event and owned Bot')
     })
+    await t.test('chat reload and in-memory polling share the current workspace authority', async () => {
+      const action = 'coordinator.syncCoordinatorChat'
+      const snapshot = await rpc<{ chat: { botId: string; version: string; continuation: object; items: unknown[] } }>(action, [null], alpha)
+      const chat = snapshot.result?.chat
+      assert.ok(chat?.continuation && Array.isArray(chat.items))
+      const proof = { ...chat.continuation, sourceIds: [], artifactIds: [] }
+      const args = [chat.botId, chat.version, proof]
+      const warm = await rpc<{ chat: { unchanged: boolean } }>(action, args, alpha)
+      assert.equal(warm.result?.chat.unchanged, true)
+      const stale = await rpc(action, [chat.botId, chat.version, { ...proof, restoreToolMetadata: true }], alpha)
+      assert.equal(stale.response.status, 400)
+      const denied = await rpc<{ error: string }>(action, args, beta)
+      assert.equal(denied.result?.error, 'botNotFound')
+      const reload = await rpc<{ chat: { items: unknown[] } }>(action, [chat.botId], alpha)
+      assert.deepEqual(reload.result?.chat.items, chat.items)
+    })
     await t.test('invalid, foreign and foreign-Personal choices fail closed; a query target cannot hide an invalid selection', async () => {
       const before = await snapshot()
       for (const workspaceId of ['', 'invalid', `${alpha}, ${beta}`, randomUUID(), foreign, foreignPersonal]) {

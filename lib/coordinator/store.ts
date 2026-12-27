@@ -29,7 +29,6 @@ import { SUBAGENT_FACTS_SQL, subagentFacts } from '@/lib/subagent-run-read'
 import { coordinatorChatState, coordinatorTurnStoppable } from './chat-state'
 import { compactChatMessage, summaryChatMessage } from './chat-projection'
 import { projectMessageDisplays } from './display-projection'
-import type { ChatToolMetadata } from './chat-tool-metadata'
 import { coordinatorLeaseActive } from './lease'
 import { readPreferences } from '@/lib/preferences'
 import { scheduleChatResultSchema } from '@/lib/schedules/chat-result'
@@ -122,10 +121,6 @@ export interface ChatView {
   /** The artifacts shown as cards, by id. */
   artifacts: Record<string, ArtifactSummary>
   continuation?: { after: number; prefix: string; cursor: number }
-  /** A disk projection requests a one-time display-metadata repair. */
-  restoreToolMetadata?: true
-  /** Response-only, consumed before the snapshot enters SWR or persistence. */
-  toolMetadata?: ChatToolMetadata
   historyBefore?: number
   /**
    * How full this conversation is, in the same estimate the fold uses
@@ -310,7 +305,7 @@ export async function chatView(userId: string, limit = 200, botId: string, windo
     ...coordinatorChatState(snapshot, waiting, now, lastMessage),
     sources: await citationSources(reader, sourceTexts, sourceThreads),
     artifacts: await artifactSummaries(reader, items.flatMap(item => [...item.artifacts, ...(item.quote ? [item.quote.artifactId] : [])])),
-    continuation: { after, prefix: (await chatPrefix(userId, botId, after)).hash, cursor: last },
+    continuation: { after, prefix: await chatPrefix(userId, botId, after), cursor: last },
     ...(hasMore && rows[0] ? { historyBefore: rows[0].position } : {}),
     // How full this conversation is, in the same estimate the fold uses. Measured
     // over the turns after the last fold, which is what the next prompt carries.
@@ -333,19 +328,16 @@ export async function chatView(userId: string, limit = 200, botId: string, windo
 const CHAT_FIRST_PAGE = 50
 
 /** Replay the last rendered item too, so tool results and multi-step replies merge exactly as a full read. */
-export async function chatUpdate(userId: string, botId: string, continuation?: NonNullable<ChatView['continuation']> & { restoreToolMetadata?: true }) {
-  const prefix = continuation && continuation.after <= continuation.cursor
-    ? await chatPrefix(userId, botId, continuation.after, continuation.restoreToolMetadata ? continuation.cursor : undefined)
-    : undefined
-  if (continuation && prefix && prefix.hash === continuation.prefix) {
+export async function chatUpdate(userId: string, botId: string, continuation?: ChatView['continuation']) {
+  if (continuation && continuation.after <= continuation.cursor
+    && continuation.prefix === await chatPrefix(userId, botId, continuation.after)) {
     const latest = await chatVersion(userId, 200, botId)
     if (continuation.cursor <= latest.cursor) {
       const tail = await chatView(userId, 200, botId, { after: continuation.after })
       // A reconnect after a long absence must not silently skip a window of messages.
       // The tail carries its own coherent state. The earlier version read may
       // predate an inbox claim and must not overwrite a now-running tail.
-      if (!tail.historyBefore) return { ...tail, after: continuation.after, baseCursor: continuation.cursor,
-        ...(prefix.rows ? { toolMetadata: { baseCursor: continuation.cursor, prefix: continuation.prefix, rows: prefix.rows } } : {}) }
+      if (!tail.historyBefore) return { ...tail, after: continuation.after, baseCursor: continuation.cursor }
     }
   }
   return chatView(userId, CHAT_FIRST_PAGE, botId)
