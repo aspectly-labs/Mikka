@@ -1,5 +1,4 @@
 import 'server-only'
-import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import { CodingWorkspaceError, type RunWorktreeIdentity, type WorkspaceReadRequest } from '@mikka/protocol/coding-workspace'
 import { diffSnapshot } from '@mikka/protocol/coding-workspace-review'
@@ -13,9 +12,9 @@ import { claimOperation, finishOperation, releaseOperation, type GitOperationRow
 import { requestWorkspaceRead } from '../requests'
 import { readRunChain } from '../../threads/read'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
+import { diffDigest as digest } from '../diff/patch'
 import type { WorkspaceQuery } from '../identity'
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 export type GitDependencies = { database: Pool; membership: Pool }
 type Live<T> = { value: T; live: RunWorktreeIdentity | null }
 
@@ -69,23 +68,25 @@ function parsePublication(value: unknown): GitFrozen['pullRequest'] {
   return { number: Number(number), url: row.url, headSha, state }
 }
 
-export async function getRunGitStatus(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string, signal?: AbortSignal) {
-  try { return await liveRead<GitStatus>(dependencies, actor, runId, repoId, { kind: 'git_status' }, signal) }
+async function liveOrFrozenRead<T extends GitStatus | GitHistory>(
+  dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
+  kind: 'git_status' | 'git_history', request: WorkspaceReadRequest, signal?: AbortSignal,
+): Promise<Live<T | GitFrozen>> {
+  try { return await liveRead<T>(dependencies, actor, runId, repoId, request, signal) }
   catch (error) {
     if (!(error instanceof CodingWorkspaceError) || !frozenCodes.has(error.code)) throw error
-    return frozenRead(dependencies, actor, runId, repoId, 'git_status', error.code, signal)
+    return frozenRead(dependencies, actor, runId, repoId, kind, error.code, signal)
   }
 }
 
-export async function listRunGitHistory(dependencies: GitDependencies, actor: ReviewActor, runId: string,
+export function getRunGitStatus(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string, signal?: AbortSignal) {
+  return liveOrFrozenRead<GitStatus>(dependencies, actor, runId, repoId, 'git_status', { kind: 'git_status' }, signal)
+}
+
+export function listRunGitHistory(dependencies: GitDependencies, actor: ReviewActor, runId: string,
   repoId: string, input: { cursor?: string; limit: number }, signal?: AbortSignal) {
-  try {
-    return await liveRead<GitHistory>(dependencies, actor, runId, repoId,
-      { kind: 'git_history', ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit }, signal)
-  } catch (error) {
-    if (!(error instanceof CodingWorkspaceError) || !frozenCodes.has(error.code)) throw error
-    return frozenRead(dependencies, actor, runId, repoId, 'git_history', error.code, signal)
-  }
+  return liveOrFrozenRead<GitHistory>(dependencies, actor, runId, repoId, 'git_history',
+    { kind: 'git_history', ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit }, signal)
 }
 
 type CheckpointRow = { snapshotId: string | null; baseSha: string; headSha: string | null; treeSha: string | null
