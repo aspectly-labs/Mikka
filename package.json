@@ -58,7 +58,7 @@
     "test:chat-actions": "node --import tsx --test lib/composer-references.test.ts lib/chat-attachments/extract.test.ts",
     "test:chat-attachments-api": "node --import tsx scripts/chat-attachments-acceptance.mjs",
     "test:chat-attachments-db": "node --test-force-exit --import ./scripts/server-test.mjs --import tsx --test lib/chat-attachments/store.db.test.ts",
-    "test:run-info": "node --import tsx --test lib/thread-execution-identity-view.test.ts",
+    "test:run-info": "node --import tsx --test lib/captures/model-routing.test.ts",
     "test:thread-changes": "node --import tsx --test lib/context-usage.test.ts lib/thread-changes.test.ts",
     "test:lib-units": "node scripts/ci/run-lib-units.mjs",
     "test:i18n": "node --test scripts/check-i18n.test.mjs scripts/check-copy.test.mjs",

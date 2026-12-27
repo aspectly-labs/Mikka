@@ -237,7 +237,10 @@ dbTest('artifact evidence follows each real submission version, not the artifact
     })
 
     await t.test('owner evidence exposes only valid frozen execution identity, without credentials or live revalidation', async () => {
-      assert.equal((await runEvidence(alice, nextRun))?.run.executionIdentity, null, 'historical runs are explicitly unknown')
+      const historical = await runEvidence(alice, nextRun)
+      assert.equal(historical?.run.executionIdentity, null, 'historical runs are explicitly unknown')
+      assert.equal(historical?.run.modelRouting, null)
+      assert.equal(historical?.run.modelFollowed, null)
       const frozen = {
         version: 1, requester: alice, botId: null, botOwner: null, executionPrincipal: alice,
         workspaceId: null, outputOwner: alice, personalResourcePolicy: 'requester_only',
@@ -248,18 +251,27 @@ dbTest('artifact evidence follows each real submission version, not the artifact
         },
       }
       const secretMarker = 'private-credential-must-not-appear'
-      const definition = { harness: 'codex', model: 'deepseek-flash', instructions: secretMarker, apiKey: { keyId: 'former-key-reference', secret: secretMarker }, executionIdentity: {
+      const routing = { version: 2, required: 'standard', tier: 'standard', model: 'deepseek-flash', harness: 'codex', reason: 'difficulty_fit' }
+      const definition = { modelDispatch: { routing: { ...routing, apiKey: secretMarker }, followed: true },
+        harness: 'codex', model: 'deepseek-flash', instructions: secretMarker, apiKey: { keyId: 'former-key-reference', secret: secretMarker }, executionIdentity: {
         ...frozen, token: secretMarker,
         resourceBindings: frozen.resourceBindings.map(resource => ({ ...resource, ciphertext: secretMarker })),
         billingAccount: { ...frozen.billingAccount, model: { ...frozen.billingAccount.model, secret: secretMarker } },
       } }
       await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [nextRun, JSON.stringify(definition)])
       const evidence = await runEvidence(alice, nextRun)
+      assert.deepEqual(evidence?.run.modelRouting, routing)
+      assert.equal(evidence?.run.modelFollowed, true)
       assert.deepEqual(evidence?.run.executionIdentity, frozen, 'deleted resources do not rewrite historical payer/owner facts')
       assert.ok(!JSON.stringify(evidence).includes(secretMarker)); assert.ok(!('agentDefinition' in evidence!.run))
       assert.equal(await runEvidence(bob, nextRun), null)
-      await pool.query(`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{executionIdentity,version}','99') WHERE id=$1`, [nextRun])
-      assert.equal((await runEvidence(alice, nextRun))?.run.executionIdentity, null, 'an invalid frozen snapshot is not returned as authority')
+      const invalid = { ...definition, executionIdentity: { ...frozen, version: 99 },
+        modelDispatch: { routing: { ...routing, version: 99 }, followed: 'yes' } }
+      await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [nextRun, JSON.stringify(invalid)])
+      const unavailable = await runEvidence(alice, nextRun)
+      assert.equal(unavailable?.run.executionIdentity, null, 'an invalid frozen snapshot is not returned as authority')
+      assert.equal(unavailable?.run.modelRouting, null)
+      assert.equal(unavailable?.run.modelFollowed, null)
     })
   })
 })
