@@ -245,7 +245,7 @@ test('the server rejects retired methods, other module exports and inherited pro
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
     'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
     'bots.transferBot', 'bots.saveBotInstructions',
-    'agents.pollTaskDetail', 'desktop.desktopConfig', 'account.constructor', 'toString',
+    'agents.pollTaskDetail', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))
     assert.equal(response.status, 404, name)
@@ -329,19 +329,18 @@ test('Coordinator history keeps the current bounded page size and previous two-a
 test('cached list cursors retain each reader limit, old calls and unique bounded row proofs', () => {
   const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))
   const readers = [
-    ['issues.pollIssues', 100, []], ['issues.syncIssueList', 100, []],
-    ['task-runs.pollThreads', 200, []], ['task-runs.syncThreadList', 200, []],
-    ['issues.pollIssueVersionSummaries', 5000, [owner]],
+    ['issues.pollIssues', 100], ['issues.syncIssueList', 100],
+    ['task-runs.pollThreads', 200], ['task-runs.syncThreadList', 200],
   ] as const
-  for (const [name, limit, prefix] of readers) {
+  for (const [name, limit] of readers) {
     const schema = desktopActionSchemas[name]
-    for (const args of [[...prefix], [...prefix, 'a'.repeat(32)], [...prefix, undefined, []], [...prefix, 'a'.repeat(32), held(limit)]]) {
+    for (const args of [[], ['a'.repeat(32)], [undefined, []], ['a'.repeat(32), held(limit)]]) {
       assert.equal(schema.safeParse(args).success, true, name)
     }
     for (const positions of [held(limit + 1), [held(1)[0], held(1)[0]], [{ id: owner, version: 'invalid' }], [{ id: 'invalid', version: 'a'.repeat(32) }], [{ ...held(1)[0], userId: peer }]]) {
-      assert.equal(schema.safeParse([...prefix, 'a'.repeat(32), positions]).success, false, name)
+      assert.equal(schema.safeParse(['a'.repeat(32), positions]).success, false, name)
     }
-    assert.equal(schema.safeParse([...prefix, 'a'.repeat(32), [], { role: 'admin' }]).success, false, name)
+    assert.equal(schema.safeParse(['a'.repeat(32), [], { role: 'admin' }]).success, false, name)
   }
 })
 

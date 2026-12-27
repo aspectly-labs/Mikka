@@ -222,7 +222,6 @@ export const desktopActionSchemas = {
   'issues.moveIssue': s.tuple(s.object({ id: s.uuid, status: z.enum(s.ISSUE_STATUS_CODES), stateId: s.uuid.optional(), revision: s.positive, block: s.blockFlagSchema.strict().optional() })),
   'issues.changeIssuePriority': s.tuple(s.object({ id: s.uuid, priority: z.enum(s.ISSUE_PRIORITY_CODES), revision: s.positive })),
   'issues.listIssueVersions': s.oneId,
-  'issues.pollIssueVersionSummaries': s.tuple(s.uuid, s.version.optional(), s.listPositions(5000).optional()),
   'issues.pollIssueActivityPage': s.tuple(s.uuid, s.version.optional()),
   'issues.loadEarlierIssueActivity': s.tuple(s.uuid, s.positive, s.uuid),
   'issues.setIssueScope': s.tuple(s.object({ id: s.uuid, revision: s.positive, scope: z.enum(['personal', 'workspace']) })),
