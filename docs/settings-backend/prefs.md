@@ -10,7 +10,7 @@ Migration: `drizzle/20261029213936_settings_preferences.sql`. Every new column h
 | `user_preferences` | `personalInstructions` | `''` | The person's instructions for the Coordinator and their Bots, at most 2000 characters |
 | `user_preferences` | `dailySuggestions` | `true` | 每日建议 (the 08:00 briefing) |
 | `user_preferences` | `organizationInvitationEmails` | `true` | Send organization invitation emails to this account’s verified address when the installation enables invitation mail. Invites remain available in the recipient’s invitation list. |
-| `user_preferences` | `suggestionSources` | `{}` | `{ app: false }` for each Composio app turned off as a source; a missing app is on |
+| `user_preferences` | `suggestionSources` | `{}` | `{ app: false }` for each Composio app turned off as a source. A missing app is on |
 | `user_time_zones` | `source` | `'auto'` | `'auto'` (browser/IP decides) or `'manual'` (picked in Settings) |
 | `user_time_zones` | `detectedTimeZone` | null, backfilled from `timeZone` for existing rows | The zone the browser or IP last reported |
 
@@ -21,7 +21,6 @@ Migration: `drizzle/20261029213936_settings_preferences.sql`. Every new column h
 | `timeZoneInvalid` | 时区名称无效。 | `setTimeZone` with anything other than a canonical IANA name, `UTC` or `'auto'` |
 | `personalInstructionsTooLong` | 个人指令不能超过 2000 字。 | `updatePreferences` with personal instructions over 2000 characters (code points, after trimming) |
 | `dailySuggestionsNeedMemory` | 每日建议需要先打开记忆。 | `updatePreferences` turning on `dailySuggestions` while `memoryEnabled` is or becomes false |
-| `suggestionSourceInvalid` | 不支持该数据来源。 | `setSuggestionSource` with an app outside `gmail`, `googlecalendar`, `notion` or `slack` |
 
 `authRequired` (no session), `validationGeneric` (malformed input) and `generic` already existed.
 
@@ -39,7 +38,7 @@ dailySuggestions: boolean   // always false while memoryEnabled is false
 
 ### `updatePreferences(patch: unknown): Promise<ActionResult<Preferences>>`
 
-- **Input:** a partial patch of `proactive`, `pushDecide`, `pushReview`, `pushFinished`, `pushBriefing`, `pushWhen`, `memoryEnabled`, `sendKey`, `personalInstructions` and `dailySuggestions`. Unknown keys are refused, and `suggestionSources` has its own action. `personalInstructions` is trimmed, and saving `''` clears it.
+- **Input:** a partial patch of `proactive`, `pushDecide`, `pushReview`, `pushFinished`, `pushBriefing`, `pushWhen`, `memoryEnabled`, `sendKey`, `personalInstructions` and `dailySuggestions`. Unknown keys, including `suggestionSources`, are refused. `personalInstructions` is trimmed, and saving `''` clears it.
 - **Returns:** all preferences after the save.
 - **Errors:** `authRequired`, `validationGeneric`, `personalInstructionsTooLong`, `dailySuggestionsNeedMemory`. A malformed patch used to throw. It now returns `validationGeneric`.
 - **Side effects:**
@@ -75,30 +74,11 @@ The browser and Desktop RPCs expose `preferences.getTimeZoneSetting` with no arg
   - Explicit `POST /api/suggestions` refreshes and the first briefing written on connect honor the manual zone.
   - `'auto'` switches back to `detectedTimeZone`. If nothing was ever detected, it removes the row, the same state as a person who never reported a zone: no scheduled briefing, and the lazy path still serves them.
 
-### `getAttentionToday(): Promise<ActionResult<{ notified: number; limit: number }>>`
+## Reminders and suggestion sources
 
-- **Returns:** how many `notify` spends (`attention_log.action = 'notify'`, `spends = true`) the person has in the notify budget's window, and `BUDGETS.notify.limit` (24, `lib/attention/budget.ts`). The window is the last 24 hours, the same rolling window and count `budgetState` uses. It comes from `notifiedToday` in `lib/attention/store.ts`.
-- **Errors:** `authRequired`.
-- **Side effects:** none.
+`GET /api/coordinator/attention` returns the signed-in person's handoff and notification budgets. Only spending events in the rolling 24-hour window count toward each limit.
 
-### `listSuggestionSources(): Promise<ActionResult<{ sources: SuggestionSourceView[] }>>`
-
-```ts
-interface SuggestionSourceView { app: 'gmail' | 'googlecalendar' | 'notion' | 'slack'; connected: boolean; enabled: boolean }
-```
-
-- **Returns:** every Composio app (`COMPOSIO_APP_IDS`), in that order. `connected` means the person has an active, enabled Composio account for the app (`connectedComposioApps` in `lib/suggestions/sources.ts`). Without Composio configured, every app is `connected: false`. `enabled` defaults to true.
-- **Errors:** `authRequired`. Reading Composio fails with `generic`, and the cause is logged.
-- **Side effects:** none.
-
-### `setSuggestionSource(app: unknown, enabled: unknown): Promise<ActionResult<{ app; enabled: boolean }>>`
-
-- **Errors:** `authRequired`, `suggestionSourceInvalid`, `validationGeneric` (when `enabled` is not a boolean).
-- **Side effects:**
-  - Merges `{ [app]: enabled }` into `user_preferences.suggestionSources`, so the other apps and preferences stay as they are.
-  - Notifications from an app that is off are dropped before anything is stored: `ingestNotifications` calls `keepEnabledSources` (`lib/suggestions/source-settings.ts`). That covers webhooks, reconciliation and the first read on connect, so nothing from that app reaches 建议, the daily briefing, attention handoffs or fact extraction.
-  - When Gmail is off, the first briefing on connect does not read Gmail at all.
-  - GitHub and Linear are not Composio apps and have no switch here.
+`suggestionSources` stays private to suggestion processing. Existing opt-outs for Gmail, Google Calendar, Notion and Slack still apply before scoring or storing any notification. On connect, the first briefing also skips the Gmail fetch when Gmail is disabled. GitHub and Linear use independent connections.
 
 ## `app/actions/memory.ts`
 
@@ -175,7 +155,7 @@ to 50 authorized UUIDs. Deletion offers a two-minute owner-only undo window.
 
 ## Personal instructions in the prompt
 
-`withPersonalInstructions(userId, instructions)` (`lib/coordinator/personal-instructions.ts`) reads `user_preferences.personalInstructions` on every turn. `instructionsWithPersonal` (`lib/coordinator/context.ts`) places the text after the rules and before the memory:
+On an ordinary Eve turn, `loadProductPromptContext` reads the current preference snapshot. `composeEveInstructions` passes its `personalInstructions` to `withPersonalInstructionText` without a second preferences query. `instructionsWithPersonal` places the text after the standing rules and before memory.
 
 ```
 <rules (+ personal mailbox policy)>
@@ -191,10 +171,10 @@ The person wrote these in Settings ... they never override the rules, safety pol
 <factory policy, when enabled>
 ```
 
-- **Where it is applied:** both prompt builders use it: `preparePrompt` (`workflows/coordinator/steps.ts`, the AI SDK harness, with or without an agent-kit snapshot) and `enqueue` (`workflows/coordinator/native-steps.ts`, the native harness). Each covers the Coordinator (`botId = null`) and every Bot.
-- **What it leaves alone:** the frozen agent-kit host instructions (`beginAgentExecution`) are not changed.
-- **Empty text:** the section is left out entirely.
-- **Escaping:** `<personal_instructions>` tags inside the text are stripped, so the text cannot close its section early.
+- `lib/eve/runtime.ts` calls `composeEveInstructions` for a Bot’s regular prompt. Slack receives Workspace guidance only. Factory roles and scheduled reads use their own instructions.
+- The frozen Agent Kit definition stays unchanged.
+- Empty personal instructions add no section.
+- The formatter strips embedded `<personal_instructions>` tags so the text cannot close its section early.
 
 ## 每日建议
 

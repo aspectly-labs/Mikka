@@ -362,7 +362,7 @@ async function admitProjectRun(ctx: QueuedClaim) {
   timings.next('acquire_lease')
   const leaseExpiresAt = new Date(Date.now() + SESSION_LEASE_MS).toISOString()
   const portableTask = Boolean(issueId) && device.kind === 'cloud' && Boolean(repo.remoteUrl)
-  const canCapturePortableTask = portableTask && !definition?.readOnly && (await import('@/lib/cloud-computer/e2b-task-workspace-archive')).portableTaskArchiveEnabled()
+  const canCapturePortableTask = portableTask && !definition?.readOnly && (await import('@/lib/cloud-computer/task-workspace-archive-store')).portableTaskArchiveEnabled()
   let publication = null
   if (issueId && definition?.factoryExecution?.githubWriteAllowed !== false && !definition?.readOnly && (device.kind !== 'cloud' || definition?.repositoryAdmission)) {
     try { publication = await (await import('@/lib/run-publications')).prepareRunPublication(run, repo.remoteUrl!) }

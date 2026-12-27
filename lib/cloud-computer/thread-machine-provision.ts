@@ -28,7 +28,7 @@ import { workerCommand, logRuntimeRefreshFailure } from './thread-worker-logs'
 import { fencedPublication, quoteShell, REGISTRATION_WAITING } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import { hostedSnapshot } from './sponsored-task'
-import { portableTaskArchiveEnabled } from './e2b-task-workspace-archive'
+import { portableTaskArchiveEnabled } from './task-workspace-archive-store'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 import type { Actor } from './subagents'
@@ -183,7 +183,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
     || await e2bCanReplaceOperation(client, actor.userId, machine.operationId)))) {
     const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
-    const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
+    const newThread = (run.threadRelation === 'fork' || run.threadRelation === 'side') && !run.retryOf && !run.continuesRunId
     let adopted
     if (standaloneSource) {
       if (!kind || newThread) throw new RetainedTaskMachineUnavailable()
@@ -321,7 +321,7 @@ async function ensureThreadMachineInternal(
       if (reserved.early) return reserved.early
       const acquired = await acquireAndRecordSandbox(st, run, reserved.machine, reserved.repositoryTask, reserved.priorSource, reserved.requiresPortableSource, reserved.freshTemplate)
       if (acquired.early) return acquired.early
-      const { sandbox, machine, anonymousFreshMachine } = acquired
+      const { sandbox, machine, freshOfficialMachine } = acquired
       st.refreshPhase = timings.next('runtime_configuration')
       const origin = validateHttpsWorkerOrigin(readEnv('MIKKA_CLOUD_WORKER_URL'))
       if (!origin) throw new Error('Worker unavailable')
@@ -331,7 +331,7 @@ async function ensureThreadMachineInternal(
       const publish = st.standalone ? fencedPublication(command, reserved.epoch) : command
       let phaseOutput = ''
       Object.assign(st, {
-        run, machine, sandbox, anonymousFreshMachine, expectedSha, officialKind: threadMachineTemplateKind(machine),
+        run, machine, sandbox, expectedSha, officialKind: threadMachineTemplateKind(machine),
         origin, handoff, directory, publish, registrationWaiting: false,
         onRegistrationOutput: (chunk: string) => {
           phaseOutput = (phaseOutput + chunk).slice(-1024)
@@ -343,7 +343,7 @@ async function ensureThreadMachineInternal(
       })
       st.refreshPhase = timings.next('read_worker')
       const [sourceSha] = await Promise.all([
-        (reserved.repositoryTask && anonymousFreshMachine && !refreshRuntime && !st.retainedSandboxId && !st.exactQuestionMachine &&
+        (reserved.repositoryTask && freshOfficialMachine && !refreshRuntime && !st.retainedSandboxId && !st.exactQuestionMachine &&
           expectedSha && /^[a-f0-9]{40}$/.test(expectedSha) && typeof sandbox.commands.streamInput === 'function'
           ? openWorkerBootstrapBroker(sandbox, {
             runId, leaseId: st.leaseId, workerSha: expectedSha, handoff, directory,

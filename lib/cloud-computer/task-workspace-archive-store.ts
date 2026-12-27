@@ -1,13 +1,14 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import type { Masker } from '../secrets/mask'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { z } from 'zod'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
-import { deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
+import { artifactStorage, deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '@mikka/protocol/task-workspace-storage'
 
@@ -22,6 +23,8 @@ const fenceSchema = z.object({ runId: uuid, epoch: z.number().int().positive().m
 export type TaskWorkspaceArchiveScope = z.infer<typeof scopeSchema>
 type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
 type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
+
+export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
 
 function parseArchiveScope(scope: TaskWorkspaceArchiveScope) {
   const { ownerId, workspaceId, issueId, repositoryKey } = scopeSchema.parse(scope)
@@ -45,7 +48,9 @@ function objectKey(scope: string, id: string) {
 const preparedArchive = Symbol('preparedTaskWorkspaceArchive')
 type PreparedTaskWorkspaceArchive = Readonly<{ [preparedArchive]: string; manifest: Readonly<TaskWorkspaceArchiveManifest> }>
 
-function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: TaskWorkspaceArchiveManifest) {
+type ByteReceipt = Pick<TaskWorkspaceArchiveManifest, 'size' | 'sha256'>
+
+function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: ByteReceipt, signal?: AbortSignal) {
   const hash = createHash('sha256')
   let offset = 0
   return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array<ArrayBuffer>>({
@@ -59,7 +64,22 @@ function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: TaskWorks
     flush() {
       if (offset !== manifest.size || hash.digest('hex') !== manifest.sha256) throw new Error('Task workspace archive integrity mismatch')
     },
-  }))
+  }), { signal })
+}
+
+/** Providers seal and dispose their file. Only reopen it for upload after a full, clean pass. */
+export async function openVerifiedWorkspaceArchive<T extends ReadableStream<Uint8Array>>(
+  readSealed: () => Promise<T>, receipt: ByteReceipt, mask: Masker,
+) {
+  const { verifyTaskArchive } = await import('@mikka/protocol/node-task-workspace-archive')
+  const check = new AbortController()
+  try {
+    await verifyTaskArchive(verifiedArchive(await readSealed(), receipt, check.signal), mask)
+  } finally {
+    // A rejected member may leave a remote read waiting for more bytes.
+    check.abort()
+  }
+  return readSealed()
 }
 
 async function verifyStoredArchive(key: string, manifest: TaskWorkspaceArchiveManifest, signal: AbortSignal) {
@@ -207,29 +227,28 @@ async function publishThreadArchive(client: PoolClient, hash: string, input: {
 /** Delete at most one expired unreachable object per call. Old IDs stay retired. */
 export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
   return withPoolTransaction(pool, async client => {
-    const { rows: [object] } = await client.query<{ scopeHash: string; id: string }>(`
-      SELECT o."scopeHash", o.id FROM task_workspace_archive_objects o
+    const { rows: [object] } = await client.query<{ scopeHash: string; id: string; headThreadId: string | null }>(`
+      SELECT o."scopeHash", o.id, o."headThreadId" FROM task_workspace_archive_objects o
       WHERE o."deletedAt" IS NULL AND (o."expiresAt" <= now() OR o."headRunId" IS NOT NULL)
-        AND NOT (o."headIssueId" IS NOT NULL AND EXISTS (
-          SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL))
+        AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.id=o."headThreadId" AND t.owner_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM task_workspace_archives a WHERE a."scopeHash"=o."scopeHash" AND a."archiveId"=o.id)
       ORDER BY o."expiresAt", o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED`)
-    let deleted = false
-    if (object) {
-      const parts = [object.scopeHash, object.id]
-      // Recheck after acquiring the reservation lock. Publishers also hold it.
-      const { rowCount: reachable } = await client.query(`SELECT 1 FROM task_workspace_archives
-        WHERE "scopeHash"=$1 AND "archiveId"=$2
-        UNION ALL SELECT 1 FROM task_workspace_archive_objects o
-        JOIN threads t ON t.id=o."headThreadId" AND t.owner_id IS NOT NULL
-        WHERE o."scopeHash"=$1 AND o.id=$2 AND o."headIssueId" IS NOT NULL`, parts)
-      if (!reachable) {
-        await deleteArtifactObject(objectKey(object.scopeHash, object.id), signal, 'task-workspaces')
-        await client.query(`UPDATE task_workspace_archive_objects SET "deletedAt"=now() WHERE "scopeHash"=$1 AND id=$2`, parts)
-        deleted = true
-      }
+    if (!object) return false
+
+    // A Thread can outlive its Task. Lock unowned custody through deletion,
+    // skipping transfers and the reverse lock order of ON DELETE SET NULL.
+    if (object.headThreadId) {
+      const unowned = await client.query('SELECT 1 FROM threads WHERE id=$1 AND owner_id IS NULL FOR SHARE SKIP LOCKED', [object.headThreadId])
+      if (!unowned.rowCount) return false
     }
-    return deleted
+    // Legacy publishers also hold the reservation. Read their committed pointer after locking.
+    const parts = [object.scopeHash, object.id]
+    const legacy = await client.query('SELECT 1 FROM task_workspace_archives WHERE "scopeHash"=$1 AND "archiveId"=$2', parts)
+    if (legacy.rowCount) return false
+
+    await deleteArtifactObject(objectKey(object.scopeHash, object.id), signal, 'task-workspaces')
+    await client.query(`UPDATE task_workspace_archive_objects SET "deletedAt"=now() WHERE "scopeHash"=$1 AND id=$2`, parts)
+    return true
   })
 }
 

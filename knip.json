@@ -24,21 +24,36 @@
   "workspaces": {
     ".": {
       "entry": [
+        "apps/api/nitro.config.ts!",
+        "apps/api/runtime/{entry,dev-entry,docker-entry,tracing-start}.ts!",
+        "apps/api/plugins/{builtin-services,eve-service,node-request-authority,security-headers,workflow-world}.ts!",
+        "apps/api/routes/{browser-rpc,builtin-gateway,oauth-consent}.ts!",
+        "lib/server-only.ts!",
+        "lib/server-runtime/react.ts!",
         "app/**/route.{ts,tsx,js,mjs}!",
         "app/**/page.{ts,tsx}!",
         "app/**/layout.{ts,tsx}!",
         "app/actions/**/*.{ts,mts}!",
         "app/actions/**/*.test.*",
-        "scripts/**/*.{ts,mts,js,mjs,cjs}",
+        "scripts/*.{ts,mts,js,mjs,cjs}",
+        "scripts/!(cli)/**/*.{ts,mts,js,mjs,cjs}",
+        "scripts/cli/plan-grant.mjs!",
         "tests/**/*.{ts,mts,js,mjs}",
         "cloudflare/**/*.{ts,mts,js,mjs}!",
+        "workflows/**/workflow.ts!",
         "lib/live/events.ts!",
         "lib/public-env.mjs!",
         "cloudflare/**/*.test.*",
         "*.config.{ts,mts,js,mjs,cjs}"
       ],
       "project": [
+        "apps/api/{plugins,routes,runtime,src}/**/*.{ts,mjs}!",
+        "!apps/api/**/*.test.*",
+        "apps/api/**/*.test.*",
         "app/**/*.{ts,tsx,js,mjs}!",
+        "workflows/**/*.{ts,mjs}!",
+        "!workflows/**/*.test.*",
+        "workflows/**/*.test.*",
         "lib/**/*.{ts,tsx,js,mjs}!",
         "!app/**/*.test.*",
         "!app/**/*.spec.*",
@@ -46,7 +61,9 @@
         "!lib/**/*.spec.*",
         "app/**/*.test.*",
         "lib/**/*.test.*",
-        "scripts/**/*.{ts,mts,js,mjs}",
+        "scripts/*.{ts,mts,js,mjs}",
+        "scripts/!(cli)/**/*.{ts,mts,js,mjs}",
+        "scripts/cli/**/*.{ts,mts,js,mjs}!",
         "tests/**/*.{ts,mts,js,mjs}"
       ],
       "ignoreDependencies": [
@@ -61,7 +78,8 @@
         "bin/**/*.{ts,mjs}!",
         "scripts/**/*.{ts,mjs}",
         "test/**/*.{ts,mts,js,mjs}",
-        "acceptance/**/*.{ts,mts,js,mjs}"
+        "src/agents/mikka-mcp.mjs!",
+        "src/agents/mcp-stdio-launcher.mjs!"
       ],
       "project": [
         "src/**/*.{ts,tsx,js,mjs}!",
@@ -79,6 +97,7 @@
         "src/headless.{ts,tsx}!",
         "src/web/runtime.ts!",
         "src/main/index.{ts,mjs}!",
+        "src/preload/index.ts!",
         "runtime/**/*.{ts,mjs}!",
         "agent/**/*.{ts,mjs}!",
         "scripts/**/*.{ts,mjs}",
