@@ -5,8 +5,8 @@
 // onto start -> events -> send / cancel, plus `resume(sessionId)`. A
 // follow-up run starts by continuing the earlier run's conversation
 // (`StartOptions.continueSession`), so a run never ends the chat.
-import type { RunCredential } from "../agents/run-credential"
-import type { RunApps } from '../agents/run-apps'
+import type { ModelAccess } from "../agents/run-credential"
+import type { RunMcpOptions } from '../agents/run-apps'
 import type {
   HandoffReport,
   Harness,
@@ -69,12 +69,9 @@ interface AgentCapabilities {
   supportsResume: boolean
 }
 
-export interface SessionOptions {
+export interface SessionOptions extends ModelAccess, RunMcpOptions {
   /** Parent run context for asynchronous SDK callbacks after adapter startup. */
   traceContext?: import('@mikka/protocol/trace-context').RunTraceContext
-  /** API key or custom provider for this run (agents/run-credential.ts), never written to disk. */
-  credential?: RunCredential
-  /** Trusted server-issued delivery binding, never model-selected. */
   /** The run owner's own GitHub credential for git and gh; `branch` is the task branch a delivering run pushes. */
   github?: { endpoint: string; repository: string; branch?: string; subscribePr?: boolean; draft?: boolean; runToken?: string; issueId: string | null; token?: string; expiresAt?: string | null }
   /** Host-prepared native gh config; credentials renew in the background. */
@@ -83,10 +80,6 @@ export interface SessionOptions {
   machineEnvironment?: true
   /** Add a refreshed credential to the existing in-memory output masker before use. */
   onCredential?(name: string, value: string): void
-  /** Trusted server-issued app entries (one MCP server each), never model-selected. */
-  apps?: RunApps
-  /** Trusted claimed run MCP; independent of optional app connections. */
-  mcp?: import('../agents/run-apps').RunMcp
   /** Acceptance-only host receiver, passed only to the Mikka MCP child. */
   mcpHttpObservationUrl?: string
   /** Fixed container paths supplied by the hosted runner, never by the assignment. */
@@ -117,10 +110,8 @@ export interface SessionOptions {
   /** Supervisor-created loopback SDK endpoints; no raw protected values. */
   taskSecretEnv?: Record<string, string>
   log: Logger
-  /** Domains the repo lets this run reach, on top of the harness's own. */
+  /** Repository domains bound to Claude's prepared options. */
   networkAllow?: readonly string[]
-  /** Validated cache git directories for this run, supplied by the daemon. */
-  gitWritePaths?: readonly string[]
   /**
    * The workspace's agent policy from the assignment (ADR 0028): domains,
    * the CLI's own permission rules where it has them, the agent's rules.
@@ -162,8 +153,6 @@ export function sessionRunContext(options: SessionOptions) {
   return {
     kind: options.kind,
     worktree: options.cwd,
-    gitWritePaths: options.gitWritePaths,
-    networkAllow: options.networkAllow,
     policy: options.policy,
     policyHash: options.policyHash,
     skills: options.skills,

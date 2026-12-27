@@ -530,6 +530,30 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(receipt.reasons.map((item: { choice: { model: string } }) => item.choice.model), ['fixture-claude-x'])
   })
 
+  for (const relation of ['fork', 'side'] as const) await t.test(`provider recovery stays in the ${relation} and leaves the primary Task unchanged`, async () => {
+    const { spawnThread } = await import('../lib/thread-lifecycle')
+    const { latestTaskRun } = await import('../lib/thread-dispatch')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const { p } = await twoModels(`provider-${relation}`, true)
+    const primary = await running(p)
+    const branch = await spawnThread({ id: p.id, [tokenWorkspace]: p.workspaceId }, primary, { relation })
+    assert.ok(branch)
+    const source = await row(branch.id)
+    assert.ok(source.thread_id)
+    assert.notEqual(source.thread_id, (await row(primary)).thread_id)
+    assert.equal(source.parentRunId, primary)
+    assert.equal(source.threadRelation, relation)
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [branch.id])
+    await end(p, branch.id, balance)
+    const retries = await children(branch.id)
+    assert.equal(retries.length, 1)
+    const [retry] = retries
+    assert.equal(retry.thread_id, source.thread_id)
+    assert.equal(retry.parentRunId, null)
+    assert.equal((await latestTaskRun(pool, p.id, source.issueId))?.id, primary)
+    assert.equal(retry.threadRelation, relation)
+  })
+
   for (const status of [404, 429, 502]) await t.test(`terminal HTTP ${status} advances after native short retries, and the same harness resumes its session`, async () => {
     const { p, second } = await twoModels(`provider-transient-${status}`, true)
     const runId = await running(p)
@@ -569,13 +593,44 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(await children(runId), [])
   })
 
+  await t.test('a new Pro route on fallback retains only the settings admitted for that exact model', async () => {
+    const { setChatModelSettings } = await import('../lib/bot-model-menu')
+    const { resolveModelCapabilities } = await import('../lib/model-capabilities')
+    const p = await person('provider-pro')
+    const model = 'gpt-6.2-astra'
+    const key = await addKey(p.id, 'openai', [model])
+    const { connectionId } = await seedAllowedModel(pool, p.id, { workspaceId: p.workspaceId, deviceIds: [p.deviceId] })
+    await preferences(p, [
+      { harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'subscription', connectionId } },
+      entry('codex', model, key.id),
+    ])
+    await keys.setBotApiKeyChoice(pool, scope(p), p.botId, key.id, model)
+    const modes = { pro: true, fast: false, ultrafast: false, daybreak: false as const }
+    await setChatModelSettings(pool, scope(p), p.botId, { modes }, resolveModelCapabilities({ modelId: model, pro: true }))
+    const runId = await running(p, 'codex')
+    const before = (await row(runId)).agentDefinition.modelDispatch
+    assert.equal(before.entry.source.kind, 'subscription')
+    assert.equal(before.pro, undefined)
+    await end(p, runId, balance)
+    const [continuation] = await children(runId)
+    const after = continuation.agentDefinition.modelDispatch
+    assert.equal(after.entry.source.keyId, key.id)
+    assert.equal(after.pro, true)
+    assert.equal(after.effort, undefined)
+    assert.equal(after.serviceTier, undefined)
+    assert.ok(providerContinuationMatches(await row(runId), continuation))
+  })
+
   await t.test('an explicit model pick never switches automatically', async () => {
-    const { p, first } = await twoModels('provider-picked')
+    const { p, first, entries } = await twoModels('provider-picked', true)
+    await preferences(p, entries.toReversed())
     const runId = await running(p, 'claude_code', { asked: 'fixture-claude-a' })
     assert.equal((await row(runId)).agentDefinition.modelDispatch.mode, 'picked')
     await end(p, runId, balance)
     const original = await row(runId)
     assert.equal(original.report.modelFallback.state, 'picked')
+    assert.deepEqual(original.report.modelFallback.attempted, [encodeURIComponent(entryKey(original.agentDefinition.modelDispatch.entry))],
+      'an explicit pick cannot mark earlier preferences as attempted')
     assert.equal(original.agentDefinition.apiKey.keyId, first.id)
     assert.equal((await children(runId)).length, 0)
     assert.ok(original.report.modelFallback.card.options.some((option: { action: string }) => option.action === 'modelSettings'))

@@ -5,9 +5,8 @@ import { createHash } from 'node:crypto'
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createLocalSubscriptionRunner } from '@mikka/daemon/subscription-local-runner'
+import { createLocalAdapters } from '@mikka/daemon/local-adapters'
 import { ToolApprovalGate } from '@mikka/daemon/tool-approval'
-import { NoSandbox } from '@mikka/daemon/sandbox'
 import { createLogger } from '@mikka/daemon/log'
 import { buildChildEnv } from '@mikka/daemon/env'
 
@@ -26,10 +25,10 @@ chmodSync(binary, 0o700)
 const token = 'mkg_' + 'a'.repeat(43)
 const baseUrl = 'https://mikka.test/api/model-gateway/anthropic'
 const stateDir = join(root, 'state')
-const runner = createLocalSubscriptionRunner({ stateDir,
-  claude: { stateDir, sandbox: new NoSandbox(), binary }, codex: { stateDir, sandbox: new NoSandbox() },
+const { startSubscription } = createLocalAdapters({
+  stateDir, store: { root: join(root, 'harness') }, binaries: { claude_code: binary },
 })
-const session = await runner.start({
+const session = await startSubscription({
   runId: input.runId, deviceId: input.deviceId, harness: 'claude_code', model: input.model,
   subscriptionBinding: input.binding,
   subscriptionContext: { route: 'claude_code_cli', modelId: input.subscription.modelId, revision: 1, accountId: 'fixture-account', expiresAt: new Date(Date.now() + 3_600_000).toISOString() },

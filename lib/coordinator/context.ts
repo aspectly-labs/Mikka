@@ -1,5 +1,5 @@
 import { modelMessage, summaryMessage, type SwitchNotice, type SourcedMessage, type SummaryTrust } from './message-safety'
-import { pruneMessages, type ModelMessage } from 'ai'
+import { pruneMessages, type ModelMessage, type ToolResultPart } from 'ai'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
 import { splitQuote, type ArtifactQuote } from '@/lib/artifacts/quote'
@@ -7,8 +7,8 @@ import { splitBrowserNotes, type BrowserNote } from '@/lib/browser/note'
 import { splitSuggestion, type SuggestionCard } from '@/lib/suggestions/card'
 import { chatFailure, type ChatFailure } from '@/lib/chat-failure'
 import { eventLine, type EventLine } from './event-line'
-import { projectedToolResult, TOOL_PREVIEW_CHARS, toolCallMetadata, toolResultMetadata, type ProjectedToolMetadata } from './tool-metadata'
-import { quotePreview, toolQuote } from './tool-quote'
+import { projectedToolResult, toolCallMetadata, type ProjectedToolMetadata } from './tool-metadata'
+import { quotePreview } from './tool-quote'
 import { invalidToolParts } from './invalid-tool-call'
 import { scheduleChatResultSchema } from '@/lib/schedules/chat-result'
 import { messageDisplay, type MessageDisplay } from './message-display'
@@ -16,7 +16,7 @@ import { appendInstructionSection } from './prompt-parts'
 
 export { eventPrompt } from './event-prompt'
 export { QUOTE_KEYS, QUOTE_PREVIEW_CHARS, QUOTE_SPACE } from './tool-quote'
-export { cachedContextLines, instructionsWithMemory, promptWithCachedContext } from './prompt-parts'
+export { cachedContextLines, promptWithCachedContext } from './prompt-parts'
 
 // What the Coordinator's model sees. Everything here depends only on the
 // stored conversation, never on time or on how long the person was away, so
@@ -84,7 +84,7 @@ export function promptMessages(summary: string | null, messages: readonly Stored
 export const HIDDEN_TOOLS = new Set(['record_attention', 'list_agents'])
 
 /** Longest the memory may grow; past this the Coordinator must forget something first. */
-export const MEMORY_MAX_CHARS = 8000
+const MEMORY_MAX_CHARS = 8000
 
 /** Adds one note as a Markdown list line, or null when it would not fit. */
 export function rememberNote(memory: string, note: string): string | null {
@@ -120,40 +120,8 @@ export interface ChatTool { call: string; name: string; state: 'running' | 'done
 /** `reasoningAt`: the stored rows whose reasoning is readable text, fetched only when the person opens it (chat-projection.ts keeps its length). */
 interface ChatActivity { tools: ChatTool[]; thought: boolean; reasoningAt?: number[] }
 
-function withPreview<K extends 'input' | 'output'>(key: K, text: string | undefined): Partial<Record<K, string>> {
-  return text ? { [key]: text } as Record<K, string> : {}
-}
-
-function withQuote(quote: string | undefined): { quote?: string } {
-  return quote ? { quote } : {}
-}
-
-/** A tool input or output as the chat's short preview: the compact projection's, or the start of the full value. */
-function toolPreview(compact: unknown, value: unknown): string | undefined {
-  if (typeof compact === 'string') return compact || undefined
-  if (value === undefined || value === null) return undefined
-  return (typeof value === 'string' ? value : jsonbText(value)).slice(0, TOOL_PREVIEW_CHARS) || undefined
-}
-
-const utf8 = new TextEncoder()
-/** jsonb's key order: shorter keys first (in UTF-8 bytes), then bytewise. */
-function jsonbKeyOrder(a: string, b: string): number {
-  const left = utf8.encode(a), right = utf8.encode(b)
-  if (left.length !== right.length) return left.length - right.length
-  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return left[i] - right[i]
-  return 0
-}
-
-/**
- * A value as Postgres prints jsonb (`{"a": 1, "b": [1, 2]}`, keys in jsonb's order), so a preview built from the
- * full message or the live stream reads the same as the compact projection's `left(p->>'input', 200)`, cut at the
- * same character.
- */
-export function jsonbText(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? ''
-  if (Array.isArray(value)) return `[${value.map(item => item === undefined ? 'null' : jsonbText(item)).join(', ')}]`
-  return `{${Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => jsonbKeyOrder(a, b))
-    .map(([key, item]) => `${JSON.stringify(key)}: ${jsonbText(item)}`).join(', ')}}`
+function withPreview<K extends 'input' | 'output' | 'quote'>(key: K, text: unknown): Partial<Record<K, string>> {
+  return typeof text === 'string' && text ? { [key]: text } as Record<K, string> : {}
 }
 
 export interface ChatItem {
@@ -200,12 +168,10 @@ export interface ChatItem {
 }
 
 /** The run id a successful local or Bot-computer dispatch carries. */
-function dispatchedRun(part: { type: string; toolName?: string; output?: unknown }): string | null {
-  if (part.type !== 'tool-result' || (part.toolName !== 'dispatch_run' && part.toolName !== 'dispatch_bot_computer')) return null
-  const output = part.output as { type?: string; value?: unknown } | undefined
+function dispatchedRun({ toolName, output }: ToolResultPart): string | null {
+  if (toolName !== 'dispatch_run' && toolName !== 'dispatch_bot_computer') return null
   const value = output?.type === 'json' ? output.value : null
-  const runId = value && typeof value === 'object' ? (value as { runId?: unknown }).runId : null
-  return typeof runId === 'string' ? runId : null
+  return value && typeof value === 'object' && 'runId' in value && typeof value.runId === 'string' ? value.runId : null
 }
 
 const ARTIFACT_CITATION = /\[\[artifact:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\]/gi
@@ -306,10 +272,13 @@ function appendAssistantMessageItem(
   }
   const parts = typeof message.content === 'string' ? [{ type: 'text' as const, text: message.content }] : message.content
   const cited = takeArtifacts(parts.flatMap(part => part.type === 'text' && part.text.trim() && part.text.trim() !== QUIET_REPLY ? [part.text.trim()] : []).join('\n\n'))
-  const tools = parts.flatMap(part => part.type === 'tool-call' && !HIDDEN_TOOLS.has(part.toolName) && !state.invalidParts.has(part) ? [part.toolName] : [])
-  const steps = parts.flatMap((part): ChatTool[] => part.type === 'tool-call' && !HIDDEN_TOOLS.has(part.toolName) && !state.invalidParts.has(part)
-    ? [{ call: part.toolCallId, name: part.toolName, state: 'running', ...toolCallMetadata(part.toolName, part.input, part as ProjectedToolMetadata), ...withPreview('input', toolPreview((part as { inputPreview?: unknown }).inputPreview, part.input)),
-      ...withQuote(part.input === undefined ? quotePreview((part as { quotePreview?: unknown }).quotePreview) : toolQuote(part.input)) }] : [])
+  const steps = parts.flatMap((part): ChatTool[] => {
+    if (part.type !== 'tool-call' || HIDDEN_TOOLS.has(part.toolName) || state.invalidParts.has(part)) return []
+    const compact = part as ProjectedToolMetadata
+    return [{ call: part.toolCallId, name: part.toolName, state: 'running', ...toolCallMetadata(part.toolName, compact),
+      ...withPreview('input', compact.inputPreview), ...withPreview('quote', quotePreview(compact.quotePreview)) }]
+  })
+  const tools = steps.map(step => step.name)
   // Any reasoning means it thought; only readable text (not encrypted or empty) can be opened.
   const thought = parts.some(part => part.type === 'reasoning')
   const readable = parts.some(part => part.type === 'reasoning' && (Number((part as { chars?: unknown }).chars) > 0 || Boolean((part as { text?: unknown }).text?.toString().trim())))
@@ -350,22 +319,20 @@ function applyToolResults(state: ChatProjectionState, message: Extract<ModelMess
   const last = state.items.at(-1)
   if (last?.from !== 'coordinator') return
   for (const part of message.content) {
-    if (state.invalidParts.has(part)) continue
+    if (part.type !== 'tool-result' || state.invalidParts.has(part)) continue
     const runId = dispatchedRun(part)
     if (runId && !last.threads.includes(runId)) last.threads.push(runId)
-    const step = part.type === 'tool-result' ? last.activity?.tools.find(tool => tool.call === part.toolCallId) : undefined
-    if (step && part.type === 'tool-result') {
-      const compact = part as { status?: unknown; outputPreview?: unknown } & ProjectedToolMetadata
-      const output = part.output as { type?: string; value?: unknown } | undefined
-      Object.assign(step, compact.status === undefined ? toolResultMetadata(output?.value, output?.type?.startsWith('error')) : projectedToolResult(compact.status, compact))
-      Object.assign(step, withPreview('output', toolPreview(compact.outputPreview, compact.status === undefined ? output?.value : undefined)))
+    const step = last.activity?.tools.find(tool => tool.call === part.toolCallId)
+    if (step) {
+      const compact = part as ProjectedToolMetadata
+      Object.assign(step, projectedToolResult(compact), withPreview('output', compact.outputPreview))
     }
   }
 }
 
 /**
  * The conversation as the person sees it: their messages, Mikka's events, and
- * one entry per Coordinator reply, with the tools it called folded in. An
+ * one entry per Coordinator reply, with its compactChatMessage tool previews. An
  * artifact the Coordinator was told about shows as a card under its next
  * reply (or on its own when no reply came yet) instead of as an event line;
  * one the reply cites goes there too, once.

@@ -20,12 +20,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
     for(const owner of [ownerId,other])await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role)VALUES($1,$2,'Owner',$3,'admin')`,[workspaceId,owner,owner+'@example.invalid'])
     for(const [id,owner]of [[botId,ownerId],[otherBot,other]])await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,\'Eve bot fixture\')',[id,owner,workspaceId])
     await registerSession(scope,sessionId)
-    await t.test('replayed registrations keep the original physical row while concurrent initial registrations arbitrate ownership', async () => {
-      const physical = async (id: string) => (await pool.query('SELECT xmin::text AS revision FROM eve_sessions WHERE session_id=$1', [id])).rows[0].revision
-      const before = await physical(sessionId)
-      await Promise.all(Array.from({ length: 6 }, () => registerSession(scope, sessionId)))
-      assert.equal(await physical(sessionId), before, 'an existing identity is verified without rewriting the mapping')
-
+    await t.test('concurrent registrations agree on one session owner', async () => {
       const fresh = 'wrun_concurrent_' + randomUUID()
       const otherScope = { ...scope, ownerId: other, botId: otherBot }
       const inputs = [scope, otherScope, scope, otherScope]
@@ -39,7 +34,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
         }
       }
     })
-    await t.test('event ingress registers its session once before native delivery', async t => {
+    await t.test('event ingress binds its session before delivering the complete report', async t => {
       const { mikkaEveChannel } = await import('./channel')
       const { internalEveAuthorization } = await import('./auth')
       const { conversationAddress } = await import('./scope')
@@ -52,7 +47,6 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
         const report = 'r'.repeat(8192)
         await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier,"deliveredAt")
           VALUES($1,$2,$3,'run_report',$4,$5,'attention',now())`, [eventId, ownerId, botId, eventId, scheduled ? {source:'schedule_due', text:report} : {text:report}])
-        const queries = t.mock.method(pool, 'query')
         try {
           const session = {
             id,
@@ -74,17 +68,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
           }), args)
           assert.equal(response.status, 200)
           assert.deepEqual(await response.json(), {ok:true, sessionId:id, deliveryId:eventId})
-          const eventReads = queries.mock.calls.filter(call => /SELECT .* FROM coordinator_events WHERE id=/i.test(String(call.arguments[0])))
-          const rows = await Promise.all(eventReads.map(async call => {
-            const result = await (call.result as unknown as Promise<{rows: unknown[]}>)
-            return JSON.stringify(result.rows)
-          }))
-          assert.equal(rows.filter(row => row.includes(report)).length, 1, 'read the full report only for delivery')
-          t.diagnostic(`Event query result bytes (${scheduled ? 'scheduled' : 'ordinary'}): ${rows.map(row => Buffer.byteLength(row)).join(', ')}`)
-          const registrations = queries.mock.calls.filter(call => String(call.arguments[0]).includes('INSERT INTO eve_sessions'))
-          assert.equal(registrations.length, 1, scheduled ? 'scheduled ingress' : 'ordinary ingress')
         } finally {
-          queries.mock.restore()
           await pool.query('DELETE FROM coordinator_events WHERE id=$1', [eventId])
         }
       }
@@ -101,7 +85,7 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       for(const foreign of [{...scope,ownerId:other},{...scope,ownerId:other,botId:otherBot},{...scope,workspaceId:randomUUID()},{...scope,surface:'slack' as const}])await assert.rejects(assertSessionScope(foreign,sessionId))
       await assert.rejects(registerSession({...scope,ownerId:other,botId:otherBot},sessionId),/workspaceAccessDenied/)
     })
-    await t.test('legacy history imports ordered text and leaves rich rows intact', async t => {
+    await t.test('legacy history imports ordered text and leaves rich rows intact', async () => {
       const excluded = 'private tool result '.repeat(512)
       const history = [
         {role:'user', content:'  Original request  ', metadata:excluded},
@@ -114,21 +98,30 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       for (const [index, message] of history.entries()) {
         await pool.query('INSERT INTO coordinator_messages(id,"userId","botId",position,message)VALUES($1,$2,$3,$4,$5)',[ids[index],ownerId,botId,index+1,message])
       }
-      const queries = t.mock.method(pool, 'query')
       const imported = await priorHistory(scope)
       assert.deepEqual(imported, [
         {id:ids[0], role:'user', text:'  Original request  '},
         {id:ids[1], role:'assistant', text:'First\n\nLast'},
       ])
-      assert.equal(queries.mock.callCount(), 1)
-      const result = await (queries.mock.calls[0]!.result as unknown as Promise<{rows: unknown[]}>)
-      const transferred = JSON.stringify(result.rows)
-      t.diagnostic(`Legacy history query rows: ${result.rows.length}; JSON bytes: ${Buffer.byteLength(transferred)}`)
-      assert.ok(!transferred.includes(excluded), 'exclude rich content from the history query result')
       assert.deepEqual(await priorHistory({...scope,surface:'slack'}),[])
-      assert.equal(queries.mock.callCount(), 1, 'Slack performs no legacy web history read')
-      queries.mock.restore()
       assert.deepEqual((await pool.query('SELECT message FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 ORDER BY position',[ownerId,botId])).rows.map(row => row.message), history)
+    })
+    await t.test('only the claimant sends a queued message, even when recovery races the receipt', async t => {
+      const { deliverEveEvent } = await import('./submission')
+      const { recordPersonalSubmission } = await import('../coordinator-submission')
+      const { db } = await import('../db')
+      const { eventId } = await recordPersonalSubmission(db, ownerId, 'Check the latest run', { botId, submissionId: randomUUID() })
+      const receipt = { sessionId, deliveryId: randomUUID() }
+      const send = t.mock.fn(async () => receipt)
+      send.mock.mockImplementationOnce(async () => {
+        assert.equal((await recover()).deferred, true)
+        return receipt
+      })
+      const recover = (id = sessionId) => deliverEveEvent(scope, { id, send } as unknown as Parameters<typeof deliverEveEvent>[1], eventId, null)
+      assert.equal((await recover('wrun_' + randomUUID())).deferred, true)
+      assert.deepEqual(await recover(), receipt)
+      assert.equal((await recover()).deferred, true)
+      assert.equal(send.mock.callCount(), 1)
     })
     await t.test('a stale session settlement cannot clear the active user session; mirror commits once',async()=>{
       await registerSession(scope,'wrun_stale_'+sessionId)

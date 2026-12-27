@@ -69,7 +69,7 @@ stub('../issue-access.ts', { issueForUser: () => {} })
 stub('../issue-visibility.ts', { issueVisibility: () => {} })
 // MCP ingress must not read GitHub source or authenticate.
 stub('../github/user-access.ts', { GitHubAccessError, githubRepositoryReadCredential: () => assert.fail('message ingress must not read GitHub source') })
-stub('../task-identifier-server.ts', { taskIdentifiers: () => {}, issueView: () => assert.fail('message ingress must not project Task DTOs'), syncWorkspaceTaskPrefix: () => assert.fail('message ingress must not touch the workspace prefix'), taskIdentifierNamespaceInUse: () => assert.fail('message ingress must not touch the workspace prefix') })
+stub('../task-identifier-server.ts', { taskIdentifiers: () => {}, issueSummary: () => assert.fail('message ingress must not read tasks'), syncWorkspaceTaskPrefix: () => assert.fail('message ingress must not touch the workspace prefix'), taskIdentifierNamespaceInUse: () => assert.fail('message ingress must not touch the workspace prefix') })
 stub('../artifacts/store.ts', { artifactSummaries: () => {} })
 stub('./wake.ts', { coordinatorEnabled: () => false })
 stub('./coordinator-bot.ts', {

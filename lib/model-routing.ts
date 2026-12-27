@@ -31,7 +31,7 @@ interface FrozenRoutingFields {
 interface ModelRoutingSnapshotV1 extends FrozenRoutingFields { version: 1; difficulty: ModelRoutingDifficulty | 'unknown' }
 /** Frozen with the run. `required` is the judged model tier; an unavailable
  * or uncertain Decision records 'unknown', never an invented tier. */
-export interface ModelRoutingSnapshot extends FrozenRoutingFields { version: 2; required: ModelRoutingTier | 'unknown' }
+interface ModelRoutingSnapshot extends FrozenRoutingFields { version: 2; required: ModelRoutingTier | 'unknown' }
 export type FrozenModelRoutingSnapshot = ModelRoutingSnapshotV1 | ModelRoutingSnapshot
 
 /** Update exact IDs in `lib/model-catalog-metadata.ts` when models change. Unlisted models stay standard. */

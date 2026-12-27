@@ -20,11 +20,11 @@ const as = (id: string | null) => { sessionUser = id ? { id, name: id, email: `$
 type Modules = Awaited<ReturnType<typeof load>>
 let m: Modules
 async function load() {
-  const [preferences, memory, db, schema, drizzle, suggestionsStore, timeZone, personal] = await Promise.all([
+  const [preferences, memory, db, schema, drizzle, suggestionsStore, timeZone] = await Promise.all([
     import('@/app/actions/preferences'), import('@/app/actions/memory'), import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm'),
-    import('@/lib/suggestions/store'), import('@/lib/suggestions/time-zone'), import('@/lib/coordinator/personal-instructions'),
+    import('@/lib/suggestions/store'), import('@/lib/suggestions/time-zone'),
   ])
-  return { preferences, memory, db: db.db, pool: db.pool, schema, drizzle, suggestionsStore, timeZone, personal }
+  return { preferences, memory, db: db.db, pool: db.pool, schema, drizzle, suggestionsStore, timeZone }
 }
 
 before(async () => {
@@ -238,18 +238,6 @@ dbTest('preferences: send key, personal instructions and daily suggestions save 
   assert.equal((await preferences.getPreferences()).sendKey, 'modEnter', 'other settings are kept')
 })
 
-dbTest('personal instructions reach the next prompt for the Coordinator and Bots, and leave it when cleared', async () => {
-  as(people.alex)
-  const { preferences, personal } = m
-  await preferences.updatePreferences({ personalInstructions: 'Always answer in haiku.' })
-  const prompt = await personal.withPersonalInstructions(people.alex, 'BASE RULES')
-  assert.ok(prompt.startsWith('BASE RULES\n\n## The person\'s own instructions'))
-  assert.match(prompt, /<personal_instructions>\nAlways answer in haiku\.\n<\/personal_instructions>/)
-  assert.equal(await personal.withPersonalInstructions(people.dana, 'BASE RULES'), 'BASE RULES', 'another person\'s instructions stay theirs')
-  await preferences.updatePreferences({ personalInstructions: '' })
-  assert.equal(await personal.withPersonalInstructions(people.alex, 'BASE RULES'), 'BASE RULES')
-})
-
 dbTest('the first and later Bot carry the person\'s saved instructions after their own rules and drop them once cleared', async () => {
   as(people.alex)
   const { preferences } = m
@@ -266,6 +254,10 @@ dbTest('the first and later Bot carry the person\'s saved instructions after the
     assert.match(instructions, /<personal_instructions>\nSign every reply with 🐧\.\n<\/personal_instructions>/)
     assert.ok(instructions.indexOf('<personal_instructions>') > rules)
   }
+  as(people.dana)
+  const other = await composeEveInstructions(people.dana, later.id)
+  assert.doesNotMatch(other, /<personal_instructions>|Sign every reply|You are Harbor/, "another person's instructions stay theirs")
+  as(people.alex)
   await preferences.updatePreferences({ personalInstructions: '' })
   for (const [bot] of namedBots) assert.doesNotMatch(await composeEveInstructions(people.alex, bot), /personal_instructions|Sign every reply/)
 })

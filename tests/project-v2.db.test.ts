@@ -288,11 +288,9 @@ test('Project v2: split database migration, canonical relationships and live ten
     })
 
     await t.test('Project viewers share the stored people and receive their own current write permission', async () => {
-      const { changeResourceAccess } = await import('../lib/resource-access/store')
-      const reference = { kind: 'project' as const, id: createdId, workspaceId: alpha }
-      const policy = async () => (await application.query('select revision from resource_access_policies where kind=$1 and id=$2', ['project', createdId])).rows[0]
-      await changeResourceAccess(member, reference, { expectedRevision: (await policy()).revision, visibility: 'private', confirmExpansion: true,
-        grants: [{ subjectId: owner, capabilities: ['canReadContent'], expiresAt: null }] })
+      await application.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='project' AND id=$1`, [createdId])
+      await application.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+        VALUES ('project',$1,'account',$2,'{canReadContent}')`, [createdId, owner])
       try {
         for (const [viewer, canEdit] of [[owner, false], [member, true]] as const) {
           const [view] = await accessibleProjects(viewer, projectDb, alpha, createdId)
@@ -304,7 +302,9 @@ test('Project v2: split database migration, canonical relationships and live ten
         assert.ok('error' in refused)
         assert.deepEqual((await accessibleProjects(member, projectDb, alpha, createdId))[0].memberIds.toSorted(), [member, owner].sort())
       } finally {
-        await changeResourceAccess(member, reference, { expectedRevision: (await policy()).revision, visibility: 'shared', grants: [], confirmExpansion: true })
+        await application.query(`DELETE FROM resource_access_grants WHERE "resourceKind"='project' AND "resourceId"=$1
+          AND "subjectKind"='account' AND "subjectId"=$2`, [createdId, owner])
+        await application.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='project' AND id=$1`, [createdId])
       }
     })
 
@@ -372,9 +372,7 @@ test('Project v2: split database migration, canonical relationships and live ten
       const staleMove = await actAs(member, () => actions.moveIssueToProject({ issueId: task, revision: 1, projectId: null, workspaceId: alpha }))
       assert.equal(staleMove.error, 'issueOutdated', 'a Task detail opened before a Project edit cannot overwrite the new link')
       assert.equal((await workspace.query('SELECT "projectId" FROM workspace_project_tasks WHERE "issueId"=$1', [task])).rows[0].projectId, source.id)
-      const { changeResourceAccess } = await import('../lib/resource-access/store')
-      const policy = (await application.query(`SELECT revision FROM resource_access_policies WHERE kind='project' AND id=$1`, [destination.id])).rows[0]
-      await changeResourceAccess(member, { kind: 'project', id: destination.id, workspaceId: alpha }, { expectedRevision: policy.revision, visibility: 'private', grants: [] })
+      await application.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='project' AND id=$1`, [destination.id])
       const snapshot = async () => ({
         projects: (await workspace.query('SELECT to_jsonb(p) AS row FROM workspace_projects p WHERE id=ANY($1::uuid[]) ORDER BY id', [[source.id, destination.id]])).rows,
         links: (await workspace.query('SELECT * FROM workspace_project_tasks WHERE "issueId"=ANY($1::uuid[]) ORDER BY "issueId"', [[task, batchTask]])).rows,

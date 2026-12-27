@@ -100,9 +100,10 @@ test(
         try {
           await tx.query('BEGIN')
           const observed = new Proxy(tx, { get(target, key) {
-            if (key === 'query') return async (sql: string, ...args: unknown[]) => {
+            if (key === 'query') return async (query: string | { text: string }, ...args: unknown[]) => {
+              const sql = typeof query === 'string' ? query : query.text
               calls.push(sql)
-              const result = await Reflect.apply(target.query, target, [sql, ...args])
+              const result = await Reflect.apply(target.query, target, [query, ...args])
               return replace ? replace(sql, result) : result
             }
             const value = Reflect.get(target, key)
@@ -129,6 +130,8 @@ test(
         const { result, calls } = await recordedRoute(input)
         assert.equal(result.task.sourceEventId, input.sourceEventId)
         assert.equal(calls.filter(sourceRead).length, 1)
+        assert.equal(calls.filter(sql => /INSERT INTO "?factory_(tasks|attempts)/i.test(sql)).length, 1,
+          'the task and its first attempt are inserted in one round trip')
       })
       await t.test('malformed snapshot results roll back the task, attempt and event writes', async () => {
         const one = { command: 'SELECT', rows: [] }
@@ -292,28 +295,22 @@ test(
             () => store.apply("owner", bind(state.task), randomUUID(), change),
             "factorySourceMismatch",
           );
+          const answer = await event();
+          const partial = await store.apply("owner", bind(state.task), randomUUID(), {
+            ...change, sourceEventId: answer, missingInformation: ["Which version?"],
+          });
+          const current = bind(partial.task);
           await denies(
-            () => store.apply("owner", bind(state.task), randomUUID(), {
-              ...change, sourceEventId: input.sourceEventId.toUpperCase(),
-            }),
+            () => store.apply("owner", current, randomUUID(), { ...change, sourceEventId: answer.toUpperCase() }),
             "factorySourceMismatch",
           );
           change.sourceEventId = await event();
           const eventId = randomUUID();
-          const next = await store.apply(
-            "owner",
-            bind(state.task),
-            eventId,
-            change,
-          );
+          const next = await store.apply("owner", current, eventId, change);
           assert.equal(next.task.stage, "execute");
-          assert.equal(next.attempts.length, 2);
           assert.equal(next.attempts[0].status, "passed");
           assert.notEqual(next.task.attemptId, state.task.attemptId);
-          assert.deepEqual(
-            await store.apply("owner", bind(state.task), eventId, change),
-            next,
-          );
+          assert.deepEqual(await store.apply("owner", current, eventId, change), next);
           await denies(
             () =>
               store.apply("owner", bind(state.task), randomUUID(), {

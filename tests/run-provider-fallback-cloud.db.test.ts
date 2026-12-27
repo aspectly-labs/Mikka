@@ -27,10 +27,11 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const next = await import('@/lib/server-runtime/server')
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse, after: () => {} } })
   const lifecycleStarts: { actor: { userId: string; workspaceId: string }; previousRunId: string | null; runId: string; providerContinuation: boolean }[] = []
-  mock.module('workflow/api', { namedExports: { start: async (_workflow: unknown, args: [{ userId: string; workspaceId: string }, string | null, string, boolean]) => {
+  const start = mock.fn(async (_workflow: unknown, args: [{ userId: string; workspaceId: string }, string | null, string, boolean]) => {
     lifecycleStarts.push({ actor: args[0], previousRunId: args[1], runId: args[2], providerContinuation: args[3] })
     return { runId: 'synthetic-lifecycle' }
-  } } })
+  })
+  mock.module('workflow/api', { namedExports: { start } })
 
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
@@ -188,6 +189,31 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       providerFailure: { kind: 'balance', retryable: false, status: 402, code: 'payment_required' } },
   })
 
+  const flags = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_CLOUDFLARE_TASKS_DISABLED', 'MIKKA_TASK_MACHINE_PLAN_LIMITS',
+    'MIKKA_TASK_MACHINE_BRIDGE_TOKEN', 'E2B_BYO_COMPUTER_TEMPLATE', 'MIKKA_CLOUD_TEMPLATE_MODELS']
+  const defaults = flags.map(key => process.env[key])
+  t.afterEach(() => flags.forEach((key, index) => {
+    const value = defaults[index]
+    if (value === undefined) delete process.env[key]
+    else process.env[key] = value
+  }))
+
+  await t.test('a replay after a failed Cloudflare launch starts the same committed child', async () => {
+    const f = await fixture('provider-cloudflare-replay')
+    Object.assign(process.env, { NODE_ENV: 'test', MIKKA_TASK_MACHINE_BRIDGE_TOKEN: randomBytes(32).toString('hex'),
+      MIKKA_FLAG_OVERRIDES: JSON.stringify({ 'mikka-task-provider': 'cloudflare' }) })
+    start.mock.mockImplementationOnce(async () => { throw new Error('workflow unavailable') })
+    await assert.rejects(complete(f.actor, f.runId), /workflow unavailable/)
+    const [child] = await children(f.runId)
+    assert.equal(child.agentDefinition.executionIdentity.billingAccount.runtime.kind, 'cloudflare_sponsored')
+    await complete(f.actor, f.runId)
+    assert.deepEqual((await children(f.runId)).map(run => run.id), [child.id])
+    assert.deepEqual(lifecycleStarts.filter(item => item.runId === child.id), [
+      { actor: f.actor, previousRunId: f.runId, runId: child.id, providerContinuation: true },
+    ])
+    assert.equal(networkAttempts, 0)
+  })
+
   await t.test('portable workspace authority skips read-only runs and transfers a stopped Cloudflare address', async () => {
     const { previousTaskComputeSource, cloudflareTaskMachineSource } = await import('../lib/cloud-computer/task-compute-provider')
     const { recordSponsoredTaskAllocation } = await import('../lib/cloud-computer/sponsored-lifecycle')
@@ -232,7 +258,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.deepEqual(await machine(prior), { sandboxId: null, operationId: priorOperationId, lifecycle: { portableWorkspaceCapture: 'ready' } })
   })
 
-  await t.test('forks and side threads admit their own machine and preserve idempotent placement after a flag change', async t => {
+  await t.test('forks and side threads admit their own machine and preserve idempotent placement after a flag change', async () => {
     const f = await fixture('provider-thread-children')
     await threadMachineAction(pool, f.actor, f.runId, 'end')
     const { moveThread, spawnThread, ThreadSpawnConflictError } = await import('../lib/thread-lifecycle')
@@ -253,13 +279,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(copied?.text, 'Keep this branch point')
     assert.ok(launchPlacements.has(fork.id), 'a device-backed fork must start its bound cloud machine')
 
-    const flags = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_CLOUDFLARE_TASKS_DISABLED'] as const
-    const previous = flags.map(key => process.env[key])
-    t.after(() => flags.forEach((key, index) => {
-      const value = previous[index]
-      if (value === undefined) delete process.env[key]
-      else Object.assign(process.env, { [key]: value })
-    }))
     Object.assign(process.env, { NODE_ENV: 'test', MIKKA_FLAG_OVERRIDES: JSON.stringify({ 'mikka-task-provider': 'cloudflare' }), MIKKA_CLOUDFLARE_TASKS_DISABLED: '1' })
     const replay = await spawnThread(user, f.runId, opts)
     assert.equal(replay?.id, fork.id)
@@ -271,9 +290,10 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     process.env.MIKKA_FLAG_OVERRIDES = JSON.stringify({ 'mikka-task-provider': 'e2b' })
     await threadMachineAction(pool, f.actor, fork.id, 'end')
     const side = await spawnThread(user, f.runId, { relation: 'side', fromMessageId: messageId })
-    assert.equal(side?.sourceMessageId, messageId)
-    assert.equal(side?.agentDefinition.taskCompute.provider, 'e2b')
-    assert.ok(launchPlacements.has(side!.id))
+    assert.ok(side)
+    assert.equal(side.sourceMessageId, messageId)
+    assert.equal(side.agentDefinition.taskCompute.provider, 'e2b')
+    assert.ok(launchPlacements.has(side.id))
     const source = await row(f.runId)
     assert.deepEqual(source.agentDefinition.taskCompute, f.admitted.agentDefinition.taskCompute)
 
@@ -283,6 +303,19 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(localFork?.agentDefinition.executionIdentity.billingAccount.runtime.kind, 'local_device')
     assert.equal(localFork?.agentDefinition.taskCompute, undefined)
     assert.deepEqual((await row(f.runId)).agentDefinition.taskCompute, f.admitted.agentDefinition.taskCompute)
+
+    const { latestTaskRun } = await import('../lib/thread-dispatch')
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [side.id])
+    await complete(f.actor, side.id)
+    const retries = await children(side.id)
+    assert.equal(retries.length, 1)
+    const [retry] = retries
+    assert.ok(retry.thread_id)
+    assert.equal(retry.thread_id, (await row(side.id)).thread_id)
+    assert.notEqual(retry.thread_id, source.thread_id)
+    assert.equal(retry.parentRunId, null)
+    assert.equal(retry.threadRelation, 'side')
+    assert.equal((await latestTaskRun(pool, f.actor.userId, f.issueId))?.id, f.runId)
   })
 
   await t.test('owner cloud Fork never replaces a busy Factory task and admits an idle sibling through the same Factory', async nested => {
@@ -461,19 +494,11 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     }
   })
 
-  await t.test('new cloud task SKUs honor the effective plan on both providers', async t => {
+  await t.test('new cloud task SKUs honor the effective plan on both providers', async () => {
     const f = await fixture('provider-plan-geometry')
     const { rows: [target] } = await pool.query<{ agentId: string; deviceId: string }>(`SELECT a.id AS "agentId",a."deviceId"
       FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" WHERE r."botId"=$1 AND r.harness='claude_code'`, [f.botId])
     const repository = await ensureDeviceRepository(f.actor.userId, target.deviceId, f.remote!)
-    const variables = ['NODE_ENV', 'MIKKA_FLAG_OVERRIDES', 'MIKKA_TASK_MACHINE_PLAN_LIMITS', 'MIKKA_TASK_MACHINE_BRIDGE_TOKEN',
-      'E2B_BYO_COMPUTER_TEMPLATE', 'MIKKA_CLOUD_TEMPLATE_MODELS'] as const
-    const saved = variables.map(key => process.env[key])
-    t.after(() => variables.forEach((key, index) => {
-      const value = saved[index]
-      if (value === undefined) delete process.env[key]
-      else Object.assign(process.env, { [key]: value })
-    }))
     Object.assign(process.env, { NODE_ENV: 'test', MIKKA_TASK_MACHINE_BRIDGE_TOKEN: 'synthetic-plan-fixture',
       MIKKA_TASK_MACHINE_PLAN_LIMITS: JSON.stringify({ free: { vcpu: 1, ramGib: 4 }, enterprise: { vcpu: 2, ramGib: 8 } }) })
     const queueFor = async (provider: 'e2b' | 'cloudflare') => {

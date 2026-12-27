@@ -1,111 +1,117 @@
-// The verify command's launch: a sandbox that aborts during its own setup
-// (bwrap racing a rename of a file it masks) is started again; a command
-// that began is never run twice.
-import { randomUUID } from "node:crypto"
-import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { spawn } from "node:child_process"
+import { once } from "node:events"
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
 import { afterEach, expect, it } from "vitest"
 
-import { NoSandbox, shellJoin, type AgentSandbox, type SandboxedCommand } from "../src/agents/sandbox"
 import { runVerify } from "../src/agents/verify"
 import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
 
-const SETUP_ERROR =
-  "bwrap: Can't bind mount /oldroot/dev/null on /newroot/data/runs.json: Unable to find \"/newroot/data/runs.json\" in mount table"
+afterEach(cleanupTempDirs)
 
-/** Aborts its first `failures` launches before the command runs, as bwrap does. */
-class SetupRaceSandbox implements AgentSandbox {
-  readonly kind = "none" as const
-  launches = 0
-  constructor(private readonly failures: number) {}
-
-  async wrap(argv: string[]): Promise<SandboxedCommand> {
-    this.launches++
-    if (this.launches > this.failures) return new NoSandbox().wrap(argv)
-    return {
-      command: `echo ${shellJoin([SETUP_ERROR])} >&2; exit 1`,
-      annotate: (stderr) => stderr,
-      release() {},
-    }
-  }
-}
-
-afterEach(() => cleanupTempDirs())
-
-function verify(sandbox: AgentSandbox, command: string, signal?: AbortSignal) {
-  const privateDir = tempDir("orvp-")
-  const worktree = tempDir("orvw-")
+function fixture(command: string) {
+  const privateDir = realpathSync(tempDir("verify it's here-"))
   return {
-    worktree,
-    result: runVerify(sandbox, {
-      command,
-      worktree,
-      tmpRoot: join(privateDir, "verify"),
-      privateDir,
-      pidFile: join(privateDir, `${randomUUID()}.pgid`),
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/" },
-      timeoutMs: 30_000,
-      signal,
-    }),
+    command,
+    worktree: tempDir("work tree-"),
+    tmpRoot: join(privateDir, "verify"),
+    privateDir,
+    pidFile: join(privateDir, "verify.pgid"),
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE: process.execPath },
+    timeoutMs: 30_000,
   }
 }
 
-it("starts verify again when the sandbox aborted before the command ran", async () => {
-  const sandbox = new SetupRaceSandbox(2)
-  const { worktree, result } = verify(sandbox, "echo checked >> ran.txt && echo checked")
-  expect(await result).toMatchObject({ exitCode: 0, timedOut: false })
-  expect((await result).output).toContain("checked")
-  expect(sandbox.launches).toBe(3)
-  expect(readFileSync(join(worktree, "ran.txt"), "utf8")).toBe("checked\n")
+it("runs in a fresh TMPDIR and preserves the command's shell arguments and quoting", async () => {
+  const options = fixture(`printf "%s\\n" "$0" "$#" "$TMPDIR" 'a "quote" $HOME' > result; echo checked`)
+  const paths = new Set<string>()
+  for (let n = 0; n < 2; n++) {
+    expect(await runVerify(options)).toEqual({ exitCode: 0, signal: null, timedOut: false, output: "checked\n" })
+    const [shell, count, dir, literal] = readFileSync(join(options.worktree, "result"), "utf8").split("\n")
+    expect([shell, count, literal]).toEqual(["/bin/sh", "0", 'a "quote" $HOME'])
+    expect(dir.startsWith(join(options.tmpRoot, "verify-"))).toBe(true)
+    paths.add(dir)
+    expect(existsSync(dir)).toBe(false)
+    expect(existsSync(options.pidFile)).toBe(false)
+  }
+  expect(paths.size).toBe(2)
 })
 
-it("never runs a command twice once it started, even when it fails", async () => {
-  const sandbox = new SetupRaceSandbox(0)
-  const { worktree, result } = verify(sandbox, "echo run >> ran.txt; exit 3")
-  expect((await result).exitCode).toBe(3)
-  expect(sandbox.launches).toBe(1)
-  expect(readFileSync(join(worktree, "ran.txt"), "utf8")).toBe("run\n")
+it("never repeats a failing command that removes its temporary files", async () => {
+  const options = fixture('echo run >> ran.txt; rm -f "$TMPDIR"/.started-*; echo "<sandbox_violations>literal" >&2; exit 3')
+  const result = await runVerify(options)
+  expect(readFileSync(join(options.worktree, "ran.txt"), "utf8")).toBe("run\n")
+  expect(result).toEqual({ exitCode: 3, signal: null, timedOut: false, output: "<sandbox_violations>literal\n" })
+  expect(readdirSync(options.tmpRoot)).toEqual([])
 })
 
-it("reports the sandbox failure when setup keeps failing", async () => {
-  const sandbox = new SetupRaceSandbox(Number.POSITIVE_INFINITY)
-  const { result } = verify(sandbox, "echo checked")
-  const failed = await result
-  expect(failed.exitCode).toBe(1)
-  expect(failed.output).toContain("Can't bind mount")
-  expect(sandbox.launches).toBe(3)
+it("bounds the output tail and reports a real timeout", async () => {
+  const options = fixture("printf '%05000d' 0; exec sleep 30")
+  const result = await runVerify({ ...options, timeoutMs: 500 })
+  expect(result).toEqual({ exitCode: null, signal: "SIGTERM", timedOut: true, output: "0".repeat(4000) })
+  expect(existsSync(options.pidFile)).toBe(false)
+  expect(readdirSync(options.tmpRoot)).toEqual([])
 })
 
-it('kills the real verification process when its run is cancelled', async () => {
-  const root = tempDir(), script = join(root, 'verify.cjs'), started = join(root, 'started'), stopped = join(root, 'stopped')
-  writeFileSync(script, `const fs = require('node:fs')\nprocess.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(stopped)}, 'stopped'); process.exit(0) })\nfs.writeFileSync(${JSON.stringify(started)}, 'started')\nsetInterval(() => {}, 1000)\n`)
+it("cleans up after a failed spawn", async () => {
+  const options = fixture("exit 0")
+  const result = await runVerify({ ...options, worktree: join(options.worktree, "missing") })
+  expect(result).toMatchObject({ exitCode: null, signal: null, timedOut: false })
+  expect(existsSync(options.pidFile)).toBe(false)
+  expect(readdirSync(options.tmpRoot)).toEqual([])
+})
+
+it("checks the daemon directory before running the command", async () => {
+  const options = fixture("touch unexpected-start")
+  await expect(runVerify({ ...options, privateDir: join(options.privateDir, "missing") })).rejects.toMatchObject({ code: "ENOENT" })
+  expect(existsSync(join(options.worktree, "unexpected-start"))).toBe(false)
+  expect(readdirSync(options.tmpRoot)).toEqual([])
+})
+
+it("kills the real verification process when its run is cancelled", async () => {
+  const options = fixture('exec "$NODE" verify.cjs')
+  const script = join(options.worktree, "verify.cjs")
+  writeFileSync(script, `const fs = require('node:fs')
+process.on('SIGTERM', () => { fs.writeFileSync('stopped', 'stopped'); process.exit(0) })
+fs.writeFileSync('started', 'started')
+setInterval(() => {}, 1000)`)
   const controller = new AbortController()
-  const { result } = verify(new NoSandbox(), `exec ${shellJoin([process.execPath, script])}`, controller.signal)
+  const result = runVerify({ ...options, signal: controller.signal })
   try {
-    await waitFor(() => existsSync(started))
+    await waitFor(() => existsSync(join(options.worktree, "started")))
+    controller.abort()
+    expect(await result).toMatchObject({ exitCode: 0, timedOut: false })
+    expect(existsSync(join(options.worktree, "stopped"))).toBe(true)
+  } finally {
     controller.abort()
     await result
-    expect(existsSync(stopped)).toBe(true)
-  } finally { controller.abort(); await result.catch(() => undefined) }
+  }
 })
 
-it('never launches verification if cancellation arrives while its wrapper is prepared', async () => {
-  let entered!: () => void, release!: () => void, released = false
-  const ready = new Promise<void>(resolve => { entered = resolve }), pending = new Promise<void>(resolve => { release = resolve })
-  const controller = new AbortController(), marker = join(tempDir(), 'unexpected-start')
-  const sandbox: AgentSandbox = { kind: 'none', async wrap(argv) {
-    entered(); await pending
-    const wrapped = await new NoSandbox().wrap(argv)
-    return { ...wrapped, release() { released = true; wrapped.release() } }
-  } }
-  const { result } = verify(sandbox, `touch ${shellJoin([marker])}`, controller.signal)
-  void result.catch(() => undefined)
+it("refuses to start after cancellation during the stale process check", async () => {
+  const options = fixture("touch unexpected-start")
+  const controller = new AbortController()
+  const result = runVerify({ ...options, signal: controller.signal })
+  controller.abort()
+  await expect(result).rejects.toMatchObject({ name: "AbortError" })
+  expect(existsSync(join(options.worktree, "unexpected-start"))).toBe(false)
+  expect(readdirSync(options.tmpRoot)).toEqual([])
+})
+
+it.each([true, false])("reaps a stale group only when its command matches this run (%s)", async matches => {
+  const options = fixture("exit 0")
+  const marker = matches ? options.tmpRoot : tempDir()
+  const prior = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)", marker], { detached: true })
+  const exited = once(prior, "exit")
   try {
-    await ready
-    controller.abort(); release()
-    await expect(result).rejects.toMatchObject({ name: 'AbortError' })
-    expect(released).toBe(true)
-    expect(existsSync(marker)).toBe(false)
-  } finally { controller.abort(); release(); await result.catch(() => undefined) }
+    await once(prior, "spawn")
+    writeFileSync(options.pidFile, String(prior.pid))
+    expect((await runVerify(options)).exitCode).toBe(0)
+    if (matches) expect(await exited).toEqual([null, "SIGKILL"])
+    else expect(prior.signalCode).toBeNull()
+  } finally {
+    prior.kill()
+    await exited
+  }
 })

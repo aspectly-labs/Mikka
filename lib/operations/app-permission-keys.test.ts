@@ -1,38 +1,58 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-import { WRITE_ACTIONS } from './write-schema'
-import { APPROVAL_WRITE_ACTIONS, LEGACY_WRITE_ACTIONS, appCallAllowed, appPermissionKeys, appPermissionValue, withAppPermission } from './app-permission-keys'
+import { mock, test } from 'node:test'
+import { appWriteExamples } from '../../tests/support/app-write-examples'
+import { COMPOSIO_ACTIONS, isApprovalAction } from '../composio-actions'
+import type { ApprovalCall, ApprovalRecord } from '../eve/approval-bridge'
+import { WRITE_ACTIONS, writeSchemas } from './write-schema'
 
-test('only an explicit deny withholds an app call; an old stored ask is not an approval', () => {
-  assert.equal(appCallAllowed('allow'), true)
-  assert.equal(appCallAllowed('ask'), true)
-  assert.equal(appCallAllowed(null), true)
-  assert.equal(appCallAllowed(undefined), true)
-  assert.equal(appCallAllowed('deny'), false)
-})
+mock.module('../db/index.ts', { namedExports: { db: {}, pool: null } })
 
-test('an app key and its legacy write action carry the same choice', () => {
-  assert.deepEqual(appPermissionKeys('slack'), ['slack', 'send_slack_message'])
-  assert.deepEqual(appPermissionKeys('hubspot'), ['hubspot'])
-  assert.equal(appPermissionValue({ slack: 'ask', send_slack_message: 'deny' }, 'slack'), 'allow')
-  assert.equal(appPermissionValue({ send_slack_message: 'deny' }, 'slack'), 'deny')
-  assert.equal(appPermissionValue({ slack: 'maybe' }, 'slack'), undefined)
-})
-
-test('saving one app choice updates both keys and default removes both', () => {
-  const saved = withAppPermission({ slack: 'allow', hubspot: 'deny' }, 'slack', 'deny')
-  assert.deepEqual(saved, { slack: 'deny', send_slack_message: 'deny', hubspot: 'deny' })
-  assert.deepEqual(withAppPermission(saved, 'slack', null), { hubspot: 'deny' })
-  assert.deepEqual(withAppPermission({}, 'hubspot', 'deny'), { hubspot: 'deny' })
-})
-
-test('every first-class write action is governed by its app key', () => {
-  const writes = [...WRITE_ACTIONS, ...Object.keys(APPROVAL_WRITE_ACTIONS)]
-  for (const action of writes) {
-    const app = LEGACY_WRITE_ACTIONS[action]
-    assert.equal(typeof app, 'string', action)
-    assert.deepEqual(appPermissionKeys(app), [app, ...writes.filter(other => LEGACY_WRITE_ACTIONS[other] === app)], action)
-    assert.deepEqual(withAppPermission({}, app, 'deny'),
-      Object.fromEntries([app, ...writes.filter(other => LEGACY_WRITE_ACTIONS[other] === app)].map(key => [key, 'deny'])), action)
+test('GitHub only blocks an explicit workspace deny on its own key', async () => {
+  const { githubCallDecision } = await import('./github-call-policy')
+  const decision = (workspace: unknown) => githubCallDecision('owner', 'bot', { layers: async () => ({ workspace }) })
+  for (const workspace of [null, undefined, {}, { slack: 'deny' }, { github: 'allow' }, { github: 'ask' }, Object.create({ github: 'deny' })]) {
+    assert.equal(await decision(workspace), 'allow')
   }
+  assert.equal(await decision({ github: 'deny' }), 'deny')
+  assert.equal(await githubCallDecision('owner', null, { layers: async () => null }), 'allow')
+})
+
+test('unreadable or malformed workspace settings make GitHub policy unavailable', async () => {
+  const { githubCallDecision } = await import('./github-call-policy')
+  for (const workspace of [[], 'deny', { github: null }, { github: 'unknown' }, { github: 'allow', slack: 1 }]) {
+    assert.equal(await githubCallDecision('owner', 'bot', { layers: async () => ({ workspace }) }), 'unavailable')
+  }
+  const layers = mock.fn(async () => { throw new Error('policy read failed') })
+  assert.equal(await githubCallDecision('owner', 'bot', { layers }), 'unavailable')
+  assert.deepEqual(layers.mock.calls[0].arguments, ['owner', 'bot'])
+})
+
+test('Eve refuses each blocked app before the account or personal writer runs', async t => {
+  const records = new Map<string, ApprovalRecord>()
+  const store = {
+    read: async (key: string) => records.get(key) ?? null,
+    prepare: async (key: string, record: ApprovalRecord) => { records.set(key, record); return record },
+  }
+  const check = mock.fn(async () => false)
+  const write = mock.fn(() => assert.fail('blocked write reached dispatch'))
+  const stub = (path: string, namedExports: Record<string, unknown>) => t.mock.module(new URL(path, import.meta.url).href, { namedExports })
+  stub('../eve/approval-store.ts', { eveApprovalStore: () => store })
+  stub('../app-policy/store.ts', { botMayUseApp: check })
+  stub('../pending-action-store.ts', { writeAccountAction: write })
+  stub('./write-runtime.ts', { personalWriteFromRun: write })
+  stub('../credentials/chat-guard.ts', { assertCredentialSafeChat: async () => {} })
+  const { reviewEveProductApproval, executeEveApprovedWrite } = await import('../eve/product-approval')
+  for (const name of [...Object.keys(COMPOSIO_ACTIONS).filter(isApprovalAction), ...WRITE_ACTIONS]) {
+    const { app, input } = appWriteExamples[name]
+    const schema = isApprovalAction(name) ? COMPOSIO_ACTIONS[name].inputSchema : writeSchemas[name]
+    const call: ApprovalCall = {
+      ownerId: 'owner', botId: 'bot', workspaceId: 'workspace', surface: 'web', sessionId: 'session',
+      turnId: 'turn', executionId: 'execution', callId: name, name, input: schema.parse(input),
+    }
+    await reviewEveProductApproval(call)
+    assert.deepEqual(await executeEveApprovedWrite(call), { output: { error: 'integrationBlockedByWorkspace' } }, name)
+    assert.deepEqual(check.mock.calls.map(item => item.arguments), [['bot', app, 'owner']], name)
+    check.mock.resetCalls()
+  }
+  assert.equal(write.mock.callCount(), 0)
 })

@@ -1,6 +1,7 @@
-import { appendFile, chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { copyRuntimeAssets } from './build-cloud-worker.mjs'
 // Keep this build script inside the daemon's packaged source boundary.
 const repository = process.env.GITHUB_REPOSITORY_ID === '1427517699'
   && [['alexj11324/Mikka', '183887963'], ['aspectly-labs/Mikka', '359279274']].some(([name, ownerId]) =>
@@ -25,7 +26,6 @@ const entryPoints = {
   client: 'src/rpc/client.ts', env: 'src/env.ts', paths: 'src/paths.ts',
   'http-link': 'src/server-link-http.ts', login: 'src/login.ts', log: 'src/log.ts',
   'device-status': 'src/device-status.ts',
-  sandbox: 'src/agents/sandbox.ts',
   checkpoint: 'src/agents/checkpoint.ts',
   worktrees: 'src/worktrees.ts',
   'run-context': 'src/agents/run-context.ts',
@@ -37,7 +37,7 @@ const entryPoints = {
   'coding-workspace-git-parse': 'src/coding-workspace/git-parse.ts',
   repositories: 'src/repositories.ts',
   'tool-approval': 'src/agents/tool-approval.ts',
-  'subscription-local-runner': 'src/subscription-local-runner.ts',
+  'local-adapters': 'src/local-adapters.ts',
   'rpc-server': 'src/rpc/server.ts',
   'run-mailbox': 'src/run-mailbox.ts',
   'mikka-mcp-backend': 'src/agents/mikka-mcp-backend.mjs',
@@ -69,19 +69,7 @@ const result = await build({
   external: Object.keys(dependencies).flatMap(name => [name, `${name}/*`]),
   logLevel: 'warning', metafile: true,
 })
-for (const path of ['agents/native-container.mjs', 'computer/proxy.mjs', 'computer/driver.mjs']) {
-  await mkdir(dirname(resolve(out, path)), { recursive: true })
-  await copyFile(resolve(root, 'src', path), resolve(out, path))
-}
-// run-context is bundled into each root entry; its stdio helper is standalone.
-await copyFile(resolve(root, 'src/agents/mikka-mcp.mjs'), resolve(out, 'mikka-mcp.mjs'))
-await copyFile(resolve(root, 'src/agents/mcp-stdio-launcher.mjs'), resolve(out, 'mcp-stdio-launcher.mjs'))
-await copyFile(resolve(root, 'src/agents/mikka-mcp-backend.mjs'), resolve(out, 'mikka-mcp-backend.mjs'))
-await copyFile(resolve(root, 'src/agents/mikka-mcp-worker.mjs'), resolve(out, 'mikka-mcp-worker.mjs'))
-await copyFile(resolve(root, 'src/agents/mikka-mcp-context.mjs'), resolve(out, 'mikka-mcp-context.mjs'))
-await copyFile(resolve(root, 'src/agents/capture-copy.mjs'), resolve(out, 'capture-copy.mjs'))
-await copyFile(resolve(root, 'src/agents/github-credentials.mjs'), resolve(out, 'github-credentials.mjs'))
-await cp(resolve(root, 'fixtures'), resolve(out, 'fixtures'), { recursive: true })
+await copyRuntimeAssets(out)
 // The daemon's harness pins and installer (harness-install.ts).
 for (const path of ['harness/pins.json', 'harness/install.mjs', 'harness/cli.mjs']) {
   await mkdir(dirname(resolve(out, path)), { recursive: true })

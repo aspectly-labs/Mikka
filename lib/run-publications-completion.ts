@@ -1,6 +1,6 @@
 import 'server-only'
 import type { PoolClient } from 'pg'
-import { and, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, or, sql, type SQL } from 'drizzle-orm'
 import { runStateForStop } from '@mikka/protocol/daemon'
 import { reachesReview, runReport, runSafePoint, type RunCompleteRequest, type RunReport } from '@mikka/protocol/run'
 import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
@@ -241,22 +241,22 @@ async function acceptsPrelaunchStop(tx: Transaction, client: PoolClient, run: Ru
   return Boolean(credential) && await standaloneRunBound(client, run.userId, run.workspaceId, run.id, true) === run.threadId
 }
 
-async function runCompletionInTransaction(
-  tx: Transaction,
-  client: PoolClient,
-  args: {
-    userId: string
-    runId: string
-    workspaceId: string
-    completion: RunCompleteRequest
-    scopeDeviceId?: string | null
-    deviceGoalClaim?: GoalDeviceClaim
-    onWakeDevice: (deviceId: string | null | undefined) => void
-  },
-) {
-  const { userId, runId, workspaceId, scopeDeviceId, deviceGoalClaim, onWakeDevice } = args
+type RejectedClaim = Pick<Run, 'attempt' | 'claimRequeues' | 'workspaceId'> & { deviceId: string; leaseExpiresAt?: string }
+type Completion = {
+  userId: string
+  runId: string
+  completion: RunCompleteRequest
+  owner: SQL
+  deviceGoalClaim?: GoalDeviceClaim
+  rejectedClaim?: RejectedClaim
+}
+
+async function runCompletionInTransaction(tx: Transaction, client: PoolClient, args: Completion & {
+  workspaceId: string
+  onWakeDevice: (deviceId: string | null | undefined) => void
+}) {
+  const { userId, runId, workspaceId, owner, deviceGoalClaim, rejectedClaim, onWakeDevice } = args
   let { completion } = args
-  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
   // Factory writers take task -> issue -> skill scope -> run; retirement
   // takes issue -> run. Read hints choose locks only; recheck all bindings
   // and authorization after locking, including dedicated-device scope.
@@ -269,6 +269,10 @@ async function runCompletionInTransaction(
     .where(owner).for('update', { of: agentRuns })
   if (!owned || owned.run.workspaceId !== workspaceId || owned.run.issueId !== hint.issueId || owned.run.deviceRepoId !== hint.deviceRepoId) return null
   let run = owned.run
+  // A delayed admission failure must not complete a different claim, even on the same device.
+  if (rejectedClaim && (run.workspaceId !== rejectedClaim.workspaceId || run.stopRequestedAt || (rejectedClaim.leaseExpiresAt
+    ? run.status !== 'preparing' || run.leaseExpiresAt?.toISOString() !== rejectedClaim.leaseExpiresAt
+    : run.status !== 'queued' || run.attempt !== rejectedClaim.attempt || run.claimRequeues !== rejectedClaim.claimRequeues))) return null
   if (run.agentDefinition?.codexGoal && deviceGoalClaim && (run.deviceTokenId !== deviceGoalClaim.tokenId ||
     deviceGoalClaim.scopeWorkspaceId && run.workspaceId !== deviceGoalClaim.scopeWorkspaceId)) return null
   // A run paused on its quota has completed already; a replay does not end it again.
@@ -314,14 +318,8 @@ async function runCompletionInTransaction(
   return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, providerRunId }
 }
 
-async function completionTransaction(
-  userId: string,
-  runId: string,
-  completion: RunCompleteRequest,
-  scopeDeviceId?: string | null,
-  deviceGoalClaim?: GoalDeviceClaim,
-) {
-  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId), isNull(agentRuns.deletedAt), ...(scopeDeviceId ? [eq(devices.id, scopeDeviceId)] : []))
+async function completionTransaction(input: Completion) {
+  const { userId, owner } = input
   const [stored] = await db.select({ workspaceId: agentRuns.workspaceId }).from(agentRuns)
     .innerJoin(devices, eq(devices.id, agentRuns.deviceId)).where(owner).limit(1)
   if (!stored?.workspaceId) return null
@@ -333,12 +331,8 @@ async function completionTransaction(
     try {
       const result = await withDatabaseClient(client, () => db.transaction(tx => withDatabaseTransaction(tx, () =>
         runCompletionInTransaction(tx, client, {
-          userId,
-          runId,
+          ...input,
           workspaceId,
-          completion,
-          scopeDeviceId,
-          deviceGoalClaim,
           onWakeDevice: id => { wakeDevice = id },
         }),
       )))
@@ -359,13 +353,18 @@ export async function persistRunCompletion(
   userId: string,
   runId: string,
   completion: RunCompleteRequest,
-  scopeDeviceId?: string | null,
+  scope?: string | null | RejectedClaim,
   deviceGoalClaim?: GoalDeviceClaim,
 ) {
-  await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, scopeDeviceId, deviceGoalClaim)
+  const rejectedClaim = scope && typeof scope === 'object' ? scope : undefined
+  const deviceId = typeof scope === 'string' ? scope : rejectedClaim?.deviceId
+  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(devices.ownerId, userId),
+    isNull(agentRuns.deletedAt), deviceId ? eq(devices.id, deviceId) : undefined)!
+  // An undelivered claim cannot own a recording. A later, delivered run may already be recording.
+  if (!rejectedClaim) await (await import('./captures/run-end')).finishOwnedRunRecordings(userId, runId, deviceId, deviceGoalClaim)
   for (let attempt = 0; ; attempt++) {
     try {
-      const result = await completionTransaction(userId, runId, completion, scopeDeviceId, deviceGoalClaim)
+      const result = await completionTransaction({ userId, runId, completion, owner, deviceGoalClaim, rejectedClaim })
       // After commit: a paused cloud run goes on with its key through the cloud queue.
       if (result?.quotaCloud) await (await import('./run-quota')).continueCloudQuotaRun(result.quotaCloud.run, result.quotaCloud.plan, result.quotaCloud.resetsAt)
       // A committed provider failure changes models before Factory evaluates

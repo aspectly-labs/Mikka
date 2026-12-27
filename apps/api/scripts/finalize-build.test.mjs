@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import { compileTracing, finalizeBuild } from './finalize-build.mjs'
-import { createCapturePosterBinary, POSTER_BINARY_ARCHIVE, POSTER_BINARY_MANIFEST,
+import { capturePosterBinary, POSTER_BINARY_ARCHIVE, POSTER_BINARY_MANIFEST,
   POSTER_BINARY_RESOURCE, POSTER_LICENSE_FILES, POSTER_RUNTIME_DIRECTORY } from '../../../lib/captures/poster-binary.mjs'
 
 const exec = promisify(execFile)
@@ -18,30 +18,27 @@ test('Node bundles extract the verified real ffmpeg once and preserve its licens
   t.after(() => rm(directory, { recursive: true, force: true }))
   const hash = bytes => createHash('sha256').update(bytes).digest('hex')
   const original = await readFile(join(root, POSTER_BINARY_RESOURCE))
-  const expected = await Promise.all(POSTER_LICENSE_FILES.map(async name => {
-    const bytes = await readFile(join(root, dirname(POSTER_BINARY_RESOURCE), name))
-    return { path: `${POSTER_RUNTIME_DIRECTORY}/${name}`, bytes: bytes.length, sha256: hash(bytes) }
-  }))
-  assert.equal(await createCapturePosterBinary({ root })(), join(root, POSTER_BINARY_RESOURCE), 'development keeps the pinned native executable')
+  const licenses = await Promise.all(POSTER_LICENSE_FILES.map(async name => ({
+    path: `${POSTER_RUNTIME_DIRECTORY}/${name}`,
+    source: await readFile(join(root, dirname(POSTER_BINARY_RESOURCE), name)),
+  })))
+  assert.equal(await capturePosterBinary(), join(root, POSTER_BINARY_RESOURCE), 'development keeps the pinned native executable')
   await t.test('node-server', async () => {
     const preset = 'node-server'
-    const output = join(directory, preset)
-    const packaged = output
-    const server = join(output, 'server')
+    const packaged = join(directory, preset)
+    const server = join(packaged, 'server')
     await mkdir(server, { recursive: true })
     await writeFile(join(server, 'index.mjs'), 'export default null\n')
     await writeFile(join(server, 'docker-entry.mjs'), 'export const createDockerRuntime = () => {}\n')
 
     // Exercise the final production bytes and the production resolver, not a
     // fake executable or a source-path assertion. A lost mode bit must fail.
-    const evidence = await finalizeBuild({ root, output, preset,
+    const evidence = await finalizeBuild({ root, output: packaged, preset,
       revision: process.env.MIKKA_TEST_DEPLOYMENT_SHA || 'a'.repeat(40) })
     assert.equal(evidence.tracingSha256, hash(await compileTracing(root, evidence.revision)), 'packaged telemetry uses the recorded artifact revision')
-    for (const resource of expected) {
-      assert.deepEqual(evidence.resources.find(item => item.path === resource.path), resource)
-      const copied = await readFile(join(packaged, resource.path))
-      assert.equal(copied.length, resource.bytes)
-      assert.equal(hash(copied), resource.sha256)
+    for (const { path, source } of licenses) {
+      assert.deepEqual(evidence.resources.find(item => item.path === path), { path, bytes: source.length, sha256: hash(source) })
+      assert.deepEqual(await readFile(join(packaged, path)), source)
     }
     const archive = await readFile(join(packaged, POSTER_BINARY_ARCHIVE))
     const manifest = JSON.parse(await readFile(join(packaged, POSTER_BINARY_MANIFEST), 'utf8'))
@@ -55,14 +52,21 @@ test('Node bundles extract the verified real ffmpeg once and preserve its licens
     }
     assert.ok(!evidence.resources.some(resource => resource.path.startsWith('node_modules/')))
     await assert.rejects(lstat(join(packaged, POSTER_BINARY_RESOURCE)), error => error.code === 'ENOENT')
-    if (preset === 'node-server') await assert.rejects(lstat(join(packaged, 'node_modules')), error => error.code === 'ENOENT')
+    await assert.rejects(lstat(join(packaged, 'node_modules')), error => error.code === 'ENOENT')
     assert.equal(hash(await readFile(join(root, POSTER_BINARY_RESOURCE))), hash(original))
     const temporaryRoot = join(directory, `${preset}-temporary`)
     await mkdir(temporaryRoot)
-    const binary = createCapturePosterBinary({ root: packaged, temporaryRoot })
-    const first = binary(), concurrent = Array.from({ length: 8 }, () => binary())
-    for (const promise of concurrent) assert.equal(promise, first, 'concurrent requests share one pending extraction')
-    const resolved = await Promise.all([first, ...concurrent])
+    const { stdout: paths } = await exec(process.execPath, ['--input-type=module', '-e', `
+      import assert from 'node:assert/strict'
+      const { capturePosterBinary } = await import(process.argv[1])
+      const first = capturePosterBinary()
+      const concurrent = Array.from({ length: 8 }, () => capturePosterBinary())
+      for (const promise of concurrent) assert.equal(promise, first, 'concurrent requests share one pending extraction')
+      console.log(JSON.stringify(await Promise.all([first, ...concurrent])))
+    `, import.meta.resolve('../../../lib/captures/poster-binary.mjs')], {
+      cwd: packaged, env: { TMPDIR: temporaryRoot, TEMP: temporaryRoot, TMP: temporaryRoot }, timeout: 30_000,
+    })
+    const resolved = JSON.parse(paths)
     assert.equal(new Set(resolved).size, 1); assert.equal((await readdir(temporaryRoot)).length, 1)
     assert.equal(hash(await readFile(resolved[0])), hash(original))
     assert.equal((await lstat(dirname(resolved[0]))).mode & 0o777, 0o700)

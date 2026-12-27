@@ -88,7 +88,7 @@ it('builds a separate probe graph with only Node runtime imports and keeps norma
   expect(inputs).toContain('src/model-probe.ts')
   expect(inputs.some(path => /(?:^|\/)(?:cli|main|tracing)\.ts$|(?:^|\/)coordinator\/|claude-agent-sdk|(?:^|\/)pino(?:\/|$)/.test(path))).toBe(false)
   expect(existsSync(join(out, 'cloud-model-probe.js'))).toBe(true)
-  for (const path of ['cloud-worker.js', 'mikka-mcp.mjs', 'agents/native-container.mjs', 'computer/proxy.mjs', 'computer/driver.mjs', 'fixtures/success-edit.jsonl']) {
+  for (const path of ['cloud-worker.js', 'mikka-mcp.mjs', 'mcp-stdio-launcher.mjs', 'computer/proxy.mjs', 'computer/driver.mjs', 'fixtures/success-edit.jsonl']) {
     expect(existsSync(resolve(out, path))).toBe(true)
   }
 })

@@ -4,14 +4,14 @@
 import { desktopBadgeCount, desktopNotification, type DesktopNotificationAccess } from '@mikka/protocol/bridge'
 
 /** What the OS said when it was asked to show one: shown, or the error it gave instead. */
-export interface NotificationOutcome {
+interface NotificationOutcome {
   shown(): void
   failed(error: string): void
 }
 
 export interface NotificationSink {
   isSupported(): boolean
-  show(title: string, body: string, onClick: () => void, outcome?: NotificationOutcome): void
+  show(title: string, body: string, onClick: () => void, outcome: NotificationOutcome): void
   setBadge(count: number): void
 }
 
@@ -19,9 +19,7 @@ export interface NotificationSink {
  * An error from the OS that means notifications for Mikka are switched off (macOS:
  * UNErrorCodeNotificationsNotAllowed; Windows: the toast notifier is disabled), not a one-off failure.
  */
-export function deniedByOs(error: string): boolean {
-  return /not\s*allowed|not\s*authori[sz]ed|authori[sz]ation|permission|denied|disabled|turned off/i.test(error)
-}
+const DENIED_BY_OS = /not\s*allowed|not\s*authori[sz]ed|authori[sz]ation|permission|denied|disabled|turned off/i
 
 const WINDOW_MS = 60_000
 const MAX_PER_WINDOW = 5
@@ -67,7 +65,7 @@ export class NotificationCenter {
     }
     this.sink.show(notification.title, notification.body, () => this.deliver(notification.href), {
       shown: () => this.setAccess('granted'),
-      failed: error => { if (deniedByOs(error)) this.setAccess('denied') },
+      failed: error => { if (DENIED_BY_OS.test(error)) this.setAccess('denied') },
     })
   }
 

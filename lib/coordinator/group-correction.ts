@@ -1,4 +1,4 @@
-import type { GroupMessage, GroupRoute, RoutingCorrection, RoutingMember } from './group-routing'
+import type { GroupMessage, RoutingCorrection, RoutingMember } from './group-routing'
 import type { DecisionExecution } from './decide'
 import type { GroupDecisionFailure, GroupDecisionStep } from './group-decision-chain'
 
@@ -23,10 +23,3 @@ export function checkedCorrection(
 }
 
 export type CorrectionInput = { previous: { message: string; responderId: string }; current: GroupMessage; members: readonly RoutingMember[] }
-
-/** Model chooses semantics; code checks only membership and structural integrity. */
-export function checkedRoute(value: { kind: 'route' | 'uncertain'; responders: string[]; confidence: number }, members: readonly RoutingMember[]): GroupRoute {
-  const { kind, responders, confidence } = value
-  if (kind !== 'route' || !responders.length || new Set(responders).size !== responders.length || responders.some(id => !members.some(member => member.id === id)) || !Number.isFinite(confidence) || confidence < 0 || confidence > 1) throw new GroupJudgmentPendingError()
-  return { by: 'model', responders, confidence }
-}
