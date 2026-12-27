@@ -2,7 +2,7 @@
 
 Base: #195 integration `e5d88921d4c6981535e2d8056cef503726d9f586`. This increment repairs the normal Factory dispatch allowlist and configuration/claim path; it does not modify #195 monitor, probe, publication receipt readers or its branch. No migration or frontend change.
 
-Only a current pending monitor attempt with a non-null, matching candidate can start a new run. The existing task/access lock is held while the existing #195 `readFactoryPublicationReceipt` validates the current candidate's successful publication, actual verified target receipt, matching publish output and unrevoked human approval. Only deploy_preview observations with a non-merge target are supported here; monitoring does not authorize another publication.
+Only a current pending monitor attempt with a non-null, matching candidate can start a new run. This increment originally supported preview observations only. Current dispatch calls `readFactoryPublicationReceiptV2` under the task lock and checks the target with `monitorPublicationSupported`. [Monitor V2](195-vercel-monitor-v2.md) describes the production binding. Monitoring cannot authorize another publication.
 
 Normal dispatch keeps #191's stable attempt request key, parameter fingerprint and issue overlap gate. Under that same transaction it freezes the receipt identity, candidate, target/environment/reference, repository command and repository ID in the existing attempt output; it creates an acceptance run pinned to the exact SHA and binds it before commit. No queue-then-bind boundary, timer, new run queue or state source is introduced. The existing validator callback is unchanged.
 

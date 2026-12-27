@@ -134,13 +134,13 @@ it('registers the saved device session before verifying a signed active journal 
   } finally {await daemon.stop()}
 })
 
-it('binds the verified final digest to real child environment and sandbox policy before child effects',async()=>{
+it('binds the verified final digest to the child environment before child effects',async()=>{
   const run=fixture(),repo=await makeRepo(),root=tempDir()
   await new HttpServerLink(issuer,async()=>json(context)).verifyRunPolicy(run,new AbortController().signal)
   const options={harness:'codex' as const,worktree:repo,runDir:join(root,'run'),privateDir:root,policy:run.policy,policyHash:run.policySnapshot.payload.policyHash}
   const ctx=new RunContext(options)
-  expect(ctx.policy().denyWrite).toContain(repo)
-  expect(ctx.policy().allowWrite).not.toContain(repo)
+  expect(ctx.instructions()).toContain("read-only check")
+  expect(Object.isFrozen(run.policy.networkAllow)).toBe(true)
   const observed=execFileSync(process.execPath,['-e','process.stdout.write(process.env.MIKKA_POLICY_HASH || "missing")'],{env:ctx.tempEnv(),encoding:'utf8'})
   expect(observed).toBe(run.policySnapshot.payload.policyHash)
   const denied=join(root,'denied')

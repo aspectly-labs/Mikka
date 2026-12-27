@@ -117,11 +117,13 @@ it.each(['refuse_claim', 'wrong_cwd', 'wrong_session'])('does not fallback or se
   expect(f.events.filter(event => event.event === 'user')).toHaveLength(0)
 })
 
-it.each(['environment', 'credential'])('rejects fixed %s drift and stops without a user frame', async drift => {
+it.each(['environment', 'credential', 'networkAllow'] as const)('rejects fixed %s drift and stops without a user frame', async drift => {
   const f = await fixture(); await f.handle.ready; f.checkout()
-  const changed = drift === 'environment'
-    ? { env: { ...f.options.env, NEW_ENV: 'changed' } }
-    : { modelCredential: { ...gatewayCredential('anthropic'), key: 'mkg_' + 'p'.repeat(43) } }
+  const changed = {
+    environment: { env: { ...f.options.env, NEW_ENV: 'changed' } },
+    credential: { modelCredential: { ...gatewayCredential('anthropic'), key: 'mkg_' + 'p'.repeat(43) } },
+    networkAllow: { networkAllow: ['changed.invalid'] },
+  }[drift]
   await expect(f.handle.start({ ...f.options, ...changed })).rejects.toThrow('options changed')
   expect(f.events.filter(event => event.event === 'user')).toHaveLength(0)
   expect(f.children).toHaveLength(1)

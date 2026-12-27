@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applicationEnvironment } from './ingress/environment.mjs'
+import { applicationEnvironment } from '@mikka/cloudflare-api-ingress/environment'
 
 const OPEN_ARTIFACT_VARS = [
   'OPEN_ARTIFACT_HOST_ORIGIN',

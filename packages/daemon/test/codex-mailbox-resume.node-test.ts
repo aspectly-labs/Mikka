@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { CodexAdapter } from '../src/adapters/codex'
 import type { AgentSession, StartOptions } from '../src/adapters/types'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
@@ -41,7 +41,7 @@ function transport(scope: string, name = 'mailbox_inbox') {
 function fixture() {
   const dir = join(root, randomUUID()), stateDir = join(dir, 'adapters'), home = join(dir, 'home')
   mkdirSync(home, { recursive: true, mode: 0o700 })
-  const adapter = () => new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+  const adapter = () => new CodexAdapter({ stateDir, spawnCli, binary })
   const options = (runId: string, mailbox: RunMailbox): StartOptions => ({
     runId, cwd, mailbox, prompt, log,
     env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }),

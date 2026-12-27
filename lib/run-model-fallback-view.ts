@@ -36,13 +36,6 @@ export type ThreadModelFallbackView = {
   card?: ModelFallbackRecord['card']
 } & ({ state: 'switched'; to: ModelFallbackChoice; continuationRunId: string } | { state: 'blocked' | 'picked' })
 
-/** A historical switch must not rename a later manually selected run. These
- * notices are host-confirmed; only the current live child's target applies. */
-export function threadComposerHarness(harness: string, liveRunId: string, notices: readonly ThreadModelFallbackView[]): string {
-  const current = notices.find(item => item.state === 'switched' && item.continuationRunId === liveRunId)
-  return current?.state === 'switched' ? current.to.harness : harness
-}
-
 /** A pending intent is not a switch. The read path must prove its committed
  * child belongs to this owner's chain or independent Factory check before
  * the UI can claim the model changed. */

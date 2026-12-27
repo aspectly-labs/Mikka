@@ -33,9 +33,6 @@ export const QUOTA_METERS = [
 export const quotaMeterSchema = z.enum(QUOTA_METERS)
 export type QuotaMeter = z.infer<typeof quotaMeterSchema>
 
-/** Used fraction at or above this is "almost at the limit". */
-export const QUOTA_NEAR_LIMIT = 0.8
-
 export const quotaWindowSchema = z.object({
   kind: quotaWindowKindSchema,
   /** 0..1 share of the window already used. */
@@ -87,28 +84,4 @@ export function unknownQuotaReport(
     observedAt: null,
     quotas: QUOTA_VENDORS.map((vendor) => unknownSnapshot(vendor, now)),
   }
-}
-
-/** Fills any vendor the payload omitted so the UI always has three rows. */
-export function normalizeQuotaReport(
-  report: QuotaSnapshotReport,
-  now = new Date().toISOString()
-): QuotaSnapshotReport {
-  const byVendor = new Map(report.quotas.map((quota) => [quota.vendor, quota]))
-  return {
-    observedAt: report.observedAt,
-    quotas: QUOTA_VENDORS.map(
-      (vendor) =>
-        byVendor.get(vendor) ??
-        unknownSnapshot(vendor, report.observedAt ?? now)
-    ),
-  }
-}
-
-export type UsageLevel = "ok" | "near_limit" | "exhausted"
-
-export function usageLevel(used: number): UsageLevel {
-  if (used >= 1) return "exhausted"
-  if (used >= QUOTA_NEAR_LIMIT) return "near_limit"
-  return "ok"
 }

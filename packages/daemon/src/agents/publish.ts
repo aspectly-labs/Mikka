@@ -1,11 +1,10 @@
-// After a run is handed in and verified, the daemon (outside the sandbox)
+// After a run is handed in and verified, the daemon
 // commits exactly the tree that was verified on the run's branch and, when
 // the repo allows it, pushes the commit to the issue's branch, which the
 // issue's pull request follows (ADR 0009: `git push` is the daemon's job,
 // never the agent's; ADR 0024: one branch and one pull request per issue).
 //
-// The sandbox keeps indirection/config files read-only while allowing the
-// run's own git index and objects. Every daemon git call here is pinned to
+// Every daemon git call here is pinned to
 // the git dir the main repo lists for this worktree (never what a `.git`
 // file in the tree says), and hooks, fsmonitor, signing and `ext::`
 // transports are off.
@@ -17,7 +16,7 @@ import {
   rmSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { assertSafeId } from "../ids"
 
 import type { RunGitIdentity, RunPublish } from "@mikka/protocol"
@@ -138,18 +137,11 @@ export async function worktreeGitDir(
   throw new Error(`${worktree} is not a worktree of ${repoPath}`)
 }
 
-/**
- * The repository the worktree belongs to, as a run declares it writable:
- * its root directory, with `.git` beneath it (`.git/config` and `.git/hooks`
- * stay declared read-only), so git can take any lock it needs in `.git`
- * (refs, packed-refs, logs, objects). Listing files inside `.git` instead
- * makes each one a mount point, and git's rename of a lock over it fails.
- */
-export async function worktreeGitWritePaths(repoPath: string, worktree: string, runId: string): Promise<string[]> {
+// Before launch, require the run's worktree to belong to a standard clone.
+export async function assertRunWorktree(repoPath: string, worktree: string, runId: string): Promise<void> {
   assertSafeId('run id', runId)
   const common = resolve(await worktreeGitDir(repoPath, worktree), '..', '..')
   if (basename(common) !== '.git') throw new Error(`${repoPath} is not a standard clone`)
-  return [dirname(common)]
 }
 
 function safeRealpath(path: string) {

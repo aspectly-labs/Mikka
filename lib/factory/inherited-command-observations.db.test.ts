@@ -133,9 +133,10 @@ test('isolated PG: direct question recovery exposes historical native observatio
       ])
       await pool.query(`INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt","updatedAt") VALUES($1,'owner',$2,$3,1,now()-interval '119 minutes',now()-interval '119 minutes')`, [producerRunId, base, gzipSync(patch)])
       const completionEventId = randomUUID()
-      const recovered = await store.retryCompletion('owner', { taskId: blocked.id, revision: blocked.revision }, completionEventId, 'Synthetic historical completion recovery')
-      assert.ok(recovered)
-      const pending = recovered.result.task, oldCandidateId = pending.candidateId!
+      const { task: pending } = await createFactoryHumanStore(pool, () => store).apply('owner', factoryBinding(blocked),
+        completionEventId, { action: 'retry', reason: 'Synthetic historical completion recovery' })
+      assert.equal(pending.stage, 'review')
+      const oldCandidateId = pending.candidateId!
       // This is the historical defect being recovered: the past reviewer was
       // assigned the diff baseline before the new no-fallback check existed.
       const oldReviewId = (await queue(pool as unknown as PoolClient, 'owner', { issueId, agentId, deviceRepoId: repoId }, botId, { sourceEventId, attemptId: pending.attemptId })).runId
