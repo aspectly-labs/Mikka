@@ -8,7 +8,7 @@ import { db, pool } from '../lib/db'
 import { issues } from '../lib/db/schema'
 import { idempotentIssueMutation } from '../lib/mcp/issue-mutation'
 import { actAs } from '../lib/acting-user'
-import { createCoordinatorRegistry } from '../workflows/coordinator/tools'
+import { coordinatorTools } from '../workflows/coordinator/tools'
 import { takeInbox, failTurn, retryFailedTurn, releaseLease } from '@/tests/support/legacy-coordinator-store'
 import { seedCoordinator } from './support/coordinator-bot'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
@@ -42,7 +42,7 @@ await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedu
 const inbox=await takeInbox(owner,`binding-${toolEvent}`,coordinator)
 assert.equal(inbox.taskEventId,toolEvent)
 assert.equal(inbox.added,1)
-const tools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true,taskEventId:inbox.taskEventId})
+const tools=coordinatorTools(owner,coordinator,undefined,{taskEventId:inbox.taskEventId})
 const toolInput={title:'Real registered task binding'}
 const toolContext={toolCallId:`registered-${toolEvent}`,messages:[],context:{}}
 const created=await actAs(principal,async()=>await tools.create_issue!.execute!(toolInput,toolContext)) as {id?:string;error?:string}
@@ -56,7 +56,7 @@ await failTurn(owner,`binding-${toolEvent}`,'ServiceTooBusy',coordinator)
 assert.equal(await retryFailedTurn(owner,coordinator),true)
 const formRetry=await takeInbox(owner,'wrun_form-retry',coordinator)
 assert.equal(formRetry.taskEventId,toolEvent)
-const formTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true,taskEventId:formRetry.taskEventId})
+const formTools=coordinatorTools(owner,coordinator,undefined,{taskEventId:formRetry.taskEventId})
 const formRepeated=await actAs(principal,async()=>await formTools.create_issue!.execute!({...toolInput,body:'New model wording'},{...toolContext,toolCallId:'new-form-call'}))
 assert.deepEqual(formRepeated,created)
 await releaseLease(owner,'wrun_form-retry',coordinator)
@@ -65,7 +65,7 @@ await pool.query('update devices set enabled=true where id=$1',[device])
 await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,tier) values ($1,$2,$7,$3,$4,$5,$6)',[nextEvent,owner,'user_message',`pr358-${nextEvent}`,JSON.stringify({text:'second real request',taskDestination:{kind:'device',deviceId:device}}),'attention',coordinator])
 const nextInbox=await takeInbox(owner,`binding-${toolEvent}`,coordinator)
 assert.equal(nextInbox.taskEventId,nextEvent)
-const nextTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true,taskEventId:nextInbox.taskEventId})
+const nextTools=coordinatorTools(owner,coordinator,undefined,{taskEventId:nextInbox.taskEventId})
 const nextCreated=await actAs(principal,async()=>await nextTools.create_issue!.execute!({title:'Second machine-selected task'},{...toolContext,toolCallId:`registered-${nextEvent}`})) as {id?:string;error?:string}
 assert.ok(nextCreated.id,JSON.stringify(nextCreated))
 assert.notEqual(nextCreated.id,created.id)
@@ -80,14 +80,14 @@ await releaseLease(owner,`binding-${toolEvent}`,coordinator)
 const plainEvent=randomUUID()
 await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,tier) values ($1,$2,$3,\'user_message\',$4,$5,\'attention\')',[plainEvent,owner,coordinator,`retry-source-${plainEvent}`,{text:'Create the named task'}])
 const firstTake=await takeInbox(owner,'wrun_partial-create',coordinator)
-const ordinaryTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true,sourceEventId:firstTake.sourceEventId})
+const ordinaryTools=coordinatorTools(owner,coordinator,undefined,{sourceEventId:firstTake.sourceEventId})
 const firstTask=await actAs(principal,async()=>await ordinaryTools.create_issue!.execute!({title:'Same requested task',body:'First frozen description'},{...toolContext,toolCallId:'first-model-call'})) as {id:string}
 assert.ok(firstTask.id)
 await failTurn(owner,'wrun_partial-create','ServiceTooBusy',coordinator)
 assert.equal(await retryFailedTurn(owner,coordinator),true)
 const retryTake=await takeInbox(owner,'wrun_retry-create',coordinator)
 assert.equal(retryTake.sourceEventId,firstTake.sourceEventId,'a retry retains the original authenticated person request')
-const retryTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true,sourceEventId:retryTake.sourceEventId})
+const retryTools=coordinatorTools(owner,coordinator,undefined,{sourceEventId:retryTake.sourceEventId})
 const retryTask=await actAs(principal,async()=>await retryTools.create_issue!.execute!({title:'Same requested task',body:'Model rewrote this after retry'},{...toolContext,toolCallId:'different-model-call'})) as {id:string}
 assert.equal(retryTask.id,firstTask.id,'new SDK call IDs cannot duplicate a committed task for the same request and title')
 assert.equal((await pool.query('select count(*)::int as n from issue_versions where "issueId"=$1',[firstTask.id])).rows[0].n,1)
@@ -100,7 +100,7 @@ await releaseLease(owner,'wrun_retry-create',coordinator)
 const intentional=randomUUID()
 await pool.query('insert into coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,tier) values ($1,$2,$3,\'user_message\',$4,$5,\'attention\')',[intentional,owner,coordinator,`new-source-${intentional}`,{text:'Create another task with the same title'}])
 const intentionalTake=await takeInbox(owner,'wrun_intentional-create',coordinator)
-const intentionalTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true,sourceEventId:intentionalTake.sourceEventId})
+const intentionalTools=coordinatorTools(owner,coordinator,undefined,{sourceEventId:intentionalTake.sourceEventId})
 const intentionalTask=await actAs(principal,async()=>await intentionalTools.create_issue!.execute!({title:'Same requested task'},{...toolContext,toolCallId:'new-request'})) as {id:string}
 assert.notEqual(intentionalTask.id,firstTask.id,'a new human request may intentionally create the same title again')
 console.log(JSON.stringify({status:'passed',owner,event,issue,failed,toolEvent,toolIssue:created.id,checks:['concurrent replay','owner rejection','second call reuses frozen request','failure rollback','registered tool creates bound task','registered tool replay preserves one version']}))

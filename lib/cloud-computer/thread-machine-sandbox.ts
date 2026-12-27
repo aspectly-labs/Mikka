@@ -180,7 +180,7 @@ export async function acquireAndRecordSandbox(
     sandbox = created.sandbox
     machine = created.machine
   }
-  const anonymousFreshMachine = fresh && !machine.environmentSnapshotId && ['claude', 'codex'].includes(cloudTemplateOrigin(machine.snapshotId)?.kind ?? '')
+  const freshOfficialMachine = fresh && !machine.environmentSnapshotId && ['claude', 'codex'].includes(cloudTemplateOrigin(machine.snapshotId)?.kind ?? '')
   st.refreshPhase = st.timings.next('record_sandbox')
   if (!await recordThreadSandbox(pool, runId, sandbox.sandboxId, leaseId, machine.operationId, Boolean(portableWorkspace))) {
     await retireUnclaimedSandbox(st, machine, sandbox.sandboxId)
@@ -216,5 +216,5 @@ export async function acquireAndRecordSandbox(
   }
   if (!st.standalone && !machine.sandboxId && !repositoryTask && threadMachineTemplateKind(machine) && run.repoPath === botWorkspacePath(run.runtimeBotId))
     await initializeBotWorkspace(sandbox, run.runtimeBotId)
-  return { early: undefined, sandbox, machine, anonymousFreshMachine }
+  return { early: undefined, sandbox, machine, freshOfficialMachine }
 }

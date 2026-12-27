@@ -71,7 +71,7 @@ async function run(harness: "claude_code" | "codex", scenario: Record<string, un
     : new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
   const session = await adapter.start({
     runId, cwd: await makeRepo(), prompt: typeof scenario === "string" ? scenario : "PROVIDER_DIAGNOSTIC " + JSON.stringify(scenario),
-    credential: { kind: "provider", protocol: harness === "claude_code" ? "anthropic" : "openai", baseUrl: "https://provider.example.test", key: "fixture-private-model-key" },
+    modelCredential: { kind: "provider", protocol: harness === "claude_code" ? "anthropic" : "openai", baseUrl: "https://provider.example.test", key: "fixture-private-model-key" },
     toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
     env: buildChildEnv(), log: createLogger({ level: "silent" }),
   })

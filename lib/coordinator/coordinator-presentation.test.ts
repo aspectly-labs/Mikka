@@ -11,9 +11,9 @@ import { builtinAgentDefinition } from '@/lib/agent-kit/builtin'
 import { executionInstructions } from '@/lib/agent-kit/execution-instructions'
 import { coordinatorWelcome } from '@/lib/agent-welcome'
 import { COORDINATOR_INSTRUCTIONS } from './instructions'
-import { coordinatorPresentation, personalCoordinatorInstructions, withCoordinatorPresentation } from './native-prompt'
+import { withCoordinatorPresentation } from './native-prompt'
 
-const presentation = coordinatorPresentation()
+const presentation = withCoordinatorPresentation('').trimStart()
 const occurrences = (text: string) => text.split(presentation).length - 1
 
 test('every Coordinator path carries the Markdown presentation block exactly once', () => {
@@ -22,9 +22,8 @@ test('every Coordinator path carries the Markdown presentation block exactly onc
   const paths = {
     hosted: withCoordinatorPresentation(COORDINATOR_INSTRUCTIONS),
     hostedAgentKit: withCoordinatorPresentation(executionInstructions(makeSnapshot('rev', 1, definition, COORDINATOR_INSTRUCTIONS, runtime))),
-    native: personalCoordinatorInstructions(),
-    // A native agent-kit snapshot freezes personalCoordinatorInstructions(), which already ends with the block.
-    nativeAgentKit: withCoordinatorPresentation(executionInstructions(makeSnapshot('rev', 1, definition, personalCoordinatorInstructions(), runtime))),
+    restored: withCoordinatorPresentation(executionInstructions(
+      makeSnapshot('rev', 1, definition, withCoordinatorPresentation(COORDINATOR_INSTRUCTIONS), runtime))),
   }
   for (const [name, instructions] of Object.entries(paths)) {
     assert.equal(occurrences(instructions), 1, name)

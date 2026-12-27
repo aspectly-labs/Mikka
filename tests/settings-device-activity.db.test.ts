@@ -140,6 +140,9 @@ test('settings device and contribution HTTP reads preserve owner, tenant and rol
     assert.ok(!JSON.stringify(value).includes('https://github.com'))
     const groupReply = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: null })
     await pool.query(`UPDATE agent_runs SET kind='group_chat',"createdAt"='2026-11-19T16:00:00Z' WHERE id=$1`, [groupReply])
+    // A second root on a later day is still the same Work Thread.
+    const nextRoot = await seedRun(pool, attempt)
+    await pool.query(`UPDATE agent_runs SET "createdAt"='2026-11-20T10:00:00Z' WHERE id=$1`, [nextRoot])
     const nextDayRetry = await seedRun(pool, attempt)
     await pool.query(`UPDATE agent_runs SET "retryOf"=$2,"createdAt"='2026-11-20T12:00:00Z' WHERE id=$1`, [nextDayRetry, run])
     const ownerMetadata = JSON.stringify({ type: 'doc', attrs: { mikka: {

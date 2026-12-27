@@ -154,6 +154,21 @@ test('background Factory transactions use persisted tenants before the APP pool 
     assert.equal((await controls.query('SELECT title FROM issues WHERE id=$1', [a.issueId])).rows[0].title, 'Writer completed before background checkout')
   })
 
+  await t.test('bot-scoped questions.settle fails closed before acquiring another bot workspace lease', async () => {
+    const questionId = randomUUID(), originRunId = randomUUID(), continuationRunId = randomUUID()
+    await controls.query(`INSERT INTO factory_questions(id,"userId","issueId","taskId","attemptId",stage,"originRunId","originSessionId","originRevision","waitingBinding",kind,question,request,status,reason,"sourceEventId","continuationRunId")
+      VALUES($1,$2,$3,$4,$5,'execute',$6,'sess-beta',1,'{}','context','q','{}','resuming','r',$7,$8)`,
+      [questionId, owner, b.issueId, b.task.id, b.task.attemptId, originRunId, b.sourceEventId, continuationRunId])
+    const checkouts = mock.method(workspace, 'connect')
+    try {
+      await assert.rejects(runtime.questions.settle(owner, continuationRunId), error => code(error) === 'factoryNotFound')
+      assert.equal(checkouts.mock.callCount(), 0)
+    } finally {
+      checkouts.mock.restore()
+      await controls.query('DELETE FROM factory_questions WHERE id=$1', [questionId])
+    }
+  })
+
   await t.test('existing APP work needs its exact live lease and Profile COMMIT borrows it without another checkout', async () => {
     const before = await state(), tx = await pool.connect()
     try {

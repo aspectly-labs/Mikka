@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { lostRunOutcome, MAX_RUN_ATTEMPTS, pickTakeover, remoteKey, retryNote, retryPrompt, type TakeoverCandidate } from './run-retry'
+import { lostRunOutcome, MAX_RUN_ATTEMPTS, pickTakeover, remoteKey, retryFields, retryNote, retryPrompt, type TakeoverCandidate } from './run-retry'
 
 const run = { attempt: 1, stopRequestedAt: null, issueId: 'issue-1', deviceRepoId: 'repo-1' }
 
@@ -89,4 +89,11 @@ test('no other machine fits: the run waits for its own', () => {
 
 test('a paused run that loses its lease never redispatches on another device', () => {
   assert.equal(lostRunOutcome({ ...run, status: 'paused' }).kind, 'failed')
+})
+
+test('retryFields preserves fork, side, and subagent threadRelation', () => {
+  for (const relation of ['fork', 'side', 'subagent'] as const) {
+    assert.deepEqual(retryFields({ id: 'run-1', threadRelation: relation }, 2), { retryOf: 'run-1', attempt: 2, threadRelation: relation })
+  }
+  assert.deepEqual(retryFields({ id: 'run-1', threadRelation: null }, 2), { retryOf: 'run-1', attempt: 2, threadRelation: null })
 })

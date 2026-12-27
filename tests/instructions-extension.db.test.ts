@@ -37,8 +37,6 @@ let followBot: (typeof import('@/lib/bot-access'))['followBot']
 let savePreferences: (typeof import('@/lib/preferences'))['savePreferences']
 let addMemoryFact: (typeof import('@/lib/profile/memory'))['addMemoryFact']
 let composeEveInstructions: (typeof import('@/lib/coordinator/product-instructions'))['composeEveInstructions']
-let readEnvironmentInstructionsForBot: (typeof import('@/lib/coordinator/environment-instructions'))['readEnvironmentInstructionsForBot']
-let readBotCustomInstructions: (typeof import('@/lib/coordinator/bot-instructions'))['readBotCustomInstructions']
 let groupParticipants: (typeof import('@/lib/group-participants'))['groupParticipants']
 let groupBotCatalog: (typeof import('@/lib/coordinator/group-member-catalog'))['groupBotCatalog']
 
@@ -94,8 +92,6 @@ before(async () => {
   ;({ savePreferences } = await import('@/lib/preferences'))
   ;({ addMemoryFact } = await import('@/lib/profile/memory'))
   ;({ composeEveInstructions } = await import('@/lib/coordinator/product-instructions'))
-  ;({ readEnvironmentInstructionsForBot } = await import('@/lib/coordinator/environment-instructions'))
-  ;({ readBotCustomInstructions } = await import('@/lib/coordinator/bot-instructions'))
   ;({ groupParticipants } = await import('@/lib/group-participants'))
   ;({ groupBotCatalog } = await import('@/lib/coordinator/group-member-catalog'))
 
@@ -205,6 +201,8 @@ before(async () => {
 
 after(async () => {
   if (!available) return
+  await pool.query('DELETE FROM workspace_instructions WHERE "workspaceId" = $1', [workspaceId])
+  await pool.query('DELETE FROM workspace_setting_values WHERE "workspaceId" = $1', [workspaceId])
   await pool.query('DELETE FROM conversations WHERE id = $1', [groupConversationId])
   await pool.query(
     'DELETE FROM bots WHERE "workspaceId" = ANY($1::uuid[]) OR "ownerId" = ANY($2::text[])',
@@ -514,12 +512,18 @@ dbTest('turn prompt assembly and pre-first-message preview enforce precedence, X
   assert.deepEqual(rpcPreview, preview)
 
   // 2. Real Coordinator/Bot turn prompt (`composeEveInstructions`) matches precedence & sanitization
+  const { writeSettings } = await import('@/lib/settings/store')
+  const { readWorkspaceInstructionsForBot } = await import('@/lib/coordinator/workspace-instructions')
+  await writeSettings({ userId: adminId, workspaceId }, 'workspace', { values: { workspaceInstructions: 'TEAM_LAYER_RULE' } })
+  assert.equal(await readWorkspaceInstructionsForBot(adminId, ownerPrivateBotId), 'TEAM_LAYER_RULE', 'Slack receives only team guidance')
   const fullTurnPrompt = await composeEveInstructions(adminId, ownerPrivateBotId)
   const hostStart = fullTurnPrompt.indexOf('Admin Private Bot')
+  const turnWorkspacePos = fullTurnPrompt.indexOf('<workspace_instructions>\nTEAM_LAYER_RULE\n</workspace_instructions>')
   const turnEnvPos = fullTurnPrompt.indexOf('<environment_instructions>\nENV_LAYER_RULE env_spoof\n</environment_instructions>')
   const turnBotPos = fullTurnPrompt.indexOf('<bot_instructions>\nBOT_LAYER_RULE bot_spoof\n</bot_instructions>')
   const turnPersonalPos = fullTurnPrompt.indexOf('<personal_instructions>\nPERSONAL_LAYER_RULE')
-  assert.ok(hostStart >= 0 && hostStart < turnEnvPos && turnEnvPos < turnBotPos && turnBotPos < turnPersonalPos)
+  assert.ok(hostStart >= 0 && hostStart < turnWorkspacePos && turnWorkspacePos < turnEnvPos)
+  assert.ok(turnEnvPos < turnBotPos && turnBotPos < turnPersonalPos)
   assert.equal(fullTurnPrompt.match(/<\/environment_instructions>/g)?.length, 1)
   assert.equal(fullTurnPrompt.match(/<\/bot_instructions>/g)?.length, 1)
   assert.equal(fullTurnPrompt.match(/<\/personal_instructions>/g)?.length, 1)
@@ -549,7 +553,9 @@ dbTest('turn prompt assembly and pre-first-message preview enforce precedence, X
   assert.equal((await previewRoute.GET(jsonRequest(`http://127.0.0.1/api/settings/instructions/preview?workspaceId=${workspaceId}&environmentId=${privateEnvironment.id}`))).status, 404)
   // A Bot bound before its environment became personal no longer reads the owner's instructions.
   await projectStore.setEnvironmentScope(adminId, { workspaceId, environmentId: liveEnvId }, 'personal')
-  assert.equal(await readEnvironmentInstructionsForBot(adminId, ownerPrivateBotId), '')
+  const privateTurn = await composeEveInstructions(adminId, ownerPrivateBotId)
+  assert.doesNotMatch(privateTurn, /ENV_LAYER_RULE|<environment_instructions>/)
+  assert.match(privateTurn, /BOT_LAYER_RULE/)
   await projectStore.setEnvironmentScope(adminId, { workspaceId, environmentId: liveEnvId }, 'workspace')
 
   // Archived environment -> 404
@@ -585,8 +591,7 @@ dbTest('turn prompt assembly and pre-first-message preview enforce precedence, X
     [workspaceId, memberId],
   )
   try {
-    await assert.rejects(readEnvironmentInstructionsForBot(memberId, memberPrivateBotId), { code: 'workspaceAccessDenied' })
-    await assert.rejects(readBotCustomInstructions(memberId, memberPrivateBotId), { code: 'workspaceAccessDenied' })
+    await assert.rejects(composeEveInstructions(memberId, memberPrivateBotId), { code: 'workspaceAccessDenied' })
   } finally {
     await workspacePool.query(
       `UPDATE mikka_workspace_members SET status = 'active' WHERE "workspaceId" = $1 AND "userId" = $2`,

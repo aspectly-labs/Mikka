@@ -12,25 +12,13 @@ import { defineRoute } from '@/lib/primitives/define-route'
  */
 export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>(
   { auth: 'session', origin: 'any', workspace: 'pat-scoped' },
-  async ({ request, params, user }) => {
+  async ({ params, user }) => {
     const headers = { 'cache-control': 'private, no-store' }
     const found = z.uuid().safeParse(params.runId).success && !await runOutsideToken(user, params.runId)
       ? await runEvidence(user.id, params.runId) : null
     if (!found) return RouteResponse.json({ error: 'Not found' }, { status: 404, headers })
-    let bootstrap: unknown
-    const query = new URL(request.url).searchParams
-    if (query.has('bootstrap')) {
-      const { bootstrapEvidenceQuery, readRunBootstrapEvidence } = await import('@/lib/captures/bootstrap-evidence')
-      const parsed = bootstrapEvidenceQuery.safeParse(Object.fromEntries(query))
-      if (!parsed.success || [...query.keys()].length !== Object.keys(parsed.data).length)
-        return RouteResponse.json({ error: 'Invalid bootstrap evidence request' }, { status: 400, headers })
-      const { pool } = await import('@/lib/db')
-      bootstrap = await readRunBootstrapEvidence(pool, user.id, params.runId, parsed.data)
-      if (!bootstrap) return RouteResponse.json({ error: 'Not found' }, { status: 404, headers })
-    }
     return RouteResponse.json({
       ...found,
-      ...(bootstrap ? { bootstrap } : {}),
       captures: found.captures.map(capture => ({ ...capture, url: withBasePath(`/api/captures/${capture.id}`) })),
       artifacts: found.artifacts.map(artifact => ({ ...artifact, url: withBasePath(`/api/artifacts/${artifact.id}/versions/${artifact.latestVersion}/download`) })),
     }, { headers })

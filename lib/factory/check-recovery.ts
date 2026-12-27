@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { decisionTimeoutMs } from "../coordinator/decision-timeout";
 import { invokeDecision, type DecisionExecution } from "../coordinator/decide";
 import {
   DECISION_MODEL,
@@ -237,6 +238,10 @@ async function invokeRecoveryDecision(
   }
 }
 
+// Admission and settlement run outside the provider's request timeout.
+const RECOVERY_HOST_ALLOWANCE_MS = 10_000;
+const invocationActive = (expiresAt: string) => Date.parse(expiresAt) > Date.now();
+
 async function prepareRecoveryInvocation(
   tx: PoolClient,
   store: ReturnType<typeof createFactoryStore>,
@@ -258,7 +263,7 @@ async function prepareRecoveryInvocation(
   const { rows: [old] } = await tx.query<{
     result: { status: string; expiresAt: string; tries: number };
   }>('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, reservationId]);
-  if (old?.result.status === "invoking" && Date.parse(old.result.expiresAt) > Date.now())
+  if (old?.result.status === "invoking" && invocationActive(old.result.expiresAt))
     return { kind: "done", done: pending(binding, "decision_in_progress") };
   if ((old?.result.tries ?? 0) >= MAX_FIX_ATTEMPTS)
     return { kind: "done", done: pending(binding, "decision_budget_exhausted") };
@@ -275,7 +280,7 @@ async function prepareRecoveryInvocation(
     status: "invoking",
     token,
     tries,
-    expiresAt: new Date(startedAfter + 10000).toISOString(),
+    expiresAt: new Date(startedAfter + decisionTimeoutMs() + RECOVERY_HOST_ALLOWANCE_MS).toISOString(),
     requestDigest: built.requestDigest,
     imageDigests: built.imageDigests,
     imageSources: built.imageSources,
@@ -325,7 +330,7 @@ async function settleRecoveryInvocation(
   const { rows: [lease] } = await tx.query<{
     result: { token: string; status: string; expiresAt: string };
   }>('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, reservationId]);
-  if (lease?.result.token !== prepared.token || lease.result.status !== "invoking" || Date.parse(lease.result.expiresAt) < Date.now())
+  if (lease?.result.token !== prepared.token || lease.result.status !== "invoking" || !invocationActive(lease.result.expiresAt))
     return pending(binding, "decision_stale");
   if (!valid || !choice || choice === "defer") {
     const reason = !valid || !choice ? "model_unavailable" : "model_deferred";
