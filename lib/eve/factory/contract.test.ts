@@ -39,38 +39,46 @@ describe('eve factory role/stage mapping', () => {
 })
 
 describe('provider admission', () => {
-  test('missing provider refuses with the dedicated code, never a fallback', () => {
-    for (const provider of ['', 'no-such-vendor', 42, null, undefined]) {
-      assert.throws(() => admitEveFactoryProvider({ provider }),
-        (error: unknown) => error instanceof FactoryError && error.code === 'eveFactoryProviderUnavailable')
+  const selection = { provider: 'openrouter', model: 'openrouter/vendor/selected-model' }
+  function refuses(input: unknown) {
+    assert.throws(() => admitEveFactoryProvider(input),
+      (error: unknown) => error instanceof FactoryError && error.code === 'eveFactoryProviderUnavailable')
+  }
+  test('missing or unregistered providers refuse even with an explicit model', () => {
+    for (const provider of ['', 'no-such-vendor', 'anthropic-direct', 42, null, undefined]) {
+      refuses({ ...selection, provider })
     }
   })
-  test('unregistered provider refuses', () => {
-    assert.throws(() => admitEveFactoryProvider({ provider: 'anthropic-direct' }),
-      (error: unknown) => error instanceof FactoryError && error.code === 'eveFactoryProviderUnavailable')
+  test('a registered provider alone never supplies a model', () => {
+    refuses({ provider: selection.provider })
+    for (const model of [null, '', '   ', 42]) refuses({ ...selection, model })
   })
-  test('model outside the descriptor catalogue refuses', () => {
-    assert.throws(() => admitEveFactoryProvider({ provider: 'openrouter', effort: 'extreme' }),
-      (error: unknown) => error instanceof FactoryError && error.code === 'eveFactoryProviderUnavailable')
+  test('unsupported effort refuses even with an explicit model', () => {
+    refuses({ ...selection, effort: 'extreme' })
   })
-  test('registered provider admits and keeps caller model/effort', () => {
-    const { descriptor, model, effort } = admitEveFactoryProvider({ provider: 'openrouter', model: 'openrouter/anthropic/claude-sonnet-4.5', effort: 'high' })
-    assert.equal(descriptor.id, 'openrouter')
-    assert.equal(model, 'openrouter/anthropic/claude-sonnet-4.5')
+  test('a later stage accepts the null effort saved at intake', () => {
+    const { effort } = admitEveFactoryProvider(selection)
+    assert.equal(effort, null)
+    assert.equal(admitEveFactoryProvider({ ...selection, effort }).model, selection.model)
+  })
+  test('registered providers preserve the selected model and effort', () => {
+    const { descriptor, model, effort } = admitEveFactoryProvider({ ...selection, effort: 'high' })
+    assert.equal(descriptor.id, selection.provider)
+    assert.equal(model, selection.model)
     assert.equal(effort, 'high')
   })
 })
 
 describe('reviewer capability', () => {
   test('a provider without isolated principals refuses reviewer dispatch and reports the limitation', () => {
-    const descriptor = { id: 'vendor-x', models: ['*'], defaultModel: 'vendor-x/model', effort: [], independentReviewer: false, workspaceWrite: true }
+    const descriptor = { id: 'vendor-x', independentReviewer: false, workspaceWrite: true }
     assert.throws(() => assertEveFactoryRoleCapability(descriptor, 'reviewer'),
       (error: unknown) => error instanceof FactoryError && error.code === 'eveFactoryReviewerUnavailable')
     // The limitation is still reported as evidence for the other roles.
     assert.deepEqual(assertEveFactoryRoleCapability(descriptor, 'analyst'), ['independent_vendor_reviewer'])
   })
   test('a provider without workspace write refuses every role', () => {
-    const descriptor = { id: 'vendor-y', models: ['*'], defaultModel: 'm', effort: [], independentReviewer: true, workspaceWrite: false }
+    const descriptor = { id: 'vendor-y', independentReviewer: true, workspaceWrite: false }
     assert.throws(() => assertEveFactoryRoleCapability(descriptor, 'analyst'),
       (error: unknown) => error instanceof FactoryError && error.code === 'eveFactoryComputeUnavailable')
   })
@@ -115,6 +123,7 @@ describe('role sessions and tool scopes', () => {
     const parsed = eveFactorySessionAuth(auth as never)
     assert.equal(parsed?.role, 'implementer')
     assert.equal(parsed?.provider, 'openrouter')
+    assert.equal(parsed?.model, plan().model)
   })
 })
 
