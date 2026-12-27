@@ -386,7 +386,7 @@
       "MIKKA_DATABASE_URL",
       "DATABASE_URL"
     ],
-    "behavior": "Consume an authenticated member’s one-time handoff before opening the official Slack consent URL.",
+    "behavior": "Consume an authenticated member\u2019s one-time handoff before opening the official Slack consent URL.",
     "test": "tests/slack-installation.db.test.ts",
     "suite": "test:slack-installation-db"
   },
@@ -401,7 +401,7 @@
       "DATABASE_URL",
       "WORKSPACE_SECRETS_KEY"
     ],
-    "behavior": "Show or update only an active member’s Slack installation and channel preferences. Missing platform configuration disables installation.",
+    "behavior": "Show or update only an active member\u2019s Slack installation and channel preferences. Missing platform configuration disables installation.",
     "test": "tests/slack-installation.db.test.ts",
     "suite": "test:slack-installation-db"
   },
@@ -472,7 +472,7 @@
   "lib/drive/organization-volumes.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Read only the current person’s authorized volume scopes and stored volume metadata and totals.",
+    "behavior": "Read only the current person\u2019s authorized volume scopes and stored volume metadata and totals.",
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
   },
@@ -595,20 +595,6 @@
     "test": "lib/enterprise/governance.db.test.ts",
     "suite": "test:enterprise-db"
   },
-  "app/api/service-identity/projects/[projectId]/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read one live, explicitly granted Project and return its permitted repository and branch metadata without exposing local filesystem aliases.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/service-identity/projects/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "List live Projects explicitly granted to the service identity under its current organization policy and Project access rules.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "app/api/tasks/[taskId]/attachments/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -690,13 +676,6 @@
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },
-  "app/api/workspaces/[workspaceId]/service-identities/[identityId]/projects/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Workspace administrators can read and change explicit Project grants only on Projects they can manage.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "app/api/workspaces/[workspaceId]/service-identities/[identityId]/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -736,7 +715,7 @@
       "MIKKA_LOCAL_TEST_ACCOUNTS",
       "MIKKA_PUBLIC_BUILD"
     ],
-    "behavior": "The development server uses Nitro’s native drain during worker replacement so admitted requests can finish with their original worker, and before it listens it prepares a loopback database, the official UI overlay’s dependencies and one local development account.",
+    "behavior": "The development server uses Nitro\u2019s native drain during worker replacement so admitted requests can finish with their original worker, and before it listens it prepares a loopback database, the official UI overlay\u2019s dependencies and one local development account.",
     "test": "apps/api/runtime/dev-tracing.test.mjs"
   },
   "apps/api/scripts/finalize-build.mjs": {
@@ -904,7 +883,7 @@
   "drizzle/20261116070600_organization_invitation_email_preference.sql": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Store the recipient’s organization invitation email preference before the installation sends an invitation.",
+    "behavior": "Store the recipient\u2019s organization invitation email preference before the installation sends an invitation.",
     "test": "tests/organization-invitations.db.test.ts",
     "suite": "test:organization-invitations-db"
   },
@@ -952,7 +931,7 @@
   "drizzle/20261113164616_thread_read_watermarks.sql": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Extend the installation’s existing per-user conversation read rows with a run activity timestamp and a revision for manual unread marks.",
+    "behavior": "Extend the installation\u2019s existing per-user conversation read rows with a run activity timestamp and a revision for manual unread marks.",
     "test": "lib/thread-reads.db.test.ts",
     "suite": "test:conversation-reads"
   },
@@ -982,7 +961,7 @@
   "drizzle/20261113172948_conversation_idle_archive_preference.sql": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Rank only the current member’s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
+    "behavior": "Rank only the current member\u2019s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
     "test": "tests/thread-title.db.test.ts",
     "suite": "test:run-publication-db"
   },
@@ -1062,7 +1041,7 @@
     "environment": [
       "DATABASE_URL"
     ],
-    "behavior": "Keep each allowed domain grant’s issuing user and original time in the installation workspace database.",
+    "behavior": "Keep each allowed domain grant\u2019s issuing user and original time in the installation workspace database.",
     "test": "tests/organization-join-domains.db.test.ts",
     "suite": "test:organization-join-domains-db"
   },
@@ -1103,7 +1082,7 @@
   "drizzle/20261115054737_run_observed_model.sql": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Store a claimed native session’s observed model in the installation PostgreSQL database. Replaying the migration preserves existing observations and earlier Skill reports.",
+    "behavior": "Store a claimed native session\u2019s observed model in the installation PostgreSQL database. Replaying the migration preserves existing observations and earlier Skill reports.",
     "test": "tests/thread-detail-bytes.db.test.ts",
     "suite": "test:activity-actor-db"
   },
@@ -1135,13 +1114,6 @@
     "test": "tests/resource-access.db.test.ts",
     "suite": "test:visibility-db"
   },
-  "app/api/workspaces/[workspaceId]/personal-default-project/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Stores a personal Organization Project choice in the Workspace database and reads it through existing Project access.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "lib/plugins/catalog.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1155,13 +1127,6 @@
     "behavior": "Parse names and descriptions from local Markdown bytes without executing content or contacting a provider.",
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
-  },
-  "lib/resource-access/personal-project-selection.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Stores a personal Organization Project choice in the Workspace database and reads it through existing Project access.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
   },
   "drizzle/20261116150500_personal_organization_default_project.sql": {
     "mode": "built-in",
@@ -1180,7 +1145,7 @@
   "lib/resource-access/project-creation-default.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Resolves the member’s default and compares the observed Organization binding before registering a new Project in this installation.",
+    "behavior": "Resolves the member\u2019s default and compares the observed Organization binding before registering a new Project in this installation.",
     "test": "tests/resource-access.db.test.ts",
     "suite": "test:visibility-db"
   },
@@ -1201,7 +1166,7 @@
   "lib/account/cloud-cleanup.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Register the supplied PostgreSQL pool before fencing the owner’s cloud runs and publishing committed machine changes.",
+    "behavior": "Register the supplied PostgreSQL pool before fencing the owner\u2019s cloud runs and publishing committed machine changes.",
     "test": "lib/account/cloud-cleanup.db.test.ts",
     "suite": "test:account-db"
   },
@@ -1214,7 +1179,7 @@
   "lib/account/export.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Recheck a signed-in user’s unexpired export grant in the installation database before streaming each file, and group the owner’s exported thread messages in memory.",
+    "behavior": "Recheck a signed-in user\u2019s unexpired export grant in the installation database before streaming each file, and group the owner\u2019s exported thread messages in memory.",
     "test": "lib/account/export-files.db.test.ts",
     "suite": "test:account-db"
   },
@@ -1486,7 +1451,7 @@
     "environment": [
       "HTTPS_PROXY"
     ],
-    "behavior": "An active lease can reconnect to its existing E2B sandbox using that owner’s stored provider key and optional HTTPS proxy; no device credential is reissued.",
+    "behavior": "An active lease can reconnect to its existing E2B sandbox using that owner\u2019s stored provider key and optional HTTPS proxy; no device credential is reissued.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
     "suite": "test:coding-workspace-db"
   },
@@ -1513,7 +1478,7 @@
       "BETTER_AUTH_SECRET",
       "HTTPS_PROXY"
     ],
-    "behavior": "Use the installation auth secret to derive an instance-specific terminal key. The owner’s E2B credential permits the same guest to open or close the signed gateway.",
+    "behavior": "Use the installation auth secret to derive an instance-specific terminal key. The owner\u2019s E2B credential permits the same guest to open or close the signed gateway.",
     "test": "lib/coding-workspace/terminal/runtime.test.ts",
     "suite": "test:coding-workspace-review-runtime"
   },
@@ -1583,7 +1548,7 @@
   "lib/project-resources/contracts.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Dependency repository reads and replacements validate Project scope, revision and stable GitHub IDs. Project setup history and restore validate the current workspace, project, environment and acknowledged binding snapshot. Environment inputs validate scope, repository rows (start or on demand, base branch, one 主仓库), share targets and task 环境 changes against the task revision.",
+    "behavior": "Dependency repository reads and replacements validate Project scope, revision and stable GitHub IDs. Project setup history and restore validate the current workspace, project, environment and acknowledged binding snapshot. Environment inputs validate scope, repository rows (start or on demand, base branch, one \u4e3b\u4ed3\u5e93), share targets and task \u73af\u5883 changes against the task revision.",
     "test": "tests/project-dependency-repositories.db.test.ts",
     "suite": "test:project-resources-db"
   },
@@ -1604,7 +1569,7 @@
   "lib/project-resources/store.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Environment transactions use the installation PostgreSQL database and workspace locks. A personal environment is visible to, edited by and admits runs of its owner only; any active member creates one, its owner shares it with the workspace, and its owner or an administrator takes it back. Shared environments are created by administrators and edited by administrators or their owner. Run admission takes the request's environment, else the task's 环境; the workspace repository policy admits repositories outside the environment, recorded as cloned on demand. Setup history and restore are environment-scoped and check the current reach snapshot. Retired Project bindings stay readable for one release.",
+    "behavior": "Environment transactions use the installation PostgreSQL database and workspace locks. A personal environment is visible to, edited by and admits runs of its owner only; any active member creates one, its owner shares it with the workspace, and its owner or an administrator takes it back. Shared environments are created by administrators and edited by administrators or their owner. Run admission takes the request's environment, else the task's \u73af\u5883; the workspace repository policy admits repositories outside the environment, recorded as cloned on demand. Setup history and restore are environment-scoped and check the current reach snapshot. Retired Project bindings stay readable for one release.",
     "test": "tests/environment-scope.db.test.ts",
     "suite": "test:project-resources-db"
   },
@@ -1771,7 +1736,7 @@
   "lib/db/schema.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Rank only the current member’s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
+    "behavior": "Rank only the current member\u2019s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
     "test": "tests/thread-title.db.test.ts",
     "suite": "test:run-publication-db"
   },
@@ -1819,14 +1784,14 @@
   "lib/desktop-rpc/registry.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Rank only the current member’s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
+    "behavior": "Rank only the current member\u2019s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
     "test": "tests/thread-title.db.test.ts",
     "suite": "test:run-publication-db"
   },
   "lib/desktop-rpc/schemas.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Rank only the current member’s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
+    "behavior": "Rank only the current member\u2019s authorized conversation roots by Bot, read their per-account idle policy, and preserve manual or automatic archive visibility in installation PostgreSQL.",
     "test": "tests/thread-title.db.test.ts",
     "suite": "test:run-publication-db"
   },
@@ -2147,13 +2112,6 @@
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },
-  "lib/governance/service-project-access.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Replace explicit grants only with Project management authority and list only active Projects the administrator may both read and share.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "lib/group-conversations-directory.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2268,7 +2226,7 @@
   "lib/preferences.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Save personal preferences to installation PostgreSQL. Changing the archive interval invalidates the authorized owner’s active conversation lists after commit using the existing live transport.",
+    "behavior": "Save personal preferences to installation PostgreSQL. Changing the archive interval invalidates the authorized owner\u2019s active conversation lists after commit using the existing live transport.",
     "test": "lib/live/chat-preferences.db.test.ts",
     "suite": "test:live-db"
   },
@@ -2376,7 +2334,7 @@
   "lib/slack/channel-scope.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Carry only verified coordinates within Eve’s signed request and durable session; absent Slack identity cannot resolve credentials.",
+    "behavior": "Carry only verified coordinates within Eve\u2019s signed request and durable session; absent Slack identity cannot resolve credentials.",
     "test": "tests/slack-bot.test.mjs",
     "suite": "test:slack"
   },
@@ -2625,7 +2583,7 @@
   "lib/task-thread-run.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Select the Task run using the installation’s PostgreSQL relations, excluding group chat and late-bound Factory checker runs.",
+    "behavior": "Select the Task run using the installation\u2019s PostgreSQL relations, excluding group chat and late-bound Factory checker runs.",
     "test": "lib/coding-workspace/review-authority.db.test.ts",
     "suite": "test:coding-workspace-db"
   },
@@ -2699,7 +2657,7 @@
   "lib/thread-model-menu.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Build the next-turn menu from the authorized owner’s ordered candidates, device and existing coding harness.",
+    "behavior": "Build the next-turn menu from the authorized owner\u2019s ordered candidates, device and existing coding harness.",
     "test": "tests/thread-continue.db.test.ts",
     "suite": "test:bot-threads-db"
   },
@@ -3153,7 +3111,7 @@
   "app/api/integrations/github/repositories/pulls/route.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Reads the signed-in owner’s pull requests from their authorized GitHub repositories through the existing GitHub App access policy. Missing GitHub configuration or denied repository access cannot return pull requests.",
+    "behavior": "Reads the signed-in owner\u2019s pull requests from their authorized GitHub repositories through the existing GitHub App access policy. Missing GitHub configuration or denied repository access cannot return pull requests.",
     "test": "app/api/integrations/github/repositories/pulls/route.test.ts",
     "suite": "test:github-pulls"
   },
@@ -3330,7 +3288,7 @@
   "lib/agent-no-model.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "A cloud dispatch that names an Agent with no usable model is refused with agentNoModel, its message and a link to 模型与订阅, instead of agentProfileUnavailable.",
+    "behavior": "A cloud dispatch that names an Agent with no usable model is refused with agentNoModel, its message and a link to \u6a21\u578b\u4e0e\u8ba2\u9605, instead of agentProfileUnavailable.",
     "test": "tests/cloud-runtime-auto.db.test.ts",
     "suite": "test:bot-threads-db"
   },
@@ -3407,14 +3365,14 @@
   "lib/account/billing-cleanup.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Cancels a deleted account’s Stripe subscription before its workspace row is removed, so the installation stops billing a person who no longer has an account. Needs no installation dependency when the workspace has no customer.",
+    "behavior": "Cancels a deleted account\u2019s Stripe subscription before its workspace row is removed, so the installation stops billing a person who no longer has an account. Needs no installation dependency when the workspace has no customer.",
     "test": "lib/account/owner-cleanup.db.test.ts",
     "suite": "test:account-db"
   },
   "lib/link-preview.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Fetches a link preview from a public address only. Every connection resolves the host and refuses a private answer at dial time, so the installation never reaches an internal or metadata address on a person’s behalf.",
+    "behavior": "Fetches a link preview from a public address only. Every connection resolves the host and refuses a private answer at dial time, so the installation never reaches an internal or metadata address on a person\u2019s behalf.",
     "test": "lib/link-preview.test.ts",
     "suite": "test:coordinator-events"
   },
@@ -3427,13 +3385,13 @@
       "MIKKA_UI_OVERLAY_DIR",
       "MIKKA_LOCAL_TEST_ACCOUNTS"
     ],
-    "behavior": "Prepares what pnpm dev needs before anything listens: a loopback PostgreSQL database created and migrated, the official UI overlay’s own dependencies installed when missing, and one development account whose password is generated on the machine and kept in a gitignored file. Refuses to create a database anywhere but this machine.",
+    "behavior": "Prepares what pnpm dev needs before anything listens: a loopback PostgreSQL database created and migrated, the official UI overlay\u2019s own dependencies installed when missing, and one development account whose password is generated on the machine and kept in a gitignored file. Refuses to create a database anywhere but this machine.",
     "test": "apps/api/scripts/dev-preflight.test.mjs"
   },
   "lib/pull-request-diff.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Validates and folds a pull request’s changed-file pages into one bounded summary. Text only: no provider call, no credential and no filesystem access.",
+    "behavior": "Validates and folds a pull request\u2019s changed-file pages into one bounded summary. Text only: no provider call, no credential and no filesystem access.",
     "test": "lib/pull-request-diff.test.ts",
     "suite": "test:github-pulls"
   },
@@ -4232,28 +4190,28 @@
   "lib/project-resources/task-environment.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "A task's 环境 is stored in the installation PostgreSQL database. Steering the task and being able to use the environment are required to change it; each change is a task revision and an audit event, and reads hide the names of other people's personal environments.",
+    "behavior": "A task's \u73af\u5883 is stored in the installation PostgreSQL database. Steering the task and being able to use the environment are required to change it; each change is a task revision and an audit event, and reads hide the names of other people's personal environments.",
     "test": "tests/environment-settings.db.test.ts",
     "suite": "test:project-resources-db"
   },
   "app/actions/environments.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Signed-in members list the environments they can see with their scope and permissions, set a task's 环境 and read the 环境 of tasks they can see, all through the installation PostgreSQL database.",
+    "behavior": "Signed-in members list the environments they can see with their scope and permissions, set a task's \u73af\u5883 and read the \u73af\u5883 of tasks they can see, all through the installation PostgreSQL database.",
     "test": "tests/environment-single-workflow.db.test.ts",
     "suite": "test:project-resources-db"
   },
   "lib/db/workspace-schema.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Describes workspace tables in the installation PostgreSQL database, including environment scope, repository rows and each task's 环境.",
+    "behavior": "Describes workspace tables in the installation PostgreSQL database, including environment scope, repository rows and each task's \u73af\u5883.",
     "test": "tests/environment-scope-migration.db.test.ts",
     "suite": "test:project-resources-db"
   },
   "drizzle/20261125223723_environment_scope_and_task_environments.sql": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Adds environment scope, owner and repository rows and the task 环境 table to the installation database, and copies each task's unambiguous Project environment and each Project repository's branch and 主仓库 onto them.",
+    "behavior": "Adds environment scope, owner and repository rows and the task \u73af\u5883 table to the installation database, and copies each task's unambiguous Project environment and each Project repository's branch and \u4e3b\u4ed3\u5e93 onto them.",
     "test": "tests/environment-scope-migration.db.test.ts",
     "suite": "test:project-resources-db"
   },
@@ -4509,7 +4467,7 @@
   "app/api/suggestions/route.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "List stored suggestions without side effects. Refresh the signed-in user’s briefing only on an explicit same-origin or desktop request.",
+    "behavior": "List stored suggestions without side effects. Refresh the signed-in user\u2019s briefing only on an explicit same-origin or desktop request.",
     "test": "lib/suggestions/briefing-delivery.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
