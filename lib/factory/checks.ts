@@ -14,7 +14,6 @@ import {
 } from "@mikka/protocol/agent-policy";
 import { FactoryError, factoryFlowVersion } from "./contract";
 import type { FactoryGate, FactoryTask } from "./store";
-import { maskCredentials } from "../secrets/mask";
 import { redactArtifact } from "./evidence";
 import { humanQuestionAnswerSchema, questionFingerprint } from './questions/contract';
 import { factoryEventId } from './event-id';
@@ -719,13 +718,8 @@ Failure output: ${JSON.stringify(previousCheck.output)}`);
 
 // Credential protection is mechanical; this does not classify a failure or choose recovery.
 export function redactFactoryCheckText(value: string) {
-  // GitHub tokens (including ghs_<id>_<JWT>) and JWTs, whole: the same patterns as persisted run output.
-  return maskCredentials(value, "[REDACTED]")
-    .replace(/\b(?:Bearer|Basic)\s+\S+/gi, "[REDACTED]")
-    .replace(/\b(?:sk-[\w-]+|mka_[\w]+|mkr_[\w]+)\b/g, "[REDACTED]")
-    .replace(/\b(password|token|secret|api[_-]?key|authorization|cookie)\s*[:=]\s*[^\s,;]+/gi, "$1=[REDACTED]")
-    .replace(/"(password|token|secret|api[_-]?key|authorization|cookie)"\s*:\s*"[^"\n]*"/gi, '"$1":"[REDACTED]"')
-    .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/g, "$1[REDACTED]@");
+  return (redactArtifact(value) as string)
+    .replace(/"(password|token|secret|api[_-]?key|authorization|cookie)"\s*:\s*"[^"\n]*"/gi, '"$1":"[REDACTED]"');
 }
 
 /** Claim ownership, task/access/run locks and token issuance stay in #192 createFactoryClaim. */
