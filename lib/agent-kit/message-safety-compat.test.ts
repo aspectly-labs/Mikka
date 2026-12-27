@@ -37,7 +37,7 @@ stub('../github/user-access.ts', { readAuthorizedIssue: () => { throw Error('No 
 stub('../pending-action-store.ts', { writeAccountAction: () => {} })
 stub('../issue-access.ts', { issueForUser: () => {}, requireUser: () => { throw new Error('User access unavailable in prompt fixture') } })
 stub('../telegram/client.ts', { postTelegramText: () => {} })
-stub('../attention/store.ts', { recordDecision: () => {}, settleTurn: () => {} })
+stub('../attention/store.ts', { recordDecision: () => {} })
 stub('../../workflows/coordinator/tool-scope.ts', { assertNativeToolScope: async () => {} })
 stub('../coordinator/workspace-instructions.ts', {
   readScopedPromptInstructionsForBot: async () => ({ workspaceInstructions: '', environmentId: null, environmentInstructions: '', botInstructions: '' }),

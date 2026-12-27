@@ -25,7 +25,6 @@ test('a local Factory question preserves the original Profile, worker definition
   const { queueTaskRun } = await import('../lib/factory/queue-local')
   const { AgentProfileStore, resolveAgentProfileDispatch } = await import('../lib/factory/agent-profile')
   const { factoryQuestions } = await import('../lib/factory/server')
-  const { questionReference } = await import('../lib/factory/questions/store')
   const { sendThreadMessage } = await import('../lib/thread-continue')
   const github = githubAppStub()
   github.install('octo/repo', { contents: 'write', pull_requests: 'write' })
@@ -114,7 +113,7 @@ test('a local Factory question preserves the original Profile, worker definition
     "startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`, [initial.runId, nativeSessionId,
     JSON.stringify({ summary: 'Synthetic CLI handoff', question: { questionId, kind: 'decision', question: 'Continue with the same worker?', options: [] } })])
   const question = await factoryQuestions.record(owner, initial.runId)
-  await factoryQuestions.escalate(owner, { reference: questionReference(question), eventId: randomUUID(), reason: 'The Owner decides.' })
+  await factoryQuestions.escalate(owner, { reference: question.reference, eventId: randomUUID(), reason: 'The Owner decides.' })
   const edited = await profiles.update(profileScope, profile.id, profile.version, {
     ...selection.agentProfile.definition, enabled: false, instructions: 'Version two: future selections only.',
   })
@@ -306,7 +305,7 @@ test('a local Factory question preserves the original Profile, worker definition
       summary: 'Synthetic Bot CLI handoff', question: { questionId: qid, kind: 'decision', question: 'Continue this Bot task?', options: [] },
     })])
     const recorded = await questions.record(owner, source.id)
-    await questions.escalate(owner, { reference: questionReference(recorded), eventId: randomUUID(), reason: 'The Owner decides.' })
+    await questions.escalate(owner, { reference: recorded.reference, eventId: randomUUID(), reason: 'The Owner decides.' })
     await pool.query('UPDATE agents SET instructions=$2 WHERE id=$1', [agentId, 'Later Bot tasks receive different instructions.'])
     const submissionId = randomUUID()
     const accepted = await sendThreadMessage(owner, source.id, text, human, submissionId)

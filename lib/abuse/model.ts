@@ -147,6 +147,8 @@ export async function hostedModel(
   const forCall = async (id: string) => createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}), callId: hostedCallId(id, await stepIdentity()) })
   const reserve = async (id: string, args: CallArgs) => {
     await admitHostedModel(scope, modelId, { signal: args.abortSignal, auditAllowed: false })
+    if (modelId.includes('/') && !(await (await import('../credits-models')).creditsModelOffered(modelId, scope.ownerId)))
+      throw new PaidResourceError('usage_cost_unavailable')
     // An input-size boundary, not a prepaid or estimated-cost balance check.
     const promptBytes = Buffer.byteLength(
       JSON.stringify({ prompt: args.prompt, tools: args.tools }),
