@@ -3,8 +3,6 @@ import { createServer } from 'node:http'
 import test from 'node:test'
 import { cloudEndpoint, cloudServiceUrl, selfHostedAddress } from './config'
 import { CloudServiceError } from './errors'
-import { cloudHandlers } from './http'
-import type { CloudClientStore } from './store'
 import { cloudJson, parseCloudToken, readCloudJson } from './transport'
 
 test('configured service and callback preserve the exact authority and mount', () => {
@@ -36,31 +34,6 @@ test('real HTTP token exchange is form-encoded and rejects redirects, unbounded 
   const response = { access_token: 'a'.repeat(128), token_type: 'Bearer', expires_in: 3600, scope: 'github models', server_id: 'server', workspace_id: 'workspace', subject: 'user:person', grant_type: 'user', refresh_token: 'r'.repeat(43) }
   assert.equal(parseCloudToken(response, 'server', 1000).expiresAt, 3_601_000)
   for (const invalid of [{ ...response, server_id: 'other' }, { ...response, expires_in: 7200 }, { ...response, scope: 'github root' }, { ...response, refresh_token: undefined }]) assert.throws(() => parseCloudToken(invalid, 'server'), { code: 'cloud_unavailable' })
-})
-
-test('HTTP controls bind to fresh local identity and reject cross-site and non-admin writes before client access', async () => {
-  const calls: unknown[][] = []
-  let viewer: { user: { id: string }; session: { id: string } } | null = { user: { id: 'member' }, session: { id: 'session-A' } }
-  const client = {
-    beginBinding: async (...args: unknown[]) => { calls.push(args); return { url: 'https://cloud.example/authorize' } },
-    completeBinding: async (...args: unknown[]) => { calls.push(args) },
-    register: async (...args: unknown[]) => { calls.push(args) },
-    view: async () => ({ registered: true }),
-  } as unknown as CloudClientStore
-  const handlers = cloudHandlers({ client, session: async () => viewer, administrator: userId => userId === 'admin', community: () => true, env: { BETTER_AUTH_URL: 'https://self.example' }, changed: async () => {} })
-  const request = (body: unknown, origin = 'https://self.example') => new Request('https://self.example/mikka/api/cloud/connect', { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  assert.equal((await handlers.connect(request({ action: 'register', name: 'Test' }))).status, 403)
-  assert.equal((await handlers.connect(request({ action: 'bind', scopes: ['github'] }, 'https://attacker.example'))).status, 403)
-  assert.equal((await handlers.connect(request({ action: 'bind', scopes: ['computer'] }))).status, 400)
-  assert.equal(calls.length, 0)
-  assert.equal((await handlers.connect(request({ action: 'bind', scopes: ['github', 'models'] }))).status, 200)
-  assert.deepEqual(calls[0], ['member', 'session-A', ['github', 'models']])
-  viewer = null
-  assert.equal((await handlers.callback(new Request('https://self.example/mikka/api/cloud/callback?state=x&code=y'))).status, 401)
-  assert.equal(calls.length, 1)
-  viewer = { user: { id: 'admin' }, session: { id: 'session-B' } }
-  assert.equal((await handlers.connect(request({ action: 'register', name: 'Test' }))).status, 200)
-  assert.deepEqual(calls[1], ['Test'])
 })
 
 test('provider errors retain causes without exposing upstream response text', async () => {

@@ -1,23 +1,23 @@
 import { z } from 'zod'
 import { cloudServiceUrl, selfHostedAddress } from '@/lib/cloud-services/config'
-import { CLOUD_ERROR_CODES, CloudServiceError, cloudErrorStatus, type CloudErrorCode } from '@/lib/cloud-services/errors'
+import { CloudServiceError, cloudErrorStatus, type CloudErrorCode } from '@/lib/cloud-services/errors'
 import { CLOUD_HEADERS } from '@/lib/cloud-services/http'
-import { cloudRoutes } from '@/lib/cloud-services/routes'
+import { cloudClient } from '@/lib/cloud-services/runtime'
 import { AVAILABLE_CLOUD_SCOPES, CLOUD_SCOPES } from '@/lib/cloud-services/types'
+import { pool } from '@/lib/db'
 import { isCloudEdition } from '@/lib/edition'
 import { isLoopbackHost } from '@/lib/env/hosts'
 import { isProductionEnv } from '@/lib/env/public'
 import { hasPatAuthorizationHeader } from '@/lib/http-security'
+import { ownerSettingsChanged } from '@/lib/live/lists'
 import { routeError, routeJson } from '@/lib/primitives/define-route'
 import { attachErrorContract, toMikkaErrorContract, type MikkaErrorContract } from '@/lib/primitives/error-contract'
-import { readServerSession } from '@/lib/server-admin'
+import { isServerAdmin, readServerSession } from '@/lib/server-admin'
 
 const CLOUD_RESPONSE_HEADERS = {
   ...CLOUD_HEADERS,
   'X-Content-Type-Options': 'nosniff',
 } as const
-
-const cloudFailure = z.object({ error: z.enum([...CLOUD_ERROR_CODES, 'authRequired']) })
 
 const cloudConnectBodySchema = z.discriminatedUnion('action', [
   z.object({
@@ -36,10 +36,6 @@ const cloudConnectBodySchema = z.discriminatedUnion('action', [
     action: z.literal('key'),
     key: z.string().regex(/^mkc_[A-Za-z0-9_-]{43}$/),
   }).strict(),
-  z.object({
-    action: z.literal('push-content'),
-    value: z.enum(['full', 'reminder']),
-  }).strict(),
 ])
 
 const cloudDisconnectBodySchema = z.discriminatedUnion('action', [
@@ -53,7 +49,6 @@ const cloudConnectionViewSchema = z.object({
   serverId: z.string().nullable(),
   serviceUrl: z.string(),
   administrator: z.boolean(),
-  pushContent: z.enum(['full', 'reminder']),
   team: z.object({
     connected: z.boolean(),
     scopes: z.array(z.enum(CLOUD_SCOPES)),
@@ -73,8 +68,7 @@ const callbackCodeSchema = z
   .max(512)
   .refine(value => ![...value].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127))
 
-
-type Operation = keyof typeof cloudRoutes
+type Operation = 'connect' | 'disconnect' | 'status' | 'callback'
 type Context = { request: Request; requestId: string }
 
 function invalid(requestId: string, param: string) {
@@ -109,50 +103,19 @@ function callbackError(query: URLSearchParams) {
   if (codes.length !== 1 || !callbackCodeSchema.safeParse(codes[0]).success) return 'code'
 }
 
-function safeRedirect(raw: string, operation: Operation) {
+function safeAuthorizationUrl(raw: string) {
   if (/[\r\n\0]/.test(raw)) return false
   const url = URL.parse(raw)
   if (!url || url.username || url.password || url.hash) return false
   if (url.protocol !== 'https:' && (isProductionEnv() || url.protocol !== 'http:' || !isLoopbackHost(url.hostname))) return false
-  if (operation === 'callback') {
-    const address = selfHostedAddress()
-    return url.origin === address.origin && url.pathname.startsWith(`${address.basePath}/`)
-  }
   const expected = new URL(cloudServiceUrl())
   return url.origin === expected.origin && url.pathname === `${expected.pathname.replace(/\/$/, '')}/oauth/authorize`
 }
 
-const bindSchema = z.object({ url: z.string().max(4096).refine(value => safeRedirect(value, 'connect')) })
+const bindSchema = z.object({ url: z.string().max(4096).refine(safeAuthorizationUrl) })
 
-async function normalize(response: Response, operation: Operation, requestId: string, binding: boolean) {
-  const { status } = response
-  // Preserve OAuth redirect cookies while pinning the destination and privacy headers.
-  if ((operation === 'callback' || operation === 'connect') && status >= 300 && status < 400) {
-    const location = response.headers.get('location')
-    if (!location || !safeRedirect(location, operation)) return internal(requestId)
-    const headers = new Headers(response.headers)
-    for (const [key, value] of Object.entries(CLOUD_RESPONSE_HEADERS)) headers.set(key, value)
-    return new Response(null, { status, headers })
-  }
-  const payload: unknown = await response.json()
-  if (status >= 400) {
-    const failure = cloudFailure.safeParse(payload)
-    if (failure.success) return cloudError(failure.data.error, status, requestId)
-    return routeError(toMikkaErrorContract({ status }, { status }), { requestId, headers: CLOUD_RESPONSE_HEADERS })
-  }
-  if (operation === 'callback') return internal(requestId)
-  const parsed = (binding ? bindSchema : cloudConnectionViewSchema).safeParse(payload)
-  return parsed.success ? routeJson(parsed.data, status, CLOUD_RESPONSE_HEADERS) : internal(requestId)
-}
-
-async function write(operation: 'connect' | 'disconnect', { request, requestId }: Context) {
-  let origin: string
-  try {
-    origin = selfHostedAddress().origin
-  } catch (error) {
-    if (error instanceof CloudServiceError) return cloudError(error.code, cloudErrorStatus(error.code), requestId)
-    throw error
-  }
+async function parseMutation(operation: 'connect' | 'disconnect', { request, requestId }: Context) {
+  const { origin } = selfHostedAddress()
   const site = request.headers.get('sec-fetch-site')
   const mime = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
   if (request.headers.get('origin') !== origin || (site !== null && site !== 'same-origin' && site !== 'none') || mime !== 'application/json') {
@@ -173,16 +136,7 @@ async function write(operation: 'connect' | 'disconnect', { request, requestId }
     const path = parsed.error.issues[0]?.path.map(String).join('.') ?? ''
     return invalid(requestId, /^[A-Za-z0-9_.-]{1,128}$/.test(path) ? path : 'body')
   }
-  const headers = new Headers(request.headers)
-  headers.delete('content-length')
-  headers.set('content-type', 'application/json')
-  const response = await cloudRoutes[operation](new Request(request.url, {
-    method: request.method,
-    headers,
-    body: JSON.stringify(parsed.data),
-    signal: request.signal,
-  }))
-  return normalize(response, operation, requestId, parsed.data.action === 'bind')
+  return parsed.data
 }
 
 export async function handleCloudRequest(operation: Operation, context: Context) {
@@ -192,17 +146,43 @@ export async function handleCloudRequest(operation: Operation, context: Context)
       || (operation === 'status' && request.headers.get('sec-fetch-site') === 'cross-site')) {
       return cloudError('cloud_access_denied', 403, requestId)
     }
-    if (operation !== 'status') {
-      const session = await readServerSession(request.headers)
-      if (!session?.user?.id || !session.session?.id) return cloudError('authRequired', 401, requestId)
+    if (operation === 'status') {
+      const key = new URL(request.url).searchParams.keys().next().value
+      if (key !== undefined) return invalid(requestId, key)
     }
-    if (operation === 'connect' || operation === 'disconnect') return await write(operation, context)
-    const query = new URL(request.url).searchParams
-    const key = operation === 'callback' ? callbackError(query) : query.keys().next().value
-    if (key !== undefined) return invalid(requestId, key)
-    const response = await cloudRoutes[operation](request)
-    return await normalize(response, operation, requestId, false)
+    const session = await readServerSession(request.headers)
+    if (!session?.user?.id || !session.session?.id) return cloudError('authRequired', 401, requestId)
+    const userId = session.user.id
+    if (operation === 'callback') {
+      const query = new URL(request.url).searchParams
+      const key = callbackError(query)
+      if (key !== undefined) return invalid(requestId, key)
+      if (query.has('error')) return cloudError('cloud_access_denied', 403, requestId)
+      const { origin, basePath } = selfHostedAddress()
+      if (isProductionEnv() && !origin.startsWith('https://')) return internal(requestId)
+      await cloudClient.completeBinding(userId, session.session.id, query.get('state')!, query.get('code')!)
+      await ownerSettingsChanged(pool, userId)
+      return new Response(null, { status: 303, headers: { ...CLOUD_RESPONSE_HEADERS, Location: `${origin}${basePath}/settings?section=account` } })
+    }
+    const administrator = isServerAdmin(userId)
+    if (operation !== 'status') {
+      const body = await parseMutation(operation, context)
+      if (body instanceof Response) return body
+      if (body.action === 'bind') {
+        const binding = bindSchema.safeParse(await cloudClient.beginBinding(userId, session.session.id, body.scopes))
+        return binding.success ? routeJson(binding.data, 200, CLOUD_RESPONSE_HEADERS) : internal(requestId)
+      }
+      if (body.action !== 'personal' && !administrator) return cloudError('cloud_access_denied', 403, requestId)
+      if (body.action === 'register') await cloudClient.register(body.name)
+      else if (body.action === 'server') await cloudClient.disconnectServer()
+      else if (operation === 'connect' && 'key' in body) await cloudClient.connectTeamKey(body.key)
+      else await cloudClient.disconnect(userId, body.action === 'key')
+      await ownerSettingsChanged(pool, userId)
+    }
+    const view = cloudConnectionViewSchema.safeParse(await cloudClient.view(userId, administrator))
+    return view.success ? routeJson(view.data, 200, CLOUD_RESPONSE_HEADERS) : internal(requestId)
   } catch (error) {
+    if (error instanceof CloudServiceError) return cloudError(error.code, cloudErrorStatus(error.code), requestId)
     console.error(`Cloud ${operation} failed`, {
       name: error instanceof Error ? error.name : 'UnknownError',
       requestId,

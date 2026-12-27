@@ -4,14 +4,14 @@ import { openSecret, sealSecret, type Sealed } from '@/lib/secrets/crypto'
 import { cloudEndpoint, cloudServiceUrl, selfHostedAddress } from './config'
 import { CloudServiceError } from './errors'
 import { cloudJson, parseCloudToken, readCloudJson } from './transport'
-import { AVAILABLE_CLOUD_SCOPES, type CloudConnectionView, type CloudRegistration, type CloudScope, type CloudToken } from './types'
+import type { AVAILABLE_CLOUD_SCOPES, CloudRegistration, CloudScope, CloudToken } from './types'
 import { remainingRequestBudget, requestBudgetSignal, type RequestBudget } from '../request-budget'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
 
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const opaque = () => randomBytes(32).toString('base64url')
 const aad = (kind: string, id: string) => ['cloud_service_client', kind, id].join('\0')
-type RegistrationRow = { server_id: string; origin: string; base_path: string; service_url: string; secret: Sealed; push_content: CloudConnectionView['pushContent'] }
+type RegistrationRow = { server_id: string; origin: string; base_path: string; service_url: string; secret: Sealed }
 type BindingRow = { owner: string; server_id: string; secret: Sealed; scopes: CloudScope[]; revoked: boolean }
 type BindingSecret = { token?: CloudToken; serverKey?: string }
 type Database = Pick<PoolClient, 'query'>
@@ -40,17 +40,16 @@ export class CloudClientStore {
     finally { client.release() }
   }
 
-  async registration(database: Database = this.pool): Promise<(CloudRegistration & Pick<CloudConnectionView, 'pushContent'>) | null> {
-    const { rows: [row] } = await database.query<RegistrationRow>('SELECT server_id,origin,base_path,service_url,secret,push_content FROM cloud_service_registration WHERE id=true')
+  async registration(database: Database = this.pool): Promise<CloudRegistration | null> {
+    const { rows: [row] } = await database.query<RegistrationRow>('SELECT server_id,origin,base_path,service_url,secret FROM cloud_service_registration WHERE id=true')
     if (!row) return null
     const expected = selfHostedAddress(this.env)
     if (row.service_url !== cloudServiceUrl(this.env) || row.origin !== expected.origin || row.base_path !== expected.basePath) throw new CloudServiceError('cloud_invalid_request', 'configuration')
-    return { serverId: row.server_id, origin: row.origin, basePath: row.base_path, serviceUrl: row.service_url, pushContent: row.push_content,
+    return { serverId: row.server_id, origin: row.origin, basePath: row.base_path, serviceUrl: row.service_url,
       serverSecret: this.open<{ serverSecret: string }>(row.secret, 'registration', row.server_id).serverSecret }
   }
 
   async register(name: string) {
-    if (!name.trim() || name.length > 100) throw new CloudServiceError('cloud_invalid_request', 'configuration')
     return this.transaction(async client => {
       await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mikka_cloud_client_registration',0))")
       const current = await this.registration(client); if (current) return { serverId: current.serverId }
@@ -66,8 +65,7 @@ export class CloudClientStore {
     })
   }
 
-  async beginBinding(userId: string, sessionId: string, scopes: readonly CloudScope[]) {
-    if (!scopes.length || new Set(scopes).size !== scopes.length || scopes.some(scope => !(AVAILABLE_CLOUD_SCOPES as readonly CloudScope[]).includes(scope))) throw new CloudServiceError('cloud_invalid_request', 'protocol')
+  async beginBinding(userId: string, sessionId: string, scopes: readonly (typeof AVAILABLE_CLOUD_SCOPES)[number][]) {
     const registration = await this.registration(); if (!registration) throw new CloudServiceError('cloud_not_connected')
     const state = opaque(), verifier = opaque(), stateHash = digest(state)
     await this.pool.query('DELETE FROM cloud_service_states WHERE expires_at < now() OR user_id=$1', [userId])
@@ -79,7 +77,6 @@ export class CloudClientStore {
   }
 
   async completeBinding(userId: string, sessionId: string, state: string, code: string) {
-    if (!/^[A-Za-z0-9_-]{43}$/.test(state) || !code || code.length > 512) throw new CloudServiceError('cloud_invalid_request', 'state')
     const stateHash = digest(state)
     // Consumption commits before the network exchange: a replay never starts
     // another exchange, including when the first response was lost.
@@ -104,7 +101,6 @@ export class CloudClientStore {
   }
 
   async connectTeamKey(key: string) {
-    if (!/^mkc_[A-Za-z0-9_-]{43}$/.test(key)) throw new CloudServiceError('cloud_invalid_request', 'protocol')
     const registration = await this.registration(); if (!registration) throw new CloudServiceError('cloud_not_connected')
     const value = await cloudJson(registration.serviceUrl, '/oauth/token', new URLSearchParams({ grant_type: 'client_credentials', client_id: registration.serverId, client_secret: key }), this.send)
     const token = parseCloudToken(value, registration.serverId)
@@ -206,19 +202,13 @@ export class CloudClientStore {
     })
   }
 
-  async view(userId: string, administrator: boolean): Promise<CloudConnectionView> {
+  async view(userId: string, administrator: boolean) {
     const registration = await this.registration()
     const { rows } = await this.pool.query<BindingRow>('SELECT owner,scopes,revoked FROM cloud_service_bindings WHERE owner=ANY($1::text[])', [[`user:${userId}`, 'server']])
     const personal = rows.find(row => row.owner === `user:${userId}`), team = rows.find(row => row.owner === 'server')
-    return { registered: Boolean(registration), serverId: administrator ? registration?.serverId ?? null : null, serviceUrl: cloudServiceUrl(this.env), administrator, pushContent: registration?.pushContent ?? 'full',
+    return { registered: Boolean(registration), serverId: administrator ? registration?.serverId ?? null : null, serviceUrl: cloudServiceUrl(this.env), administrator,
       team: { connected: Boolean(team && !team.revoked), scopes: team?.scopes ?? [] },
       personal: { connected: Boolean(personal && !personal.revoked), revoked: Boolean(personal?.revoked), scopes: personal?.scopes ?? [] } }
-  }
-
-  async setPushContent(value: 'full' | 'reminder'): Promise<void> {
-    if (value !== 'full' && value !== 'reminder') throw new CloudServiceError('cloud_invalid_request', 'configuration')
-    const result = await this.pool.query('UPDATE cloud_service_registration SET push_content=$1 WHERE id=true RETURNING server_id', [value])
-    if (!result.rowCount) throw new CloudServiceError('cloud_not_connected')
   }
 
   /** Local capability readiness only. Keep the same personal-first selection as
