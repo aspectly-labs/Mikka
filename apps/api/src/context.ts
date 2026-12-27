@@ -14,6 +14,8 @@ export type RequestScope = {
   memo: Map<Function, Memo>
 }
 const storage = new AsyncLocalStorage<RequestScope>()
+/** A scheduled job has its own actor, even when a request starts the sweep. */
+export function withoutRequestScope<T>(work: () => T): T { return storage.exit(work) }
 export function currentRequestScope(): RequestScope | undefined { return storage.getStore() }
 export function requireRequestScope(): RequestScope {
   const scope = currentRequestScope()
