@@ -2,6 +2,7 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { publish, run } from '../../scripts/ops/egress-monitor.mjs'
+import { withOpsMonitorLock } from './monitor'
 
 type Claim = { claim: string; nextAttemptAt: number; lastAttemptedAt: number; lastSucceededAt?: number }
 type Options = { neonToken?: string; posthogKey?: string; now?: () => number; collect?: () => Promise<void> }
@@ -9,20 +10,8 @@ const COLLECTION_PERIOD_MS = 15 * 60_000
 
 // Share the existing observation writer's short state lock. No external request
 // runs under this lock, and only our dedicated JSON key is ever changed.
-async function stateTransaction<T>(pool: Pool, action: (client: PoolClient) => Promise<T>) {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    await client.query("SET LOCAL lock_timeout='2s'; SET LOCAL statement_timeout='5s'")
-    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('mikka-ops-monitor',0))")
-    const result = await action(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw Object.assign(Error('__providerEgressCollectorStateUnavailable'), { cause: error })
-  } finally { client.release() }
-}
+const stateTransaction = <T>(pool: Pool, action: (client: PoolClient) => Promise<T>) =>
+  withOpsMonitorLock(pool, { lockTimeout: '2s', errorMessage: '__providerEgressCollectorStateUnavailable' }, action)
 
 /** Durable quarter-hour provider coverage from the existing scheduling Worker. */
 export async function collectProviderEgress(pool: Pool, options: Options = {}) {
@@ -41,7 +30,7 @@ export async function collectProviderEgress(pool: Pool, options: Options = {}) {
       return next
     })
     if (!claim) return { status: 'not_due' as const }
-    let succeeded = false
+    let succeeded: boolean
     try {
       if (options.collect) await options.collect()
       else {
@@ -51,7 +40,10 @@ export async function collectProviderEgress(pool: Pool, options: Options = {}) {
         if (report.reasons.length) throw Error('egressProviderUnavailable')
       }
       succeeded = true
-    } catch { /* Persist only a status; never a provider response or credential. */ }
+    } catch {
+      // Persist only a status; never a provider response or credential.
+      succeeded = false
+    }
     await stateTransaction(pool, async client => {
       const at = now()
       // One successful collection per UTC quarter. Completion latency must not
