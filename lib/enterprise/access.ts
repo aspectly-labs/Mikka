@@ -13,7 +13,6 @@ import { enterprisePrincipal, type EnterprisePrincipal, type EnterpriseReader } 
 import { enterpriseAccessAllowed, type EnterpriseAccessState } from './access-policy'
 import { currentExecutionAuthority } from './execution-authority'
 import { organizationTwoFactorAllowed, twoFactorSessionState } from './two-factor'
-export { enterpriseAccessAllowed } from './access-policy'
 
 type AccessPrincipal = EnterprisePrincipal | { kind: 'execution'; credentialValid: boolean }
 async function currentPrincipal(userId: string, workspaceId: string, explicit: EnterprisePrincipal | { kind: 'none' } | undefined, query: EnterpriseAuthExecutor): Promise<AccessPrincipal | undefined> {

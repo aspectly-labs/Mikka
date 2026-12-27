@@ -159,7 +159,7 @@ Every allowlist entry must correspond to a documented Tier-2/Tier-3/Tier-4 owner
 | `lib/credentials/**`, `lib/plugins/**`, `lib/operations/**` | Credential brokers, plugin/integration adapters, and workspace operation adapters |
 | `lib/auth*.ts`, `lib/google-link.ts`, `apps/desktop/src/main/bundled-auth.ts` | Web and desktop OAuth identity provider adapters |
 | `lib/eve/factory/providers.ts` | Factory provider registry adapter |
-| `lib/governance/policy.ts`, `lib/governance/capabilities.ts`, `lib/governance/provisioning.ts`, `lib/enterprise/provisioning.ts`, `lib/billing/**` | Tier-3 governance capability resolvers, operator plan provisioning, and billing catalog boundary |
+| `lib/governance/policy.ts`, `lib/governance/capabilities.ts`, `lib/governance/provisioning.ts`, `lib/billing/**` | Tier-3 governance capability resolvers, operator plan provisioning, and billing catalog boundary |
 | Test globs (`tests/**`, `**/*.test.*`, etc.) | Test suites and fixtures |
 
 ### `no-constant-stub-tests`

@@ -25,4 +25,3 @@ export const workspaceAuditEvents = pgTable('workspace_audit_events', {
   index('workspace_audit_events_ws_category_created_idx').on(table.workspaceId, table.category, table.createdAt.desc(), table.id.desc()),
 ])
 
-export type WorkspaceAuditEventRow = typeof workspaceAuditEvents.$inferSelect

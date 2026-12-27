@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { mock, type TestContext } from 'node:test'
 import { promisify } from 'node:util'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool, type PoolClient } from 'pg'
 import { observePoolCommits } from '../../db/commit-effects'
 import { z } from 'zod'
@@ -134,6 +135,8 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     const { POST: sendHttp } = await import('../../../app/api/tasks/[taskId]/review/send/route')
     const { GET: readHttp } = await import('../../../app/api/tasks/[taskId]/review/route')
     const { sendToAgent, ReviewRequestError } = await import('../../code-review/client')
+    const { createThread } = await import('../../threads/store')
+    const db = drizzle(pool)
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
     const git = async (cwd: string, ...args: string[]) => (await execute('git', ['-C', cwd,
       '-c', 'user.name=Task send fixture', '-c', 'user.email=task-send@example.invalid',
@@ -205,11 +208,12 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const admission = admitRepositoryTask({ userId: owner.id, issueId: taskId, deviceId, agentId, remoteKey: repositoryKey,
         remoteUrl: remote, targetBranch: branch, workspaceId, now: new Date() })
       assert.ok(admission)
+      const { id: threadId } = await createThread(db, { workspaceId, ownerId: owner.id, issueId: taskId })
       await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId","deviceTokenId",
-        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.','implement')`,
+        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind,thread_id,"workspaceId")
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.','implement',$11,$12)`,
       [runId, owner.id, taskId, botId, agentId, deviceId, repoId, tokenId, worktree,
-        { executionIdentity: { workspaceId }, repositoryAdmission: admission }])
+        { executionIdentity: { workspaceId }, repositoryAdmission: admission }, threadId, workspaceId])
       const identity = (await resolveRunWorktree(pool, pool, who, runId, repoId)).identity
       const entry: JournalEntry = { assignment: runAssignmentSchema.parse({ runId, issueId: taskId, repoId, deviceId,
         remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Implement the original task.', kind: 'implement' }),
@@ -864,9 +868,12 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
             const { rows: [run] } = await pool.query<{ status: string; stopped: boolean }>(
               'SELECT status,"stopRequestedAt" IS NOT NULL AS stopped FROM agent_runs WHERE id=$1', [f.runId])
             assert.deepEqual(run, { status: 'running', stopped: change === 'source-secret-stop' })
-          } else await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId",status,prompt,kind,"agentDefinition")
-            SELECT $2,"userId","issueId","botId","agentId","deviceId","deviceRepoId",'succeeded','New explicit Task thread','implement',"agentDefinition"
-            FROM agent_runs WHERE id=$1`, [f.runId, randomUUID()])
+          } else {
+            const thread = await createThread(db, { workspaceId: f.workspaceId, ownerId: f.owner.id, issueId: f.taskId })
+            await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId",status,prompt,kind,"agentDefinition",thread_id,"workspaceId")
+              SELECT $2,"userId","issueId","botId","agentId","deviceId","deviceRepoId",'succeeded','New explicit Task thread','implement',"agentDefinition",$3,"workspaceId"
+              FROM agent_runs WHERE id=$1`, [f.runId, randomUUID(), thread.id])
+          }
           changed = true
         }
         const result = await f.send(input), saved = await f.rows()

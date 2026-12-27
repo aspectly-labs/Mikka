@@ -52,40 +52,47 @@ export class GitHubDiffClient {
     try { remainingRequestBudget(this.budget) } catch (cause) { throw new WorkspaceReviewError('workspace_review_github_unavailable', { cause }) }
     let response: Response
     try {
-      response = await fetch(`https://api.github.com${path}`, { method, ...(method === 'POST' ? { body } : {}), redirect: 'error', credentials: 'omit', cache: 'no-store',
-        headers: { authorization: `Bearer ${this.token}`, accept: 'application/vnd.github+json',
+      response = await fetch(`https://api.github.com${path}`, {
+        method, ...(method === 'POST' ? { body } : {}), redirect: 'error', credentials: 'omit', cache: 'no-store',
+        headers: {
+          authorization: `Bearer ${this.token}`, accept: 'application/vnd.github+json',
           ...(body ? { 'content-type': 'application/json' } : {}),
-          'x-github-api-version': '2022-11-28', 'user-agent': 'Mikka' }, signal: requestBudgetSignal(this.budget, 15_000) })
+          'x-github-api-version': '2022-11-28', 'user-agent': 'Mikka',
+        },
+        signal: requestBudgetSignal(this.budget, 15_000),
+      })
     // error-cause: transport errors may retain the bearer Authorization header.
     } catch { throw new WorkspaceReviewError('workspace_review_github_unavailable') }
-    // A mutation's explicit validation refusal is already conclusive. Losing
-    // its error body must not turn a refused write into an uncertain delivery.
+    // A mutation's explicit validation refusal is already conclusive; discarding a
+    // broken body must never turn a refused write into an uncertain delivery.
     if (method === 'POST' && !graphql && response.status === 422 && !response.headers.has('retry-after')
       && response.headers.get('x-ratelimit-remaining') !== '0') {
-      await response.body?.cancel().catch(() => {})
+      try { await response.body?.cancel() }
+      // error-cause: broken 422 error bodies may quote provider diagnostics or tokens.
+      catch { throw new GitHubWriteRejection('workspace_review_github_unavailable') }
       throw new GitHubWriteRejection('workspace_review_github_unavailable')
     }
-    const reader = response.body?.getReader()
-    if (!reader) throw new WorkspaceReviewError('workspace_review_github_unavailable')
+    if (!response.body) throw new WorkspaceReviewError('workspace_review_github_unavailable')
     let value: unknown
     try {
-      const chunks: Uint8Array[] = []; let bytes = 0
-      while (true) {
+      const chunks: Uint8Array[] = []
+      let bytes = 0
+      for await (const part of response.body) {
         remainingRequestBudget(this.budget)
-        const part = await reader.read(); if (part.done) break
-        bytes += part.value.byteLength; this.bytes += part.value.byteLength
-        if (bytes > (response.ok ? limit : 64 * 1024) || this.bytes > 32 * 1024 * 1024)
+        bytes += part.byteLength; this.bytes += part.byteLength
+        if (bytes > (response.ok ? limit : 64 * 1024) || this.bytes > 32 * 1024 * 1024) {
           throw new CodingWorkspaceError('workspace_limit_exceeded')
-        chunks.push(part.value)
+        }
+        chunks.push(part)
       }
+      remainingRequestBudget(this.budget)
       try { value = JSON.parse(Buffer.concat(chunks).toString('utf8')) }
       catch (error) { if (response.ok) throw error; value = null }
     } catch (error) {
-      await reader.cancel().catch(() => {})
       if (error instanceof CodingWorkspaceError) throw error
       // error-cause: JSON and stream errors can quote private source or review bodies.
       throw new WorkspaceReviewError('workspace_review_github_unavailable')
-    } finally { reader.releaseLock() }
+    }
     if (!response.ok) {
       const message = value && typeof value === 'object' && 'message' in value && typeof value.message === 'string' ? value.message : ''
       if (response.status === 429 || response.status >= 500 || response.headers.has('retry-after')

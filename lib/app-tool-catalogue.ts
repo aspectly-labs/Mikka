@@ -6,7 +6,7 @@ import { getComposio } from '@/lib/composio'
 import { OWN_INTEGRATIONS } from '@/lib/composio-accounts'
 
 /** The real catalogue an app offers, as names, the provider's own description and read/write marks. */
-export type AppToolSummary = { name: string; displayName: string; readOnly: boolean; description?: string }
+type AppToolSummary = { name: string; displayName: string; readOnly: boolean; description?: string }
 export type AppToolCatalogue = {
   app: string
   count: number

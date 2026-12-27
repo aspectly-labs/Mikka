@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { auth } from '@/lib/auth'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { governanceJson, governanceResponse } from '@/lib/governance/http'
 import { GovernanceError } from '@/lib/governance/errors'
 import { startIdentityLink } from '@/lib/enterprise/management'
@@ -11,7 +10,7 @@ const governanceDenied = () => Response.json(
   { status: 403, headers: { 'cache-control': 'private, no-store' } },
 )
 
-export const POST = freshSessionRoute(defineRoute(
+export const POST = defineRoute(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
@@ -30,4 +29,4 @@ export const POST = freshSessionRoute(defineRoute(
     return Response.json({ providerId, next: 'sign-in/sso' }, { headers: { 'cache-control': 'no-store',
       'set-cookie': `mikka-sso-link=${ticket}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=600` } })
   }),
-))
+)

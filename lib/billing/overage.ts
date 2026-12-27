@@ -3,7 +3,7 @@ import { eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { workspaceBilling } from '@/lib/db/schema'
-import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
+import { MICRO_USD_PER_POINT } from './points'
 import { WorkspaceError } from '@/lib/workspace-access'
 import { recordAudit } from '@/lib/audit/write'
 import { withAccountOwnerLock } from './authority'
@@ -12,7 +12,6 @@ import { overageInputSchema } from './overage-schema'
 import { queryMonthlyOverageMicroUsd } from './overage-window'
 
 export type { OveragePolicyView } from './contract'
-export { overageInputSchema, type OverageInput } from './overage-schema'
 
 /** Reads confirmed current-UTC-month overage spend from purchased credits during active paid plan periods. */
 export async function readMonthlyOverageMicroUsd(accountWorkspaceId: string): Promise<number> {

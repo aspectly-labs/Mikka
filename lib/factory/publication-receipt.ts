@@ -28,7 +28,6 @@ export const skillActivationProof = z
     evaluationId: z.uuid(),
   })
   .strict();
-export type SkillActivationProof = z.infer<typeof skillActivationProof>;
 
 export const verifiedPublicationTarget = z
   .object({
@@ -109,13 +108,9 @@ export function assertPublicationTarget(
   )
     throw new FactoryError("factoryPublicationReceiptMismatch");
   if (v.kind === "preview-deployment" || v.kind === "production-deployment") {
-    let url: URL;
-    try {
-      url = new URL(v.reference);
-    } catch (error) {
-      throw Object.assign(new FactoryError("factoryPublicationReceiptMismatch"), { cause: error });
-    }
+    const url = URL.parse(v.reference);
     if (
+      !url ||
       action !==
         (v.kind === "production-deployment"
           ? "deploy_production"

@@ -4,7 +4,7 @@ export const WORKSPACE_SLUG_PATTERN = /^[a-z0-9]([a-z0-9-]{1,62}[a-z0-9])$/
  * Top-level path segments reserved for system, auth, infra, app, and locale routes
  * so a workspace URL (`<origin>/<slug>`) can never shadow a built-in route.
  */
-export const RESERVED_WORKSPACE_SLUGS: ReadonlySet<string> = new Set([
+const RESERVED_WORKSPACE_SLUGS: ReadonlySet<string> = new Set([
   // System, API & infrastructure
   'api', 'v1', 'trpc', 'w', 'a', 'mikka', 'assets', '_next', '.well-known',
   'static', 'public', 'health', 'status', 'metrics', 'admin', 'system',

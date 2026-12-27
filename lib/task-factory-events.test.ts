@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { taskFactoryEvents, taskFactoryProgress } from './task-factory-events'
+import { taskFactoryEvents } from './task-factory-events'
 
 test('a gate transition keeps its actual revision and a hidden historical attempt cannot become an event', () => {
   const common = { createdAt: '2026-11-09T01:00:00Z', stage: 'review', status: 'passed', attemptId: 'visible', receiptCandidateId: 'candidate' }
@@ -37,18 +37,11 @@ test('the mobile handoff addresses the selected Task and immutable version after
   assert.equal(mobileWebTarget(href), href)
   assert.deepEqual(readTaskEvidenceTarget(new URL(href, 'https://mikka.example').searchParams), { issueId: issue, factoryTaskId: factory, receiptId: receipt })
   assert.equal(taskEvidenceHref(issue, factory, 'https://example.test'), null)
+  assert.equal(taskEvidenceHref(issue, factory, `artifact:${artifact}:v-1:${attempt}`), null)
   assert.equal(readTaskEvidenceTarget(new URLSearchParams({ issue, factoryTask: factory, evidence: `artifact:${artifact}:latest:${attempt}` })), null)
 })
 
-test('revoked, foreign and malformed Factory receipts do not become Task activity', async () => {
-  const { presentedFactoryEvents } = await import('./task-factory-events')
-  const event = { kind: 'evidence', id: 'evidence:active:report', at: '2026-01-01T00:00:00Z', sourceId: 'report',
-    factoryTaskId: 'active', runId: 'producer', candidateId: 'candidate', attemptId: 'attempt', artifactId: 'artifact', version: 2, title: 'Report', evidenceKind: 'document' }
-  assert.deepEqual(presentedFactoryEvents([event, { ...event, version: -1 }, { ...event, runId: null }, { ...event, factoryTaskId: 'other' }], 'active'), [event])
-  assert.deepEqual(presentedFactoryEvents([event], undefined), [])
-})
-
-test('progress folds visible gates per run, retains retries and keeps pre-dispatch work separate', () => {
+test('visible gates retain their task, retry revisions and pre-dispatch attempts', () => {
   const at = '2026-11-09T01:00:00Z'
   const attempts = [{ id: 'a', runId: 'run', candidateId: null }, { id: 'b', runId: null, candidateId: null }]
   const gates = [
@@ -62,27 +55,24 @@ test('progress folds visible gates per run, retains retries and keeps pre-dispat
   const receipts = taskFactoryEvents('factory', gates, attempts, [
     { id: 'doc', kind: 'document', title: 'Report', createdAt: at, runId: 'run', attemptId: 'a' },
   ])
-  const items = taskFactoryProgress(receipts.toReversed())
-  assert.equal(items.length, 3)
-  const run = items.find(item => item.runId === 'run')!
-  assert.deepEqual(run.steps.map(gate => gate.sourceId), ['started', 'failed', 'retried'])
-  assert.equal(run.current.sourceId, 'retried')
-  assert.deepEqual(items.filter(item => !item.runId).map(item => item.current.sourceId).sort(), ['unassigned', 'unbound'])
+  const visible = receipts.filter(row => row.kind === 'factory_gate').sort((a, b) => a.revision - b.revision)
+  assert.deepEqual(visible.map(row => [row.sourceId, row.runId, row.attemptId]), [
+    ['started', 'run', 'a'], ['failed', 'run', 'a'], ['retried', 'run', 'a'],
+    ['unbound', null, 'b'], ['unassigned', null, null],
+  ])
   const otherTask = taskFactoryEvents('other', gates, attempts, [])
-  assert.equal(taskFactoryProgress([...receipts, ...otherTask]).length, 6)
-  assert.equal(JSON.stringify(items).includes('foreign'), false)
+  assert.ok(otherTask.every(row => row.factoryTaskId === 'other' && !receipts.some(item => item.id === row.id)))
+  assert.equal(JSON.stringify(receipts).includes('foreign'), false)
 })
 
-test('an evidence link opens the producing run\'s thread, and a receipt the read no longer admits stays on the task', async () => {
-  const { taskEvidenceThread } = await import('./task-factory-events')
+test('visible evidence names its producing run and omits revoked attempts', () => {
   const rows = taskFactoryEvents('task', [{ id: 'gate', createdAt: '2026-11-09T01:00:00Z', stage: 'review', status: 'passed', revision: 1, attemptId: 'review' }],
     [{ id: 'review', runId: 'review-run', candidateId: null }, { id: 'build', runId: 'build-run', candidateId: null }], [
       { id: 'capture', createdAt: '2026-11-09T01:01:00Z', kind: 'image', title: 'Home', runId: 'review-run', attemptId: 'review' },
       { id: 'pr:build-run', createdAt: '2026-11-09T01:02:00Z', kind: 'pull_request', title: 'Fix', runId: 'build-run', attemptId: 'build' },
+      { id: 'revoked', createdAt: '2026-11-09T01:03:00Z', kind: 'image', title: 'Hidden', runId: 'foreign-run', attemptId: 'hidden' },
     ])
-  assert.equal(taskEvidenceThread(rows, { factoryTaskId: 'task', receiptId: 'capture' }), 'review-run')
-  assert.equal(taskEvidenceThread(rows, { factoryTaskId: 'task', receiptId: 'pr:build-run' }), 'build-run')
-  assert.equal(taskEvidenceThread(rows, { factoryTaskId: 'task', receiptId: 'gate' }), null)
-  assert.equal(taskEvidenceThread(rows, { factoryTaskId: 'other', receiptId: 'capture' }), null)
-  assert.equal(taskEvidenceThread(rows, { factoryTaskId: 'task', receiptId: 'revoked' }), null)
+  assert.deepEqual(rows.filter(row => row.kind === 'evidence').map(row => [row.factoryTaskId, row.sourceId, row.runId]), [
+    ['task', 'capture', 'review-run'], ['task', 'pr:build-run', 'build-run'],
+  ])
 })

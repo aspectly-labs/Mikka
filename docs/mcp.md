@@ -53,7 +53,7 @@ plugin, configured in `lib/auth.ts`, tables in `drizzle/0009_oauth_provider.sql`
   RFC 9728 expect redirect there (`apps/api/runtime/http-policy.mjs`).
 - Clients register themselves (dynamic client registration) and use PKCE.
 - Sign-in goes through `/sign-in`, which sends the person back to the
-  authorize request (`oauthResumePath` in `lib/auth-return.ts`), then the
+  authorize request at `/api/auth/oauth2/authorize`, then the
   consent page at `/oauth/consent`.
 - Access tokens (`mka_…`, one hour) and refresh tokens (`mkr_…`) are opaque and
   stored hashed. `lib/mcp/auth.ts` checks them against the database.

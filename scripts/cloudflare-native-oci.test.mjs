@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import test from 'node:test'
-import { sourceContext } from './cloudflare-ci.mjs'
-import { privateMikkaRepository } from './cloudflare-source.mjs'
+import { checkoutFrontend, sourceContext, verifyReleaseFrontend } from './cloudflare-ci.mjs'
+import { frontendRemote } from './cloudflare-source.mjs'
 import { buildEnvironment, digestFromRepoDigests, releaseDockerfile, releaseId, releaseSelection, validatePrepared, publicReceipt, verifyOverlayMain } from './cloudflare-native-oci.mjs'
 import { LEGACY_PUBLIC_ENV } from '../lib/public-env.mjs'
 
@@ -20,7 +20,7 @@ const env = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'alexj11324/Mikka', GIT
   GITHUB_TRIGGERING_ACTOR: 'alexj11324', OVERLAY_SHA: privateSha }
 const context = sourceContext(env, publicSha, privateSha)
 const receipt = { version: 1, context, provider: context.provider, publicSha, privateSha, target: 'native-api', publication: 'none',
-  overlayCheckout: { repository: 'alexj11324/mikka-hosted-ui', requestedSha: privateSha, actualSha: privateSha },
+  overlayCheckout: { repository: 'aspectly-labs/Mikka-frontend', requestedSha: privateSha, actualSha: privateSha },
   stages: ['public-install', 'private-install', 'script-tests'].map(name => ({ name, exit: 0 })) }
 const selected = releaseSelection(env, receipt)
 const digest = 'sha256:' + 'c'.repeat(64)
@@ -50,33 +50,48 @@ test('publication requires the public main build and exact selected overlay', ()
   assert.throws(() => releaseSelection(env, { ...receipt, target: 'renderers' }), /CI_BUILD_TARGET_INVALID/)
 })
 
-test('fresh API publication keeps the independent UI namespace bound to its receipt', () => {
-  const moved = { ...env, MIKKA_PRIVATE_GITHUB_OWNER: 'alexj11324', MIKKA_HOSTED_UI_GITHUB_OWNER: 'aspectly-labs' }
-  const movedReceipt = { ...receipt, overlayCheckout: { ...receipt.overlayCheckout, repository: 'aspectly-labs/mikka-hosted-ui' } }
-  assert.equal(releaseSelection(moved, movedReceipt).privateSha, privateSha)
-  assert.throws(() => releaseSelection(moved, receipt), /CI_OVERLAY_RECEIPT_MISMATCH/)
-  assert.throws(() => releaseSelection(env, movedReceipt), /CI_OVERLAY_RECEIPT_MISMATCH/)
-  assert.equal(receipt.overlayCheckout.repository, 'alexj11324/mikka-hosted-ui')
+test('fresh API publication rejects legacy UI receipts regardless of owner variables', () => {
+  for (const owner of ['alexj11324', 'aspectly-labs']) {
+    const moved = { ...env, MIKKA_HOSTED_UI_GITHUB_OWNER: owner }
+    const legacy = { ...receipt, overlayCheckout: { ...receipt.overlayCheckout, repository: owner + '/mikka-hosted-ui' } }
+    assert.equal(releaseSelection(moved, receipt).privateSha, privateSha)
+    assert.throws(() => releaseSelection(moved, legacy), /CI_OVERLAY_RECEIPT_MISMATCH/)
+  }
 })
 
 test('a selected main overlay survives later merges while an unmerged overlay is rejected without changing the checkout', async () => {
-  const fixtureEnv = { ...process.env, MIKKA_HOSTED_UI_GITHUB_OWNER: 'alexj11324' }
   const directory = await mkdtemp(join(tmpdir(),'mikka-overlay-main-'))
   const upstream = join(directory,'upstream'), checkout = join(directory,'checkout')
+  const fixtureEnv = {
+    ...process.env,
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.' + pathToFileURL(upstream).href + '.insteadOf',
+    GIT_CONFIG_VALUE_0: frontendRemote,
+    MIKKA_UI_OVERLAY_DIR: checkout,
+  }
   const git = (cwd,...args) => execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
   try {
     git(directory,'init','--initial-branch=main',upstream)
     git(upstream,'config','user.name','Fixture')
     git(upstream,'config','user.email','fixture@example.invalid')
     await writeFile(join(upstream,'source.txt'),'reviewed overlay\n')
-    git(upstream,'add','source.txt');git(upstream,'commit','-m','Reviewed main')
+    await writeFile(join(upstream, 'package.json'), JSON.stringify({ packageManager: 'pnpm@10.34.3' }))
+    git(upstream,'add','source.txt','package.json');git(upstream,'commit','-m','Reviewed main')
     const pinned = git(upstream,'rev-parse','HEAD')
-    git(directory,'clone','--depth=1',pathToFileURL(upstream).href,checkout)
-    const remote = 'git@github.com:' + privateMikkaRepository('mikka-hosted-ui', fixtureEnv) + '.git'
-    git(checkout,'config','url.'+pathToFileURL(upstream).href+'.insteadOf',remote)
     await writeFile(join(upstream,'source.txt'),'newer main\n')
     git(upstream,'commit','-am','Later main merge')
-    verifyOverlayMain(checkout,pinned,fixtureEnv)
+    fixtureEnv.MIKKA_UI_OVERLAY_SHA = pinned
+    await checkoutFrontend(fixtureEnv)
+    const isolated = { ...fixtureEnv, HOME: directory, XDG_CONFIG_HOME: directory }
+    git(directory, 'config', '--file', join(directory, '.gitconfig'), fixtureEnv.GIT_CONFIG_KEY_0, frontendRemote)
+    const service = { overlayCommit: pinned }
+    const manifest = { sourceCommit: publicSha, overlayCommit: pinned, services: { web: service, api: service } }
+    await verifyReleaseFrontend(manifest, isolated)
+    await assert.rejects(verifyReleaseFrontend({ ...manifest, services: { web: service, api: { overlayCommit: privateSha } } }, isolated), /CI_OVERLAY_SOURCE_MISMATCH/)
+    const stale = { overlayCommit: privateSha }
+    await assert.rejects(verifyReleaseFrontend({ sourceCommit: publicSha, ...stale, services: { web: stale, api: stale } }, isolated), /CF_OCI_STAGE_OVERLAY_MAIN_ANCESTRY_FAILED/)
+    await assert.rejects(checkoutFrontend(fixtureEnv), { code: 'EEXIST' })
+    assert.equal(git(checkout, 'rev-parse', '--show-prefix'), '')
     assert.equal(git(checkout,'rev-parse','HEAD'),pinned)
     assert.equal(await readFile(join(checkout,'source.txt'),'utf8'),'reviewed overlay\n')
     git(checkout,'config','user.name','Fixture')

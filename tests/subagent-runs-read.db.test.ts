@@ -3,13 +3,12 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedWorkRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('sub-agent child runs', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { linkSubagentRun, readSubagentRuns, recordDispatchBrief, SubagentLinkError } = await import('../lib/subagent-run-read')
-  const { subagentCardOf } = await import('../lib/subagent-card')
   const { runLiveTargets } = await import('../lib/live/panels')
   t.after(() => pool.end())
 
@@ -20,11 +19,13 @@ test('sub-agent child runs', { skip: !dbUrl }, async t => {
   const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const claude = await seedAgent(pool, owner, 'claude_code')
   const codex = await seedAgent(pool, owner, 'codex')
-  const run = (agentId: string, status = 'succeeded', workspaceId = workspace.id, userId = owner) => seedRun(pool, { userId, agentId, workspaceId, status })
+  const run = (agentId: string, status = 'succeeded', workspaceId = workspace.id, userId = owner) => seedWorkRun(pool, { userId, agentId, workspaceId, status })
 
-  const parent = await run(claude, 'running')
+  const parent = await seedWorkRun(pool, { userId: owner, workspaceId: workspace.id, agentId: claude,
+    issueId: await seedIssue(pool, owner, workspace.id), status: 'running' })
   const researcher = await run(claude, 'running')
-  const coder = await run(codex, 'queued')
+  const coder = await seedWorkRun(pool, { userId: owner, workspaceId: workspace.id, agentId: codex,
+    issueId: await seedIssue(pool, owner, workspace.id), status: 'queued' })
   const profile = randomUUID()
   await pool.query(`INSERT INTO factory_agent_profiles (id,"ownerId","workspaceId",version,definition,digest,icon,color) VALUES ($1,$2,$3,1,$4,repeat('a',64),'lens','teal')`,
     [profile, owner, workspace.id, JSON.stringify({ name: 'Researcher', description: '', roles: [] })])
@@ -43,15 +44,16 @@ test('sub-agent child runs', { skip: !dbUrl }, async t => {
     await linkSubagentRun(pool, owner, { parentRunId: parent, childRunId: coder, brief: 'another line' })
     const children = await readSubagentRuns(pool, { ownerId: owner, workspaceId: workspace.id, runId: parent })
     assert.ok(children)
-    assert.deepEqual(children.map(child => subagentCardOf(child)), [
-      { id: researcher, name: 'Researcher', profile: { icon: 'lens', color: 'teal' }, model: 'Opus 5.5', status: 'working', brief: '找出购物车为空时 结账崩溃的位置' },
-      { id: coder, name: 'Codex', profile: subagentCardOf({ id: coder, harness: 'codex', status: 'queued' }).profile, model: 'GPT-6 Luna', status: 'queued', brief: '加空购物车的保护并补单测' },
+    assert.deepEqual(children.map(child => ({ id: child.id, status: child.status, subagent: child.subagent })), [
+      { id: researcher, status: 'running', subagent: { profile: { name: 'Researcher', icon: 'lens', color: 'teal' }, model: 'claude-opus-5-5', brief: '找出购物车为空时 结账崩溃的位置' } },
+      { id: coder, status: 'queued', subagent: { profile: null, model: 'gpt-6-luna', brief: '加空购物车的保护并补单测' } },
     ])
     assert.deepEqual(children.map(child => [child.latestRunId, child.harness]), [[researcher, 'claude_code'], [coder, 'codex']])
   })
 
   await t.test('a child shows the state of its own thread\'s newest run', async () => {
-    const next = await run(claude, 'waiting_input')
+    const { rows: [{ thread_id: threadId }] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [researcher])
+    const next = await seedWorkRun(pool, { userId: owner, workspaceId: workspace.id, agentId: claude, status: 'waiting_input', threadId })
     await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [researcher])
     await pool.query(`UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval '5 seconds' WHERE id=$1`, [next, researcher])
     const [first] = (await readSubagentRuns(pool, { ownerId: owner, workspaceId: workspace.id, runId: parent }))!
@@ -63,7 +65,7 @@ test('sub-agent child runs', { skip: !dbUrl }, async t => {
     const [settled] = (await readSubagentRuns(pool, { ownerId: owner, workspaceId: workspace.id, runId: parent }))!
     assert.equal(settled.finishedAt, settledAt.toISOString(), 'finishedAt reflects the latest run in the child chain')
     await pool.query(`UPDATE agent_runs SET status='waiting_input',"finishedAt"=NULL WHERE id=$1`, [next])
-    assert.equal(subagentCardOf(first).status, 'needs-you')
+    assert.equal(first.status, 'waiting_input')
     assert.equal(first.subagent.brief, '找出购物车为空时 结账崩溃的位置', 'the brief belongs to the dispatch, not the continuation')
     const targets = await runLiveTargets(pool, pool, next, 'run')
     assert.ok(targets[0]?.events.some(event => event.kind === 'run' && event.id === parent), 'a continuation\'s change wakes the parent thread')
@@ -72,7 +74,22 @@ test('sub-agent child runs', { skip: !dbUrl }, async t => {
   await t.test('a child\'s change wakes its parent\'s run key, for the owner only', async () => {
     const targets = await runLiveTargets(pool, pool, coder, 'run')
     assert.deepEqual(targets, [{ scope: { ownerId: owner, workspaceId: workspace.id }, events: [{ kind: 'run', id: coder }, { kind: 'run', id: parent }] }])
-    assert.deepEqual((await runLiveTargets(pool, pool, coder, 'thread'))[0].events, [{ kind: 'thread', id: coder }])
+    const { rows: [{ thread_id: threadId }] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [coder])
+    assert.deepEqual((await runLiveTargets(pool, pool, coder, 'thread'))[0].events, [{ kind: 'thread', id: coder }, { kind: 'thread', id: threadId }])
+  })
+
+  await t.test('a deep child thread wakes its dispatcher on another task exactly once', async () => {
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [coder])
+    let latest = coder
+    for (let i = 0; i < 65; i++) {
+      const { rows } = await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId",thread_id,"issueId","continuesRunId",status,"createdAt")
+        SELECT gen_random_uuid(),"userId","workspaceId","agentId",thread_id,"issueId",id,'succeeded',"createdAt"+interval '1 second' FROM agent_runs WHERE id=$1 RETURNING id`, [latest])
+      latest = rows[0].id
+    }
+    const children = await readSubagentRuns(pool, { ownerId: owner, workspaceId: workspace.id, runId: parent })
+    assert.equal(children?.find(child => child.id === coder)?.latestRunId, latest)
+    const [target] = await runLiveTargets(pool, pool, latest, 'run')
+    assert.deepEqual(target.events.filter(event => event.id === parent), [{ kind: 'run', id: parent }])
   })
 
   await t.test('a non-owner, another member, another Workspace and a foreign run read nothing', async () => {
