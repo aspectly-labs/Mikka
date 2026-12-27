@@ -209,7 +209,7 @@ async function normalCloudCase(changeDetail = () => {}, releaseAttestation, prod
       if (['task-runs.pollThreads', 'task-runs.pollTaskRuns'].includes(name)) return { items: [] }
       if (name === 'model-order.getModelOrder') return { candidates: [{ harness: 'codex', model, source, credentialOwnerId: ownerId }] }
       if (name === 'bots.createBot') { bot = { ...args[0], id: botId }; return bot }
-      const selected = { id: connectionId, provider: 'codex', modelId: model }
+      const selected = { id: connectionId, provider: 'codex', modelId: model, route: { source: 'subscription', connectionId } }
       if (name === 'execution-settings.getBotModelMenu') return { groups: [{ kind: 'subscription', provider: 'codex', options: [selected] }] }
       if (name === 'execution-settings.chooseBotModel') return { current: { ...selected, kind: 'subscription', chosen: true, available: true } }
       if (name === 'issues.saveIssue') { issue = { ...args[0], id: issueId, revision: 1 }; return { issue } }

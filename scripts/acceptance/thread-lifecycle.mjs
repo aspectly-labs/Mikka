@@ -9,6 +9,7 @@
  * remains untested. A passed question/resume scope never completes the issue;
  * a prompt or a cancellation race is not an automatic-stage admission gate.
  */
+import { SUBSCRIPTION_CASES, ownSubscription } from './model-order-cases.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
@@ -19,7 +20,6 @@ import { acceptanceBot, chooseOwnChatModel, createSessionClient, restoreAcceptan
   smokeAcceptanceAccount, subscriptionProof, watchRun } from './cloud-startup.mjs'
 
 export const ORIGIN = 'https://app.aspectlylabs.com'
-export const MODELS = Object.freeze({ claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' })
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 const SHA = /^[a-f0-9]{40}$/, DIGEST = /^[a-f0-9]{64}$/
 const VM_ID = /^[a-zA-Z0-9_-]{1,100}$/
@@ -247,7 +247,7 @@ function promptFor(record, source) {
     `然后调用 Mikka 原生 ask_human，kind="decision"，question 必须含 ${record.caseId}；询问 Owner 本报告应优先深入 A) provider receipts / ambiguous pause，还是 B) stale epoch / execution lease；summary 简述已读源码与草稿。这个真正的报告重点由 Owner 决定，现在没有答案。调用后让本次 run 正常退出并等待，不调用 submit。`,
     'Owner 回答并在原 SID 续作后，第一项工作原样执行以下只读命令，证明 marker、原草稿与工作目录仍在：', after,
     '之后按 Owner 的真实选择完成同一报告，并加入 Owner 提供的 owner_choice 行；最终文字仍为 300–2400 UTF8 bytes。不要重写 marker。报告应给出至少两个具体可证伪的验收建议及尚缺证据。交付前重新检查最终文件：必须保留字面标题 ## Evidence、## Risks、## Limits，每节都有实际内容，尤其不能在续作改写时遗漏 ## Limits；仅在别处写“尚未验证”不替代这个小节。再原样执行：', delivery,
-    `最后调用第二个 ask_human(kind="decision")，question 含 ${record.caseId} 和 FINAL_REVIEW_READY，说明报告已经形成，但独立 review/check 阶段尚不能通过本次正常 API 锁定授权小模型，询问先补齐阶段授权还是结束本次审查。summary 给出报告发现。保持 waiting；本任务明确不授权调用 submit，因为 submit 会自动选择尚未固定的后继模型。`,
+    `最后调用第二个 ask_human(kind="decision")，question 含 ${record.caseId} 和 FINAL_REVIEW_READY，说明报告已经形成，但独立 review/check 阶段尚不能通过本次正常 API 锁定授权模型，询问先补齐阶段授权还是结束本次审查。summary 给出报告发现。保持 waiting；本任务明确不授权调用 submit，因为 submit 会自动选择尚未固定的后继模型。`,
     `实际源摘录 ${source.path}（整个文件 SHA256 ${source.sha256}）：\n${source.excerpt}`,
   ].join('\n\n')
 }
@@ -397,9 +397,9 @@ function terminalObservation(detail, runId, now) {
 export async function runLifecycleCase({ client, botId, profile, scope, harness, sourceCommit, source, observeProvider, pin,
   caseId = randomUUID(), markerValue = randomUUID().replaceAll('-', ''), timeoutMs = 360000,
   WebSocketImpl = globalThis.WebSocket, now = Date.now, signal, wait = watchRun }) {
-  assert(Object.hasOwn(MODELS, harness) && UUID.test(caseId) && SHA.test(sourceCommit), 'case_invalid')
+  assert(SUBSCRIPTION_CASES.some(item => item.harness === harness) && UUID.test(caseId) && SHA.test(sourceCommit), 'case_invalid')
   const markerBody = JSON.stringify({ caseId, sourceCommit, markerValue }) + '\n'
-  const record = { caseId, harness, model: MODELS[harness], sourceCommit, botId, profileId: profile.id, startedAt: iso(now()),
+  const record = { caseId, harness, model: profile.model.model, sourceCommit, botId, profileId: profile.id, startedAt: iso(now()),
     status: 'running', issueAcceptance: 'incomplete', phase: 'preflight', markerValue, markerSha256: sha(markerBody), markerBytes: Buffer.byteLength(markerBody),
     provider: {}, correlation: {}, terminal: { origin: null, continuation: null }, placement: { kind: 'cloud' },
     limits: ['automatic_next_stage_profile_not_pinned', 'markdown_download_not_tested'] }
@@ -603,19 +603,18 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
     report.ownerCloud = { configured: keyStatus.configured, byoEnabled: keyStatus.byoEnabled,
       lastErrorCode: ['invalid', 'rate_limited', 'unavailable'].includes(keyStatus.lastErrorCode) ? keyStatus.lastErrorCode : null,
       observedAt: iso(now()), source: 'normal_owner_status_no_key_value' }
-    for (const [harness, model] of Object.entries(MODELS)) {
+    for (const { harness } of SUBSCRIPTION_CASES) {
       phase = 'subscription_selection'
+      const { candidate } = ownSubscription(order, harness, scope.ownerId), model = candidate?.model
       if (report.cases.some(item => item.cleanup.status !== 'passed')) {
         report.cases.push({ harness, model, status: 'blocked', error: 'lifecycle_previous_cleanup_unconfirmed',
           cleanup: { status: 'passed', errors: [], history: 'no_case_created' } })
         continue
       }
-      const candidates = (order.candidates ?? []).filter(item => item.harness === harness && item.model === model
-        && item.source?.kind === 'subscription' && UUID.test(item.source.connectionId ?? '') && item.credentialOwnerId === scope.ownerId)
-      const unavailable = candidates.length !== 1 ? 'own_subscription_missing_or_ambiguous'
+      const unavailable = !candidate ? 'own_subscription_missing_or_ambiguous'
         : !keyStatus.configured || !keyStatus.byoEnabled ? 'owner_cloud_key_not_configured' : null
       if (unavailable) {
-        report.cases.push({ harness, model, status: 'blocked', error: `lifecycle_${unavailable}`, subscription: { available: candidates.length === 1 },
+        report.cases.push({ harness, model, status: 'blocked', error: `lifecycle_${unavailable}`, subscription: { available: Boolean(candidate) },
           cleanup: { status: 'passed', errors: [], history: 'no_case_created' } })
         continue
       }
@@ -632,7 +631,7 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
         setupPhase = 'new_bot_model_choice'
         await pin()
         phase = 'chat_model_selection'
-        await chooseOwnChatModel(client, fixture.botId, harness)
+        await chooseOwnChatModel(client, fixture.botId, harness, candidate)
         // This is the new Bot's ordinary Coordinator preference. The coding
         // leg itself is separately pinned and proved by its frozen Profile.
         await pin()
@@ -642,7 +641,7 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
         profiles.push(profileReceipt)
         const created = await client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: profileReceipt.id, profile: {
           name: `测试1593 ${report.fixtureId.slice(0, 8)} ${harness}`, description: 'Issue 1593 lifecycle review; native decision boundaries; no final automatic stages.', enabled: true,
-          harness, model: { mode: 'fixed', harness, model, source: candidates[0].source }, effort: 'low', roles: [], skills: [],
+          harness, model: { mode: 'fixed', harness, model, source: candidate.source }, effort: 'low', roles: [], skills: [],
           instructions: 'Use only this fixed official subscription for the assigned lifecycle review. Do not submit: final submission selects an unpinned independent Profile. Complete the two actual decision boundaries and retain the useful report in the canonical workspace. No extra agents, credentials, configuration changes, remote repos, commits or PRs.',
         } }))
         phase = 'profile_validation'
@@ -650,7 +649,7 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
         if (profile?.id === profileReceipt.id && Number.isSafeInteger(profile.version) && profile.version > 0) profileReceipt.version = profile.version
         assert(profile?.id === profileReceipt.id && Number.isSafeInteger(profile.version) && profile.version > 0 && DIGEST.test(profile.digest ?? '')
           && profile.harness === harness && profile.model?.mode === 'fixed' && profile.model.harness === harness && profile.model.model === model
-          && profile.model.source?.kind === 'subscription' && profile.model.source.connectionId === candidates[0].source.connectionId, 'profile_source_mismatch')
+          && profile.model.source?.kind === 'subscription' && profile.model.source.connectionId === candidate.source.connectionId, 'profile_source_mismatch')
         setupPhase = 'run_case'
         phase = 'run_case'
         caseReport = await runCase({ client, botId: fixture.botId, profile, scope: caseScope, harness, sourceCommit: options.sourceCommit, source,
@@ -685,8 +684,8 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
       await clean('sign_out', async () => { const response = await client.request('/api/auth/sign-out', post({})); assert(response.ok, 'sign_out_failed') })
     }
     client.clear()
-    for (const [harness, model] of Object.entries(MODELS)) if (!report.cases.some(item => item.harness === harness))
-      report.cases.push({ harness, model, status: 'blocked', error: report.error ?? 'lifecycle_precondition_failed',
+    for (const { harness } of SUBSCRIPTION_CASES) if (!report.cases.some(item => item.harness === harness))
+      report.cases.push({ harness, status: 'blocked', error: report.error ?? 'lifecycle_precondition_failed',
         ...(report.failure ? { failure: { ...report.failure } } : {}), cleanup: { status: 'passed', errors: [] } })
     report.cleanup.status = report.cleanup.errors.length || report.cases.some(item => item.cleanup.status !== 'passed') ? 'failed' : 'passed'
     report.status = report.cleanup.status === 'failed' || report.cases.some(item => item.status === 'failed') ? 'failed'

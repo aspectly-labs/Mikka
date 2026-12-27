@@ -134,7 +134,7 @@ function ownedFixture({ collision = false, mismatch = false, failedCase = false,
     return { actor: 'authorized_2023_codex', build: config.build, revision: config.build, workspace: { kind: 'personal', workspaceHash }, cleanup: { errors: [], workspaceRestored: true },
       samples: [{ runId, issueId: runId, sampleId: 'case_codex', harness: 'codex', status: failedCase ? 'failed' : 'execution_proved_awaiting_server_timing',
         ...(failedCase ? { failure: { code: 'startup_ended_before_execution_proof' } } : {}), nativeMcp: proof,
-        execution: { model: 'gpt-6-luna', credentialType: 'subscription', ownedScope: { verified: true, access: 'owner', requesterHash: accountHash, workspaceHash,
+        requestedModel: 'remote-elm', execution: { model: 'remote-elm', credentialType: 'subscription', ownedScope: { verified: true, access: 'owner', requesterHash: accountHash, workspaceHash,
           payerHash: foreignPayer ? 'f'.repeat(16) : accountHash } }, cleanup: { status: 'passed', taskDeleted: true } }] }
   }
   return { config, calls, journal, created, removed, startups: () => startups, dependencies: { fetchImpl, startup,

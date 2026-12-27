@@ -146,11 +146,11 @@ export function readOfficialCliTiming(value, record) {
     if (!EVENTS.has(event?.name) || !event.name.startsWith(`${record.harness}.`) || !['provider', 'tool'].includes(event.kind)
       || event.kind !== (event.name.endsWith('.tool_result') ? 'tool' : 'provider') || !epoch(event.receivedAt)
       || !(event.eventAt === null || (Number.isFinite(event.eventAt) && event.eventAt > 0)) || !ms(event.durationMs)
-      || ![null, 'claude-haiku-5-5', 'gpt-6-luna', 'other'].includes(event.model) || !outcome(event.outcome)
+      || !outcome(event.outcome)
       || !(event.status === null || (Number.isInteger(event.status) && event.status >= 100 && event.status <= 599))
       || !(event.attempt === null || count(event.attempt)) || !(event.sequence === null || count(event.sequence))) return null
     events.push({ name: event.name, kind: event.kind, receivedAt: event.receivedAt, eventAt: event.eventAt,
-      durationMs: event.durationMs, model: event.model, outcome: event.outcome, status: event.status, attempt: event.attempt, sequence: event.sequence })
+      durationMs: event.durationMs, outcome: event.outcome, status: event.status, attempt: event.attempt, sequence: event.sequence })
   }
   return { version: 1, source: 'official_cli_otlp', runIdHash: value.runIdHash, harness: value.harness,
     startedAt: value.startedAt, endedAt: value.endedAt, collection: value.collection, flush: value.flush,

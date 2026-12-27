@@ -9,10 +9,9 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
-import { assertFlashTestModel } from '../test-model-policy.mjs'
 import {
   AcceptanceError as ProviderAcceptanceError, assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle,
-  caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, verifyCheckRuns,
+  SUBSCRIPTION_CASES, caseOrderPlan, entryKey, orderFingerprint, ownedSource, providerReceipt, subscriptionOptions, verifyCheckRuns,
 } from './model-order-cases.mjs'
 import { discoverRpcActions, ownedThreadId, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
 import { publicRepositoryId } from '../cloudflare-source.mjs'
@@ -21,12 +20,7 @@ import { assertReportIdentity, downloadReleaseReport, readReleaseArtifact, TEMPL
 
 export const ORIGIN = 'https://app.aspectlylabs.com'
 export const REPOSITORY = 'aspectly-labs/Mikka'
-export const MARKER = '[project-map-acceptance]'
-export const CASES = Object.freeze([
-  { id: 'api_deepseek', model: 'deepseek-flash', provider: 'deepseek', harness: 'claude_code', kind: 'api_key' },
-  { id: 'official_claude', model: 'claude-haiku-5-5', provider: 'claude', harness: 'claude_code', kind: 'subscription' },
-  { id: 'official_codex', model: 'gpt-6-luna', provider: 'codex', harness: 'codex', kind: 'subscription' },
-])
+export const CASES = Object.freeze(SUBSCRIPTION_CASES.map(item => ({ ...item, id: 'official_' + item.id, kind: 'subscription' })))
 const ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
   moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
   getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
@@ -43,7 +37,7 @@ const codes = new Set([
   'configuration_required', 'trigger_rejected', 'origin_rejected', 'deployment_proof', 'build_mismatch',
   'worker_release', 'attestation_required', 'account_required', 'sign_in_failed',
   'session_missing', 'session_identity', 'workspace_missing', 'request_failed', 'http_refused',
-  'response_invalid', 'action_missing', 'action_not_allowed', 'action_refused', 'source_missing',
+  'response_invalid', 'action_missing', 'action_not_allowed', 'action_refused', 'source_missing', 'paid_fallback_enabled',
   'source_ambiguous', 'source_blocked', 'cloud_unavailable', 'workspace_busy', 'order_restore_unavailable',
   'order_restore_conflict', 'order_changed', 'previous_fixture', 'project_scope', 'structure_missing',
   'issue_scope', 'bot_scope', 'model_selection', 'model_changed', 'task_scope', 'task_missing',
@@ -94,18 +88,12 @@ export async function readChatState(action, botId) {
 }
 
 export function triggerGuard(env, event) {
-  check(env.GITHUB_REPOSITORY === REPOSITORY && env.GITHUB_REF === 'refs/heads/main', 'trigger_rejected')
-  const mode = env.MIKKA_PROJECT_DECISIONS_MODE ?? (env.GITHUB_EVENT_NAME === 'workflow_dispatch' ? 'preflight' : 'active')
-  check(['preflight', 'active'].includes(mode), 'trigger_rejected')
   const revision = env.MIKKA_EXPECTED_DEPLOYMENT_SHA
+  const mode = env.MIKKA_PROJECT_DECISIONS_MODE ?? 'preflight'
   check(sha(revision), 'configuration_required')
-  if (env.GITHUB_EVENT_NAME === 'workflow_run') {
-    const run = event?.workflow_run
-    check(run?.name === 'Web deploy' && run.event === 'push' && run.status === 'completed' && run.conclusion === 'success'
-      && run.head_branch === 'main' && run.head_repository?.full_name === REPOSITORY && run.head_sha === revision
-      && run.head_commit?.message?.includes(MARKER) && mode === 'active', 'trigger_rejected')
-  } else check(env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_SHA === revision
-    && (event?.inputs?.mode ?? 'preflight') === mode, 'trigger_rejected')
+  check(env.GITHUB_EVENT_NAME === 'workflow_dispatch' && env.GITHUB_REPOSITORY === REPOSITORY
+    && env.GITHUB_REF === 'refs/heads/main' && env.GITHUB_SHA === revision
+    && ['preflight', 'active'].includes(mode) && (event?.inputs?.mode ?? 'preflight') === mode, 'trigger_rejected')
   return { revision, mode }
 }
 const WORKER_RELEASE_NAME = 'E2B additive runtime release'
@@ -377,8 +365,9 @@ const oneDecision = (rows, title) => {
   check(found.length <= 1, 'decision_duplicate', 'failed')
   return found[0]
 }
-const selectedMenu = (menu, item) => menu?.current?.modelId === item.model
-  && menu.current.kind === (item.kind === 'subscription' ? 'subscription' : 'apiKey')
+const selectedMenu = (menu, item, candidate) => menu?.current?.modelId === item.model
+  && menu.current.chosen === true && menu.current.kind === 'subscription' && menu.current.provider === item.provider
+  && menu.current.route?.source === 'subscription' && menu.current.route.connectionId === candidate.source.connectionId
   && menu.current.available === true && !menu.current.fallback
 
 export function buildTaskPrompt({ marker, projectId, workspaceId, issueId, item, botRecord }) {
@@ -395,13 +384,11 @@ export function buildTaskPrompt({ marker, projectId, workspaceId, issueId, item,
       + ', workspace ' + workspaceId + '. Do not create a second issue or task.',
     botRecord ? 'Before dispatch, call record_decision exactly once in this Bot context with: ' + JSON.stringify(bot) + '. Do not record the worker decisions yourself.' : '',
     'Dispatch exactly one Factory task with dispatch_bot_computer for that existing issue, without a repository.',
-    'Explicitly select my own ' + (item.kind === 'subscription' ? 'official subscription' : 'API key') + ' model ' + item.model
+    'Explicitly select my own official subscription model ' + JSON.stringify(item.model)
       + ' and harness ' + item.harness + '. No other account, model, provider or fallback is authorized.',
     'Give the worker this complete instruction: first call the real Mikka MCP record_decision tool with '
       + JSON.stringify(baseline) + '. Omit projectId, workspaceId and issueId in this worker call so the server must resolve the run issue through its actual project association.',
-    item.kind === 'subscription'
-      ? 'After recording the initial decision, remain working for a live owner direction change: run one local sleep of 90 seconds, then process the new owner message before finishing. If it has not arrived, wait at most another 90 seconds. Do not invent the future direction or record a redirect before the owner sends it. The new message will specify the exact final artifact.'
-      : 'Then submit one markdown Artifact named ' + marker + '.md with exact UTF-8 content ' + JSON.stringify('project-decisions:' + marker + '\nroute=baseline\n') + '.',
+    'After recording the initial decision, remain working for a live owner direction change: run one local sleep of 90 seconds, then process the new owner message before finishing. If it has not arrived, wait at most another 90 seconds. Do not invent the future direction or record a redirect before the owner sends it. The new message will specify the exact final artifact.',
     'Use normal Artifact submission and independent Factory review and verify. Do not create, clone, read or write a code repository, store conversations in files, send external messages, or operate on any other task. No additional paid task or retry after a provider refusal.',
   ].filter(Boolean).join('\n')
 }
@@ -463,11 +450,10 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       current = await action('changeModelOrder', [change, workspaceId])
       remember(current)
     }
-    const key = entry => JSON.stringify([entry.harness, entry.model, entry.source])
-    for (const entry of current.entries) if (!wanted.some(next => key(next) === key(entry))) await mutate({ kind: 'remove', id: entry.id })
-    for (const entry of wanted) if (!current.entries.some(next => key(next) === key(entry)))
+    for (const entry of current.entries) if (!wanted.some(next => entryKey(next) === entryKey(entry))) await mutate({ kind: 'remove', id: entry.id })
+    for (const entry of wanted) if (!current.entries.some(next => entryKey(next) === entryKey(entry)))
       await mutate({ kind: 'add', entries: [{ harness: entry.harness, model: entry.model, source: entry.source }] })
-    const ids = wanted.map(entry => current.entries.find(next => key(next) === key(entry))?.id)
+    const ids = wanted.map(entry => current.entries.find(next => entryKey(next) === entryKey(entry))?.id)
     check(ids.every(id => typeof id === 'string') && ids.length === current.entries.length, 'order_changed')
     if (JSON.stringify(ids) !== JSON.stringify(current.entries.map(entry => entry.id))) await mutate({ kind: 'reorder', ids })
     return current
@@ -498,27 +484,20 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       result.taskId = value.task.id
       return value
     }
-    async function proof(id) {
-      const value = await json('/api/runs/' + id + '/evidence')
-      const p = assertRunEvidence(value, { ...scope(), kind: item.kind, keyId: source?.source?.keyId })
-      check(p.runId === id, 'run_scope', 'failed')
-      runIds.add(id)
-      return { value, proof: p }
-    }
-    let source
+    const readEvidence = id => json('/api/runs/' + id + '/evidence')
     try {
       check(safeWorkspace, 'cleanup_incomplete')
       await pin()
       check(Object.keys(ACTIONS).every(name => refs[name]), 'action_missing')
       originalOrder = await readOrder()
-      const keys = item.kind === 'api_key' ? await json('/api/settings/api-keys?workspace=' + workspaceId) : { keys: [] }
-      source = ownedSource(item, { order: originalOrder, keys, connections: await json('/api/subscriptions?workspace=' + workspaceId), ownerId })
-      const plan = caseOrderPlan(originalOrder, [source], ownerId)
+      check((await json('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+      const source = ownedSource(item, { order: originalOrder, connections: await json('/api/subscriptions?workspace=' + workspaceId), ownerId })
+      item = { ...item, model: source.model }
+      result.model = source.model
+      const plan = caseOrderPlan(originalOrder, source, ownerId)
       await assertWorkspaceIdle()
-      const menu = await action('getBotModelMenu', [null, workspaceId])
-      const options = (menu.groups ?? []).filter(group => group.kind === (item.kind === 'subscription' ? 'subscription' : 'apiKey'))
-        .flatMap(group => group.options ?? []).filter(option => option.modelId === item.model
-          && option.provider === item.provider && (item.kind !== 'api_key' || option.id === 'apikey:' + source.source.keyId + ':' + item.model))
+      const optionsFor = menu => subscriptionOptions(menu, item.provider, source)
+      const options = optionsFor(await action('getBotModelMenu', [null, workspaceId]))
       check(options.length === 1, options.length ? 'source_ambiguous' : 'source_missing')
       result.preflight = { ownSource: true, cloudReady: true, structureActions: true, fixedModel: true }
       if (guard.mode === 'preflight') { result.status = 'ready'; return result }
@@ -548,21 +527,19 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       result.botId = bot.id
       result.cleanup.botRetained = true
       const botMenu = await action('getBotModelMenu', [bot.id, workspaceId])
-      check((botMenu.groups ?? []).some(group => group.kind === (item.kind === 'subscription' ? 'subscription' : 'apiKey')
-        && group.options?.some(option => option.id === options[0].id && option.modelId === item.model)), 'model_selection')
-      check(selectedMenu(await action('chooseBotModel', [bot.id, options[0].id]), item), 'model_selection')
+      check(optionsFor(botMenu).some(option => option.id === options[0].id), 'model_selection')
+      check(selectedMenu(await action('chooseBotModel', [bot.id, options[0].id]), item, source), 'model_selection')
       testOrder = originalOrder
       if (!plan.already) {
-        testOrder = await installOrder(originalOrder, [source], value => {
+        testOrder = await installOrder(originalOrder, plan.wanted, value => {
           orderTouched = true
           result.cleanup.orderRestored = false
           testOrder = value
         })
       }
-      check(selectedMenu(await action('getBotModelMenu', [bot.id, workspaceId]), item), 'model_changed')
-      const botRecord = item.kind === 'subscription' && !report.botRecord
+      check(selectedMenu(await action('getBotModelMenu', [bot.id, workspaceId]), item, source), 'model_changed')
+      const botRecord = !report.botRecord
       const prompt = buildTaskPrompt({ marker, projectId: project.id, workspaceId, issueId: issue.id, item, botRecord })
-      if (item.kind === 'api_key') assertFlashTestModel(item.model)
       await pin()
       const submitted = await request('/api/agents/eve/v1/session?botId=' + bot.id, { message: prompt, clientContext: { expectedOwnerId: ownerId, expectedWorkspaceId: workspaceId } }, 'POST', { 'x-mikka-submission-id': deterministicId(marker) })
       const receipt = await submitted.json().catch(() => null)
@@ -584,15 +561,16 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
           if (execute) {
             if (runId) check(runId === execute.runId, 'run_scope', 'failed')
             runId = execute.runId; result.runId = runId
-            const current = await proof(runId)
-            result.execution = current.proof
+            const current = await readEvidence(runId)
+            result.execution = assertRunEvidence(current, scope())
+            check(result.execution.runId === runId, 'run_scope', 'failed')
             const detail = await action('getIssueThread', [issue.id, runId])
             const receipt = providerReceipt(detail)
             if (receipt) throw new AcceptanceError('provider_refused', 'blocked', { providerKind: receipt.kind, providerStatus: receipt.status })
             check(!(detail.thread?.modelFallback ?? []).some(value => value.state === 'switched'), 'model_changed', 'failed')
             const chosen = oneDecision(rows, marker + ' choose')
             if (chosen) { initial = decisionProof(chosen, { ...scope(), kind: 'choose', selectedOptionId: 'baseline' }); result.decisions = [initial] }
-            if (initial && item.kind === 'subscription' && !directionToken) {
+            if (initial && !directionToken) {
               check(detail.thread?.latestRunId === runId && detail.thread.status === 'running', 'mid_run_window_missed')
               directionToken = newId()
               check(uuid(directionToken), 'configuration_required')
@@ -626,29 +604,27 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
             }
             const candidate = state.candidates?.find(value => value.id === state.task.candidateId)
             const checks = (state.attempts ?? []).filter(attempt => attempt.candidateId === candidate?.id && attempt.status === 'passed')
-            if (initial && (item.kind === 'api_key' || redirected) && current.value.run.status === 'succeeded'
+            if (initial && redirected && current.run.status === 'succeeded'
               && candidate?.runId === runId && ['review', 'verify'].every(stage => checks.some(attempt => attempt.stage === stage))) {
               if (botRecord) check(report.botRecord?.projectId === project.id, 'bot_decision_missing')
               const checkAttempts = ['review', 'verify'].map(stage => checks.findLast(attempt => attempt.stage === stage))
               check(new Set([runId, ...checkAttempts.map(attempt => attempt.runId)]).size === 3
                 && checkAttempts.every(attempt => attempt.output?.requestEpoch === state.task.sourceEventId), 'checks_missing', 'failed')
-              result.checks = await verifyCheckRuns(checkAttempts, { ...scope(), kind: item.kind, keyId: source.source.keyId },
-                async id => (await proof(id)).value)
-              const artifacts = (current.value.artifacts ?? []).filter(value => value.title === marker + '.md')
+              result.checks = await verifyCheckRuns(checkAttempts, scope(), readEvidence)
+              const artifacts = (current.artifacts ?? []).filter(value => value.title === marker + '.md')
               check(artifacts.length === 1 && uuid(artifacts[0].id), 'artifact_missing', 'failed')
               const artifact = artifacts[0]
               check(new RegExp('^/mikka/api/artifacts/' + artifact.id + '/versions/[1-9][0-9]*/download$').test(artifact.url), 'artifact_scope', 'failed')
               const response = await request(artifact.url)
               check(response.ok, 'artifact_missing', 'failed')
               const bytes = await smallArtifactBytes(response)
-              const expected = 'project-decisions:' + marker + '\nroute=' + (item.kind === 'api_key' ? 'baseline\n' : 'revised\n' + directionToken + '\n')
+              const expected = 'project-decisions:' + marker + '\nroute=revised\n' + directionToken + '\n'
               check(bytes.length <= 4096 && bytes.equals(Buffer.from(expected, 'utf8')), 'artifact_content', 'failed')
               result.artifact = { id: artifact.id, bytes: bytes.length, sha256: digest(bytes) }
-              result.decisions = [initial, ...(redirected ? [redirected] : [])]
               result.status = 'pass'
               break
             }
-            if (terminalRuns.has(current.value.run.status) && current.value.run.status !== 'succeeded')
+            if (terminalRuns.has(current.run.status) && current.run.status !== 'succeeded')
               throw new AcceptanceError('task_blocked')
           }
           if (['failed', 'blocked', 'cancelled', 'revoked'].includes(state.task.status)) throw new AcceptanceError('task_blocked')
@@ -775,7 +751,6 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
     refs = await discoverActions(request, report.actionDiscovery)
     // Every later fixture read and write goes to the release that published these actions.
     deploymentId = report.actionDiscovery.deploymentId ?? ''
-    // A refused API path does not gate or substitute either official subscription path.
     for (const item of CASES) report.cases.push(await runCase(item))
     await pin()
     const expected = guard.mode === 'preflight' ? 'ready' : 'pass'

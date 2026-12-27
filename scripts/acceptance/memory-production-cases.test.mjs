@@ -63,8 +63,8 @@ test('history reads only bounded previous attempts of this exact run and preserv
 const report = () => ({ schema: 1, kind: 'mikka1821-production-memory', status: 'partial', applicationSha: SOURCE,
   driverRunId: RUN, driverRunAttempt: ATTEMPT, checks: { ownerCrud: true }, coverage: { manualSource: 'normal_owner_insert_told_assertion_id' },
   cleanup: { factRemoved: true, originalFactsPreserved: true, preferencePreserved: true, workspaceRestored: true, sessionRevoked: true, failures: [] },
-  models: [{ harness: 'claude_code', provider: 'claude', model: 'claude-haiku-5-5', status: 'passed', reply: true, usage: true, botStopped: true, usedCountIncrease: 1 },
-    { harness: 'codex', provider: 'codex', model: 'gpt-6-luna', status: 'passed', reply: true, usage: true, botStopped: true, usedCountIncrease: 1 }],
+  models: [{ harness: 'claude_code', provider: 'claude', requestedModel: 'fixture-fir', model: 'fixture-fir', status: 'passed', reply: true, usage: true, botStopped: true, usedCountIncrease: 1 },
+    { harness: 'codex', provider: 'codex', requestedModel: 'fixture-oak', model: 'fixture-oak', status: 'passed', reply: true, usage: true, botStopped: true, usedCountIncrease: 1 }],
   pending: { status: 'passed', rejected: true, approved: true, pendingRestoredByNormalUndo: true, approvalIdempotent: true,
     scopeRejectedOutsideSourceWorkspace: true, cleaned: true, inboxCleaned: true, otherFactsPreserved: true },
 })

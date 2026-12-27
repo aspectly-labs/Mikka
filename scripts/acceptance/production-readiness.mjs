@@ -5,12 +5,13 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import {
-  CASES, ORIGIN, REPOSITORY, matchingReleases, verifyWorkerReleaseCandidate, workerReleaseProof, publicFailure as acceptanceFailure,
+  CASES as subscriptions, ORIGIN, REPOSITORY, matchingReleases, verifyWorkerReleaseCandidate, workerReleaseProof, publicFailure as acceptanceFailure,
 } from './project-decisions.mjs'
-import { assertWorkspaceBotsIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
+import { assertWorkspaceBotsIdle, caseOrderPlan, entryKey, orderFingerprint, ownedSource, sourceId } from './model-order-cases.mjs'
 import { discoverRpcActions, releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
+const CASES = [{ id: 'api_deepseek', provider: 'deepseek', harness: 'claude_code', kind: 'api_key' }, ...subscriptions]
 export const ACCEPTANCE_BRANCH = 'refs/heads/acceptance/proactive-1157-1163'
 export const READINESS_ACTIONS = Object.freeze(['saveIssue', 'getIssueThread', 'changeModelOrder'])
 // Prospective task actions only. Discovery never grants an HTTP write capability.
@@ -218,14 +219,11 @@ export async function runReadiness({ env = process.env, event, plan, attestation
         const keys = item.kind === 'api_key' ? await json('/api/settings/api-keys?workspace=' + workspaceId) : { keys: [] }
         const connections = item.kind === 'subscription' ? await json('/api/subscriptions?workspace=' + workspaceId) : { connections: [] }
         const source = ownedSource(item, { order: originalOrder, keys, connections, ownerId })
-        const sourceId = item.kind === 'api_key' ? source.source.keyId : source.source.connectionId
-        check(uuid(sourceId), 'response_invalid')
-        Object.assign(result, { source: { kind: item.kind, id: sourceId }, ownSource: true,
+        Object.assign(result, { model: source.model, source: { kind: item.kind, id: sourceId(source) }, ownSource: true,
           cloudReady: true, reportedAvailabilityOnly: true })
-        const currentEntry = originalOrder.entries.find(entry => entry.harness === item.harness && entry.model === item.model
-          && (item.kind === 'api_key' ? entry.source?.keyId : entry.source?.connectionId) === sourceId)
+        const currentEntry = originalOrder.entries.find(entry => entryKey(entry) === entryKey(source))
         check(currentEntry?.block?.reason !== 'checking', 'source_checking')
-        const single = caseOrderPlan(originalOrder, [source], ownerId)
+        const single = caseOrderPlan(originalOrder, source, ownerId)
         Object.assign(result, { status: 'ready', singleSourceAlreadySelected: single.already })
       } catch (error) { Object.assign(result, publicFailure(error)) }
       report.cases.push(result)

@@ -1,4 +1,5 @@
 /** Read-only #1712 release attestation. No workflow reruns, writes or workload credentials. */
+import { SUBSCRIPTION_CASES, modelId } from './model-order-cases.mjs'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -101,10 +102,10 @@ export function releasePins(bytes, expected, workerSha, publication = 'subscript
   check(TEMPLATE_KINDS.every(kind => report.templates[kind].public === true && report.templates[kind].buildStatus === 'ready'), 'report')
   // Only the source-verified modern job contract retires this publication
   // precondition. Product-driver subscription and native-tool proofs stay intact.
-  if (publication === 'subscriptions') for (const [kind, harness, model] of [['claude', 'claude_code', 'claude-haiku-5-5'], ['codex', 'codex', 'gpt-6-luna']]) {
+  if (publication === 'subscriptions') for (const { id: kind, harness } of SUBSCRIPTION_CASES) {
     const row = report.subscriptionAcceptance?.[kind]
     check(row?.status === 'passed' && row.sourceCommit === expected.sourceCommit && row.workerSha === workerSha
-      && row.templateId === report.templates[kind].templateId && row.harness === harness && row.model === model
+      && row.templateId === report.templates[kind].templateId && row.harness === harness && modelId(row.model)
       && row.credentialRoute === 'subscription' && row.replyVerified === true && row.replyVerifiedAfterTool === true, 'report')
   }
   return { workerSha, workerSourceCommit: expected.sourceCommit,

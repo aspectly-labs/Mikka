@@ -193,7 +193,7 @@ test('fixed repository work is unique to this acceptance and cannot borrow an ol
 })
 
 test('independent checker proof preserves the same shared subscription/model and requires actual decision provenance', async () => {
-  const profile = { id: id(60), version: 1, digest: 'd'.repeat(64), model: { source: { connectionId: id(61) } } }
+  const profile = { id: id(60), version: 1, digest: 'd'.repeat(64), model: { model: 'gpt-6-luna', source: { connectionId: id(61) } } }
   const scope = { ownerId, adminId, workspaceId, botId: id(62), evidence: { teamWorkspaceHash: 'e'.repeat(16) } }
   const record = { issueId: id(63), runId: id(64), profileId: profile.id, harness: 'codex', placement: { kind: 'cloud' } }
   const run = { id: record.runId, issueId: record.issueId, harness: 'codex', model: 'gpt-6-luna', credentialType: 'subscription', subscriptionRoute: 'codex_cli',

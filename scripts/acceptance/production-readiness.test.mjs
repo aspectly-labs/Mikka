@@ -69,9 +69,9 @@ const skippedJobs = () => [
 
 function fixture(options = {}) {
   const entries = [
-    { id: id(11), harness: 'claude_code', model: 'deepseek-flash', source: { kind: 'api_key', keyId: id(2) }, credentialOwnerId: OWNER },
-    { id: id(12), harness: 'claude_code', model: 'claude-haiku-5-5', source: { kind: 'subscription', connectionId: id(3) }, credentialOwnerId: OWNER },
-    { id: id(13), harness: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', connectionId: id(4) }, credentialOwnerId: OWNER },
+    { id: id(11), harness: 'claude_code', provider: 'deepseek', model: 'remote-copper', source: { kind: 'api_key', keyId: id(2) }, credentialOwnerId: OWNER },
+    { id: id(12), harness: 'claude_code', provider: 'claude', model: 'claude-haiku-5-5', source: { kind: 'subscription', connectionId: id(3) }, credentialOwnerId: OWNER },
+    { id: id(13), harness: 'codex', provider: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', connectionId: id(4) }, credentialOwnerId: OWNER },
   ]
   const order = { entries, candidates: structuredClone(entries), customized: true, location: 'cloud', cloudReady: true,
     preferredHarness: 'claude_code', cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) }
@@ -290,7 +290,7 @@ test('API metadata HTTP failure still checks each official subscription independ
 test('reported API balance block does not substitute or skip either official model', async () => {
   const report = await fixture({ order: order => { order.entries[0].block = { reason: 'balance' } } }).run()
   assert.deepEqual(report.cases.map(item => [item.model, item.status]), [
-    ['deepseek-flash', 'blocked'], ['claude-haiku-5-5', 'ready'], ['gpt-6-luna', 'ready'],
+    [undefined, 'blocked'], ['claude-haiku-5-5', 'ready'], ['gpt-6-luna', 'ready'],
   ])
   assert.equal(report.cases[0].code, 'source_blocked')
   assert.equal(report.cases[0].block, 'balance')
