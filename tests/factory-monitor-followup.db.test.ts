@@ -1,4 +1,5 @@
 import { seedFixtureWorkspace } from './helpers/task-workspace'
+import { ownLiveRuntime } from './support/live-runtime'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
@@ -15,6 +16,7 @@ if(!target&&process.env.REQUIRE_DB==='1')throw Error('Monitor follow-up tests re
 // Real current schema, issue creation, numbering and the production incident
 // transaction. Upstream probe/approval validation has independent monitor tests.
 test('completed deliveries create one private regression issue in the incident transaction', {skip:!target}, async t=>{
+  await ownLiveRuntime(t)
   const pool=new Pool({connectionString:target,max:12})
   t.after(async()=>{await pool.end();const {pool:appPool}=await import('../lib/db');const {workspacePool}=await import('../lib/workspace-db');await Promise.all([appPool.end(),workspacePool.end()])})
   const {withTaskWorkspace}=await import('../lib/task-workspace')
