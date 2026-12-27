@@ -6,7 +6,7 @@ import { RouteRequest } from '@/lib/server-runtime/server'
 import { NavigationResponse } from '../../../lib/server-runtime/navigation'
 import { allowedMethods, routeMatcher, routerPath, type ApiRoute, type RouteMatch } from './routes'
 import { createRequestScope, requireRequestScope, runRequestScope } from './context'
-import { trailingSlashRedirect } from '../runtime/http-policy.mjs'
+import { trailingSlashRedirect } from '@mikka/protocol/http-policy'
 import type { PrepareWebTransport, WebTransport } from '../../../lib/web-connection/transport'
 
 type Trace = { run<T>(work: () => T): T; response?(response: Response): Response; finish(status: number, error?: unknown): void }
