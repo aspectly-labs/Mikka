@@ -15,9 +15,7 @@ async function unguardedPOST(request: Request, questionId: string) {
   if(!sessionHeaders) return RouteResponse.json({error:'authRequired'},{status:401});
   const session=await auth.api.getSession({headers:sessionHeaders,query:{disableCookieCache:true}});
   if(!session?.user || !session.session?.id) return RouteResponse.json({error:'authRequired'},{status:401});
-  try {
-    if(new URL(request.headers.get('origin') ?? '').origin!==new URL(request.url).origin) throw new Error('origin');
-  } catch { return RouteResponse.json({error:'originRejected'},{status:403}); }
+  if (URL.parse(request.headers.get('origin') ?? '')?.origin !== new URL(request.url).origin) return RouteResponse.json({ error: 'originRejected' }, { status: 403 });
   const id=z.uuid().safeParse(questionId);
   const body=questionRecoverySchema.safeParse(await request.json().catch(()=>null));
   if(!id.success || !body.success || body.data.reference.questionId!==id.data.toLowerCase()) return RouteResponse.json({error:'factoryInvalid'},{status:422});
