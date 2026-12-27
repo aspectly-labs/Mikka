@@ -1,7 +1,7 @@
 import { policySnapshotHash } from '@mikka/protocol/node-policy-snapshot'
 import { PERSONAL_MESSAGE_INSTRUCTIONS } from '@mikka/protocol/personal-agent-message'
 import { prepareGitHubEnvironment, type RunGitHub } from './github-runtime'
-import { runAppsHost, type RunApps, type RunMcp } from './run-apps'
+import { runAppsHost, type RunMcpOptions } from './run-apps'
 // What every real harness adapter needs about one run: its declared policy
 // (what it writes and reaches; runs use no sandbox, decision 2026-11-01-2335),
 // the Mikka MCP server (hand-in tools) and the handoff file it writes, and
@@ -110,13 +110,10 @@ export interface McpServerSpec {
 /** Trusted daemon callback, evaluated separately for each local run. */
 export type ComputerSpecProvider = (runId: string, policy?: RunPolicy) => McpServerSpec | undefined
 
-export interface RunContextOptions {
+export interface RunContextOptions extends RunMcpOptions {
   github?: RunGitHub
   /** Local daemon-owned native gh config, never supplied by an assignment. */
   githubEnvironment?: Record<string, string>
-  /** The run's app entries; their Mikka server host joins the sandbox's reachable hosts. */
-  apps?: RunApps
-  mcp?: RunMcp
   /** Acceptance-only loopback receiver supplied by the host, never a task variable. */
   mcpHttpObservationUrl?: string
   githubRuntime?: { nodeBinary: string; ghBinary: string }

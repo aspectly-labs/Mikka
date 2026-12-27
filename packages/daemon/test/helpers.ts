@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -6,6 +7,23 @@ import { execa } from "execa"
 import { DEVICE_SESSION_LOCAL_GRACE_MS } from "@mikka/protocol"
 
 const dirs: string[] = []
+
+export function subscriptionClaim(protocol: 'anthropic' | 'openai') {
+  return {
+    modelCredential: gatewayCredential(protocol),
+    subscriptionBinding: {
+      bindingId: randomUUID(), ownerId: 'fixture-owner', workspaceId: randomUUID(), consumerId: randomUUID(),
+      route: protocol === 'anthropic' ? 'claude_code_cli' as const : 'codex_cli' as const,
+    },
+  }
+}
+
+export function gatewayCredential(protocol: 'anthropic' | 'openai') {
+  return {
+    kind: 'provider' as const, protocol, key: 'mkg_' + 'g'.repeat(43),
+    baseUrl: 'https://mikka.test/api/model-gateway/' + (protocol === 'anthropic' ? 'anthropic' : 'openai/v1'),
+  }
+}
 
 /**
  * The device session socket has been down longer than the local grace

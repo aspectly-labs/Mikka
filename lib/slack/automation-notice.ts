@@ -12,9 +12,8 @@ const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;
 
 /** The app's public link to a page, for a message outside the app. */
 function appLink(path: string, env: EnvMap) {
-  const origin = env.BETTER_AUTH_URL ?? env.MIKKA_APP_ORIGIN
-  if (!origin) return null
-  try { return `${new URL(origin).origin}${BASE_PATH}${path}` } catch { return null }
+  const parsed = URL.parse(env.BETTER_AUTH_URL ?? env.MIKKA_APP_ORIGIN ?? '')
+  return parsed ? `${parsed.origin}${BASE_PATH}${path}` : null
 }
 /** Slack's chat:write.customize: posting under another name and picture. Installations from before it was asked for lack it. */
 export const SLACK_CUSTOMIZE_SCOPE = 'chat:write.customize'

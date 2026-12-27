@@ -58,7 +58,7 @@ it("hands the key to the run's Agent in memory and never writes it to the journa
   await waitFor(() => daemon.supervisor.list().find(run => run.runId === runId))
   await daemon.supervisor.idle()
   await waitFor(() => server.runs.get(runId)?.completion)
-  expect(started.map(options => options.credential)).toEqual([credential])
+  expect(started.map(options => options.modelCredential)).toEqual([credential])
   const journal = readFileSync(join(dataDir, "runs.json"), "utf8")
   expect(journal).not.toContain(KEY)
   expect(JSON.parse(journal).runs[runId].credentialWithheld).toBe(true)

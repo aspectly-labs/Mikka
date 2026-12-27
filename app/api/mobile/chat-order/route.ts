@@ -19,16 +19,15 @@ export const PUT = defineRoute(
     origin: 'native-mobile-allowed',
     workspace: 'pat-scoped',
     write: true,
+    bodySchema: order,
   },
-  async ({ request, user }) => {
-    const body = order.safeParse(await request.json().catch(() => null))
-    if (!body.success) return json({ error: 'invalidOrder' }, 400)
-    for (const chat of [...body.data.pinned, ...body.data.list]) {
+  async ({ body, user }) => {
+    for (const chat of [...body.pinned, ...body.list]) {
       if (await (chat.kind === 'bot' ? botOutsideToken(user, chat.id) : groupOutsideToken(user, chat.id))) {
         return json({ error: 'Not found' }, 404)
       }
     }
-    const result = await setChatOrder(user.id, { pinned: body.data.pinned.map(chat => chat.id), list: body.data.list.map(chat => chat.id) })
+    const result = await setChatOrder(user.id, { pinned: body.pinned.map(chat => chat.id), list: body.list.map(chat => chat.id) })
     if (result === 'notFound') return json({ error: 'Not found' }, 404)
     if (result === 'pinLimit') return json({ error: 'pinLimit' }, 409)
     return json({ ok: true })

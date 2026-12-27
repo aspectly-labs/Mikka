@@ -5,9 +5,9 @@ import { digest } from './contract'
 import { compareRegisteredEvaluation,currentModelEvaluation,isModelEvaluationResult,type ComparisonState,type EvaluationComparisonSnapshot,type ModelEvaluationResult } from './evaluation-comparison'
 import { createSkillComparisonCollector } from './comparison-collector'
 import { createRegisteredSkillEvaluator,type RegisteredSkillEvaluator } from './registered-evaluation'
-import { registeredComparisonFixture } from './testing/registered-comparison-fixture'
-import { syntheticDecision } from './testing/evaluation-fixture'
-import { syntheticModelResult } from './testing/evaluation-result-fixture'
+import { registeredComparisonFixture } from '../../tests/support/self-improvement/registered-comparison-fixture'
+import { syntheticDecision } from '../../tests/support/self-improvement/evaluation-fixture'
+import { syntheticModelResult } from '../../tests/support/self-improvement/evaluation-result-fixture'
 
 function fixture() {
   const f=registeredComparisonFixture(),c=f.context

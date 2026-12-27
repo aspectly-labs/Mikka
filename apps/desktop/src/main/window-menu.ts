@@ -8,43 +8,7 @@
 import type { MenuItemConstructorOptions } from 'electron'
 import type { DesktopMenuCommand } from '@mikka/protocol/bridge'
 
-/** The native shortcut/action used to open another authenticated Mikka window. */
-export interface NewWindowMenuItem {
-  label: string
-  accelerator: string
-  click(): void
-}
-
-export interface DesktopMenuCopy {
-  file: string
-  edit: string
-  view: string
-  history: string
-  window: string
-  help: string
-  newWindow: string
-  newThread: string
-  newTab: string
-  duplicateTab: string
-  copyUrl: string
-  reopenClosedTab: string
-  closeTab: string
-  closeOtherTabs: string
-  closeWindow: string
-  addComputer: string
-  settings: string
-  checkForUpdates: string
-  reload: string
-  back: string
-  forward: string
-  nextTab: string
-  previousTab: string
-  tab: (index: number) => string
-  website: string
-  showLogs: string
-}
-
-export function menuCopy(locale: string): DesktopMenuCopy {
+function menuCopy(locale: string) {
   return locale.toLowerCase().startsWith('zh')
     ? {
       file: '文件',
@@ -70,7 +34,7 @@ export function menuCopy(locale: string): DesktopMenuCopy {
       forward: '前进',
       nextTab: '下一个标签页',
       previousTab: '上一个标签页',
-      tab: index => `标签页 ${index}`,
+      tab: (index: number) => `标签页 ${index}`,
       website: 'Mikka 网站',
       showLogs: '查看日志',
     }
@@ -98,18 +62,10 @@ export function menuCopy(locale: string): DesktopMenuCopy {
       forward: 'Forward',
       nextTab: 'Next Tab',
       previousTab: 'Previous Tab',
-      tab: index => `Tab ${index}`,
+      tab: (index: number) => `Tab ${index}`,
       website: 'Mikka Website',
       showLogs: 'Show Logs',
     }
-}
-
-export function newWindowMenuItem(openWindow: () => void, locale = 'en'): NewWindowMenuItem {
-  return {
-    label: menuCopy(locale).newWindow,
-    accelerator: 'CommandOrControl+Shift+N',
-    click: openWindow,
-  }
 }
 
 /**
@@ -119,6 +75,7 @@ export function newWindowMenuItem(openWindow: () => void, locale = 'en'): NewWin
 const MENU_ACCELERATORS = {
   settings: 'CommandOrControl+,',
   newThread: 'CommandOrControl+Shift+O',
+  newWindow: 'CommandOrControl+Shift+N',
   newTab: 'CommandOrControl+T',
   reopenClosedTab: 'CommandOrControl+Shift+T',
   closeTab: 'CommandOrControl+W',
@@ -194,7 +151,7 @@ export function applicationMenu(options: ApplicationMenuOptions): MenuItemConstr
         { id: 'mikka-new-thread', label: copy.newThread, accelerator: MENU_ACCELERATORS.newThread, click: send({ type: 'thread.new' }) },
         { id: 'mikka-add-computer', label: copy.addComputer, click: send({ type: 'computer.add' }) },
         { type: 'separator' },
-        { id: 'mikka-new-window', ...newWindowMenuItem(options.newWindow, options.locale) },
+        { id: 'mikka-new-window', label: copy.newWindow, accelerator: MENU_ACCELERATORS.newWindow, click: options.newWindow },
         { id: 'mikka-new-tab', label: copy.newTab, accelerator: MENU_ACCELERATORS.newTab, click: send({ type: 'tab.new' }) },
         { id: 'mikka-duplicate-tab', label: copy.duplicateTab, click: send({ type: 'tab.duplicate' }) },
         copyUrl,
@@ -254,19 +211,6 @@ export function applicationMenu(options: ApplicationMenuOptions): MenuItemConstr
       ],
     },
   ]
-}
-
-/** Every accelerator the template binds, for the tests that keep two items from claiming one shortcut. */
-export function menuAccelerators(template: readonly MenuItemConstructorOptions[]): string[] {
-  const found: string[] = []
-  const walk = (items: readonly MenuItemConstructorOptions[]) => {
-    for (const item of items) {
-      if (typeof item.accelerator === 'string') found.push(item.accelerator)
-      if (Array.isArray(item.submenu)) walk(item.submenu)
-    }
-  }
-  walk(template)
-  return found
 }
 
 /** The window's answer to "Mikka is not responding" (as Capy's): wait, reload, show logs or quit. */

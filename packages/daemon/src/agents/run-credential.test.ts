@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest"
 
+import { subscriptionClaim } from "../../test/helpers"
 import { harnessForModel } from "@mikka/protocol"
-import { claudeCredentialEnv, codexCredential, credentialDomain } from "./run-credential"
+import { claudeCredentialEnv, codexCredential, credentialDomain, credentialSource } from "./run-credential"
 
 describe("harnessForModel", () => {
   it("runs GPT/OpenAI models on Codex and everything else on Claude Code", () => {
@@ -16,6 +17,15 @@ describe("harnessForModel", () => {
 })
 
 describe("run credentials", () => {
+  it.each(['openai', 'anthropic'] as const)('uses the binding, not the %s gateway token shape, for recovery advice', protocol => {
+    const claim = subscriptionClaim(protocol)
+    expect(credentialSource(claim)).toBe('subscription')
+    // Paid API keys and credits both receive this unbound gateway shape.
+    expect(credentialSource({ modelCredential: claim.modelCredential })).toBe('api_key')
+    expect(credentialSource({ modelCredential: { ...claim.modelCredential, key: 'direct-key' } })).toBe('api_key')
+    expect(credentialSource({})).toBe('subscription')
+  })
+
   it("gives Claude Code the gateway URL and run token in its env", () => {
     expect(claudeCredentialEnv({ kind: "provider", protocol: "anthropic", baseUrl: "https://mikka.test/api/model-gateway/anthropic", key: "k2" }))
       .toEqual({ ANTHROPIC_API_KEY: "k2", ANTHROPIC_BASE_URL: "https://mikka.test/api/model-gateway/anthropic" })
