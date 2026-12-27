@@ -2,8 +2,7 @@ import 'server-only'
 import type { Pool } from 'pg'
 import { readThreadCostWithChain, type ThreadCost } from './thread-cost'
 import { readThreadMachinePlacement } from './thread-machine-view'
-import { readContextUsage } from './context-usage-read'
-import { catalogIdFor, catalogModel, type CatalogModel } from './model-catalog'
+import { readSummaryContext } from './context-usage-read'
 import type { MachineSize } from './cloud-computer/machine-pricing'
 import type { ThreadMachineKind, ThreadMachineState } from './thread-machine'
 
@@ -29,7 +28,7 @@ export interface ThreadSummary {
     used: number
     /** The model's context window from the model catalogue; null when the model is unknown or the catalogue has no window. */
     max: number | null
-    /** The catalogue id when the model maps onto one, else the recorded model id. */
+    /** The model recorded for this run. */
     model: string | null
   }
 }
@@ -49,7 +48,7 @@ function repositoryName(key: string): string {
  */
 export async function readThreadSummary(
   pool: Pick<Pool, 'query'>,
-  input: { ownerId: string; workspaceId: string; runId: string; catalogue: readonly CatalogModel[] },
+  input: { ownerId: string; workspaceId: string; runId: string },
 ): Promise<ThreadSummary | null> {
   const result = await readThreadCostWithChain(pool, { ...input, groupBy: 'thread' })
   if (!result) return null
@@ -58,7 +57,7 @@ export async function readThreadSummary(
 
   const [placement, usage, { rows: repoRows }] = await Promise.all([
     readThreadMachinePlacement(pool, input.ownerId, runIds),
-    readContextUsage(pool, runIds, chain.rootRunId, chain.latestRunId),
+    readSummaryContext(pool, runIds, chain.rootRunId, chain.latestRunId, input.ownerId, input.workspaceId),
     pool.query<RepoRow & { runId: string }>(`SELECT r.id::text AS "runId",pub."remoteKey" AS "publicationKey",pub.branch,
         b."repositoryKey" AS "bindingKey",coalesce(b.n,0)::int AS bindings,p."repoPath"
       FROM agent_runs r
@@ -78,15 +77,12 @@ export async function readThreadSummary(
   const key = source ? keyOf(source) : null
 
   const recorded = usage.composerModel?.served ?? usage.composerModel?.selected ?? usage.model
-  const catalogId = recorded ? catalogIdFor(recorded) : null
-  const entry = catalogId ? catalogModel(catalogId, input.catalogue) : undefined
-
   return {
     threadId: cost.threadId,
     cost: cost.totals,
     machine: placement ? { kind: placement.machine.kind, size: placement.size, state: placement.machine.state } : null,
     repo: key ? { key, name: repositoryName(key) } : null,
     branch: source?.branch ?? null,
-    context: { estimated: true, used: usage.used, max: entry?.contextWindow ?? null, model: entry?.id ?? recorded ?? null },
+    context: { estimated: true, used: usage.used, max: usage.windowTokens, model: recorded },
   }
 }

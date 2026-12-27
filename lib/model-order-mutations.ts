@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { ActionFailureError } from './action-error'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort, type ModelServiceTier } from './model-routing'
 import { entryKey, sourceId as entrySourceId, type OrderHarness, type RunLocation, type StoredEntry } from './model-order-plan'
-import { orderCandidatesWith, readOrderWith, type GatewayEntryMatcher, type OrderScope } from './model-order-candidates'
+import { orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
 
 const harnessSchema = z.enum(['claude_code', 'codex'])
 const effortSchema = z.enum(MODEL_ROUTING_EFFORTS)
@@ -76,11 +76,10 @@ async function applySettingChange(client: PoolClient, scope: OrderScope, change:
  * lock. The first change to an untouched list stores the default it showed,
  * then applies the change. An add must be one of the person's candidates now.
  */
-export async function changeOrderWith(
+export async function changeOrder(
   pool: Pool,
   scope: OrderScope,
   change: OrderChange,
-  matchGatewayEntry: GatewayEntryMatcher,
 ): Promise<void> {
   const client = await pool.connect()
   try {
@@ -90,8 +89,8 @@ export async function changeOrderWith(
       await client.query('COMMIT')
       return
     }
-    const candidates = await orderCandidatesWith(client, scope, matchGatewayEntry)
-    const current = await readOrderWith(client, scope, matchGatewayEntry, candidates)
+    const candidates = await orderCandidates(client, scope)
+    const current = await readOrder(client, scope, candidates)
     let entries = current.entries
     if (!current.customized) {
       // Store what the person saw, under real ids, before changing it.

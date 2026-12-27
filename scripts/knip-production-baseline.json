@@ -585,7 +585,6 @@
     "export::lib/model-api-key-providers.ts::MAX_CUSTOM_HEADERS",
     "export::lib/model-api-keys.ts::updateApiKeyInput",
     "export::lib/model-capabilities.ts::NO_MODES",
-    "export::lib/model-catalog-server.ts::resetModelCatalogForTests",
     "export::lib/model-dispatch.ts::modelNotAllowed",
     "export::lib/model-gateway/features.ts::GATEWAY_FEATURES",
     "export::lib/model-gateway/handler.ts::forwardNativeSubscription",

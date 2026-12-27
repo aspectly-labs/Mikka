@@ -6,7 +6,7 @@ import { tokenWorkspace } from './tokens/principal'
 import type { RequestWorkspaceUser } from './request-workspace'
 
 // #2938 (1): a connected subscription's model list — what the account
-// answered last, each model's LiteLLM presence and its enabled flag.
+// answered last, which ids the account reported and their enabled flags.
 
 type ConnectionRow = {
   id: string; workspaceId: string; provider: string; epoch: string
@@ -32,13 +32,10 @@ export interface ConnectionModelEntry { id: string; known: boolean; enabled: boo
 /** The connection's offered models plus ids the owner typed in (`按-id-添加`), marked known/enabled. */
 export async function connectionModels(user: RequestWorkspaceUser, connectionId: string): Promise<ConnectionModelEntry[]> {
   const connection = await ownedConnection(user, connectionId)
-  const discovered = Array.isArray(connection.modelCatalog?.models) ? connection.modelCatalog.models : []
+  const discovered = new Set(connection.modelCatalog?.models)
   const settings = connection.modelSettings?.models ?? {}
-  const ids = [...new Set([...discovered, ...Object.keys(settings)])]
-  const { modelCatalog } = await import('./model-catalog-server')
-  const catalogue = new Set((await modelCatalog()).map(model => model.id))
-  const known = (id: string) => catalogue.has(id) || (id.includes('/') ? false : [...catalogue].some(entry => entry.endsWith(`/${id}`)))
-  return ids.map(id => ({ id, known: known(id), enabled: settings[id]?.enabled !== false }))
+  const ids = new Set([...discovered, ...Object.keys(settings)])
+  return [...ids].map(id => ({ id, known: discovered.has(id), enabled: settings[id]?.enabled !== false }))
 }
 
 /** Flip `modelSettings.models.<id>.enabled` per id; unknown ids join the owner's manual candidates. */
