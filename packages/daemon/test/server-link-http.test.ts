@@ -463,9 +463,10 @@ describe("HttpServerLink", () => {
     expect(redirected).not.toBeInstanceOf(SessionRejectedError)
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ path: "/mikka/v1/devices/register", redirect: "manual" })
-    await expect(link.claimCoordinator("dev-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
+    await expect(link.claimRun("dev-1", "run-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
+    expect(calls[1]).toMatchObject({ method: "POST", path: "/mikka/v1/devices/dev-1/runs/run-1/claim", redirect: "manual" })
     directRejection = true
-    await expect(link.registerDevice("valid-device-session", INFO)).rejects.toBeInstanceOf(SessionRejectedError)
+    await expect(link.claimRun("dev-1", "run-1")).rejects.toBeInstanceOf(SessionRejectedError)
     expect(calls.every(call => call.auth === "Bearer valid-device-session")).toBe(true)
     const ssoResponse = json({ error: "Deployment SSO required" }, 401)
     Object.defineProperty(ssoResponse, "redirected", { value: true })
@@ -502,7 +503,7 @@ describe("HttpServerLink", () => {
       const { fetch } = scripted(() => json(body, 401))
       const link = new HttpServerLink("https://preview.example.test/mikka", fetch)
       await expect(link.registerDevice("valid-device-session", INFO)).rejects.toBeInstanceOf(ServerUnreachableError)
-      await expect(link.claimCoordinator("dev-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
+      await expect(link.claimRun("dev-1", "run-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
     },
   )
 

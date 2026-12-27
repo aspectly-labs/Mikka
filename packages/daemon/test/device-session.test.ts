@@ -134,7 +134,7 @@ it('sends the session header on every request, including the ones the daemon sen
   const seen: { path: string; header: string | null }[] = []
   const link = new HttpServerLink('https://mikka.example.test/mikka', (async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input))
-    seen.push({ path: url.pathname, header: new Headers(init?.headers).get(protocol.DEVICE_SESSION_HEADER) })
+    seen.push({ path: url.pathname + url.search, header: new Headers(init?.headers).get(protocol.DEVICE_SESSION_HEADER) })
     const body = url.pathname.endsWith('/register') ? { deviceId: 'device-1', workspaceId: '10000000-0000-4000-8000-000000000002' }
       : url.pathname.endsWith('/report') ? {}
       : url.pathname.endsWith('/gateway') ? { url: 'wss://gateway.example.test/device', protocol: `mikka-ticket-1-${'a'.repeat(64)}` }
@@ -152,6 +152,7 @@ it('sends the session header on every request, including the ones the daemon sen
   await link.pendingRuns('device-1')
   await link.updateRun('run-1', { state: 'running' })
   expect(seen.length).toBe(8)
+  expect(seen.map(request => request.path)).toContain('/mikka/v1/devices/device-1/commands?wait=0')
   expect(seen.every(request => request.header === String(protocol.DEVICE_SESSION_VERSION))).toBe(true)
 })
 
@@ -239,10 +240,11 @@ it('invalidates run authority at once on a push even while the read is pending; 
 })
 
 it('an open, idle session makes no request for an hour: one ticket, one read, one report, then only pings', async () => {
-  const { start, calls, supervisor } = sessionDaemon()
+  const { start, calls, supervisor, named } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
   expect(calls.map(call => call.name)).toEqual(['deviceGateway', 'report', 'fetchCommands', 'listRepos', 'pendingRuns'])
+  expect(named('fetchCommands')[0]!.args[1]).toBe(0)
   expect(supervisor.sessionOpened).toHaveBeenCalledOnce()
   const before = calls.length
   await vi.advanceTimersByTimeAsync(60 * 60_000)

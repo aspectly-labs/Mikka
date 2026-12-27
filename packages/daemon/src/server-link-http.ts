@@ -1,4 +1,3 @@
-import { nativeCoordinatorClaimSchema, nativeCoordinatorToolResultSchema, type NativeCoordinatorCommand } from "@mikka/protocol/coordinator"
 import { WORKSPACE_REQUEST_HEADER, type WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 import { WORKSPACE_DIFF_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-review'
 import { WORKSPACE_GIT_REQUEST_HEADER } from '@mikka/protocol/coding-workspace-git'
@@ -61,9 +60,6 @@ import {
   DEVICE_SESSION_VERSION,
   COMMANDS_SKIP_PARAM,
   devicePaths,
-  fsPaths,
-  fsRequestsResponse,
-  type FsResult,
   deviceRegistered,
   deviceReposResponse,
   deviceGatewaySchema,
@@ -251,21 +247,6 @@ export class HttpServerLink implements ServerLink {
     return createRunDrive({ assignment, signal, endpoint: serverUrl(this.baseUrl, '/api/mcp'), root: joinPath(process.env.HOME || homedir(), '.mikka', 'drive'),
       fetch: (url, init) => this.taskFetch(assignment.runId, 'task_data', url, init),
       headers: { [CLIENT_VERSION_HEADER]: this.clientVersion, ...deviceSessionHeaders, ...(this.protectionBypass ? { 'x-vercel-protection-bypass': this.protectionBypass } : {}) } })
-  }
-  async claimCoordinator(deviceId: string, signal: AbortSignal) {
-    const response = await this.send("POST",`/v1/devices/${seg(deviceId)}/coordinator`,{ operation: "claim" },this.credential,{ signal })
-    if (response.status === 404) return null // Optional rollout / older server.
-    if (response.status === 401) throw new SessionRejectedError()
-    if (!response.ok) throw new ServerUnreachableError(response.status)
-    return nativeCoordinatorClaimSchema.parse(await response.json()).job
-  }
-
-  async coordinatorCommand(deviceId: string, turnId: string, command: NativeCoordinatorCommand, signal: AbortSignal): Promise<void> {
-    await this.call("POST",`/v1/devices/${seg(deviceId)}/coordinator`,{ body: { operation: "submit",turnId,command },signal })
-  }
-
-  async coordinatorToolResult(deviceId: string, turnId: string, callId: string, signal: AbortSignal) {
-    return this.call("POST",`/v1/devices/${seg(deviceId)}/coordinator`,{ body: { operation: "result",turnId,callId },signal,schema: nativeCoordinatorToolResultSchema })
   }
 
   /** Device session, set by `registerDevice`. */
@@ -659,31 +640,6 @@ export class HttpServerLink implements ServerLink {
     await this.call("POST", devicePaths.commandsAck(checkId(deviceId)), {
       body: { delivered, ...(refusedSteers.length ? { refusedSteers } : {}) },
     })
-  }
-
-  async fetchFsRequests(
-    deviceId: string,
-    waitSeconds: number,
-    { signal }: { signal?: AbortSignal } = {}
-  ) {
-    const response = await this.call(
-      "GET",
-      fsPaths.requests(checkId(deviceId), waitSeconds),
-      {
-        schema: fsRequestsResponse,
-        timeoutMs: (waitSeconds + 15) * 1000,
-        signal,
-      }
-    )
-    return response.requests
-  }
-
-  async answerFsRequest(deviceId: string, requestId: string, result: FsResult) {
-    await this.call(
-      "POST",
-      fsPaths.respond(checkId(deviceId), checkId(requestId)),
-      { body: result }
-    )
   }
 
   async completeRun(runId: string, completion: RunCompletion) {

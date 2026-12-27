@@ -1,4 +1,3 @@
-import type { NativeCoordinatorJob, NativeCoordinatorCommand, NativeCoordinatorToolResult } from "@mikka/protocol/coordinator"
 // The daemon's only view of the server. Everything the daemon needs from the
 // cloud goes through `ServerLink`, so tests use `MemoryServer` and the real
 // transport (`HttpServerLink`, apps/server routes) plugs in behind the same
@@ -23,8 +22,6 @@ import {
   type DeviceReport,
   type DeviceReportResult,
   type DeviceRepo,
-  type FsPendingRequest,
-  type FsResult,
   type RunAssignment,
   type RunCompletion,
   type RunCommand,
@@ -88,9 +85,6 @@ export interface ServerLink {
   prepareRunMailbox?(assignment: RunAssignment, signal: AbortSignal, check: () => void): Promise<RunMailbox | undefined>
   /** The run's shared Drive mirror over its MCP endpoint (decision 2026-11-19-2200). */
   prepareRunDrive?(assignment: RunAssignment, signal: AbortSignal): Promise<RunDrive | undefined>
-  claimCoordinator?(deviceId: string, signal: AbortSignal): Promise<NativeCoordinatorJob | null>
-  coordinatorCommand?(deviceId: string, turnId: string, command: NativeCoordinatorCommand, signal: AbortSignal): Promise<void>
-  coordinatorToolResult?(deviceId: string, turnId: string, callId: string, signal: AbortSignal): Promise<NativeCoordinatorToolResult>
 
   /**
    * `credential` is the session from `mikka daemon login` (Better Auth
@@ -165,20 +159,6 @@ export interface ServerLink {
   openDeviceGateway?(url: string, protocol: string): DeviceGatewaySocket
   /** Marks messages as handed to their agents. */
   ackCommands(deviceId: string, delivered: string[], refusedSteers?: string[]): Promise<void>
-  /**
-   * Folder requests from the app's repository picker (ADR 0037). Long-polls
-   * like `fetchCommands`. Optional: links without it never browse.
-   */
-  fetchFsRequests?(
-    deviceId: string,
-    waitSeconds: number,
-    options?: { signal?: AbortSignal }
-  ): Promise<FsPendingRequest[]>
-  answerFsRequest?(
-    deviceId: string,
-    requestId: string,
-    result: FsResult
-  ): Promise<void>
 }
 
 export interface FetchCommandsOptions {
