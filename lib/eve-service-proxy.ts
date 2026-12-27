@@ -5,7 +5,7 @@ import { runtimeEnv } from '@/lib/env/server'
 
 /** The eve service owns its protocol and authentication. This proxy supplies
  * the app's same-origin mount without interpreting or buffering its events. */
-export const EVE_PUBLIC_PREFIX = '/mikka/api/agents'
+const EVE_PUBLIC_PREFIX = '/mikka/api/agents'
 
 export function eveServiceOrigin(env: Record<string, string | undefined> = runtimeEnv()): URL {
   const value = env.MIKKA_EVE_ORIGIN ?? DEFAULT_LOCAL_EVE_ORIGIN

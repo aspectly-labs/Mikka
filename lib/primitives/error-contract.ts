@@ -1201,18 +1201,6 @@ function cloneValidContract(
 
 const MAX_ENVELOPE_DEPTH = 6
 
-/**
- * Normalize an existing Mikka or Codex refusal payload onto `MikkaErrorContract`.
- * Returns `null` when the input is not a recognized refusal (e.g. `null`,
- * `'ready'`, `{ ok: true }`, `{ working: true }`, or unrecognized free text).
- */
-export function normalizeLegacyRefusal(
-  input: unknown,
-  options: MikkaErrorContractOptions = {},
-): MikkaErrorContract | null {
-  return normalizeLegacyRefusalInternal(input, options, 0, new Set())
-}
-
 function normalizeLegacyRefusalInternal(
   input: unknown,
   options: MikkaErrorContractOptions,

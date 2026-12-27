@@ -75,7 +75,7 @@ const SIGNATURES: Record<string, readonly string[]> = {
   BeTimeline: ['events'],
 }
 
-export const KNOWN_COMPONENTS = new Set(Object.keys(SIGNATURES))
+const KNOWN_COMPONENTS = new Set(Object.keys(SIGNATURES))
 
 const COMPONENT_LIST_PATTERN = [...KNOWN_COMPONENTS].join('|')
 const ROOT_ASSIGNMENT = new RegExp(`(?:^|\\n)[ \\t]*root[ \\t]*=[ \\t]*(?:${COMPONENT_LIST_PATTERN})[ \\t]*\\(`)
@@ -91,7 +91,7 @@ export const arr = (value: LegacyValue | undefined): LegacyValue[] => Array.isAr
 export const obj = (value: LegacyValue | undefined): Record<string, LegacyValue> =>
   value && typeof value === 'object' && !Array.isArray(value) && !isComponent(value) ? value as Record<string, LegacyValue> : {}
 
-export function withoutFences(source: string): string {
+function withoutFences(source: string): string {
   return source.replace(/(^|\n)[ \t]*(```|~~~)[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[^\n]*(?=\n|$)|$)/g, '$1')
 }
 

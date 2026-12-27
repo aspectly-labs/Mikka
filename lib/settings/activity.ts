@@ -36,7 +36,7 @@ interface ActivityTarget {
   url: string | null
 }
 
-export interface ActivityItem {
+interface ActivityItem {
   id: string
   kind: ActivityKind
   at: string
