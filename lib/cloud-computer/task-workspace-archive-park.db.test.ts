@@ -205,7 +205,7 @@ test('production park preserves the prior portable archive on failed upload with
   await Sandbox.kill(next.sandboxId, services.e2bOptions)
   const { loadTaskWorkspaceArchive } = await import('./task-workspace-archive-store')
   const { WorktreeManager } = await import('@mikka/daemon/worktrees')
-  const saved = await loadTaskWorkspaceArchive(app, { ownerId: owner, workspaceId, issueId, repositoryKey: 'v2/github.com/acme/task' })
+  const saved = await loadTaskWorkspaceArchive(app, { ownerId: owner, workspaceId, issueId, repositoryKey: 'v2/github.com/acme/task' }, next.runId)
   assert.ok(saved)
   const { stageE2BTaskWorkspace } = await import('./e2b-task-workspace-archive')
   const newSandbox = await Sandbox.create('codex', services.e2bOptions)

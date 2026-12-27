@@ -1,8 +1,7 @@
 import type { PoolClient } from 'pg'
-import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit } from '../db/commit-effects'
+import { publishLiveTargets } from './publish'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
-import { liveGatewayConfig, type LiveScope } from './scope'
+import type { LiveScope } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
 type Target = { scope: LiveScope; events: LiveInvalidation[] }
@@ -15,7 +14,7 @@ type Target = { scope: LiveScope; events: LiveInvalidation[] }
  * also gets the key in every workspace they are an active member of. No amount,
  * card or customer crosses the channel; every read is still authorized.
  */
-export async function hostedBillingTargets(workspaceDatabase: Database, workspaceId: string): Promise<Target[]> {
+async function hostedBillingTargets(workspaceDatabase: Database, workspaceId: string): Promise<Target[]> {
   if (!LIVE_ID.test(workspaceId)) return []
   const { rows } = await workspaceDatabase.query<LiveScope>(
     `SELECT m."userId" AS "ownerId",m."workspaceId" FROM mikka_workspace_members m WHERE m."workspaceId"=$1 AND m.status='active'
@@ -30,14 +29,5 @@ export async function hostedBillingTargets(workspaceDatabase: Database, workspac
 
 /** Register at the writer: sent after the outer COMMIT; a rollback sends nothing. */
 export async function hostedBillingChanged(executor: object, workspaceId: string) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterDatabaseCommit(executor, `hosted_billing:${workspaceId}`, () => scheduleLive(async () => {
-    const { withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const targets = await hostedBillingTargets(workspacePool, workspaceId)
-      await Promise.all(targets.map(target => sendLiveInvalidations(target.scope, target.events)))
-    })
-  }))
+  return publishLiveTargets(executor, `hosted_billing:${workspaceId}`, (_, workspace) => hostedBillingTargets(workspace, workspaceId))
 }

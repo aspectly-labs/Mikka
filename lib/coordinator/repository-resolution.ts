@@ -11,14 +11,14 @@ const ownRepositories: RepositoryLister = async userId => (await import('@/lib/g
 /** At most this many candidate options shown in one repository choice prompt. */
 const CARD_OPTIONS = 6
 
-export function repositoryAmbiguousCard(name: string, candidates: readonly Repository[]) {
+function repositoryAmbiguousCard(name: string, candidates: readonly Repository[]) {
   return {
     title: defaultAgentCopy.repositoryAmbiguousTitle.replace('{name}', name),
     options: candidates.slice(0, CARD_OPTIONS).map(repository => ({ value: repository.fullName, label: repository.fullName })),
   }
 }
 
-export function repositoryNotFoundCard(name: string) {
+function repositoryNotFoundCard(name: string) {
   return {
     title: defaultAgentCopy.repositoryNotFoundTitle.replace('{name}', name),
     options: [{ value: 'githubInstall', label: defaultAgentCopy.githubInstallMore, action: 'githubInstall' as const }],
@@ -45,7 +45,7 @@ async function listFor(userId: string, list: RepositoryLister): Promise<Awaited<
 }
 
 /** One repository a name could mean, with what it says it is, for the Coordinator to judge against the person's words. */
-export type RepositoryCandidate = { fullName: string; description: string | null; homepage: string | null; usedByThisWorkspace: boolean }
+type RepositoryCandidate = { fullName: string; description: string | null; homepage: string | null; usedByThisWorkspace: boolean }
 
 type Resolution =
   | { repo: string }
@@ -57,14 +57,22 @@ type Resolution =
  * The repositories (owner/repo) the person's threads in this task's workspace already work in. It only
  * orders the candidates and marks them; it never chooses one, and never adds an unauthorized repository.
  */
-export type RepositoryContext = { used: readonly string[] }
-export type RepositoryContextSource = (userId: string, issueId: string) => Promise<RepositoryContext>
+type RepositoryContext = { used: readonly string[] }
+type RepositoryContextSource = (userId: string, issueId: string) => Promise<RepositoryContext>
 
 /** Candidates in the order to show them: those this workspace already uses first, else as matched. */
 function candidatesOf(repositories: readonly Repository[], context: RepositoryContext | null): RepositoryCandidate[] {
   const used = new Set((context?.used ?? []).map(fullName => fullName.toLowerCase()))
   const listed = repositories.map(repository => ({ fullName: repository.fullName, description: repository.description ?? null, homepage: repository.homepage ?? null, usedByThisWorkspace: used.has(repository.fullName.toLowerCase()) }))
   return [...listed.filter(item => item.usedByThisWorkspace), ...listed.filter(item => !item.usedByThisWorkspace)]
+}
+
+function readOptionalContext(context?: () => Promise<RepositoryContext | null>): Promise<RepositoryContext | null> {
+  if (!context) return Promise.resolve(null)
+  return context().catch(() => {
+    // boundary-fallback: optional workspace repository-usage query failure only omits candidate ordering hints
+    return null
+  })
 }
 
 /**
@@ -80,7 +88,7 @@ export async function resolveRepository(userId: string, repo: string, list: Repo
   const related = relatedRepositories(name, own.repositories)
   if (related.length === 0) return { error: 'repositoryNotFound', card: repositoryNotFoundCard(name) }
   if (related.length === 1) return { repo: related[0]!.fullName }
-  const candidates = candidatesOf(related, context ? await context().catch(() => null) : null)
+  const candidates = candidatesOf(related, await readOptionalContext(context))
   return { error: 'repositoryAmbiguous', candidates, card: repositoryAmbiguousCard(name, candidates) }
 }
 
@@ -147,7 +155,7 @@ export async function findRepository(userId: string, name: string | undefined, l
   const wanted = name?.trim().replace(/^https:\/\/github\.com\//i, '').replace(/\.git$/i, '') ?? ''
   const about = (repository: Repository) => ({ description: repository.description ?? null, homepage: repository.homepage ?? null })
   if (!wanted) {
-    const used = context && own.repositories.length ? await context().catch(() => null) : null
+    const used = own.repositories.length ? await readOptionalContext(context) : null
     return { total: own.repositories.length,
       repositories: context ? candidatesOf(own.repositories, used) : own.repositories.map(repository => ({ fullName: repository.fullName, ...about(repository) })),
       ...(own.login !== undefined ? { login: own.login } : {}),
@@ -161,6 +169,6 @@ export async function findRepository(userId: string, name: string | undefined, l
   const related = relatedRepositories(wanted, own.repositories)
   if (related.length === 1) return { match: 'one' as const, repository: related[0]!.fullName, ...about(related[0]!) }
   if (related.length === 0) return { match: 'none' as const, card: repositoryNotFoundCard(wanted) }
-  const candidates = candidatesOf(related, context ? await context().catch(() => null) : null)
+  const candidates = candidatesOf(related, await readOptionalContext(context))
   return { match: 'several' as const, candidates, card: repositoryAmbiguousCard(wanted, candidates) }
 }

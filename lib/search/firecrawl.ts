@@ -4,7 +4,7 @@ import { SearchProviderError, type SearchOptions, type SearchProvider } from './
 import { abortable, assertPublicWebUrl, webUrlSchema, type ResolveHost } from './url-policy'
 
 const ENDPOINT = 'https://api.firecrawl.dev/v2/'
-export const FIRECRAWL_TIMEOUT_MS = 8000
+const FIRECRAWL_TIMEOUT_MS = 8000
 const MAX_RESPONSE_BYTES = 512_000
 const searchBody = z.object({ success: z.literal(true), data: z.object({ web: z.array(z.object({
   url: z.string(), title: z.string().optional(), description: z.string().optional(),

@@ -1,4 +1,5 @@
 import 'server-only'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { Sandbox } from 'e2b'
 import { armDueTimerSoon } from '@/lib/due-timer'
@@ -60,9 +61,7 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
       AND s."ownerId"=$2 AND s."workspaceId"=$3 AND s."deviceId"=$4 AND s."sandboxId"=$5
       AND s."machineEpoch"=$6 AND s."machineOperationId"=$7 AND s."bindingId"=$9
       AND s."revokedAt" IS NULL AND s."expiresAt">clock_timestamp())`
-  const client = await database.connect()
-  try {
-    await client.query('BEGIN')
+  await withPoolTransaction(database, async client => {
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='15s'")
     // Same APP lock order as lifecycle/deletion. Do not hold any lock across
     // E2B I/O; the durable lease/intent fences its completion afterwards.
@@ -74,9 +73,7 @@ export async function resumeReviewMachine(scope: TaskReviewAuthority, lease: Lea
       FROM agent_runs r,issues i,devices d WHERE ${eligible} AND m.state='paused'
       AND (m."workerLeaseUntil" IS NULL OR m."workerLeaseUntil"<=clock_timestamp()) RETURNING m."runId"`, values)
     if (!claimed.rowCount) throw new TerminalError('terminal_binding_changed')
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error }
-  finally { client.release() }
+  })
 
   try {
     signal?.throwIfAborted()

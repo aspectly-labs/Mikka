@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { bearerMatches, deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
 import { LIVE_CHANNEL, liveInvalidations } from '@mikka/protocol/live'
 import { liveRevocation } from '@mikka/protocol/live-revocation'
@@ -5,19 +6,11 @@ import type { GatewayEnv } from './route'
 
 async function readInvalidations(request: Request) {
   if (Number(request.headers.get('content-length')) > 2048) return null
-  const reader = request.body?.getReader()
-  if (!reader) return null
-  const decoder = new TextDecoder()
-  let bytes = 0, text = ''
+  if (!request.body) return null
   try {
-    for (;;) {
-      const part = await reader.read()
-      if (part.done) break
-      bytes += part.value.byteLength
-      if (bytes > 2048) { await reader.cancel(); return null }
-      text += decoder.decode(part.value, { stream: true })
-    }
-    const value: unknown = JSON.parse(text + decoder.decode())
+    const bytes = await boundedBytes(request.body, 2048)
+    if (!bytes) return null
+    const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
     return liveRevocation(value) ? value : liveInvalidations(value, true)
   } catch { return null }
 }

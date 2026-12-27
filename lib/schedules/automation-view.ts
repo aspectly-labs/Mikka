@@ -99,7 +99,7 @@ export type WebhookBatchClosure = WebhookBatch & {
 }
 export type WebhookBatchPage = { batches: WebhookBatch[]; nextCursor: string | null }
 export type AutomationHistory = { occurrences: AutomationRun[] }
-export type AutomationUsageDay = { day: string; runs: number; skipped: number; tasks: number; costMicroUsd: number | null }
+type AutomationUsageDay = { day: string; runs: number; skipped: number; tasks: number; costMicroUsd: number | null }
 export type AutomationUsage = { timezone: string; maxRunsPerDay: number | null; days: AutomationUsageDay[] }
 
 /** The task a dispatch_task run made, when the reader may see it. */

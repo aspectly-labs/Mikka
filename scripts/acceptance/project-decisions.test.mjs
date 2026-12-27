@@ -294,9 +294,9 @@ test('errors project provider 402 without raw error details', () => {
   assert.deepEqual(publicFailure(new Error('private-password')), { status: 'failed', code: 'acceptance_failed' })
 })
 
-const names = ['saveProject', 'listProjects', 'saveIssue', 'setProjectIssues', 'getIssueThread', 'changeModelOrder']
+const names = ['saveProject', 'listProjects', 'saveIssue', 'moveIssueToProject', 'getIssueThread', 'changeModelOrder']
 const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
-  setProjectIssues: 'projects.setProjectIssues', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' }
+  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' }
 const PIN = '370cc898-local-prebuilt-1'
 const document = (pin = PIN) => '<script type="module" crossorigin src="/mikka/assets/index-aBc123.js?dpl=' + pin + '"></script>'
 // The public action list of a Vite web release (apps/frontend/scripts/build.mjs, packages/protocol/src/renderer-actions.mjs).
@@ -495,9 +495,15 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         const issue = { ...value, id: ids(), userId: OWNER, scope: 'personal', linearTargetVerified: false, revision: 1 }
         issues.push(issue); return rpc({ issue })
       }
-      if (name === 'setProjectIssues') {
-        const project = projects.find(project => project.id === value.id)
-        Object.assign(project, { issueIds: value.issueIds, revision: 2 }); return rpc({ project })
+      if (name === 'moveIssueToProject') {
+        const project = projects.find(project => project.id === value.projectId)
+        const issue = issues.find(issue => issue.id === value.issueId)
+        assert.ok(project && issue)
+        assert.equal(value.workspaceId, WS)
+        assert.equal(value.revision, issue.revision)
+        Object.assign(project, { issueIds: [issue.id], revision: project.revision + 1 })
+        Object.assign(issue, { projectId: project.id, revision: issue.revision + 1 })
+        return rpc({ issue })
       }
       if (name === 'getIssueThread') return rpc({ thread: { rootRunId: args[1], modelFallback: [] }, chunks: [] })
       if (name === 'changeModelOrder') {

@@ -70,6 +70,7 @@ dbTest('every action needs a session', async () => {
   assert.deepEqual(await preferences.updatePreferences({ sendKey: 'modEnter' }), { error: 'authRequired', params: undefined })
   for (const result of [
     await preferences.getTimeZoneSetting(), await preferences.setTimeZone('UTC'), await preferences.getAttentionToday(),
+    await preferences.reportTimeZone('UTC'),
     await preferences.listSuggestionSources(), await preferences.setSuggestionSource('gmail', false), await memory.clearMemory(),
   ]) assert.equal(result.error, 'authRequired')
   await assert.rejects(memory.getMemory(), { code: 'authRequired' })
@@ -251,33 +252,36 @@ dbTest('personal instructions reach the next prompt for the Coordinator and Bots
   assert.equal(await personal.withPersonalInstructions(people.alex, 'BASE RULES'), 'BASE RULES')
 })
 
-dbTest('the Coordinator\'s and a Bot\'s turn prompt (composeEveInstructions) carry the saved instructions and drop them once cleared', async () => {
+dbTest('the first and later Bot carry the person\'s saved instructions after their own rules and drop them once cleared', async () => {
   as(people.alex)
   const { preferences } = m
   const { composeEveInstructions } = await import('@/lib/coordinator/product-instructions')
-  const botId = randomUUID()
-  // The Coordinator is an ordinary bot row; its prompt keeps the Coordinator's rules.
-  const coordinator = (await seedCoordinator(people.alex)).botId
+  const { createOwnedBot } = await import('@/lib/bot-create')
+  const { botId, workspaceId } = await seedCoordinator(people.alex)
+  const later = await createOwnedBot({ ownerId: people.alex, workspaceId }, { name: 'Harbor', shape: 'clover' })
+  const namedBots = [[botId, 'Coordinator'], [later.id, later.name]] as const
   await preferences.updatePreferences({ personalInstructions: 'Sign every reply with 🐧.' })
-  for (const bot of [coordinator, botId]) {
+  for (const [bot, name] of namedBots) {
     const instructions = await composeEveInstructions(people.alex, bot)
-    assert.match(instructions, /You are the Coordinator in Mikka/, 'the rules come first')
+    const rules = instructions.indexOf(`You are ${name}, one of the person's bots in Mikka`)
+    assert.notEqual(rules, -1, 'every Bot runs under its own name')
     assert.match(instructions, /<personal_instructions>\nSign every reply with 🐧\.\n<\/personal_instructions>/)
-    assert.ok(instructions.indexOf('<personal_instructions>') > instructions.indexOf('You are the Coordinator in Mikka'))
+    assert.ok(instructions.indexOf('<personal_instructions>') > rules)
   }
   await preferences.updatePreferences({ personalInstructions: '' })
-  for (const bot of [coordinator, botId]) assert.doesNotMatch(await composeEveInstructions(people.alex, bot), /personal_instructions|Sign every reply/)
+  for (const [bot] of namedBots) assert.doesNotMatch(await composeEveInstructions(people.alex, bot), /personal_instructions|Sign every reply/)
 })
 
 dbTest('time zone: a picked zone survives browser and IP reports until 自动', async () => {
   as(people.alex)
   const { preferences, suggestionsStore: { recordTimeZone }, timeZone: { manualTimeZone } } = m
   assert.deepEqual(await preferences.getTimeZoneSetting(), { timeZone: null, source: 'auto', detected: null })
-  await recordTimeZone(people.alex, 'Asia/Shanghai')
+  assert.equal((await preferences.reportTimeZone('Mars/Base')).error, 'timeZoneInvalid')
+  assert.deepEqual(await preferences.reportTimeZone('Asia/Shanghai'), { timeZone: 'Asia/Shanghai', source: 'auto', detected: 'Asia/Shanghai' })
   assert.deepEqual(await preferences.getTimeZoneSetting(), { timeZone: 'Asia/Shanghai', source: 'auto', detected: 'Asia/Shanghai' })
   for (const bad of ['Mars/Base', 'asia/shanghai', '', 42, null]) assert.equal((await preferences.setTimeZone(bad)).error, 'timeZoneInvalid', String(bad))
   assert.deepEqual(await preferences.setTimeZone('America/New_York'), { timeZone: 'America/New_York', source: 'manual', detected: 'Asia/Shanghai' })
-  await recordTimeZone(people.alex, 'Europe/Paris')
+  assert.deepEqual(await preferences.reportTimeZone('Europe/Paris'), { timeZone: 'America/New_York', source: 'manual', detected: 'Europe/Paris' })
   await recordTimeZone(people.alex, 'Asia/Tokyo', { replace: false })
   assert.deepEqual(await preferences.getTimeZoneSetting(), { timeZone: 'America/New_York', source: 'manual', detected: 'Europe/Paris' })
   assert.equal(await manualTimeZone(people.alex), 'America/New_York')

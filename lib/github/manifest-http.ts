@@ -30,9 +30,8 @@ const configured = (config: GitHubAppConfig) => Boolean(config.id || config.pem)
 /** Only the configured deployment origin can receive new server credentials. Forwarded headers are not configuration. */
 export function githubManifestOrigin(request: Request, env: Readonly<Record<string, string | undefined>>): string {
   const value = resolveAppOrigin(env)
-  let origin: URL
-  try { origin = new URL(value ?? '') }
-  catch (error) { throw new GitHubAppSetupError('origin', 400, error) }
+  const origin = value ? URL.parse(value) : null
+  if (!origin) throw new GitHubAppSetupError('origin', 400)
   if (origin.origin !== value || !['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password
     || new URL(request.url).origin !== origin.origin) throw new GitHubAppSetupError('origin', 403)
   return origin.origin

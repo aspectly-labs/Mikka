@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cleanModelId, groupByModelFamily, modelDisplayName, modelVendor } from './model-display-name'
+import { cleanModelId, modelDisplayName, modelVendor } from './model-display-name'
 
 const name = (id: string) => modelDisplayName(id).name
 
@@ -40,11 +40,6 @@ test('leaves an unrecognised id cleaned, never guessed', () => {
   assert.equal(name('my-org/custom-model-20260101'), 'custom-model')
   assert.equal(name('o4-mini'), 'o4-mini')
   assert.equal(name('  '), '')
-})
-
-test('groups by series and keeps the order inside each', () => {
-  const ids = ['gpt-6-luna', 'claude-sonnet-5-5', 'kimi-k3', 'claude-opus-5-5', 'deepseek-v4.1-flash', 'claude-opus-5', 'claude-fable-5-1']
-  assert.deepEqual(groupByModelFamily(ids, id => id), ['claude-fable-5-1', 'claude-opus-5-5', 'claude-opus-5', 'claude-sonnet-5-5', 'gpt-6-luna', 'deepseek-v4.1-flash', 'kimi-k3'])
 })
 
 test('names the vendor from the id or its gateway prefix, else other', () => {

@@ -33,7 +33,7 @@ export interface ApprovedWriteView {
 }
 export interface ApprovedWriteOutcome { id: string; url?: string }
 /** A receipt closed without readback after it was sent: its outcome is unknown and stays so. */
-export const WRITE_UNCONFIRMED = 'writeUnconfirmed'
+const WRITE_UNCONFIRMED = 'writeUnconfirmed'
 const writeOutcome = (receipt: NonNullable<OperationRecord['receipt']>): ApprovedWriteOutcome => ({ id: receipt.providerObjectId, ...(receipt.providerObjectUrl ? { url: receipt.providerObjectUrl } : {}) })
 // #204 acts in a person's own account, not a team workspace. Explicit personal
 // scope avoids inventing a workspace DB relationship or using a browser cookie.

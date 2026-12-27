@@ -14,7 +14,7 @@ export const SAMPLE_RATE = 0.01
 /** Rare large reads must not disappear between random samples during an incident. */
 export const LARGE_RESULT_BYTES = 64 * 1024
 
-const sampling = () => { try { return deploymentSwitch('dbEgressSample') } catch { return false } }
+const sampling = () => deploymentSwitch('dbEgressSample')
 
 export type DbSample = { level: 'info'; msg: 'db_sample'; timestamp: string; sampleRate: number; route: string | null; command: string; tables: string[]; statement: string; rows: number; bytes: number }
 
@@ -43,7 +43,6 @@ export function describeSample(text: string, result: QueryResult | QueryResult[]
 
 const instrumented = new WeakSet<PoolClient>()
 
-
 /** Fixed Server Action names only; never include arguments or user IDs. */
 export function withDatabaseOperation<T>(operation: string, read: () => T): T {
   return routeScope.run(operation, read)
@@ -65,11 +64,9 @@ export function sampleClient(client: PoolClient, on: () => boolean = sampling, r
         const bytes = resultBytes(result as QueryResult)
         if (!selected && bytes < LARGE_RESULT_BYTES) return
         const sample = describeSample(text, result as QueryResult, route, bytes)
-        if (bytes >= LARGE_RESULT_BYTES) {
-          // Every large result is observed, so the collector must not multiply
-          // its bytes by 100 as it does with randomly selected small results.
-          sink(JSON.stringify({ ...sample, sampleRate: 1 }))
-        } else if (selected) sink(JSON.stringify(sample))
+        // Every large result is observed. Only extrapolate sampled small reads.
+        if (bytes >= LARGE_RESULT_BYTES) sample.sampleRate = 1
+        sink(JSON.stringify(sample))
       } catch { /* sampling never breaks a query */ }
     }
     const callback = args.at(-1)

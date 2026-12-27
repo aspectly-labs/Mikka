@@ -4,8 +4,11 @@ import { createConnection, createServer, type Socket } from 'node:net'
 import { spawn, execFile, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
 import { test, expect, type APIRequestContext } from '@playwright/test'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { productionApplication } from '@mikka/desktop/test/production-application'
+import { agentRuns } from '../../lib/db/schema'
+import { admitWorkThread } from '../../lib/threads/store'
 import { generatePersonalAccessToken } from '../../lib/tokens/format'
 
 // Real compiled HTTP + Better Auth + PostgreSQL; all records are synthetic and retained.
@@ -141,8 +144,14 @@ test.beforeAll(async () => {
   await pool.query('insert into issues (id,"userId","workspaceId",title,content,status,priority,scope) values ($1,$2,$3,$4,$5,\'todo\',\'normal\',\'workspace\')', [boundary.issue, owner, workspace, `${prefix}-thread-boundary`, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 133 } } })])
   await workspacePool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)', [boundary.issue, boundaryTeam, workspace, owner])
   await pool.query('insert into agents (id,"userId",harness,name,instructions) values ($1,$2,\'codex\',\'BOUNDARY_PRIVATE_AGENT\',\'BOUNDARY_PRIVATE_INSTRUCTIONS\')', [boundary.agent, outsider])
-  await pool.query(`insert into agent_runs (id,"userId","issueId","agentId",status,prompt,"promptTaskStart","promptTaskLength",report,"workspaceId")
-    values ($1,$2,$3,$4,'running','BOUNDARY_PRIVATE_PROMPT',0,char_length('BOUNDARY_PRIVATE_PROMPT'),$5,$6)`, [boundary.run, outsider, boundary.issue, boundary.agent, JSON.stringify({ summary: 'BOUNDARY_PRIVATE_REPORT' }), workspace])
+  const db = drizzle(pool)
+  const threadId = await admitWorkThread(db, { workspaceId: workspace, ownerId: outsider, issueId: boundary.issue, botId: null, environmentId: null })
+  const prompt = 'BOUNDARY_PRIVATE_PROMPT'
+  const placed = await db.insert(agentRuns).values({
+    id: boundary.run, userId: outsider, workspaceId: workspace, threadId, issueId: boundary.issue, agentId: boundary.agent,
+    status: 'running', prompt, promptTaskStart: 0, promptTaskLength: prompt.length, report: { summary: 'BOUNDARY_PRIVATE_REPORT' },
+  }).returning({ workspaceId: agentRuns.workspaceId, threadId: agentRuns.threadId })
+  expect(placed).toEqual([{ workspaceId: workspace, threadId }])
   await pool.query('insert into run_chunks (id,"runId",seq,chunk) values ($1,$2,1,$3)', [randomUUID(), boundary.run, JSON.stringify({ type: 'text-delta', delta: 'BOUNDARY_PRIVATE_CHUNK' })])
   await pool.query('insert into agent_sessions (id,"userId",title) values ($1,$2,$3)', [boundary.history, outsider, `${prefix}-thread-boundary`])
   await pool.query('insert into agent_turns (id,"sessionId","userId",prompt,completion,status,"attemptId") values ($1,$2,$3,\'private archive question\',\'BOUNDARY_PRIVATE_ARCHIVE\',\'complete\',$4)', [randomUUID(), boundary.history, outsider, randomUUID()])
@@ -183,7 +192,6 @@ test.beforeAll(async () => {
   }
   const bound = await pool.query('select "workspaceId","ownershipState" from issues where id=$1', [boundary.issue])
   expect(bound.rows).toEqual([{ workspaceId: workspace, ownershipState: 'bound' }])
-  expect((await pool.query('select "workspaceId" from agent_runs where id=$1', [boundary.run])).rows).toEqual([{ workspaceId: workspace }])
   if (process.env.SITE_SEARCH_REQUIRE_DUAL_PG === '1') {
     expect((await pool.query('select count(*)::int n from mikka_workspace_members where "userId"=$1', [owner])).rows[0].n).toBe(0)
     expect((await workspacePool.query('select count(*)::int n from agent_sessions where "userId"=$1', [owner])).rows[0].n).toBe(0)
@@ -282,7 +290,20 @@ test('retired archive title hit locates owner history beyond the latest 100 with
   const missing = await request.get(`http://127.0.0.1:3210/mikka/api/agent/sessions?sessionId=${randomUUID()}`, { headers: { cookie: foreignCookie } })
   expect(foreign.status()).toBe(404)
   expect(missing.status()).toBe(404)
-  expect(await foreign.json()).toEqual(await missing.json())
+  const normalizeAntiEnum = (value: unknown): unknown => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k === 'requestId') {
+        expect(v).toEqual(expect.stringMatching(/^req_/))
+        out[k] = '<requestId>'
+      } else {
+        out[k] = normalizeAntiEnum(v)
+      }
+    }
+    return out
+  }
+  expect(normalizeAntiEnum(await foreign.json())).toEqual(normalizeAntiEnum(await missing.json()))
   // Archive GET refreshes cookies; explicitly suppress the API context's cookie jar.
   expect((await request.get(endpoint, { headers: { cookie: '' } })).status()).toBe(401)
   const generated = await request.post('http://127.0.0.1:3210/mikka/api/agent', { headers: { cookie }, data: { prompt: 'synthetic retired generation must not execute' } })

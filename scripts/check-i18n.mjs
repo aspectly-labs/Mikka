@@ -444,7 +444,6 @@ export function checkRepository() {
     problems.push(...findHardcodedText(file, source))
     problems.push(...findMissingTranslationKeys(file, source, reference))
   }
-  // The active iOS app lives in private mikka-hosted-ui (mobile-next/) and enforces its own i18n checks there.
   return problems
 }
 

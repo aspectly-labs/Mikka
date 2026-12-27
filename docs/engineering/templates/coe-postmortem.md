@@ -4,7 +4,7 @@
 - **Date & UTC window:** `YYYY-MM-DD HH:MM–HH:MM UTC`
 - **Severity:** `SEV-1` (outage / data loss / security) | `SEV-2` (degraded core flow / broken release) | `SEV-3` (recurring post-merge user defect)
 - **Owner:** `<engineer or agent>`
-- **Affected surfaces / repositories:** `Mikka` | `mikka-hosted-ui` | `mikka-cloud` (`<exact services/routes>`)
+- **Affected surfaces / repositories:** `Mikka` | `Mikka-frontend` | `mikka-cloud` (`<exact services/routes>`)
 - **Status:** Draft | Reviewed | Guards Shipped
 
 This postmortem is **blameless**. Focus strictly on missing primitives, contracts, tests, and release gates — never on individual mistakes. Never include secrets, credentials, or user PII.
@@ -73,5 +73,5 @@ List short-term fixes (hotfix PR, data reconciliation, documentation/ADR status 
 ## 8. Closure verification
 
 - [ ] Every permanent mechanical guard in §6 is merged to `main` and verified failing on the pre-fix reproduction and passing on the fix.
-- [ ] Tier 1 Living Standards (`docs/engineering/HANDBOOK.md`, `mikka-hosted-ui/docs/design/design-system.md`, `docs/architecture/primitives.md`) and any superseded Tier 2 ADR `Status:` headers are updated.
+- [ ] Tier 1 Living Standards (`docs/engineering/HANDBOOK.md`, `Mikka-frontend/DESIGN.md`, `docs/architecture/primitives.md`) and any superseded Tier 2 ADR `Status:` headers are updated.
 - [ ] Zero secrets, credentials, or user PII appear anywhere in this document.

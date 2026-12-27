@@ -12,7 +12,6 @@ import { runBotName, runTaskPrompt } from '@/lib/run-bot-name'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { groupThreads, pullRequestsOf, THREAD_GROUPS, threadGroup, type GroupIssue, type PrGroup, type ThreadGroup } from '@/lib/thread-groups'
-import { pinnedByDefault } from '@/lib/chat-preferences'
 import { notThreadMachineDevice } from '@/lib/cloud-computer/thread-devices'
 import { devicePresenceGrant } from '@mikka/protocol/device-presence'
 import { readHomeScopeProof } from '@/lib/live/home-scope-proof'
@@ -21,7 +20,6 @@ import type { ListLiveRead } from '@/lib/live/list-read'
 import type { PresenceDevice } from '@mikka/protocol/live-presence'
 import { runtimeEnv } from '@/lib/env/server'
 
-export { mobileThreadStatus, type MobileThreadStatus } from '@/lib/mobile-thread-status'
 import { mobileThreadStatus, type MobileThreadStatus } from '@/lib/mobile-thread-status'
 
 /** A machine as the app draws it: an icon, never its name as a status (mobile.md). */
@@ -184,7 +182,7 @@ export async function mobileBot(userId: string, workspaceId: string, botId: stri
     pullRequests,
     schedules: schedules.rows.map(row => ({ id: row.id, title: row.title, status: row.status, nextAt: row.next_at?.toISOString() ?? null })),
     library: library.rows.map(row => ({ id: row.id, title: row.title, kind: row.kind, version: row.version, updatedAt: row.updated_at.toISOString() })),
-    pinned: preference.rows[0]?.pinned ?? await pinnedByDefault(userId, botId),
+    pinned: preference.rows[0]?.pinned ?? false,
     muted: preference.rows[0]?.muted ?? false,
   }
 }
