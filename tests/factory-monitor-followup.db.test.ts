@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { withFactoryTransaction } from '../lib/factory/transaction'
 import { recordMonitorFailure, recoverMonitorIncidents } from '../lib/factory/monitor-incidents'
 import { assertE2eTarget } from './helpers/e2e-target.mjs'
 
@@ -25,25 +26,22 @@ test('completed deliveries create one private regression issue in the incident t
   await pool.query('INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,\'Monitor fixture\',\'codex\')',[agentId,owner])
   async function seed(status='done'){
     const issueId=randomUUID(),taskId=randomUUID(),candidateId=randomUUID(),runId=randomUUID(),attemptId=randomUUID()
-    const tx=await pool.connect()
-    try{
-      await tx.query('BEGIN')
+    await withFactoryTransaction(pool, async tx => {
       await tx.query('INSERT INTO issues(id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") VALUES($1,$2,\'PRIVATE SOURCE TITLE\',$3,$4,\'normal\',\'personal\',$5,\'bound\')',[issueId,owner,JSON.stringify({type:'doc',content:[{type:'paragraph',content:[{type:'text',text:'PRIVATE SOURCE LOG token=fixture-private'}]}]}),status,workspaceId])
       await tx.query('INSERT INTO agent_runs(id,"userId","issueId","agentId",status,"sessionId") VALUES($1,$2,$3,$4,\'succeeded\',$5)',[runId,owner,issueId,agentId,`monitor:${runId}`])
       await tx.query('INSERT INTO factory_tasks(id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES($1,$2,$3,$4,\'{}\',\'monitor\',\'running\',$5,\'Trusted monitor fixture\')',[taskId,owner,issueId,randomUUID(),attemptId])
       await tx.query('INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES($1,$2,repeat(\'a\',40),\'v2/github.com/mikka-ci/followup\',\'device:fixture\',\'fixture\',$3)',[candidateId,taskId,runId])
       await tx.query('INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId","runId","sessionId",reason) VALUES($1,$2,\'monitor\',1,1,\'running\',$3,$4,$5,\'Trusted monitor fixture\')',[attemptId,taskId,candidateId,runId,`monitor:${runId}`])
       await tx.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1',[taskId,candidateId])
-      await tx.query('COMMIT')
-    }catch(error){await tx.query('ROLLBACK');throw error}finally{tx.release()}
+    })
     return {ownerId:owner,workspaceKey:`personal:${owner}`,fingerprint:'f'.repeat(64),checkKey:'c'.repeat(64),issueId,taskId,candidateId}
   }
-  async function write(input:Parameters<typeof recordMonitorFailure>[1],rollback=false){
-    return withTaskWorkspace(owner,workspaceId,async()=>{
-      const tx=await pool.connect()
-      try{await tx.query('BEGIN');const result=await recordMonitorFailure(tx,input);await tx.query(rollback?'ROLLBACK':'COMMIT');return result}
-      catch(error){await tx.query('ROLLBACK');throw error}finally{tx.release()}
-    })
+  function write(input: Parameters<typeof recordMonitorFailure>[1], abort?: Error) {
+    return withTaskWorkspace(owner, workspaceId, () => withFactoryTransaction(pool, async tx => {
+      const result = await recordMonitorFailure(tx, input)
+      if (abort) throw abort
+      return result
+    }))
   }
   await t.test('ten failures create one follow-up and recovery retains it',async()=>{
     const input=await seed()
@@ -65,16 +63,9 @@ test('completed deliveries create one private regression issue in the incident t
     assert.equal(after.occurrences,10);assert.equal(after.followupIssueId,followup.id)
     assert.equal((await pool.query('SELECT count(*)::int n FROM issue_versions WHERE "issueId"=$1',[followup.id])).rows[0].n,1)
     assert.equal((await pool.query('SELECT count(*)::int n FROM linear_sync_outbox WHERE "issueId"=$1',[followup.id])).rows[0].n,0)
-    const tx = await pool.connect()
-    try {
-      await tx.query('BEGIN')
-      const issues = await recoverMonitorIncidents(tx, async (user, issue) => user === owner && issue === followup.id, input, randomUUID())
-      assert.deepEqual(issues, [followup.id])
-      await tx.query('COMMIT')
-    } catch (error) {
-      await tx.query('ROLLBACK')
-      throw error
-    } finally { tx.release() }
+    const issues = await withFactoryTransaction(pool, tx =>
+      recoverMonitorIncidents(tx, async (user, issue) => user === owner && issue === followup.id, input, randomUUID()))
+    assert.deepEqual(issues, [followup.id])
     assert.equal((await pool.query('SELECT status FROM factory_monitor_incidents WHERE id=$1',[incident.id])).rows[0].status,'recovered')
     assert.equal((await pool.query('SELECT status FROM issues WHERE id=$1',[followup.id])).rows[0].status,'todo')
     assert.equal((await pool.query('SELECT status FROM issues WHERE id=$1',[input.issueId])).rows[0].status,'done')
@@ -94,7 +85,8 @@ test('completed deliveries create one private regression issue in the incident t
     const input={...await seed(),fingerprint:'d'.repeat(64)}
     const before=(await pool.query('SELECT "lastIssueNumber" FROM "user" WHERE id=$1',[owner])).rows[0].lastIssueNumber
     const count=(await pool.query('SELECT count(*)::int n FROM issues WHERE "userId"=$1',[owner])).rows[0].n
-    await write(input,true)
+    const rollback = new Error('abort after creating the follow-up')
+    await assert.rejects(write(input, rollback), error => error === rollback)
     assert.equal((await pool.query('SELECT "lastIssueNumber" FROM "user" WHERE id=$1',[owner])).rows[0].lastIssueNumber,before)
     assert.equal((await pool.query('SELECT count(*)::int n FROM issues WHERE "userId"=$1',[owner])).rows[0].n,count)
     assert.equal((await pool.query('SELECT count(*)::int n FROM factory_monitor_incidents WHERE "userId"=$1 AND fingerprint=$2',[owner,input.fingerprint])).rows[0].n,0)
