@@ -2021,7 +2021,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "69b32e03036df2b5ee159bbce2f4be132a6fe1d4c2ecb1d5133a0f426ddf0903"
+      "sourceHash": "3a362ac7f62929b509a7c1dea5351584fd0485c4eeb38fd41d2e895985702f40"
     },
     {
       "path": "/mikka/api/mobile/push-tokens",
