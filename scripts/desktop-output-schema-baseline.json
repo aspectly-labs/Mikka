@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 287,
+  "unfrozenCount": 283,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -297,7 +297,6 @@
     "task-runs.deleteAllThreads",
     "task-runs.forkThreadFrom",
     "task-runs.listConversations",
-    "task-runs.listThreadFolders",
     "task-runs.pollTaskRuns",
     "task-runs.pollThreads",
     "task-runs.readBotChatUploads",
@@ -307,9 +306,6 @@
     "task-runs.renameConversation",
     "task-runs.setConversationOrganization",
     "task-runs.syncThreadList",
-    "task-runs.threadAutomationSeed",
-    "task-runs.threadFolder",
-    "task-runs.threadTags",
     "team-relations.listProjectTeams",
     "team-relations.setIssueTeam",
     "team-relations.setProjectTeams",

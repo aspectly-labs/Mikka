@@ -216,16 +216,3 @@ export async function organizeTarget(target: ConversationTarget, { ownerId, work
   if (change && state) await (await import('@/lib/live/lists')).runListChanged(pool, resolved.id)
   return state
 }
-
-/** Every run of the thread's chain, so each list that shows one of them reads again. */
-export async function threadListsChanged(runIds: readonly string[]) {
-  const { pool } = await import('@/lib/db')
-  const { runListChanged } = await import('@/lib/live/lists')
-  for (const id of runIds) await runListChanged(pool, id)
-}
-
-export async function chainRunIds(ownerId: string, workspaceId: string, runId: string) {
-  const { pool } = await import('@/lib/db')
-  const chain = await (await import('@/lib/thread-lifecycle-owner')).readOwnedThread(pool, { ownerId, workspaceId, runId })
-  return chain?.attempts.map(attempt => attempt.runId) ?? []
-}
