@@ -26,8 +26,8 @@
       "entry": [
         "apps/api/nitro.config.ts!",
         "apps/api/runtime/{entry,dev-entry,docker-entry,tracing-start}.ts!",
-        "apps/api/plugins/*.ts!",
-        "apps/api/routes/*.ts!",
+        "apps/api/plugins/{builtin-services,eve-service,node-request-authority,security-headers,workflow-world}.ts!",
+        "apps/api/routes/{browser-rpc,builtin-gateway,oauth-consent}.ts!",
         "lib/server-only.ts!",
         "lib/server-runtime/react.ts!",
         "app/**/route.{ts,tsx,js,mjs}!",
