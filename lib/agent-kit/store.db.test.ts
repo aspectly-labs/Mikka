@@ -396,12 +396,12 @@ test('the narrow execution read still refuses a tool outside the grant and a clo
   await assert.rejects(store.executionStatus({...scope,botId:randomUUID()},execution.id),/agentScopeNotFound/)
 })
 
-test('terminal preparation recovery by key preserves the snapshot and replays its failure events once',async()=>{
+test('a failed execution preserves the snapshot and replays its failure events once',async()=>{
   const scope=await owner(),executionKey=`preparation:${randomUUID()}:0`
   const execution=await store.beginExecution(scope,executionKey,'frozen host policy',{harness:'ai_sdk',model:'fixture'},defaults)
   assert.ok(execution.snapshot.definition.hooks.includes('failure_cases'))
-  const result=await store.failExecutionByKey(scope,executionKey)
-  assert.deepEqual(await store.failExecutionByKey(scope,executionKey),result)
+  const result=await store.finishExecution(scope,execution.id,'failed','turn_failed')
+  assert.deepEqual(await store.finishExecution(scope,execution.id,'failed','turn_failed'),result)
   const saved=await store.readExecution(scope,execution.id)
   assert.equal(saved.status,'failed')
   assert.deepEqual(saved.snapshot,execution.snapshot)
@@ -410,66 +410,62 @@ test('terminal preparation recovery by key preserves the snapshot and replays it
   assert.deepEqual(events.rows.find(row=>row.event_key==='finished')?.payload,{status:'failed',failure:'turn_failed'})
 })
 
-test('an identical preparation key cannot finish another owner or another bot execution',async()=>{
+test('a shared turn key cannot authorize finishing another owner or Bot execution',async()=>{
   const one=await owner(),two=await owner(),third={...one,botId:randomUUID()}
   await pool.query('insert into bots(id,"ownerId","workspaceId",name) values($1,$2,$3,$4)',[third.botId,third.ownerId,third.workspaceId,'Synthetic second bot'])
   const executionKey=`shared-preparation:${randomUUID()}:0`
   const executions=await Promise.all([one,two,third].map(scope=>store.beginExecution(scope,executionKey,'host',{harness:'ai_sdk',model:'fixture'},defaults)))
-  await store.failExecutionByKey(one,executionKey)
+  for (const other of executions.slice(1)) {
+    await assert.rejects(store.finishExecution(one, other.id, 'failed', 'turn_failed'), /agentExecutionNotFound/)
+  }
+  await store.finishExecution(one, executions[0].id, 'failed', 'turn_failed')
   assert.equal((await store.readExecution(one,executions[0].id)).status,'failed')
   assert.equal((await store.readExecution(two,executions[1].id)).status,'running')
   assert.equal((await store.readExecution(third,executions[2].id)).status,'running')
-  await assert.rejects(store.failExecutionByKey({...one,botId:two.botId},executionKey),/agentScopeNotFound/)
-  await assert.rejects(store.failExecutionByKey({...one,workspaceId:two.workspaceId},executionKey),/agentScopeNotFound/)
+  await assert.rejects(store.finishExecution({...one,botId:two.botId},executions[0].id,'failed','turn_failed'),/agentScopeNotFound/)
+  await assert.rejects(store.finishExecution({...one,workspaceId:two.workspaceId},executions[0].id,'failed','turn_failed'),/agentScopeNotFound/)
 })
 
-test('a missing preparation key creates nothing and a malformed key reaches no database statement',async()=>{
-  const scope=await owner(),measured=measuredStore()
-  assert.equal(await store.failExecutionByKey(scope,'never-created:0'),null)
+test('finishing a nonexistent execution allocates no rows or events',async()=>{
+  const scope=await owner()
+  await assert.rejects(store.finishExecution(scope,randomUUID(),'failed','turn_failed'),/agentExecutionNotFound/)
   const rows=await pool.query('select count(*)::int as count from agent_kit_executions where owner_id=$1 and bot_key=$2',[scope.ownerId,scope.botId])
   assert.equal(rows.rows[0].count,0)
   const events=await pool.query('select count(*)::int as count from agent_kit_events where owner_id=$1 and bot_key=$2',[scope.ownerId,scope.botId])
   assert.equal(events.rows[0].count,0)
-  await assert.rejects(measured.store.failExecutionByKey(scope,''))
-  await assert.rejects(measured.store.failExecutionByKey(scope,'x'.repeat(241)))
-  assert.equal(measured.queries.length,0)
-  await assert.rejects(store.finishExecution(scope,randomUUID(),'failed','turn_failed'),/agentExecutionNotFound/)
 })
 
-test('key recovery cannot rewrite an already completed execution or its immutable finished event',async()=>{
+test('a later failure cannot rewrite an already completed execution or its immutable finished event',async()=>{
   const scope=await owner(),executionKey=`completed-preparation:${randomUUID()}:0`
   const execution=await store.beginExecution(scope,executionKey,'host',{harness:'ai_sdk',model:'fixture'},defaults)
   await store.finishExecution(scope,execution.id,'completed')
-  await assert.rejects(store.failExecutionByKey(scope,executionKey),/agentEventConflict/)
+  await assert.rejects(store.finishExecution(scope,execution.id,'failed','turn_failed'),/agentEventConflict/)
   assert.equal((await store.readExecution(scope,execution.id)).status,'completed')
   const events=await pool.query('select payload from agent_kit_events where execution_id=$1 and event_key=$2',[execution.id,'finished'])
   assert.deepEqual(events.rows,[{payload:{status:'completed',failure:null}}])
 })
 
-test('concurrent preparation recovery locks one execution and records one terminal failure',async()=>{
+test('concurrent failures lock one execution and record one terminal failure',async()=>{
   const scope=await owner(),executionKey=`concurrent-preparation:${randomUUID()}:0`
   const execution=await store.beginExecution(scope,executionKey,'host',{harness:'ai_sdk',model:'fixture'},defaults)
-  const results=await Promise.all([store.failExecutionByKey(scope,executionKey),store.failExecutionByKey(scope,executionKey)])
+  const results=await Promise.all([store.finishExecution(scope,execution.id,'failed','turn_failed'),store.finishExecution(scope,execution.id,'failed','turn_failed')])
   assert.deepEqual(results[0],results[1])
   assert.equal((await store.readExecution(scope,execution.id)).status,'failed')
   const events=await pool.query('select event_key,count(*)::int as count from agent_kit_events where execution_id=$1 group by event_key order by event_key',[execution.id])
   assert.deepEqual(events.rows,[{event_key:'failure',count:1},{event_key:'finished',count:1}])
 })
 
-test('key recovery replaces the existing state query with the same statement count and no snapshot read',async t=>{
-  const scope=await owner(),key=`query-count:${randomUUID()}`
-  const executions=await Promise.all(['id','key'].map(suffix=>store.beginExecution(scope,`${key}:${suffix}`,'Frozen host policy. '.repeat(2000),{harness:'ai_sdk',model:'fixture'},defaults)))
-  const byId=measuredStore(),byKey=measuredStore()
-  const idResult=await byId.store.finishExecution(scope,executions[0].id,'failed','turn_failed')
-  assert.deepEqual(await byKey.store.failExecutionByKey(scope,`${key}:key`),idResult)
-  assert.equal(byKey.queries.length,byId.queries.length,'key lookup is the state read, not an additional lookup before finish')
-  for(const measured of [byId,byKey]){
-    assert.equal(measured.read.statements,1)
-    const stateReads=measured.queries.filter(query=>/from agent_kit_executions\b/.test(query))
-    assert.equal(stateReads.length,1)
-    assert.doesNotMatch(stateReads[0].split(/\bfrom\b/i)[0],/\bsnapshot\s*(?:,|$)|select\s+\*/i)
-    assert.ok(measured.read.agent_kit_executions<=512,'only narrow state facts cross this read')
+test('finish and replay each read only the narrow execution state once', async () => {
+  const scope = await owner()
+  const execution = await store.beginExecution(scope, randomUUID(), 'Frozen host policy. '.repeat(2000), { harness: 'ai_sdk', model: 'fixture' }, defaults)
+  for (const attempt of ['finish', 'replay']) {
+    const measured = measuredStore()
+    const result = await measured.store.finishExecution(scope, execution.id, 'failed', 'turn_failed')
+    assert.equal(result.revisionId, execution.snapshot.revisionId, attempt)
+    assert.equal(measured.read.statements, 1)
+    const stateReads = measured.queries.filter(query => /from agent_kit_executions\b/.test(query))
+    assert.equal(stateReads.length, 1)
+    assert.doesNotMatch(stateReads[0].split(/\bfrom\b/i)[0], /\bsnapshot\s*(?:,|$)|select\s+\*/i)
+    assert.ok(measured.read.agent_kit_executions <= 512, 'only narrow state facts cross this read')
   }
-  assert.ok(byKey.read.agent_kit_executions<=byId.read.agent_kit_executions+64,'the recovery projection adds only the execution id')
-  t.diagnostic(JSON.stringify({event:'preparation_finish_statement_counts',id:byId.queries.length,key:byKey.queries.length,idStateBytes:byId.read.agent_kit_executions,keyStateBytes:byKey.read.agent_kit_executions}))
 })
