@@ -78,7 +78,7 @@ const evidence = z.object({ run: z.object({
 
 /** Presentation-only allowlist over the existing owner evidence API. Never
  * infer a frozen account from a Bot's current model settings. */
-export type ThreadExecutionEvidence = z.infer<typeof evidence>['run']
+type ThreadExecutionEvidence = z.infer<typeof evidence>['run']
 export function threadExecutionEvidence(input: unknown, runId: string): ThreadExecutionEvidence {
   const parsed = evidence.safeParse(input)
   if (!parsed.success || parsed.data.run.id !== runId) throw Error('thread_execution_evidence_unavailable')

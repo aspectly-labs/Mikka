@@ -14,7 +14,7 @@ import { factoryEventId } from './event-id'
 import { persistFactoryHandoff } from './handoff'
 import type { FactoryTask, createFactoryStore } from './store'
 
-export const WATCHDOG_MAX_RECOVERIES = 3
+const WATCHDOG_MAX_RECOVERIES = 3
 const TERMINAL = ['succeeded', 'completed', 'failed', 'stopped', 'cancelled']
 export type Progress = { task: FactoryTask; runId: string | null; runStatus: string | null; progressAt: Date; activeRun: boolean; uncertainEffect: boolean; providerPending?: boolean; watchdog?: { reasonCode?: string; requestEpoch?: string; stoppedAt?: string } }
 

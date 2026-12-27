@@ -50,7 +50,7 @@ export type CancelledAutomationRun = {
 }
 
 /** One run. `result` and `error` are blank for a member who is neither its creator nor an owner or admin. */
-export type AutomationRun = {
+type AutomationRun = {
   id: string
   due_at: string | Date
   started_at: string | Date | null

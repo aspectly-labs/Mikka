@@ -62,7 +62,7 @@ function listed(item: RawToolkit) {
   return isToolkitSlug(item.slug) && !OWN_INTEGRATIONS.has(item.slug) && !item.is_local_toolkit
 }
 
-export function toStoreApp(item: RawToolkit): StoreApp {
+function toStoreApp(item: RawToolkit): StoreApp {
   const categories = (item.meta?.categories ?? []).flatMap(category => {
     const id = clean(category?.id, 80), name = clean(category?.name, 80)
     return id && name ? [{ id, name }] : []

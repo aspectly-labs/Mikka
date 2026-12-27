@@ -21,7 +21,6 @@ mock.module(new URL('../secrets/e2b-resource.ts', import.meta.url).href, { named
 } })
 mock.module(new URL('../secrets/e2b-runtime.ts', import.meta.url).href, { namedExports: {
   environmentSnapshotScope: () => 'team:test',
-  e2bApiKey: async () => LOCAL_E2B_KEY,
   sandboxKeyOwner: async () => 'owner',
   computerTemplate: () => 'desktop',
   withE2BErrors: async (_owner: string, _creating: boolean, operation: () => Promise<unknown>) => operation(),

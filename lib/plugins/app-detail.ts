@@ -8,7 +8,7 @@ import { connectKind, credentialForms, detailAuthSchemes, type ConnectKind, type
 // connected the app. Mikka writes nothing here; a field Composio does not
 // have is left out. Read with the server's key and cached per app.
 
-export type AppTool = { slug: string; name: string; description: string }
+type AppTool = { slug: string; name: string; description: string }
 export type AppDetail = {
   id: string
   name: string

@@ -16,7 +16,7 @@ const MAX_REDIRECTS = 3
 const CACHE_MS = 6 * 60 * 60_000
 const CACHE_SIZE = 500
 
-export type LookupAnswer = { address: string; family: number }
+type LookupAnswer = { address: string; family: number }
 
 /** Node's fetch dials through a `dispatcher` when one is given, but the DOM
  * RequestInit this project compiles against does not declare that field. */
