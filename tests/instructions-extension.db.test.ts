@@ -505,11 +505,11 @@ dbTest('turn prompt assembly and pre-first-message preview enforce precedence, X
   )
   assert.equal(factUses.n, 0, 'preview is strictly read-only and records no fact usage')
 
-  // Desktop RPC `settings.getInstructionPreview` parity
-  const rpcPreview = await desktopActions['settings.getInstructionPreview'].invoke([
-    { workspaceId, environmentId: liveEnvId, botId: ownerPrivateBotId },
-  ] as never)
-  assert.deepEqual(rpcPreview, preview)
+  const explicit = await previewRoute.GET(jsonRequest(
+    `http://127.0.0.1/api/settings/instructions/preview?workspaceId=${workspaceId}&environmentId=${liveEnvId}&botId=${ownerPrivateBotId}`,
+  ))
+  assert.equal(explicit.status, 200)
+  assert.deepEqual(await explicit.json(), preview)
 
   // 2. Real Coordinator/Bot turn prompt (`composeEveInstructions`) matches precedence & sanitization
   const { writeSettings } = await import('@/lib/settings/store')

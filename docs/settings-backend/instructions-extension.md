@@ -32,7 +32,6 @@ Both migrations are additive and replayable (`ADD COLUMN IF NOT EXISTS`). Rollba
 ### Pre-first-message instruction context preview
 
 - **REST**: `GET /api/settings/instructions/preview?workspaceId=<uuid>&environmentId=<uuid>&botId=<uuid>`
-- **Desktop RPC**: `settings.getInstructionPreview`
 - **Access**:
   - Requires authenticated caller; reads only the caller's own `personal` and approved `memory` layers (read-only, without recording fact usage).
   - Verifies active workspace membership for `workspaceId` (or the Bot's workspace / caller's active workspace when omitted).

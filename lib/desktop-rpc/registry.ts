@@ -33,7 +33,6 @@ import * as preferences from '@/app/actions/preferences'
 import * as projectResources from '@/app/actions/project-resources'
 import * as projects from '@/app/actions/projects'
 import * as reviewSettings from '@/app/actions/review-settings'
-import * as settings from '@/app/actions/settings'
 import * as settingsActivity from '@/app/actions/settings-activity'
 import * as taskDomain from '@/app/actions/task-domain'
 import * as taskList from '@/app/actions/task-list'
@@ -115,7 +114,6 @@ const modules: Record<string, Record<string, Handler>> = {
   },
   projects,
   'review-settings': reviewSettings,
-  settings: { ...settings, getInstructionPreview: instructions.getInstructionPreview },
   'settings-activity': settingsActivity,
   'task-comments': { deleteTaskComment, editTaskComment, getTaskCommentState, setTaskCommentReaction },
   'task-domain': taskDomain,
