@@ -3126,7 +3126,7 @@
         "PATCH"
       ],
       "maxDuration": 60,
-      "sourceHash": "8a79922c0884c93a5d4ed52103a2e8eebd8b2c462a42bd025a5b6ce665120ffb"
+      "sourceHash": "f0ef316e9e1a6e1525dde5adf79a97b450bd01ff030616effb43c60ae5a94ae3"
     },
     {
       "path": "/mikka/api/threads/[runId]/automation",
