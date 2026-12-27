@@ -143,7 +143,6 @@ const coordinatorRead = tuple(bot.optional(), version.optional(), object({
   after: count,
   cursor: count,
   prefix: version,
-  restoreToolMetadata: z.literal(true).optional(),
   sourceIds: z.array(uuid).max(400).optional(),
   artifactIds: z.array(uuid).max(400).optional(),
 }).optional())
