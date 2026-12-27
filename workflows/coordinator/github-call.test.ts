@@ -16,7 +16,7 @@ let registry: typeof import('./tools')
 before(async () => { registry = await import('./tools') })
 
 const bot = '00000000-0000-4000-8000-000000000001'
-const call = () => registry.createCoordinatorRegistry('owner', bot).github_call!.execute!(
+const call = () => registry.coordinatorTools('owner', bot).github_call!.execute!(
   { name: 'list_issues', arguments: {} },
   { toolCallId: 'call-1', messages: [], context: {} } as never,
 )
