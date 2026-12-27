@@ -1,5 +1,5 @@
 import 'server-only'
-import { runtimeEnv } from '@/lib/env/server'
+import { withExecutionDeadlineTransaction } from './db/execution-deadline'
 import { executionMembersActive, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import { randomUUID } from 'node:crypto'
@@ -146,12 +146,12 @@ const speedSettings = (param: string) => `CASE WHEN ${param}::jsonb IS NULL THEN
  * supported. A replacement must update an existing row of the same owner and
  * provider, never insert a key that was deleted while verification ran. */
 export async function addApiKey(
-  query: Query, owner: ApiKeyOwner, input: unknown, options: ProviderOptions & { addedBy?: string } = {},
+  pool: Pool, owner: ApiKeyOwner, input: unknown, options: ProviderOptions & { addedBy?: string } = {},
 ): Promise<ApiKeyView> {
   const parsed = addApiKeyInput.parse(input)
   if (parsed.name === '') throw new WorkspaceError('validationGeneric')
   if (parsed.replaceId) {
-    return editKey(query, owner, parsed.replaceId, {
+    return editKey(pool, owner, parsed.replaceId, {
       ...parsed, name: parsed.name ?? null,
       customHeaders: parsed.provider === 'custom' ? parsed.customHeaders ?? null : undefined,
     }, options, parsed.provider)
@@ -169,7 +169,7 @@ export async function addApiKey(
   const models = custom?.models?.length ? [...new Set(custom.models)] : result.models
   const initial = result.speedModes ? { autoEnable: true, models: {}, speedModes: result.speedModes } : null
   // LiteLLM converts Chat Completions to Responses. No native inference probe.
-  const { rows: [row] } = await query.query<Row>(
+  const { rows: [row] } = await pool.query<Row>(
     `INSERT INTO model_api_keys (id,"ownerId","workspaceId","addedBy",provider,name,"baseUrl",protocol,
        ciphertext,iv,"keyVersion",last4,models,"responsesApi","modelSettings","customHeaders")
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,true,$14::jsonb,$15::jsonb)
@@ -180,17 +180,17 @@ export async function addApiKey(
   return view(row)
 }
 
-export async function updateApiKey(query: Query, owner: ApiKeyOwner, id: string, input: unknown, options: ProviderOptions = {}) {
-  return editKey(query, owner, z.uuid().parse(id), updateApiKeyInput.parse(input), options)
+export async function updateApiKey(pool: Pool, owner: ApiKeyOwner, id: string, input: unknown, options: ProviderOptions = {}) {
+  return editKey(pool, owner, z.uuid().parse(id), updateApiKeyInput.parse(input), options)
 }
 
 /** Endpoint changes stop existing runs. A secret rotation also clears grants
  * verified with the old credential. Neither operation can change the owner. */
 async function editKey(
-  query: Query, owner: ApiKeyOwner, id: string, patch: z.output<typeof updateApiKeyInput>,
+  pool: Pool, owner: ApiKeyOwner, id: string, patch: z.output<typeof updateApiKeyInput>,
   options: ProviderOptions, replacement?: ApiKeyProvider,
 ) {
-  const row = await readKey(query, id, owner)
+  const row = await readKey(pool, id, owner)
   if (replacement && replacement !== row.provider) throw new WorkspaceError('apiKeyNotFound')
   const custom = row.provider === 'custom'
   if (!custom && [patch.baseUrl, patch.protocol, patch.models, patch.customHeaders].some(value => value !== undefined)) {
@@ -214,21 +214,26 @@ async function editKey(
   let models = result?.models
   if (patch.models && (!result || patch.models.length)) models = [...new Set(patch.models)]
   else if (custom && !replacement && !models?.length) models = undefined
-  if (baseUrl !== row.baseUrl || protocol !== row.protocol || headersChanged) await stopRunsUsingApiKeys(query, { keyId: id })
+  const endpointChanged = baseUrl !== row.baseUrl || protocol !== row.protocol || headersChanged
   const where = sameTarget(owner, row)
-  const { rows: [saved] } = await query.query<Row>(
-    `UPDATE model_api_keys SET name=$9,"baseUrl"=$10,protocol=$11,"customHeaders"=$12,
-       ciphertext=COALESCE($13,ciphertext),iv=COALESCE($14,iv),"keyVersion"=COALESCE($15,"keyVersion"),
-       last4=COALESCE($16,last4),daybreak=CASE WHEN $13 IS NULL THEN daybreak END,
-       models=COALESCE($17::jsonb,models),"modelsError"=CASE WHEN NOT $18 THEN "modelsError" END,
-       "modelSettings"=CASE WHEN $18 THEN ${speedSettings('$19')} ELSE "modelSettings" END,
-       "responsesApi"="responsesApi" OR $20,"updatedAt"=now()
-     WHERE ${where.sql} RETURNING ${COLUMNS}`,
-    [...where.values, name, baseUrl, protocol, customHeaders, sealed?.ciphertext, sealed?.iv, sealed?.keyVersion,
-      patch.apiKey?.slice(-4), JSON.stringify(models), verify, result?.speedModes, Boolean(replacement)],
-  )
-  if (!saved) throw new WorkspaceError('apiKeyNotFound')
-  return view(saved)
+  // Lock the verified key first. Its runs and notifications change only if the write commits.
+  const save = async (tx: Query) => {
+    const { rows: [saved] } = await tx.query<Row>(
+      `UPDATE model_api_keys SET name=$9,"baseUrl"=$10,protocol=$11,"customHeaders"=$12,
+         ciphertext=COALESCE($13,ciphertext),iv=COALESCE($14,iv),"keyVersion"=COALESCE($15,"keyVersion"),
+         last4=COALESCE($16,last4),daybreak=CASE WHEN $13 IS NULL THEN daybreak END,
+         models=COALESCE($17::jsonb,models),"modelsError"=CASE WHEN NOT $18 THEN "modelsError" END,
+         "modelSettings"=CASE WHEN $18 THEN ${speedSettings('$19')} ELSE "modelSettings" END,
+         "responsesApi"="responsesApi" OR $20,"updatedAt"=now()
+       WHERE ${where.sql} RETURNING ${COLUMNS}`,
+      [...where.values, name, baseUrl, protocol, customHeaders, sealed?.ciphertext, sealed?.iv, sealed?.keyVersion,
+        patch.apiKey?.slice(-4), JSON.stringify(models), verify, result?.speedModes, Boolean(replacement)],
+    )
+    if (!saved) throw new WorkspaceError('apiKeyNotFound')
+    if (endpointChanged) await stopRunsUsingApiKeys(tx, { keyId: id })
+    return view(saved)
+  }
+  return endpointChanged ? withExecutionDeadlineTransaction(pool, 'governanceWrite', save) : save(pool)
 }
 
 /** Recheck DNS on every custom refresh. Preserve the last good list on a
@@ -271,29 +276,29 @@ export async function refreshApiKeyDaybreak(
   const now = options.now ?? new Date()
   if (row.provider !== 'openai') return { access: { granted: [], checkedAt: now.toISOString() }, key: view(row) }
   const access = await discoverDaybreak(openKey(row, options.env), now, options.fetch)
-  if ('code' in access) {
-    const key = view(row)
-    return { access: key.daybreak ?? { granted: [] }, failure: access.code, key }
-  }
   const where = sameTarget(ownerId, row)
-  const { rows: [saved] } = await query.query<Row>(
+  const saved = 'code' in access ? undefined : (await query.query<Row>(
     `UPDATE model_api_keys SET daybreak=$9::jsonb,"updatedAt"=now() WHERE ${where.sql} RETURNING ${COLUMNS}`,
     [...where.values, access],
-  )
+  )).rows[0]
+  // On failure or a stale write only the current, still-owned credential can supply grants.
   const key = view(saved ?? await readKey(query, id, ownerId))
-  return { access: key.daybreak ?? { granted: [] }, key }
+  return { access: key.daybreak ?? { granted: [] }, ...('code' in access && { failure: access.code }), key }
 }
 
 /** The owner removes their key (a workspace's, through its admin). Runs on it stop first. */
-export async function removeApiKey(query: Query, ownerInput: ApiKeyOwner, id: string): Promise<{ removed: boolean }> {
-  z.uuid().parse(id)
-  const where = ownedBy(ownerInput)
-  const { rowCount: owned } = await query.query(`SELECT 1 FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
-  if (!owned) return { removed: false }
-  // Runs handed this key stop first; the key is gone for them too.
-  await stopRunsUsingApiKeys(query, { keyId: id })
-  const { rowCount } = await query.query(`DELETE FROM model_api_keys WHERE id=$1 AND ${where.column}=$2`, [id, where.value])
-  return { removed: Boolean(rowCount) }
+export async function removeApiKey(pool: Pool, owner: ApiKeyOwner, id: string) {
+  const { column, value } = ownedBy(owner)
+  const args = [z.uuid().parse(id), value]
+  const predicate = `id=$1 AND ${column}=$2`
+  return withExecutionDeadlineTransaction(pool, 'governanceWrite', async tx => {
+    const owned = await tx.query(`SELECT 1 FROM model_api_keys WHERE ${predicate} FOR UPDATE`, args)
+    if (!owned.rowCount) return { removed: false }
+    await stopRunsUsingApiKeys(tx, { keyId: id })
+    const deleted = await tx.query(`DELETE FROM model_api_keys WHERE ${predicate}`, args)
+    if (!deleted.rowCount) throw new WorkspaceError('apiKeyNotFound')
+    return { removed: true }
+  })
 }
 
 /** Read the owner and invalidation state together, never the key. */
@@ -340,7 +345,7 @@ export async function usableApiKeys(query: Query, userId: string, workspaceId: s
  * 2026-11-15-2000): the run that may use it was checked at claim
  * (`validateRunApiKey`) and is checked again by its gateway token.
  */
-export async function openGatewayApiKey(query: Query, keyId: string, env: Env = runtimeEnv()) {
+export async function openGatewayApiKey(query: Query, keyId: string, env?: Env) {
   z.uuid().parse(keyId)
   const row = await readKey(query, keyId, null)
   const key = view(row)
@@ -394,7 +399,7 @@ export async function setBotApiKeyChoice(query: Query, scope: { ownerId: string;
 
 /** Authorize and open the same credential and endpoint on every bot-chat call.
  * A deleted key or inactive member stops the chat instead of switching keys. */
-export async function openApiKeyForChat(query: Query, userId: string, workspaceId: string, keyId: string, env: Env = runtimeEnv()) {
+export async function openApiKeyForChat(query: Query, userId: string, workspaceId: string, keyId: string, env?: Env) {
   await assertOrganizationModelProvider(workspaceId, 'api-key')
   const row = await readKey(query, z.uuid().parse(keyId), { userId, workspaceId })
   const baseUrl = apiKeyChatBaseUrl(row)

@@ -377,9 +377,6 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.deepEqual([chatOnly.responsesApi, chatOnly.models], [true, ['chat-1']])
     assert.deepEqual((await store.setBotApiKeyChoice(pool, scope, null, chatOnly.id, 'chat-1')).harnesses, ['claude_code', 'codex'])
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, chatOnly.id, env)).baseUrl, 'https://chat.example.com/v1')
-    const chatRun = randomUUID()
-    await pool.query(`INSERT INTO agent_runs (id,"userId","botId",status) VALUES ($1,'alice',$2,'running')`, [chatRun, teamBot])
-    assert.deepEqual(await store.validateRunApiKey(pool, chatRun, chatOnly.id), { ownerId: 'alice', workspaceId: team.id })
     assert.equal((await store.refreshApiKeyModels(pool, 'alice', chatOnly.id, { env, fetch: chatFetch, resolve: async () => ['93.184.216.34'] })).responsesApi, true)
     assert.deepEqual(probes, ['GET https://chat.example.com/v1/models', 'GET https://chat.example.com/v1/models'])
     await store.setBotApiKeyChoice(pool, scope, null, anthropic.id, 'claude-opus-5-5')
@@ -390,6 +387,48 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
       env, resolve: async () => ['93.184.216.34'],
       fetch: fetchWith(() => Response.json({ data: [{ id: 'chat-1', service_tiers: ['priority'] }] })),
     }
+    // While one endpoint edit waits on provider IO, rotate the secret and
+    // start a run using the new credential. The stale edit must stop nothing.
+    const chatRun = randomUUID(), rotatedKey = fakeKey('new-chat')
+    const lease = new Date(Date.now() + 60_000)
+    await assert.rejects(store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders }, {
+      ...discovery,
+      fetch: async () => {
+        await store.updateApiKey(pool, 'alice', chatOnly.id, { apiKey: rotatedKey }, discovery)
+        await pool.query(`INSERT INTO agent_runs (id,"userId","botId",status,"leaseExpiresAt")
+          VALUES ($1,'alice',$2,'running',$3)`, [chatRun, teamBot, lease])
+        assert.deepEqual(await store.validateRunApiKey(pool, chatRun, chatOnly.id), { ownerId: 'alice', workspaceId: team.id })
+        return models(['stale'])
+      },
+    }), { code: 'apiKeyNotFound' })
+    const assertStillRunning = async () => {
+      const { rows } = await pool.query('SELECT "stopRequestedAt","leaseExpiresAt" FROM agent_runs WHERE id=$1', [chatRun])
+      assert.deepEqual(rows, [{ stopRequestedAt: null, leaseExpiresAt: lease }])
+      const current = await store.openApiKeyForChat(pool, 'alice', team.id, chatOnly.id, env)
+      assert.equal(current.apiKey === rotatedKey, true)
+      assert.equal(current.baseUrl, 'https://chat.example.com/v1')
+      assert.equal(current.customHeaders, undefined)
+    }
+    await assertStillRunning()
+    // A failure at COMMIT rolls back both the credential write and run revocation.
+    await pool.query(`CREATE FUNCTION fail_key_change() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'synthetic key failure'; END $$;
+      CREATE CONSTRAINT TRIGGER fail_key_change AFTER UPDATE OR DELETE ON model_api_keys
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_key_change()`)
+    await assert.rejects(store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders }, discovery), { code: 'P0001' })
+    await assertStillRunning()
+    await assert.rejects(store.removeApiKey(pool, 'alice', chatOnly.id), { code: 'P0001' })
+    await assertStillRunning()
+    // A failed run stop must also roll back a replacement's new endpoint and secret.
+    await pool.query(`DROP TRIGGER fail_key_change ON model_api_keys;
+      CREATE TRIGGER reject_stop BEFORE UPDATE OF "stopRequestedAt" ON agent_runs
+        FOR EACH ROW EXECUTE FUNCTION fail_key_change()`)
+    await assert.rejects(store.addApiKey(pool, 'alice', {
+      provider: 'custom', name: 'Replacement', protocol: 'openai', baseUrl: 'https://changed.example.com/v1',
+      apiKey: fakeKey('replacement'), replaceId: chatOnly.id, customHeaders,
+    }, discovery), { code: 'P0001' })
+    await assertStillRunning()
+    await pool.query('DROP TRIGGER reject_stop ON agent_runs')
     await store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders }, discovery)
     assert.equal(await stopped(chatRun), true)
     assert.equal(calls.at(-1)!.headers['X-Route'], 'test')
@@ -521,10 +560,20 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
       fetch: (async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
     })
     assert.equal(invalid.failure, 'invalid')
+    assert.deepEqual(invalid.access, deniedRefreshed.access)
 
-    // 6. Rotating the secret key clears stored Daybreak entitlement so the new key cannot inherit old grants.
-    const rotated = await store.updateApiKey(pool, 'alice', openaiKey.id, { apiKey: fakeKey('openai-rotated') }, { env, fetch: async () => models(['gpt-6.1-sol']) })
-    assert.equal(rotated.daybreak, undefined)
+    // 6. Even a failed refresh may only return grants for the current credential.
+    const interrupted = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
+      env,
+      fetch: async () => {
+        await store.updateApiKey(pool, 'alice', openaiKey.id, { apiKey: fakeKey('openai-rotated') },
+          { env, fetch: async () => models(['gpt-6.1-sol']) })
+        return new Response(null, { status: 503 })
+      },
+    })
+    assert.equal(interrupted.failure, 'unavailable')
+    assert.deepEqual(interrupted.access, { granted: [] })
+    assert.equal(interrupted.key.daybreak, undefined)
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, undefined)
 
     // 7. Concurrent key rotation during refreshApiKeyDaybreak fences the stale write so the rotated key stays clean.
