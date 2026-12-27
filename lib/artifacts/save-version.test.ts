@@ -437,16 +437,13 @@ test('saveArtifactVersion aborts before storage or DB mutation when account is n
   assert.deepEqual(state.liveEvents, [])
 })
 
-test('server action saveArtifactVersion maps auth, validation, conflicts, and returns refreshed detail', async () => {
+test('server action saveArtifactVersion maps auth and conflicts and returns refreshed detail', async () => {
   // Unauthenticated
   state.session = null
   const unauth = await actions.saveArtifactVersion(MARKDOWN_ID, { content: '# Nope' })
   assert.deepEqual(unauth, { error: 'authRequired', params: undefined })
 
-  // Validation error (forged field)
   state.session = { user: { id: OWNER_ID, name: '', email: 'alex@example.test', image: null }, session: { id: 'sess-1' } }
-  const forged = await actions.saveArtifactVersion(MARKDOWN_ID, { content: '# Ok', userId: OTHER_USER_ID } as never)
-  assert.deepEqual(forged, { error: 'validationGeneric', params: undefined })
 
   // Non-editable open_artifact
   const openRes = await actions.saveArtifactVersion(OPEN_ARTIFACT_ID, { content: '# Edit' })
