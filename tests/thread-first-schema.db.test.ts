@@ -144,7 +144,7 @@ test('import and Eve write their work thread in the run transaction', { skip: !d
   assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [issueId])).rowCount, 1)
 })
 
-test('renamed first and ordinary Bots admit Work Threads under the same explicit Environment', { skip: !dbUrl }, async t => {
+test('first and ordinary Bots keep their Environment on Work Threads with or without a Task', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   const { createOwnedBot } = await import('../lib/bot-create')
   const { updateOwnedBot } = await import('../lib/bot-update')
@@ -178,19 +178,23 @@ test('renamed first and ordinary Bots admit Work Threads under the same explicit
     LEFT JOIN coordinator_bots marker ON marker."botId"=b.id WHERE b.id=$1`, [first.id])).rows[0],
   { name: 'Renamed First Bot', first: first.id })
 
-  for (const botId of [first.id, ordinary.id]) {
-    const input = { ...scope, botId, issueId, environmentId }
-    const threadId = await db.transaction(tx => admitWorkThread(tx, input))
-    assert.ok(threadId)
-    assert.deepEqual((await pool.query(`SELECT owner_id, workspace_id, issue_id, kind, bot_id, environment_id
-      FROM threads WHERE id=$1`, [threadId])).rows[0], {
-      owner_id: ownerId, workspace_id: ws.id, issue_id: issueId, kind: 'work', bot_id: botId, environment_id: environmentId,
+  const input = { ...scope, botId: ordinary.id, issueId, environmentId }
+  for (const request of [
+    { ...input, botId: first.id },
+    input,
+    { ...input, issueId: null, environmentId: null },
+  ]) {
+    const id = await db.transaction(tx => admitWorkThread(tx, request))
+    const { rows: [stored] } = await pool.query('SELECT owner_id,workspace_id,kind,issue_id,bot_id,environment_id FROM threads WHERE id=$1', [id])
+    assert.deepEqual(stored, {
+      owner_id: ownerId, workspace_id: ws.id, kind: 'work',
+      issue_id: request.issueId, bot_id: request.botId, environment_id: environmentId,
     })
-    await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, environmentId: otherEnvironment })),
-      { code: 'thread_environment_mismatch' })
-    await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, workspaceId: foreign.id, issueId: null })),
-      { code: 'thread_workspace_mismatch' })
   }
+  await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, environmentId: otherEnvironment })),
+    { code: 'thread_environment_mismatch' })
+  await assert.rejects(db.transaction(tx => admitWorkThread(tx, { ...input, workspaceId: foreign.id, issueId: null })),
+    { code: 'thread_workspace_mismatch' })
 })
 
 test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigid Bot binding, and reparenting matrix', { skip: !dbUrl }, async t => {

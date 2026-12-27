@@ -214,21 +214,16 @@ async function prepareLocalSideDefinition(
   }
   // Re-freeze executionIdentity after credential/model updates (or revalidate when unchanged) so local daemon claim matches.
   if (run.deviceId && run.workspaceId && (modelChoice || nextDef.executionIdentity)) {
-    const { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } = await import('@/lib/execution-identity')
+    const { freezeExecutionIdentity, revalidateExecutionIdentity, rethrowIdentityFailure } = await import('@/lib/execution-identity')
     const authority = {
       userId,
       botId: run.botId,
       deviceId: run.deviceId,
       agentDefinition: nextDef as unknown as NonNullable<typeof run.agentDefinition>,
     }
-    try {
-      nextDef.executionIdentity = modelChoice
-        ? await freezeExecutionIdentity(client, authority, undefined, run.workspaceId)
-        : await revalidateExecutionIdentity(client, authority)
-    } catch (error) {
-      if (error instanceof ExecutionIdentityError) throw new ActionFailureError('executionAccountUnavailable', undefined, undefined, { cause: error })
-      throw error
-    }
+    nextDef.executionIdentity = await (modelChoice
+      ? freezeExecutionIdentity(client, authority, undefined, run.workspaceId)
+      : revalidateExecutionIdentity(client, authority)).catch(rethrowIdentityFailure)
   }
   return nextDef
 }
