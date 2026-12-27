@@ -9,7 +9,7 @@ import { REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER, DEVICE_SESSION_HEADER, DEVI
 import { remoteKey } from '@mikka/protocol/repository'
 import { CLIENT_VERSION_HEADER, HOSTED_API_HEADERS } from '@mikka/protocol/version'
 import { ALLOWED_MODEL, codexWithModel, seedAllowedModel } from '../support/allowed-model'
-import { validateTarget } from '../../scripts/run-db-tests.mjs'
+import { assertE2eTarget } from './e2e-target.mjs'
 import { seedFixtureWorkspace } from './task-workspace'
 import type { Pool } from 'pg'
 import type { createFactoryDispatch } from '../../lib/factory/dispatch'
@@ -68,7 +68,9 @@ async function insertDevice(pool: Pool, userId: string, workspaceId: string) {
 }
 
 export async function factoryHttpRuntime(t: TestContext) {
-  validateTarget(process.env)
+  assertE2eTarget(process.env.E2E_DATABASE_URL)
+  for (const name of ['MIKKA_DATABASE_URL', 'DATABASE_URL']) assert.equal(process.env[name], process.env.E2E_DATABASE_URL, `${name} must match E2E_DATABASE_URL`)
+  if (process.env.ORVILO_DATABASE_URL) assert.equal(process.env.ORVILO_DATABASE_URL, process.env.E2E_DATABASE_URL)
   const { hostname, origin, protocol } = new URL(process.env.BETTER_AUTH_URL!)
   assert.equal(protocol, 'http:')
   assert(['localhost', '127.0.0.1', '[::1]'].includes(hostname))
