@@ -1,5 +1,5 @@
 /** Shared message syntax for the coordinator, task threads and native chat. */
-export type CitationKind = 'issue' | 'run'
+type CitationKind = 'issue' | 'run'
 
 export type CitationPart =
   | { type: 'text'; text: string }

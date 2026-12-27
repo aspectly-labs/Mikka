@@ -167,7 +167,7 @@ export const COMPOSIO_ACTIONS = {
 
 export type ComposioActionName = keyof typeof COMPOSIO_ACTIONS
 /** Actions that change the person's mail or calendar. Each runs directly unless the call is judged destructive; the card path stays for those. */
-export const APPROVAL_ACTIONS = ['send_email', 'create_calendar_event', 'update_calendar_event'] as const
+const APPROVAL_ACTIONS = ['send_email', 'create_calendar_event', 'update_calendar_event'] as const
 export type ApprovalActionName = (typeof APPROVAL_ACTIONS)[number]
 
 export function isApprovalAction(name: string): name is ApprovalActionName {

@@ -43,6 +43,87 @@ function gatewayErrorGenerationId(error: unknown) {
   return id && isGatewayGenerationId(id) ? id : undefined
 }
 
+type StreamResult = Awaited<ReturnType<Model['doStream']>>
+type ProviderReceipt = Pick<Awaited<ReturnType<Model['doGenerate']>>, 'usage' | 'providerMetadata'>
+
+function settleReceipt(store: HostedModelBilling['usage'], id: string, result: ProviderReceipt, generationId?: string) {
+  const cost = liteLLMCost(result.providerMetadata)
+  recordAiUsage(result.usage)
+  recordAiRoute({ totalCostUsd: cost === null ? null : cost / 1_000_000 })
+  const tokens = modelTokenUsage(result.usage)
+  const settlement = store.settle(
+    id,
+    cost,
+    result.usage.inputTokens.total ?? 0,
+    result.usage.outputTokens.total ?? 0,
+    liteLLMGenerationId(result.providerMetadata) ?? generationId,
+    { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
+  )
+  return { cost, settlement }
+}
+
+async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: string, result: StreamResult): Promise<StreamResult> {
+  const reader = result.stream.getReader()
+  let finished = false
+  let consumerCancelled = false
+  let generationId = new Headers(result.response?.headers).get('x-litellm-call-id') ?? undefined
+  if (generationId) {
+    try { await hostedUsage.recordGeneration(id, generationId) }
+    catch (error) { await reader.cancel(error); throw error }
+  }
+  const interrupt = async (reason: unknown) => {
+    // Stop provider work immediately, even when accounting is waiting
+    // for a database connection or row lock. Still await both outcomes.
+    const [upstream, settlement] = await Promise.allSettled([
+      reader.cancel(reason),
+      finished ? Promise.resolve() : hostedUsage.settle(id, null, 0, 0, generationId),
+    ])
+    if (settlement.status === 'rejected') throw settlement.reason
+    if (upstream.status === 'rejected') throw upstream.reason
+  }
+  return {
+    ...result,
+    stream: new ReadableStream({
+      async pull(controller) {
+        try {
+          const { value: chunk, done } = await reader.read()
+          if (done) {
+            if (!finished && !consumerCancelled) await hostedUsage.settle(id, null, 0, 0, generationId)
+            if (!consumerCancelled) controller.close()
+            return
+          }
+          // Persist the lookup ID before a finish receipt can be lost to interruption.
+          if (chunk.type !== 'finish' && 'providerMetadata' in chunk) {
+            const observed = liteLLMGenerationId(chunk.providerMetadata)
+            if (observed && observed !== generationId) {
+              generationId = observed
+              await hostedUsage.recordGeneration(id, observed)
+            }
+          }
+          if (chunk.type === 'finish') {
+            const { cost, settlement } = settleReceipt(hostedUsage, id, chunk, generationId)
+            await settlement
+            finished = true
+            if (hostedUsage.metered !== false) await checkAbuseAlerts()
+            if (hostedUsage.metered !== false && cost === null)
+              throw new PaidResourceError('usage_cost_unavailable')
+          }
+          if (!consumerCancelled) controller.enqueue(chunk)
+        } catch (error) {
+          generationId ??= gatewayErrorGenerationId(error)
+          let failure = error
+          try { await interrupt(error) } catch (cleanupError) { failure = cleanupError }
+          if (!consumerCancelled) controller.error(failure)
+        }
+      },
+      async cancel(reason) {
+        consumerCancelled = true
+        await interrupt(reason)
+      },
+    }),
+  }
+}
+
 /** Every SDK tool step reaches this model boundary, including compaction. */
 export async function hostedModel(
   workspaceId: string,
@@ -80,140 +161,53 @@ export async function hostedModel(
     }
     await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, modelId, id, runtimeEnv()), billingPrincipal)
   }
-  const bounded = (value: CallArgs) => ({
-    maxOutputTokens: Math.min(value.maxOutputTokens ?? 4096, 4096),
-    abortSignal: AbortSignal.any([
-      AbortSignal.timeout(HOSTED_CALL_TIMEOUT_MS),
-      ...(value.abortSignal ? [value.abortSignal] : []),
-    ]),
-  })
-  // Callers cannot replace LiteLLM's routing, credentials or attribution.
-  const options = (value: CallArgs) => ({ ...value, headers: undefined, providerOptions: undefined, ...bounded(value) })
+  async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {
+    await reserve(id, args)
+    let requestStarted = false
+    try {
+      if (hostedUsage.metered !== false) await checkAbuseAlerts()
+      await admitHostedModel(scope, modelId, { signal: args.abortSignal })
+      const selected = await forCall(id)
+      // Callers cannot replace LiteLLM's routing, credentials or attribution.
+      const prepared = {
+        ...args, headers: undefined, providerOptions: undefined,
+        maxOutputTokens: Math.min(args.maxOutputTokens ?? 4096, 4096),
+        abortSignal: AbortSignal.any([
+          AbortSignal.timeout(HOSTED_CALL_TIMEOUT_MS),
+          ...(args.abortSignal ? [args.abortSignal] : []),
+        ]),
+      }
+      if (prepared.abortSignal.aborted) throw new DOMException('Model request cancelled', 'AbortError')
+      requestStarted = true
+      return await send(selected, prepared)
+    } catch (error) {
+      await hostedUsage.settle(id, requestStarted ? null : 0, 0, 0, requestStarted ? gatewayErrorGenerationId(error) : undefined)
+      throw error
+    }
+  }
+  const doGenerate: Model['doGenerate'] = async args => {
+    const id = billing?.byokWebSearchId ?? randomUUID()
+    return execute(id, args, async (selected, prepared) => {
+      const result = await selected.doGenerate(prepared)
+      const { cost, settlement } = settleReceipt(hostedUsage, id, result)
+      await settlement
+      if (hostedUsage.metered !== false) await checkAbuseAlerts()
+      if (hostedUsage.metered !== false && cost === null)
+        throw new PaidResourceError('usage_cost_unavailable')
+      return result
+    })
+  }
+  const doStream: Model['doStream'] = async args => {
+    const id = billing?.byokWebSearchId ?? randomUUID()
+    const search = nativeWebSearchBackendForTools(args.tools)
+    if (search && managedSearchRoute(modelId)?.backend !== search) throw new Error('model_native_web_search_unavailable')
+    return execute(id, args, async (selected, prepared) =>
+      wrapHostedStream(hostedUsage, id, await selected.doStream(prepared)))
+  }
   return observedModel(new Proxy(model, {
     get(target, key) {
-      if (key === 'doGenerate')
-        return async (args: CallArgs) => {
-          const id = billing?.byokWebSearchId ?? randomUUID()
-          await reserve(id, args)
-          let requestStarted = false
-          try {
-            if (hostedUsage.metered !== false) await checkAbuseAlerts()
-            await admitHostedModel(scope, modelId, { signal: args.abortSignal })
-            const selected = await forCall(id)
-            const prepared = options(args)
-            if (prepared.abortSignal.aborted) throw new DOMException('Model request cancelled', 'AbortError')
-            requestStarted = true
-            const result = await selected.doGenerate(prepared)
-            const cost = liteLLMCost(result.providerMetadata)
-            recordAiUsage(result.usage)
-            recordAiRoute({ totalCostUsd: cost === null ? null : cost / 1_000_000 })
-            const tokens = modelTokenUsage(result.usage)
-            await hostedUsage.settle(
-              id,
-              cost,
-              result.usage.inputTokens.total ?? 0,
-              result.usage.outputTokens.total ?? 0,
-              liteLLMGenerationId(result.providerMetadata),
-              { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
-            )
-            if (hostedUsage.metered !== false) await checkAbuseAlerts()
-            if (hostedUsage.metered !== false && cost === null)
-              throw new PaidResourceError('usage_cost_unavailable')
-            return result
-          } catch (error) {
-            await hostedUsage.settle(id, requestStarted ? null : 0, 0, 0, requestStarted ? gatewayErrorGenerationId(error) : undefined)
-            throw error
-          }
-        }
-      if (key === 'doStream')
-        return async (args: Parameters<Model['doStream']>[0]) => {
-          const id = billing?.byokWebSearchId ?? randomUUID()
-          const search = nativeWebSearchBackendForTools(args.tools)
-          if (search && managedSearchRoute(modelId)?.backend !== search) throw new Error('model_native_web_search_unavailable')
-          await reserve(id, args)
-          let requestStarted = false
-          try {
-            if (hostedUsage.metered !== false) await checkAbuseAlerts()
-            await admitHostedModel(scope, modelId, { signal: args.abortSignal })
-            const selected = await forCall(id)
-            const prepared = options(args)
-            if (prepared.abortSignal.aborted) throw new DOMException('Model request cancelled', 'AbortError')
-            requestStarted = true
-            const result = await selected.doStream(prepared)
-            const reader = result.stream.getReader()
-            let finished = false
-            let consumerCancelled = false
-            let generationId = new Headers(result.response?.headers).get('x-litellm-call-id') ?? undefined
-            if (generationId) {
-              try { await hostedUsage.recordGeneration(id, generationId) }
-              catch (error) { await reader.cancel(error); throw error }
-            }
-            const interrupt = async (reason: unknown) => {
-              // Stop provider work immediately, even when accounting is waiting
-              // for a database connection or row lock. Still await both outcomes.
-              const [upstream, settlement] = await Promise.allSettled([
-                reader.cancel(reason),
-                finished ? Promise.resolve() : hostedUsage.settle(id, null, 0, 0, generationId),
-              ])
-              if (settlement.status === 'rejected') throw settlement.reason
-              if (upstream.status === 'rejected') throw upstream.reason
-            }
-            return {
-              ...result,
-              stream: new ReadableStream({
-                async pull(controller) {
-                  try {
-                    const { value: chunk, done } = await reader.read()
-                    if (done) {
-                      if (!finished && !consumerCancelled) await hostedUsage.settle(id, null, 0, 0, generationId)
-                      if (!consumerCancelled) controller.close()
-                      return
-                    }
-                    // Persist the lookup ID before a finish receipt can be lost to interruption.
-                    if (chunk.type !== 'finish' && 'providerMetadata' in chunk) {
-                      const observed = liteLLMGenerationId(chunk.providerMetadata)
-                      if (observed && observed !== generationId) {
-                        generationId = observed
-                        await hostedUsage.recordGeneration(id, observed)
-                      }
-                    }
-                    if (chunk.type === 'finish') {
-                      const cost = liteLLMCost(chunk.providerMetadata)
-                      recordAiUsage(chunk.usage)
-                      recordAiRoute({ totalCostUsd: cost === null ? null : cost / 1_000_000 })
-                      const tokens = modelTokenUsage(chunk.usage)
-                      await hostedUsage.settle(
-                        id,
-                        cost,
-                        chunk.usage.inputTokens.total ?? 0,
-                        chunk.usage.outputTokens.total ?? 0,
-                        liteLLMGenerationId(chunk.providerMetadata) ?? generationId,
-                        { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
-                      )
-                      finished = true
-                      if (hostedUsage.metered !== false) await checkAbuseAlerts()
-                      if (hostedUsage.metered !== false && cost === null)
-                        throw new PaidResourceError('usage_cost_unavailable')
-                    }
-                    if (!consumerCancelled) controller.enqueue(chunk)
-                  } catch (error) {
-                    generationId ??= gatewayErrorGenerationId(error)
-                    let failure = error
-                    try { await interrupt(error) } catch (cleanupError) { failure = cleanupError }
-                    if (!consumerCancelled) controller.error(failure)
-                  }
-                },
-                async cancel(reason) {
-                  consumerCancelled = true
-                  await interrupt(reason)
-                },
-              }),
-            }
-          } catch (error) {
-            await hostedUsage.settle(id, requestStarted ? null : 0, 0, 0, requestStarted ? gatewayErrorGenerationId(error) : undefined)
-            throw error
-          }
-        }
+      if (key === 'doGenerate') return doGenerate
+      if (key === 'doStream') return doStream
       const value = Reflect.get(target, key, target)
       return typeof value === 'function' ? value.bind(target) : value
     },

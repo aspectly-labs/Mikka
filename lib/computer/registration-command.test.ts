@@ -8,7 +8,19 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { writeCloudRegistration } from '@mikka/daemon/cloud-registration'
-import { REGISTRATION_SCRIPT, REGISTRATION_COMPLETE, REGISTRATION_LEGACY, quoteShell, type RegistrationCommand } from './registration-command'
+import { fencedPublication, REGISTRATION_SCRIPT, REGISTRATION_COMPLETE, REGISTRATION_LEGACY, quoteShell, type RegistrationCommand } from './registration-command'
+
+test('a delayed or duplicate publication cannot replace the current worker', { skip: process.platform !== 'linux' }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mikka-publish-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const publish = (epoch: number) => promisify(execFile)('sh', ['-c',
+    fencedPublication(`echo ${epoch} >> published`, epoch, directory)], { cwd: directory })
+  await publish(3)
+  await assert.rejects(publish(2))
+  await assert.rejects(publish(3))
+  await publish(4)
+  assert.equal(readFileSync(join(directory, 'published'), 'utf8'), '3\n4\n')
+})
 
 const credential = 'orv_' + 'x'.repeat(43)
 const deviceId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'

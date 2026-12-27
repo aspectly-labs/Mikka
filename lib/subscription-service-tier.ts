@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { daybreakTierFromProgram } from './model-capabilities'
+import type { NativeWebSearchBackend } from './model-gateway/provider-config'
 
 /** Internal Coordinator / Bot request policy, independent of the frozen model and effort. */
 export const subscriptionModelRequestPolicySchema = z.strictObject({
@@ -42,6 +44,38 @@ export interface SubscriptionModelCatalogue {
   daybreakSupport?: Record<string, ('blue' | 'red')[]>
 }
 export type CodexPrioritySupport = 'supported' | 'unsupported' | 'unknown'
+
+export interface SubscriptionPrioritySupport {
+  codexPrioritySupport?: CodexPrioritySupport
+  codexUltrafastSupport?: CodexPrioritySupport
+  claudeFastSupport?: CodexPrioritySupport
+  codexDaybreakTiers?: ('blue' | 'red')[]
+}
+
+export function approvedSubscriptionPolicyFields(
+  policy: SubscriptionModelRequestPolicy | undefined,
+  protocol: NativeWebSearchBackend,
+  authorized: SubscriptionPrioritySupport,
+): Record<string, unknown> {
+  if (protocol === 'anthropic') {
+    return policy?.claudeSpeed === 'fast' && authorized.claudeFastSupport === 'supported'
+      ? { speed: 'fast' }
+      : {}
+  }
+  const tier = policy?.codexServiceTier
+  const daybreak = policy?.codexCyberAccessProgram
+  const cyberTier = daybreakTierFromProgram(daybreak)
+  const fields: Record<string, unknown> = {}
+  if (tier === 'ultrafast' && authorized.codexUltrafastSupport === 'supported') {
+    fields.service_tier = tier
+  } else if (tier === 'priority' && authorized.codexPrioritySupport === 'supported') {
+    fields.service_tier = tier
+  }
+  if (daybreak && cyberTier && authorized.codexDaybreakTiers?.includes(cyberTier)) {
+    fields.access_programs = { cyber: daybreak }
+  }
+  return fields
+}
 
 function readCatalogueFlag(
   catalogue: unknown,

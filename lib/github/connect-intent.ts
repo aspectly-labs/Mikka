@@ -20,8 +20,6 @@ export const isIntentToken = (value: unknown): value is string => typeof value =
 
 const s256 = (value: string) => createHash('sha256').update(value).digest('base64url')
 
-export { loopbackReturn }
-
 /**
  * A desktop app that can take the return on its loopback: where to return, the
  * state its listener expects, and S256 of a verifier only the app holds.
@@ -135,7 +133,7 @@ export async function claimConnectIntent(query: Query, token: string, browserUse
 }
 
 /** `al•••@acme.example`: enough for the person to recognise their own account. */
-export function maskEmail(email: string) {
+function maskEmail(email: string) {
   const at = email.lastIndexOf('@')
   if (at < 1) return '•••'
   return `${email.slice(0, Math.min(2, at))}•••${email.slice(at)}`

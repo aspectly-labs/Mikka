@@ -1,6 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { z } from 'zod'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -19,24 +20,22 @@ const manifestSchema = z.object({ id: uuid, size: z.number().int().positive(), s
 const fenceSchema = z.object({ runId: uuid, epoch: z.number().int().positive().max(2147483647), operationId: uuid, sandboxId: z.string().min(1) })
 
 export type TaskWorkspaceArchiveScope = z.infer<typeof scopeSchema>
-export type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
-export type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
+type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
+type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
 
-function scopeParts(scope: TaskWorkspaceArchiveScope) {
+function parseArchiveScope(scope: TaskWorkspaceArchiveScope) {
   const { ownerId, workspaceId, issueId, repositoryKey } = scopeSchema.parse(scope)
-  return [ownerId, workspaceId, issueId, repositoryKey] as const
+  const parts = [ownerId, workspaceId, issueId, repositoryKey] as const
+  const hash = createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+  return { ownerId, workspaceId, issueId, repositoryKey, parts, hash }
 }
 
 function digest(bytes: Uint8Array) {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
-function scopeHash(scope: TaskWorkspaceArchiveScope) {
-  return createHash('sha256').update(JSON.stringify(scopeParts(scope))).digest('hex')
-}
-
 export function taskWorkspaceArchiveKey(scope: TaskWorkspaceArchiveScope, archiveId: string): string {
-  return objectKey(scopeHash(scope), uuid.parse(archiveId))
+  return objectKey(parseArchiveScope(scope).hash, uuid.parse(archiveId))
 }
 
 function objectKey(scope: string, id: string) {
@@ -79,7 +78,7 @@ export async function prepareTaskWorkspaceArchive(
 ): Promise<PreparedTaskWorkspaceArchive> {
   // Keep network activity inside the independently committed reservation lease.
   signal = AbortSignal.any([signal, AbortSignal.timeout(12 * 60 * 60 * 1000)])
-  const hash = scopeHash(scope)
+  const { hash } = parseArchiveScope(scope)
   const manifest = Object.freeze(manifestSchema.parse(rawManifest))
   if (input instanceof Uint8Array) {
     if (input.byteLength !== manifest.size) throw new Error('Task workspace archive size mismatch')
@@ -110,13 +109,10 @@ export async function prepareTaskWorkspaceArchive(
 export async function publishTaskWorkspaceArchive(
   client: PoolClient, scope: TaskWorkspaceArchiveScope, rawFence: TaskWorkspaceArchiveFence, prepared: PreparedTaskWorkspaceArchive,
 ): Promise<boolean> {
-  const parts = scopeParts(scope)
-  const hash = scopeHash(scope)
+  const { ownerId, workspaceId, issueId, repositoryKey, parts, hash } = parseArchiveScope(scope)
   if (prepared[preparedArchive] !== hash) return false
   const fence = fenceSchema.parse(rawFence)
   const { manifest } = prepared
-
-  const [ownerId, workspaceId, issueId, repositoryKey] = parts
   const { rows: [machine] } = await drizzle(client).execute<{
     runCreatedAt: string; remoteUrl: string | null; threadId: string | null
   }>(sql`
@@ -210,9 +206,7 @@ async function publishThreadArchive(client: PoolClient, hash: string, input: {
 
 /** Delete at most one expired unreachable object per call. Old IDs stay retired. */
 export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal = AbortSignal.timeout(15_000)): Promise<boolean> {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  return withPoolTransaction(pool, async client => {
     const { rows: [object] } = await client.query<{ scopeHash: string; id: string }>(`
       SELECT o."scopeHash", o.id FROM task_workspace_archive_objects o
       WHERE o."deletedAt" IS NULL AND (o."expiresAt" <= now() OR o."headRunId" IS NOT NULL)
@@ -235,50 +229,68 @@ export async function pruneTaskWorkspaceArchives(pool: Pool, signal: AbortSignal
         deleted = true
       }
     }
-    await client.query('COMMIT')
     return deleted
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  })
+}
+
+type ArchiveHead = {
+  id: string; size: string; sha256: string; headSha: string; runId: string
+  epoch: number; operationId: string; consistent: boolean
+}
+
+/** Look up the selected Run's receipt, not the most recent archive on the Task. */
+async function readWorkspaceArchiveHead(reader: Pool | PoolClient, input: {
+  ownerId: string; workspaceId: string; issueId: string; repositoryKey: string; hash: string; sourceRunId: string
+}): Promise<ArchiveHead | null> {
+  const { ownerId, workspaceId, issueId, repositoryKey, hash, sourceRunId } = input
+  const db = drizzle(reader)
+  // An unauthorized/missing source yields no row; an authorized source with
+  // no durable receipt yields a null id. Only the latter needs compatibility.
+  const durable = sql`
+    SELECT object.id, object.size, object.sha256, object."headSha",
+      object."headRunId" AS "runId", object."headEpoch" AS epoch, object."headOperationId" AS "operationId",
+      true AS consistent
+    FROM ${agentRuns} r
+    JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."issueId"=r."issueId"
+    JOIN device_repos repo ON repo.id=m."repoId" AND repo."deviceId"=m."deviceId" AND repo."userId"=m."ownerId"
+    JOIN ${issues} task ON task.id=m."issueId" AND task."workspaceId"=m."workspaceId" AND task."ownershipState"='bound'
+    LEFT JOIN threads t ON t.id=r.thread_id AND t.owner_id=m."ownerId" AND t.workspace_id=m."workspaceId" AND t.issue_id=m."issueId"
+    LEFT JOIN task_workspace_archive_objects object ON object."scopeHash"=${hash}
+      AND object."headThreadId"=t.id AND object."headIssueId"=${issueId}
+      AND object."headRunId"=r.id AND object."deletedAt" IS NULL
+    WHERE r.id=${sourceRunId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId}
+      AND m."issueId"=${issueId} AND repo."repoPath"=${repositoryKey} AND (r.thread_id IS NULL OR t.id IS NOT NULL)`
+
+  const { rows: [head] } = await db.execute<ArchiveHead | { id: null }>(durable)
+  if (!head) return null
+  if (head.id !== null) return head
+
+  // A park or scope change may commit between statements. Re-resolve the
+  // authorized source and prefer its new durable head in the SAME snapshot
+  // as the older pointer. Never treat the first miss as an authorization.
+  const { rows: [fallback] } = await db.execute<ArchiveHead>(sql`
+    WITH current_head AS (${durable})
+    SELECT * FROM current_head WHERE id IS NOT NULL
+    UNION ALL
+    SELECT archive."archiveId" AS id, archive.size, archive.sha256, archive."headSha",
+      archive."sourceRunId" AS "runId", archive."sourceEpoch" AS epoch, archive."sourceOperationId" AS "operationId",
+      COALESCE(archive.size=object.size AND archive.sha256=object.sha256 AND archive."headSha"=object."headSha",false) AS consistent
+    FROM current_head JOIN task_workspace_archives archive ON current_head.id IS NULL
+      AND archive."ownerId"=${ownerId} AND archive."workspaceId"=${workspaceId}
+      AND archive."issueId"=${issueId} AND archive."repositoryKey"=${repositoryKey}
+      AND archive."sourceRunId"=${sourceRunId}
+    LEFT JOIN task_workspace_archive_objects object ON object."scopeHash"=archive."scopeHash" AND object.id=archive."archiveId" AND object."deletedAt" IS NULL`)
+  return fallback ?? null
 }
 
 export async function loadTaskWorkspaceArchive(reader: Pool | PoolClient, scope: TaskWorkspaceArchiveScope, sourceRunId: string,
   signal: AbortSignal = new AbortController().signal) {
-  const [ownerId, workspaceId, issueId, repositoryKey] = scopeParts(scope)
-  const hash = scopeHash(scope)
-  const { rows: [row] } = await drizzle(reader).execute<Omit<TaskWorkspaceArchiveManifest, 'size'> & { size: string; consistent: boolean; runId: string; epoch: number; operationId: string }>(sql`
-    WITH source AS (
-      SELECT r.thread_id FROM ${agentRuns} r
-      JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."issueId"=r."issueId"
-      JOIN device_repos repo ON repo.id=m."repoId" AND repo."deviceId"=m."deviceId" AND repo."userId"=m."ownerId"
-      JOIN ${issues} task ON task.id=m."issueId" AND task."workspaceId"=m."workspaceId" AND task."ownershipState"='bound'
-      LEFT JOIN threads t ON t.id=r.thread_id AND t.owner_id=m."ownerId" AND t.workspace_id=m."workspaceId" AND t.issue_id=m."issueId"
-      WHERE r.id=${sourceRunId} AND m."ownerId"=${ownerId} AND m."workspaceId"=${workspaceId}
-        AND m."issueId"=${issueId} AND repo."repoPath"=${repositoryKey} AND (r.thread_id IS NULL OR t.id IS NOT NULL)
-    ), heads AS (
-      SELECT object.id, object.size, object.sha256, object."headSha",
-        object."headRunId" AS "runId", object."headEpoch" AS epoch, object."headOperationId" AS "operationId",
-        true AS consistent, 0 AS priority
-      FROM source JOIN task_workspace_archive_objects object ON object."scopeHash"=${hash}
-        AND object."headThreadId"=source.thread_id AND object."headIssueId"=${issueId}
-        AND object."headRunId"=${sourceRunId} AND object."deletedAt" IS NULL
-      UNION ALL
-      SELECT archive."archiveId" AS id, archive.size, archive.sha256, archive."headSha",
-        archive."sourceRunId" AS "runId", archive."sourceEpoch" AS epoch, archive."sourceOperationId" AS "operationId",
-        COALESCE(archive.size=object.size AND archive.sha256=object.sha256 AND archive."headSha"=object."headSha",false) AS consistent, 1 AS priority
-      FROM source JOIN task_workspace_archives archive ON archive."ownerId"=${ownerId} AND archive."workspaceId"=${workspaceId}
-        AND archive."issueId"=${issueId} AND archive."repositoryKey"=${repositoryKey}
-        AND archive."sourceRunId"=${sourceRunId}
-      LEFT JOIN task_workspace_archive_objects object ON object."scopeHash"=archive."scopeHash" AND object.id=archive."archiveId" AND object."deletedAt" IS NULL
-    )
-    SELECT id, size, sha256, "headSha", "runId", epoch, "operationId", consistent FROM heads ORDER BY priority LIMIT 1`)
+  const { ownerId, workspaceId, issueId, repositoryKey, hash } = parseArchiveScope(scope)
+  const row = await readWorkspaceArchiveHead(reader, { ownerId, workspaceId, issueId, repositoryKey, hash, sourceRunId })
   if (!row) return null
   if (!row.consistent) throw new Error('Task workspace archive metadata mismatch')
   const manifest = manifestSchema.parse({ ...row, size: Number(row.size) })
-  const source = await getArtifactObjectStream(taskWorkspaceArchiveKey(scope, manifest.id), signal, 'task-workspaces')
+  const source = await getArtifactObjectStream(objectKey(hash, manifest.id), signal, 'task-workspaces')
   // The reader publishes its staged restore only after this stream finishes.
   return { manifest, source: { runId: row.runId, epoch: row.epoch, operationId: row.operationId }, stream: verifiedArchive(source, manifest) }
 }

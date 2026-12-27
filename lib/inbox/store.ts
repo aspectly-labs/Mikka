@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { factoryAccepted, factoryMerged, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
+import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
 import { runFailureBrief } from '../run-failure-projection'
 import { OPEN_TASK_PR_STATES, TASK_REVIEW_STATUS } from '../task-state'
@@ -108,10 +109,16 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'task', i.id, 'canReadContent')
       UNION ALL
       SELECT r.id,'conversation','agent',r.title,NULL::uuid,r."userId",r."updatedAt",
-        false,request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0
+        false,r.current AND request.reason IS NOT NULL,NULL::timestamptz,NULL::text,r.id,request.reason,0
       FROM (
-        SELECT ${runFacts}, "updatedAt", coalesce(nullif(to_jsonb(agent_runs)->>'title',''),nullif((${titleFact}),''),'') AS title
-        FROM agent_runs WHERE "issueId" IS NULL AND "workspaceId"=$2 AND "userId"=$1 AND "threadReplacedBy" IS NULL AND "deletedAt" IS NULL
+        SELECT ${runFacts}, "updatedAt", id=work.latest_id AS current, coalesce(nullif(title,''),nullif((${titleFact}),''),'') AS title
+        FROM agent_runs JOIN (
+          WITH RECURSIVE ${latestThreadRunsSql('r."userId"=$1 AND r."workspaceId"=$2 AND r."issueId" IS NULL')}
+          SELECT a.id AS attempt_id,latest.id AS latest_id FROM assigned a JOIN latest USING (root)
+          JOIN agent_runs root ON root.id=latest.root
+          WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND root."threadRelation" IS DISTINCT FROM 'subagent'
+        ) work ON work.attempt_id=id
+        WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR id=work.latest_id)
       ) r CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request
       UNION ALL
       SELECT s.id,'suggestion',s.source,coalesce(s."actionTitle",s.title),NULL::uuid,s."userId",s."occurredAt",false,
@@ -138,10 +145,6 @@ export async function readTaskAttention(client: Pick<PoolClient, 'query'>, userI
  * viewer, so it never changes a teammate's task or grants execution authority. */
 export class InboxStore {
   constructor(readonly pool: Pool, readonly guard: Guard, readonly changed: Changed, readonly arm: () => Promise<void>, readonly now = () => new Date()) {}
-
-  private async sources(tx: Pick<PoolClient, 'query'>, userId: string, workspaceId: string, scope: Scope, type?: string, id?: string) {
-    return (await tx.query<SourceRow>(sourceQuery(userId, workspaceId, scope, type, id))).rows
-  }
 
   async pendingCounts(reader: InboxReader, workspaceId: string) {
     const userId = typeof reader === 'string' ? reader : reader.id
@@ -214,46 +217,49 @@ export class InboxStore {
         await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([workspaceId, userId, type, id])])
         if (action === 'reject' || action === 'undo_reject') await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`attention:${userId}`])
         if (type === 'suggestion') await tx.query('SELECT id FROM suggestions WHERE id=$1 AND "userId"=$2 FOR UPDATE', [id, userId])
-        const [item] = await this.sources(tx, userId, workspaceId, scope, type, id)
+        const source = sourceQuery(userId, workspaceId, scope, type, id)
+        const { rows: [item] } = await tx.query<Pick<SourceRow, 'pending' | 'reason' | 'runId' | 'rejectedAt' | 'dismissalId'>>(
+          `SELECT pending,reason,"runId","rejectedAt","dismissalId" FROM (${source.text}) eligible`, source.values)
         if (!item) throw new InboxError('inboxNotFound', 404)
+        const clearSnooze = () => tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4`, [workspaceId, userId, type, id])
         let changed = false
         if (action === 'reject' || action === 'undo_reject') {
           if (type !== 'suggestion') throw new InboxError('inboxInvalid', 422)
           if (action === 'reject') {
             if (!item.pending && !item.rejectedAt) throw new InboxError('inboxConflict', 409)
-            const rejected = await tx.query(`UPDATE suggestions SET "rejectedAt"=$3,"rejectedBy"=$2,"dismissedAt"=$3 WHERE id=$1 AND "userId"=$2 AND "dismissedAt" IS NULL RETURNING id`, [id, userId, this.now()])
+            const rejected = await tx.query(`UPDATE suggestions SET "rejectedAt"=$3,"rejectedBy"=$2,"dismissedAt"=$3 WHERE id=$1 AND "userId"=$2 AND "dismissedAt" IS NULL`, [id, userId, this.now()])
             changed = Boolean(rejected.rowCount)
-            if (changed) await tx.query(`INSERT INTO inbox_history(id,"itemType","itemId","ownerId","actorId",action,"sourceKey") VALUES($1,'suggestion',$2,$3,$3,'rejected',$4)`, [randomUUID(), id, userId, `reject:${randomUUID()}`])
+            if (changed) {
+              await tx.query(`INSERT INTO inbox_history(id,"itemType","itemId","ownerId","actorId",action,"sourceKey") VALUES($1,'suggestion',$2,$3,$3,'rejected',$4)`, [randomUUID(), id, userId, `reject:${randomUUID()}`])
+              // A handoff already queued before rejection must not announce the
+              // rejected item on the Coordinator's next turn. Share its writer lock.
+              await tx.query(`WITH silenced AS (
+                UPDATE attention_matters SET state='quiet',reason='person_rejected_suggestion',"runAt"=NULL,recheck=false,"updatedAt"=now()
+                WHERE "userId"=$1 AND "suggestionId"=$2 RETURNING id::text)
+                UPDATE coordinator_events SET "deliveredAt"=now(),tier='background'
+                WHERE "userId"=$1 AND kind='matter_handoff' AND "deliveredAt" IS NULL AND payload->>'matterId' IN (SELECT id FROM silenced)`, [userId, id])
+            }
+            await clearSnooze()
           } else {
-            const undone = await tx.query(`UPDATE suggestions SET "rejectedAt"=NULL,"rejectedBy"=NULL,"dismissedAt"=NULL WHERE id=$1 AND "userId"=$2 AND "rejectedAt" IS NOT NULL RETURNING id`, [id, userId])
+            const undone = await tx.query(`UPDATE suggestions SET "rejectedAt"=NULL,"rejectedBy"=NULL,"dismissedAt"=NULL WHERE id=$1 AND "userId"=$2 AND "rejectedAt" IS NOT NULL`, [id, userId])
             changed = Boolean(undone.rowCount)
+            if (changed) await tx.query(`UPDATE attention_matters SET state='waiting',reason=NULL,"updatedAt"=now() WHERE "userId"=$1 AND "suggestionId"=$2 AND state='quiet' AND reason='person_rejected_suggestion'`, [userId, id])
           }
-          if (changed && action === 'reject') {
-            // A handoff already queued before rejection must not announce the
-            // rejected item on the Coordinator's next turn. Share its writer lock.
-            const matters = await tx.query<{ id: string }>(`UPDATE attention_matters SET state='quiet',reason='person_rejected_suggestion',"runAt"=NULL,recheck=false,"updatedAt"=now()
-              WHERE "userId"=$1 AND "suggestionId"=$2 RETURNING id`, [userId, id])
-            if (matters.rowCount) await tx.query(`UPDATE coordinator_events SET "deliveredAt"=now(),tier='background'
-              WHERE "userId"=$1 AND kind='matter_handoff' AND "deliveredAt" IS NULL AND payload->>'matterId'=ANY($2::text[])`, [userId, matters.rows.map(m => m.id)])
-          } else if (changed && action === 'undo_reject') {
-            await tx.query(`UPDATE attention_matters SET state='waiting',reason=NULL,"updatedAt"=now() WHERE "userId"=$1 AND "suggestionId"=$2 AND state='quiet' AND reason='person_rejected_suggestion'`, [userId, id])
-          }
-          if (action === 'reject') await tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4`, [workspaceId, userId, type, id])
         } else if (action === 'dismiss') {
           if (type === 'suggestion') throw new InboxError('inboxInvalid', 422)
           if (!item.pending || !item.reason) throw new InboxError('inboxConflict', 409)
           const result = await tx.query(`INSERT INTO inbox_dismissals("workspaceId","userId","itemType","itemId","runId",reason)
-            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id`, [workspaceId,userId,type,id,item.runId,item.reason])
+            VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, [workspaceId,userId,type,id,item.runId,item.reason])
           changed = Boolean(result.rowCount)
-          if (changed) await tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4`, [workspaceId,userId,type,id])
+          if (changed) await clearSnooze()
         } else if (action === 'snooze') {
           if (!item.pending || item.dismissalId) throw new InboxError('inboxConflict', 409)
           const saved = await tx.query(`INSERT INTO ${snoozeTable}("workspaceId","userId","itemType","itemId","snoozedUntil") VALUES($1,$2,$3,$4,$5)
-            ON CONFLICT("workspaceId","userId","itemType","itemId") DO UPDATE SET "snoozedUntil"=excluded."snoozedUntil" WHERE ${snoozeTable}."snoozedUntil"<>excluded."snoozedUntil" RETURNING "itemId"`, [workspaceId, userId, type, id, command.until])
+            ON CONFLICT("workspaceId","userId","itemType","itemId") DO UPDATE SET "snoozedUntil"=excluded."snoozedUntil" WHERE ${snoozeTable}."snoozedUntil"<>excluded."snoozedUntil"`, [workspaceId, userId, type, id, command.until])
           changed = Boolean(saved.rowCount)
         } else {
-          const restored = item.dismissalId ? await tx.query('DELETE FROM inbox_dismissals WHERE id=$1 RETURNING id', [item.dismissalId]) : null
-          changed = Boolean((await tx.query(`DELETE FROM ${snoozeTable} WHERE "workspaceId"=$1 AND "userId"=$2 AND "itemType"=$3 AND "itemId"=$4 RETURNING "itemId"`, [workspaceId, userId, type, id])).rowCount || restored?.rowCount)
+          const restored = item.dismissalId ? await tx.query('DELETE FROM inbox_dismissals WHERE id=$1', [item.dismissalId]) : null
+          changed = Boolean((await clearSnooze()).rowCount || restored?.rowCount)
         }
         await tx.query('COMMIT')
         return { changed }
