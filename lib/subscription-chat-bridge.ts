@@ -9,7 +9,7 @@ import { db, pool } from './db'
 import { claimSubscriptionUsage, finishSubscriptionUsage, type ModelReceipt } from './model-gateway/ledger'
 import { SUBSCRIPTION_CHAT_CALL_HEADER } from './model-gateway/litellm-client'
 import { readExecutionThreadId } from './thread-lifecycle-owner'
-import { BACKEND_FAILURES, GENERATION_FAILURES, PRIVATE_FAILURES } from './subscription-generation-diagnostics'
+import { knownSubscriptionFailure } from './subscription-generation-diagnostics'
 import { chatEnvelopeSchema, SUBSCRIPTION_CHAT_MAX_BYTES, verifySubscriptionChat } from './subscription-chat-ticket'
 import { subscriptionRuntime } from './subscription-runtime'
 import { withRunSpan } from './tracing/context'
@@ -63,7 +63,7 @@ function observeChatReceipt() {
 
 const errorCode = (error: unknown) => {
   const code = error instanceof WorkerRefusal || error instanceof SubscriptionRefusal ? error.code : ''
-  return GENERATION_FAILURES.has(code) || BACKEND_FAILURES.has(code) || PRIVATE_FAILURES.has(code) ? code : 'subscription_worker_unavailable'
+  return knownSubscriptionFailure(code) ? code : 'subscription_worker_unavailable'
 }
 const errorFrame = (error: unknown) => new TextEncoder().encode(`data: ${JSON.stringify({ error: { type: 'mikka_subscription_failure', code: errorCode(error), message: 'Subscription model failed' } })}\n\n`)
 

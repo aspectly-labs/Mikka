@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2355,
-    "totalProductionLines": 216569
+    "totalProductionLines": 216536
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -21,8 +21,7 @@
     "lib/model-api-keys.ts": 843,
     "lib/primitives/define-route.ts": 1073,
     "lib/primitives/error-contract.ts": 1454,
-    "lib/run-provider-fallback.ts": 496,
-    "lib/subscription-service.ts": 527
+    "lib/run-provider-fallback.ts": 496
   },
   "functionLines": {
     "app/api/chat/attachments/route.ts::POST(defineRoute)": 134,

@@ -3,34 +3,52 @@ import { test } from 'node:test'
 import { APICallError, InvalidResponseDataError } from 'ai'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { WorkerRefusal } from './subscription-worker-client'
-import { generationFailureCode, subscriptionGenerationError, SubscriptionService } from './subscription-service'
+import { SubscriptionService } from './subscription-service'
+import { subscriptionStream } from './subscription-model'
 import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
 import { fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
-test('a failed subscription turn logs only its fixed code, never the message', () => {
-  assert.equal(generationFailureCode(new WorkerRefusal('provider_operation_failed')), 'provider_operation_failed')
-  assert.equal(generationFailureCode(new SubscriptionRefusal('quota_unknown')), 'quota_unknown')
-  assert.equal(generationFailureCode(new TypeError('fixture provider text: secret')), 'TypeError')
-  assert.equal(generationFailureCode({ code: 'Not A Code With spaces' }), 'unknown')
-  assert.equal(generationFailureCode('fixture string'), 'unknown')
-  assert.equal(generationFailureCode({ code: 'fixture_private_token' }), 'unknown')
-  assert.equal(generationFailureCode(new WorkerRefusal('fixture_private_token')), 'WorkerRefusal')
-  assert.equal(generationFailureCode(new InvalidResponseDataError({ data: 'fixture-private-data' })), 'AI_InvalidResponseDataError')
-  assert.equal(generationFailureCode(new APICallError({ message: 'fixture-private-message', url: 'https://fixture.invalid/private', requestBodyValues: {} })), 'AI_APICallError')
-})
-
-test('known subscription failures survive the SDK wrapper as fixed actionable codes', () => {
-  for (const code of ['subscription_rate_limited', 'provider_access_denied', 'provider_request_rejected', 'provider_temporarily_unavailable', 'provider_route_unavailable']) {
-    const wrapped = new Error('SDK response contains fixture-private-text', { cause: new WorkerRefusal(code) })
-    assert.equal(subscriptionGenerationError(wrapped).message, code)
+test('subscription warnings log only known refusal codes or SDK classes', async t => {
+  const logs: string[] = []
+  t.mock.method(console, 'warn', (line: string) => logs.push(line))
+  for (const [error, code] of [
+    [new WorkerRefusal('provider_operation_failed'), 'provider_operation_failed'],
+    [new SubscriptionRefusal('quota_unknown'), 'quota_unknown'],
+    [new TypeError('fixture-private-text'), 'TypeError'],
+    [{ code: 'Not A Code With spaces' }, 'unknown'],
+    ['fixture-private-string', 'unknown'],
+    [{ code: 'fixture_private_token' }, 'unknown'],
+    [new WorkerRefusal('fixture_private_token'), 'WorkerRefusal'],
+    [new InvalidResponseDataError({ data: 'fixture-private-data' }), 'AI_InvalidResponseDataError'],
+    [new APICallError({ message: 'fixture-private-message', url: 'https://fixture.invalid/private', requestBodyValues: {} }), 'AI_APICallError'],
+  ] as const) {
+    let reads = 0
+    const repository = { connection: async () => {
+      if (reads++) throw error
+      return { id: 'fixture', state: 'connected' }
+    }, scope: () => ({}) } as unknown as SubscriptionService['repository']
+    const service = new SubscriptionService(repository, () => { throw new Error('paused') }, { ready: () => true, nativeIsolation: 'none' })
+    await service.usage('owner', 'fixture')
+    const warning = logs.pop()!
+    assert.equal(JSON.parse(warning).code, code)
+    assert.doesNotMatch(warning, /fixture[-_]private|Not A Code/)
   }
-  assert.equal(subscriptionGenerationError(new SubscriptionRefusal('stale_binding')).message, 'stale_binding')
-  assert.equal(subscriptionGenerationError(new WorkerRefusal('invalid_credential_bundle')).message, 'reconnect_required')
 })
 
-test('unknown failures and provider supplied code fields never reach the chat', () => {
+test('subscription stream startup exposes only fixed, typed refusals', async () => {
+  const check = async (error: unknown, message: string) => {
+    await assert.rejects(subscriptionStream(async () => { throw error }, { credential: 'subscription' }, async (stage, source) => {
+      assert.equal(stage, 'start')
+      assert.equal(source, error)
+    }), { message })
+  }
+  for (const code of ['subscription_rate_limited', 'provider_access_denied', 'provider_request_rejected', 'provider_temporarily_unavailable', 'provider_route_unavailable']) {
+    await check(new Error('SDK fixture-private-text', { cause: new WorkerRefusal(code) }), code)
+  }
+  await check(new SubscriptionRefusal('stale_binding'), 'stale_binding')
+  await check(new WorkerRefusal('invalid_credential_bundle'), 'reconnect_required')
   for (const error of [new Error('fixture-private-text'), { code: 'subscription_rate_limited' }, new WorkerRefusal('fixture_private_token'), new Error('fixture-private-text', { cause: { code: 'reconnect_required' } })]) {
-    assert.equal(subscriptionGenerationError(error).message, 'subscription_generation_failed')
+    await check(error, 'subscription_generation_failed')
   }
 })
 
@@ -48,8 +66,7 @@ test('the real AI SDK stream retains the fixed worker refusal without exposing u
     const worker = { forUse() { return this }, stream: () => new ReadableStream({ start(controller) { controller.error(source) } }) } as unknown as ReturnType<SubscriptionService['worker']>
     const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
     const model = await service.model(use)
-    assert.notEqual(model.specificationVersion, 'v2')
-    if (model.specificationVersion !== 'v4' && model.specificationVersion !== 'v3') throw new Error('expected current SDK model')
+    assert.equal(model.specificationVersion, 'v4')
     const response = await model.doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'fixture' }] }] })
     const errors: unknown[] = []
     for await (const part of response.stream) if (part.type === 'error') errors.push(part.error)
