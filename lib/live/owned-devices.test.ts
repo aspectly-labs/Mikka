@@ -3,14 +3,16 @@ import test, { after, before, beforeEach, mock } from 'node:test'
 import { drizzle } from 'drizzle-orm/pg-proxy'
 import { readDevicePresenceGrant } from '@mikka/protocol/device-presence'
 import { PRESENCE_GRANT_MS, PRESENCE_MAX_DEVICES } from '@mikka/protocol/live-presence'
+import { withActivitySession } from '../../tests/fixtures/activity-runtime.mjs'
 import { liveChannelId } from './scope'
 
 const now = 1_800_000_000_000, secret = 'local-device-presence-test'
 const scope = { ownerId: 'owner', workspaceId: '19df8afd-0f8c-4c6b-bc9c-20df0b046a72' }
 const device = '20000000-0000-4000-8000-000000000001'
 type Machine = { id: string; opened: Date | null; closed: Date | null }
-let machines: Machine[], activeHome: boolean, signedIn: boolean
-let read: typeof import('../../app/actions/agents').pollDevices
+let machines: Machine[], activeHome: boolean
+let pollDevices: typeof import('../../app/actions/agents').pollDevices
+const read = () => withActivitySession(scope.ownerId, pollDevices)
 let deviceReads = 0, membershipReads = 0
 const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
 
@@ -41,15 +43,14 @@ before(async () => {
     assert.deepEqual(values, ['owner'])
     return { rows: activeHome ? [scope] : [] }
   } }
-  mock.module('@/lib/session', { namedExports: { getSession: async () => signedIn ? { user: { id: 'owner' }, session: { id: 'test' } } : null } })
   mock.module('@/lib/db', { namedExports: { ...await import('@/lib/db'), db, pool: { query: () => assert.fail('no extra app query') } } })
   mock.module('@/lib/workspace-db', { namedExports: { ...await import('@/lib/workspace-db'), workspacePool } })
-  read = (await import('../../app/actions/agents')).pollDevices
+  pollDevices = (await import('../../app/actions/agents')).pollDevices
 })
 beforeEach(() => {
   machines = [{ id: device, opened: null, closed: null }]
   membershipReads = deviceReads = 0
-  activeHome = signedIn = true
+  activeHome = true
 })
 after(() => {
   mock.restoreAll()
@@ -82,8 +83,7 @@ test('revoked membership cannot authorize the next watch and a missing session p
   assert.equal(fallback.live.workspaceId, null)
   assert.equal(fallback.live.presence, null)
   assert.equal(fallback.devices[0].online, false)
-  signedIn = false
-  await assert.rejects(read(), { code: 'authRequired' })
+  await assert.rejects(pollDevices(), { code: 'authRequired' })
   assert.deepEqual([deviceReads, membershipReads], [2, 2])
 })
 
