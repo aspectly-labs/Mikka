@@ -44,7 +44,7 @@ test('unavailable Flash stops before a prompt; hosted fallback is not selected a
   const calls = []
   let role
   const result = await runGroupProductionAcceptance({ env, fetchImpl: async (url, init) => {
-    const path = new URL(url).pathname; calls.push([path, init.method])
+    const path = new URL(url).pathname; calls.push([path, init.method, init.body && JSON.parse(init.body).action])
     if (path.endsWith('/version')) return Response.json({ build: env.GROUP_ACCEPTANCE_REVISION })
     if (path.endsWith('/sign-in/email')) return Response.json({}, { headers: { 'set-cookie': 'synthetic=session; Path=/' } })
     if (path.endsWith('/get-session')) return Response.json({ user: { id: 'fixture-owner', email: env.MIKKA_TEST_ACCOUNT_EMAIL } })
@@ -53,13 +53,16 @@ test('unavailable Flash stops before a prompt; hosted fallback is not selected a
       if (init.method === 'PATCH') role = JSON.parse(init.body).publicRole
       return Response.json({ id: 'new-owned-bot', publicRole: role })
     }
-    if (path.endsWith('/model')) return Response.json({ groups: [{ kind: 'hosted', options: [{ id: 'hosted', modelId: '', provider: 'mikka' }] }] })
+    if (path === '/mikka/api/rpc') {
+      assert.equal(JSON.parse(init.body).action, 'execution-settings.getBotModelMenu')
+      return Response.json({ ok: true, version: 1, result: { groups: [{ kind: 'hosted', options: [{ id: 'hosted', modelId: '', provider: 'mikka' }] }] } })
+    }
     if (path.endsWith('/sign-out')) return Response.json({})
     assert.fail('no prompt or unrelated mutation is allowed after unavailable Flash')
   } })
   assert.equal(result.error, 'acceptance_flash_model_unavailable')
   assert.deepEqual(result.bots, [{ id: 'new-owned-bot', role: 'UI', modelId: null }])
-  assert.ok(!calls.some(([path, method]) => path.endsWith('/model') && method === 'PUT'))
+  assert.ok(!calls.some(([, , action]) => action === 'execution-settings.chooseBotModel'))
 })
 
 function pendingFixture({ recoverFirst = false, wrongCleanupOwner = false, unknownStop = false } = {}) {
@@ -95,8 +98,14 @@ function pendingFixture({ recoverFirst = false, wrongCleanupOwner = false, unkno
       if (init.method === 'PATCH') roles.set(id, body.publicRole)
       return Response.json({ id, publicRole: roles.get(id) })
     }
-    if (path.endsWith('/mobile/model')) return Response.json({ current: { modelId: 'deepseek-flash', available: true },
-      groups: [{ kind: 'apiKey', options: [{ id: 'apikey:synthetic:deepseek-flash', provider: 'deepseek', modelId: 'deepseek-flash' }] }] })
+    if (path === '/mikka/api/rpc') {
+      assert.equal(init.headers['x-mikka-rpc'], '1')
+      assert.ok(bots.some(bot => bot.id === body.args[0]))
+      if (body.action === 'execution-settings.chooseBotModel') assert.equal(body.args[1], 'apikey:synthetic:deepseek-flash')
+      else assert.equal(body.action, 'execution-settings.getBotModelMenu')
+      return Response.json({ ok: true, version: 1, result: { current: { modelId: 'deepseek-flash', available: true },
+        groups: [{ kind: 'apiKey', options: [{ id: 'apikey:synthetic:deepseek-flash', provider: 'deepseek', modelId: 'deepseek-flash' }] }] } })
+    }
     if (path === '/mikka/api/conversations') {
       if (init.method === 'GET') return Response.json({ conversations: group ? [group] : [] })
       group = { id: groupId, title: body.title, workspaceId, createdBy: ownerId, kind: 'group', createdAt: new Date().toISOString() }

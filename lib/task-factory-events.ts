@@ -41,20 +41,3 @@ export function taskFactoryEvents(factoryTaskId: string, transitions: readonly T
   }
   return result.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
 }
-
-const uuid = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
-const uuidPattern = new RegExp('^' + uuid + '$')
-const receiptPattern = new RegExp('^(?:' + uuid + '|pr:' + uuid + '|artifact:' + uuid + ':v[1-9][0-9]{0,9}:' + uuid + ')$')
-
-/** A link contains only the selected Task and immutable receipt. The existing
- * Factory/Artifact readers still authenticate the account after following it. */
-export function taskEvidenceHref(issueId: string, factoryTaskId: string, receiptId: string): string | null {
-  if (!uuidPattern.test(issueId) || !uuidPattern.test(factoryTaskId) || !receiptPattern.test(receiptId)) return null
-  return '/?' + new URLSearchParams({ issue: issueId, factoryTask: factoryTaskId, evidence: receiptId })
-}
-
-export function readTaskEvidenceTarget(params: URLSearchParams) {
-  const issueId = params.get('issue'), factoryTaskId = params.get('factoryTask'), receiptId = params.get('evidence')
-  if (!issueId || !factoryTaskId || !receiptId || !taskEvidenceHref(issueId, factoryTaskId, receiptId)) return null
-  return { issueId, factoryTaskId, receiptId }
-}

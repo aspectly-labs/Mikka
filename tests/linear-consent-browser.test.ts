@@ -10,7 +10,6 @@ test('Chromium follows desktop account confirmation to a separate Linear consent
     $context: Promise.resolve({ secret: 'isolated-browser-test-secret-1234567890' }),
     handler: async () => Response.json(session, { headers: { 'set-cookie': 'better-auth.session_token=native-session; Path=/; HttpOnly' } }),
   } } })
-  mock.module('@/lib/mobile-web-scope', { namedExports: { mobileWebWorkspace: async () => null, MobileWebScopeError: Error } })
   const { GET, POST } = await import('../app/api/mobile/open/route')
   const provider = createServer((_request, res) => res.end('Synthetic consent'))
   const site = createServer(async (req, res) => {

@@ -1,3 +1,4 @@
+import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // Real HTTP/model/daemon acceptance. The database is evidence only: every
 // dispatch, capability grant and envelope goes through authenticated APIs.
@@ -37,7 +38,7 @@ export async function verifyWorkerMailbox({ accounts, pool, progress = async () 
       await delay(250, undefined, { signal })
     }
   }
-  const bot = await json('/api/mobile/bots', { name: `Worker mail sender ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' })
+  const bot = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Worker mail sender ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' }], signal)
   const current = await json(`/api/bots/${bot.id}/definition`)
   const saved = await json(`/api/bots/${bot.id}/definition`, { action: 'save', expectedVersion: current.version, requestId: randomUUID(),
     definition: { ...current.definition, tools,
@@ -57,7 +58,7 @@ export async function verifyWorkerMailbox({ accounts, pool, progress = async () 
   }
   const senderTurn = async (text, expected) => {
     const since = new Date()
-    assertFlashTestModel((await json(`/api/mobile/model?bot=${bot.id}`)).current?.modelId)
+    assertFlashTestModel((await accountRpc(accounts.owner, 'execution-settings.getBotModelMenu', [bot.id], signal)).current?.modelId)
     await submitEveMessage({ request: (path, init) => accounts.owner.request(path, { ...init, signal }) }, bot.id, text, randomUUID(), { expectedOwnerId: accounts.owner.userId })
     return until(async () => {
       const results = await botEvidence(since)

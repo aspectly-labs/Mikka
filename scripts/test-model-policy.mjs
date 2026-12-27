@@ -10,12 +10,14 @@ export function assertFlashTestModel(model) {
 /** Check the actual outgoing selection/model, before upstream fetch is called. */
 export async function assertTestModelRequest(request) {
   const url = new URL(request.url)
-  const selection = request.method === 'PUT' && url.pathname.endsWith('/api/mobile/model')
+  const rpc = request.method === 'POST' && /\/api\/(?:desktop\/)?rpc$/.test(url.pathname)
   const generation = request.method === 'POST' && /\/(?:chat\/completions|responses|v1\/messages|language-model)$/.test(url.pathname)
-  if (!selection && !generation) return
+  if (!rpc && !generation) return
   const body = await request.clone().json()
-  if (selection) {
-    const match = typeof body.id === 'string' && /^apikey:[^:]+:(.+)$/.exec(body.id)
+  if (rpc) {
+    if (body.action !== 'execution-settings.chooseBotModel') return
+    const option = body.args?.[1]
+    const match = typeof option === 'string' && /^apikey:[^:]+:(.+)$/.exec(option)
     assertFlashTestModel(match ? match[1] : undefined)
     return
   }

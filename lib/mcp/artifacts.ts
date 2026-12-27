@@ -4,6 +4,7 @@ import type { AuthInfo } from '@modelcontextprotocol/server'
 import { db } from '@/lib/db'
 import { agentRuns, agents, oauthClients, type ArtifactKind } from '@/lib/db/schema'
 import { submitArtifact, type ArtifactSubmitter } from '@/lib/artifacts/store'
+import { artifactPath } from '@/lib/workspace-navigation'
 import { withBasePath } from '@/lib/base-path'
 import { runAgentName } from '@/lib/run-bot-name'
 import { maskForRun } from '@/lib/secrets/runtime'
@@ -42,5 +43,5 @@ export async function submit(submitter: ArtifactSubmitter, input: SubmitInput) {
   // 4e2 item 4: run artifacts (title + content) are masked with the run's secret set.
   const result = await submitArtifact(submitter, submitter.runId ? { ...input, ...await maskForRun(submitter.runId, { title: input.title, content: input.content }) } : input)
   if ('error' in result) return result
-  return { ...result, note: 'Handed over. The person sees it as a card in their chat. To change it, call submit_artifact again with this artifactId; that makes the next version.', path: withBasePath(`/api/artifacts/${result.artifactId}/versions/${result.version}/download`) }
+  return { ...result, note: 'Handed over. The person sees it as a card in their chat. To change it, call submit_artifact again with this artifactId; that makes the next version.', path: withBasePath(`${artifactPath(result.artifactId)}/versions/${result.version}/download`) }
 }

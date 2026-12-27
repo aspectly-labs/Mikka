@@ -424,33 +424,31 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       assert.equal((await read(replaced, member.id)).size, 0, 'the newest noncoding Run cannot use its predecessor PR')
     })
 
-    await t.test('mobile and citation summaries keep the current Task thread across newer side and deleted runs', async () => {
+    await t.test('Task review and citation summaries keep the current Task thread across newer side and deleted runs', async () => {
       const where = await workspace(), side = await fixture(where), deleted = await fixture(where)
       await publish(side, 341301); await publish(deleted, 341302)
       const sideRun = await extraRun(side, owner, 10), deletedRun = await extraRun(deleted, owner, 10)
       await pool.query(`UPDATE agent_runs SET "threadRelation"='side' WHERE id=$1`, [sideRun])
       await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [deletedRun])
 
-      const { mobileTask } = await import('../../mobile-tasks')
       const { citationSources } = await import('../../coordinator/store')
       const citations = await citationSources(member.id, [side, deleted].map(f => `[[issue:${f.taskId}]]`))
       const reviewed = await Promise.all([side, deleted].map(async f => {
-        const mobile = await mobileTask({ id: member.id }, f.taskId, where.id)
+        const summary = (await read(f, member.id)).get(f.taskId)
         const citation = citations[f.taskId]
         assert.ok(citation?.kind === 'issue')
-        return { mobile: mobile?.task.review?.pr?.number, citation: citation.review?.pr?.number }
+        return { summary: summary?.pr?.number, citation: citation.review?.pr?.number }
       }))
-      assert.deepEqual(reviewed, [{ mobile: 341301, citation: 341301 }, { mobile: 341302, citation: 341302 }])
+      assert.deepEqual(reviewed, [{ summary: 341301, citation: 341301 }, { summary: 341302, citation: 341302 }])
     })
 
-    await t.test('mobile and citation callers expose current PR metadata without an archived diff', async () => {
+    await t.test('Task review and citation callers expose current PR metadata without an archived diff', async () => {
       const f = await fixture()
       await publish(f, 34)
-      const { mobileTask } = await import('../../mobile-tasks')
       const { citationSources } = await import('../../coordinator/store')
-      const mobile = await mobileTask({ id: member.id }, f.taskId, f.where.id)
-      assert.equal(mobile?.task.review?.pr?.number, 34)
-      assert.equal(mobile?.task.review?.reviewRef, null)
+      const summary = (await read(f, member.id)).get(f.taskId)
+      assert.equal(summary?.pr?.number, 34)
+      assert.equal(summary?.reviewRef, null)
       const current = pulls.get(fullName + '#34')!
       current.state = 'CLOSED'
       const citations = await citationSources(member.id, [`[[issue:${f.taskId}]]`])
@@ -458,44 +456,27 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       assert.ok(source?.kind === 'issue')
       assert.equal(source.review?.pr?.state, 'closed')
       assert.equal(source.review?.nativeMergeTarget, null)
-      assert.doesNotMatch(JSON.stringify([mobile, citations]), /"repositoryKey"|"worktreePath"|"sourceAccess"/)
+      assert.doesNotMatch(JSON.stringify([summary, citations]), /"repositoryKey"|"worktreePath"|"sourceAccess"/)
     })
 
     await t.test('caller payloads recheck authority after GitHub without holding workspace locks', async t => {
       const { actAs } = await import('../../acting-user')
       const { enterprisePrincipal } = await import('../../enterprise/principal')
       const { auth } = await import('../../auth')
-      const { GET: detail } = await import('../../../app/api/mobile/tasks/[id]/route')
-      const { GET: list } = await import('../../../app/api/mobile/tasks/route')
-      const { TASK_PRESENTATION_PARAM, TASK_PRESENTATION_VERSION } = await import('../../mobile-task-refresh')
       const { getTaskPresentations } = await import('../../../app/actions/task-domain')
       const { citationSources } = await import('../../coordinator/store')
       const { ActionFailureError } = await import('../../action-error')
       const authContext = await auth.$context
       const session = await authContext.internalAdapter.createSession(member.id)
       assert.ok(session)
-      for (const name of ['detail', 'work detail', 'list', 'projected list', 'presentations', 'citations'] as const) {
+      for (const name of ['presentations', 'citations'] as const) {
         for (const providerFails of [false, true]) await t.test(name + (providerFails ? ' with unavailable GitHub' : ''), async () => {
           const f = await fixture(), title = 'Private caller payload ' + randomUUID()
           await pool.query('UPDATE issues SET title=$2 WHERE id=$1', [f.taskId, title])
           await publish(f, 3000 + summaryCalls.length)
           const reader = { id: member.id, [tokenWorkspace]: f.where.id,
             [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.id } }
-          const api = async (path: string, handler: (request: Request) => Promise<Response>) => {
-            const request = new Request('http://127.0.0.1:3199/mikka' + path, { headers: {
-              authorization: 'Bearer ' + session.token, 'x-mikka-workspace-id': f.where.id, 'x-mikka-locale': 'en',
-            } })
-            const scope = apiContext.createRequestScope(request)
-            try {
-              const response = await apiContext.runRequestScope(scope, () => handler(request))
-              return { status: response.status, body: await response.json() }
-            } finally { await scope.after.finish() }
-          }
           const invoke = async () => {
-            if (name === 'detail' || name === 'work detail') return api('/api/mobile/tasks/' + f.taskId + (name === 'work detail' ? '?work=1' : ''),
-              request => detail(request, { params: Promise.resolve({ id: f.taskId }) }))
-            if (name === 'list' || name === 'projected list') return api('/api/mobile/tasks' + (name === 'projected list'
-              ? `?${TASK_PRESENTATION_PARAM}=${TASK_PRESENTATION_VERSION}` : ''), request => list(request))
             if (name === 'presentations') return actAs(reader, () => getTaskPresentations({ workspaceId: f.where.id, issueIds: [f.taskId], includeReview: true }))
             return citationSources(reader, [`[[issue:${f.taskId}]] [[run:${f.runId}]]`])
           }
@@ -609,7 +590,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       const { citationSources } = await import('../../coordinator/store')
       const { resolveMessageReferencesBatch } = await import('../../message-references')
       const { getThreadName } = await import('../../../app/actions/agents')
-      const { mobileThreads } = await import('../../mobile-threads')
+      const { listThreads } = await import('../../../app/actions/task-runs')
       const { actAs } = await import('../../acting-user')
       const { enterprisePrincipal } = await import('../../enterprise/principal')
       const { auth } = await import('../../auth')
@@ -634,8 +615,8 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
         await apiContext.runRequestScope(scope, async () => {
           const name = await getThreadName(f.runId)
           assert.ok(name?.includes('Task summary fixture'))
-          const threads = await actAs(reader, () => mobileThreads(owner.id, 60, undefined, f.where.id))
-          assert.ok(threads.threads.some(thread => thread.id === f.runId))
+          const threads = await actAs(reader, () => listThreads())
+          assert.ok(threads.some(thread => thread.id === f.runId))
         })
       } finally { await scope.after.finish() }
       assert.equal(summaryCalls.length, start, 'these existing caller contracts never expose or fetch review metadata')
@@ -693,30 +674,19 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       for (const userId of [owner.id, member.id]) assert.deepEqual((await read(f, userId)).get(f.taskId)?.reviewRef, reference(snapshot))
     })
 
-    await t.test('private source hints keep an old Task-owner repository visible through shared mobile and citation reads', async () => {
+    await t.test('private source hints keep an old Task-owner repository visible through shared Task review and citation reads', async () => {
       const f = await fixture(), snapshot = await checkpoint(f); await stop(f)
       await pool.query('UPDATE agent_runs SET "createdAt"=now()-interval \'45 days\' WHERE id=$1', [f.runId])
-      const viewerRunId = await extraRun(f, member, 0)
+      await extraRun(f, member, 0)
       const plainTaskId = await task(f.where)
       await extraRun({ where: f.where, taskId: plainTaskId }, owner, 0)
       const hints = await sourceHints([f.taskId, plainTaskId], member.id)
       assert.equal(hints.get(f.taskId), true, 'the owner repository is older than the viewer list window')
       assert.equal(hints.get(plainTaskId), false, 'another Task repository cannot satisfy the correlated SELECT')
 
-      const { newestTaskRuns } = await import('../../task-block-runs')
-      const decorations = await newestTaskRuns(member.id, [f.taskId, plainTaskId], f.where.id)
-      const selected = decorations.find(row => row.issueId === f.taskId)
-      assert.equal(selected?.runId, viewerRunId, 'the existing list decoration still follows its own viewer window')
-      assert.equal(selected?.codingReview, true, 'the independent Task-owner hint does not follow the viewer Run')
-      assert.equal(decorations.find(row => row.issueId === plainTaskId)?.codingReview, false)
-
-      const { mobileTask } = await import('../../mobile-tasks')
-      const detail = await mobileTask({ id: member.id }, f.taskId, f.where.id)
-      assert.ok(detail)
-      assert.deepEqual(detail.task.review?.reviewRef, reference(snapshot))
-      assert.doesNotMatch(JSON.stringify(detail), /"codingReview"|"repositoryKey"|"worktreePath"/)
-
       const { citationSources } = await import('../../coordinator/store')
+      const summary = (await read(f, member.id)).get(f.taskId)
+      assert.deepEqual(summary?.reviewRef, reference(snapshot))
       const direct = await citationSources(member.id, [`[[issue:${f.taskId}]]`, `[[issue:${plainTaskId}]]`])
       const coding = direct[f.taskId], plain = direct[plainTaskId]
       assert.ok(coding?.kind === 'issue' && plain?.kind === 'issue')
