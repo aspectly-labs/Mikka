@@ -38,6 +38,11 @@ import { dirname, posix, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 
+// Read the source and its ratchet through the same system Git, even under pnpm's local bin PATH.
+const GIT_BIN = process.platform === 'win32'
+  ? 'C:\\Program Files\\Git\\cmd\\git.exe'
+  : ['/usr/bin/git', '/usr/local/bin/git', '/opt/homebrew/bin/git'].find(path => existsSync(path)) ?? '/usr/bin/git'
+
 export const BASELINE_PATH = 'scripts/anti-bloat-baseline.json'
 const RUNTIME_ROOTS = ['packages/daemon/src', 'packages/protocol/src', 'apps/desktop/src']
 export const SCAN_ROOTS = Object.freeze(['lib', 'app', ...RUNTIME_ROOTS])
@@ -127,7 +132,7 @@ export function productionSourceFiles(root = process.cwd()) {
   if (existingRoots.length === 0) return []
   try {
     const raw = execFileSync(
-      'git',
+      GIT_BIN,
       ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...existingRoots],
       { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] },
     )
@@ -754,13 +759,13 @@ function persistedScan(scan) {
 // out of the line-oriented batch protocol. Byte offsets preserve UTF-8 source.
 function readComparisonTree(root, ref, thresholds) {
   const options = { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }
-  const tree = execFileSync('git', ['ls-tree', '-r', '-z', ref, '--', ...SCAN_ROOTS], options)
+  const tree = execFileSync(GIT_BIN, ['ls-tree', '-r', '-z', ref, '--', ...SCAN_ROOTS], options)
   const files = tree.toString().split('\0').filter(Boolean).map(row => {
     const tab = row.indexOf('\t')
     return { file: row.slice(tab + 1), oid: row.slice(0, tab).split(' ')[2] }
   }).filter(({ file }) => isProductionSourcePath(file))
   const input = files.map(({ oid }) => `${oid}\n`).join('')
-  const blobs = execFileSync('git', ['cat-file', '--batch'], { ...options, input })
+  const blobs = execFileSync(GIT_BIN, ['cat-file', '--batch'], { ...options, input })
   let offset = 0
   // Shared lib/app totals can lag parallel merges. Count all five roots at
   // the same Git revision, but only parse runtime debt from source.
@@ -1192,7 +1197,7 @@ function resolveFallbackBase(root, env, git, hasCommit) {
 
 export function resolveRatchetBase(root = process.cwd(), env = process.env, explicitBase = '') {
   const git = (...args) =>
-    execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
+    execFileSync(GIT_BIN, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
   const hasCommit = ref => {
     try {
       git('rev-parse', '--verify', `${ref}^{commit}`)
@@ -1237,7 +1242,7 @@ export function resolveRatchetBase(root = process.cwd(), env = process.env, expl
   if (eventBase) {
     if (!hasCommit(eventBase)) {
       try {
-        execFileSync('git', ['fetch', '--no-tags', '--depth=1', 'origin', eventBase], { cwd: root, stdio: 'ignore' })
+        execFileSync(GIT_BIN, ['fetch', '--no-tags', '--depth=1', 'origin', eventBase], { cwd: root, stdio: 'ignore' })
       } catch {
         // boundary-fallback: offline or disconnected remote handled by fail-closed check below
       }
@@ -1407,14 +1412,14 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
   let previous = baseline
   const compareRef = base || 'HEAD'
   try {
-    const existsInRef = execFileSync('git', ['ls-tree', '--name-only', compareRef, '--', BASELINE_PATH], {
+    const existsInRef = execFileSync(GIT_BIN, ['ls-tree', '--name-only', compareRef, '--', BASELINE_PATH], {
       cwd: root,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     }).trim()
     if (existsInRef) {
       previous = JSON.parse(
-        execFileSync('git', ['show', `${compareRef}:${BASELINE_PATH}`], {
+        execFileSync(GIT_BIN, ['show', `${compareRef}:${BASELINE_PATH}`], {
           cwd: root,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'ignore'],

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Offline official-auth protocol fixture. Contains only synthetic tokens.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+import { delimiter, join } from "node:path"
 import { createInterface } from "node:readline"
 import { execFileSync, spawn } from "node:child_process"
 import { createHash } from 'node:crypto'
@@ -66,8 +66,10 @@ lines.on("line", async (line) => {
     send({ id, result: { turn: { id: turnId } } })
     if (prompt === 'HANG') return
     if (prompt === 'PROBE_MACHINE') {
+      const [binaryDir] = process.env.PATH.split(delimiter)
+      if (!binaryDir || realpathSync(binaryDir) !== import.meta.dirname) throw new Error('missing Codex companion directory')
       writeFileSync(join(process.env.CODEX_HOME, 'fixture-machine.json'), JSON.stringify({ home: process.env.HOME, cwd: process.cwd(),
-        companion: execFileSync('codex-code-mode-host', [], { encoding: 'utf8' }),
+        companion: execFileSync(join(import.meta.dirname, 'codex-code-mode-host'), [], { encoding: 'utf8' }),
         value: process.env.FIXTURE_MACHINE_VALUE, git: execFileSync('git', ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim() }))
       execFileSync('git', ['config', 'mikka.machineProbe', 'actual-directory'])
     }
