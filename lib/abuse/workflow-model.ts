@@ -1,4 +1,5 @@
 import type { LanguageModel } from 'ai'
+import type { ModelRoutingEffort } from '../model-routing'
 import { WORKFLOW_SERIALIZE, WORKFLOW_DESERIALIZE } from '@workflow/serde'
 import { isUsageTurnRef, type UsageTurnRef } from '../usage-turn-ref'
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
@@ -14,6 +15,7 @@ export class HostedWorkflowModel implements Model {
     /** The Bot chat turn this model serves (lib/usage-turn-ref.ts), recorded on each call's receipt. */
     readonly turnRef: UsageTurnRef | null = null,
     readonly pro = false,
+    readonly effort?: ModelRoutingEffort,
   ) {}
   static [WORKFLOW_SERIALIZE](value: HostedWorkflowModel) {
     return {
@@ -21,7 +23,7 @@ export class HostedWorkflowModel implements Model {
       botId: value.botId,
       modelId: value.modelId,
       turnRef: value.turnRef,
-      ...(value.pro ? { pro: true } : {}),
+      ...(value.pro ? { pro: true } : value.effort ? { effort: value.effort } : {}),
     }
   }
   static [WORKFLOW_DESERIALIZE](value: {
@@ -29,9 +31,10 @@ export class HostedWorkflowModel implements Model {
     botId: string | null
     modelId: string
     pro?: boolean
+    effort?: ModelRoutingEffort
     turnRef?: string | null
   }) {
-    return new HostedWorkflowModel(value.ownerId, value.botId, value.modelId, isUsageTurnRef(value.turnRef) ? value.turnRef : null, value.pro === true)
+    return new HostedWorkflowModel(value.ownerId, value.botId, value.modelId, isUsageTurnRef(value.turnRef) ? value.turnRef : null, value.pro === true, value.effort)
   }
   async doGenerate(options: Parameters<Model['doGenerate']>[0]) {
     'use step'
@@ -49,7 +52,7 @@ export class HostedWorkflowModel implements Model {
         this.modelId,
         undefined,
         this.ownerId,
-        { operation: this.botId ? 'bot' : 'coordinator' }, this.pro,
+        { operation: this.botId ? 'bot' : 'coordinator' }, this.pro, this.effort,
       )
     ).doGenerate(options), { runId: identity.workflowRunId, appVersion: APP_BUILD, credential: 'api_key', requestBodyValues: { prompt: options.prompt, tools: options.tools, providerOptions: options.providerOptions, headers: options.headers } }))
   }
@@ -68,7 +71,7 @@ export class HostedWorkflowModel implements Model {
     const identity = await stepIdentity()
     const workspaceId = await executionWorkspace(this.ownerId, this.botId)
     const result = await hostedBillingScope.run({ workspaceId, ownerId: this.ownerId, actorId: this.ownerId, ...(this.turnRef ? { turnRef: this.turnRef } : {}) }, () => workflowFailureStream(async () => {
-      const model = await hostedModel(workspaceId, this.modelId, undefined, this.ownerId, { operation: this.botId ? 'bot' : 'coordinator' }, this.pro)
+      const model = await hostedModel(workspaceId, this.modelId, undefined, this.ownerId, { operation: this.botId ? 'bot' : 'coordinator' }, this.pro, this.effort)
       requestedAt = Date.now()
       return model.doStream({ ...options, prompt: withCacheBreakpoints(options.prompt, 'anthropic') })
     }, { runId: identity.workflowRunId, appVersion: APP_BUILD, credential: 'api_key', requestBodyValues: { prompt: options.prompt, tools: options.tools, providerOptions: options.providerOptions, headers: options.headers } }))

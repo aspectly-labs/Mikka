@@ -48,7 +48,7 @@ export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime:
   cancelled(signal)
   if (runtime.harness !== 'ai_sdk' || !runtime.model) throw refuse()
   if (runtime.modelSelection === undefined) {
-    return runtime.pro ? resolveDefaultHostedModel(scope, runtime.model, true) : resolveDefaultHostedModel(scope, runtime.model)
+    return resolveDefaultHostedModel(scope, runtime.model, runtime.pro, runtime.effort)
   }
   if (runtime.modelSelection.type === 'api_key') {
     const frozen = hostedApiKeySnapshotSchema.parse(runtime.modelSelection)

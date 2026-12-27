@@ -50,10 +50,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
-    const hostedModel = withModelOptions(new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro), {
-      effort: runtime.pro ? undefined : runtime.effort,
-      serviceTier: runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast' ? runtime.serviceTier : undefined,
-    })
+    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, runtime.pro, runtime.effort)
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel

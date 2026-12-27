@@ -145,6 +145,18 @@ test('each actual reservation reaches its own LiteLLM call with the trusted nati
   assert.deepEqual(settlements.map(row => row.cost), [2000, 2000])
 })
 
+test('only the frozen effort reaches hosted generation and streaming', async () => {
+  const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice', {}, false, 'max')
+  const request = { prompt: [], providerOptions: { openai: { reasoningEffort: 'low' }, gateway: { models: ['another'] } } }
+  await wrapped.doGenerate(request)
+  const streamed = await wrapped.doStream(request)
+  await streamed.stream.pipeTo(new WritableStream())
+  assert.equal(modelOptions.length, 2)
+  for (const options of modelOptions) assert.deepEqual((options as { providerOptions: unknown }).providerOptions, {
+    openai: { reasoningEffort: 'max' }, openaiCompatible: { reasoningEffort: 'max' }, anthropic: { effort: 'max' },
+  })
+})
+
 test('verification and zero balance prevent provider I/O, including another tool step', async () => {
   verified = false
   await assert.rejects(

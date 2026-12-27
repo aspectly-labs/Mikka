@@ -6,6 +6,8 @@ import { modelAdmission } from '@/lib/model-admission/runtime'
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { createLiteLLMModel, liteLLMBaseUrl, liteLLMCost, liteLLMGenerationId } from '@/lib/model-gateway/litellm-client'
 import { managedSearchRoute, nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
+import { withModelOptions } from '../model-effort'
+import type { ModelRoutingEffort } from '../model-routing'
 import { hostedBillingScope } from './context'
 import { checkAbuseAlerts } from './alerts'
 import { canUseMikkaPaid, hostedUsage as defaultHostedUsage } from './runtime'
@@ -132,6 +134,7 @@ export async function hostedModel(
   ownerId?: string,
   metadataOrBilling: AiMetadata | HostedModelBilling = {},
   pro = false,
+  effort?: ModelRoutingEffort,
 ): Promise<Model> {
   const billingAdapter = 'usage' in metadataOrBilling ? metadataOrBilling as HostedModelBilling : undefined
   const metadata: AiMetadata = billingAdapter ? {} : metadataOrBilling as AiMetadata
@@ -179,7 +182,7 @@ export async function hostedModel(
       }
       if (prepared.abortSignal.aborted) throw new DOMException('Model request cancelled', 'AbortError')
       requestStarted = true
-      return await send(selected, prepared)
+      return await send(withModelOptions(selected, { effort: pro ? undefined : effort }), prepared)
     } catch (error) {
       await hostedUsage.settle(id, requestStarted ? null : 0, 0, 0, requestStarted ? gatewayErrorGenerationId(error) : undefined)
       throw error
