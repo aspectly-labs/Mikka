@@ -115,13 +115,13 @@ test("registration does not widen a frozen grant or enable default-off recovery"
     };
     assert.deepEqual(
       Object.keys(
-        registry.coordinatorTools("owner", COORDINATOR_BOT, undefined, { coordinator: true,  execution }),
+        registry.coordinatorTools("owner", COORDINATOR_BOT, undefined, { execution }),
       ),
       ["get_issue"],
     );
     process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = "0";
     assert.equal(
-      registry.createCoordinatorRegistry("owner", COORDINATOR_BOT, undefined, { coordinator: true }).recover_factory_check,
+      registry.coordinatorTools("owner", COORDINATOR_BOT).recover_factory_check,
       undefined,
     );
   } finally {

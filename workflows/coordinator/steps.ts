@@ -1010,56 +1010,54 @@ export async function intakeFactoryRequest(userId: string, input: import('@/lib/
     })
   })
 }
-export async function listFactoryRequestsScoped(userId:string,scope?:NativeToolScope,botId:string|null=null) {
+export async function listFactoryRequestsScoped(userId:string,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> (await import('@/lib/factory/server')).factoryRequestSource(userId,botId))
 }
-export async function readFactoryTask(userId:string,taskId:string,scope?:NativeToolScope,botId:string|null=null) {
+export async function readFactoryTask(userId:string,taskId:string,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> (await import('@/lib/factory/public-task')).readFactoryTaskView(pool, (await import('@/lib/factory/server')).factoryForBot(botId), userId, taskId))
 }
-export async function resolveFactoryTaskScoped(userId:string,input: import('@/lib/factory/intake').ResolveInput,scope?:NativeToolScope,botId:string|null=null) {
+export async function resolveFactoryTaskScoped(userId:string,input: import('@/lib/factory/intake').ResolveInput,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> publicFactoryReceipt(await (await import('@/lib/factory/server')).factoryForBot(botId).apply(userId,input.binding,input.eventId,input.change)))
 }
 
-export async function stopFactoryTaskScoped(userId:string,input:import('@/lib/factory/intake').StopInput,scope?:NativeToolScope,botId:string|null=null) {
+export async function stopFactoryTaskScoped(userId:string,input:import('@/lib/factory/intake').StopInput,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> publicFactoryReceipt(await (await import('@/lib/factory/server')).factoryForBot(botId).apply(userId,input.binding,input.eventId,{action:input.action,reason:input.reason})))
 }
 
-export async function dispatchFactoryTask(userId:string,input:import('@/lib/factory/dispatch').FactoryDispatchInput,scope?:NativeToolScope,botId:string|null=null) {
+export async function dispatchFactoryTask(userId:string,input:import('@/lib/factory/dispatch').FactoryDispatchInput,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> publicFactoryReceipt(await (await import('@/lib/factory/runtime')).factoryRuntimeForBot(botId).dispatch(userId,input)))
 }
-export async function recoverFactoryCheck(userId:string,input:import('@/lib/factory/check-recovery').FactoryCheckRecoveryInput,sdkToolCallId:string,scope?:NativeToolScope,botId:string|null=null) {
+export async function recoverFactoryCheck(userId:string,input:import('@/lib/factory/check-recovery').FactoryCheckRecoveryInput,sdkToolCallId:string,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   if (!issueMutationsEnabled()) return {error:'issue_mutations_unavailable'}
   return asToolResult(async()=> publicFactoryReceipt(await (await import('@/lib/factory/runtime')).factoryRuntimeForBot(botId).recoverCheck(userId,input,sdkToolCallId)))
 }
-export async function listFactoryQuestionsScoped(userId:string,taskId:string,scope?:NativeToolScope,botId:string|null=null) {
+export async function listFactoryQuestionsScoped(userId:string,taskId:string,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> (await import('@/lib/factory/runtime')).factoryRuntimeForBot(botId).questions.list(userId,taskId))
 }
-export async function answerFactoryContextScoped(userId:string,input:import('@/lib/factory/questions/contract').ContextQuestionAnswer,scope?:NativeToolScope,botId:string|null=null) {
+export async function answerFactoryContextScoped(userId:string,input:import('@/lib/factory/questions/contract').ContextQuestionAnswer,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> (await import('@/lib/factory/runtime')).factoryRuntimeForBot(botId).questions.answer({source:'orchestrator',userId},input))
 }
-export async function escalateFactoryQuestionScoped(userId:string,input:import('zod').z.infer<typeof import('@/lib/factory/questions/contract').questionEscalationSchema>,scope?:NativeToolScope,botId:string|null=null) {
+export async function escalateFactoryQuestionScoped(userId:string,input:import('zod').z.infer<typeof import('@/lib/factory/questions/contract').questionEscalationSchema>,scope: NativeToolScope | undefined, botId: string) {
   'use step'
   await assertNativeToolScope(userId,scope)
   return asToolResult(async()=> (await import('@/lib/factory/runtime')).factoryRuntimeForBot(botId).questions.escalate(userId,input))
 }
-export { listFactoryRequests, resolveFactoryTask, stopFactoryTask, listFactoryQuestions, answerFactoryContext, escalateFactoryQuestion, dispatchRun as dispatchFactoryRunStep, selectBaselineSkill, selectActiveSkill, registerSkillCandidate, skillEvaluation, dispatchBaselineRehearsal, recordRunFeedback, proposeSkillImprovement, readRunImprovements, handoffSkillImprovement, getSkillImprovementFactory, createIssueFromRequestStep, routeFactoryTask, getFactoryTask, getFactoryQuestion, answerFactoryQuestionFromUser } from './factory-steps'
-
 
 /** Scheduling is bound to a host-identified user message and its current chat. */
 export async function scheduleCommand(userId:string,botId:string|null,sourceEventId:string|undefined,input:import('@/lib/schedules/contract').Command,scope?:NativeToolScope){

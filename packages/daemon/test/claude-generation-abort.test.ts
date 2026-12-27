@@ -5,13 +5,12 @@ import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
 import { ClaudeAdapter } from '../src/adapters/claude'
 import { ClaudeGenerationMetrics } from '../src/adapters/generation-metrics'
-import { NoSandbox } from '../src/agents/sandbox'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
 import { daemonTracer } from '../src/tracing'
 import type { AiSink } from '../src/tracing-ai'
-import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
+import { cleanupTempDirs, subscriptionClaim, makeRepo, tempDir } from './helpers'
 
 afterEach(async () => { await daemonTracer.shutdown(); vi.restoreAllMocks(); cleanupTempDirs() })
 
@@ -27,11 +26,8 @@ it.each(['normal', 'aborted', 'duplicate_abort', 'abort_then_crash'] as const)(
     const home = tempDir('claude-generation-home-'), stateDir = tempDir('claude-generation-state-')
     const runId = `generation_${scenario}`, binary = resolve(import.meta.dirname, 'fakes/fake-claude-generation-abort.mjs')
     chmodSync(binary, 0o755)
-    const adapter = new ClaudeAdapter({ sandbox: new NoSandbox(), stateDir, binary, configDir: join(home, '.claude'),
-      subscriptionAuth: { accountId: 'fixture-account', token: async () => ({ accountId: 'fixture-account', accessToken: 'fixture-access',
-        expiresAt: new Date(Date.now() + 60_000).toISOString() }) },
-    })
-    const session = await adapter.start({ runId, cwd: await makeRepo(), prompt: scenario, model: 'claude-haiku-5-5',
+    const adapter = new ClaudeAdapter({ stateDir, binary })
+    const session = await adapter.start({ runId, ...subscriptionClaim('anthropic'), cwd: await makeRepo(), prompt: scenario, model: 'claude-haiku-5-5',
       toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
       traceContext: { traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', runId },
       env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log: createLogger({ level: 'silent' }),

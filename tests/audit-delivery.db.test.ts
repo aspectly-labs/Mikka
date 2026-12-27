@@ -91,8 +91,8 @@ test('workspace mutations retain and idempotently deliver audit intent across tw
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ set() {}, delete() {} }) } })
   mock.module('@/lib/intl/i18n-server', { namedExports: { getTranslations: async () => translate, getLocale: async () => 'en' } })
   await prepareWorkspace(workspace)
-  const [{ deliverWorkspaceAudits, enqueueWorkspaceAudit }, actions, general, members, { workspaceDb, workspacePool }, { pool }] = await Promise.all([
-    import('../lib/audit/delivery'), import('../app/actions/workspace'), import('../lib/workspace-admin/general'), import('../lib/workspace-admin/members'), import('../lib/workspace-db'), import('../lib/db'),
+  const [{ deliverWorkspaceAudits, enqueueWorkspaceAudit }, actions, general, { workspaceDb, workspacePool }, { pool }] = await Promise.all([
+    import('../lib/audit/delivery'), import('../app/actions/workspace'), import('../lib/workspace-admin/general'), import('../lib/workspace-db'), import('../lib/db'),
   ])
   t.after(async () => {
     await provider.shutdown(); await logs.shutdown()
@@ -262,7 +262,7 @@ test('workspace mutations retain and idempotently deliver audit intent across tw
       assert.deepEqual((await pending(ws.id)).map(row => row.payload.action), ['member.invited'])
     } finally { await workspace.query(`DROP TRIGGER ${name} ON workspace_audit_outbox`); await workspace.query(`DROP FUNCTION ${name}()`) }
   })
-  await t.test('invitation, promotion, ownership and removal snapshots are atomic and exclude invitation bearer material', async () => {
+  await t.test('invitation, promotion, ownership and suspension snapshots are atomic and exclude invitation bearer material', async () => {
     const ws = await seed()
     const invitation = await actions.createWorkspaceInvitation({ workspaceId: ws.id, emails: ['invited@example.invalid'], role: 'member' })
     assert.equal(invitation.ok, true)
@@ -270,9 +270,11 @@ test('workspace mutations retain and idempotently deliver audit intent across tw
     const token = invitation.data[0].path.split('/').at(-1)!
     assert.equal(JSON.stringify((await pending(ws.id)).map(row => row.payload)).includes(token), false)
     await general.transferWorkspaceOwnership(actor.id, ws.id, ws.peer)
-    await members.removeMember(actor.id, ws.id, ws.peer)
-    const actionsRecorded = (await pending(ws.id)).map(row => row.payload.action).sort()
-    assert.deepEqual(actionsRecorded, ['member.invited', 'member.removed', 'member.role_changed', 'workspace.ownership_transferred'].sort())
+    const result = await actions.updateWorkspaceMember({ workspaceId: ws.id, userId: ws.peer, role: 'admin', status: 'suspended' })
+    assert.equal(result.ok, true)
+    const snapshots = (await pending(ws.id)).map(row => row.payload)
+    assert.deepEqual(snapshots.map(event => event.action).sort(), ['member.invited', 'member.suspended', 'member.role_changed', 'workspace.ownership_transferred'].sort())
+    assert.partialDeepStrictEqual(snapshots.find(event => event.action === 'member.suspended'), { actorId: actor.id, targetId: ws.peer, targetLabel: 'Audit Peer' })
     await workspace.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1', [ws.id]); await workspace.query('DELETE FROM mikka_workspaces WHERE id=$1', [ws.id])
     assert.equal((await restart()).failed, 0)
     assert.equal((await main.query('SELECT count(*)::int n FROM workspace_audit_events WHERE "workspaceId"=$1', [ws.id])).rows[0].n, 4, 'subject removal cannot cascade away undelivered audit intent')

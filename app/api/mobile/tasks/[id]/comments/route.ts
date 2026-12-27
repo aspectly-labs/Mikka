@@ -12,23 +12,21 @@ import { defineRoute } from '@/lib/primitives/define-route'
  * the task, as the web's discussion writes it. Answers 201 with the task as GET
  * /api/mobile/tasks/:id does, plus `comment`, the new row of its `timeline`.
  */
-export const POST = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }>(
+export const POST = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }, unknown, z.infer<typeof mobileTaskCommentInput>>(
   {
     route: '/api/mobile/tasks/[id]/comments',
     auth: 'mobile-or-session',
     origin: 'native-mobile-allowed',
-    workspace: 'pat-scoped', write: true,
+    workspace: 'pat-scoped', write: true, bodySchema: mobileTaskCommentInput,
     onWorkspaceError: () => json({ error: 'issueNotFound' }, 404),
   },
-  async ({ request, user, params }) => {
+  async ({ request, body, user, params }) => {
     const id = z.uuid().safeParse(params.id)
     if (!id.success) return json({ error: 'issueNotFound' }, 404)
-    const input = mobileTaskCommentInput.safeParse(await request.json().catch(() => null))
-    if (!input.success) return json({ error: 'validationGeneric' }, 400)
     try {
       const selectedWorkspaceId = workspaceSelection(request.headers).present
         ? (await loadWorkspaceContext(undefined, user)).workspace.id : undefined
-      const result = await postMobileTaskComment(user, id.data, input.data, selectedWorkspaceId)
+      const result = await postMobileTaskComment(user, id.data, body, selectedWorkspaceId)
       if ('detail' in result) return json({ ...result.detail, comment: result.comment }, 201)
       const { status, error } = mobileTaskWriteError(result.error)
       return json({ error }, status)

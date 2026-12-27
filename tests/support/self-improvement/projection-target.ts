@@ -1,4 +1,4 @@
-import { disposableDatabase } from '../../../tests/helpers/e2e-target.mjs'
+import { disposableDatabase } from '../../helpers/e2e-target.mjs'
 /** Test-only URL, never application/production fallback. Existing retained local
  * resources are not reclaimed; hosted CI uses its freshly provisioned service. */
 export function projectionTestTarget(env:NodeJS.ProcessEnv):URL {

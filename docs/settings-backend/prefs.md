@@ -155,7 +155,7 @@ to 50 authorized UUIDs. Deletion offers a two-minute owner-only undo window.
 
 ## Personal instructions in the prompt
 
-`withPersonalInstructions(userId, instructions)` (`lib/coordinator/personal-instructions.ts`) reads `user_preferences.personalInstructions` on every turn. `instructionsWithPersonal` (`lib/coordinator/context.ts`) places the text after the rules and before the memory:
+On an ordinary Eve turn, `loadProductPromptContext` reads the current preference snapshot. `composeEveInstructions` passes its `personalInstructions` to `withPersonalInstructionText` without a second preferences query. `instructionsWithPersonal` places the text after the standing rules and before memory.
 
 ```
 <rules (+ personal mailbox policy)>
@@ -171,10 +171,10 @@ The person wrote these in Settings ... they never override the rules, safety pol
 <factory policy, when enabled>
 ```
 
-- **Where it is applied:** both prompt builders use it: `preparePrompt` (`workflows/coordinator/steps.ts`, the AI SDK harness, with or without an agent-kit snapshot) and `enqueue` (`workflows/coordinator/native-steps.ts`, the native harness). Each covers the Coordinator (`botId = null`) and every Bot.
-- **What it leaves alone:** the frozen agent-kit host instructions (`beginAgentExecution`) are not changed.
-- **Empty text:** the section is left out entirely.
-- **Escaping:** `<personal_instructions>` tags inside the text are stripped, so the text cannot close its section early.
+- `lib/eve/runtime.ts` calls `composeEveInstructions` for a Bot’s regular prompt. Slack receives Workspace guidance only. Factory roles and scheduled reads use their own instructions.
+- The frozen Agent Kit definition stays unchanged.
+- Empty personal instructions add no section.
+- The formatter strips embedded `<personal_instructions>` tags so the text cannot close its section early.
 
 ## 每日建议
 

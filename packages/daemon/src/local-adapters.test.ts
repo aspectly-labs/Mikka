@@ -8,7 +8,7 @@ import { NoSandbox } from './agents/sandbox'
 import { ToolApprovalGate } from './agents/tool-approval'
 import { buildChildEnv } from './env'
 import { createLogger } from './log'
-import { createLocalSubscriptionRunner } from './subscription-local-runner'
+import { createLocalAdapters } from './local-adapters'
 
 afterEach(cleanupTempDirs)
 
@@ -18,9 +18,9 @@ const runId = 'local-subscription'
 
 async function fixture() {
   const stateDir = join(tempDir(), 'adapters')
-  const runner = createLocalSubscriptionRunner({
-    stateDir, claude: { sandbox: new NoSandbox(), stateDir, binary: resolve(import.meta.dirname, '../test/fakes/fake-claude-subscription.mjs') },
-    codex: { sandbox: new NoSandbox(), stateDir },
+  const host = createLocalAdapters({
+    stateDir, store: { root: join(stateDir, 'harness') }, sandbox: new NoSandbox(),
+    binaries: { claude_code: resolve(import.meta.dirname, '../test/fakes/fake-claude-subscription.mjs') },
   })
   const assignment = {
     runId, deviceId: 'device-1', harness: 'claude_code', model: 'claude-test',
@@ -32,7 +32,7 @@ async function fixture() {
     runId, cwd: await makeRepo(), prompt: 'hello', model: 'claude-test', env: buildChildEnv(),
     log: createLogger({ level: 'silent' }), toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
   }
-  return { runner, assignment, options, stateDir }
+  return { host, assignment, options, stateDir }
 }
 
 it('routes a local subscription through the trusted gateway credential only', async () => {
@@ -40,7 +40,7 @@ it('routes a local subscription through the trusted gateway credential only', as
   const previous = process.env.FIXTURE_MACHINE_AUTH
   process.env.FIXTURE_MACHINE_AUTH = '1'
   try {
-    const session = await f.runner.start(f.assignment, f.options)
+    const session = await f.host.startSubscription(f.assignment, f.options)
     const events = []
     for await (const event of session.events()) events.push(event)
     expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded' })
@@ -53,12 +53,34 @@ it('routes a local subscription through the trusted gateway credential only', as
   }
 })
 
-it.each(['missing-context', 'wrong-model', 'direct-key'] as const)('fails closed for %s without starting an official CLI', async reason => {
+it.each(['missing-adapter', 'missing-context', 'wrong-model', 'direct-key'] as const)('fails closed for %s without starting an official CLI', async reason => {
   const f = await fixture()
+  if (reason === 'missing-adapter') f.host.adapters.clear()
   if (reason === 'missing-context') delete f.assignment.subscriptionContext
   if (reason === 'wrong-model') f.assignment.subscriptionContext!.modelId = 'other'
   if (reason === 'direct-key') f.assignment.modelCredential!.key = 'not-a-run-gateway-token'
-  await expect(f.runner.start(f.assignment, f.options)).rejects.toMatchObject({
+  await expect(f.host.startSubscription(f.assignment, f.options)).rejects.toMatchObject({
     code: 'subscription_local_runtime_unavailable', detail: reason === 'wrong-model' ? 'model_mismatch' : 'assignment_invalid',
+  })
+})
+
+it.each([
+  'E2B_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN',
+  'AWS_ACCESS_KEY_ID', 'DATABASE_URL', 'NODE_OPTIONS', 'CODEX_HOME',
+])('refuses inherited %s before starting a subscription CLI', async name => {
+  const { host, assignment, options } = await fixture()
+  const env = { ...options.env, [name]: 'placeholder' }
+  await expect(host.startSubscription(assignment, { ...options, env })).rejects.toMatchObject({
+    code: 'subscription_local_runtime_unavailable', detail: 'env_not_clean',
+  })
+})
+
+it('refuses to continue another account’s session without a matching journal entry', async () => {
+  const { host, assignment, options } = await fixture()
+  const continueSession = { sessionId: 'other-session', runId: 'other-run', message: 'continue' }
+  await expect(host.startSubscription({
+    ...assignment, issueId: null, continuesRunId: continueSession.runId, resumeSessionId: continueSession.sessionId,
+  }, { ...options, continueSession })).rejects.toMatchObject({
+    code: 'subscription_local_runtime_unavailable', detail: 'assignment_invalid',
   })
 })
