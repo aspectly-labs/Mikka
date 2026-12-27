@@ -39,7 +39,9 @@ export async function modelForSession(ctx: DynamicModelContext) {
   const scope = scopeFromAuth(ctx.session.auth.current)
   const runtime = turnModel.get()
   if (!runtime || runtime.harness !== 'ai_sdk' || !runtime.model) throw new Error('subscription_model_unavailable')
-  if (runtime.pro) throw new Error('model_pro_unavailable')
+  if (runtime.modelSelection !== undefined && runtime.modelSelection?.modelId !== runtime.model) throw new Error('subscription_model_unavailable')
+  if (runtime.pro && (runtime.effort || (runtime.serviceTier && runtime.serviceTier !== 'standard') || runtime.modelSelection?.type === 'subscription'))
+    throw new Error('model_pro_unavailable')
   if (turnRequest.get().goal && ctx.turn) {
     const { assertEveGoalCanExecute } = await import('./goal-store')
     await assertEveGoalCanExecute(scope, { sessionId: ctx.session.id, turnId: ctx.turn.id })
@@ -49,7 +51,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
-    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, tier === 'fast' || tier === 'ultrafast' ? tier : undefined, runtime.effort)
+    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, tier === 'fast' || tier === 'ultrafast' ? tier : undefined, runtime.effort, runtime.pro)
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel
@@ -57,7 +59,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
   const [{ SubscriptionWorkflowModel }, { streamingModel }, { withModelOptions }, { modelRequestPolicy }] = await Promise.all([
     import('../subscription-workflow-model'), import('./streaming-model'), import('../model-effort'), import('../subscription-service-tier'),
   ])
-  const requestPolicy = modelRequestPolicy(runtime.modelSelection, tier, runtime.cyberAccessProgram)
+  const requestPolicy = modelRequestPolicy(runtime.modelSelection, tier, runtime.cyberAccessProgram, runtime.pro)
   const model = withModelOptions(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), { effort: runtime.effort })
   return runtime.nativeWebSearchBackend
     ? Object.assign(model, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })

@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { WorkspaceError } from './workspace-error'
 import { reconcileSubscriptionModels, type ModelSettings } from './enabled-models-policy'
 import { modelDisplayName } from './model-display-name'
-import { catalogIdFor } from './model-catalog'
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 
 /** `manageWorkspaceKeys`: an admin of a team workspace, who also lists and changes the workspace's own keys (decision 2026-11-27-1740). */
@@ -12,26 +11,21 @@ type Scope = { ownerId: string; workspaceId: string; manageWorkspaceKeys?: boole
 type ModelSourceKind = 'subscription' | 'api_key' | 'hosted'
 export interface EnabledModelsSource {
   id: string; kind: ModelSourceKind
-  /** A connection can list models outside the Gateway catalogue. */
+  /** Each source reports its own models. */
   models: { id: string; family: string | null; enabled: boolean; fresh: boolean; known: boolean }[]
   enabledCount: number; total: number; freshCount: number; autoEnable?: boolean
   refreshedAt: string | null; refreshError: 'invalid' | 'unavailable' | null
 }
 type SourceRow = { id: string; kind: ModelSourceKind; ids: string[]; settings: ModelSettings | null; refreshedAt: string | null; refreshError: EnabledModelsSource['refreshError'] }
-async function settingsCatalogue() {
-  const { modelCatalog } = await import('./model-catalog-server')
+async function hostedModelIds() {
   const { creditsModels } = await import('./credits-models')
-  const models = await modelCatalog()
-  const hosted = await creditsModels(models)
-  return { hostedIds: hosted.map(model => model.id), known: new Set(models.map(model => model.id)) }
+  return (await creditsModels()).map(model => model.id)
 }
-const project = (row: SourceRow, known: ReadonlySet<string>): EnabledModelsSource => {
-  const models = row.ids.map(id => {
-    const entry = catalogIdFor(id)
-    return { id, family: modelDisplayName(id).family,
-      enabled: row.settings?.models[id]?.enabled ?? true, fresh: row.settings?.models[id]?.fresh ?? false,
-      known: row.kind === 'hosted' || (entry !== null && known.has(entry)) }
-  })
+const project = (row: SourceRow): EnabledModelsSource => {
+  const models = row.ids.map(id => ({
+    id, family: modelDisplayName(id).family, known: !row.refreshError,
+    enabled: row.settings?.models[id]?.enabled ?? true, fresh: row.settings?.models[id]?.fresh ?? false,
+  }))
   return { id: row.id, kind: row.kind, models, total: models.length, enabledCount: models.filter(item => item.enabled).length,
     freshCount: models.filter(item => item.fresh).length, ...(row.kind === 'subscription' ? { autoEnable: row.settings?.autoEnable ?? true } : {}),
     refreshedAt: row.refreshedAt, refreshError: row.refreshError }
@@ -52,9 +46,9 @@ async function sources(query: Pick<Pool | PoolClient, 'query'>, scope: Scope, ho
     refreshedAt: null, refreshError: null }]
 }
 export async function readEnabledModels(query: Pick<Pool | PoolClient, 'query'>, scope: Scope) {
-  const { hostedIds, known } = await settingsCatalogue()
+  const hostedIds = await hostedModelIds()
   const rows = await sources(query, scope, hostedIds)
-  return { sources: rows.map(row => project(row, known)) }
+  return { sources: rows.map(project) }
 }
 export type ModelSettingsChange = { kind: 'model'; modelId: string; enabled: boolean } | { kind: 'all'; enabled: boolean }
   | { kind: 'auto'; enabled: boolean } | { kind: 'seen' }
@@ -69,7 +63,7 @@ const changeInput = z.discriminatedUnion('kind', [
 export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: string, input: ModelSettingsChange) {
   const change = changeInput.parse(input)
   if (sourceId !== 'hosted') z.uuid().parse(sourceId)
-  const { hostedIds, known } = await settingsCatalogue()
+  const hostedIds = sourceId === 'hosted' ? await hostedModelIds() : []
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -107,7 +101,7 @@ export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: st
       await client.query('DELETE FROM model_order_entries WHERE "sourceKind"=$1 AND "sourceId"=$2::uuid AND model=ANY($3::text[])', [kind, sourceId, disabled])
     }
     await client.query('COMMIT')
-    return project({ ...row, settings }, known)
+    return project({ ...row, settings })
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 

@@ -225,7 +225,7 @@ test('group bot model freezes speed and Daybreak access on the selected subscrip
         freezeBotModel: async () => ({
           harness: 'ai_sdk',
           model: activeSelection.modelId,
-          effort: 'max', serviceTier: 'ultrafast',
+          ...(activeSelection.type === 'api_key' ? { pro: true } : { effort: 'max', serviceTier: 'ultrafast' }),
           modelSelection: activeSelection,
           cyberAccessProgram: 'daybreak_red',
           secret: 'must-be-stripped',
@@ -273,8 +273,7 @@ test('group bot model freezes speed and Daybreak access on the selected subscrip
   assert.deepEqual(frozenByok, {
     harness: 'ai_sdk',
     model: 'gpt-6-cyber',
-    modelSelection: byokSelection,
-    effort: 'max', serviceTier: 'ultrafast',
+    modelSelection: byokSelection, pro: true,
     cyberAccessProgram: 'daybreak_red',
   })
   await resolveGroupBotModel(scope, frozenByok, new AbortController().signal)

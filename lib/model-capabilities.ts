@@ -12,7 +12,6 @@
  * Pure and client-safe; lib/model-capabilities-server.ts reads the catalogues.
  */
 import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort, type ModelServiceTier, type ModelSpeedMode } from './model-routing'
-import { catalogIdFor } from './model-catalog'
 
 /** OpenAI's Trusted Access for Cyber tiers (「Daybreak」); a route carries at most one. */
 export const DAYBREAK_TIERS = ['blue', 'red'] as const
@@ -35,9 +34,9 @@ export interface ModelCapabilities {
   providerOnly?: string[]
   /** Serving speeds the provider advertises for this model on this route (`fast`, `ultrafast`). */
   speedModes: ModelSpeedMode[]
-  /** The model's context window in tokens, from the Gateway catalogue; absent when no catalogue names it. */
+  /** The model's context window in tokens, from this credential's catalogue; absent when no catalogue names it. */
   contextWindow?: number
-  /** Historical picker field. No current route advertises Pro. */
+  /** Only offered when the provider advertises Responses Pro on this model. */
   pro?: boolean
   /** The Daybreak tier this route grants for the model; absent when it grants none, and the picker shows no switch. */
   daybreak?: DaybreakTier
@@ -57,7 +56,7 @@ export function modelKeyOf(modelId: string, provider: string, routeLabel = ''): 
   const slash = id.indexOf('/')
   const name = id.slice(slash + 1)
   const bare = name.startsWith('claude-') ? name.replace(/\./g, '-') : name
-  const vendor = slash >= 0 ? id.slice(0, slash) : catalogIdFor(modelId)?.split('/')[0]
+  const vendor = slash >= 0 ? id.slice(0, slash) : undefined
   const lab = catalogProviderLab(provider) ?? vendor ?? provider.toLowerCase()
   return `${lab}/${bare}`
 }
@@ -65,6 +64,7 @@ export function modelKeyOf(modelId: string, provider: string, routeLabel = ''): 
 const RUNNABLE = new Set<string>(MODEL_ROUTING_EFFORTS)
 
 export function resolveModelCapabilities(input: {
+  pro?: boolean
   /** The provider's levels for this model; undefined or null when its catalogue said nothing. */
   advertisedEfforts?: readonly string[] | null
   advertisedDefault?: string | null
@@ -76,7 +76,7 @@ export function resolveModelCapabilities(input: {
 }): ModelCapabilities {
   const speedModes = [...(input.speedModes ?? [])]
   const context = {
-    pro: false,
+    pro: input.pro === true,
     ...(input.contextWindow && input.contextWindow > 0 ? { contextWindow: input.contextWindow } : {}),
     ...(input.daybreak ? { daybreak: input.daybreak } : {}),
   }
@@ -95,11 +95,12 @@ export function resolveModelCapabilities(input: {
 export interface ModelModes { fast: boolean; ultrafast: boolean; pro: boolean; daybreak: boolean }
 export const NO_MODES: ModelModes = Object.freeze({ fast: false, ultrafast: false, pro: false, daybreak: false })
 
-export function modesFor(capabilities: Pick<ModelCapabilities, 'speedModes' | 'daybreak'> | undefined, asked: Partial<ModelModes> | null | undefined): ModelModes {
+export function modesFor(capabilities: Pick<ModelCapabilities, 'speedModes' | 'pro' | 'daybreak'> | undefined, asked: Partial<ModelModes> | null | undefined): ModelModes {
+  const pro = asked?.pro === true && (capabilities ? capabilities.pro === true : true)
   return {
-    pro: false,
-    fast: asked?.ultrafast !== true && asked?.fast === true && (capabilities ? capabilities.speedModes.includes('fast') : true),
-    ultrafast: asked?.ultrafast === true && (capabilities ? capabilities.speedModes.includes('ultrafast') : true),
+    pro,
+    fast: !pro && asked?.ultrafast !== true && asked?.fast === true && (capabilities ? capabilities.speedModes.includes('fast') : true),
+    ultrafast: !pro && asked?.ultrafast === true && (capabilities ? capabilities.speedModes.includes('ultrafast') : true),
     daybreak: asked?.daybreak === true && (capabilities ? capabilities.daybreak !== undefined : true),
   }
 }
@@ -175,7 +176,7 @@ export function tierForModes(modes: Pick<ModelModes, 'fast' | 'ultrafast'>): Mod
 
 export function supportedModes(capabilities: ModelCapabilities | undefined, modes: ModelModes): boolean {
   return !modesConflict(modes) &&
-    !modes.pro &&
+    (!modes.pro || capabilities?.pro === true) &&
     (!modes.fast || capabilities?.speedModes.includes('fast') === true) &&
     (!modes.ultrafast || capabilities?.speedModes.includes('ultrafast') === true) &&
     (!modes.daybreak || capabilities?.daybreak !== undefined)

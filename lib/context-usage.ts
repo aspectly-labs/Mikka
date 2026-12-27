@@ -6,9 +6,8 @@
  * travels on the wire and no screen may present it as a measurement.
  *
  * What this file deliberately does NOT claim, and why:
- * - `windowTokens` is null. No provider context window is stored anywhere in
- *   Mikka (no `contextWindow` on a model, a binding or a run), so there is no
- *   denominator and none is invented.
+ * - Character counts alone have no `windowTokens`. Only summaries resolve it
+ *   from the catalog of the credential used by the latest attempt.
  * - `compactAtTokens` is null. Only the Coordinator folds older turns
  *   (lib/coordinator/context.ts). A task thread keeps its whole conversation,
  *   so copying that threshold here would describe a limit it does not have.
@@ -51,7 +50,7 @@ export interface ContextUsage {
   composerModel?: { selected: string | null; served: string | null }
   /** A task thread never folds older turns: there is no threshold to report. */
   compactAtTokens: null
-  /** No provider context window is stored, so no share of one is shown. */
+  /** Counting text does not consult a provider catalog. */
   windowTokens: null
 }
 

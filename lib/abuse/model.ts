@@ -6,6 +6,7 @@ import { modelAdmission } from '@/lib/model-admission/runtime'
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { createLiteLLMModel, liteLLMBaseUrl, liteLLMCost, liteLLMGenerationId } from '@/lib/model-gateway/litellm-client'
 import { managedSearchBackend } from '../model-catalog-server'
+import { creditsModel } from '../credits-models'
 import { nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
 import type { ModelRoutingEffort, ModelSpeedMode } from '../model-routing'
 import { hostedBillingScope } from './context'
@@ -135,7 +136,9 @@ export async function hostedModel(
   metadataOrBilling: AiMetadata | HostedModelBilling = {},
   serviceTier?: ModelSpeedMode,
   effort?: ModelRoutingEffort,
+  pro?: true,
 ): Promise<Model> {
+  if (pro && (effort || serviceTier)) throw new Error('model_pro_unavailable')
   const billingAdapter = 'usage' in metadataOrBilling ? metadataOrBilling as HostedModelBilling : undefined
   const metadata: AiMetadata = billingAdapter ? {} : metadataOrBilling as AiMetadata
   const hostedUsage = billingAdapter?.usage ?? defaultHostedUsage
@@ -146,7 +149,7 @@ export async function hostedModel(
     return { payer, organizationId: hostedBillingScope.getStore()?.billingOrganizationId ?? null }
   })
   if (provider) throw new ModelAdmissionError('modelRouteDenied')
-  const options = { user: workspaceId, serviceTier }
+  const options = { user: workspaceId, serviceTier, ...(pro && { pro }) }
   const model = createLiteLLMModel(modelId, options)
   const forCall = async (id: string) => createLiteLLMModel(modelId, { ...options, callId: hostedCallId(id, await stepIdentity()) })
   const reserve = async (id: string, args: CallArgs) => {
@@ -158,11 +161,15 @@ export async function hostedModel(
     if (promptBytes > 16 * 1024 * 1024)
       throw new PaidResourceError('usage_cost_unavailable')
     const search = nativeWebSearchBackendForTools(args.tools)
+    // Named LiteLLM roles have their own receipts. Each catalogue spend needs a fresh, priced allocation.
+    const allocated = modelId.includes('/')
+    const offer = allocated ? await creditsModel(modelId) : undefined
+    if (pro && !offer?.pro) throw new Error('model_pro_unavailable')
     if (search) {
-      if (!scope.ownerId || search !== await managedSearchBackend(modelId)) throw new Error('model_native_web_search_unavailable')
+      if (!scope.ownerId || !offer || search !== await managedSearchBackend(modelId, offer)) throw new Error('model_native_web_search_unavailable')
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('@/lib/db'), import('@/lib/search/rate-limit')])
       if (!await admitWebRequest(pool, scope.ownerId, args.abortSignal)) throw new Error('web_search_rate_limited')
-    }
+    } else if (allocated && !offer) throw new PaidResourceError('usage_cost_unavailable')
     await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, modelId, id, runtimeEnv()), billingPrincipal)
     return search
   }

@@ -28,14 +28,13 @@ import {
   type RunLocation,
   type StoredEntry,
 } from './model-order-plan'
-import { candidateTarget, orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
+import { subscriptionCapabilityReader } from './model-capabilities-server'
+import { orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
 
 export {
   orderCandidates,
   selectedOrderCandidates,
   readOrder,
-  jsonBoolMap,
-  liveCatalogIndex,
   personalRunDefaults,
   type ModelCandidateSnapshot,
   type OrderScope,
@@ -264,11 +263,12 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   const cloudModels = Object.fromEntries(order.entries.map(entry => [entry.id, cloudModelSupport(entry)]))
   const plan = planDispatch({ entries: runnable, harness: viewHarness, location: order.location, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] })
   const firstDevice = plan.kind === 'device' ? devices.find(device => device.id === plan.deviceId) : undefined
-  const capabilityOf = projection !== 'context' && candidates.length ? await (await import('./model-capabilities-server')).modelCapabilityReader(query,
+  const subscription = projection !== 'context' ? await subscriptionCapabilityReader(query,
     candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : [])) : undefined
   const menuCandidates = candidates.map(candidate => {
-    const { advertisedSpeedModes: _speeds, ...listed } = candidate
-    const capabilities = capabilityOf?.(candidateTarget(candidate))
+    const { capabilities: keyCapabilities, ...listed } = candidate
+    const capabilities = projection === 'context' ? undefined : candidate.source.kind === 'subscription'
+      ? subscription?.(candidate.source.connectionId, candidate.provider, candidate.model) : keyCapabilities
     return {
       ...listed,
       added: added.has(entryKey(candidate)),

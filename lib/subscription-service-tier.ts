@@ -17,10 +17,11 @@ export const subscriptionModelRequestPolicySchema = z.strictObject({
 export type SubscriptionModelRequestPolicy = z.infer<typeof subscriptionModelRequestPolicySchema>
 
 /** Freeze only the selected route's settings. Its current credential must still authorize them. */
-export function modelRequestPolicy(selection: HostedModelSelection, tier: ModelServiceTier | undefined, program?: CyberAccessProgram) {
+export function modelRequestPolicy(selection: HostedModelSelection, tier: ModelServiceTier | undefined, program?: CyberAccessProgram, pro?: true) {
   const policy: SubscriptionModelRequestPolicy = {}
   if (selection.type === 'api_key') {
-    if (tier === 'fast' || tier === 'ultrafast') policy.apiKeyServiceTier = tier
+    if (pro) policy.apiKeyPro = true
+    else if (tier === 'fast' || tier === 'ultrafast') policy.apiKeyServiceTier = tier
     if (program) policy.apiKeyCyberAccessProgram = program
   } else if (selection.route === 'codex_cpa') {
     if (tier === 'fast' || tier === undefined) policy.codexServiceTier = 'priority'

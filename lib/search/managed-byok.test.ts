@@ -9,7 +9,7 @@ const keyId = '3c9e77c1-214e-4443-af2c-ec972813906f'
 const selection = { type: 'api_key' as const, ownerId, workspaceId, consumerId: botId, keyId, modelId: 'fixture/model' }
 let optedIn = false
 let modelAvailable = true
-let nativeAvailable = false
+let nativeAvailable = false, managedAvailable = false
 let currentWorkspace = workspaceId
 const calls: { id: string | undefined; tools: unknown; model: string }[] = []
 mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: {} } })
@@ -28,6 +28,7 @@ mock.module(new URL('../abuse/model.ts', import.meta.url).href, { namedExports: 
   hostedModel: async (workspace: string, model: string) => {
     assert.equal(workspace, workspaceId)
     return { doGenerate: async (args: { tools: unknown; toolChoice: unknown }) => {
+      if (!managedAvailable) throw Error('model_native_web_search_unavailable')
       const scope = hostedBillingScope.getStore()
       assert.equal(scope?.actorId, ownerId)
       assert.deepEqual(args.toolChoice, { type: 'required' })
@@ -45,14 +46,7 @@ mock.module(new URL('../abuse/model.ts', import.meta.url).href, { namedExports: 
 
 test('paid BYOK search needs live opt-in, Bot scope, a usable key and no native route', async t => {
   const searchModel = 'openai/search-fixture'
-  t.mock.property(process, 'env', { ...process.env, MIKKA_LITELLM_URL: 'https://proxy.example',
-    MIKKA_LITELLM_MASTER_KEY: 'fixture', MIKKA_NATIVE_RESPONSES_MODEL: searchModel })
-  const offer = { id: searchModel, type: 'language', tags: ['tool-use', 'web-search'] }
-  let data: unknown[] = []
-  t.mock.method(globalThis, 'fetch', async (url: string) => {
-    assert.equal(url, 'https://proxy.example/v1/mikka/catalog')
-    return Response.json({ data })
-  })
+  t.mock.property(process, 'env', { ...process.env, MIKKA_NATIVE_RESPONSES_MODEL: searchModel })
   const { managedByokSearch } = await import('./managed-byok')
   const input = { query: 'fixture' }
   const request = { ownerId, botId, selection, execution: 'fixture-execution', callId: 'tool-call' }
@@ -68,16 +62,9 @@ test('paid BYOK search needs live opt-in, Bot scope, a usable key and no native 
   assert.equal((await managedByokSearch(input, request)).ok, false)
   currentWorkspace = workspaceId
   assert.equal((await managedByokSearch(input, { ...request, signal: AbortSignal.abort() })).ok, false)
-  assert.equal((await managedByokSearch(input, request)).ok, false, 'no offer')
-  data = [offer]
-  assert.equal((await managedByokSearch(input, request)).ok, false, 'no price')
-  const pricing = { input: '0.000001', output: '0.000003' }
-  data = [{ ...offer, pricing, tags: ['tool-use'] }]
-  assert.equal((await managedByokSearch(input, request)).ok, false, 'no native tool')
-  data = [{ ...offer, pricing, id: 'openai/other' }]
-  assert.equal((await managedByokSearch(input, request)).ok, false, 'different allocation')
+  assert.equal((await managedByokSearch(input, request)).ok, false, 'withdrawn at admission')
   assert.equal(calls.length, 0)
-  data = [{ ...offer, pricing }]
+  managedAvailable = true
   const results = await managedByokSearch(input, request)
   assert.ok(results.ok)
   assert.deepEqual(results.results, [{ url: 'https://example.com/result', title: 'Public source', snippet: '' }])

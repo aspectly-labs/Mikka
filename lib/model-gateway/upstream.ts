@@ -45,6 +45,7 @@ export function upstreamRequest(input: {
   clientHeaders: Headers
   upstream: GatewayUpstream
   /** Server-verified serving speed tier frozen on the run, if any. */
+  pro?: boolean
   serviceTier?: ModelSpeedMode
   /** Server-verified Daybreak program (`access_programs.cyber`) frozen on the run, if any. */
   cyberAccessProgram?: 'daybreak_blue' | 'daybreak_red'
@@ -58,7 +59,8 @@ export function upstreamRequest(input: {
   if (input.protocol === 'anthropic' && !headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01')
   const body = modelGatewayProtocolBody(input.protocol, input.body)
   const protocol = input.upstream.credential?.provider === 'openai' ? 'openai' : input.protocol
-  applyServiceTier(body, headers, protocol, input.operation === 'count_tokens' ? undefined : input.serviceTier)
+  applyServiceTier(body, headers, protocol, input.pro || input.operation === 'count_tokens' ? undefined : input.serviceTier)
+  if (input.pro) body.reasoning = { mode: 'pro' }
   if (input.cyberAccessProgram && input.operation === 'responses' && input.upstream.credential?.provider === 'openai' && !input.upstream.credential.chatCompletionsOnly) {
     body.access_programs = { cyber: input.cyberAccessProgram }
   }

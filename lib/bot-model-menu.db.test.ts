@@ -4,6 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
+import { assertE2eTarget } from "../tests/helpers/e2e-target.mjs";
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_EDITION = 'cloud'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
@@ -15,16 +16,13 @@ process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
  * unavailable, and the next run freezes the model the person picked.
  */
 const databaseURL = process.env.E2E_DATABASE_URL;
-if (process.env.REQUIRE_DB === "1" && !databaseURL)
-  throw new Error("Bot model menu database test URL required");
+if (databaseURL || process.env.REQUIRE_DB === "1") assertE2eTarget(databaseURL);
 
 const FUTURE = "2099-01-01T00:00:00.000Z";
 const quota = (used: number, resetsAt: string, provider = "claude") =>
   JSON.stringify({ vendor: provider === "codex" ? "codex" : "claude_code", source: "official", status: "ok", plan: provider === "codex" ? "Pro" : "Max", windows: [{ kind: "five_hour", used, resetsAt }], observedAt: new Date().toISOString() });
 
 test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailable, next run", { skip: !databaseURL }, async t => {
-  assert.ok(["127.0.0.1", "localhost"].includes(new URL(databaseURL!).hostname));
-  assert.equal(new URL(databaseURL!).pathname, "/mikka_e2e");
   const admin = new Pool({ connectionString: databaseURL });
   const schema = `bot_menu_${randomUUID().replaceAll("-", "")}`;
   await admin.query(`CREATE SCHEMA ${schema}`);
@@ -58,7 +56,8 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     mock.module(new URL("./workspace-db.ts", import.meta.url).href, { namedExports: { workspaceDb: drizzle(pool), workspacePool: pool } });
     const { parseGatewayModel } = await import("./model-catalog");
     const catalogue = ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"].map(id =>
-      parseGatewayModel({ id, type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" } })!);
+      parseGatewayModel({ id, type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" },
+        capabilities: { pro: { supported: id.startsWith("openai/") } } })!);
     let readCatalogue = async () => catalogue;
     mock.module(new URL("./model-catalog-server.ts", import.meta.url).href, { namedExports: { modelCatalog: () => readCatalogue() } });
     // Points and their fallback have their own tests: here Mikka 额度 has points.
@@ -263,20 +262,29 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         await pool.query("UPDATE byos_connections SET paused=false,state='connected' WHERE id=$1", [claude]);
       }
     });
-    await t.test("a retired Pro choice requires explicit reselection before the next turn", async () => {
+    await t.test("Pro mode applies on eligible credits routes and clears when switching to a subscription route", async () => {
       const bot = randomUUID();
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [bot, alice.ownerId, workspace]);
-      const chosen = await chooseBotModel(pool, settings, alice, bot, creditsOptionId("openai/gpt-6-luna"));
-      assert.equal(chosen.current.capabilities?.pro, false);
-      const modes = { fast: false, ultrafast: false, pro: true, daybreak: false };
-      await assert.rejects(setChatModelSettings(pool, alice, bot, { modes }, chosen.current.capabilities), { code: "validationGeneric" });
-      await pool.query('UPDATE bot_model_choices SET pro=true WHERE "botKey"=$1', [bot]);
-      assert.equal((await botModelMenu(pool, settings, alice, bot)).current.kind, "none");
-      await assert.rejects(freezeBotModel({ ...alice, botId: bot }, {
-        service: () => assert.fail("unexpected subscription"), workspace: async () => {},
-      }), { code: "executionModelUnknown" });
+      const pro = menu.groups.flatMap(group => group.options).find(route => route.route?.kind === "credits" && route.capabilities?.pro);
+      assert.ok(pro);
+      const modes = { fast: false, ultrafast: false, pro: true, daybreak: false as const };
+      await chooseBotModel(pool, settings, alice, bot, pro.id);
+      await setChatModelSettings(pool, alice, bot, { effort: "high", modes }, pro.capabilities);
+      const proMenu = await botModelMenu(pool, settings, alice, bot);
+      assert.equal(proMenu.chat?.modes?.pro, true);
+      assert.equal(proMenu.chat?.effort, null);
+      const dependencies = { service: () => assert.fail("unexpected subscription"), workspace: async () => {} };
+      const active = await freezeBotModel({ ...alice, botId: bot }, dependencies);
+      assert.deepEqual([active.pro, active.effort, active.serviceTier], [true, undefined, undefined]);
+      readCatalogue = async () => catalogue.map(model => ({ ...model, pro: false }));
+      try {
+        assert.equal((await botModelMenu(pool, settings, alice, bot)).current.kind, "none");
+        await assert.rejects(freezeBotModel({ ...alice, botId: bot }, dependencies), { code: "executionModelUnknown" });
+      } finally { readCatalogue = async () => catalogue; }
       const seat = await chooseBotModel(pool, settings, alice, bot, gpt);
       assert.equal(seat.current.kind, "subscription");
+      await assert.rejects(setChatModelSettings(pool, alice, bot, { modes }, seat.current.capabilities), { code: "validationGeneric" });
+      assert.equal(seat.chat?.modes?.pro, false);
       await setChatModelSettings(pool, alice, bot, { effort: "high" }, seat.current.capabilities);
       assert.equal((await botModelMenu(pool, settings, alice, bot)).chat?.effort, "high");
     });
@@ -421,7 +429,6 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const keyOption = apiKeyOptionId(key.id, "deepseek-v4-pro");
     let keyMenu = await botModelMenu(pool, settings, alice, defaultBot);
     assert.equal(keyMenu.groups.find((group) => group.kind === "apiKey")?.credentialLabel, `····${key.last4}`);
-    // The catalogue's price (#2938) rides along where the gateway lists the model; this checks the route.
     assert.deepEqual(keyMenu.groups.find((group) => group.kind === "apiKey")?.options.map(({ id, modelId, provider, route }) => ({ id, modelId, provider, route })), [{ id: keyOption, modelId: "deepseek-v4-pro", provider: "deepseek",
       route: { source: "byok", kind: "key", connectionId: key.id, label: `····${key.last4}` } }]);
     // 刷新 re-reads the person's own keys' model lists too (the provider's free /models read), then the menu.
@@ -616,13 +623,19 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       // OpenAI BYOK key with verified Daybreak red unlocks Daybreak and freezes daybreak_red,
       // but switching from Daybreak-enabled Codex subscription must reset daybreak=false until re-enabled.
       await pool.query(`DELETE FROM model_api_keys WHERE id=$1`, [rejectedFallback.id]);
-      const openaiFetch = (async () => new Response(JSON.stringify({ data: [{ id: "gpt-6-cyber" }, { id: "gpt-6-luna" }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+      const openaiFetch = (async () => new Response(JSON.stringify({ data: [{ id: "gpt-6-cyber", context_window: 96000, service_tiers: ["priority"], reasoning_options: [{ values: ["high"] }] }, { id: "gpt-6-luna" }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
       const openaiKey = await addApiKey(pool, "alice", { provider: "openai", apiKey: `test-openai-${randomUUID()}` }, { env, fetch: openaiFetch });
       const daybreakGrant = { checkedAt: new Date().toISOString(), granted: ["gpt-6-cyber", "gpt-6-luna"], tiers: ["red"], grants: [{ tier: "red", granted: ["gpt-6-cyber", "gpt-6-luna"] }] };
       await pool.query(`UPDATE model_api_keys SET daybreak=$2::jsonb WHERE id=$1`, [openaiKey.id, JSON.stringify(daybreakGrant)]);
       const byokOption = `apikey:${openaiKey.id}:gpt-6-cyber`;
       await chooseBotModel(pool, settings, alice, botA, byokOption);
       const preByokMenu = await botModelMenu(pool, settings, alice, botA);
+      assert.deepEqual(preByokMenu.current.capabilities?.speedModes, ["fast"]);
+      assert.deepEqual(preByokMenu.current.capabilities?.efforts, ["high"]);
+      assert.equal(preByokMenu.current.capabilities?.contextWindow, 96000);
+      const keyLuna = preByokMenu.groups.flatMap(group => group.options).find(option => option.id === `apikey:${openaiKey.id}:gpt-6-luna`)!;
+      assert.equal(keyLuna.price, undefined, "a same-name credits price does not describe the key");
+      assert.equal(keyLuna.capabilities?.pro, false);
       assert.equal(preByokMenu.chat?.modes?.daybreak, false, "switching to another Daybreak-eligible route clears Daybreak opt-in");
       assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).cyberAccessProgram, undefined, "switched route must not inherit Daybreak before explicit opt-in");
       await setChatModelSettings(pool, alice, botA, { modes: { fast: false, ultrafast: false, pro: false, daybreak: true } }, preByokMenu.current.capabilities);
@@ -636,7 +649,6 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const reselected = await chooseBotModel(pool, settings, alice, botA, byokOption);
       assert.equal(reselected.chat?.modes?.daybreak, true, "re-selecting the same route keeps Daybreak");
       const switchedModel = await chooseBotModel(pool, settings, alice, botA, `apikey:${openaiKey.id}:gpt-6-luna`);
-      assert.equal(switchedModel.current.capabilities?.pro, false);
       assert.equal(switchedModel.chat?.modes?.daybreak, false, "switching model on the same key clears Daybreak");
 
       // Automatic quota fallback from Daybreak-enabled Codex subscription to a Daybreak-eligible OpenAI BYOK key

@@ -6,6 +6,7 @@ export async function resolveDefaultHostedModel(
   modelId: string,
   serviceTier?: ModelSpeedMode | true,
   effort?: ModelRoutingEffort,
+  pro?: true,
 ) {
   'use step'
   // Older durable calls used this slot for Pro. Never replay one on a different tier.
@@ -17,6 +18,6 @@ export async function resolveDefaultHostedModel(
     modelId,
     undefined,
     scope.ownerId,
-    { operation: scope.botId ? 'bot' : 'coordinator' }, serviceTier, effort,
+    { operation: scope.botId ? 'bot' : 'coordinator' }, serviceTier, effort, pro,
   )
 }

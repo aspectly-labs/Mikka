@@ -12,7 +12,7 @@
 ## 规则
 
 1. 应用、Worker 和 daemon 的 Mikka 管理模型调用，包括个人 API Key，统一经过后台 LiteLLM。应用只配置 `MIKKA_LITELLM_URL` 和 `MIKKA_LITELLM_MASTER_KEY`，不保留直连 fallback 或恢复旧路径的开关。
-2. Coordinator、标题、Decisions 和 Planning 使用后台模型别名，分别为 `mikka-default`、`mikka-title`、`mikka-decision` 和 `mikka-planning`。转写也经过 LiteLLM，保留用户已授权的来源和模型。`mikka-title` 由 LiteLLM 配置映射到 GPT-6 Luna。其他上游与实际模型也在 LiteLLM 配置中选择，应用不写死厂商域名和模型。
+2. Coordinator、标题、Decisions 和 Planning 使用后台模型别名，分别为 `mikka-default`、`mikka-title`、`mikka-decision` 和 `mikka-planning`。转写也经过 LiteLLM，保留用户已授权的来源和模型。运营方在 [LiteLLM 配置](../../hosted-models.md)中为各别名指定上游、实际模型和费率。
 3. Vercel AI Gateway、Neon AI Gateway、厂商、自部署模型和 Workers AI 都是 LiteLLM 的上游。用户 Key 只用于该次请求的指定来源；上游失败不能换成 Mikka 的 Key。
 4. Mikka 保留现有身份、模型准入、预算预留、额度结算、usage 和 tracing。LiteLLM 的花费与调用回执用于核对同一次调用；缺失花费不能被当成已证明的零成本。
 5. 机器只得到本次运行绑定的 Mikka 网关短期令牌；daemon 的 API-key 运行也回到此网关，再由 LiteLLM 发出请求。LiteLLM 主密钥不下发给 Agent。

@@ -1,7 +1,6 @@
 /** Client-safe model metadata from the server's Gateway catalogue. */
-import { catalogProviderLab } from './model-catalog-metadata'
-import { cleanModelId, modelVendor, type ModelVendor } from './model-display-name'
 import type { ApiKeyPreset } from './model-api-key-providers'
+import { cleanModelId } from './model-display-name'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
 
 export interface CatalogModel {
@@ -20,6 +19,7 @@ export interface CatalogModel {
   reasoning: string[]
   /** Server-advertised speed modes (`fast`, `ultrafast`) from the Gateway catalogue. */
   speedModes?: readonly ModelSpeedMode[]
+  pro?: boolean
 }
 
 const CATALOG_ID = /^[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9._:-]*$/
@@ -37,36 +37,43 @@ export function presetCatalogId(provider: string, model: string): string | undef
   return isCatalogId(id) ? id : undefined
 }
 
-const ANTHROPIC = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$/
-/**
- * A display hint for grouping related names. Dates and punctuation may be
- * lost here. Pricing and capabilities require gatewayEntryFor.
- */
-export function catalogIdFor(modelId: string): string | null {
-  const trimmed = modelId.trim().toLowerCase()
-  if (isCatalogId(trimmed)) return trimmed
-  const clean = cleanModelId(trimmed)
-  const claude = ANTHROPIC.exec(clean)
-  if (claude) return `anthropic/claude-${claude[1]}-${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
-  const prefix: Partial<Record<ModelVendor, string>> = { openai: 'openai', deepseek: 'deepseek', google: 'google', moonshot: 'moonshotai',
-    alibaba: 'alibaba', zhipu: 'zai', minimax: 'minimax', mistral: 'mistral', meta: 'meta', xai: 'spacexai' }
-  const vendor = prefix[modelVendor(clean)]
-  return vendor && clean ? `${vendor}/${clean}` : null
-}
-
-/** Presets can qualify a native ID. A custom route must list the literal Gateway ID. */
-export function gatewayEntryFor(catalog: ReadonlyMap<string, CatalogModel>, model: string, provider: string) {
-  const preset = catalogProviderLab(provider) ?? provider
-  const id = isCatalogId(model) ? model : presetCatalogId(preset, model)
-  if (!id) return
-  const entry = catalog.get(id)
-  if (!entry || !id.startsWith(`${entry.vendor}/`)) return
-  return provider === 'custom' || entry.vendor === PRESET_VENDOR[preset] ? entry : undefined
-}
-
 /** A catalogue entry by id in the supplied Gateway response. */
 export function catalogModel(id: string, list: readonly CatalogModel[]): CatalogModel | undefined {
   return list.find(model => model.id === id)
+}
+
+const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+
+/** Project only fields declared by this endpoint. Never join catalogues by name. */
+export function modelDetails(entry: Record<string, unknown>) {
+  const perMillion = (value: unknown) => {
+    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return
+    const n = Number(value) * 1e6
+    return Number.isFinite(n) && n >= 0 ? Number(n.toPrecision(15)) : undefined
+  }
+  const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null
+  const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read), cacheWrite = perMillion(price?.input_cache_write)
+  const options = Array.isArray(entry.reasoning_options)
+    ? entry.reasoning_options.flatMap(option => option && typeof option === 'object' && Array.isArray((option as { values?: unknown }).values)
+      ? ((option as { values: unknown[] }).values).filter((value): value is string => typeof value === 'string') : [])
+    : []
+  const capabilities = entry.capabilities as {
+    effort?: Record<string, { supported?: boolean } | boolean>
+    web_search?: { supported?: boolean }
+    pro?: { supported?: boolean }
+  } | undefined
+  const effort = capabilities?.effort
+  const reasoning = effort ? Object.entries(effort).flatMap(([level, value]) =>
+    effort.supported !== false && typeof value === 'object' && value?.supported === true ? [level] : []) : options
+  const label = entry.display_name ?? entry.displayName ?? (entry.id ? entry.name : undefined)
+  return {
+    name: typeof label === 'string' && label.trim() ? label.trim() : null,
+    contextWindow: tokenCount(entry.context_window ?? entry.max_input_tokens ?? entry.inputTokenLimit ?? entry.context_length),
+    pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) },
+    reasoning,
+    webSearch: capabilities?.web_search?.supported === true || (Array.isArray(entry.tags) && entry.tags.includes('web-search')),
+    pro: capabilities?.pro?.supported === true,
+  }
 }
 
 /** Gateway `/v1/models` entry → catalogue entry, or null for a model a chat cannot use (not a language model, no tools). */
@@ -76,26 +83,13 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const id = typeof entry.id === 'string' ? entry.id : ''
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
   if (!isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
-  const perMillion = (value: unknown) => {
-    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return
-    const n = Number(value) * 1e6
-    // Remove binary scaling noise without rounding tiny rates to a fixed decimal place.
-    return Number.isFinite(n) && n >= 0 ? Number(n.toPrecision(15)) : undefined
-  }
-  const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null
-  const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read), cacheWrite = perMillion(price?.input_cache_write)
-  const reasoning = Array.isArray(entry.reasoning_options)
-    ? entry.reasoning_options.flatMap(option => option && typeof option === 'object' && Array.isArray((option as { values?: unknown }).values)
-      ? ((option as { values: unknown[] }).values).filter((value): value is string => typeof value === 'string') : [])
-    : []
-  const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+  const { contextWindow, pricing, reasoning, pro } = modelDetails(entry)
   const speedModes = extractProviderSpeedModes(entry)
   return {
     id, vendor: typeof entry.owned_by === 'string' ? entry.owned_by : id.split('/')[0],
     name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : cleanModelId(id),
-    contextWindow: count(entry.context_window), maxTokens: count(entry.max_tokens),
-    pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) },
-    tags, reasoning,
+    contextWindow, maxTokens: tokenCount(entry.max_tokens), pricing, tags, reasoning,
+    ...(pro && id.startsWith('openai/') && pricing ? { pro } : {}),
     ...(speedModes && speedModes.length ? { speedModes } : {}),
   }
 }

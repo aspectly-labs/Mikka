@@ -99,14 +99,14 @@ for (const allowed of [false, true]) test(`prompt projection skips only unused c
   gatewayReads = 0
   const full = await orderView(queryType(fullQuery), fullQuery.scope, async () => devices)
   assert.deepEqual(full.candidates.find(row => row.source.kind === 'api_key')?.speedModes, ['fast'])
-  assert.equal(gatewayReads, 1)
+  assert.equal(gatewayReads, 0)
   // The capability read serves Settings' controls only; the prompt never needs it.
   const capabilityRead = (row: { sql: string }) => row.sql.includes('"effortSupport"')
   assert.equal(fullQuery.trace.filter(capabilityRead).length, 1)
   assert.equal(promptQuery.trace.some(capabilityRead), false)
   fullQuery.trace.splice(0, fullQuery.trace.length, ...fullQuery.trace.filter(row => !capabilityRead(row)))
   const prompt = await context(promptQuery)
-  assert.equal(gatewayReads, 1, 'the prompt never loads Gateway metadata')
+  assert.equal(gatewayReads, 0, 'the prompt never loads Gateway metadata')
   // The full view counts connected subscriptions and the usable key rows (the
   // person's own and the workspace's, one read since decision 2026-11-27-1740).
   const saved = 2

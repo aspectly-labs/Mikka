@@ -1,4 +1,5 @@
 import { modesFromTier } from './model-capabilities'
+import { apiKeyCapabilities, creditsCapabilities } from './model-capabilities-server'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS } from './model-routing'
 import 'server-only'
 import { hostedModelEnabled } from './enabled-models'
@@ -23,9 +24,9 @@ export interface BotSubscriptionChoice {
   plan?: string | null
   quota?: unknown
 }
-export async function hostedModels(pool: Pick<Pool, 'query'>, ownerId: string, catalogue?: Promise<CatalogModel[]>) {
+export async function hostedModels(pool: Pick<Pool, 'query'>, ownerId: string) {
   if (!await hostedModelEnabled(pool, ownerId)) return []
-  return (await import('./credits-models')).creditsModels(await catalogue)
+  return (await import('./credits-models')).creditsModels()
 }
 
 type FallbackReason = 'preference' | 'points' | 'quota'
@@ -76,11 +77,17 @@ export async function resolveBotModelChoice(
   preference: { chat?: { modes: { pro: boolean } }; selected?: string; key?: { keyId: string; model: string } },
   cached: { rows?: BotSubscriptionChoice[]; keys?: UsableApiKey[]; now?: number; fallback?: ModelCandidateSnapshot; hosted?: Promise<CatalogModel[]> } = {},
 ): Promise<BotModelChoice> {
-  if (preference.chat?.modes.pro) return { kind: 'none', chosen: true }
+  const pro = preference.chat?.modes.pro
   const now = cached.now ?? Date.now()
   const keys = cached.keys ?? await usableApiKeys(pool, scope.ownerId, scope.workspaceId)
-  const key = preference.key && keys.find(item => item.id === preference.key!.keyId && apiKeyServesBotModel(item, preference.key!.model))
-  if (key && preference.key) return { kind: 'apiKey', key, model: preference.key.model, chosen: true }
+  if (preference.key) {
+    const { keyId, model } = preference.key
+    const key = keys.find(item => item.id === keyId && apiKeyServesBotModel(item, model))
+    if (key) {
+      if (pro && !apiKeyCapabilities(key, model).pro) return { kind: 'none', chosen: true }
+      return { kind: 'apiKey', key, model, chosen: true }
+    }
+  }
   const fallback = preference.key ? 'preference' as const : undefined
 
   const alternative = async (reason: 'preference' | 'points'): Promise<Extract<BotModelChoice, { kind: 'apiKey' | 'subscription' }> | null> => {
@@ -94,14 +101,14 @@ export async function resolveBotModelChoice(
     return binding ? { kind: 'subscription', binding, chosen: false, fallback: reason } : null
   }
 
-  const offered = () => cached.hosted ?? hostedModels(pool, scope.ownerId)
   const credits = !preference.key && preference.selected ? parseCreditsOption(preference.selected) : null
   if (credits) {
-    const model = (await offered()).find(entry => entry.id === credits)
-    if (!model) return { kind: 'none', chosen: true }
+    const model = (await (cached.hosted ?? hostedModels(pool, scope.ownerId))).find(entry => entry.id === credits)
+    if (!model || (pro && !creditsCapabilities(model).pro)) return { kind: 'none', chosen: true }
     if (isCloudEdition()) {
       const { hostedPointsRefusal } = await import('./points-fallback')
       if (await hostedPointsRefusal(scope.workspaceId)) {
+        if (pro) return { kind: 'none', chosen: true }
         const next = await alternative('points')
         if (next) return next
       }
@@ -109,7 +116,9 @@ export async function resolveBotModelChoice(
     return { kind: 'hosted', model, chosen: true }
   }
 
-  const selected = preference.selected && !preference.key && !credits ? await settings.chatBinding(scope, preference.selected) : undefined
+  // Pro applies only to the exact saved offer, never to a fallback credential.
+  if (pro) return { kind: 'none', chosen: true }
+  const selected = preference.selected && !preference.key ? await settings.chatBinding(scope, preference.selected) : undefined
   // A valid saved binding is already route-checked; only fallback needs the full catalogue.
   const rows = selected ? [] : cached.rows ?? await settings.chatModels(scope)
   const binding = selected ?? rows.find(row => row.provider === 'claude') ?? rows[0]

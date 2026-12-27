@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { offerCreditsModel } from '../../tests/support/allowed-model'
 import { before, beforeEach, mock, test } from 'node:test'
 import { ActionFailureError } from '../action-error'
 import type { BotSubscriptionChoice } from '../bot-model-choice'
@@ -8,24 +9,17 @@ const botId = '10000000-0000-4000-8000-000000000001', workspaceId = '10000000-00
 let selected: string | null | undefined, rows: BotSubscriptionChoice[] = [], keys: UsableApiKey[] = []
 let key: { keyId: string; model: string } | undefined
 let credits: string | undefined
-let pro = false
-let offers: string[] = []
-mock.module(new URL('../model-catalog-server.ts', import.meta.url).href, { namedExports: {
-  modelCatalog: async () => offers.map(id => ({ id, pricing: { input: 1, output: 2 } })),
-} })
 let fallback: { key: UsableApiKey; model: string } | null = null
 const scopes: Array<{ ownerId: string; workspaceId: string }> = []
 mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: { query: async (sql: string, args: unknown[]) => {
   assert.match(sql, /^SELECT /, 'readiness never writes a default or clones a binding')
-  // No Mikka Cloud connection: this community server has no model of its own to fall back to.
-  if (sql.includes('FROM cloud_service_bindings')) return { rows: [] }
   if (sql.includes("'hostedModelEnabled'")) {
     assert.deepEqual(args, ['alice'])
     return { rows: [{ enabled: true }] }
   }
   assert.deepEqual(args, ['alice', workspaceId, botId])
   if (key) return { rows: [{ bindingId: null, apiKeyId: key.keyId, apiKeyModel: key.model }] }
-  if (credits) return { rows: [{ bindingId: null, apiKeyId: null, apiKeyModel: null, creditsModel: credits, pro }] }
+  if (credits) return { rows: [{ bindingId: null, apiKeyId: null, apiKeyModel: null, creditsModel: credits }] }
   return { rows: selected === undefined ? [] : [{ bindingId: selected, apiKeyId: null, apiKeyModel: null }] }
 } } } })
 mock.module(new URL('../execution-settings.ts', import.meta.url).href, { namedExports: {
@@ -43,13 +37,11 @@ mock.module(new URL('../model-api-keys.ts', import.meta.url).href, { namedExport
   usableApiKeys: async () => keys,
 } })
 mock.module(new URL('../quota-fallback.ts', import.meta.url).href, { namedExports: { quotaFallbackKey: async () => fallback } })
-// The existing core hosted ledger admits an unmetered community default;
-// readiness must still reject that default when no provider is configured.
 mock.module(new URL('../points-fallback.ts', import.meta.url).href, { namedExports: {
   hostedPointsRefusal: async () => null, pointsFallback: async () => null,
 } })
 let botModelReady: typeof import('./model-ready')['botModelReady']
-before(async () => { process.env.MIKKA_EDITION = 'community'; ({ botModelReady } = await import('./model-ready')) })
+before(async () => { process.env.MIKKA_EDITION = 'cloud'; ({ botModelReady } = await import('./model-ready')) })
 beforeEach(() => { selected = undefined; rows = []; keys = []; key = undefined; credits = undefined; fallback = null; scopes.length = 0 })
 function subscription(provider = 'claude', used = 0.2, age = 0): BotSubscriptionChoice {
   return { bindingId: 'fixture-binding', connectionId: 'fixture-connection', ownerId: 'alice', provider,
@@ -97,19 +89,10 @@ test('a selected usable API key works; an inaccessible or unsupported key does n
   assert.equal(await botModelReady('alice', botId), false)
 })
 
-test('a chat on a Mikka 额度 model wakes like one on a subscription or key', async () => {
+test('a chat on a Mikka 额度 model wakes like one on a subscription or key', async t => {
   // Alex, 2026-11-16: background wakes treat every model source alike.
-  credits = 'acme/current'
-  assert.equal(await botModelReady('alice', botId), false, 'no configured local gateway')
-  process.env.MIKKA_EDITION = 'cloud'
-  offers = [credits]
+  credits = offerCreditsModel(t)
   assert.equal(await botModelReady('alice', botId), true)
-  pro = true
-  assert.equal(await botModelReady('alice', botId), false)
-  pro = false
-  offers = []
-  assert.equal(await botModelReady('alice', botId), false, 'withdrawn offer')
-  process.env.MIKKA_EDITION = 'community'
   credits = undefined
   assert.equal(await botModelReady('alice', botId), false, 'still no model when nothing is chosen and nothing is connected')
 })

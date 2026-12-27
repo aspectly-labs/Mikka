@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { catalogIdFor, gatewayEntryFor, parseGatewayModel } from './model-catalog'
+import { parseGatewayModel, presetCatalogId } from './model-catalog'
 import { modelVendor } from './model-display-name'
 import { creditsOptionId, parseCreditsOption } from './bot-model-menu-view'
 
@@ -33,37 +33,15 @@ test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source
   assert.equal(modelVendor('acme/some-model'), 'other')
 })
 
-test('display grouping can normalize model names', () => {
-  assert.equal(catalogIdFor('claude-opus-5-5'), 'anthropic/claude-opus-5.5')
-  assert.equal(catalogIdFor('claude-haiku-5-5-20261015'), 'anthropic/claude-haiku-5.5')
-  assert.equal(catalogIdFor('claude-opus-5'), 'anthropic/claude-opus-5')
-  assert.equal(catalogIdFor('gpt-6-luna'), 'openai/gpt-6-luna')
-  assert.equal(catalogIdFor('deepseek-v4-pro'), 'deepseek/deepseek-v4-pro')
-  assert.equal(catalogIdFor('kimi-k3'), 'moonshotai/kimi-k3')
-  assert.equal(catalogIdFor('anthropic/claude-sonnet-5.5'), 'anthropic/claude-sonnet-5.5')
-  assert.equal(catalogIdFor('my-private-model'), null)
-})
-
-test('Gateway prices, effort and speed require an exact model ID from the route’s vendor', () => {
-  for (const [provider, native, seat] of [['deepseek', 'deepseek-v4-pro', 'deepseek'], ['openai', 'gpt-future', 'codex']]) {
-    const id = `${provider}/${native}`
-    const entry = parseGatewayModel({ id, type: 'language', tags: ['tool-use'], owned_by: provider,
-      pricing: { input: '0.000001', output: '0.000002' }, reasoning_options: [{ values: ['high'] }], service_tiers: ['priority'] })
-    assert.ok(entry)
-    const catalog = new Map([[id, entry]])
-    const exact = gatewayEntryFor(catalog, native, provider)
-    assert.deepEqual([exact?.pricing, exact?.reasoning, exact?.speedModes], [{ input: 1, output: 2 }, ['high'], ['fast']])
-    assert.equal(gatewayEntryFor(catalog, id, seat), entry)
-    assert.equal(gatewayEntryFor(catalog, id, 'custom'), entry)
-    assert.equal(gatewayEntryFor(catalog, native, 'custom'), undefined)
-    assert.equal(gatewayEntryFor(catalog, id, 'anthropic'), undefined)
-    for (const variant of [`${native}-20261015`, `${native}-2026-10-15`, native.toUpperCase(), `proxy/${id}`]) {
-      assert.equal(gatewayEntryFor(catalog, variant, provider), undefined, variant)
-    }
-    catalog.set(id, { ...entry, vendor: 'anthropic' })
-    assert.equal(gatewayEntryFor(catalog, native, provider), undefined)
-    assert.equal(gatewayEntryFor(catalog, id, 'anthropic'), undefined)
-  }
+test('qualification and paid modes use the exact provider offer', () => {
+  assert.equal(presetCatalogId('openai', 'demo-2026-12-21'), 'openai/demo-2026-12-21')
+  assert.equal(presetCatalogId('custom', 'demo-2026-12-21'), undefined)
+  const offer = { type: 'language', tags: ['tool-use'], id: 'openai/demo', pricing: { input: 1, output: 2 } }
+  assert.equal(parseGatewayModel(offer)?.pro, undefined)
+  const advertised = { ...offer, capabilities: { pro: { supported: true } } }
+  assert.equal(parseGatewayModel(advertised)?.pro, true)
+  assert.equal(parseGatewayModel({ ...advertised, pricing: null })?.pro, undefined)
+  assert.equal(parseGatewayModel({ ...advertised, id: 'other/demo' })?.pro, undefined)
 })
 
 test('a Mikka 额度 menu id carries exactly one catalogue id', () => {

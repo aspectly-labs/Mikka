@@ -15,6 +15,7 @@ export async function freezeGroupBotModel(scope: HostedModelScope, client: PoolC
   return {
     harness: value.harness,
     model: value.model,
+    ...(value.pro && { pro: value.pro }),
     ...(value.effort ? { effort: value.effort } : {}),
     ...(value.serviceTier && { serviceTier: value.serviceTier }),
     ...(value.modelSelection === undefined ? {} : { modelSelection: hostedModelSelectionSchema.parse(value.modelSelection) }),

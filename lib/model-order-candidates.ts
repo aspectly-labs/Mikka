@@ -3,15 +3,14 @@ import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { z } from 'zod'
 import type { UsableApiKey } from './model-api-keys'
 import type { ExecutionSettings } from './execution-settings'
-import type { CapabilityTarget } from './model-capabilities-server'
+import { apiKeyCapabilities } from './model-capabilities-server'
 import { gatewayKeyHarnesses } from './model-api-key-providers'
-import type { CatalogModel } from './model-catalog'
+import type { ModelCapabilities } from './model-capabilities'
 import {
   MODEL_ROUTING_EFFORTS,
   MODEL_SERVICE_TIERS,
   type ModelRoutingEffort,
   type ModelServiceTier,
-  type ModelSpeedMode,
 } from './model-routing'
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import {
@@ -50,31 +49,10 @@ const toEntry = (row: EntryRow): StoredEntry => ({
   source: row.sourceKind === 'subscription' ? { kind: 'subscription', connectionId: row.sourceId } : { kind: 'api_key', keyId: row.sourceId },
 })
 
-export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const out: Record<string, boolean> = {}
-  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof v === 'boolean') out[k] = v
-  }
-  return Object.keys(out).length ? out : null
-}
-
-export async function liveCatalogIndex(): Promise<Map<string, CatalogModel>> {
-  const { modelCatalog } = await import('./model-catalog-server')
-  return new Map((await modelCatalog()).map(model => [model.id, model]))
-}
-
 type Candidate = OrderCandidate & {
   provider: string
   credentialOwnerId: string
-  responsesApi?: boolean
-  advertisedSpeedModes?: readonly ModelSpeedMode[]
-}
-
-export function candidateTarget({ source, model: modelId, provider, responsesApi, advertisedSpeedModes }: Candidate): CapabilityTarget {
-  return source.kind === 'subscription'
-    ? { source: 'subscription', connectionId: source.connectionId, provider, modelId }
-    : { source: 'byok', provider, modelId, responsesApi, advertisedSpeedModes }
+  capabilities?: ModelCapabilities
 }
 
 function subscriptionCandidate(row: QueryResultRow) {
@@ -87,16 +65,11 @@ function subscriptionCandidate(row: QueryResultRow) {
 }
 
 function apiKeyCandidate(key: UsableApiKey, model: string, harness: OrderHarness): Candidate {
-  const speeds = key.modelSpeedModes
   return {
-    harness,
-    model,
-    name: model,
+    harness, model, name: key.modelInfo?.[model]?.name ?? model,
     source: { kind: 'api_key', keyId: key.id },
-    provider: key.provider,
-    responsesApi: key.responsesApi,
-    credentialOwnerId: key.ownerId,
-    advertisedSpeedModes: speeds && Object.hasOwn(speeds, model) ? speeds[model] : undefined,
+    provider: key.provider, credentialOwnerId: key.ownerId,
+    capabilities: apiKeyCapabilities(key, model),
   }
 }
 

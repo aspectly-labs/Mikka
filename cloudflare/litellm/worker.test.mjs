@@ -27,6 +27,7 @@ hooks.deregister()
 
 test('a cold LiteLLM port can open after the default deadline without losing request cancellation', async () => {
   const container = new LiteLlm({}, { LITELLM_MASTER_KEY: 'synthetic-key-for-isolated-test-only' })
+  assert.equal(container.envVars.MIKKA_LITELLM_MODELS, undefined)
   const abort = new AbortController()
   await container.startAndWaitForPorts(4000, { abort: abort.signal })
   abort.abort()
@@ -38,7 +39,8 @@ test('LiteLLM intercepts the internal callback before the container starts', asy
   const outbound = {}
   const ctx = { exports: { SubscriptionChatOutbound: outbound }, container: { interceptOutboundHttps(...args) { calls.push(args) } } }
   const container = new LiteLlm(ctx, { LITELLM_MASTER_KEY: 'synthetic-key-for-isolated-test-only',
-    SUBSCRIPTION_API: {}, MIKKA_SUBSCRIPTION_CPA_CHAT_URL: 'https://outside.example.invalid' })
+    MIKKA_LITELLM_MODELS: '[]', SUBSCRIPTION_API: {}, MIKKA_SUBSCRIPTION_CPA_CHAT_URL: 'https://outside.example.invalid' })
+  assert.equal(container.envVars.MIKKA_LITELLM_MODELS, '[]')
   assert.equal(container.envVars.MIKKA_SUBSCRIPTION_CPA_CHAT_URL, 'https://subscription-chat.internal/mikka/api/internal/subscription/chat')
   assert.equal(container.envVars.MIKKA_LITELLM_PRIVATE_CA_FILE, '/etc/cloudflare/certs/cloudflare-containers-ca.crt')
   await container.startAndWaitForPorts(4000, { abort: new AbortController().signal })

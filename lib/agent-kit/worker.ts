@@ -41,6 +41,7 @@ export interface WorkerModelDispatch {
 export function workerModelDispatchFromTarget(
   target: {
     entry: OrderEntry
+    pro?: true
     effort?: import('../model-routing').ModelRoutingEffort
     serviceTier?: import('../model-routing').ModelSpeedMode
     cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
@@ -60,6 +61,7 @@ export function workerModelDispatchFromTarget(
     entry: target.entry,
     ...(options.followed ? { followed: options.followed } : {}),
     ...(effort ? { effort } : {}),
+    ...(target.pro ? { pro: true } : {}),
     ...(target.serviceTier ? { serviceTier: target.serviceTier } : {}),
     ...(target.cyberAccessProgram ? { cyberAccessProgram: target.cyberAccessProgram } : {}),
   }

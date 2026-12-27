@@ -2,24 +2,18 @@ import { randomUUID } from 'node:crypto'
 import { and, eq, isNull } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { ActionFailureError } from '../action-error'
-import { bots, issues, threads } from '@/lib/db/schema'
-import {
-  assertThreadCreation,
-  assertThreadReparenting,
-  type BotBindingTarget,
-  type ThreadKind,
-} from './invariants'
+import { bots, issues, threads, type ThreadKind } from '@/lib/db/schema'
+import { assertThreadCreation, type BotBindingTarget } from './invariants'
 
-export type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'insert' | 'update'>
+type ThreadDb = Pick<NodePgDatabase<Record<string, never>>, 'select' | 'insert'>
 
-export type ThreadRecord = typeof threads.$inferSelect
+type ThreadRecord = typeof threads.$inferSelect
 
 async function readBotBindingTarget(
   db: ThreadDb, botId: string, home?: { ownerId: string; workspaceId: string },
 ): Promise<BotBindingTarget | null> {
   const query = db
     .select({
-      id: bots.id,
       workspaceId: bots.workspaceId,
       environmentId: bots.environmentId,
     })
@@ -29,12 +23,7 @@ async function readBotBindingTarget(
     .limit(1)
   const [row] = await (home ? query.for('share', { of: bots }) : query)
 
-  if (!row) return null
-  return {
-    id: row.id,
-    workspaceId: row.workspaceId,
-    environmentId: row.environmentId ?? null,
-  }
+  return row ?? null
 }
 
 /** Called inside admission after replay checks. Existing attempts inherit the
@@ -157,37 +146,4 @@ export async function ensureBotHomeThread(
     eq(threads.ownerId, input.ownerId),
   )).limit(1)
   return existing ?? null
-}
-
-export async function reparentWorkThread(
-  db: ThreadDb,
-  input: { threadId: string; workspaceId: string; targetBotId: string | null },
-): Promise<ThreadRecord> {
-  const [existing] = await db
-    .select()
-    .from(threads)
-    .where(and(eq(threads.id, input.threadId), eq(threads.workspaceId, input.workspaceId)))
-    .limit(1)
-  if (!existing) {
-    throw Object.assign(new Error('thread_not_found'), { code: 'thread_not_found' })
-  }
-  const targetBot = input.targetBotId ? await readBotBindingTarget(db, input.targetBotId) : null
-  if (input.targetBotId && !targetBot) {
-    throw Object.assign(new Error('thread_bot_not_found'), { code: 'thread_bot_not_found' })
-  }
-  assertThreadReparenting({
-    thread: {
-      workspaceId: existing.workspaceId,
-      kind: existing.kind,
-      botId: existing.botId,
-      environmentId: existing.environmentId,
-    },
-    targetBot,
-  })
-  const [updated] = await db
-    .update(threads)
-    .set({ botId: input.targetBotId, updatedAt: new Date() })
-    .where(and(eq(threads.id, input.threadId), eq(threads.workspaceId, input.workspaceId)))
-    .returning()
-  return updated!
 }

@@ -1,45 +1,5 @@
-# Model aliases and upstream credentials live in LiteLLM, outside Mikka.
+# Fixed protocol routes. LiteLLM loads the operator’s role deployments in start.sh.
 model_list:
-  - model_name: mikka-default
-    litellm_params:
-      model: vercel_ai_gateway/deepseek/deepseek-v4.1-flash
-      api_key: os.environ/AI_GATEWAY_API_KEY
-    model_info:
-      input_cost_per_token: 0.00000030
-      output_cost_per_token: 0.00000120
-      cache_read_input_token_cost: 0.000000006
-  - model_name: mikka-title
-    litellm_params:
-      model: vercel_ai_gateway/openai/gpt-6-luna
-      reasoning_effort: none
-      api_key: os.environ/AI_GATEWAY_API_KEY
-    model_info:
-      input_cost_per_token: 0.00000010
-      output_cost_per_token: 0.00000050
-      cache_read_input_token_cost: 0.000000010
-  - model_name: mikka-planning
-    litellm_params:
-      model: vercel_ai_gateway/openai/gpt-6-luna
-      api_key: os.environ/AI_GATEWAY_API_KEY
-    model_info:
-      input_cost_per_token: 0.00000010
-      output_cost_per_token: 0.00000050
-      cache_read_input_token_cost: 0.000000010
-  - model_name: mikka-decision
-    litellm_params:
-      model: openai/openai/gpt-6-luna-decisions
-      api_base: os.environ/VERCEL_AI_GATEWAY_API_BASE
-      api_key: os.environ/AI_GATEWAY_API_KEY
-    model_info:
-      mode: decisions
-      base_model: gpt-6-luna
-      input_cost_per_token: 0.00000010
-      output_cost_per_token: 0
-      cache_read_input_token_cost: 0.000000010
-      cache_creation_input_token_cost: 0.000000125
-      input_cost_per_token_above_272k_tokens: 0.00000020
-      cache_read_input_token_cost_above_272k_tokens: 0.000000020
-      cache_creation_input_token_cost_above_272k_tokens: 0.000000250
   - model_name: mikka-credits/*
     litellm_params:
       model: vercel_ai_gateway/*
@@ -53,11 +13,6 @@ model_list:
       api_key: os.environ/AI_GATEWAY_API_KEY
     model_info:
       mode: responses
-  - model_name: neon/gpt-5-mini
-    litellm_params:
-      model: openai/gpt-5-mini
-      api_base: os.environ/NEON_AI_GATEWAY_CHAT_URL
-      api_key: os.environ/NEON_AI_GATEWAY_TOKEN
   # Request credentials are set by Mikka for these BYOK routes only.
   - model_name: openai/chat_completions/*
     litellm_params:

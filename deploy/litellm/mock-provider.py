@@ -18,8 +18,8 @@ MESSAGES_GENERATE_ID = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAW'
 MODEL_KEYS = {
     'zai/glm-5': 'sk-person-key',
     'fixture/provider-model': 'sk-vercel-fixture',
-    'openai/gpt-6-luna': 'sk-vercel-fixture',
-    'gpt-5-mini': 'sk-neon-fixture',
+    'fixture/title': 'sk-vercel-fixture',
+    'fixture-planning': 'sk-neon-fixture',
 }
 
 

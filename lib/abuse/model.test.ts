@@ -23,7 +23,7 @@ const admissions: unknown[][] = []
 let denyAt: 'prepare' | 'send' | null = null
 let beforeSettlement: ((cost: number | null) => Promise<void>) | undefined, generationFailure: Error | undefined
 const modelOptions: unknown[] = []
-const factories: Array<{ callId?: string; serviceTier?: string }> = []
+const factories: Array<{ callId?: string; serviceTier?: string; pro?: boolean }> = []
 let workflowIdentity: { workflowRunId: string; stepId: string; attempt: number } | undefined
 mock.module('workflow', { namedExports: {
   getStepMetadata: () => { if (!workflowIdentity) throw Error('not_in_step'); return workflowIdentity },
@@ -240,21 +240,30 @@ test('caller routing and credential overrides never reach LiteLLM', async () => 
     { workspaceId: 'workspace', ownerId: 'alice' }, 'fixture-model', 'https://litellm.fixture.invalid/v1',
   ]))
 })
-test('a withdrawn native search offer cannot reserve credits for the next step', async t => {
+test('each paid call uses one fresh offer for Pro, pricing and native search before reserving', async t => {
   const id = 'openai/proxy-search'
-  t.mock.property(process, 'env', { ...process.env, MIKKA_LITELLM_URL: 'https://litellm.fixture.invalid',
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud', MIKKA_LITELLM_URL: 'https://litellm.fixture.invalid',
     MIKKA_LITELLM_MASTER_KEY: 'fixture', MIKKA_NATIVE_RESPONSES_MODEL: id })
-  let data = [{ id, type: 'language', tags: ['tool-use', 'web-search'], pricing: { input: '0.000002', output: '0.000004' } }]
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ data }))
-  const { managedSearchBackend } = await import('../model-catalog-server')
-  assert.equal(await managedSearchBackend(id), 'openai')
+  const model = { id, type: 'language', tags: ['tool-use', 'web-search'] }
+  const offer = { ...model, pricing: { input: '0.000002', output: '0.000004' } }
+  let data: unknown[] = [{ ...offer, capabilities: { pro: { supported: true } } }]
+  const reads = t.mock.method(globalThis, 'fetch', async () => Response.json({ data }))
+  const upgraded = await hostedModel('workspace', id, undefined, 'alice', {}, undefined, undefined, true)
+  await upgraded.doGenerate({ prompt: [] })
+  assert.equal(factories.at(-1)?.pro, true)
+  data = [offer]
+  await assert.rejects(async () => upgraded.doStream({ prompt: [] }), /model_pro_unavailable/)
   const wrapped = await hostedModel('workspace', id, undefined, 'alice')
   const tools = [{ type: 'provider' as const, name: 'web_search', id: 'openai.web_search' as const, args: {} }]
-  data = []
-  await assert.rejects(Promise.resolve(wrapped.doGenerate({ prompt: [], tools })), /model_native_web_search_unavailable/)
-  await assert.rejects(Promise.resolve(wrapped.doStream({ prompt: [], tools })), /model_native_web_search_unavailable/)
-  assert.equal(reservations.length, 0)
-  assert.equal(generated + streamed, 0)
+  for (const offers of [[], [model], [{ ...offer, tags: ['tool-use'] }], [{ ...offer, id: 'openai/other' }]]) {
+    data = offers
+    await assert.rejects(async () => wrapped.doGenerate({ prompt: [], tools }), /model_native_web_search_unavailable/)
+  }
+  await assert.rejects(async () => wrapped.doStream({ prompt: [], tools }), /model_native_web_search_unavailable/)
+  await assert.rejects(async () => wrapped.doGenerate({ prompt: [] }), /usage_cost_unavailable/)
+  assert.equal(reads.mock.callCount(), 8)
+  assert.equal(reservations.length, 1)
+  assert.equal(generated + streamed, 1)
 })
 
 test('managed refusal precedes budget reservation; revocation during reservation precedes provider I/O', async () => {

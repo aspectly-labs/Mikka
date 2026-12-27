@@ -45,7 +45,7 @@ test("explicit model and device stay frozen through retries", () => {
   );
 });
 
-test("a fallback uses the admitted route’s Daybreak grant and never revives Pro", () => {
+test("a fallback uses only the newly admitted route’s Pro and Daybreak grants", () => {
   const apiKey = { keyId: "10000000-0000-4000-8000-000000000002", model: "gpt-6.2-astra" };
   const entry = { id: "initial", model: apiKey.model, harness: "codex" as const, source: { kind: "api_key" as const, keyId: apiKey.keyId } };
   const source = freezeWorkerDefinition({ ...base, apiKey, modelDispatch: { mode: "preference", entry, pro: true, cyberAccessProgram: "daybreak_blue" } });
@@ -55,7 +55,7 @@ test("a fallback uses the admitted route’s Daybreak grant and never revives Pr
   const away = providerContinuationDefinition(source, next, base.prompt).modelDispatch;
   const back = providerContinuationDefinition(next, source, base.prompt).modelDispatch;
   assert.deepEqual([away?.pro, away?.cyberAccessProgram], [undefined, undefined]);
-  assert.deepEqual([back?.pro, back?.cyberAccessProgram], [undefined, "daybreak_blue"]);
+  assert.deepEqual([back?.pro, back?.cyberAccessProgram], [true, "daybreak_blue"]);
 });
 
 test("quota retries keep the model and leave old route options on the original run", () => {

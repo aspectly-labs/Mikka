@@ -46,16 +46,16 @@ export async function freezeHostedModelSelection(scope: HostedModelScope, runtim
 export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime: HostedRuntimeSnapshot, dependencies: HostedModelDependencies, signal?: AbortSignal) {
   cancelled(signal)
   if (runtime.harness !== 'ai_sdk' || !runtime.model) throw refuse()
-  if (runtime.pro) throw new Error('model_pro_unavailable')
   const tier = runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast' ? runtime.serviceTier : undefined
-  if (runtime.modelSelection === undefined) return resolveDefaultHostedModel(scope, runtime.model, tier, runtime.effort)
+  if (runtime.pro && (tier || runtime.effort || runtime.modelSelection?.type === 'subscription')) throw new Error('model_pro_unavailable')
+  if (runtime.modelSelection === undefined) return resolveDefaultHostedModel(scope, runtime.model, tier, runtime.effort, runtime.pro)
   if (runtime.modelSelection.type === 'api_key') {
     const frozen = hostedApiKeySnapshotSchema.parse(runtime.modelSelection)
     const expected = selectionScope(frozen)
     if (expected.ownerId !== scope.ownerId || expected.botId !== scope.botId || expected.workspaceId !== scope.workspaceId || runtime.model !== frozen.modelId) throw refuse()
     cancelled(signal)
     const { resolveApiKeyChatModel } = await import('./model-api-key-chat')
-    return resolveApiKeyChatModel(frozen, tier, runtime.cyberAccessProgram)
+    return resolveApiKeyChatModel(frozen, tier, runtime.pro, runtime.cyberAccessProgram)
   }
   const frozen = hostedSubscriptionSnapshotSchema.parse(runtime.modelSelection)
   checkScope(scope, frozen)

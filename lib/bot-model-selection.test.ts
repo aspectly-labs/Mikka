@@ -30,6 +30,7 @@ let workspaceCalls = 0
 let botActive = true
 const workspaceBots: (string | null)[] = []
 let hostedEnabled = true
+mock.module('./credits-models', { namedExports: { creditsModels: async () => [{ id: CREDITS_MODEL, reasoning: advertisedEfforts }] } })
 mock.module('./enabled-models', { namedExports: { hostedModelEnabled: async () => hostedEnabled } })
 const hostedCalls: unknown[][] = []
 const hostedModel = { modelId: 'hosted-fixture' }
@@ -153,7 +154,7 @@ test('Coordinator on a Mikka 额度 model freezes and resolves that catalogue mo
   assert.deepEqual(frozen, { harness: 'ai_sdk', model: CREDITS_MODEL })
   assert.equal(workspaceCalls, 1)
   assert.equal(await resolveFrozenHostedModel(scope, frozen, noSubscription), hostedModel)
-  assert.deepEqual(hostedCalls, [[scope, CREDITS_MODEL, undefined, undefined]])
+  assert.deepEqual(hostedCalls, [[scope, CREDITS_MODEL, undefined, undefined, undefined]])
 })
 
 test('the Bot\'s saved effort is frozen with the turn\'s model, read once in the turn\'s workspace', async () => {
@@ -163,7 +164,7 @@ test('the Bot\'s saved effort is frozen with the turn\'s model, read once in the
   const frozen = await freezeBotModel({ ...scope, workspaceId: null }, noSubscription)
   assert.deepEqual(frozen, { harness: 'ai_sdk', model: CREDITS_MODEL, effort: 'high' })
   await resolveFrozenHostedModel(scope, frozen, noSubscription)
-  assert.deepEqual(hostedCalls, [[scope, CREDITS_MODEL, undefined, 'high']])
+  assert.deepEqual(hostedCalls, [[scope, CREDITS_MODEL, undefined, 'high', undefined]])
   assert.equal(workspaceCalls, 1, 'the workspace is resolved once for the model and its effort')
   assert.deepEqual(effortReads, [['alice', id(2), binding.consumerId]])
 })
@@ -211,7 +212,7 @@ test('Bot on a Mikka 额度 model runs on the same hosted path as the Coordinato
   assert.deepEqual(workspaceBots, [bot.botId])
   // Same hosted path as the Coordinator: the hosted model applies admission and billing for this bot's workspace.
   assert.equal(await resolveFrozenHostedModel(bot, frozen, noSubscription), hostedModel)
-  assert.deepEqual(hostedCalls, [[bot, CREDITS_MODEL, undefined, undefined]])
+  assert.deepEqual(hostedCalls, [[bot, CREDITS_MODEL, undefined, undefined, undefined]])
 })
 
 test('a saved choice whose account is gone switches to a bound subscription, Claude first, not Mikka 默认', async () => {

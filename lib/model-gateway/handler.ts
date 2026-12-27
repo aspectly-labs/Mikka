@@ -61,7 +61,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
   const grant = token ? await dependencies.verify(token) : null
   if (!grant) return errorResponse(protocol, 401, 'model_gateway_token_invalid')
   if ((grant.harness === 'claude_code') !== (protocol === 'anthropic')) return errorResponse(protocol, 403, 'model_gateway_protocol_mismatch')
-  if (grant.pro) return errorResponse(protocol, 403, 'model_pro_unavailable')
+  if (grant.pro && (operation !== 'responses' || grant.source.kind === 'subscription')) return errorResponse(protocol, 403, 'model_pro_unavailable')
   const length = Number(request.headers.get('content-length') ?? 0)
   if (length > MAX_BODY_BYTES) return errorResponse(protocol, 413, 'model_gateway_body_too_large')
   let body: Record<string, unknown>
@@ -87,6 +87,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
   const metered = priced && operation !== 'count_tokens'
   const model = priced ? catalogModel(grant.model, await dependencies.catalogue()) : undefined
   if (priced && !model?.pricing) return errorResponse(protocol, 503, 'model_gateway_model_unpriced')
+  if (grant.pro && priced && !model?.pro) return errorResponse(protocol, 403, 'model_pro_unavailable')
   const holdId = randomUUID()
   if (metered) {
     try { await dependencies.reserve(grant, holdId) }
@@ -106,6 +107,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
         protocol, operation, model: grant.model,
         body: withoutDisabledFeatures(body, resolved.features ?? {}),
         clientHeaders: request.headers, upstream: resolved.upstream,
+        pro: grant.pro,
         ...(grant.serviceTier ? { serviceTier: grant.serviceTier } : {}),
         ...(grant.cyberAccessProgram && resolved.daybreakAllowed !== false ? { cyberAccessProgram: grant.cyberAccessProgram } : {}),
       })
@@ -263,6 +265,10 @@ async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProt
   const { liteLlmByokRoute } = await import('@/lib/model-api-key-providers')
   const route = liteLlmByokRoute(opened.key, grant.harness)
   if (!route) throw new GatewayRefusal(400, 'model_gateway_protocol_unsupported')
+  if (grant.pro) {
+    const { apiKeyCapabilities } = await import('@/lib/model-capabilities-server')
+    if (!apiKeyCapabilities(opened.key, grant.model).pro) throw new GatewayRefusal(403, 'model_pro_unavailable')
+  }
   let daybreakAllowed = false
   if (grant.cyberAccessProgram && opened.key.provider === 'openai') {
     const { cyberAccessProgram, daybreakTierFor } = await import('@/lib/model-capabilities')

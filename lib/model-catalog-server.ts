@@ -2,7 +2,8 @@ import 'server-only'
 import { causeFields, CodedError } from '@mikka/protocol/coded-error'
 import { managedSearchRoute } from './model-gateway/provider-config'
 import { gatewayLiteLlm } from './model-gateway/config'
-import { catalogModel, parseGatewayModel, type CatalogModel } from './model-catalog'
+import { parseGatewayModel, type CatalogModel } from './model-catalog'
+import { creditsModel } from './credits-models'
 
 let pending: Promise<CatalogModel[]> | undefined
 
@@ -11,11 +12,11 @@ export function modelCatalog(fetcher: typeof fetch = fetch): Promise<CatalogMode
   return pending ??= read(fetcher).finally(() => { pending = undefined })
 }
 
-export async function managedSearchBackend(modelId: string) {
+export async function managedSearchBackend(modelId: string, currentOffer?: CatalogModel) {
   const route = managedSearchRoute(modelId)
   if (!route) return
-  const offer = catalogModel(modelId, await modelCatalog())
-  if (offer?.pricing && offer.vendor === route.backend && offer.tags.includes('web-search')) return route.backend
+  const offer = currentOffer ?? await creditsModel(modelId)
+  if (offer?.id === modelId && offer.pricing && offer.vendor === route.backend && offer.tags.includes('web-search')) return route.backend
 }
 
 async function read(fetcher: typeof fetch): Promise<CatalogModel[]> {

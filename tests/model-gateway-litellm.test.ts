@@ -67,10 +67,9 @@ for (const protocol of ['anthropic', 'openai'] as const) {
   })
 }
 
-for (const model of ['mikka-title', 'neon/gpt-5-mini']) {
-  test(`LiteLLM requests ${model} with that upstream's credential`, { skip }, async () => {
-    const response = await fetch(url + '/v1/chat/completions', {
-      method: 'POST',
+for (const [model, input, output] of [['mikka-title', 0.000001, 0.000002], ['mikka-planning', 0.000002, 0.000003]] as const) {
+  test(`LiteLLM uses the operator's credential and rates for ${model}`, { skip }, async () => {
+    const response = await fetch(url + '/v1/chat/completions', { method: 'POST',
       headers: { authorization: 'Bearer ' + masterKey, 'content-type': 'application/json' },
       body: JSON.stringify({ model, messages: [{ role: 'user', content: 'hi' }] }),
     })
@@ -79,6 +78,7 @@ for (const model of ['mikka-title', 'neon/gpt-5-mini']) {
     assert.equal(result.choices[0].message.content, 'Hello.')
     assert.equal(result.usage.prompt_tokens, 11)
     assert.ok(response.headers.get('x-litellm-call-id'))
+    assert.equal(Number(response.headers.get('x-litellm-response-cost')), 11 * input + 2 * output)
   })
 }
 

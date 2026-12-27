@@ -52,7 +52,7 @@ S3 配置优先于 R2。配置其中一部分却缺少必要字段时会拒绝�
 
 同机运行的 Desktop/daemon 可通过 HTTP loopback 连接本地服务器：`BETTER_AUTH_URL` 必须与连接地址的 origin 完全一致（协议、主机、端口），设备类型必须是本地。服务器只下发 `mkg_` 运行令牌和对应的 Mikka 模型网关地址，不下发厂商 Key。其他 HTTP 地址和云端设备仍需 HTTPS。支持该协议的 daemon 会发送 `x-mikka-model-gateway-loopback: 1`；旧 daemon 收到 `daemonUpgradeRequired`，运行保留在队列中，升级后再领取。
 
-在 LiteLLM 中为 `mikka-default`、`mikka-title`、`mikka-decision` 和 `mikka-planning` 配置上游模型和凭据。可参考同版本的 [LiteLLM 配置](../deploy/litellm/config.yaml)。
+在 LiteLLM 中为 `mikka-default`、`mikka-title`、`mikka-decision` 和 `mikka-planning` 配置上游模型和凭据。使用内置代理时，请按[部署说明](hosted-models.md)在 LiteLLM 服务中设置 `MIKKA_LITELLM_MODELS`，填写实际模型和计费单价。
 
 要在 Bot 聊天中提供自托管模型，请将 LiteLLM 的 `GET /v1/mikka/catalog` 转发到自己的模型目录。Mikka 使用 `Authorization: Bearer <MIKKA_LITELLM_MASTER_KEY>` 读取目录。在 LiteLLM 的 `pass_through_endpoints` 中为该路径设置 `auth: true` 和 `forward_headers: false`，让 LiteLLM 验证服务密钥并阻止它传给上游。
 

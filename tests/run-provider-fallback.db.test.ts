@@ -91,9 +91,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   type Harness = 'claude_code' | 'codex'
   type Entry = { harness: Harness; model: string; source: { kind: 'api_key'; keyId: string } }
   const harnesses = (items: Harness[]) => JSON.stringify(items.map(harness => ({ harness, installed: true, toolApproval: true })))
-  const models = (ids: string[]) => (async () => Response.json({ data: ids.map(id => ({ id })) })) as typeof fetch
-  const addKey = (ownerId: string, provider: 'anthropic' | 'openai' | 'deepseek', listed: string[]) =>
-    keys.addApiKey(pool, ownerId, { provider, apiKey: `sk-${randomBytes(16).toString('hex')}` }, { env: process.env, fetch: models(listed) })
+  const addKey = (ownerId: string, provider: 'anthropic' | 'openai' | 'deepseek', listed: (string | { id: string; capabilities: unknown })[]) => {
+    const data = listed.map(model => typeof model === 'string' ? { id: model } : model)
+    const fetch = (async () => Response.json({ data })) as typeof globalThis.fetch
+    return keys.addApiKey(pool, ownerId, { provider, apiKey: `sk-${randomBytes(16).toString('hex')}` }, { env: process.env, fetch })
+  }
   const entry = (harness: Harness, model: string, keyId: string): Entry => ({ harness, model, source: { kind: 'api_key', keyId } })
   const person = async (label: string) => {
     const id = await seedUser(pool, label)
@@ -595,8 +597,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
 
   await t.test('a retired Pro choice cannot authorize a provider switch', async () => {
     const p = await person('provider-pro')
-    const model = 'gpt-6.2-astra'
-    const key = await addKey(p.id, 'openai', [model])
+    const model = 'fixture-pro'
+    const key = await addKey(p.id, 'openai', [{ id: model, capabilities: { pro: { supported: true } } }])
     const { connectionId } = await seedAllowedModel(pool, p.id, { workspaceId: p.workspaceId, deviceIds: [p.deviceId] })
     await preferences(p, [
       { harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'subscription', connectionId } },

@@ -131,8 +131,8 @@ function sealApiKeySecret(secret: string, aad: string, env: Env) {
 }
 
 /** Change only provider evidence. A toggle made during provider IO must survive. */
-const speedSettings = (param: string) => `CASE WHEN ${param}::jsonb IS NULL THEN "modelSettings" - 'speedModes'
-  ELSE jsonb_set(COALESCE("modelSettings", '{"autoEnable":true,"models":{}}'::jsonb), '{speedModes}', ${param}::jsonb) END`
+const providerSettings = (param: string) => `(COALESCE("modelSettings", '{"autoEnable":true,"models":{}}'::jsonb)
+  - 'speedModes' - 'modelInfo') || COALESCE(${param}::jsonb, '{}'::jsonb)`
 
 /** The caller checks workspace admin rights. Multiple keys per preset are
  * supported. A replacement must update an existing row of the same owner and
@@ -159,7 +159,7 @@ export async function addApiKey(
   const sealed = sealApiKeySecret(parsed.apiKey, keyAad(id, { ownerId, workspaceId }), options.env)
   const result = verifiedModels(await verifyApiKey({ provider: parsed.provider, baseUrl, protocol, customHeaders }, parsed.apiKey, options.fetch))
   const models = custom?.models?.length ? [...new Set(custom.models)] : result.models
-  const initial = result.speedModes ? { autoEnable: true, models: {}, speedModes: result.speedModes } : null
+  const initial = result.evidence ? { autoEnable: true, models: {}, ...result.evidence } : null
   // LiteLLM converts Chat Completions to Responses. No native inference probe.
   const { rows: [row] } = await pool.query<Row>(
     `INSERT INTO model_api_keys (id,"ownerId","workspaceId","addedBy",provider,name,"baseUrl",protocol,
@@ -219,11 +219,11 @@ async function editKey(
          ciphertext=COALESCE($13,ciphertext),iv=COALESCE($14,iv),"keyVersion"=COALESCE($15,"keyVersion"),
          last4=COALESCE($16,last4),daybreak=CASE WHEN $13 IS NULL THEN daybreak END,
          models=COALESCE($17::jsonb,models),"modelsError"=CASE WHEN NOT $18 THEN "modelsError" END,
-         "modelSettings"=CASE WHEN $18 THEN ${speedSettings('$19')} ELSE "modelSettings" END,
+         "modelSettings"=CASE WHEN $18 THEN ${providerSettings('$19')} ELSE "modelSettings" END,
          "responsesApi"="responsesApi" OR $20,"updatedAt"=now()
        WHERE ${where.sql} RETURNING ${COLUMNS}`,
       [...where.values, name, baseUrl, protocol, customHeaders, sealed?.ciphertext, sealed?.iv, sealed?.keyVersion,
-        patch.apiKey?.slice(-4), JSON.stringify(models), verify, result?.speedModes, Boolean(replacement)],
+        patch.apiKey?.slice(-4), JSON.stringify(models), verify, result?.evidence, Boolean(replacement)],
     )
     if (!saved) throw new WorkspaceError('apiKeyNotFound')
     return view(saved)
@@ -249,9 +249,9 @@ export async function refreshApiKeyModels(query: Query, owner: ApiKeyOwner, id: 
   const { rows: [saved] } = await query.query<Row>(
     `UPDATE model_api_keys SET models=COALESCE($9::jsonb,models),"modelsError"=$10::text,
        "responsesApi"="responsesApi" OR $10::text IS NULL,
-       "modelSettings"=CASE WHEN $10::text IS NULL THEN ${speedSettings('$11')} ELSE "modelSettings" END,"updatedAt"=now()
+       "modelSettings"=CASE WHEN $10::text IS NULL THEN ${providerSettings('$11')} ELSE "modelSettings" END,"updatedAt"=now()
      WHERE ${where.sql} RETURNING ${COLUMNS}`,
-    [...where.values, JSON.stringify(models), result.ok ? null : result.code, result.ok ? result.speedModes : null],
+    [...where.values, JSON.stringify(models), result.ok ? null : result.code, result.ok ? result.evidence : null],
   )
   return view(saved ?? await readKey(query, id, owner))
 }
@@ -341,7 +341,7 @@ export async function usableApiKeys(query: Query, userId: string, workspaceId: s
  */
 export async function openGatewayApiKey(query: Query, keyId: string, env?: Env) {
   const row = await readKey(query, z.uuid().parse(keyId), null)
-  const key = view(row)
+  const key = usableKey(row)
   return { key, apiKey: openKey(row, env, true), features: key.features ?? {}, customHeaders: key.customHeaders }
 }
 
@@ -400,11 +400,12 @@ export async function openApiKeyForChat(query: Query, userId: string, workspaceI
     ? await memberKeysAllowed(query, workspaceId)
     : await executionMembersActive(workspaceId, [userId])
   if (!baseUrl || !allowed) throw new WorkspaceError('apiKeyNotFound')
-  const { provider, protocol, modelSpeedModes, customHeaders, daybreak, ownerId } = usableKey(row)
+  const { provider, protocol, responsesApi, modelSpeedModes, modelInfo, customHeaders, daybreak, ownerId } = usableKey(row)
   return {
-    apiKey: openKey(row, env, true), baseUrl, keyOwnerId: ownerId, provider, protocol,
+    apiKey: openKey(row, env, true), baseUrl, keyOwnerId: ownerId, provider, protocol, responsesApi,
     ...(customHeaders ? { customHeaders } : {}),
     ...(modelSpeedModes ? { modelSpeedModes } : {}),
+    ...(modelInfo ? { modelInfo } : {}),
     ...(daybreak ? { daybreak } : {}),
   }
 }

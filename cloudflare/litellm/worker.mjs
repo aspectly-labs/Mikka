@@ -18,6 +18,7 @@ export class LiteLlm extends Container {
     if (typeof env.LITELLM_MASTER_KEY !== 'string' || env.LITELLM_MASTER_KEY.length < 32) throw new Error('LITELLM_CONFIGURATION_INVALID')
     this.envVars = {
       LITELLM_MASTER_KEY: env.LITELLM_MASTER_KEY,
+      ...(env.MIKKA_LITELLM_MODELS && { MIKKA_LITELLM_MODELS: env.MIKKA_LITELLM_MODELS }),
       AI_GATEWAY_API_KEY: env.AI_GATEWAY_API_KEY ?? '',
       NEON_AI_GATEWAY_BASE_URL: env.NEON_AI_GATEWAY_BASE_URL ?? '',
       NEON_AI_GATEWAY_TOKEN: env.NEON_AI_GATEWAY_TOKEN ?? '',

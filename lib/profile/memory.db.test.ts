@@ -1,5 +1,5 @@
-import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 import assert from 'node:assert/strict'
+import { offerCreditsModel } from '../../tests/support/allowed-model'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
@@ -18,7 +18,6 @@ if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=
 const pgTest = databaseUrl ? test : test.skip
 
 pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/writes and short undo', async t => {
-  gatewayCatalog(t, ['acme/chat'])
   const [{ createRequestDatabaseScope, db }, schema, { projects }, { workspaces, workspaceMembers }, memory, profile, { eq, inArray, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('../db/project-schema'), import('../db/workspace-schema'),
     import('./memory'), import('./store'), import('drizzle-orm'),
@@ -72,7 +71,7 @@ pgTest('memory: manual idempotency, real provenance/usage, review, scoped reads/
     })
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: wsA, name: 'Memory consumer' })
     // A chat runs only on a model the person chose (no 「Mikka 默认」, decision 2026-11-15-1900).
-    await db.insert(schema.botModelChoices).values({ ownerId: owner, workspaceId: wsA, botKey: botId, creditsModel: 'acme/chat' })
+    await db.insert(schema.botModelChoices).values({ ownerId: owner, workspaceId: wsA, botKey: botId, creditsModel: offerCreditsModel(t) })
     await db.insert(schema.coordinatorSessions).values({ userId: owner, botId })
 
     const requestId = randomUUID()

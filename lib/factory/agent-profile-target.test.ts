@@ -187,33 +187,25 @@ test('dispatch uses only the selected account’s current, exact effort list for
   assert.equal(gatewayReads, before)
 })
 
-test('key speeds override the exact Gateway route and a model name cannot grant Pro', async () => {
-  const settings = { defaultEffort: 'high', defaultServiceTier: 'fast' }
-  const f = fixture(settings)
-  const model = 'openai/future', key = f.keys[0]
-  const resolve = async (id = model, reads = 1) => {
-    const before = gatewayReads
-    const target = await resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, { harness: 'codex', model: id }, 'cloud', undefined,
-      { skipCatalogueRefresh: true, probeQuota: false })
-    assert.equal(target.kind, 'cloud')
-    assert.equal(gatewayReads - before, reads)
-    assert.equal('pro' in target, false)
-    return [target.entry.source.kind, target.effort, target.serviceTier]
-  }
+test('a key uses its own metadata and never borrows a matching hosted route’s capabilities', async () => {
+  const f = fixture({ defaultEffort: 'high', defaultServiceTier: 'fast' })
+  const key = f.keys[0], model = 'openai/future'
   key.provider = 'custom'
   key.models = [model]
-  assert.deepEqual(await resolve(), ['api_key', 'high', 'fast'])
-  key.modelSettings = { autoEnable: true, models: {}, speedModes: { [model]: [] } }
-  assert.deepEqual(await resolve(), ['api_key', 'high', undefined])
-  key.provider = 'deepseek'
-  key.modelSettings.speedModes = { [model]: ['fast'] }
+  const resolve = async () => {
+    const target = await resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, { harness: 'codex', model }, 'cloud', undefined,
+      { skipCatalogueRefresh: true, probeQuota: false })
+    assert.equal(target.kind, 'cloud')
+    return [target.entry.source.kind, target.effort, target.serviceTier]
+  }
+  const before = gatewayReads
+  assert.deepEqual(await resolve(), ['api_key', undefined, undefined])
+  key.modelSettings = { autoEnable: true, models: {}, speedModes: { [model]: ['fast'] } }
   assert.deepEqual(await resolve(), ['api_key', undefined, 'fast'])
+  assert.equal(gatewayReads, before)
   key.models = []
   assert.deepEqual(await resolve(), ['credits', 'high', 'fast'])
-  assert.deepEqual(await resolve('openai/gpt-6-luna'), ['credits', 'high', 'fast'])
-  key.models = [model]
-  settings.defaultEffort = 'medium'
-  assert.deepEqual(await resolve(model, 0), ['api_key', undefined, 'fast'])
+  assert.equal(gatewayReads, before + 1)
 })
 
 test('a qualified model can use its enabled preset’s native ID on the requested harness with credits off', async () => {
@@ -265,6 +257,8 @@ for (const [effort, defaultEffort, expected] of [['high', 'medium', 'high'], ['l
   const f = fixture({ defaultEffort }), key = f.keys[0]
   key.provider = 'openai'
   key.models = ['future']
+  const { modelDetails } = await import('../model-catalog')
+  key.modelSettings = { autoEnable: true, models: {}, modelInfo: { future: modelDetails({ reasoning_options: [{ values: ['high'] }] }) } }
   const model = 'openai/future'
   const target = await resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, { harness: 'codex', model }, 'cloud', undefined,
     { requestedModel: { id: model, effort }, skipCatalogueRefresh: true, probeQuota: false })

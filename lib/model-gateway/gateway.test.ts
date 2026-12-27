@@ -320,15 +320,18 @@ test('frozen run serviceTier injects OpenAI priority/ultrafast and Anthropic fas
   assert.equal((claudeOnOpenAi.calls.fetched[0].init.headers as Record<string, string>)['anthropic-beta'], undefined)
 })
 
-test('a frozen Pro run cannot reserve credits, open a key or use native search', async () => {
-  for (const source of [{ kind: 'credits' }, { kind: 'api_key', keyId: 'key' }] as const) {
-    const { calls, dependencies } = harness({ verify: async () => grant({ source, harness: 'codex', pro: true }),
-      upstream: async () => assert.fail('opened a retired route') })
-    const response = await handleModelGateway(post({ input: 'hello', tools: [{ type: 'web_search' }] }), 'openai', 'responses', dependencies)
-    assert.equal(response.status, 403)
-    assert.equal((await response.json()).error.code, 'model_pro_unavailable')
-    assert.deepEqual([calls.reserved, calls.fetched], [[], []])
+test('a frozen Pro grant requires the priced offer to still advertise Pro before reserve', async () => {
+  const model = 'openai/remote'
+  const { calls, dependencies } = harness({ verify: async () => grant({ model, harness: 'codex', pro: true }) })
+  const [offer] = await dependencies.catalogue()
+  for (const pro of [false, true]) {
+    dependencies.catalogue = async () => [{ ...offer, id: model, pro }]
+    const res = await handleModelGateway(post({ input: 'hello', reasoning: { effort: 'low' } }), 'openai', 'responses', dependencies)
+    assert.equal(res.status, pro ? 200 : 403)
+    assert.equal(calls.reserved.length, Number(pro))
+    assert.equal(calls.fetched.length, Number(pro))
   }
+  assert.deepEqual(JSON.parse(String(calls.fetched[0].init.body)).reasoning, { mode: 'pro' })
 })
 
 test('native gateway preserves safe upstream refusal status and protocol error type', async () => {
