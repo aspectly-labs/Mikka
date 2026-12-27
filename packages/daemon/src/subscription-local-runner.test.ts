@@ -62,3 +62,24 @@ it.each(['missing-context', 'wrong-model', 'direct-key'] as const)('fails closed
     code: 'subscription_local_runtime_unavailable', detail: reason === 'wrong-model' ? 'model_mismatch' : 'assignment_invalid',
   })
 })
+
+it.each([
+  'E2B_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN',
+  'AWS_ACCESS_KEY_ID', 'DATABASE_URL', 'NODE_OPTIONS', 'CODEX_HOME',
+])('refuses inherited %s before starting a subscription CLI', async name => {
+  const { runner, assignment, options } = await fixture()
+  const env = { ...options.env, [name]: 'placeholder' }
+  await expect(runner.start(assignment, { ...options, env })).rejects.toMatchObject({
+    code: 'subscription_local_runtime_unavailable', detail: 'env_not_clean',
+  })
+})
+
+it('refuses to continue another account’s session without a matching journal entry', async () => {
+  const { runner, assignment, options } = await fixture()
+  const continueSession = { sessionId: 'other-session', runId: 'other-run', message: 'continue' }
+  await expect(runner.start({
+    ...assignment, issueId: null, continuesRunId: continueSession.runId, resumeSessionId: continueSession.sessionId,
+  }, { ...options, continueSession })).rejects.toMatchObject({
+    code: 'subscription_local_runtime_unavailable', detail: 'assignment_invalid',
+  })
+})

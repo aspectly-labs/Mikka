@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1340,
+  "count": 1338,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -1131,8 +1131,6 @@
     "file::packages/daemon/src/agents/mcp-stdio-launcher.mjs",
     "file::packages/daemon/src/agents/mikka-mcp-context.mjs",
     "file::packages/daemon/src/agents/mikka-mcp.mjs",
-    "file::packages/daemon/src/agents/native-container.mjs",
-    "file::packages/daemon/src/subscription.ts",
     "type::apps/desktop/src/main/notification-center.ts::NotificationOutcome",
     "type::apps/desktop/src/main/window-menu.ts::DesktopMenuCopy",
     "type::apps/desktop/src/main/window-menu.ts::NewWindowMenuItem",

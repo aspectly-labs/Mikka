@@ -92,6 +92,9 @@ it.each([true, false])('Codex clears inherited compression only with timing enab
 
 it.each(['codex', 'claude_code'] as const)('%s consumes claim credentials and uses ordinary HOME/env/Git without a separate credential lease', async harness => {
   const f = await fixture(harness)
+  if (harness === 'codex') {
+    writeFileSync(join(f.root, 'codex-code-mode-host'), '#!/bin/sh\nprintf code-mode-host-ready\n', { mode: 0o700 })
+  }
   const session = await f.runner.start(f.assignment, { ...f.options, prompt: 'PROBE_MACHINE' })
   const events = await collect(session)
   expect(events.at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded' })
@@ -99,7 +102,8 @@ it.each(['codex', 'claude_code'] as const)('%s consumes claim credentials and us
   expect(JSON.parse(readFileSync(join(f.config, 'fixture-auth.json'), 'utf8')))
     .toEqual({ tokenSha: createHash('sha256').update(gatewayToken).digest('hex'), baseUrl: (f.assignment.modelCredential as {baseUrl: string}).baseUrl })
   expect(JSON.parse(readFileSync(join(f.config, 'fixture-machine.json'), 'utf8')))
-    .toEqual({ home: f.home, cwd: realpathSync(f.cwd), value: 'ordinary-machine-environment', git: realpathSync(join(f.cwd, '.git')) })
+    .toEqual({ home: f.home, cwd: realpathSync(f.cwd), value: 'ordinary-machine-environment', git: realpathSync(join(f.cwd, '.git')),
+      ...(harness === 'codex' ? { companion: 'code-mode-host-ready' } : {}) })
   expect(execFileSync('git', ['config', 'mikka.machineProbe'], { cwd: f.cwd, encoding: 'utf8' }).trim()).toBe('actual-directory')
   for (const path of ['runtime-git', 'runtime-home', 'native-home', 'codex-home', 'verify-git'])
     expect(existsSync(join(f.stateDir, 'runs', f.assignment.runId, path))).toBe(false)
@@ -230,38 +234,20 @@ it('rejects a direct provider key for subscriptions before starting the CLI', as
   expect(f.never).not.toHaveBeenCalled()
 })
 
-it.each(['claude_code', 'codex'] as const)('the %s native runner accepts its exact credential model without consulting the CLI model probe', async harness => {
-  const f = await fixture(harness)
-  const probe = vi.fn(async () => { throw Error('shortcut probe must not gate a run') })
-  const runner = await createHostedBotRunner({ stateDir: f.stateDir, link: f.link, binaries: { [harness]: f.binary }, reportedModels: probe })
-  expect((await collect(await runner.start(f.assignment, f.options))).at(-1)).toMatchObject({ type: 'exit', outcome: 'succeeded' })
-  expect(probe).not.toHaveBeenCalled()
-  expect(f.never).not.toHaveBeenCalled()
-})
-
-it.each(['missing', 'shortcuts', 'failed'] as const)('Claude admits its exact prepared catalogue model with a %s CLI report and no remote check', async reportKind => {
+it('Claude uses the exact catalogue model from the claim without a remote check', async () => {
   const f = await fixture()
   const model = 'claude-haiku-5-5'
   f.assignment.model = model
-  Object.assign(f.assignment.subscriptionContext!, { modelId: model })
-  const runner = await createHostedBotRunner({ stateDir: f.stateDir, link: f.link, binaries: { claude_code: f.binary },
-    reportedModels: async () => {
-      if (reportKind === 'failed') throw Error('fixture probe failed')
-      return reportKind === 'missing' ? null : { models: ['haiku', 'sonnet', 'opus'] }
-    },
-  })
-  expect((await collect(await runner.start(f.assignment, { ...f.options, model }))).at(-1))
+  f.assignment.subscriptionContext!.modelId = model
+  expect((await collect(await f.runner.start(f.assignment, { ...f.options, model }))).at(-1))
     .toMatchObject({ type: 'exit', outcome: 'succeeded' })
   expect(f.never).not.toHaveBeenCalled()
   expect(JSON.parse(readFileSync(join(f.stateDir, 'native-ledgers', f.assignment.runId + '.json'), 'utf8')).scope.modelId).toBe(model)
 })
 
-it.each(['codex', 'claude_code'] as const)('the %s runner still refuses a model different from its prepared credential lease', async harness => {
+it.each(['codex', 'claude_code'] as const)('the %s runner refuses a model different from its prepared credential lease', async harness => {
   const f = await fixture(harness)
-  const runner = await createHostedBotRunner({ stateDir: f.stateDir, link: f.link, binaries: { [harness]: f.binary },
-    reportedModels: async () => ({ models: [] }),
-  })
-  await expect(runner.start(f.assignment, { ...f.options, model: 'another-model' })).rejects.toThrow()
+  await expect(f.runner.start(f.assignment, { ...f.options, model: 'another-model' })).rejects.toThrow()
   expect(existsSync(join(f.config, 'fixture-process.json'))).toBe(false)
   expect(f.never).not.toHaveBeenCalled()
 })

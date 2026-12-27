@@ -10,7 +10,7 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
-import type { HarnessInfo, RunAssignment } from '@mikka/protocol'
+import type { RunAssignment } from '@mikka/protocol'
 import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import type { UserErrorDetail } from '@mikka/protocol/user-error-codes'
 import { ClaudeAdapter, ClaudeInitializationError } from './adapters/claude'
@@ -98,15 +98,9 @@ export async function createHostedBotRunner(host: {
   collectCliTiming?: boolean
   anonymousClaudeCandidate?: AnonymousClaudeCandidate
   anonymousCodexCandidate?: AnonymousCodexCandidate
-  /** Kept for old trusted worker callers; no inner container is created. */
-  dockerSocket?: 'unix:///run/mikka-container/docker.sock'
   computerBroker?: ComputerBroker
-  /** Optional host model probe; hosted subscription admission does not call it
-   * and requires the exact fresh lease model. */
-  reportedModels?: (harness: 'codex' | 'claude_code') => Promise<Pick<HarnessInfo, 'models' | 'modelSlots'> | null>
 }) {
   if (process.platform !== 'linux' || process.getuid?.() === 0) throw unavailable('host_unsupported')
-  if (host.dockerSocket !== undefined && host.dockerSocket !== 'unix:///run/mikka-container/docker.sock') throw unavailable('host_unsupported')
   const binaries = hostedBinaries(host.binaries)
   if (!binaries.codex && !binaries.claude_code) throw unavailable('cli_missing')
   const anonymousFor = (assignment: RunAssignment, options: StartOptions) => {

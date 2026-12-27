@@ -434,10 +434,7 @@ export class Daemon {
           binaries: this.options.harnessBinaries,
           collectCliTiming: this.options.collectCliTiming,
           anonymousClaudeCandidate: this.options.anonymousClaudeCandidate, anonymousCodexCandidate: this.options.anonymousCodexCandidate,
-          ...(this.options.e2bContainerRuntime ? { dockerSocket: "unix:///run/mikka-container/docker.sock" as const } : {}),
           computerBroker: this.cloudComputerBroker ?? this.options.computerBroker,
-          // The cloud machine's own probe decides which subscription models a run may use here.
-          ...(this.modelProbeOn() ? { reportedModels: (harness: "codex" | "claude_code") => this.reportedModels(harness) } : {}),
         })
       : undefined
     this.hostedBinaries = hosted?.binaries
@@ -1295,15 +1292,9 @@ export class Daemon {
   private hostedBinaries: Partial<Record<"codex" | "claude_code", string>> | undefined
 
   private modelProbeOn() {
-    // A cloud machine probes its own CLIs too (Alex, 2026-11-03): its runs start only on a model they reported.
+    // A cloud machine reports its own CLI catalogue. The claim selects the model.
     if (this.options.hostedSubscriptions) return this.options.modelProbe ?? !daemonTestMode(process.env)
     return this.options.modelProbe ?? (!this.options.harnesses && !daemonTestMode(process.env))
-  }
-
-  /** What a harness's CLI reported here, probing first when no probe has finished yet. */
-  private async reportedModels(harness: "codex" | "claude_code") {
-    if (!this.modelReports.has(harness)) await this.probeModels().catch((err: unknown) => { this.log.warn({ err }, "model probe failed") })
-    return this.modelReports.get(harness) ?? null
   }
 
   /**

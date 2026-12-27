@@ -120,6 +120,7 @@ lines.on("line", async (line) => {
     if (prompt === 'HANG') return
     if (prompt === 'PROBE_MACHINE') {
       writeFileSync(join(process.env.CODEX_HOME, 'fixture-machine.json'), JSON.stringify({ home: process.env.HOME, cwd: process.cwd(),
+        companion: execFileSync('codex-code-mode-host', [], { encoding: 'utf8' }),
         value: process.env.FIXTURE_MACHINE_VALUE, git: execFileSync('git', ['rev-parse', '--absolute-git-dir'], { encoding: 'utf8' }).trim() }))
       execFileSync('git', ['config', 'mikka.machineProbe', 'actual-directory'])
     }

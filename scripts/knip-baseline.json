@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip ratchet baseline (files, dependencies, devDependencies, exports, types). Zero new dead code permitted.",
-  "count": 155,
+  "count": 154,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -109,7 +109,6 @@
     "export::lib/workspace-slug.ts::workspaceSlugSuffix",
     "file::apps/desktop/src/preload/index.ts",
     "file::packages/daemon/src/agents/mcp-stdio-launcher.mjs",
-    "file::packages/daemon/src/agents/native-container.mjs",
     "type::apps/desktop/src/main/notification-center.ts::NotificationOutcome",
     "type::lib/action-result.ts::ActionFailure",
     "type::lib/agent-history.ts::AgentHistory",
