@@ -31,12 +31,21 @@ import type { EveTurnSettlement } from '../settlement'
 import type { EveScope } from '../scope'
 
 const eveRoleKind: Record<EveFactoryDispatchRole, string> = { analyst: 'plan', implementer: 'implement', reviewer: 'acceptance' }
+/** Stage → dispatched role. `verify` reuses the read-only reviewer principal:
+ * the role identity is the independent check executor; the stage and its
+ * assignment stay distinct on the attempt. `clarify`/`approval`/`publish`/
+ * `monitor` never dispatch an Eve role. */
 const stageRole: Partial<Record<FactoryStage, EveFactoryDispatchRole>> = {
   spec: 'analyst', execute: 'implementer', review: 'reviewer', verify: 'reviewer',
 }
 
-/** #3082: FactoryQueue for `cloud.eve_factory`. Route receipt, role plan, queued Run
- * and machine placement share one dispatch commit; no fallback to a native harness. */
+/**
+ * #3082: the FactoryQueue for `cloud.eve_factory`. Runs inside the dispatch
+ * transaction after the attempt exists and before configure/freeze — so the
+ * route receipt, role plan, queued Run and machine placement share one commit.
+ * A missing/unfit provider or role fails the whole dispatch; there is no
+ * fallback to a native harness.
+ */
 export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _botId, context) => {
   const { rows: [task] } = await tx.query<{
     id: string; userId: string; issueId: string; botId: string | null; stage: FactoryStage; route: unknown; sourceEventId: string
@@ -64,6 +73,9 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   const actor = { userId, workspaceId: issue.workspaceId }
   const target = await cloudTaskTarget(tx, actor, { botId: task.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId })
   if (!target?.remoteUrl || !target.repoPath.startsWith('v2/github.com/')) eveFactoryRefusal('eveFactoryComputeUnavailable')
+  // Project/Repository policy admission is the same as a native cloud run:
+  // restricted workspaces, project bindings and Environment eligibility are
+  // frozen into the snapshot the task-machine grant later demands.
   const projectExecution = await (await import('../../project-resources/store')).withProjectExecution(
     { userId, botId: task.botId, workspaceId: actor.workspaceId, issueId: task.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness },
     snapshot => Promise.resolve(snapshot),
@@ -76,6 +88,9 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     `UPDATE factory_attempts SET output = output || $3::jsonb || $4::jsonb WHERE id=$1 AND "taskId"=$2`,
     [context.attemptId, task.id, JSON.stringify({ executionRoute: eveFactoryRouteReceipt(descriptor.id) }), JSON.stringify({ eveFactory: plan })],
   )
+  // The implementer's task branch is admitted through the ordinary
+  // publication machinery before the prompt names it: push goes through the
+  // same run_publications/GitHub path, never through Eve.
   const baseBranch = target.baseBranch
   const push = role === 'implementer' ? await (await import('../../computer/cloud-push')).admitCloudPush(tx, {
     userId, issueId: task.issueId, agentId: input.agentId, deviceId: target.deviceId,
@@ -127,6 +142,13 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   return { runId }
 }
 
+/**
+ * Freeze adapter: writes the full worker definition for the role run —
+ * the provider/model receipt, the sponsored task-machine placement and the
+ * execution identity. `harness` stays 'eve_factory' so no native claim path
+ * can pick the run up; `modelSource` records that the provider/model pair
+ * went through Mikka's hosted model metering, not a subscription or API key.
+ */
 const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, runId) => {
   const { rows: [row] } = await tx.query<{
     id: string; userId: string; deviceId: string; prompt: string; agentDefinition: Record<string, unknown> | null
@@ -155,6 +177,8 @@ const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, run
   })
   const definition: WorkerDefinitionSnapshot & Record<string, unknown> = {
     ...frozen, harness: EVE_FACTORY_EXECUTOR as WorkerDefinitionSnapshot['harness'],
+    // Mikka model-gateway metering, like `credits`: the role's provider model
+    // never carries a user subscription or API key.
     modelSource: 'credits', executor: EVE_FACTORY_EXECUTOR, provider: descriptor.id, role: plan.role,
     eveFactoryVersion: EVE_FACTORY_CONTRACT_VERSION, taskMachine, taskCompute,
     ...(row.agentDefinition?.projectExecution ? { projectExecution: row.agentDefinition.projectExecution as WorkerDefinitionSnapshot['projectExecution'] } : {}),
@@ -171,11 +195,19 @@ const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, run
   await tx.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`, [runId, JSON.stringify(definition)])
 }
 
+/** Eve stage configuration shares the Factory's own stage adapters: plan-kind
+ * spec runs, the repair brief and the existing independent check. */
 export const eveFactoryDispatchAdapters: FactoryDispatchAdapters = {
   configure: { ...defaultFactoryDispatchAdapters.configure },
   freeze: eveFactoryFreeze,
 }
 
+/**
+ * Explicit provider intake: a task that selected a third-party provider is
+ * routed `cloud.eve_factory`. Provider+model is the caller's only choice;
+ * placement is fixed cloud, harness is fixed null, and `selection` records
+ * the admitted identity on the task route for every later stage.
+ */
 export async function queueFactoryEveRun(pool: Pool, userId: string, input: {
   issueId: string; botId: string; agentId: string; deviceRepoId: string; note?: string
   key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
@@ -210,6 +242,9 @@ export async function queueFactoryEveRun(pool: Pool, userId: string, input: {
   }
 }
 
+/** An unopened role session leaves the queued run stranded; mark it failed so
+ * the ordinary Factory failed-run path (repair/revision, bounded by
+ * checkFactoryRepairBudget) owns the next decision rather than a silent hang. */
 export async function failEveFactoryStage(runId: string, code: string) {
   const { pool } = await import('../../db')
   const { rowCount } = await pool.query(
@@ -220,6 +255,11 @@ export async function failEveFactoryStage(runId: string, code: string) {
   return rowCount
 }
 
+/**
+ * Stage driver: opens the role's Eve session through the factory-attempts
+ * channel. Called after the dispatch commit so a failed open never holds the
+ * task lock — the attempt keeps its queued run and a retry re-enters here.
+ */
 export async function driveEveFactoryStage(runId: string) {
   const { pool } = await import('../../db')
   const { rows: [run] } = await pool.query<{ userId: string; botId: string | null; workspaceId: string }>(
@@ -235,16 +275,18 @@ export async function driveEveFactoryStage(runId: string) {
     body: JSON.stringify({ runId }), signal: AbortSignal.timeout(30_000),
   })
   if (!response.ok) {
-    let code = 'eveFactorySessionUnavailable'
-    try {
-      const body = await response.json() as { code?: unknown }
-      if (typeof body?.code === 'string') code = body.code
-    } catch (cause) { throw new FactoryError(code, { cause }) }
-    throw new FactoryError(code)
+    const body = await response.json().catch(() => null) as { code?: string } | null
+    throw new FactoryError(typeof body?.code === 'string' ? body.code : 'eveFactorySessionUnavailable')
   }
   return await response.json() as { ok: true; sessionId: string; deliveryId: string | null }
 }
 
+/**
+ * Settlement branch for `surface='factory'` sessions: the role turn's
+ * structured result becomes the bound run's completion through the ordinary
+ * run/factory reconciliation — the same report shape, the same gates, no Eve
+ * authority of its own.
+ */
 export async function eveFactorySettleTurn(scope: EveScope, input: EveTurnSettlement): Promise<boolean> {
   const { pool } = await import('../../db')
   const { rows: [bound] } = await pool.query<{
@@ -263,6 +305,8 @@ export async function eveFactorySettleTurn(scope: EveScope, input: EveTurnSettle
   if (!bound) return false
   const plan = readEveFactoryPlan(bound.output)
   if (!bound.runId || !plan) throw new FactoryError('eveFactoryRouteMismatch')
+  // Self-review is a refusal, not a finding: the reviewer run can never be the
+  // run that produced the candidate under review.
   if (plan.role === 'reviewer' && bound.candidateRunId === bound.runId) eveFactoryRefusal('eveFactoryReviewerUnavailable')
   const result = eveFactoryResultFromMessages(input.messages)
   const failed = input.outcome !== 'completed' || !result

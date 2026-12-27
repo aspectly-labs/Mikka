@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { PaidResourceError } from '../../abuse/policy'
 import { writeTransaction } from '../../operations/write-transaction'
 import { armDueTimerAfterCommit } from '../../due-timer'
@@ -18,9 +19,16 @@ const markMachineError = (pool: Pool, runId: string, operationId: string) => poo
   [runId, operationId],
 )
 
-/** #3082: machine custody for an Eve Factory role turn. Metered Cloudflare runs
- * hold and settle cgroup-measured compute, write thread_machines lease fields,
- * and park the container at turn end so waits hold no compute. */
+/**
+ * #3082: machine custody for an Eve Factory role turn. The native sponsored
+ * lifecycle (`reserve`) spawns the Mikka worker inside the machine and rebinds
+ * device credentials; an Eve role needs none of that — its session's sandbox
+ * connection IS the executor. Metered Cloudflare runs hold and settle cgroup-
+ * measured compute through the same Cloudflare list-pricing path as native
+ * sponsored runs, still write the thread_machines lease fields the grant
+ * machinery requires, and still park the container at turn end so provider,
+ * approval, or CI waits hold no compute.
+ */
 export async function openEveFactoryMachine(
   pool: Pool, actor: TaskMachineActor, runId: string,
 ): Promise<{ connection: SandboxConnection; operationId: string }> {
@@ -80,7 +88,9 @@ export async function openEveFactoryMachine(
     }
     const funded = handoff.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)
     if (!funded) {
-      await markMachineError(pool, runId, handoff.operationId)
+      await markMachineError(pool, runId, handoff.operationId).catch(cleanupError => {
+        console.warn('[eve-factory-machine] failed to mark machine error after funding refusal', { runId, causes: causeFields(cleanupError) })
+      })
       throw new PaidResourceError('points_exhausted')
     }
     try {
@@ -91,15 +101,16 @@ export async function openEveFactoryMachine(
       )
       return { connection: opened.connection, operationId: handoff.operationId }
     } catch (error) {
-      const cleanupErrors: unknown[] = []
-      const runCleanup = async (step: () => Promise<unknown>) => {
-        try { await step() } catch (cause) { cleanupErrors.push(cause) }
-      }
-      await runCleanup(() => releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId))
-      await runCleanup(() => markMachineError(pool, runId, handoff.operationId))
-      if (handoff.metered) await runCleanup(() => settleCloudflareCompute(pool, chunk, false))
-      if (cleanupErrors.length) {
-        throw new AggregateError([error, ...cleanupErrors], error instanceof Error ? error.message : 'openEveFactoryMachine failed', { cause: error })
+      await releaseOwnedCloudflareTaskMachine(pool, actor, runId, handoff.operationId).catch(cleanupError => {
+        console.warn('[eve-factory-machine] failed to release Cloudflare task machine', { runId, causes: causeFields(cleanupError) })
+      })
+      await markMachineError(pool, runId, handoff.operationId).catch(cleanupError => {
+        console.warn('[eve-factory-machine] failed to mark machine error on open failure', { runId, causes: causeFields(cleanupError) })
+      })
+      if (handoff.metered) {
+        await settleCloudflareCompute(pool, chunk, false).catch(cleanupError => {
+          console.warn('[eve-factory-machine] failed to settle Cloudflare compute on open failure', { runId, causes: causeFields(cleanupError) })
+        })
       }
       throw error
     }
@@ -113,9 +124,15 @@ export async function openEveFactoryMachine(
   return { connection: opened.connection, operationId: machine.operationId }
 }
 
+/** Host-owned observations taken inside the still-open machine — never
+ * agent-supplied. The worktree head, the pushed branch ref, the working-tree
+ * status and the frozen verify command's actual exit result. A null field is
+ * an honest missing observation, never an invented pass. */
 interface EveFactoryHostEvidence {
   headSha: string | null
+  /** The remote ref's sha for the task branch, when it could be listed. */
   branchRefSha: string | null
+  /** `git status --porcelain` paths — for the reviewer this must stay empty. */
   filesChanged: string[]
   verify: {
     status: 'passed' | 'failed' | 'not_run'
@@ -145,7 +162,12 @@ async function spawnCapture(connection: SandboxConnection, command: string, work
   }
 }
 
-/** #3082: collect host-owned run evidence on an open role-machine connection. */
+/**
+ * #3082: collect the host-owned run evidence on an open role-machine
+ * connection. `git` here runs inside the sandbox like the role's own tools;
+ * the difference is that this caller is the adapter, so the resulting fields
+ * are daemon-equivalent facts the RunReport's daemon-owned slots require.
+ */
 export async function captureEveFactoryHostEvidence(
   connection: SandboxConnection,
   input: { repoDir?: string; branch?: string | null; verifyCommand?: string | null; verifyTimeoutMs?: number },
@@ -173,6 +195,11 @@ export async function captureEveFactoryHostEvidence(
   return evidence
 }
 
+/**
+ * Park the role's machine at turn end: checkpoint the workspace, release the
+ * container and leave a `sponsoredRestore` manifest the next role's open can
+ * resume. Waiting for provider, approval or CI then holds no compute.
+ */
 export async function releaseEveFactoryMachine(pool: Pool, actor: TaskMachineActor, runId: string, operationId: string) {
   const checkpoint = await releaseOwnedCloudflareTaskMachine(pool, actor, runId, operationId)
   await pool.query(
@@ -198,7 +225,9 @@ export async function releaseEveFactoryMachine(pool: Pool, actor: TaskMachineAct
       await settleCloudflareCompute(pool, {
         provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
         runId, operationId, index, size: meta.sponsoredSize,
-      }, false)
+      }, false).catch(cleanupError => {
+        console.warn('[eve-factory-machine] failed to settle Cloudflare compute on release', { runId, causes: causeFields(cleanupError) })
+      })
     }
   }
 }

@@ -82,6 +82,8 @@ export async function deliverNativeGitHubReview(deps: DiffDependencies, actor: R
   if (row.destination !== 'github' || !row.input.native) throw new WorkspaceReviewError('workspace_review_unavailable')
   await assertAssociation(deps, scope, row.input)
   const requestDeadline = Date.now() + 30_000
+  // A claimed/uncertain write can only reconcile its original frozen source.
+  // Current-head proof belongs exclusively to a still-prepared new effect.
   const proof = row.state === 'prepared' ? await readNativeFeedbackSource(deps, actor, scope, row.input.source.reference,
     row.input.sourceVersion, row.input.native.write.comments.map(comment => comment.anchor.path), [],
     { deadline: requestDeadline, signal }) : undefined
@@ -107,6 +109,7 @@ function buildDeliveryAuthorize(
       await guard?.check(authority, fresh)
       const masks = await reviewMasks(actor, fresh)
       assertBatchSafe(row.input, masks)
+      // Revalidate the retained full-source proof policy for every anchor.
       if (nativeSource && row.input.version === 2) {
         if (!proof) throw new WorkspaceReviewError('workspace_review_delivery_uncertain')
         assertNativeFeedbackAnchors(row.input, proof)
@@ -129,8 +132,12 @@ async function deliverPreparedGitHubReview(deps: DiffDependencies, actor: Review
   const factory = nativeSource ? snapshot.source.factory : snapshot.factory
   const number = nativeSource ? snapshot.source.reference.number : snapshot.pullRequest!.number
   const sourceVersion = nativeSource ? snapshot.sourceVersion : snapshot.revision.version
+  // Authentication/refresh preceded this lease. Bound the entire effect phase
+  // below the 20s idle transaction limit, and abort its transport with the lease.
   const effectSignal = AbortSignal.any([AbortSignal.timeout(Math.max(1, Math.min(18_000, requestDeadline - Date.now()))), ...(signal ? [signal] : [])])
   return withReviewTransaction(deps.database, deps.membership, actor, runId, repoId, async (authority, fresh, lease) => {
+    // Publications are host evidence, not merely preflight metadata. Keep the
+    // exact producer's receipt fixed through the provider effect and outcome.
     await authority.query(`SELECT "runId" FROM run_publications WHERE "runId"=ANY($1::uuid[])
       AND "userId"=$2 AND "issueId"=$3 AND "remoteKey"=$4 FOR SHARE`,
     [[runId, ...(factory ? [factory.producerRunId] : [])], fresh.identity.ownerId, fresh.taskId, fresh.identity.repositoryKey])
@@ -175,6 +182,8 @@ async function deliverPreparedGitHubReview(deps: DiffDependencies, actor: Review
       catch (error) {
         if (!(error instanceof OperationError && error.message === 'operationAlreadyClaimed')
           && !(error instanceof WorkspaceReviewError && error.code === 'workspace_review_conflict')) throw error
+        // Another request may have claimed after reserve returned. It owns the
+        // invocation; return the canonical durable state without touching it.
         const current = await ledger.read(key)
         if (current.status === 'reserved') throw error
         return batchReceipt(authority, fresh, await readReviewBatch(authority, actor, fresh, row.id))
@@ -191,6 +200,8 @@ async function deliverPreparedGitHubReview(deps: DiffDependencies, actor: Review
           return { providerObjectId: accepted.id, providerObjectUrl: accepted.url, evidenceDigest: accepted.evidenceDigest }
         })
       } catch (error) {
+        // If the request/lease was lost, the separately committed invocation
+        // gate remains executing. A later explicit call may only reconcile.
         // error-cause: a provider transport error may retain the bearer token or review body.
         if (combined.aborted) throw new WorkspaceReviewError('workspace_review_delivery_uncertain')
         const refused = !sent || error instanceof GitHubWriteRejection
@@ -205,6 +216,8 @@ async function deliverPreparedGitHubReview(deps: DiffDependencies, actor: Review
         accepted = await reconcileNativeGitHubReview(grant, snapshot, native.write, row.id, row.fingerprint) ?? undefined
         return accepted ? { providerObjectId: accepted.id, providerObjectUrl: accepted.url, evidenceDigest: accepted.evidenceDigest } : null
       })
+      // Negative readback cannot prove that a concurrent owner has not yet
+      // sent its first request. Preserve its invocation gate and pending state.
     }
     await lease.check()
     return batchReceipt(authority, fresh, await readReviewBatch(authority, actor, fresh, row.id))

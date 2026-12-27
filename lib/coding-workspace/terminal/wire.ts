@@ -32,6 +32,8 @@ export function terminalGrant(prepared: TerminalPrepared, scope: TaskReviewAutho
     deviceId: scope.deviceId, repoId: scope.repoId, bindingId: scope.bindingId,
     machineEpoch: scope.machineEpoch, worktreePath: scope.worktreePath,
     credentialId: `${scope.credential.kind}:${scope.credential.id}`,
+    // 'thread' lets an owner's terminal run beside the executor; review
+    // terminals keep the daemon's lock + idle-receipt fence.
     control: scope.threadTerminal ? 'thread' : 'review',
   })
 }
@@ -43,14 +45,14 @@ export function signTerminalTicket(key: Buffer, value: Record<string, unknown>) 
 
 /** Remote bodies are untrusted diagnostics. Only closed public codes escape. */
 export async function terminalResponseError(response: Response): Promise<TerminalError> {
-  if (!response.body) return new TerminalError('terminal_unavailable', { detail: 'protocol' })
-  try {
-    const bytes = await boundedBytes(response.body, 1024)
-    const value: unknown = bytes ? JSON.parse(Buffer.from(bytes).toString('utf8')) : undefined
-    const code = value && typeof value === 'object' && 'error' in value ? value.error : undefined
-    if (typeof code === 'string' && Object.hasOwn(TERMINAL_STATUS, code)) return new TerminalError(code as keyof typeof TERMINAL_STATUS)
-  } catch {
-    return new TerminalError('terminal_unavailable', { detail: 'protocol' })
+  let value: unknown
+  if (response.body) {
+    try {
+      const bytes = await boundedBytes(response.body, 1024)
+      if (bytes) value = JSON.parse(Buffer.from(bytes).toString('utf8'))
+    } catch { /* A malformed error body never becomes user-visible text. */ }
   }
+  const code = value && typeof value === 'object' && 'error' in value ? value.error : undefined
+  if (typeof code === 'string' && Object.hasOwn(TERMINAL_STATUS, code)) return new TerminalError(code as keyof typeof TERMINAL_STATUS)
   return new TerminalError('terminal_unavailable', { detail: 'protocol' })
 }

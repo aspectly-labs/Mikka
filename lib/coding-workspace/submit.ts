@@ -42,6 +42,8 @@ export async function submitFileMentions(database: Pool, membership: Pool,
       const run = await client.query<{ issueId: string | null }>(
         'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [input.runId, actor.userId])
       if (!run.rowCount || run.rows[0]!.issueId !== scope.issueId) throw new CodingWorkspaceError('workspace_version_conflict')
+      // Hold the machine authority rows against revocation/rebinding until the
+      // owner message commits, then resolve all their current values again.
       await client.query(`SELECT d.id,p.id,t.id FROM agent_runs r
         JOIN devices d ON d.id=r."deviceId" JOIN device_repos p ON p.id=r."deviceRepoId"
         JOIN device_tokens t ON t.id=r."deviceTokenId" WHERE r.id=$1 FOR SHARE OF d,p,t`, [input.runId])
@@ -73,7 +75,11 @@ export async function submitFileMentions(database: Pool, membership: Pool,
       },
     })
   } catch (error) {
-    if (error instanceof MailboxError) throw new CodingWorkspaceError('workspace_not_found', { cause: error })
+    // Only map workspace membership revocation (403, pre-commit) to 404.
+    // Request aborts, unconfirmed commits, and finalization errors must propagate explicitly.
+    if (error instanceof MailboxError && error.status === 403 && !error.commitState && !signal?.aborted) {
+      throw new CodingWorkspaceError('workspace_not_found', { cause: error })
+    }
     throw error
   }
   notifyDeviceWork(deviceId)

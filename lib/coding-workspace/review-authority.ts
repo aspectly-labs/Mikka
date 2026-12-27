@@ -6,7 +6,7 @@ import { isAbsolute, normalize } from 'node:path'
 import type { Pool, PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { z } from 'zod'
-import { CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
+import { causeFields, CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import type { ApiSession } from '../api-auth'
 import { readIssueMetadata } from '../issue-metadata'
@@ -32,11 +32,13 @@ type ReviewCredential = { kind: 'session' | 'pat'; id: string }
 export type TaskReviewAuthority = {
   taskId: string; runId: string; userId: string; ownerId: string; workspaceId: string
   deviceId: string; repoId: string; deviceTokenId: string; remoteKey: string
+  /** device_repos.repoPath is a repository identity, not necessarily a path. */
   repoPath: string; worktreePath: string; machineKind: 'cloud' | 'local'
   sandboxId: string | null; machineEpoch: number | null; machineOperationId: string | null
   machineStatus: string; runStatus: string; runStartedAt: string | null; pauseReason: string | null
   leaseExpiresAt: string | null; nativeExitedProof: boolean; bindingId: string
   sponsoredPlacement?: { operationId: string; repositoryKey: string; checkpoint?: ReviewCheckpoint }
+  /** A parked completed run keeps its old claim only as provenance. */
   deviceTokenActive: boolean
   credential: ReviewCredential; credentialExpiresAt: string | null
 }
@@ -103,6 +105,8 @@ async function taskForActor(database: Pool | PoolClient, session: ApiSession, ta
   const { issueForUser } = await import('../issue-access')
   const issue = await issueForUser(session.user, taskId, false, drizzle(database), { withoutBody: true })
   if (!issue) throw new ReviewAuthorityError('review_not_found')
+  // A human assignee is responsibility, not permission to another person's
+  // private machine. Both this check and run.userId must match the actor.
   const assignee = readIssueMetadata(issue.content).assignee
   const ownerId = assignee?.kind === 'member' ? assignee.id : issue.userId
   if (ownerId !== session.user.id) throw new ReviewAuthorityError('not_owner_terminal')
@@ -115,6 +119,9 @@ async function lockWorkspaceScope(workspace: PoolClient, workspaceId: string, us
   const home = await workspace.query<{ kind: string; userId: string }>('SELECT kind,"userId" FROM mikka_workspaces WHERE id=$1 FOR SHARE', [workspaceId])
   const member = await workspace.query(`SELECT "userId" FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active' FOR SHARE`, [workspaceId, userId])
   if (!home.rowCount || !member.rowCount || (home.rows[0]!.kind === 'personal' && home.rows[0]!.userId !== userId)) throw denied()
+  // All admissions and grouping writers lock Workspace/member first. Taking
+  // the relation lock earlier would deadlock a tenant admin waiting on us.
+  // The shared lock still fences insertion when this task has no Team link.
   await workspace.query("SELECT pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))")
   const links = await workspace.query<{ workspaceId: string; teamId: string }>('SELECT "workspaceId","teamId" FROM mikka_team_issues WHERE "issueId"=$1 FOR SHARE', [taskId])
   if (links.rows.some(link => link.workspaceId !== workspaceId)) throw denied()
@@ -129,6 +136,8 @@ async function verifyLockedReviewAuthority(
 ): Promise<TaskReviewAuthority> {
   await client.query(TIMEOUTS_SQL)
   const credentialExpiresAt = await lockCredential(client, session, credential)
+  // A grant serializes with a new Run's FK KEY SHARE on this Task. A plain
+  // SHARE lock would let its revocation trigger run before our lease INSERT.
   const { rows: [lockedTask] } = await client.query<{ workspaceId: string | null; ownershipState: string }>(
     `SELECT "workspaceId","ownershipState" FROM issues WHERE id=$1 FOR ${forWrite ? 'UPDATE' : 'SHARE'}`, [taskId])
   if (!lockedTask) throw new ReviewAuthorityError('review_not_found')
@@ -138,6 +147,9 @@ async function verifyLockedReviewAuthority(
   const { rows: [run] } = await client.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
     WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR SHARE OF r`, [taskId])
   if (!run || run.id !== initialRunId) throw new ReviewAuthorityError('review_binding_changed')
+  // A Factory bind can hold Run UPDATE while the SELECT above waits with an
+  // earlier snapshot. Re-read classification after obtaining Run SHARE;
+  // that lock now prevents another bind before our capability commits.
   const { rows: [currentThread] } = await client.query<{ id: string }>(`SELECT r.id FROM agent_runs r
     WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
   if (currentThread?.id !== run.id) throw new ReviewAuthorityError('review_binding_changed')
@@ -151,10 +163,16 @@ async function verifyLockedReviewAuthority(
   const { rows: [machine] } = await client.query<Machine>(`SELECT ${MACHINE_COLUMNS} FROM thread_machines WHERE "runId"=$1 FOR ${forWrite ? 'UPDATE' : 'SHARE'}`, [run.id])
   const { rows: publications } = await client.query<{ remoteKey: string }>('SELECT "remoteKey" FROM run_publications WHERE "runId"=$1 AND "userId"=$2 FOR SHARE', [run.id, session.user.id])
   const now = Date.now(), observed = run.exitObservedAt ? Date.parse(run.exitObservedAt) : NaN
+  // The trusted daemon overwrites a model-supplied safePoint. This receipt
+  // is still only a hint: the machine's exclusive lock proves actual exit.
   const nativeExitedProof = run.safeExit && Number.isFinite(observed) && observed <= now
     && !!run.startedAt && observed >= run.startedAt.getTime() && (ENDED.has(run.status) || run.pauseReason === 'quota_exhausted')
   const executionCredentialRevoked = !!token?.revokedBy || !!token?.explicitRevocation
   const deviceTokenActive = !!token && !token.revokedAt && !executionCredentialRevoked && (!token.expiresAt || token.expiresAt.getTime() > now)
+  // Normal parking revokes the execution credential. A completed task may
+  // acquire a NEW owner review lease without reviving that credential or
+  // starting an Agent. Removed devices, explicit Stop and active-run token
+  // revocation are never covered by this retained-filesystem case.
   const parkedProvenance = !executionCredentialRevoked && ENDED.has(run.status) && nativeExitedProof && !!machine && PARKED_PHASES.has(machine.lifecycle?.phase ?? '')
   if (!device || !device.enabled || device.removedAt || !token || (!deviceTokenActive && !parkedProvenance)) throw new ReviewAuthorityError('review_machine_gone')
   if (device.ownerId !== session.user.id || token.userId !== session.user.id || (token.boundDeviceId && token.boundDeviceId !== device.id)) throw denied()
@@ -197,7 +215,9 @@ async function verifyLockedReviewAuthority(
 }
 
 /** One bounded authorization read when opening or changing a capability.
- * Workspace/member locks precede APP task/run locks, matching deletion. */
+ * Never call this per output chunk, websocket frame or static resource.
+ * Workspace/member locks precede APP task/run locks, matching deletion.
+ * The caller repeats with expected binding after asynchronous installation. */
 type ReviewAuthorityWork<T> = (authority: TaskReviewAuthority, client: PoolClient) => Promise<T>
 export function resolveTaskReviewAuthority(database: Pool, membership: Pool, session: ApiSession,
   taskId: string, expected?: ReviewAuthorityExpectation): Promise<TaskReviewAuthority>
@@ -208,10 +228,15 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
   if (!z.uuid().safeParse(taskId).success) throw new ReviewAuthorityError('review_not_found')
   const credential = credentialOf(session)
   const initialTask = await taskForActor(database, session, taskId)
+  // Task tenancy is authoritative even without a Team link. Legacy pending
+  // rows cannot borrow a workspace from a Bot, Run or retained machine.
   const workspaceId = initialTask.workspaceId
   if (initialTask.ownershipState !== 'bound' || !workspaceId || !z.uuid().safeParse(workspaceId).success
     || (session.tokenWorkspaceId && session.tokenWorkspaceId !== workspaceId)) throw denied()
   if (expected.workspaceId !== undefined && expected.workspaceId !== workspaceId) throw denied()
+  // Match the same Task execution category as review context / latestTaskRun.
+  // Factory checkers and group chats never replace the person's checkout.
+  // Filtering by owner or machine here would silently fall back after handoff.
   const { rows: [initial] } = await database.query<Run>(`SELECT ${RUN_COLUMNS} FROM agent_runs r ${RUN_JOINS}
     WHERE r."issueId"=$1 AND ${primaryTaskThreadRunPredicate('r')} ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [taskId])
   if (!initial) throw new ReviewAuthorityError('review_not_found')
@@ -219,18 +244,35 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
   if (expected.runId && expected.runId !== initial.id) throw new ReviewAuthorityError('review_binding_changed')
   if (initial.status === 'stopped' || initial.status === 'cancelled') throw new ReviewAuthorityError('review_machine_gone')
   if (!ACTIVE.has(initial.status) && !ENDED.has(initial.status)) throw new ReviewAuthorityError('review_checkout_unavailable')
-  return writeTransaction(membership, async workspace => {
+  const workspace = await membership.connect()
+  let workspaceOpen = false
+  let workspaceDiscard: Error | undefined
+  try {
+    await workspace.query('BEGIN')
+    workspaceOpen = true
     await lockWorkspaceScope(workspace, workspaceId, session.user.id, taskId)
-    return writeTransaction(database, async client => {
+    return await writeTransaction(database, async client => {
       const result = await verifyLockedReviewAuthority(client, session, credential, taskId, workspaceId, initial.id, expected, Boolean(work))
+      // Only bounded database work belongs here (e.g. recording a lease).
+      // Provider installation and other network IO happen before authorization.
       const value = work ? await work(result, client) : result
       await lockCredential(client, session, credential)
       return value
     })
-  })
+  } finally {
+    if (workspaceOpen) {
+      await workspace.query('ROLLBACK').catch(rollbackError => {
+        workspaceDiscard = rollbackError instanceof Error ? rollbackError : new Error('membershipRollbackFailed', { cause: rollbackError })
+        console.warn('[review-authority] failed to roll back read-only membership transaction', { taskId, causes: causeFields(rollbackError) })
+      })
+    }
+    workspace.release(workspaceDiscard)
+  }
 }
 
 function requestScope(request: Request, expected: ReviewAuthorityExpectation): ReviewAuthorityExpectation {
+  // An explicit native workspace wins over the saved browser selection, as
+  // elsewhere in the app. Neither can grant access; both only narrow it.
   const selected = request.headers.get('x-mikka-workspace-id')
     ?? request.headers.get('cookie')?.match(/(?:^|;\s*)mikka-workspace=([^;]*)/)?.[1]
   if (selected !== undefined && selected !== null) {

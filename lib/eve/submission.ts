@@ -64,6 +64,7 @@ async function buildSubmissionContext(
     const block = expandStructuredMentions(await resolveStructuredMentions(pool, scope.ownerId, scope.workspaceId, product.mentions)).trim()
     if (block) contextual.push(block)
   }
+  // Bug 4: translate `$skill` mentions (and explicit skill mentions) into Eve `load_skill` / `read_personal_skill` instructions.
   const explicitSkills = (product.mentions ?? []).filter(m => m.kind === 'skill').map(m => m.id)
   if (explicitSkills.length || /\$[a-z][a-z0-9-]*/.test(inputText)) {
     const { pool } = await import('../db')
@@ -110,6 +111,8 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   const goal = command?.name.toLowerCase() === 'goal' ? command : null
   const planMode = plan !== null || retry?.payload.planMode === true
   const isTask = Boolean(product.taskCommand || product.taskDestination || product.profileId || product.taskTitle)
+  // A plan requires a fresh, read-only turn. Steering could append it to a
+  // writable turn that is already executing.
   if (plan && !plan.args) throw new ActionFailureError('messageRequired')
   if (planMode && (turnPolicy === 'steer' || isTask)) throw new ActionFailureError('validationGeneric')
   const objective = goal ? goalObjectiveSchema.safeParse(goal.args) : null
@@ -125,6 +128,7 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   const text = withQuote(withNotes, product.quote)
   const [{ db, withDatabaseTransaction }, { assertCredentialSafeChat }] = await Promise.all([import('../db'), import('../credentials/chat-guard')])
   await assertCredentialSafeChat(scope.ownerId, text)
+  // A typed reference the sender cannot read (deleted, another workspace, no access) never reaches the Bot (#2941).
   if ((await import('../composer-references')).messageReferences(input.text).length &&
     (await (await import('../message-references')).unavailableReferences({ userId: scope.ownerId, workspaceId: scope.workspaceId }, input.text)).length) {
     throw new ActionFailureError('referenceBroken')
@@ -149,7 +153,10 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   async function recordMessage() {
     if (!product.retryOf) return record(db)
     if (product.retryLatest) {
+      // Accepted receipts may replay even after a later message arrives.
       if (input.submissionId && await personalSubmissionEventId(db, scope.ownerId, scope.botId, input.submissionId)) return record(db)
+      // Check admitted events under the same lock as a normal submission.
+      // The next message can be accepted before its transcript row exists.
       const { rows: [latest] } = await db.execute(sql`SELECT latest.id
         FROM (SELECT id FROM coordinator_events WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND kind='user_message' ORDER BY "createdAt" DESC,id DESC LIMIT 1) latest
         WHERE EXISTS (
@@ -189,6 +196,10 @@ export async function acceptEveMessage(scope: EveScope, message: MessageContent,
   return { eventId, context: contextual, planMode, ...(goalStart ? { goalStart } : {}) }
 }
 
+/**
+ * Model-only provenance for a request an automation queued as its creator (lib/schedules/runtime.ts). It says who
+ * sent it and which Task the host created; it grants nothing the person would otherwise approve.
+ */
 function scheduledTaskContext(event: { kind: string; issueId: string | null; payload: Record<string, unknown> }) {
   const command = dispatchTaskIntent.safeParse(event.payload.taskCommand)
   const schedule = z.object({ scheduleId: z.uuid(), occurrenceId: z.uuid(), event: z.literal(true).optional(), webhook: z.literal(true).optional(), linear: z.literal(true).optional(), slack: z.literal(true).optional() }).safeParse(event.payload.schedule)
@@ -200,22 +211,31 @@ function scheduledTaskContext(event: { kind: string; issueId: string | null; pay
   return [`This request was sent by an automation the person set up (schedule ${schedule.data.scheduleId}), not typed by them now.${started} The host has created Task ${event.issueId} for it as the person. Dispatch that Task with the existing Machine, Profile, approval and resource checks; the automation grants no approval the person would otherwise give. Reuse any execution receipt for this request.`]
 }
 
+/** The bot chat's one lock: acceptance, a stop before the turn and an outbox claim never interleave (stop-before-turn.ts). */
 export const botChatLockSql = (ownerId: string, botId: string) => `bot-chat:${ownerId}:${botId}`
 
+/** The person's stored message for an accepted (or stopped) event: the same projection either way. */
 export async function projectEventMessage(tx: { execute: (query: any) => Promise<any> }, scope: Pick<EveScope, 'ownerId' | 'botId'>, event: any, accepted = true, failure?: 'threadReplaced') {
   const [{ sql }, { sourcedEventMessage }, { eventPrompt }, { maskDeep, credentialMasker }] = await Promise.all([
     import('drizzle-orm'), import('../coordinator/message-safety'), import('../coordinator/context'), import('../secrets/mask'),
   ])
+  // Input stopped before its turn is no eve input: unmarked, it never reads as a turn eve still runs (nativePendingForChat).
   const message = maskDeep({ ...sourcedEventMessage({ ...event, createdAt: new Date(event.createdAt), deliveredAt: new Date() }, eventPrompt(event)), ...(accepted ? { mikkaEveAccepted: true } : {}), ...(failure ? { mikkaFailure: failure } : {}) }, credentialMasker)
   await tx.execute(sql`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT ${crypto.randomUUID()}::uuid,${scope.ownerId},${scope.botId}::uuid,coalesce(max(position),0)+1,${JSON.stringify(message)}::jsonb FROM coordinator_messages WHERE "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid`)
 }
 
+/**
+ * A relational compatibility row is a projection, written once after eve accepted input. Returns true when the person
+ * already stopped this input (a stop that reached the event first, or one that asked while it was being delivered):
+ * the caller then stops the turn eve just started (decision 2026-11-22-1600).
+ */
 export async function markEventAccepted(scope: EveScope, eventId: string, planReceipt?: PlanDeliveryReceipt): Promise<boolean> {
   const [{ db }, { sql }, { botChatChanged }, { coordinatorSessionChanged }] = await Promise.all([
     import('../db'), import('drizzle-orm'), import('../live/chats'), import('../live/coordinator-session'),
   ])
   return await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
+    // A native turn can settle and project this event before its HTTP receipt returns.
     if (planReceipt) await tx.execute(sql`UPDATE coordinator_events
       SET payload=payload || ${JSON.stringify({ planSessionId: planReceipt.sessionId, planDeliveryId: planReceipt.deliveryId })}::jsonb
       WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid
@@ -223,6 +243,7 @@ export async function markEventAccepted(scope: EveScope, eventId: string, planRe
         AND (payload->>'planSessionId' IS NULL OR payload->>'planSessionId'=${planReceipt.sessionId})
         AND payload->>'stoppedBeforeTurn' IS DISTINCT FROM 'true'
         AND "wakeLastError" IS DISTINCT FROM 'threadReplaced'`)
+    // One statement claims the event and, when it is no longer there to claim, says whether a stop took it first.
     const row = (await tx.execute(sql`WITH claimed AS (UPDATE coordinator_events SET "deliveredAt"=now()
       WHERE id=${eventId}::uuid AND "userId"=${scope.ownerId} AND "botId"=${scope.botId}::uuid AND "deliveredAt" IS NULL
       RETURNING id,kind,"runId","issueId",payload,tier,"createdAt")
@@ -241,11 +262,9 @@ export async function markEventAccepted(scope: EveScope, eventId: string, planRe
 export async function commitEveIngress(request: Request, sessionId?: string, response?: Response) {
   const accepted = ingress.get(request)
   if (!accepted) return
-  let planReceipt: PlanDeliveryReceipt | undefined
-  if (accepted.planMode && response?.status === 202 && response.headers.get('content-type')?.includes('application/json')) {
-    const parsed = planDeliveryReceipt.safeParse(await response.clone().json())
-    if (parsed.success && parsed.data.sessionId === sessionId) planReceipt = parsed.data
-  }
+  const receipt = accepted.planMode && response?.status === 202
+    ? planDeliveryReceipt.safeParse(await response.clone().json().catch(() => null)) : null
+  const planReceipt = receipt?.success && receipt.data.sessionId === sessionId ? receipt.data : undefined
   if (!await markEventAccepted(accepted.scope, accepted.eventId, planReceipt) || !sessionId) return
   const session = (await import('./server-client')).eveClient(accepted.scope).sessions.attach(sessionId)
   if (accepted.goalStart) {
@@ -263,6 +282,9 @@ export async function deliverEveEvent(scope: EveScope, session: Session, eventId
   if (!event) throw new Error('notFound')
   if (goalStart && goalStart.sessionId !== session.id) throw new Error('operationBindingConflict')
   const planMode = event.payload.planMode === true
+  // Claim it under the chat's lock: a stop that reached it first keeps it from ever starting a turn, and a stop that
+  // comes while it is on its way finds it claimed and asks markEventAccepted to stop the turn (stop-before-turn.ts).
+  // A delivered event may be sent again (its idempotency key keeps one turn); only one the person stopped is not.
   const recorded = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${botChatLockSql(scope.ownerId, scope.botId)},0))`)
     const { rows: [row] } = await tx.execute<{ stopped: string | null; accepted: boolean; replaced: boolean }>(sql`

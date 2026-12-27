@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2359,
-    "totalProductionLines": 217989
+    "totalProductionLines": 218190
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -172,7 +172,8 @@
     "lib/coding-workspace/review-machine.ts": 1,
     "lib/coding-workspace/task-review/github-checks.ts": 1,
     "lib/coding-workspace/task-review/summaries.ts": 1,
-    "lib/coding-workspace/terminal/http.ts": 1,
+    "lib/coding-workspace/terminal/http.ts": 3,
+    "lib/coding-workspace/terminal/wire.ts": 1,
     "lib/composio-accounts.ts": 1,
     "lib/composio-config.ts": 1,
     "lib/composio-flow.ts": 1,
@@ -201,7 +202,11 @@
     "lib/eve-service-proxy.ts": 1,
     "lib/eve/auth.ts": 4,
     "lib/eve/cloudflare-task-connection.ts": 1,
+    "lib/eve/factory/adapter.ts": 1,
     "lib/eve/projection.ts": 1,
+    "lib/eve/streaming-model.ts": 1,
+    "lib/eve/submission.ts": 1,
+    "lib/eve/subscription-command.ts": 1,
     "lib/first-touch.ts": 1,
     "lib/github/fixtures/github-credentials-0.0.310.mjs": 2,
     "lib/governance/resource-policy.ts": 1,

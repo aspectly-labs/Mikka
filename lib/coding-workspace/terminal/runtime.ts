@@ -76,6 +76,9 @@ async function health(origin: string, key: Buffer, signal?: AbortSignal): Promis
 }
 
 async function verifyRuntime(sandbox: Sandbox, signal?: AbortSignal) {
+  // Worker refresh may add the execution fence to an old VM without the
+  // pre-worker ingress guard. Verify both in one read-only opening preflight;
+  // never install or repair network rules after user processes have started.
   const checked = await sandbox.commands.run(`if test -f /run/mikka-review-control/version && test ! -L /run/mikka-review-control/version && test "$(cat /run/mikka-review-control/version)" = 1 && test -f ${INGRESS} && test ! -L ${INGRESS}; then python3 ${INGRESS} verify || :; fi`,
     { user: 'root', timeoutMs: 30_000, signal })
   let value: unknown
@@ -111,20 +114,30 @@ export async function prepareTerminal(scope: TaskReviewAuthority, signal?: Abort
     const version = createHash('sha256').update(source).digest('hex')
     const key = terminalKey(target, readEnv('BETTER_AUTH_SECRET'))
     let current = await health(origin, key, signal)
+    // Only opening/reconnecting performs this root check. Input/resize/close
+    // keep the existing data plane and never issue a per-command SDK RPC.
     const sandbox = await connectRunningComputer(scope.ownerId, scope.sandboxId, undefined, signal)
+    // The review egress guard is a task-review runtime; thread machines are
+    // not required to carry it.
     if (!scope.threadTerminal) await verifyRuntime(sandbox, signal)
     if (current && current.version !== version) {
+      // A gateway from an older source hash keeps the socket and the service
+      // lock for the VM's life; ending it frees both so the install below
+      // takes over instead of refusing the terminal for good.
       await sandbox.commands.run(`pkill -f '${INSTALL}/gateway-' ; sleep 1`, { user: 'root', timeoutMs: 10_000, signal })
       current = null
     }
     if (!current) {
+      // resumeReviewMachine has already acquired the dedicated review lease.
+      // The same running sandbox is the only target; never create a VM here.
       await sandbox.commands.run(`install -d -m 700 -o root -g root ${ROOT} && install -d -m 755 -o root -g root ${INSTALL}`, { user: 'root', timeoutMs: 5_000, signal })
       const path = `${INSTALL}/gateway-${version}.py`
       await sandbox.files.write([{ path, data: source }, { path: `${ROOT}/key`, data: Uint8Array.from(key).buffer }], { user: 'root', signal })
       await sandbox.commands.run(`chmod 600 ${ROOT}/key && chmod 444 ${path}`, { user: 'root', timeoutMs: 5_000, signal })
-      // A single readiness pipe with a deadline. If a concurrent authorized
-      // preparation already owns the listener, terminate the duplicate cleanly
-      // and let the health probe below verify the running listener.
+      // A single readiness pipe, with a deadline; no HTTP or database poll.
+      // The detached process writes one fixed readiness line and no content.
+      // If a concurrent authorized preparation already owns the listener,
+      // terminate the duplicate cleanly and let the health probe below verify it.
       const start = `import os,select,subprocess,sys\np=subprocess.Popen([sys.executable,'-I','-u',${JSON.stringify(path)}],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)\nready=select.select([p.stdout],[],[],10)[0]\nline=p.stdout.readline() if ready else b''\np.stdout.close()\nif line!=b'terminal-ready\\n' and p.poll() is None:p.terminate()\n`
       await sandbox.commands.run(`python3 -I -c ${quote(start)}`, { user: 'root', timeoutMs: 15_000, signal })
       current = await health(origin, key, signal)

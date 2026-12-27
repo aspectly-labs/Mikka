@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { portableTaskWorkspaceReceiptSchema } from '@mikka/protocol/device'
 import { checkedWorkspaceStream } from '../cloud-computer/e2b-task-workspace-archive'
 import type { loadTaskWorkspaceArchive } from '../cloud-computer/task-workspace-archive-store'
@@ -61,7 +62,8 @@ const binding: TaskWorkspaceBinding = {
     const remote = newWebSocketRpcSession<Spawn>(socket as unknown as globalThis.WebSocket)
     try {
       const proc = await remote.spawn(grant, options)
-      // wait can precede consumer reads. Keep the socket open until output channels drain.
+      // wait can precede consumer reads. Keep the socket open until the
+      // output channels drain; EOF/kill/connection loss stay provider-owned.
       let channels = 2, settled = false
       const release = () => { if (settled && channels === 0) socket.close() }
       const follow = (stream: ReadableStream<Uint8Array>) => {
@@ -130,6 +132,8 @@ export async function openOwnedCloudflareTaskMachine(pool: Pool, actor: TaskMach
       if (staged.size !== portable.size || staged.sha256 !== portable.sha256 || staged.headSha !== portable.headSha)
         throw Error('Cloudflare task workspace receipt changed')
     }
+    // The authorized grant never crosses the public API. Cleanup may release
+    // the original lease after membership or the Run was revoked.
     const connection = cloudflareTaskConnection({
       spawn: (_, options) => authorized(g => binding.spawn(g, options)),
       readFile: (_, path) => authorized(g => binding.readFile(g, path)),
@@ -155,10 +159,8 @@ export async function captureOwnedCloudflareTaskWorkspace(pool: Pool, actor: Tas
   const call = (operation: 'capture' | 'read' | 'delete', abort: AbortSignal) =>
     post('portable-archive', { grant, operation, id }, abort)
   const dispose = async () => { await (await call('delete', AbortSignal.timeout(5000))).body?.cancel() }
-  let captured = false
   try {
     const receipt = portableTaskWorkspaceReceiptSchema.parse(await (await call('capture', signal)).json())
-    captured = true
     const read = async () => {
       const { body } = await call('read', signal)
       if (!body) throw Error('Cloudflare task workspace archive is unavailable')
@@ -167,12 +169,9 @@ export async function captureOwnedCloudflareTaskWorkspace(pool: Pool, actor: Tas
     for await (const _chunk of checkedWorkspaceStream(await read(), receipt, mask)) { /* verify the sealed source first */ }
     return { manifest: { id, ...receipt }, stream: await read(), dispose }
   } catch (error) {
-    if (captured) {
-      try { await dispose() }
-      catch (disposeError) {
-        throw new AggregateError([error, disposeError], error instanceof Error ? error.message : 'captureOwnedCloudflareTaskWorkspace failed', { cause: error })
-      }
-    }
+    await dispose().catch(disposeError => {
+      console.warn('[cloudflare-task-bridge] failed to dispose portable archive', { runId, causes: causeFields(disposeError) })
+    })
     throw error
   }
 }
