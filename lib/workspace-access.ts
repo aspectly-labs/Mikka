@@ -196,5 +196,3 @@ export async function loadWorkspaceSettings(requestedId?: string, authenticatedU
     invitations: invitations.map(invite => ({ ...invite, createdAt: invite.createdAt.toISOString(), expiresAt: invite.expiresAt.toISOString() })),
   }
 }
-
-export type WorkspaceSettings = Awaited<ReturnType<typeof loadWorkspaceSettings>>

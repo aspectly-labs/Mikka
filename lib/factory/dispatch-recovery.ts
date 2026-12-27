@@ -46,14 +46,6 @@ export function factoryDispatchClarification(taskId: string, runId: string, reas
   };
 }
 
-/**
- * Cloud (E2B) dispatch capability. Hardcoded off until #438 wires the BYO E2B key store and cloud
- * placement; deliberately a code constant, not an env var, so no environment can turn it on.
- * While false, GET .../dispatch reports cloudDispatchAvailable:false and POST .../dispatch/cloud
- * refuses with 409 cloudDispatchUnavailable (also when called directly).
- */
-export const FACTORY_CLOUD_DISPATCH_AVAILABLE: boolean = false;
-
 export interface FactoryDispatchStatus {
   /** Frontend hides/disables "Switch to cloud computer" when false. */
   cloudDispatchAvailable: boolean;
@@ -101,7 +93,7 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured?: C
       finally { client.release(); }
     }
     return {
-      cloudDispatchAvailable: FACTORY_CLOUD_DISPATCH_AVAILABLE,
+      cloudDispatchAvailable: false,
       taskId, runId: row.runId ?? null, runStatus: row.runStatus ?? null,
       device: device ? { id: device.id, name: device.name, online: factoryDeviceOnline(device), lastSeenAt: device.lastSeenAt?.toISOString() ?? null } : null,
       failure: reason ? { reasonCode: reason } : null,
