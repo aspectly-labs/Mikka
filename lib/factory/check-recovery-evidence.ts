@@ -2,7 +2,6 @@ import { reportedCandidateShaSql, resolveFactoryCandidateSha } from './deliverab
 import { questionExecutionContinuation } from './questions/execution-continuation';
 import type { PoolClient } from "pg";
 import { isDeepStrictEqual } from "node:util";
-import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { FactoryError } from "./contract";
 import { factoryEventId } from "./event-id";
 import type { FactoryTask } from "./store";
@@ -102,6 +101,9 @@ export async function readFactoryCheckFailure(
 
   return { task, attempt, run, candidate };
 }
+
+export const MAX_FIX_ATTEMPTS = 3;
+
 export async function checkFactoryRecoveryBudget(
   tx: PoolClient,
   task: FactoryTask,
@@ -113,11 +115,11 @@ export async function checkFactoryRecoveryBudget(
     `SELECT count(*)::int AS count FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='factory_check_recovery' AND request->'input'->'binding'->>'candidateId'=$2`,
     [task.id, task.candidateId],
   );
-  if (budget.count >= orchestratorSettings({}).maxFixAttempts)
+  if (budget.count >= MAX_FIX_ATTEMPTS)
     throw new FactoryError("factoryRecoveryBudgetExceeded");
   if (choice === "repair_code") await checkFactoryRepairBudget(tx, task);
 }
-/** At most maxFixAttempts new execute attempts beyond the first per
+/** At most MAX_FIX_ATTEMPTS new execute attempts beyond the first per
  * authenticated request. Host-verified question resume/recovery segments are
  * one execution; unreceipted legacy attempts keep counting conservatively. */
 export async function checkFactoryRepairBudget(tx: PoolClient, task: Pick<FactoryTask, "id">) {
@@ -148,6 +150,6 @@ export async function checkFactoryRepairBudget(tx: PoolClient, task: Pick<Factor
     for (const id of group.slice(1)) parents.set(root(id), first);
   }
   const executions = new Set([...parents.keys()].map(root)).size;
-  if (executions > orchestratorSettings({}).maxFixAttempts)
+  if (executions > MAX_FIX_ATTEMPTS)
     throw new FactoryError("factoryRecoveryBudgetExceeded");
 }
