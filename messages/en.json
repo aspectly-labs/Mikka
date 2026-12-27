@@ -4852,7 +4852,6 @@
     "scheduleBatchNotFound": "The webhook batch could not be found.",
     "issueSaveFailed": "The save did not go through. Keep this page open and try again.",
     "teamDeleteNameMismatch": "The name you entered does not match the team name.",
-    "workspaceCannotRemoveSelf": "You cannot remove yourself. To go, use Leave workspace.",
     "issueSelfLink": "A task cannot relate to itself.",
     "memberNotFound": "This member does not exist.",
     "scheduleEnvironmentUnavailable": "The selected environment is no longer available.",
