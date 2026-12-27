@@ -1065,62 +1065,6 @@
       "adf127669440d6bef53bb951": 1
     }
   },
-  "lib/desktop-rpc/read-batch-contract.ts": {
-    "fingerprints": {
-      "79a950fce4598ae672b6760b": 1,
-      "c9d87d070f486bc447ddf8d1": 3
-    }
-  },
-  "lib/desktop-rpc/schemas.ts": {
-    "fingerprints": {
-      "00fc8e9a3e20e17db9495979": 1,
-      "0ae6d7dc2f09f935c49e691e": 1,
-      "0bc2937e00d8b406a9c29088": 1,
-      "1055c59189a61bdc41df33a9": 1,
-      "121c3655b7310a36691e538c": 1,
-      "14a30700709c1977715360cb": 1,
-      "14d77c789e432f91c7d881dd": 1,
-      "1c0527202cc69d811c27c75e": 1,
-      "1d22b02582622d99f58418ee": 1,
-      "23ddaed3dd8ac7a5fd964411": 1,
-      "2c8c3a7d7d593ea016ddfc4b": 1,
-      "3230388526622c8fa4973fa2": 1,
-      "47eeef69a409adc5f072cc73": 1,
-      "48bcd39dc8fca0b3877ac421": 1,
-      "4be149561c42114942fca7c3": 1,
-      "4daf90368625040313124513": 1,
-      "5051ba4f147addfc59a0b73b": 1,
-      "61dd5ab67df72e733f7918ca": 1,
-      "6a7ee12d3395b6ba8713b4d2": 1,
-      "6dbe1d461e46c90c8411cc2c": 1,
-      "72b78a8398050d7368abfff4": 1,
-      "79a950fce4598ae672b6760b": 1,
-      "8a80a2abc0eabd62246b6a54": 1,
-      "8fb3ebc996cd702995539bd9": 1,
-      "943fd3deafd875af60227102": 1,
-      "9eda3da2a03029d79da61a83": 1,
-      "9f381e3554ee6396a6db8063": 1,
-      "a657e8eb9fb03d190dd878c2": 1,
-      "a8e877013bfdd408224a4fab": 1,
-      "ac019c67659d3548d7fd1ea6": 1,
-      "b1007928213dfdd769fd831b": 1,
-      "b40e36f2fc3eacc59b6ea770": 1,
-      "b85583b93585b92ff54bc7b2": 1,
-      "bd05732fc5305e9580641413": 1,
-      "be4fb8fb6d5bad2ea8f7f24a": 1,
-      "c001e47603b8943d209c8af6": 1,
-      "c7b53519590b60495c52d3f3": 1,
-      "c9d87d070f486bc447ddf8d1": 1,
-      "c9ffb8926f4228eccb734cf4": 1,
-      "dae12c1eafad30ccb4740e94": 1,
-      "db3916bae5062fcaacd865e3": 1,
-      "decb74b2f251c760e2a2268e": 1,
-      "ebaf9b4ca2eca3a41addf7de": 1,
-      "f4e42697f85d0ff777431bfc": 1,
-      "f594a0ac0176f5e664861abe": 1,
-      "fd4042c103d9faa4c2e683eb": 1
-    }
-  },
   "lib/device-gateway-notify.ts": {
     "fingerprints": {
       "452e09c2ce21c34de92e3d4d": 1,
@@ -3041,17 +2985,13 @@
   },
   "tests/issue-threads.integration.ts": {
     "fingerprints": {
-      "009265862145fcf313e868f1": 1,
-      "086876e66e2025d7390a3a6c": 1,
       "0ba701854c7708ae6eb7e269": 1,
       "0dfacc987dfcf7f403545ef8": 3,
       "12b7aab51f2b0415ee6da3cb": 1,
       "20fe108544262a1cafe32498": 1,
       "26875575d99cf21d0f3729c8": 2,
-      "3774aee51bb2612255067440": 1,
       "77a48054d6656df510ccaa65": 1,
       "9fd6d5cd6f780d3d9e2acbf7": 1,
-      "b3d5624b6de4f76e9d1b0b62": 1,
       "d1d4e1ddbbc2d10ca4c177ee": 1
     }
   },
