@@ -30,6 +30,7 @@
         "app/actions/**/*.{ts,mts}!",
         "app/actions/**/*.test.*",
         "scripts/**/*.{ts,mts,js,mjs,cjs}",
+        "lib/db/schema.ts!",
         "tests/**/*.{ts,mts,js,mjs}",
         "cloudflare/**/*.{ts,mts,js,mjs}!",
         "lib/live/events.ts!",
