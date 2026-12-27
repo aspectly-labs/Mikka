@@ -6,7 +6,7 @@ import { analyticsPath } from './analytics-path.ts'
  * mikka-web/lib/first-touch.mjs).
  */
 export const FIRST_TOUCH_COOKIE = 'mikka_first_touch_v1'
-export const FIRST_TOUCH_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+const FIRST_TOUCH_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 
 export const safeLabel = (value: unknown) =>
   typeof value === 'string' && value.length > 0 && value.length <= 80 && /^[a-z0-9][a-z0-9._-]*$/i.test(value)

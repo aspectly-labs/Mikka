@@ -21,10 +21,9 @@ import { inDatabaseTransaction } from './db/request-scope'
 const flights = new Map<string, Promise<unknown>>()
 const scopedFlights = new WeakMap<object, Map<string, Promise<unknown>>>()
 let joined = 0
-let measuringWithout = false
 
 export function singleFlight<T>(parts: readonly (string | number | boolean | null | undefined)[], read: () => Promise<T>, scope?: object): Promise<T> {
-  if (measuringWithout || inDatabaseTransaction()) return read()
+  if (inDatabaseTransaction()) return read()
   // A request-routed database must supply its physical identity, never the
   // shared proxy. An in-flight read cannot cross database boundaries.
   let pending = scope ? scopedFlights.get(scope) : flights
@@ -39,6 +38,3 @@ export function singleFlight<T>(parts: readonly (string | number | boolean | nul
 
 /** Reads served by another request's flight on this instance (tests and diagnostics). */
 export function singleFlightJoined() { return joined }
-
-/** Tests only: measure the same reads without sharing. */
-export function measureWithoutSingleFlight(value: boolean) { measuringWithout = value }

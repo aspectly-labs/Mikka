@@ -7,9 +7,17 @@ import { z } from 'zod'
 import { portableTaskWorkspaceReceiptSchema as receiptSchema } from '@mikka/protocol/device'
 import { quoteShell } from '../computer/registration-command'
 import type { Masker } from '../secrets/mask'
-import { openVerifiedWorkspaceArchive } from './verified-workspace-archive'
+import { openVerifiedWorkspaceArchive } from './task-workspace-archive-store'
+import { cancelQuietly } from './machine-types'
 
 const directory = '/home/user/.mikka/worker'
+
+const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, user: 'root' | 'user') =>
+  sandbox.commands.run(command, {
+    user, timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000),
+  })
+    // boundary-fallback: E2B sandbox may already be expired or unreachable when cleaning temp archive files
+    .catch(() => undefined)
 
 export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
   runId: string, mask: Masker, signal: AbortSignal) {
@@ -20,8 +28,7 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
   const source = await readFile(join(process.cwd(), 'packages/protocol/src/node-task-workspace-archive.mjs'), 'utf8')
   const archiveRoot = `${directory}/worktrees/${run}`
   const captureDriver = `process.stdout.write(JSON.stringify(await writeTaskArchive(${JSON.stringify(archiveRoot)}, ${JSON.stringify(path)})))\n`
-  const dispose = () => sandbox.commands.run(`rm -f -- ${path} ${sealed}`,
-    { user: 'root', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
+  const dispose = () => cleanupSandbox(sandbox, `rm -f -- ${path} ${sealed}`, 'root')
   try {
     const response = await sandbox.commands.run(
       `env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C /opt/mikka/runtime/node/bin/node --input-type=module - <<'MIKKA_TASK_WORKSPACE_ARCHIVE'\n${source}${captureDriver}MIKKA_TASK_WORKSPACE_ARCHIVE`,
@@ -37,8 +44,7 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
     const info = await sandbox.files.getInfo(sealed, { user: 'root', requestTimeoutMs: 10_000, signal })
     if (info.size !== receipt.size) throw new Error('Portable task workspace size mismatch')
     const readSealed = () => sandbox.files.read(sealed, { user: 'root', format: 'stream', requestTimeoutMs: 20_000, signal })
-    const stream = await openVerifiedWorkspaceArchive(readSealed, receipt, mask)
-    return { manifest: { id, ...receipt }, stream, dispose }
+    return { manifest: { id, ...receipt }, stream: await openVerifiedWorkspaceArchive(readSealed, receipt, mask), dispose }
   } catch (error) {
     await dispose()
     throw error
@@ -48,7 +54,7 @@ export async function captureE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' 
 export async function stageE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 'files'>,
   runId: string, workspace: { manifest: { size: number; sha256: string; headSha: string }; stream: ReadableStream<Uint8Array<ArrayBuffer>> }, signal: AbortSignal) {
   const run = z.uuid().parse(runId)
-  const receipt = receiptSchema.parse({ size: workspace.manifest.size, sha256: workspace.manifest.sha256, headSha: workspace.manifest.headSha })
+  const receipt = { size: workspace.manifest.size, sha256: workspace.manifest.sha256, headSha: workspace.manifest.headSha }
   const staging = directory + '/portable-workspaces'
   const scratch = staging + '/' + randomUUID()
   const destination = staging + '/' + run + '.tar.zst'
@@ -86,8 +92,7 @@ export async function stageE2BTaskWorkspace(sandbox: Pick<Sandbox, 'commands' | 
     if (assembled.exitCode !== 0) throw new Error('Portable task workspace staging unavailable')
     return receipt
   } finally {
-    void reader.cancel().catch(() => undefined)
-    await sandbox.commands.run(`rm -rf -- ${quoteShell(scratch)}`,
-      { user: 'user', timeoutMs: 4_000, requestTimeoutMs: 5_000, signal: AbortSignal.timeout(5_000) }).catch(() => undefined)
+    void cancelQuietly(reader)
+    await cleanupSandbox(sandbox, `rm -rf -- ${quoteShell(scratch)}`, 'user')
   }
 }

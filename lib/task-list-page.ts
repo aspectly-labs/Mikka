@@ -1,12 +1,12 @@
 import { z } from 'zod'
 
 export const TASK_LIST_PAGE_SIZE = 100
-export const taskListCursor = z.strictObject({ id: z.uuid(), updatedAt: z.iso.datetime({ offset: true }) })
+const taskListCursor = z.strictObject({ id: z.uuid(), updatedAt: z.iso.datetime({ offset: true }) })
 
 /** The reader's views, as Capy's task list tabs. `forYou`: open tasks assigned to, mentioning or followed by the reader. */
 export const TASK_LIST_VIEWS = ['forYou', 'assigned', 'created', 'mentioned', 'all'] as const
 export type TaskListView = (typeof TASK_LIST_VIEWS)[number]
-export const TASK_RELATION_FILTERS = ['blocked', 'related', 'duplicate', 'parent', 'child'] as const
+const TASK_RELATION_FILTERS = ['blocked', 'related', 'duplicate', 'parent', 'child'] as const
 
 const person = z.union([z.literal('me'), z.string().min(1).max(128)])
 /**
@@ -14,7 +14,7 @@ const person = z.union([z.literal('me'), z.string().min(1).max(128)])
  * app/actions/issues.ts listWorkspaceTaskPage, app/api/mobile/tasks). `match` joins the property filters (assignee,
  * creator, labels, due, hasPr, relation, subscribed); `view` and `hideClosedChildren` always narrow.
  */
-export const taskListFilters = {
+const taskListFilters = {
   view: z.enum(TASK_LIST_VIEWS).optional(),
   assignee: z.array(person).min(1).max(20).optional(),
   creator: z.array(person).min(1).max(20).optional(),

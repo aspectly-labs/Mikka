@@ -2,6 +2,7 @@ import 'server-only'
 import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool } from '../db'
+import { withExecutionDeadlineTransaction } from '../db/execution-deadline'
 import { enqueueIdentityAudit } from './audit-outbox'
 import { armDueTimerSoon } from '../due-timer'
 
@@ -64,17 +65,13 @@ async function addLineage(tx: Query, input: Scope, snapshot: Snapshot, rootSessi
  * barrier publishes a cookie, retain this exact root's minimal SLO metadata.
  * A later login cannot replace it through the native provider+NameID index. */
 export async function registerSamlSession(input: Scope & { sessionId: string }) {
-  const tx = await pool.connect()
-  try {
-    await tx.query('begin')
-    await tx.query("set local lock_timeout='5s'; set local statement_timeout='10s'")
+  await withExecutionDeadlineTransaction(pool, 'governanceWrite', async tx => {
     const root = await lockHandoffRoot(tx, input.sessionId, input.userId)
     if (!root || root.id !== input.sessionId || root.organizationId !== input.organizationId || root.providerId !== input.providerId || root.identityId !== input.identityId) invalid()
     const { snapshot, expiresAt } = await nativeSnapshot(tx, input.sessionId, input.providerId)
     await saveSnapshot(tx, snapshot, new Date(Math.min(expiresAt.getTime(), root.expiresAt.getTime())), true)
     await addLineage(tx, input, snapshot, root.id)
-    await tx.query('commit')
-  } catch (error) { await tx.query('rollback'); throw error } finally { tx.release() }
+  })
 }
 
 /** Native SP SLO reads the by-id verification index and NameID/SessionIndex.
@@ -103,12 +100,8 @@ export async function revokeVerifiedSamlSessions(input: VerifiedSamlLogout): Pro
   const values = input.sessionIndex == null ? null : typeof input.sessionIndex === 'string' ? [input.sessionIndex] : input.sessionIndex
   if (values !== null && (!Array.isArray(values) || values.length === 0 || values.some(value => typeof value !== 'string' || !value))) invalid()
   const indices = values === null ? null : [...new Set(values)].map(hash)
-  const tx = await pool.connect()
-  let audited = false
   const revokedUsers = new Set<string>()
-  try {
-    await tx.query('begin')
-    await tx.query("set local lock_timeout='5s'; set local statement_timeout='10s'")
+  await withExecutionDeadlineTransaction(pool, 'governanceWrite', async tx => {
     const { rows } = await tx.query<Scope & { id: string }>(`select root.id,lineage."userId",lineage."organizationId"::text as "organizationId",lineage."providerId",lineage."identityId"::text as "identityId"
       from enterprise_saml_session_lineage lineage join session root on root.id=lineage."sessionId"
       join enterprise_sso_provider p on p."providerId"=lineage."providerId" and p."organizationScopeId"=lineage."organizationId"
@@ -121,12 +114,10 @@ export async function revokeVerifiedSamlSessions(input: VerifiedSamlLogout): Pro
       await tx.query('delete from session where id=$1', [root.id])
       await enqueueIdentityAudit(tx, { organizationId: root.organizationId, actorId: `saml:${input.providerId}`, action: 'sso.signed_out', targetId: root.id,
         metadata: { providerId: input.providerId, reason: 'saml_idp_logout' } })
-      audited = true
       revokedUsers.add(root.userId)
     }
-    await tx.query('commit')
-  } catch (error) { await tx.query('rollback'); throw error } finally { tx.release() }
-  if (audited) {
+  })
+  if (revokedUsers.size) {
     armDueTimerSoon('audit-retention')
     const { scheduleSessionLiveRevocation } = await import('./live-authority')
     for (const userId of revokedUsers) scheduleSessionLiveRevocation(userId)

@@ -3,8 +3,6 @@ import { execFileSync } from 'node:child_process'
 import { beforeEach, test } from 'node:test'
 import {
   clearRuntimeConfigOverrides,
-  createCompositeRuntimeConfigAdapter,
-  createKeyValueRuntimeConfigAdapter,
   createPostHogRuntimeConfigAdapter,
   ensureRuntimeConfigLoaded,
   evaluateRuntimeConfigDefinition,
@@ -507,134 +505,18 @@ test('PostHog adapter reads flags[k].metadata.payload and flagPayloads, parses s
   )
 })
 
-test('key-value adapter parses JSON strings, handles native values, and survives read errors', async () => {
-  const seenKeys: string[][] = []
-  const kv = createKeyValueRuntimeConfigAdapter({
-    name: 'cloudflare-kv',
-    async read(keys) {
-      seenKeys.push([...keys])
-      return {
-        'mikka-config-operational-caps': JSON.stringify({
-          maxWorkspaceBudgets: 420,
-          maxConcurrentRunsOverride: 24,
-        }),
-        'mikka-config-announcement-banner': {
-          enabled: true,
-          id: 'kv-banner',
-          message: 'Loaded from KV',
-          tone: 'success',
-        },
-        'mikka-config-billing-active-offer': '{not-valid-json',
-        'unrelated-key': { ignored: true },
-      }
-    },
-  })
-
-  assert.equal(kv.name, 'cloudflare-kv')
-  setRuntimeConfigAdapter(kv)
-  assert.equal(await refreshRuntimeConfig({ env: {} }), true)
-  assert.equal(seenKeys.length, 1)
-
-  assert.deepEqual(getRuntimeConfig('operationalCaps', { env: {} }), {
-    maxWorkspaceBudgets: 420,
-    maxConcurrentRunsOverride: 24,
-  })
-  assert.deepEqual(getRuntimeConfig('announcementBanner', { env: {} }), {
-    enabled: true,
-    id: 'kv-banner',
-    message: 'Loaded from KV',
-    tone: 'success',
-  })
-  // Malformed JSON string in KV falls back cleanly
-  assert.equal(getRuntimeConfig('billingActiveOffer', { env: {} }), null)
-
-  // KV outage preserves cached values
-  const failingKv = createKeyValueRuntimeConfigAdapter({
-    name: 'failing-kv',
-    async read() {
-      throw new Error('KV unavailable')
-    },
-  })
-  assert.equal(await refreshRuntimeConfig({ adapter: failingKv, env: {} }), false)
-  assert.equal(getRuntimeConfig('operationalCaps', { env: {} }).maxWorkspaceBudgets, 420)
-})
-
-test('composite adapter enforces precedence, falls through on null/missing/errors, and returns null on total outage', async () => {
-  const now = Date.parse('2026-11-26T12:00:00Z')
-  const primary = createKeyValueRuntimeConfigAdapter({
-    name: 'kv-override',
-    async read() {
-      return {
-        'mikka-config-operational-caps': { maxWorkspaceBudgets: 777, maxConcurrentRunsOverride: 10 },
-        // Explicit null falls through to secondary's non-null payload
-        'mikka-config-billing-active-offer': null,
-      }
-    },
-  })
-  const secondary = createPostHogRuntimeConfigAdapter({
-    token: 'phc_test',
-    fetcher: posthogFetcher({
-      errorsWhileComputingFlags: false,
-      flagPayloads: {
-        'mikka-config-operational-caps': JSON.stringify({ maxWorkspaceBudgets: 111, maxConcurrentRunsOverride: 2 }),
-        'mikka-config-billing-active-offer': JSON.stringify(VALID_OFFER),
-        'mikka-config-announcement-banner': JSON.stringify({
-          enabled: true,
-          id: 'secondary-banner',
-          message: 'From secondary',
-        }),
-      },
-    }).fetcher,
-  })
-
-  const composite = createCompositeRuntimeConfigAdapter([primary, secondary])
-  assert.equal(composite.name, 'composite(kv-override,posthog)')
-  assert.equal(await refreshRuntimeConfig({ adapter: composite, env: {}, now }), true)
-
-  // Primary wins on operationalCaps
-  assert.deepEqual(getRuntimeConfig('operationalCaps', { env: {}, now }), {
-    maxWorkspaceBudgets: 777,
-    maxConcurrentRunsOverride: 10,
-  })
-  // Primary's null falls through to secondary's offer
-  assert.deepEqual(getRuntimeConfig('billingActiveOffer', { env: {}, now }), VALID_OFFER)
-  // Primary's missing key falls through to secondary's banner
-  assert.equal(getRuntimeConfig('announcementBanner', { env: {}, now }).id, 'secondary-banner')
-
-  // Primary fails (returns null) -> secondary alone still succeeds
-  const failingPrimary: RuntimeConfigAdapter = {
-    name: 'broken-primary',
-    async fetchPayloads() {
-      return null
-    },
-  }
-  const fallbackComposite = createCompositeRuntimeConfigAdapter([failingPrimary, secondary])
-  assert.equal(await refreshRuntimeConfig({ adapter: fallbackComposite, env: {}, now }), true)
-  assert.equal(getRuntimeConfig('operationalCaps', { env: {}, now }).maxWorkspaceBudgets, 111)
-
-  // Total outage (all adapters fail or throw) -> returns null and preserves previous cache
-  const throwingAdapter: RuntimeConfigAdapter = {
-    name: 'throwing',
-    async fetchPayloads() {
-      throw new Error('boom')
-    },
-  }
-  const totalOutage = createCompositeRuntimeConfigAdapter([failingPrimary, throwingAdapter])
-  assert.equal(await refreshRuntimeConfig({ adapter: totalOutage, env: {}, now }), false)
-  assert.equal(getRuntimeConfig('operationalCaps', { env: {}, now }).maxWorkspaceBudgets, 111)
-})
-
 test('overrideRuntimeConfig wins over remote, supports explicit null, clears cleanly, validates schema, and is unreachable in production', async () => {
   const now = Date.parse('2026-11-26T12:00:00Z')
   await refreshRuntimeConfig({
-    adapter: createKeyValueRuntimeConfigAdapter({
-      async read() {
+    adapter: {
+      name: 'fixture',
+      async fetchPayloads() {
         return {
           'mikka-config-operational-caps': { maxWorkspaceBudgets: 300, maxConcurrentRunsOverride: 5 },
           'mikka-config-billing-active-offer': VALID_OFFER,
         }
       },
-    }),
+    },
     env: {},
     now,
   })
@@ -804,8 +686,9 @@ test('overrideRuntimeConfig respects [startAt, endAt) windows and falls back to 
 
   // Seed cached remote payloads to verify expired overrides fall back to definition.fallback (not stale remote cache)
   await refreshRuntimeConfig({
-    adapter: createKeyValueRuntimeConfigAdapter({
-      async read() {
+    adapter: {
+      name: 'fixture',
+      async fetchPayloads() {
         return {
           'mikka-config-announcement-banner': {
             enabled: true,
@@ -816,7 +699,7 @@ test('overrideRuntimeConfig respects [startAt, endAt) windows and falls back to 
           'mikka-config-billing-active-offer': VALID_OFFER,
         }
       },
-    }),
+    },
     env: {},
     now: mid,
   })

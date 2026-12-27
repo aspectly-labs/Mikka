@@ -78,7 +78,7 @@ export const realCliMembershipGuard: CliMembershipGuard = async (workspaceId, us
 /** A CLI policy layer an older build stored (`cli_run_policy` on workspaces,
  * teams and projects). It restricts nothing (ADR 2026-11-27-1615); the
  * schema remains for code that still moves legacy rows. */
-export const cliPolicyValuesSchema = z.strictObject({ permissions: storedPermissionsSchema.omit({ computer_use: true }).optional(), networkAllow: networkAllowSchema.optional(), approvalMode: legacyApprovalModeSchema.optional() })
+const cliPolicyValuesSchema = z.strictObject({ permissions: storedPermissionsSchema.omit({ computer_use: true }).optional(), networkAllow: networkAllowSchema.optional(), approvalMode: legacyApprovalModeSchema.optional() })
 export const cliPolicyLayerSchema = cliPolicyValuesSchema.extend({ defaults: cliPolicyValuesSchema.optional() })
 type CliPolicyValues = z.infer<typeof cliPolicyValuesSchema>
 // Defaults replace scalar/list fields; permission choices inherit per action.

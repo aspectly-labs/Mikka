@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { looksLikeSecretValue } from '@/lib/audit/events'
 
-export const organizationAuditActionSchema = z.enum([
+const organizationAuditActionSchema = z.enum([
   'organization.created', 'organization.renamed', 'organization.icon_changed', 'organization.archived', 'organization.member_changed', 'organization.member_removed',
   'organization.member_invited', 'organization.invitation_revoked', 'organization.invitation_accepted', 'organization.workspace_attached', 'organization.workspace_detached',
   'organization.join_domain_added', 'organization.join_domain_removed', 'organization.join_domain_checked', 'organization.member_joined_by_domain',

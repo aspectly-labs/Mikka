@@ -19,7 +19,7 @@ import { retainTaskPullState } from './pull-state'
 import type { GitHubPullSummary } from '../diff/github-state'
 import { readNativeTaskHistory } from './history'
 
-export type { TaskReviewSummary, TaskSummaryChecks, TaskSummaryFacts } from './projection'
+export type { TaskReviewSummary, TaskSummaryFacts } from './projection'
 
 const sha = z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/)
 const referenceQuery = { snapshotId: z.uuid().optional(), sourceVersion: z.string().regex(/^[a-f0-9]{64}$/).optional() }
