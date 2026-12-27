@@ -7,22 +7,21 @@ Implements the Team part of [#1608](https://github.com/alexj11324/Mikka/issues/1
 | Deployment and workspace | Human seats | Hosted calls in flight | Team usage/export | Saved approval templates |
 | --- | --- | --- | --- | --- |
 | Cloud Personal | Owner only | 8 | Existing personal usage | 0 |
-| Cloud Shared, no effective grant | 5 active members | 8 | Existing basic usage | 0 |
-| Cloud Shared, Team Pro grant | Explicit grant limit | 32 | Administrator JSON/CSV | 100 |
+| Cloud Shared, no effective grant | Unlimited | 8 | Existing basic usage | 0 |
+| Cloud Shared, Team Pro grant | Unlimited | 32 | Administrator JSON/CSV | 100 |
 | Community self-hosted | Unlimited | Own provider; hosted metering bypassed | Administrator JSON/CSV | 100 |
 
 `MIKKA_EDITION` follows the canonical `lib/edition.ts`: only `cloud` selects Cloud, and an unset or empty value selects Community on every host, including Vercel. Values are trimmed; invalid values fail configuration. Cloud deployments must explicitly select Cloud in their build and runtime configuration. Community own-provider usage bypasses hosted plan quota and billing ledger access; usage reports never manufacture costs for BYOS runs. Explicitly selected Mikka Cloud services retain their own server-authorized usage admission and settlement; this local bypass does not grant free remote services or record the same cost twice. Cloud grants have `source=cloud`; a self-hosted commercial license has `source=license`. An expired or mismatched grant falls back to the deployment's free edition.
 
-Only active rows in `mikka_workspace_members` count as humans. Invitations, suspended memberships, Bots, Agents, devices, tasks and runs do not count. Invitation acceptance and member reactivation acquire the workspace lock and keep it through the membership commit. Concurrent attempts for the fifth Cloud Free seat admit one person. Refused invitations remain pending. Downgrading an over-limit workspace preserves all members, tasks, data, saved templates and already applied policies; new seat consumption and new paid operations are refused. Existing basic ACL, own-model use, sharing consent and PAT/delegation boundaries are independent of the plan.
+Shared workspaces allow unlimited members on every plan (#1849). Grant `seatLimit` values remain historical metadata. Active member counts exclude invitations, suspended members and bots. Personal workspaces still admit only the owner. Downgrading preserves members, tasks and applied policies. Entitlements for new paid operations follow the effective plan.
 
 Hosted quota is a product concurrency ceiling on the existing hosted usage store. Its short workspace plan lease is acquired before the APP checkout, matching task writers. Usage and template application use the same pinned workspace transaction as P0, and retain current membership and plan authority through the APP commit. Verification, credit availability, abuse limits, actual usage settlement and authorization still apply. A grant creates no credits, subscriptions, card operations or charges. BYOS usage is not turned into hosted usage or synthetic cost.
 
 ## Operator provisioning
 
-Company provisioning procedures are maintained through the
-[private operations entry](README.md). There is no public plan-mutation endpoint.
-A grant and its audit event commit atomically; a failed audit write rolls back
-the grant. Plan changes create no billing credits or provider subscriptions.
+Use `node --import tsx scripts/cli/plan-grant.mjs workspace < grant.json` for a Team grant or `node --import tsx scripts/cli/plan-grant.mjs organization < grant.json` for an Enterprise grant. Each command previews the change by default. Add `--apply` after the target to commit the grant and its audit event together. The operator must supply the matching target ID, deployment source and expected plan. A failed audit rolls back the grant.
+
+Company procedures stay in the [private operations entry](README.md). There is no public plan-mutation endpoint. Plan changes create no billing credits or provider subscriptions.
 
 ## Backend contract for the Claude UI session
 
@@ -39,7 +38,7 @@ The current workspace ID is mandatory in every URL. All routes require a fresh s
 
 Template rules are a nonempty object with the existing `approvalMode` (`ask | read_only`), `networkAllow`, and/or configurable CLI `permissions`; `computer_use` and external-write permission fields are rejected. Applying a template preserves computer and external-write permissions, updates the real policy revision, writes an audit event in the policy transaction and stops affected running work through the existing policy-change mechanism.
 
-UI requirements for Claude: show the effective plan and active-human seat count under shared workspace settings; render over-limit state without hiding existing members; explain rejected invitations/restorations using `seat_limit`; give admins actual usage/date-range/export and template save/apply/delete controls; render read-only membership information for ordinary members. Keep personal workspace settings separate. Do not add a payment or live Stripe price flow. The UI handoff and production screenshots belong in the separate UI PR/session.
+UI requirements for Claude: show the effective plan and active member count in shared workspace settings. Give admins usage, date range, export and template controls. Show read-only membership information to ordinary members. Keep personal workspace settings separate. Do not add a payment or live Stripe price flow. The UI handoff and production screenshots belong in the separate UI PR/session.
 
 ## Migration, verification and rollback
 

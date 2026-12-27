@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { provisionWorkspacePlan } from '../lib/governance/provisioning'
+import { provisionPlan } from '../lib/governance/provisioning'
 
 let currentActor: { id: string; workspaceId?: string } | null = null
 mock.module('@/lib/auth', {
@@ -707,10 +707,10 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
   })
 
   await t.test('governance usage JSON and CSV support groupBy=environment and reject non-admin/cross-workspace callers', async () => {
-    await provisionWorkspacePlan(
-      pool,
+    await provisionPlan(
+      pool, 'workspace',
       { workspaceId: workspaceA.id, plan: 'pro', expectedPlan: 'free', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'wsg-fixture' },
-      { mode: 'cloud', apply: true },
+      { apply: true },
     )
     const envProd = randomUUID()
     const envStaging = randomUUID()
