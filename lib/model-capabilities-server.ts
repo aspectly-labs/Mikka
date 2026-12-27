@@ -52,7 +52,7 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
   const { liveCatalogIndex, gatewayEntryFor, jsonBoolMap } = await import('./model-order')
   const ids = [...new Set(connectionIds)]
   const [catalog, rows] = await Promise.all([
-    gateway ? Promise.resolve(gateway) : liveCatalogIndex(false),
+    gateway ? Promise.resolve(gateway) : liveCatalogIndex(),
     ids.length ? query.query<{ id: string; epoch: string; revision: string | null; prioritySupport: unknown; ultrafastSupport: unknown; fastSupport: unknown; effortSupport: unknown; defaultEffort: unknown; daybreakSupport: unknown }>(
       `SELECT id::text AS id, epoch::text AS epoch, "modelCatalog"->>'revision' AS revision,
          "modelCatalog"->'prioritySupport' AS "prioritySupport", "modelCatalog"->'ultrafastSupport' AS "ultrafastSupport",

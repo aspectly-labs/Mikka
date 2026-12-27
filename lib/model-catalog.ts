@@ -1,13 +1,4 @@
-/**
- * The model catalogue (decision 2026-11-15-1900): every model Mikka 额度 can
- * run, named the way Vercel AI Gateway names it (`vendor/model`). Subscription
- * and API-key models map onto the same ids where they correspond.
- *
- * Pure and client-safe: pickers, the mobile app and the dispatcher read it.
- * The live list is read on the server (lib/model-catalog-server.ts); the
- * featured snapshot below keeps builds and tests offline.
- */
-import snapshot from './model-catalog-snapshot.json'
+/** Client-safe model metadata from the server's Gateway catalogue. */
 import { cleanModelId, modelVendor, type ModelVendor } from './model-display-name'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
 
@@ -28,26 +19,6 @@ export interface CatalogModel {
   /** Server-advertised speed modes (`fast`, `ultrafast`) from the Gateway catalogue. */
   speedModes?: readonly ModelSpeedMode[]
 }
-
-/** The curated list a picker shows before a search; the rest of the catalogue is reachable by search. */
-export const FEATURED_MODELS = [
-  'anthropic/claude-fable-5.2', 'anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5',
-  'anthropic/claude-opus-4.8', 'anthropic/claude-sonnet-4.6',
-  'openai/gpt-6.1-sol', 'openai/gpt-6.1-terra', 'openai/gpt-6-luna', 'openai/gpt-6-astra', 'openai/gpt-5.5',
-  'openai/gpt-5.3-codex', 'openai/gpt-oss-120b',
-  'google/gemini-4-argon', 'google/gemini-4-carbon', 'google/gemini-4-hydrogen', 'google/gemini-3.8-flash', 'google/gemini-3.1-pro-preview',
-  'deepseek/deepseek-v4-pro', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-r1',
-  'moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'moonshotai/kimi-k2.7-code',
-  'alibaba/qwen3.8-max', 'alibaba/qwen3.8-flash', 'alibaba/qwen3.7-plus',
-  'zai/glm-5.3', 'zai/glm-5.3-flash',
-  'minimax/minimax-m3', 'minimax/minimax-m3.1-flash',
-  'spacexai/grok-4.7', 'spacexai/grok-build-0.1',
-  'mistral/mistral-large-4', 'mistral/mistral-medium-3.5', 'mistral/codestral',
-  'meta/llama-4-maverick', 'meta/muse-spark-1.3',
-] as const
-
-/** The featured models as of the last snapshot (scripts/model-catalog-snapshot.mjs). */
-export const CATALOG_SNAPSHOT: readonly CatalogModel[] = snapshot as CatalogModel[]
 
 const CATALOG_ID = /^[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9._:-]*$/
 /** A Gateway-shaped id (`vendor/model`), the only kind a Mikka 额度 choice stores. */
@@ -77,8 +48,8 @@ export function catalogIdFor(modelId: string): string | null {
   return vendor && clean ? `${vendor}/${clean}` : null
 }
 
-/** A catalogue entry by id, from the list given, else the snapshot. */
-export function catalogModel(id: string, list: readonly CatalogModel[] = CATALOG_SNAPSHOT): CatalogModel | undefined {
+/** A catalogue entry by id in the supplied Gateway response. */
+export function catalogModel(id: string, list: readonly CatalogModel[]): CatalogModel | undefined {
   return list.find(model => model.id === id)
 }
 

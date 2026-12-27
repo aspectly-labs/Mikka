@@ -157,8 +157,9 @@ export async function readThreadSummaryImpl(issueId: string | null, runId: strin
     readThreadLocation(pool, user.id, latestRunId),
     row.workspaceId === null ? Promise.resolve(null) : readThreadCost(pool, { ownerId: user.id, workspaceId: row.workspaceId, runId: row.id, groupBy: 'thread' })])
   const { catalogIdFor, catalogModel } = await import('@/lib/model-catalog')
+  const { modelCatalog } = await import('@/lib/model-catalog-server')
   const windowModel = context.composerModel?.served ?? context.composerModel?.selected ?? context.model
-  const windowTokens = windowModel ? catalogModel(catalogIdFor(windowModel) ?? windowModel)?.contextWindow ?? null : null
+  const windowTokens = windowModel ? catalogModel(catalogIdFor(windowModel) ?? windowModel, await modelCatalog())?.contextWindow ?? null : null
   return {
     cost: threadCost?.totals ?? null,
     machine: machine ? { kind: machine.kind, size: location.machineSize, state: machine.state,

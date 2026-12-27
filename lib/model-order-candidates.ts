@@ -60,23 +60,14 @@ export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
   return Object.keys(out).length ? out : null
 }
 
-export async function liveCatalogIndex(requireConfigured = true): Promise<Map<string, CatalogModel>> {
-  try {
-    if (requireConfigured) {
-      const { gatewayLiteLlm } = await import('./model-gateway/config')
-      if (!gatewayLiteLlm()) return new Map()
-    }
-    const { modelCatalog } = await import('./model-catalog-server')
-    const list = await modelCatalog()
-    return new Map(list.map(model => [model.id, model]))
-  } catch {
-    return new Map()
-  }
+export async function liveCatalogIndex(): Promise<Map<string, CatalogModel>> {
+  const { modelCatalog } = await import('./model-catalog-server')
+  return new Map((await modelCatalog()).map(model => [model.id, model]))
 }
 
 /** Server-verified speed modes for a Mikka Credits (`vendor/model`) catalogue model. */
 export async function creditsModelSpeedModes(model: string): Promise<readonly ModelSpeedMode[]> {
-  const catalog = await liveCatalogIndex(false)
+  const catalog = await liveCatalogIndex()
   const entry = catalog.get(model) ?? (catalogIdFor(model) ? catalog.get(catalogIdFor(model)!) : undefined)
   return resolveSpeedModesFromEvidence({ catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags })
 }

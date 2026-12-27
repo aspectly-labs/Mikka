@@ -125,7 +125,6 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
 
   await t.test('the empty Settings order never waits on gateway metadata and a usable model still receives its capabilities', async t => {
     const scope = await person('order-catalogue-http')
-    const provider = await import('../lib/model-catalog-server')
     const env = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
     let requests = 0, serveCatalogue = false
     const upstream = createServer((request, response) => {
@@ -143,7 +142,6 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.ok(address && typeof address !== 'string')
     process.env.MIKKA_LITELLM_URL = `http://127.0.0.1:${address.port}`
     process.env.MIKKA_LITELLM_MASTER_KEY = 'order-catalogue-fixture'
-    provider.resetModelCatalogForTests()
     try {
       const started = performance.now()
       const empty = await order.orderView(pool, scope, async () => [])
@@ -162,7 +160,6 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
         if (value === undefined) delete process.env[name]
         else process.env[name] = value
       }
-      provider.resetModelCatalogForTests()
       upstream.closeAllConnections()
       await new Promise<void>(resolve => upstream.close(() => resolve()))
     }

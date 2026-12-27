@@ -9,7 +9,10 @@ import { setBotApiKeyChoice, usableApiKeys } from './model-api-keys'
 
 const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1' && !url) throw new Error('Enabled models require isolated PostgreSQL')
-test('migration, toggles, source ownership, fresh keys, dispatch filters and row-lock refresh', { skip: !url }, async () => {
+test('migration, toggles, source ownership, fresh keys, dispatch filters and row-lock refresh', { skip: !url }, async t => {
+  t.mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedExports: {
+    modelCatalog: async () => [{ id: 'anthropic/claude-opus-5.5', pricing: { input: 1, output: 2 } }],
+  } })
   const target = new URL(url!)
   assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))
   assert.match(target.pathname, /^\/[a-z0-9_]+_e2e$/)

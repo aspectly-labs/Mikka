@@ -14,7 +14,7 @@ export function knownModels(ids: readonly string[], catalogue: readonly Pick<Cat
   }))
 }
 
-/** The catalogue `knownModels` reads: the LiteLLM one on the server, its snapshot when LiteLLM cannot be reached. */
+/** The catalogue `knownModels` reads: the current LiteLLM response. */
 export async function knownModelCatalogue(): Promise<readonly Pick<CatalogModel, 'id'>[]> {
   return (await import('./model-catalog-server')).modelCatalog()
 }

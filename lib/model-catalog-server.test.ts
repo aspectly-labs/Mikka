@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
-import { modelCatalog, resetModelCatalogForTests } from './model-catalog-server'
-import { CATALOG_SNAPSHOT } from './model-catalog'
+import { modelCatalog } from './model-catalog-server'
 
 const live = { data: [
   { id: 'acme/tool-model', owned_by: 'acme', name: 'Tool Model', type: 'language', tags: ['tool-use'], pricing: { input: '0.000001', output: '0.000002' } },
@@ -18,7 +17,6 @@ const answer = (body: unknown, status = 200) => (async (url: string | URL | Requ
 
 const originals = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
 beforeEach(() => {
-  resetModelCatalogForTests()
   reads = 0
   process.env.MIKKA_LITELLM_URL = 'https://litellm.example'
   process.env.MIKKA_LITELLM_MASTER_KEY = 'fixture-master-key'
@@ -30,22 +28,12 @@ afterEach(() => {
   }
 })
 
-test('the live list is read once a day, chat models only, featured ones first', async () => {
-  const first = await modelCatalog(answer(live), 0)
-  assert.deepEqual(first.map(model => model.id), ['anthropic/claude-opus-5.5', 'acme/tool-model'])
-  assert.equal(await modelCatalog(answer(live), 23 * 60 * 60 * 1000), first)
+test('concurrent readers share the Gateway response in its order and later calls see changes', async () => {
+  const [first, second] = await Promise.all([modelCatalog(answer(live)), modelCatalog(answer(live))])
   assert.equal(reads, 1)
-  await modelCatalog(answer(live), 25 * 60 * 60 * 1000)
-  assert.equal(reads, 2)
-})
-
-test('an unreachable Gateway answers with the shipped snapshot and is tried again ten minutes later', async () => {
-  assert.deepEqual(await modelCatalog(answer({ error: 'down' }, 503), 0), [...CATALOG_SNAPSHOT])
-  await modelCatalog(answer(live), 5 * 60 * 1000)
-  assert.equal(reads, 1)
-  const recovered = await modelCatalog(answer(live), 11 * 60 * 1000)
-  assert.equal(reads, 2)
-  assert.equal(recovered.length, 2)
+  assert.equal(first, second)
+  assert.deepEqual(first.map(model => model.id), ['acme/tool-model', 'anthropic/claude-opus-5.5'])
+  assert.deepEqual(await modelCatalog(answer({ data: [] })), [])
 })
 
 test('catalog read failures log only cause name and code, never raw error messages', async () => {
@@ -55,7 +43,8 @@ test('catalog read failures log only cause name and code, never raw error messag
   try {
     const secret = 'Bearer sk-synthetic-do-not-log'
     const failingFetch = (async () => { throw new TypeError(`upstream rejected ${secret}`) }) as typeof fetch
-    assert.deepEqual(await modelCatalog(failingFetch, 0), [...CATALOG_SNAPSHOT])
+    await modelCatalog(answer(live))
+    assert.deepEqual(await modelCatalog(failingFetch), [])
     assert.equal(warnings.length, 1)
     const serialized = JSON.stringify(warnings[0])
     assert.equal(serialized.includes(secret), false)
