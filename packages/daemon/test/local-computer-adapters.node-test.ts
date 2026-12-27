@@ -21,9 +21,9 @@ for (const kind of ['claude_code', 'codex', 'cursor'] as const) test(`${kind} re
   const provider = (runId: string) => { calls.push(runId); return runId === 'allowed' ? expected : undefined }
   const common = { stateDir: join(root, 'state'), computerProvider: provider }
   const adapter = kind === 'claude_code'
-    ? new ClaudeAdapter({ ...common, binary: resolve('test/fakes/fake-claude.mjs'), sandbox: new NoSandbox(), configDir: join(home, '.claude') })
+    ? new ClaudeAdapter({ ...common, binary: resolve('test/fakes/fake-claude.mjs') })
     : kind === 'codex'
-      ? new CodexAdapter({ ...common, binary: resolve('test/fakes/fake-codex.mjs'), sandbox: new NoSandbox(), userHome: home })
+      ? new CodexAdapter({ ...common, binary: resolve('test/fakes/fake-codex.mjs'), sandbox: new NoSandbox() })
       : new CursorAdapter({ ...common, binary: resolve('test/fakes/fake-acp.mjs'), sandbox: new NoSandbox() })
   for (const runId of ['allowed', 'denied']) {
     // This fixture only inspects configuration; no tool operation is granted.
