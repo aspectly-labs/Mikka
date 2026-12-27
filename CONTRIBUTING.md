@@ -174,29 +174,24 @@ which products in the PR. Details:
 
 ### One UI
 
-Mikka has one UI ([decision](docs/design/decisions/2026-11-08-2133-one-ui.md)).
-Fix a page where its code lives today: in this repository or in the private
-`mikka-hosted-ui`. Don't add a slot or move code only to make a fix possible.
-Paid component source (BoardUI Pro, affectUI, beUI Pro) never enters this
-repository or its image; official builds bring it in. The build without it
-only has to compile, so there is no separate open-source look to design,
-screenshot or review. Official apps connect to Mikka Cloud or any self-hosted
-server.
+[Mikka-frontend](https://github.com/aspectly-labs/Mikka-frontend) owns the
+shared Web and Electron interface for Mikka Cloud and self-hosted servers.
+This repository owns the API, native shell and build integration. Official
+builds mount the reviewed frontend commit read-only under `.hosted-ui/`.
+Make UI changes in Mikka-frontend. Keep paid source and proprietary assets (BoardUI Pro, affectUI, beUI Pro) out of both public repositories and their images.
 
-### UI changes: Figma, then skill review, then code
+### UI changes: Figma, then review, then code
 
-A change a person can see is drawn in Figma first, reviewed with the UI review
-skills in private `mikka-hosted-ui` (`.hosted-ui/.agents/design-loop/`,
-`.hosted-ui/.agents/skills/`, and `.hosted-ui/.claude/skills/`, such as
-`figma-prototype-review`, `impeccable-audit`, and `interface-design`) plus
-public `mikka-zero-base-ui-review` until nothing blocking remains, confirmed by
-Alex, and only then implemented. The PR shows the built screen next to the
-confirmed frames; green CI alone does not make it mergeable. Details:
-`mikka-hosted-ui/docs/design/decisions/2026-11-01-0330-ui-figma-and-skill-review-before-code.md`.
-A paid block or component (BoardUI Pro, affectUI, beUI Pro) is raw material:
-it is edited in its own source to match the top-product reference, and its PR
-cites that reference per changed surface and lists the differences that remain
-(`mikka-hosted-ui/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md`).
+Follow the [frontend design](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md) and [Warp Factory and Stripe contracts](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/adr/0002-capy-figma-warp-factory-and-stripe-standards.md).
+Draw visible changes in Figma, review them against Capy and the applicable
+product reference, resolve blocking findings and get Alex’s confirmation
+before implementing. Reuse shared components and semantic tokens.
+
+Run the frontend [quality gates](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/engineering/quality-gates.md). In the PR, show the built screen alongside
+the approved frames and list any remaining differences per surface.
+Before sending any screenshot to Alex, have a separate subagent review
+it independently and fix or disclose the findings. Green CI alone does
+not complete visual review.
 
 ### Test logins: never ask for a password
 

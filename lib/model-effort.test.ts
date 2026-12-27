@@ -1,47 +1,48 @@
 // A Bot's saved reasoning effort reaches every chat model call (lib/model-effort.ts).
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { withModelEffort, withModelServiceTier } from './model-effort'
+import { withModelOptions } from './model-effort'
 import { extractProviderSpeedModes, resolveSpeedModesFromEvidence } from './model-routing'
 
-type Model = Parameters<typeof withModelEffort>[0]
+type Model = Parameters<typeof withModelOptions>[0]
+type Request = Parameters<Model['doStream']>[0]
 function recorder(modelId: string) {
-  const calls: unknown[] = []
+  const calls: Request[] = []
   const model = {
     specificationVersion: 'v4', provider: 'test', modelId, supportedUrls: {},
-    doStream: async (options: { providerOptions?: unknown }) => { calls.push(options.providerOptions); return { stream: new ReadableStream() } },
-    doGenerate: async (options: { providerOptions?: unknown }) => { calls.push(options.providerOptions); return {} },
+    doStream: async (options: Request) => { calls.push(options); return { stream: new ReadableStream() } },
+    doGenerate: async (options: Request) => { calls.push(options); return {} },
   } as unknown as Model
   return { model, calls }
 }
 
 test('a supported effort is added to each call; the call\'s own options win', async () => {
   const { model, calls } = recorder('claude-haiku-5-5')
-  const wrapped = withModelEffort(model, 'high')
-  await wrapped.doStream({ prompt: [], providerOptions: { anthropic: { effort: 'low', cacheControl: true } } } as never)
-  await wrapped.doGenerate({ prompt: [] } as never)
-  assert.deepEqual(calls[0], { openai: { reasoningEffort: 'high' }, openaiCompatible: { reasoningEffort: 'high' }, anthropic: { effort: 'low', cacheControl: true } })
-  assert.deepEqual((calls[1] as { anthropic: unknown }).anthropic, { effort: 'high' })
+  const wrapped = withModelOptions(model, { effort: 'high' })
+  await wrapped.doStream({ prompt: [], providerOptions: { anthropic: { effort: 'low', cacheControl: true } } })
+  await wrapped.doGenerate({ prompt: [] })
+  assert.deepEqual(calls[0].providerOptions, { openai: { reasoningEffort: 'high' }, openaiCompatible: { reasoningEffort: 'high' }, anthropic: { effort: 'low', cacheControl: true } })
+  assert.deepEqual(calls[1].providerOptions?.anthropic, { effort: 'high' })
   const codex = recorder('openai/gpt-6-luna')
-  await withModelEffort(codex.model, 'xhigh').doStream({ prompt: [] } as never)
-  assert.deepEqual((codex.calls[0] as { openai: unknown }).openai, { reasoningEffort: 'xhigh' })
+  await withModelOptions(codex.model, { effort: 'xhigh' }).doStream({ prompt: [] })
+  assert.deepEqual(codex.calls[0].providerOptions?.openai, { reasoningEffort: 'xhigh' })
 })
 
 test('no effort, or one a known model does not list, leaves the model as it is', () => {
   const { model } = recorder('claude-haiku-5-5')
-  assert.equal(withModelEffort(model, null), model)
-  assert.equal(withModelEffort(model, undefined), model)
-  assert.equal(withModelEffort(recorder('gpt-5.5').model, 'max').modelId, 'gpt-5.5')
+  assert.equal(withModelOptions(model, { effort: null }), model)
+  assert.equal(withModelOptions(model, { effort: undefined }), model)
+  assert.equal(withModelOptions(recorder('gpt-5.5').model, { effort: 'max' }).modelId, 'gpt-5.5')
   const gpt55 = recorder('gpt-5.5').model
-  assert.equal(withModelEffort(gpt55, 'max'), gpt55, 'gpt-5.5 has no max effort')
+  assert.equal(withModelOptions(gpt55, { effort: 'max' }), gpt55, 'gpt-5.5 has no max effort')
   // A model Mikka's built-in list does not know keeps the level the turn froze: freezeBotModel already checked it
   // against the provider's own catalogue (lib/model-capabilities.ts, decision 2026-11-25-1700).
   const unknown = recorder('some-new-model').model
-  assert.notEqual(withModelEffort(unknown, 'low'), unknown)
-  assert.equal(withModelEffort(unknown, null), unknown)
+  assert.notEqual(withModelOptions(unknown, { effort: 'low' }), unknown)
+  assert.equal(withModelOptions(unknown, { effort: null }), unknown)
 })
 
-test('speed capabilities come strictly from server evidence and withModelServiceTier maps fast/ultrafast', async () => {
+test('speed capabilities come strictly from server evidence and withModelOptions maps fast/ultrafast', async () => {
   assert.deepEqual(extractProviderSpeedModes({ service_tiers: [{ id: 'priority' }, { id: 'ultrafast' }] }), ['fast', 'ultrafast'])
   assert.deepEqual(extractProviderSpeedModes({ service_tiers: [{ id: 'priority' }] }), ['fast'])
   assert.deepEqual(extractProviderSpeedModes({ service_tiers: [] }), [])
@@ -54,9 +55,19 @@ test('speed capabilities come strictly from server evidence and withModelService
   assert.deepEqual(resolveSpeedModesFromEvidence({ advertised: [] }), [])
 
   const { model, calls } = recorder('openai/gpt-6-astra')
-  await withModelServiceTier(model, 'ultrafast').doStream({ prompt: [] } as never)
-  assert.deepEqual(calls[0], { openai: { serviceTier: 'ultrafast' }, openaiCompatible: { service_tier: 'ultrafast' } })
+  await withModelOptions(model, { serviceTier: 'ultrafast' }).doStream({ prompt: [] })
+  assert.deepEqual(calls[0].providerOptions, { openai: { serviceTier: 'ultrafast' }, openaiCompatible: { service_tier: 'ultrafast' } })
   const fastRec = recorder('anthropic/claude-opus-5.5')
-  await withModelServiceTier(fastRec.model, 'fast').doStream({ prompt: [] } as never)
-  assert.deepEqual(fastRec.calls[0], { openai: { serviceTier: 'priority' }, openaiCompatible: { service_tier: 'priority' }, anthropic: { speed: 'fast' } })
+  await withModelOptions(fastRec.model, { serviceTier: 'fast' }).doStream({ prompt: [] })
+  assert.deepEqual(fastRec.calls[0].providerOptions, { openai: { serviceTier: 'priority' }, openaiCompatible: { service_tier: 'priority' }, anthropic: { speed: 'fast' } })
+})
+
+test('combined model options preserve caller overrides and append the Claude beta only once', async () => {
+  const { model, calls } = recorder('anthropic/claude-haiku-5-5')
+  const wrapped = withModelOptions(model, { effort: 'high', serviceTier: 'fast' })
+  const beta = 'feature,fast-mode-2026-02-01'
+  await wrapped.doStream({ prompt: [], headers: { 'anthropic-beta': 'feature' }, providerOptions: { anthropic: { effort: 'low' } } })
+  await wrapped.doGenerate({ prompt: [], headers: { 'anthropic-beta': beta } })
+  assert.deepEqual(calls.map(call => call.headers), [{ 'anthropic-beta': beta }, { 'anthropic-beta': beta }])
+  assert.deepEqual(calls.map(call => call.providerOptions?.anthropic), [{ effort: 'low', speed: 'fast' }, { effort: 'high', speed: 'fast' }])
 })

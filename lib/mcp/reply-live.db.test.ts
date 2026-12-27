@@ -16,9 +16,8 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits } from '../db/commit-effects'
 import { coordinatorSessionScope } from '../live/coordinator-session'
-import { liveReady } from '@mikka/protocol/live'
-import { presenceReply } from '@mikka/protocol/live-presence'
-import { LiveChannel } from '../live/channel'
+import { liveReady, LIVE_REVISION_PARAM } from '@mikka/protocol/live'
+import { LIVE_PRESENCE_PARAM, presenceReply } from '@mikka/protocol/live-presence'
 import { liveTicket } from '../live/scope'
 import { ScheduleStore, type WorkspaceGuard } from '../schedules/store'
 import { ScheduleError, type Definition } from '../schedules/contract'
@@ -84,27 +83,6 @@ test('MCP waits use committed PG notifications; independent web observers still 
   const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVICE_GATEWAY_PUSH_SECRET }
   process.env.DEVICE_GATEWAY_URL = origin
   process.env.DEVICE_GATEWAY_PUSH_SECRET = secret
-  const NativeWebSocket = globalThis.WebSocket
-  const sockets: { socket: WebSocket; received: unknown[]; closes: number; ready: boolean }[] = []
-  globalThis.WebSocket = class extends NativeWebSocket {
-    constructor(url: string | URL, protocols?: string | string[]) {
-      super(url, protocols)
-      const state = { socket: this as WebSocket, received: [] as unknown[], closes: 0, ready: false }
-      sockets.push(state)
-      this.addEventListener('message', message => {
-        if (message.data === 'pong') return
-        const value = JSON.parse(String(message.data))
-        if (value?.type === 'live_ready') {
-          assert.deepEqual(value, liveReady(2), 'the deployed Worker explicitly supports the reply kind, and the revision keys this channel asked for')
-          state.ready = true
-        } else if (presenceReply(value)?.type === 'presence_ready') {
-          assert.equal(new URL(String(url)).searchParams.get('presence'), '1', 'only an explicitly negotiated presence capability is transport metadata')
-        } else state.received.push(value)
-      })
-      const close = this.close.bind(this)
-      this.close = (...args) => { state.closes++; close(...args) }
-    }
-  }
   const independent = new Pool({ connectionString: target, max: 4 })
   observePoolCommits(independent)
   const app = await import('../db/request-scope')
@@ -148,27 +126,36 @@ test('MCP waits use committed PG notifications; independent web observers still 
   function waiting(identity: Awaited<ReturnType<typeof chat>>) {
     const controller = new AbortController()
     controllers.push(controller)
-    const before = sockets.length
     const observerBefore = replyObservers.length
     // This independent web consumer preserves the existing CF writer coverage.
     // It does not wake MCP, which now only receives the transaction PG signal.
-    const web = new LiveChannel({
-      ticket: async () => liveTicket({ ownerId: identity.owner, workspaceId: identity.workspaceId }, { url: origin, secret }),
-      socket: ticket => new WebSocket(ticket.url, ticket.protocol), visible: () => true,
-      watchVisibility: () => () => {}, now: Date.now, monotonicNow: () => performance.now(),
-      later: (callback, milliseconds) => setTimeout(callback, milliseconds),
-      cancel: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
+    const ticket = liveTicket({ ownerId: identity.owner, workspaceId: identity.workspaceId }, { url: origin, secret })
+    const url = new URL(ticket.url)
+    url.searchParams.set(LIVE_REVISION_PARAM, '1')
+    url.searchParams.set(LIVE_PRESENCE_PARAM, '1')
+    const socket = new WebSocket(url, ticket.protocol)
+    const received: unknown[] = []
+    let ready = false, closes = 0
+    socket.addEventListener('message', ({ data }) => {
+      if (data === 'pong') return
+      const value = JSON.parse(String(data))
+      if (value?.type === 'live_ready') {
+        assert.deepEqual(value, liveReady(2), 'the Worker supports the reply kind and negotiated revisions')
+        ready = true
+      } else if (presenceReply(value)?.type === 'presence_ready') {
+        assert.equal(url.searchParams.get(LIVE_PRESENCE_PARAM), '1', 'presence metadata requires explicit negotiation')
+      } else received.push(value)
     })
-    const closeWeb = web.subscribe('coordinator_session', identity.botId, [identity.botId], () => {})
-    controller.signal.addEventListener('abort', closeWeb, { once: true })
+    socket.addEventListener('close', () => { closes++ })
+    controller.signal.addEventListener('abort', () => socket.close(), { once: true })
     const promise = request.run(() => actAs({ id: identity.owner, [tokenWorkspace]: identity.workspaceId }, () => readCoordinatorMessages(identity.owner, { waitSeconds: 90 }, controller.signal)))
     // A later failure still cancels this local waiter; tests never leave a 90s timer.
     void promise.catch(() => {})
     return { controller, promise, open: async () => {
-      await eventually(() => sockets.length > before && sockets[before].socket.readyState === WebSocket.OPEN && sockets[before].ready, 'MCP channel did not become ready')
+      await eventually(() => socket.readyState === WebSocket.OPEN && ready, 'Web observer did not become ready')
       await eventually(() => replyObservers.slice(observerBefore).some(row => row.botId === identity.botId), 'PG reply subscriptions did not become ready')
       assert.equal(replyObservers.findLast(row => row.botId === identity.botId)!.lost(), false)
-      return sockets[before]
+      return { received, get closes() { return closes } }
     } }
   }
   async function flush() {
@@ -403,7 +390,7 @@ test('MCP waits use committed PG notifications; independent web observers still 
       const cancelled = assert.rejects(waiter.promise, /MCP request cancelled/)
       waiter.controller.abort(new Error('MCP request cancelled'))
       await cancelled
-      assert.equal(socket.closes, 1)
+      await eventually(() => socket.closes === 1, 'the independent WebSocket did not close exactly once')
       assert.equal(replyObservers.findLast(row => row.botId === identity.botId)!.closed, 1, 'MCP detaches its own PG subscriptions independently of the web observer')
       assert.deepEqual((await independent.query('SELECT status,"stopRequestedAt" FROM agent_runs WHERE id=$1', [runId])).rows[0], { status: 'running', stopRequestedAt: null })
       assert.equal((await independent.query('SELECT "leaseHolder" FROM coordinator_sessions WHERE "userId"=$1 AND "botId"=$2', [identity.owner, identity.botId])).rows[0].leaseHolder, 'mcp-fixture-holder')
@@ -412,8 +399,6 @@ test('MCP waits use committed PG notifications; independent web observers still 
     for (const controller of controllers) controller.abort()
     onSchedule = () => {}
     await flush()
-    globalThis.WebSocket = NativeWebSocket
-    for (const { socket } of sockets) if (socket.readyState === NativeWebSocket.OPEN) socket.close()
     await runtime.dispose()
     notification.restore()
     replies.restore()

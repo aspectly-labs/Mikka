@@ -1,7 +1,7 @@
 import { seedFixtureWorkspace } from '../tests/helpers/task-workspace'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { Socket } from 'node:net'
+import { measured } from '../tests/helpers/read-metrics'
 import test from 'node:test'
 import { disposableDatabase } from '../tests/helpers/e2e-target.mjs'
 
@@ -10,23 +10,11 @@ const required = process.env.REQUIRE_DB === '1'
 const enabled = disposableDatabase()
 if (required && !enabled) throw new Error('Thread chunk DB test requires a loopback *_e2e database')
 
-// Every byte the database sends to this process.
-const sockets = new Set<Socket>()
-const connect = Socket.prototype.connect
-Socket.prototype.connect = function (this: Socket, ...args: unknown[]) {
-  sockets.add(this)
-  return Reflect.apply(connect, this, args)
-} as typeof Socket.prototype.connect
-const received = () => [...sockets].reduce((sum, socket) => sum + socket.bytesRead, 0)
-async function measured<T>(work: () => Promise<T>) {
-  const before = received()
-  const value = await work()
-  return { value, bytes: received() - before }
-}
-
 test('a thread read with a cursor returns only later chunks, and reads everything when appending would be wrong', { skip: !enabled }, async t => {
   const { pool } = await import('./db')
-  const { readThreadChunks } = await import('./thread-chunks')
+  const { readThreadChunks, threadChunkCursor } = await import('./thread-chunks')
+  const { readLatestThreadHistory } = await import('./thread-history-read')
+  const { threadHistoryInput } = await import('./thread-history')
   const user = `thread-chunks-${randomUUID()}`, agent = randomUUID(), first = randomUUID(), second = randomUUID()
   const text = 'tool output '.repeat(80)
   const insert = (runId: string, seqs: number[]) => pool.query(
@@ -87,6 +75,17 @@ test('a thread read with a cursor returns only later chunks, and reads everythin
     const other = await readThreadChunks([second], appended.cursor)
     assert.equal(other.append, false)
     assert.equal(other.chunks.length, 3)
+
+    // At 109 attempts the literal UUID list no longer fits either wire cursor.
+    const { rows } = await pool.query<{ id: string }>(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status)
+      SELECT gen_random_uuid(),$1,$2,$3,'succeeded' FROM generate_series(1,107) RETURNING id`, [user, agent, workspaceId])
+    const runs = [first, second, ...rows.map(row => row.id)]
+    const { cursor } = await readThreadChunks(runs, null)
+    assert.equal((await readThreadChunks(runs, threadChunkCursor.parse(cursor))).append, true)
+    const { historyPage: page } = await readLatestThreadHistory(runs, undefined)
+    const after = { chain: page.chain, count: page.count, position: page.latest }
+    const next = await readLatestThreadHistory(runs, threadHistoryInput.parse({ kind: 'history', after }).after)
+    assert.equal(next.historyPage.append, true)
   } finally {
     await pool.query('delete from agent_runs where "userId"=$1', [user])
     await pool.query('delete from agents where "userId"=$1', [user])

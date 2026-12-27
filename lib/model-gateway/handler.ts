@@ -123,13 +123,13 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
   if (type) headers.set('content-type', type)
   let nativeReceipt: Awaited<ReturnType<NonNullable<GatewayDependencies['beginSubscriptionReceipt']>>> | undefined
   if (response.ok && grant.source.kind === 'subscription' && operation !== 'count_tokens') {
-    if (!dependencies.beginSubscriptionReceipt || !grant.workspaceId) {
-      await response.body?.cancel().catch(() => undefined)
-      return errorResponse(protocol, 502, 'model_gateway_subscription_receipt_unavailable')
+    try {
+      if (!dependencies.beginSubscriptionReceipt || !grant.workspaceId) return errorResponse(protocol, 502, 'model_gateway_subscription_receipt_unavailable')
+      trace.getActiveSpan()?.setAttribute('mikka.model.call_id', holdId)
+      nativeReceipt = await dependencies.beginSubscriptionReceipt(grant, holdId)
+    } finally {
+      if (!nativeReceipt) await response.body?.cancel().catch(() => undefined)
     }
-    trace.getActiveSpan()?.setAttribute('mikka.model.call_id', holdId)
-    try { nativeReceipt = await dependencies.beginSubscriptionReceipt(grant, holdId) }
-    catch (error) { await response.body?.cancel().catch(() => undefined); throw error }
   }
   const observable = Boolean(nativeReceipt) || (operation !== 'count_tokens' && !!dependencies.recordExternal && !!grant.workspaceId)
   if ((!metered && !observable) || !response.body) {
@@ -246,7 +246,7 @@ export async function forwardNativeSubscription(grant: GatewayGrant, protocol: G
 }
 
 /** The run's frozen source, opened for this one request. */
-export async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProtocol, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ upstream: GatewayUpstream; features?: import('./features').GatewayFeatures; daybreakAllowed?: boolean }> {
+async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProtocol, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ upstream: GatewayUpstream; features?: import('./features').GatewayFeatures; daybreakAllowed?: boolean }> {
   const litellm = gatewayLiteLlm(env)
   if (!litellm) throw new GatewayRefusal(503, 'model_gateway_unconfigured')
   if (grant.source.kind === 'credits') {

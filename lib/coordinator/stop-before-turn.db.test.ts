@@ -37,7 +37,7 @@ dbTest('Stop ends accepted input no turn has taken: the message stays, a stopped
   const f = await fixture()
   t.after(() => f.scope.close())
   await f.scope.run(async () => {
-    const [{ stopBeforeTurn }, store, { markEventAccepted }] = await Promise.all([import('./stop-before-turn'), import('@/tests/support/legacy-coordinator-store'), import('../eve/submission')])
+    const [{ stopBeforeTurn }, store, { markEventAccepted }] = await Promise.all([import('./stop-before-turn'), import('./store'), import('../eve/submission')])
     const owner = await f.person(`stop-before-turn-${randomUUID()}`)
     const eventId = await f.send(owner.id, owner.botId, 'Check the dark theme too')
     assert.equal((await store.chatView(owner.id, 200, owner.botId)).working, true, 'accepted input reads as working, so the chat offers Stop')

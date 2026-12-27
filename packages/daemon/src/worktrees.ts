@@ -12,7 +12,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs"
-import { lstat, readFile, readdir, rm } from "node:fs/promises"
+import { lstat, readdir, rm } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 
 import { execa } from "execa"

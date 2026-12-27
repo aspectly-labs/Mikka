@@ -1,6 +1,14 @@
 import { pgTable, uuid, text, varchar, jsonb, integer, timestamp, index, unique, primaryKey, foreignKey } from 'drizzle-orm/pg-core'
-import type { ProjectDraft } from '@/lib/project-input'
 import { workspaces } from './workspace-schema.ts'
+
+type ProjectProperties = {
+  color: 'green' | 'purple' | 'yellow' | 'gray'
+  health?: 'none' | 'onTrack' | 'atRisk' | 'offTrack'
+  members: string[]
+  labels: string[]
+  dependencyIds: string[]
+  milestones: { id: string; name: string; targetDate: string; completed: boolean }[]
+}
 
 export const projects = pgTable('workspace_projects', {
   id: uuid('id').primaryKey(),
@@ -11,7 +19,7 @@ export const projects = pgTable('workspace_projects', {
   leadUserId: text('leadUserId'),
   archivedAt: timestamp('archivedAt', { withTimezone: true }),
   archivedBy: text('archivedBy'),
-  name: varchar('name', { length: 200 }).notNull(), summary: varchar('summary', { length: 500 }).notNull(), description: text('description').notNull(), status: text('status').notNull(), priority: text('priority').notNull(), lead: text('lead').notNull(), team: varchar('team', { length: 100 }).notNull(), startDate: varchar('startDate', { length: 10 }).notNull(), targetDate: varchar('targetDate', { length: 10 }).notNull(), properties: jsonb('properties').$type<ProjectDraft['properties']>().notNull().default({ color: 'green', members: [], labels: [], dependencyIds: [], milestones: [] }),
+  name: varchar('name', { length: 200 }).notNull(), summary: varchar('summary', { length: 500 }).notNull(), description: text('description').notNull(), status: text('status').notNull(), priority: text('priority').notNull(), lead: text('lead').notNull(), team: varchar('team', { length: 100 }).notNull(), startDate: varchar('startDate', { length: 10 }).notNull(), targetDate: varchar('targetDate', { length: 10 }).notNull(), properties: jsonb('properties').$type<ProjectProperties>().notNull().default({ color: 'green', members: [], labels: [], dependencyIds: [], milestones: [] }),
   /** Migration input only. Public reads hydrate this compatibility field from projectTasks. */
   issueIds: jsonb('issueIds').$type<string[]>().notNull(), revision: integer('revision').notNull(), createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [index('workspace_projects_owner_idx').on(table.userId), index('workspace_projects_workspace_idx').on(table.workspaceId), unique('workspace_projects_id_workspace_unique').on(table.id, table.workspaceId)])

@@ -1,10 +1,16 @@
-import { threadHistoryScopeKey } from './thread-history-scope-key'
 import 'server-only'
+import { createHash } from 'node:crypto'
 import { pool } from '@/lib/db'
 import { chainChunks } from './issue-run-conversation'
-import { THREAD_HISTORY_PAGE_SIZE, type ThreadHistoryInput, type ThreadHistoryPosition } from './thread-history'
+import { THREAD_CHAIN_LIMIT, THREAD_HISTORY_PAGE_SIZE, type ThreadHistoryInput, type ThreadHistoryPosition } from './thread-history'
 
 type Row = ThreadHistoryPosition & { createdAt: Date; chunk: Record<string, unknown> | null }
+
+// Cursors compare ordered membership. Preserve the UUID list while it fits on the wire.
+export function threadHistoryKey(runIds: readonly string[]) {
+  const ids = runIds.join(',')
+  return ids.length <= THREAD_CHAIN_LIMIT ? ids : createHash('sha256').update(ids).digest('base64url')
+}
 
 export async function readThreadHistory(runIds: string[], direction: 'latest' | 'before' | 'after', cursor?: ThreadHistoryPosition) {
   const order = direction === 'after' ? 'ASC' : 'DESC'
@@ -46,7 +52,7 @@ async function historyCount(runIds: string[]): Promise<number> {
 }
 
 export async function readLatestThreadHistory(runIds: string[], after: ThreadHistoryInput['after']) {
-  const chain = threadHistoryScopeKey(runIds)
+  const chain = threadHistoryKey(runIds)
   if (after?.chain === chain && runIds.includes(after.position.runId)) {
     const [next, count] = await Promise.all([readThreadHistory(runIds, 'after', after.position), historyCount(runIds)])
     // An event inserted before the cursor or a replaced batch invalidates the held window.

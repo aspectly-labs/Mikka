@@ -13,7 +13,7 @@ import { AppSettings } from './app-settings'
 import { registerBridge } from './bridge'
 import { localDeviceStatus, localQuota, watchLocalRunActivity } from './daemon'
 import { connectForUpdate, updateLocalDaemon } from './daemon-update'
-import { readLocalDeviceAccount, readLocalDeviceOwner } from './local-setup'
+import { deviceEnrollment } from './local-setup'
 import { AppLoadState, offlineReason, offlineRetryDelay } from './offline'
 import { startLoopbackAuth, type LoopbackAuthServer } from './loopback'
 import { startReturnListener, type ReturnListener } from './return-listener'
@@ -311,9 +311,21 @@ function openOutside(url: string): void {
   if (target) void shell.openExternal(target)
 }
 
+// Track before loadURL so switching identity also retires in-flight previews.
+const artifactWindows = new Set<BrowserWindow>()
+
+function closeBundledScope(): void {
+  pendingClick = null
+  resetTray()
+  bundledLive?.closeAll()
+  bundledViewer?.closeAll()
+  for (const preview of artifactWindows) preview.destroy()
+}
+
 function openChild(url: string): void {
   if (gate) { bringToFront(); return }
   const trusted = isTrustedFrame(url, PAGE_URL)
+  const artifact = BUNDLED && trusted && url.startsWith(`${RENDERER_URL}/preview/artifacts/`)
   const child = new BrowserWindow({
     width: 1100,
     height: 800,
@@ -328,10 +340,14 @@ function openChild(url: string): void {
       devTools: !app.isPackaged,
       ...(trusted ? {
         preload: join(__dirname, 'preload.cjs'),
-        additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument('child')],
+        additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument(artifact ? 'artifact' : 'child')],
       } : {}),
     },
   })
+  if (artifact) {
+    artifactWindows.add(child)
+    child.once('closed', () => artifactWindows.delete(child))
+  }
   child.webContents.setWindowOpenHandler(details => {
     openWindow(details.url)
     return { action: 'deny' }
@@ -425,7 +441,13 @@ function sendMenuCommand(command: DesktopMenuCommand): void {
 let appSettings: AppSettings | undefined
 let runActivity: ReturnType<typeof watchLocalRunActivity> | undefined
 let tray: Tray | null = null
-let trayState: DesktopTrayState = { signedIn: false, waiting: 0, threads: null, hasMore: false }
+const signedOutTray: DesktopTrayState = { signedIn: false, waiting: 0, threads: null, hasMore: false }
+let trayState = signedOutTray
+
+function resetTray(): void {
+  trayState = signedOutTray
+  renderTray()
+}
 
 /** Shows the main window (opening one if it was closed) on an in-app page, as a notification click does. */
 function openFromTray(href: string): void {
@@ -448,8 +470,11 @@ function commandWhenOpen(command: DesktopMenuCommand): void {
 function renderTray(): void {
   if (!tray || tray.isDestroyed()) return
   const locale = app.getLocale()
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(trayState, locale, {
-    openHref: guardAppAction(() => gate !== null, bringToFront, openFromTray),
+  const state = trayState
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(state, locale, {
+    openHref: guardAppAction(() => gate !== null, bringToFront, href => {
+      if (state === trayState) openFromTray(href)
+    }),
     newThread: guardAppAction(() => gate !== null, bringToFront, () => {
       if (!mainWindow || mainWindow.isDestroyed()) { commandWhenOpen({ type: 'thread.new' }); return }
       bringToFront()
@@ -516,7 +541,8 @@ function createMainWindow(): void {
   markStartup('main.window.created')
   mainWindow.setMenuBarVisibility(false)
   mainWindow.once('ready-to-show', () => { if (!gate) mainWindow?.show() })
-  mainWindow.on('closed', () => { mainWindow = null })
+  mainWindow.on('closed', () => { mainWindow = null; resetTray() })
+  mainWindow.webContents.on('render-process-gone', resetTray)
   watchResponsiveness(mainWindow)
   mainWindow.webContents.setWindowOpenHandler(details => {
     openWindow(details.url)
@@ -525,7 +551,10 @@ function createMainWindow(): void {
   mainWindow.webContents.on('will-navigate', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('will-redirect', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) appLoad.started(details.url)
+    if (details.isMainFrame && !details.isSameDocument) {
+      resetTray()
+      appLoad.started(details.url)
+    }
   })
   mainWindow.webContents.on('did-finish-load', () => {
     if (appLoad.finished(mainWindow?.webContents.getURL() ?? '')) {
@@ -718,12 +747,11 @@ async function start(): Promise<void> {
       targetChanged: url => directory.follow(url),
       describe: url => { const known = directory.info(url); return { url: known.url, cloud: directory.isCloud(url), name: known.name } },
       changed: change => {
-        bundledLive?.closeAll()
-        bundledViewer?.closeAll()
+        closeBundledScope()
         if (reloadForServer()) return
         notifyBundledSessionChange(webContents.getAllWebContents(), mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null, PAGE_URL, change)
       },
-      scopeChanged: () => { bundledLive?.closeAll(); bundledViewer?.closeAll() },
+      scopeChanged: closeBundledScope,
       returned: async next => {
         if (!mainWindow || mainWindow.isDestroyed()) return
         bringToFront()
@@ -787,16 +815,9 @@ async function start(): Promise<void> {
     serverUrl: currentServer,
     rendererUrl: PAGE_URL,
     flavor: FLAVOR,
-    mintEnrollment: async () => {
-      const url = `${APP_URL.replace(/\/$/, '')}/api/devices/enrollment`
-      const init: RequestInit = {
-        method: 'POST', headers: { origin: APP_ORIGIN }, redirect: 'error',
-      }
-      const response = bundledAuth ? await bundledAuth.request('/api/devices/enrollment', init) : await session.fromPartition(PARTITION).fetch(url, init)
-      if (!response.ok) throw new Error('Sign in to register a device')
-      const body = await response.json() as { token: string }
-      return body.token
-    },
+    ...deviceEnrollment((path, init) => bundledAuth
+      ? bundledAuth.request(path, init)
+      : session.fromPartition(PARTITION).fetch(APP_URL.replace(/\/$/, '') + path, init), APP_ORIGIN),
     openExternal: async url => {
       await bundledAuth?.whenRestored()
       const server = currentServer()
@@ -818,8 +839,6 @@ async function start(): Promise<void> {
     agentHistory,
     importAgentHistory,
     previewHtml: html => previewStore.add(html),
-    localAccount: () => readLocalDeviceAccount((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
-    localOwner: () => readLocalDeviceOwner((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment?view=owner', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
     quota: localQuota,
     notifications,
     openNotificationSettings,
@@ -869,7 +888,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => { tray?.destroy(); tray = null })
   app.on('before-quit', closeReturnListener)
   app.on('before-quit', () => runActivity?.close())
-  app.on('before-quit', () => { bundledAuth?.dispose(); bundledLive?.closeAll(); bundledViewer?.closeAll(); void telemetry?.flush() })
+  app.on('before-quit', () => { bundledAuth?.dispose(); closeBundledScope(); void telemetry?.flush() })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })

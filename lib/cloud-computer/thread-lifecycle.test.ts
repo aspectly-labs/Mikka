@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { after, beforeEach, mock, test } from 'node:test'
 import type { Pool } from 'pg'
-import { CLOSED_TASK_RETENTION_MS, THREAD_MACHINE_IDLE_MS, THREAD_MACHINE_RESTORE_MS, THREAD_MACHINE_RETENTION_MS,
+import { CLOSED_TASK_RETENTION_MS, THREAD_MACHINE_RETENTION_MS,
   reconcileThreadMachine, threadMachineLifecycleDecision, type ThreadLifecycleRow } from './thread-lifecycle'
+const THREAD_MACHINE_IDLE_MS = 2 * 60_000, THREAD_MACHINE_RESTORE_MS = 2 * 60_000
 import { threadLifecycleErrorKind, threadLifecycleLogFields } from './thread-lifecycle-log'
 
 // This suite simulates the SQL store, so it cannot inherit a configured live
@@ -254,7 +255,7 @@ function fixture(initial: ThreadLifecycleRow) {
   let providerState: 'running' | 'paused' | 'missing' = 'running'
   const deps = {
     provider: {
-      info: async () => { infoCalls++; return { state: providerState, endAt: providerState === 'running' ? clock + 900_000 : null } },
+      info: async () => { infoCalls++; return providerState === 'running' ? { state: 'running' as const, endAt: clock + 900_000 } : { state: providerState, endAt: null } },
       keepAlive: async () => { keepAliveCalls++ },
     },
     park: async (_pool: Pool, _actor: typeof actor, _runId: string, fence: { epoch: number; sandboxId: string | null }) => {

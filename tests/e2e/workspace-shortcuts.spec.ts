@@ -53,25 +53,3 @@ test('KBD 提示匹配真实快捷键，输入内容不会误触新建或设置'
   await page.keyboard.press('Control+,')
   await expect(page).toHaveURL(/\/settings/)
 })
-
-test('顶部全局搜索次级按钮在真实页面有灰色填充且无可见描边', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 1440, height: 900 })
-  await register(page)
-  const search = page.getByRole('button', { name: '全局搜索', exact: true })
-  await expect(search).toBeVisible()
-  const appearance = await search.evaluate(element => {
-    const style = getComputedStyle(element)
-    return {
-      background: style.backgroundColor,
-      border: style.borderTopColor,
-      variant: element.getAttribute('data-button-variant'),
-    }
-  })
-  expect(appearance.variant).toBe('outline')
-  expect(appearance.background).not.toBe('rgba(0, 0, 0, 0)')
-  expect(appearance.border).toBe('rgba(0, 0, 0, 0)')
-  await testInfo.attach('secondary-button-workspace', {
-    body: await page.screenshot({ mask: [page.locator('input'), page.locator('[data-slot="avatar"]')] }),
-    contentType: 'image/png',
-  })
-})
