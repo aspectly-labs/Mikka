@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import { ClaudeAdapter } from '../src/adapters/claude'
 import { CodexAdapter } from '../src/adapters/codex'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
@@ -23,7 +23,7 @@ it.each(['requested-model', 'protocol-omits-model'])('records only the Codex RPC
   const dataDir = tempDir(), worktree = await makeRepo()
   const binary = resolve(import.meta.dirname, 'fakes/fake-codex.mjs')
   chmodSync(binary, 0o755)
-  const adapter = new CodexAdapter({ stateDir: join(dataDir, 'adapters'), sandbox: new NoSandbox(), binary })
+  const adapter = new CodexAdapter({ stateDir: join(dataDir, 'adapters'), spawnCli, binary })
   const session = await adapter.start({ runId: 'runtime-test', cwd: worktree, prompt: 'MODEL', model,
     env: buildChildEnv(), log: createLogger(), toolApproval: modelObservationGate('runtime-test') })
   try {

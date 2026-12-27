@@ -23,11 +23,6 @@ function checked(credential: RunModelCredential) {
   return credential
 }
 
-/** The gateway's host, which the run's network policy must allow. */
-export function credentialDomain(credential: RunModelCredential | undefined): string | undefined {
-  return credential?.kind === "provider" ? new URL(credential.baseUrl).hostname : undefined
-}
-
 export function claudeCredentialEnv(credential: RunModelCredential | undefined): Record<string, string> {
   if (!credential) return {}
   const value = checked(credential)

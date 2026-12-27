@@ -9,9 +9,6 @@ import type { GroupDecisionStep } from './group-decision-chain'
 // pick itself is the model's, so a new agent needs no code change. Corrections the person makes are fed
 // back as examples, not training.
 
-/** Most recent messages and corrections the model reads. */
-const RECENT_LIMIT = 10
-const CORRECTION_LIMIT = 10
 const TEXT_LIMIT = 2000
 
 /** An agent in the group, with its role description from the Agent settings page. */
@@ -60,27 +57,8 @@ export function mentionRoute(message: GroupMessage, members: readonly RoutingMem
 
 const clip = (text: string) => text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT)}…` : text
 
-/** What the decision model reads: recent context and past corrections as data, then the message. */
-export function routingInput(message: GroupMessage, members: readonly RoutingMember[], corrections: readonly RoutingCorrection[] = []): string {
-  const name = new Map(members.map(member => [member.id, member.name]))
-  const lines: string[] = []
-  const recent = (message.recent ?? []).slice(-RECENT_LIMIT)
-  if (recent.length) lines.push('Recent messages in the group (context only):', ...recent.map(entry => `- ${entry.author}: ${clip(entry.text)}`), '')
-  const examples = corrections.filter(correction => name.has(correction.wrongId)).slice(-CORRECTION_LIMIT)
-  if (examples.length) {
-    lines.push('Past routing mistakes the person corrected:')
-    for (const correction of examples) {
-      const right = correction.rightId && name.get(correction.rightId)
-      lines.push(`- "${clip(correction.message)}" was not for ${name.get(correction.wrongId)}${right ? `; it was for ${right}` : ''}`)
-    }
-    lines.push('')
-  }
-  lines.push('New message:', clip(message.text))
-  return lines.join('\n')
-}
-
 /** What a member replies when earlier answers already said everything. */
-export const NOTHING_TO_ADD = '[nothing to add]'
+const NOTHING_TO_ADD = '[nothing to add]'
 
 /** Instructions for a member answering after others: add only what is new, or stay silent. */
 export function followUpInstructions(earlier: readonly { author: string; text: string }[]): string {

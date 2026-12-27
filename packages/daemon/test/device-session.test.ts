@@ -67,7 +67,7 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   const link = new Proxy(base, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver)
-      if (typeof value !== 'function' || key === 'openDeviceGateway' || key === 'invalidateRunControls' || key === 'onUpgradeRequired') return value
+      if (typeof value !== 'function' || key === 'openDeviceGateway' || key === 'onUpgradeRequired') return value
       return (...args: unknown[]) => { calls.push({ name: String(key), at: Date.now(), args }); return value.apply(target, args) }
     },
   }) as ServerLink
@@ -134,7 +134,7 @@ it('sends the session header on every request, including the ones the daemon sen
   const seen: { path: string; header: string | null }[] = []
   const link = new HttpServerLink('https://mikka.example.test/mikka', (async (input: URL | string, init?: RequestInit) => {
     const url = new URL(String(input))
-    seen.push({ path: url.pathname, header: new Headers(init?.headers).get(protocol.DEVICE_SESSION_HEADER) })
+    seen.push({ path: url.pathname + url.search, header: new Headers(init?.headers).get(protocol.DEVICE_SESSION_HEADER) })
     const body = url.pathname.endsWith('/register') ? { deviceId: 'device-1', workspaceId: '10000000-0000-4000-8000-000000000002' }
       : url.pathname.endsWith('/report') ? {}
       : url.pathname.endsWith('/gateway') ? { url: 'wss://gateway.example.test/device', protocol: `mikka-ticket-1-${'a'.repeat(64)}` }
@@ -152,6 +152,7 @@ it('sends the session header on every request, including the ones the daemon sen
   await link.pendingRuns('device-1')
   await link.updateRun('run-1', { state: 'running' })
   expect(seen.length).toBe(8)
+  expect(seen.map(request => request.path)).toContain('/mikka/v1/devices/device-1/commands?wait=0')
   expect(seen.every(request => request.header === String(protocol.DEVICE_SESSION_VERSION))).toBe(true)
 })
 
@@ -218,31 +219,12 @@ it('coalesces a work burst into one additional serial read and closes the socket
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it('invalidates run authority at once on a push even while the read is pending; a pong is not a push', async () => {
-  const socket = new Socket()
-  const abort = new AbortController()
-  let release = () => {}
-  const onWork = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve })).mockResolvedValue(undefined)
-  const onWorkAvailable = vi.fn()
-  const done = runDeviceGateway(socket, { signal: abort.signal, onWork, onWorkAvailable })
-  await vi.advanceTimersByTimeAsync(0)
-  expect(onWorkAvailable).toHaveBeenCalledTimes(1)
-  socket.emit('message', { data: 'work' })
-  expect(onWorkAvailable).toHaveBeenCalledTimes(2)
-  socket.emit('message', { data: 'pong' })
-  expect(onWorkAvailable).toHaveBeenCalledTimes(2)
-  release()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(onWork).toHaveBeenCalledTimes(2)
-  abort.abort()
-  await done
-})
-
 it('an open, idle session makes no request for an hour: one ticket, one read, one report, then only pings', async () => {
-  const { start, calls, supervisor } = sessionDaemon()
+  const { start, calls, supervisor, named } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
   expect(calls.map(call => call.name)).toEqual(['deviceGateway', 'report', 'fetchCommands', 'listRepos', 'pendingRuns'])
+  expect(named('fetchCommands')[0]!.args[1]).toBe(0)
   expect(supervisor.sessionOpened).toHaveBeenCalledOnce()
   const before = calls.length
   await vi.advanceTimersByTimeAsync(60 * 60_000)
@@ -252,10 +234,13 @@ it('an open, idle session makes no request for an hour: one ticket, one read, on
   expect(supervisor.check.mock.calls.length).toBeGreaterThanOrEqual(700)
 })
 
-it('a push reads again; the report goes out once per open and then only when something changed', async () => {
+it('only work triggers a new read, and reports go out on open and on changes', async () => {
   const { start, daemon, named } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
+  last().emit('message', { data: 'pong' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(named('fetchCommands')).toHaveLength(1)
   last().emit('message', { data: 'work' })
   await vi.advanceTimersByTimeAsync(0)
   expect(named('fetchCommands').length).toBe(2)
@@ -267,6 +252,7 @@ it('a push reads again; the report goes out once per open and then only when som
   expect(named('report')[1]!.args[1]).toMatchObject({ harnesses: [{ harness: 'codex' }] })
   last().emit('close')
   await vi.advanceTimersByTimeAsync(500)
+  expect(named('fetchCommands')).toHaveLength(4)
   expect(named('report').length).toBe(3) // once after the new socket opened
 })
 

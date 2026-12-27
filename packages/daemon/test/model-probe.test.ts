@@ -11,7 +11,6 @@ import type { spawn } from "node:child_process"
 
 import { afterEach, describe, expect, it } from "vitest"
 
-import { NoSandbox } from "../src/agents/sandbox"
 import { Daemon } from "../src/main"
 import { parseClaudeInitialize, parseCodexModelList, probeHarnessModels, sweepModelProbeHomes } from "../src/model-probe"
 import { MemoryServer } from "../src/server-link"
@@ -177,7 +176,7 @@ describe("the device report", () => {
     const daemon = await new Daemon({
       dataDir: tempDir(), flavor: "dev", link, credential: "cred",
       harnesses: [{ harness: "codex", installed: true, version: "fake" }, { harness: "claude_code", installed: true, version: "fake" }],
-      agentSandbox: new NoSandbox(), harnessBinaries: { codex: codex.path, claude_code: claude.path }, modelProbe: true,
+      harnessBinaries: { codex: codex.path, claude_code: claude.path }, modelProbe: true,
     }).start()
     daemons.push(daemon)
     await waitFor(() => reports.some(report => report.harnesses.some(info => info.harness === "codex" && info.defaultModelSlot) && report.harnesses.some(info => info.harness === "claude_code" && info.defaultModelSlot)))

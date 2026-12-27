@@ -3,6 +3,7 @@
 // only the E2B calls (waking the computer, starting its worker, creating each thread's own
 // machine) and the start of the thread machine's lifecycle workflow are replaced;
 // Coordinator wakes are observed without running a separate inbox consumer.
+import { checkProfileUnderRunLock } from './helpers/claim-profile'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
@@ -394,7 +395,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.deepEqual(run.agentDefinition.agentProfile.targetEntry, run.agentDefinition.modelDispatch.entry)
       assert.equal(run.agentDefinition.profileOriginRunId, undefined, 'a new model does not obtain the old native session exemption')
       assert.equal(run.sessionId, null)
-      await (await import('../lib/factory/profile-admission')).assertRunProfileClaim(pool, run.id)
+      await checkProfileUnderRunLock(pool, run.id)
     } finally { models.restore() }
   })
 

@@ -4,7 +4,7 @@ import { afterEach, expect, it } from 'vitest'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
 import { CodexAdapter } from '../src/adapters/codex'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
@@ -24,7 +24,7 @@ it.each(['known', 'missing_fresh', 'missing_reused'] as const)(
     const home = tempDir('codex-completion-home-'), stateDir = tempDir('codex-completion-state-')
     const runId = `completion_${scenario}`, binary = resolve(import.meta.dirname, 'fakes/fake-codex-generation-completion.mjs')
     chmodSync(binary, 0o755)
-    const adapter = new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary })
+    const adapter = new CodexAdapter({ spawnCli, stateDir, binary })
     const session = await adapter.start({ runId, ...subscriptionClaim('openai'), cwd: await makeRepo(), prompt: scenario, model: 'gpt-6-luna',
       toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
       traceContext: { traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', runId },
