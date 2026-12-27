@@ -71,8 +71,7 @@ async function resolveAssignee(tx: Transaction, membership: Membership, userId: 
 
 /**
  * Only specific people: the task stays private to its owner and each listed active member gets the shared content
- * actions as an explicit grant, as the owner's sharing dialog writes them (lib/resource-access/store.ts). Runs on a
- * task whose policy this transaction just registered, so there is no earlier audience to confirm against.
+ * actions as an explicit grant. This transaction just registered the task, so there is no earlier audience.
  */
 async function setTaskVisibility(tx: Pick<Transaction, 'execute'>, membership: Membership, input: { taskId: string; workspaceId: string; ownerId: string; access: CreateAccess }) {
   if (input.access.kind !== 'members') return

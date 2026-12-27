@@ -1,3 +1,4 @@
+import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // HTTP + real daemon acceptance. Never import Playwright or impersonate CI.
 import assert from 'node:assert/strict'
@@ -131,9 +132,8 @@ async function json(account, path, body, method = body ? 'POST' : 'GET') {
   return response.json()
 }
 async function sendMessage(account, text, submissionId) {
-  const modelResponse = await account.request('/api/mobile/model')
-  assert.ok(modelResponse.ok, 'Cannot verify the test bot model before submitting a prompt')
-  assertFlashTestModel((await modelResponse.json()).current?.modelId)
+  const menu = await accountRpc(account, 'execution-settings.getBotModelMenu', [null])
+  assertFlashTestModel(menu.current?.modelId)
   return submitEveMessage(account, null, text, submissionId, { expectedOwnerId: account.userId })
 }
 const query = async (sql, values = []) => (await pool.query(sql, values)).rows
@@ -298,8 +298,8 @@ async function setup() {
     standaloneDaemon(['daemon', '--no-auto-update', '--server', runtime.server, '--data-dir', join(daemonDataRoot, 'daemon')], true)
   }
   const devices = await step('daemon-ready', 60_000, signal => until(signal, async () => {
-    const result = await json(accounts.owner, '/api/mobile/threads')
-    return result.devices?.some(device => device.online) ? result.devices : null
+    const result = await json(accounts.owner, '/api/devices')
+    return result.items?.some(device => device.online) ? result.items : null
   }))
   const device = devices.find(value => value.online)
   await writeFile(join(directory, 'environment-summary.json'), JSON.stringify({ revision, driverRevision, sourceFingerprint, origin, database: environment.database.name, instanceId: environment.instanceId, leaseId: accounts.lease.id, deviceId: device.id, started: new Date(started).toISOString(), externalBoundaries: ['Scripted LiteLLM HTTP boundary; no real model calls', 'Synthetic GitHub API and real local bare Git push', 'No browser tests', 'No production DB writes'] }, null, 2), { mode: 0o600 })
@@ -426,9 +426,10 @@ async function accept(device) {
       const done = await terminal(id, signal)
       assert.equal(done.status, 'failed', 'Unavailable fixture repository should fail')
       assert.ok(done.error?.trim(), 'Failure reason missing')
-      const view = await json(accounts.owner, `/api/mobile/threads/${id}`)
-      assert.equal(view.error, done.error, 'Thread API lost the failure reason')
-      assert.ok(view.items.some(item => item.kind === 'stages' && item.stages.some(stage => stage.stage === 'repository' && stage.ok === false)), 'Thread has no failed repository startup stage')
+      const view = await accountRpc(accounts.owner, 'agents.getIssueThread', [null, id], signal)
+      assert.equal(view.thread.error, done.error, 'Thread API lost the failure reason')
+      assert.ok(view.chunks.some(({ chunk }) => chunk.type === 'data-run-stage' && chunk.data.stage === 'repository' && chunk.data.ok === false),
+        'Thread has no failed repository startup stage')
       assert.match(done.error, /clone|fetch|repository|仓库|not found|does not exist/i, 'Failure reason does not describe the repository failure')
       await progress('item3-failure-stage', 'scope', 'HTTP thread projection preserves the repository failure and its stage; visual placement is not browser-tested')
       await progress('item3-failure-stage', 'evidence', id)
@@ -436,8 +437,8 @@ async function accept(device) {
   })
   if (only.includes('4')) await check('item4-agent-communication', 240_000, async signal => {
     const workspace = (await json(accounts.owner, '/api/workspace')).workspace.id
-    const first = await json(accounts.owner, '/api/mobile/bots', { name: `Sender ${runId.slice(0, 8)}`, color: 'bleu', shape: 'cercle' })
-    const second = await json(accounts.owner, '/api/mobile/bots', { name: `Receiver ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' })
+    const first = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Sender ${runId.slice(0, 8)}`, color: 'bleu', shape: 'cercle' }], signal)
+    const second = await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Receiver ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }], signal)
     const refreshed = await fetch('http://127.0.0.1:3191/refresh', { method: 'POST', signal })
     assert.ok(refreshed.ok, 'Could not seed the new bots with the real DeepSeek selection')
     const group = await json(accounts.owner, '/api/conversations', { workspaceId: workspace, title: `Communication ${runId}`, leadBotId: first.id, members: [first, second].map(bot => ({ memberType: 'bot', memberId: bot.id })) })
@@ -468,11 +469,10 @@ async function accept(device) {
     // The web inbox is the subscribed task list. Exercise its real preference
     // action through a CLI, rather than seed subscription metadata in SQL.
     await command(['--import', './tests/support/server-only.mjs', '--import', 'tsx', 'scripts/dev-local/inbox-check.mjs', accounts.owner.userId, accounts.peer.userId, issue.id])
-    const response = await json(accounts.owner, '/api/mobile/tasks')
-    assert.ok(response.tasks.some(task => task.id === issue.id), 'Subscribed task is not visible through authenticated task API')
-    const foreign = await accounts.peer.request('/api/mobile/tasks', { signal })
-    assert.ok(foreign.ok)
-    assert.ok(!(await foreign.json()).tasks.some(task => task.id === issue.id), 'Foreign task leaked to peer inbox')
+    const response = await accountRpc(accounts.owner, 'issues.pollIssues', [], signal)
+    assert.ok(response.items.some(task => task.id === issue.id), 'Subscribed task is not visible through authenticated task API')
+    const foreign = await accountRpc(accounts.peer, 'issues.pollIssues', [], signal)
+    assert.ok(!foreign.items.some(task => task.id === issue.id), 'Foreign task leaked to peer inbox')
     await progress('item5-inbox', 'evidence', issue.id)
   })
   if (only.includes('6')) await check('item6-agent-mailbox', 600_000, signal => verifyMailbox({ accounts, pool, progress, signal }))
@@ -486,7 +486,7 @@ async function accept(device) {
   }) } finally { await stopSecondDaemon() } })
   if (only.includes('10')) await check('item10-online-watchdog', 3_600_000, signal => {
     assert.ok(!only.includes('9') || completedItems.includes(9), 'Complete the selected offline handoff case before reusing its devices for the hour-long watchdog case')
-    return verifyFactoryWatchdog({ root, directory, runtime, ownerId: accounts.owner.userId, device, signal, progress,
+    return verifyFactoryWatchdog({ root, directory, runtime, owner: accounts.owner, ownerId: accounts.owner.userId, device, signal, progress,
       query, json: (path, body) => json(accounts.owner, path, body), until: predicate => until(signal, predicate), run,
       dispatch: (name, text) => dispatch(name, text, signal), observations, startSecondDaemon: () => secondDaemon(signal),
       stackPid: localStackChild.pid, registerCleanup: hook => cleanupHooks.push(hook) })

@@ -23,7 +23,7 @@ import { appExternalUrl, desktopAuthState, externalUrl, isTrustedFrame, navigati
 import { Updates, updateCopy, updateFailure } from './updates'
 import { UpdateGate, gateCopy, gateView, type GateState } from './launch-update'
 import { HOSTED_API_HEADERS, meetsMinimumVersion } from '@mikka/protocol/version'
-import { agentHistoryImportResult, desktopTrayState } from '@mikka/protocol/bridge'
+import { desktopTrayState } from '@mikka/protocol/bridge'
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
@@ -39,9 +39,7 @@ import { ServerDirectory } from './server-directory'
 import { BundledServers } from './bundled-servers'
 import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { pickRepo } from './repo-picker'
-import { openRepoEditor, openRepoTerminal, repoEditors, revealRepo } from './repo-tools'
 import { agentLogins } from './agent-logins'
-import { agentHistory, readAgentHistory } from './agent-history'
 import { previewProtocol, PreviewStore } from './preview'
 import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
@@ -67,35 +65,6 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'mikka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } },
   { scheme: 'mikka-preview', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: false, codeCache: false } },
 ])
-
-
-/** Reads and uploads a chosen local transcript in main. The renderer receives only the import result. */
-async function importAgentHistory(sourceId: unknown) {
-  const read = await readAgentHistory(sourceId)
-  if (read.status !== 'ok') return { status: read.status }
-  if (!bundledAuth) return { status: 'unavailable' as const }
-  const zh = app.getLocale().toLowerCase().startsWith('zh')
-  const provider = read.transcript.provider === 'claude_code' ? 'Claude Code' : 'Codex'
-  const choice = await messageBox({
-    type: 'question',
-    message: zh ? '导入这段智能体历史？' : 'Import this agent history?',
-    detail: zh ? `${provider} 记录会复制到当前 Mikka 工作区；原文件不会被修改。` : `The ${provider} transcript will be copied into the current Mikka workspace; the original files are not changed.`,
-    buttons: zh ? ['取消', '导入'] : ['Cancel', 'Import'],
-    defaultId: 1,
-    cancelId: 0,
-    noLink: true,
-  })
-  if (choice.response !== 1) return { status: 'cancelled' as const }
-  await bundledAuth.whenRestored()
-  const response = await bundledAuth.request('/api/agent-history/import', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(read.transcript),
-  }).catch(() => null)
-  if (!response?.ok) return { status: 'failed' as const }
-  const parsed = agentHistoryImportResult.safeParse(await response.json().catch(() => null))
-  return parsed.success && parsed.data.status === 'ok' ? parsed.data : { status: 'failed' as const }
-}
 
 app.setName(FLAVOR === 'dev' ? 'Mikka Dev' : 'Mikka')
 // Dev and production never share keychain ciphertext or Chromium state.
@@ -235,8 +204,8 @@ const notifications = new NotificationCenter(
       notification.on('click', onClick)
       // The OS answers each one: shown, or refused (macOS and Windows), which is how main learns that
       // notifications for Mikka are switched off in System Settings (Capy's "Notifications … are off" banner).
-      notification.on('show', () => outcome?.shown())
-      notification.on('failed', (_event, error) => outcome?.failed(String(error)))
+      notification.on('show', outcome.shown)
+      notification.on('failed', (_event, error) => outcome.failed(String(error)))
       notification.show()
     },
     setBadge: count => {
@@ -831,13 +800,7 @@ async function start(): Promise<void> {
     claudeCallback: url => catchClaudeCallback(url, page => shell.openExternal(page)),
     localDevice: localDeviceStatus,
     pickRepo,
-    repoEditors,
-    openRepoEditor,
-    revealRepo,
-    openRepoTerminal,
     agentLogins,
-    agentHistory,
-    importAgentHistory,
     previewHtml: html => previewStore.add(html),
     quota: localQuota,
     notifications,

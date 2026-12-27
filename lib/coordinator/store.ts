@@ -295,7 +295,7 @@ export async function chatView(userId: string, limit = 200, botId: string, windo
 
 /** The web chat's first screen: the latest messages, older ones a page at a time
  * (`historyBefore`). Each full read transfers every message body on it. */
-export const CHAT_FIRST_PAGE = 50
+const CHAT_FIRST_PAGE = 50
 
 /** Replay the last rendered item too, so tool results and multi-step replies merge exactly as a full read. */
 export async function chatUpdate(userId: string, botId: string, continuation?: ChatView['continuation']) {

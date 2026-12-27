@@ -1,15 +1,18 @@
+import { withPoolTransaction } from "../db/pool-transaction";
 import { observePoolCommits } from '../db/commit-effects';
-import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
+import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { isDeviceOnline } from '@mikka/protocol/device';
 import { claimFixtureFactoryCheck, createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
+import { refreshAllowedModelQuota } from '../../tests/support/allowed-model';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
-import { createFactoryDispatch } from "./dispatch";
-import { factoryDispatchDatabase } from "./transaction";
-import { insertRunOnce } from "../run-dispatch";
+import { createFactoryDispatch as rawDispatch } from "./dispatch";
+import { authorizeFactoryDevice, resourceBoundDispatchConstructor } from '../../tests/helpers/factory-resource-boundary';
+import { overrideDeploymentSwitch } from '../deployment-switches';
+import { remoteKey } from '@mikka/protocol/repository';
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
@@ -36,14 +39,14 @@ import {
 } from "../../tests/helpers/factory-vercel-publication";
 import { createVercelMonitorProbe } from "./vercel-monitor";
 import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
-import { createLocalMonitorProbe } from "./monitor-probe";
+import { configuredMonitorProbes } from "./monitor-probe";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { readFactoryArtifact } from "./evidence";
 import { registerHooks } from "node:module";
 import test from "node:test";
 import { Pool, type PoolClient } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { evidenceSchema, FactoryError, type FactoryBinding } from "./contract";
+import { evidenceSchema, FactoryError, factoryBinding as binding } from "./contract";
 import { handleFactory } from "./http";
 import { type FactoryTask, type FactorySnapshot } from "./store";
 import {
@@ -139,13 +142,6 @@ if (target) {
       disposableDatabase(process.env, target),
   );
 }
-const binding = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
 const rejects = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(
     fn,
@@ -175,6 +171,9 @@ test(
     const previousWake = coordinatorWakeTransport.wake;
     coordinatorWakeTransport.wake = async () => undefined;
     t.after(() => { coordinatorWakeTransport.wake = previousWake; });
+    overrideDeploymentSwitch('byos', true);
+    t.after(() => overrideDeploymentSwitch('byos', undefined));
+    const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch);
     const fixtureURL = await isolatedPostgresURL(target!);
     const schema = `monitor_195_${randomUUID().replaceAll("-", "")}`;
     const admin = new Pool({ connectionString: fixtureURL, max: 1 });
@@ -184,8 +183,8 @@ test(
       max: 16,
       options: `-c search_path=${schema}`,
     });
-    observePoolCommits(pool);
     const closeWorkspace = await bindFixtureWorkspaceDatabase(pool);
+    const { queueFactoryRun } = await import("../agent-runs");
     const scopes = new Map<string, string>();
     const workspaceFixtures = new Map<string, string>();
     const denied = new Set<string>();
@@ -241,11 +240,11 @@ test(
             () => "disposable-protocol-fixture",
             { testOrigin: cloud.origin },
           ),
-          createLocalMonitorProbe({
-            root: targetRoot,
-            target: publicationTarget,
-            environment: targetEnvironment,
-            repository,
+          ...configuredMonitorProbes({
+            BETTER_AUTH_URL: "http://localhost:3100", FACTORY_PUBLICATION_MODE: "local-artifact",
+            FACTORY_LOCAL_PUBLICATION_ROOT: targetRoot, FACTORY_LOCAL_PUBLICATION_TARGET: publicationTarget,
+            FACTORY_LOCAL_PUBLICATION_ENVIRONMENT: targetEnvironment, FACTORY_LOCAL_PUBLICATION_REPOSITORY: repository,
+            FACTORY_LOCAL_PUBLICATION_CANDIDATE_ENVIRONMENT: "device:fixture",
           }),
         ],
       );
@@ -295,7 +294,7 @@ test(
           f.repoId,
           f.deviceId,
           owner,
-          new URL("../..", import.meta.url).pathname,
+          remoteKey(repository),
           repository,
         ],
       );
@@ -323,7 +322,10 @@ test(
       const id = randomUUID();
       const key = JSON.stringify([owner, workspace]);
       const workspaceId = workspaceFixtures.get(key) ?? await seedFixtureWorkspace(pool, owner, 'team');
-      workspaceFixtures.set(key, workspaceId);
+      if (!workspaceFixtures.has(key)) {
+        await authorizeFactoryDevice(pool, owner, workspaceId, (await ensureOwner(owner)).deviceId);
+        workspaceFixtures.set(key, workspaceId);
+      }
       await pool.query(
         'INSERT INTO issues (id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") VALUES ($1,$2,\'Monitor layer fixture\',\'{"type":"doc","content":[{"type":"paragraph"}]}\',\'todo\',\'normal\',$3,$4,\'bound\')',
         [id, owner, scope, workspaceId],
@@ -461,7 +463,7 @@ test(
       await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [
         id,
       ]);
-      const audit = await monitor.probeRun(owner, id);
+      const audit = await withPoolTransaction(pool, tx => monitor.probeRun(owner, id, tx));
       assert.ok(audit);
       const rawArtifact = (
         await pool.query(
@@ -658,13 +660,9 @@ test(
         stage: "monitor",
         reason: "Actual local publication complete",
       });
-      const dispatch = createFactoryDispatch(pool, store, (tx, userId, input) =>
-        insertRunOnce(factoryDispatchDatabase(tx), userId, input, {
-          deviceId: f.deviceId,
-          baseBranch: "main",
-          prompt: "Explicit local Harness identity fixture",
-        }),
-      );
+      assert.ok(state.task.workspaceId);
+      await refreshAllowedModelQuota(pool, owner, state.task.workspaceId);
+      const dispatch = createFactoryDispatch(pool, store, queueFactoryRun);
       const dispatched = await dispatch(owner, {
         binding: binding(state.task),
         agentId: f.agentId,
@@ -694,7 +692,7 @@ test(
         runId: id,
       };
     };
-    try {
+    await withFixtureAppDatabase(pool, async () => {
       assert.match(
         (await pool.query("SHOW server_version")).rows[0].server_version,
         /^17\./,
@@ -725,6 +723,7 @@ test(
       // The importer uses the real workspace authority while this suite's app
       // rows live in its isolated schema, as in a split-database deployment.
       const workspaceId = await seedFixtureWorkspace(pool, 'owner', 'team');
+      await authorizeFactoryDevice(pool, 'owner', workspaceId, (await ensureOwner('owner')).deviceId);
       workspaceFixtures.set(JSON.stringify(['owner', 'workspace:a']), workspaceId);
       const { rows: [linearTeam] } = await pool.query(
         "INSERT INTO linear_team_syncs (id,\"ownerId\",\"linearTeamId\",\"linearTeamKey\",\"linearTeamName\",\"workspaceId\") VALUES ($1,'owner','fixture-team','FIX','Fixture team',$2) RETURNING *",
@@ -1044,6 +1043,7 @@ test(
             "sha",
             "session",
             "missing-verification-run",
+            "latest-verifier-stopped",
           ] as const) {
             const invalid = await toMonitor("owner", issueId, null);
             if (tamper === "sha")
@@ -1058,6 +1058,20 @@ test(
                 'DELETE FROM agent_runs WHERE id=(SELECT "runId" FROM factory_attempts WHERE "taskId"=$1 AND stage=\'verify\')',
                 [invalid.task.id],
               );
+            if (tamper === "latest-verifier-stopped") {
+              // Leave the earlier successful verification intact. The gate must use the latest attempt.
+              const newer = await run("owner", issueId, "acceptance");
+              await complete(newer);
+              await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1`, [newer]);
+              await pool.query(`UPDATE factory_attempts SET position=position+10
+                WHERE "taskId"=$1 AND stage IN ('approval','publish','monitor')`, [invalid.task.id]);
+              const inserted = await pool.query(`INSERT INTO factory_attempts
+                (id,"taskId",stage,ordinal,position,status,"candidateId","runId","sessionId",reason,evidence,"finishedAt")
+                SELECT $2,"taskId",stage,ordinal+1,position+1,status,"candidateId",$3,$4,reason,evidence,"finishedAt"
+                FROM factory_attempts WHERE "taskId"=$1 AND stage='verify'`,
+                [invalid.task.id, randomUUID(), newer, `session:${newer}`]);
+              assert.equal(inserted.rowCount, 1);
+            }
             assert.equal(
               (await monitor.consume("owner", invalid.input)).outcome,
               "blocked",
@@ -1247,6 +1261,68 @@ test(
           );
         },
       );
+      await t.test("a completed source sends notice and evidence to one follow-up only after commit", { timeout: 30000 }, async () => {
+        const owner = "closed-monitor-owner";
+        const key = "workspace:completed";
+        await ensureOwner(owner);
+        const original = await issue(owner, key);
+        const sample = await toMonitor(owner, original);
+        const { withTaskWorkspace } = await import("../task-workspace");
+        const workspaceId = workspaceFixtures.get(JSON.stringify([owner, key]))!;
+        await pool.query("UPDATE issues SET status='done' WHERE id=$1", [original]);
+        const consume = () => withTaskWorkspace(owner, workspaceId, () => monitor.consume(owner, sample.input));
+        const notices = () => pool.query(
+          `SELECT "issueId",kind,tier,payload FROM coordinator_events
+           WHERE "runId"=$1 AND "userId"=$2 AND "dedupeKey" LIKE 'factory-monitor:%'`, [sample.runId, owner],
+        );
+        const previous = coordinatorWakeTransport.wake;
+        let wakes = 0;
+        const wake = Promise.withResolvers<void>();
+        coordinatorWakeTransport.wake = async userId => {
+          if (userId !== owner) return;
+          wakes++;
+          wake.resolve();
+        };
+        try {
+          failAppend = true;
+          await assert.rejects(consume, /injected rollback/);
+          failAppend = false;
+          assert.equal((await notices()).rowCount, 0);
+          const incidents = await pool.query(
+            'SELECT id FROM factory_monitor_incidents WHERE "issueId"=$1', [original],
+          );
+          assert.equal(incidents.rowCount, 0);
+          assert.equal(wakes, 0);
+          const report = await consume();
+          assert.equal(report.outcome, "failed");
+          assert.notEqual(report.issueId, original);
+          assert.equal((await consume()).replayed, true);
+          const { rows } = await notices();
+          assert.equal(rows.length, 1);
+          const [event] = rows;
+          assert.equal(event.issueId, report.issueId);
+          assert.equal(event.payload.observationId, report.observationId);
+          assert.equal(event.kind, "run_blocked");
+          assert.equal(event.tier, "attention");
+          const { rows: [record] } = await pool.query(
+            `SELECT i."followupIssueId",d.state FROM factory_monitor_incidents i
+             JOIN issue_documents d ON d."issueId"=i."followupIssueId"
+             WHERE i.id=$1 AND i."issueId"=$2`, [report.incidentId, original],
+          );
+          assert.equal(record.followupIssueId, event.issueId);
+          const doc = loadIssueDocument(record.state, { type: "doc" });
+          try {
+            const [thread] = readIssueThreads(doc);
+            assert.equal(thread.messages.length, 1);
+            assert.ok(thread.messages[0].body.includes(report.observationId));
+          } finally { doc.destroy(); }
+          await wake.promise;
+          assert.equal(wakes, 1);
+        } finally {
+          failAppend = false;
+          coordinatorWakeTransport.wake = previous;
+        }
+      });
       await t.test(
         "reuse across issues preserves the original mapping and existing issue deletion cascade",
         async () => {
@@ -1454,7 +1530,7 @@ test(
           );
           const replay = await Promise.all(
             Array.from({ length: 10 }, () =>
-              monitor.probeRun("owner", sample.runId),
+              withPoolTransaction(pool, tx => monitor.probeRun("owner", sample.runId, tx)),
             ),
           );
           assert.equal(new Set(replay.map((a) => a!.requestId)).size, 1);
@@ -1520,16 +1596,7 @@ test(
                 reason: "Next V2 bound production observation",
               },
             );
-            const dispatch = createFactoryDispatch(
-              pool,
-              store,
-              (tx, owner, input) =>
-                insertRunOnce(factoryDispatchDatabase(tx), owner, input, {
-                  deviceId: f.deviceId,
-                  baseBranch: "main",
-                  prompt: "Explicit provider protocol fixture",
-                }),
-            );
+            const dispatch = createFactoryDispatch(pool, store, queueFactoryRun);
             const bound = await dispatch("owner", {
               binding: binding(next.task),
               agentId: f.agentId,
@@ -1647,7 +1714,7 @@ test(
           realHarnessAcceptance: false,
         }),
       );
-    } finally {
+    }).finally(async () => {
       await cloud.close();
       await rm(targetRoot, { recursive: true, force: true });
       await builtinGateway()?.stop();
@@ -1655,6 +1722,6 @@ test(
       await pool.end();
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
-    }
+    });
   },
 );

@@ -16,7 +16,6 @@ const DEV_1 = '22222222-2222-4222-8222-222222222222'
 const BOT_1 = '33333333-3333-4333-8333-333333333333'
 const RUN_1 = '44444444-4444-4444-8444-444444444444'
 const CONN_1 = '55555555-5555-4555-8555-555555555555'
-const TASK_1 = '66666666-6666-4666-8666-666666666666'
 const ISSUE_1 = '77777777-7777-4777-8777-777777777777'
 const ART_1 = '88888888-8888-4888-8888-888888888888'
 
@@ -38,8 +37,8 @@ type TestSession = {
 let apiSession: TestSession | null = null
 let browserSession: { user: TestUser; session: { id: string } } | null = null
 let workspaceError: WorkspaceError | null = null
+let cloudRunsEnabled = true
 let requireWorkspaceCalls: Array<{ workspaceId: string; userId: string; admin: boolean; principal: unknown }> = []
-let dispatchRecoveryCalls = 0
 let disconnectGitHubCalls = 0
 let mintEnrollmentCalls = 0
 let enqueueCommandCalls = 0
@@ -178,7 +177,10 @@ before(async () => {
     namedExports: {
       GITHUB_CONNECT_COOKIE: 'mikka-github-connect',
       GITHUB_CALLBACK_PATH: '/api/auth/callback/github',
-      disconnectGitHub: async () => { disconnectGitHubCalls++ },
+      disconnectGitHub: async () => {
+        disconnectGitHubCalls++
+        return true
+      },
       githubConnectConfigured: async () => true,
       githubConnection: async () => null,
       githubConnectionToken: async () => null,
@@ -208,29 +210,9 @@ before(async () => {
       refreshConnectionModels: async () => { refreshModelsCalls++; return [] },
     },
   })
-  mock.module('@/lib/factory/runtime', {
-    namedExports: {
-      factoryLifecycleEnabled: () => true,
-      factoryAuthorize: () => ({}),
-      factoryRuntimeForBot: () => ({}),
-      guardFactoryClaim: async () => {},
-    },
-  })
-  mock.module('@/lib/factory/workspace-http', {
-    namedExports: { factoryHumanWorkspaceResponse: async (_user: unknown, fn: () => Promise<Response>) => fn() },
-  })
-  mock.module('@/lib/factory/dispatch-recovery-server', { namedExports: { factoryDispatchRecovery: {} } })
-  mock.module('@/lib/factory/dispatch-recovery-http', {
-    namedExports: {
-      handleFactoryDispatchRecovery: async () => {
-        dispatchRecoveryCalls++
-        return { status: 200, body: { ok: true }, headers: {} }
-      },
-    },
-  })
   mock.module('@/lib/cloud-computer-flag', {
     namedExports: {
-      cloudComputerRunsEnabled: () => true,
+      cloudComputerRunsEnabled: () => cloudRunsEnabled,
       cloudComputerTasksEnabled: () => true,
       byosEnabled: () => true,
       byosEnrollmentEnabled: () => true,
@@ -278,8 +260,8 @@ beforeEach(() => {
   apiSession = makeBrowserSession()
   browserSession = makeBrowserSession()
   workspaceError = null
+  cloudRunsEnabled = true
   requireWorkspaceCalls = []
-  dispatchRecoveryCalls = 0
   disconnectGitHubCalls = 0
   mintEnrollmentCalls = 0
   enqueueCommandCalls = 0
@@ -324,25 +306,34 @@ test('P0 #1: workspace-scoped PATs are refused on account-global device and inte
   // 2. GET /api/devices refuses PAT session.
   assert.equal((await devices.GET(new Request(`${ORIGIN}/api/devices`))).status, 403)
 
-  // 3. GET & POST /api/devices/:deviceId/commands refuse PAT session even with matching Origin.
+  // 3. GET & POST /api/devices/:deviceId/commands refuse PAT session even with matching Origin, ambient cookie, or malformed body.
   const cmdParams = { params: Promise.resolve({ deviceId: DEV_1 }) }
-  assert.equal((await commands.GET(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`), cmdParams)).status, 403)
+  assert.equal((await commands.GET(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`, {
+    headers: { authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid' },
+  }), cmdParams)).status, 403)
   assert.equal((await commands.POST(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`, {
     method: 'POST',
-    headers: { origin: ORIGIN, 'content-type': 'application/json' },
+    headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid', 'content-type': 'application/json' },
     body: JSON.stringify({ kind: 'restart' }),
+  }), cmdParams)).status, 403)
+  assert.equal((await commands.POST(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`, {
+    method: 'POST',
+    headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}`, 'content-type': 'application/json' },
+    body: JSON.stringify({}),
   }), cmdParams)).status, 403)
   assert.equal(enqueueCommandCalls, 0)
 
-  // 4. GET/POST/DELETE/PATCH /api/integrations/composio refuse PAT session.
-  assert.equal((await composio.GET(new Request(`${ORIGIN}/api/integrations/composio`))).status, 403)
+  // 4. GET/POST/DELETE/PATCH /api/integrations/composio refuse PAT session (including before body validation).
+  assert.equal((await composio.GET(new Request(`${ORIGIN}/api/integrations/composio`, {
+    headers: { authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid' },
+  }))).status, 403)
   for (const method of ['POST', 'DELETE', 'PATCH'] as const) {
     const res = await composio[method](new Request(`${ORIGIN}/api/integrations/composio`, {
       method,
-      headers: { origin: ORIGIN, 'content-type': 'application/json' },
-      body: JSON.stringify({ accountId: 'acc-1' }),
+      headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid', 'content-type': 'application/json' },
+      body: JSON.stringify({}),
     }))
-    assert.equal(res.status, 403, `composio ${method} must reject PAT`)
+    assert.equal(res.status, 403, `composio ${method} must reject PAT before body validation`)
   }
 
   // 5. GET & DELETE /api/integrations/github and GET /api/integrations/github/connect/intent refuse PAT.
@@ -364,10 +355,10 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
   const github = await import('../app/api/integrations/github/route')
   const intent = await import('../app/api/integrations/github/connect/intent/route')
   const confirm = await import('../app/api/integrations/github/connect/intent/confirm/route')
-  const cloudDispatch = await import('../app/api/factory/tasks/[taskId]/dispatch/cloud/route')
+  const connection = await import('../app/api/integrations/github/connection/route')
 
   const connParams = { params: Promise.resolve({ id: CONN_1 }) }
-  const taskParams = { params: Promise.resolve({ taskId: TASK_1 }) }
+  const target = JSON.stringify({ viewerId: 'user-1', githubAccountId: '123' })
 
   const badBrowserHeaders: Record<string, string>[] = [
     { cookie: 'session=valid' },
@@ -398,9 +389,9 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
       method: 'POST', headers: hdrs, body: JSON.stringify({ token: 't', verifier: 'v' }),
     }))).status, 403)
 
-    assert.equal((await cloudDispatch.POST(new Request(`${ORIGIN}/api/factory/tasks/${TASK_1}/dispatch/cloud`, {
-      method: 'POST', headers: hdrs,
-    }), taskParams)).status, 403)
+    assert.equal((await connection.DELETE(new Request(`${ORIGIN}/api/integrations/github/connection`, {
+      method: 'DELETE', headers: { ...hdrs, 'content-type': 'application/json' }, body: target,
+    }))).status, 403)
   }
 
   assert.equal(setModelsCalls, 0)
@@ -408,7 +399,6 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
   assert.equal(disconnectGitHubCalls, 0)
   assert.equal(createIntentCalls, 0)
   assert.equal(confirmIntentCalls, 0)
-  assert.equal(dispatchRecoveryCalls, 0)
 
   // Valid same-origin cookie requests succeed on all 6 routes.
   const okHeaders = { cookie: 'session=valid', origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }
@@ -427,9 +417,10 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
   assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
     method: 'POST', headers: okHeaders, body: JSON.stringify({ token: 't', verifier: 'v' }),
   }))).status, 200)
-  assert.equal((await cloudDispatch.POST(new Request(`${ORIGIN}/api/factory/tasks/${TASK_1}/dispatch/cloud`, {
-    method: 'POST', headers: okHeaders,
-  }), taskParams)).status, 200)
+  assert.equal((await connection.DELETE(new Request(`${ORIGIN}/api/integrations/github/connection`, {
+    method: 'DELETE', headers: okHeaders, body: target,
+  }))).status, 200)
+  assert.equal(disconnectGitHubCalls, 2)
 
   // Native cookie-less Desktop confirm (no Origin, no Cookie) still works, while foreign Origin is rejected.
   assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
@@ -449,11 +440,8 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
   }), connParams)).status, 403)
 })
 
-test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-policy forwards enterprisePrincipal', async () => {
-  const mobileHome = await import('../app/api/mobile/home/route')
-  const mobileSettings = await import('../app/api/mobile/settings/route')
-  const mobileBots = await import('../app/api/mobile/bots/route')
-  const mobileArtifacts = await import('../app/api/mobile/artifacts/[id]/route')
+test('P0 #3: WorkspaceError returns 403/409 across guarded routes and computer-policy forwards enterprisePrincipal', async () => {
+  const artifacts = await import('../app/api/artifacts/[artifactId]/route')
   const computerRuns = await import('../app/api/bots/[botId]/computer/runs/route')
   const computerRuntimes = await import('../app/api/bots/[botId]/computer/runtimes/route')
   const computerSub = await import('../app/api/bots/[botId]/computer/subscription/route')
@@ -465,14 +453,9 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
   workspaceError = new WorkspaceError('workspaceAccessDenied')
 
   const checks: Array<[string, Promise<Response>]> = [
-    ['GET /api/mobile/home', mobileHome.GET(new Request(`${ORIGIN}/api/mobile/home`))],
-    ['GET /api/mobile/settings', mobileSettings.GET(new Request(`${ORIGIN}/api/mobile/settings`))],
-    ['POST /api/mobile/bots', mobileBots.POST(new Request(`${ORIGIN}/api/mobile/bots`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Bot' }),
-    }))],
-    ['DELETE /api/mobile/artifacts/[id]', mobileArtifacts.DELETE(
-      new Request(`${ORIGIN}/api/mobile/artifacts/${ART_1}`, { method: 'DELETE' }),
-      { params: Promise.resolve({ id: ART_1 }) },
+    ['DELETE /api/artifacts/[artifactId]', artifacts.DELETE(
+      new Request(`${ORIGIN}/api/artifacts/${ART_1}`, { method: 'DELETE', headers: { origin: ORIGIN } }),
+      { params: Promise.resolve({ artifactId: ART_1 }) },
     )],
     ['POST /api/bots/[botId]/computer/runs', computerRuns.POST(
       new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
@@ -520,7 +503,10 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
 
   // Non-denial WorkspaceError maps to 409.
   workspaceError = new WorkspaceError('workspacePersonal')
-  const conflict = await mobileHome.GET(new Request(`${ORIGIN}/api/mobile/home`))
+  const conflict = await artifacts.DELETE(
+    new Request(`${ORIGIN}/api/artifacts/${ART_1}`, { method: 'DELETE', headers: { origin: ORIGIN } }),
+    { params: Promise.resolve({ artifactId: ART_1 }) },
+  )
   assert.equal(conflict.status, 409)
   assert.deepEqual(await conflict.json(), { error: 'workspacePersonal' })
 
@@ -534,4 +520,22 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
   assert.equal(policyRes.status, 200)
   assert.equal(requireWorkspaceCalls.length, 1)
   assert.deepEqual(requireWorkspaceCalls[0].principal, { kind: 'pat', tokenId: 'pat-1', workspaceId: WS_1 })
+
+  // Computer routes enforce feature flag (503) and strict Origin (403) BEFORE reading/validating request bodies.
+  apiSession = makeBrowserSession()
+  const botParams = { params: Promise.resolve({ botId: BOT_1 }) }
+  cloudRunsEnabled = false
+  assert.equal((await computerRuns.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
+    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 503)
+  assert.equal((await computerSub.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/subscription`, {
+    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 503)
+  cloudRunsEnabled = true
+  assert.equal((await computerRuns.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 403)
+  assert.equal((await computerSub.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/subscription`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 403)
 })

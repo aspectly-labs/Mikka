@@ -39,6 +39,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       CREATE TABLE byos_bindings (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,"consumerId" text,"connectionId" uuid,"connectionRevision" bigint,"modelId" text,route text,"createdAt" timestamptz DEFAULT now())`);
     for (const file of ["20261101140000_coordinator_bots.sql", "20261030193000_device_enrollment_management.sql", "20261030200610_execution_rules.sql", "20261030233002_byos_model_catalog.sql", "20261101001200_bot_model_hosted_choice.sql", "20261101001200_bot_model_hosted_choice.sql", "20261101020201_workspace_personal_policies.sql", "20261101020202_bot_archive.sql", "20261101021000_model_api_keys.sql", "20261101021100_bot_api_key_choice.sql", "20261102120000_model_api_key_models_error.sql", "20261102190000_model_api_key_responses_api.sql", "20261115175552_bot_model_choices_credits_model.sql", "20261115204738_model_gateway_tokens.sql", "20261120044916_bot_settings.sql", "20261108120101_enabled_models.sql", "20261031050732_workspace_deletion_guards.sql", "20261125212629_bot_model_choices_service_tier.sql", "20261125234000_chat_model_modes_and_preferred_routes.sql"])
       await pool.query(await readFile(new URL(`../drizzle/${file}`, import.meta.url), "utf8"));
+    await pool.query(await readFile(new URL("../drizzle/20261127230400_api_key_web_search_preference.sql", import.meta.url), "utf8"));
     const daybreakSql = await readFile(new URL("../drizzle/20261126165656_daybreak_access_and_choice.sql", import.meta.url), "utf8");
     await pool.query(daybreakSql);
     await pool.query(daybreakSql);
@@ -131,10 +132,6 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     await botModelMenu(countedPool, settings, alice, botA);
     assert.equal(calls.filter(([sql]) => typeof sql === "string" && /FROM bot_model_choices\b/.test(sql)).length, 1,
       "one menu reads the scoped preference row once");
-    const ordinaryQueryCount = calls.length; calls.length = 0;
-    const inspected = await botModelMenu(countedPool, settings, alice, botA, Date.now(), true);
-    assert.equal(inspected.preferenceState, "absent");
-    assert.equal(calls.length, ordinaryQueryCount, "opt-in presence reuses the existing preference read");
     assert.deepEqual(Object.keys(menu).sort(), ["chat", "current", "groups", "models", "preferredRoutes"], "ordinary menu exposes additive picker fields without favorites");
     await t.test("an empty menu reuses raw credential reads in the real points fallback", async () => {
       await pool.query(`CREATE TABLE model_order_settings ("ownerId" text,"workspaceId" uuid,location text,customized boolean,"preferredHarness" text,"autoModelRouting" boolean)`);
@@ -319,7 +316,6 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.equal(a.groups.flatMap((group) => group.options).filter((option) => option.modelId === "gpt-fixture").length, 1);
     const b = await botModelMenu(pool, settings, alice, botB);
     assert.deepEqual([b.current.provider, b.current.chosen], ["claude", false]);
-    assert.equal((await botModelMenu(pool, settings, alice, botA, Date.now(), true)).preferenceState, "present");
     const coordinator = await botModelMenu(pool, settings, alice, defaultBot);
     assert.deepEqual([coordinator.current.id, coordinator.current.kind, coordinator.current.chosen, coordinator.current.name], [CREDITS, "hosted", true, "Sonnet 5.5"]);
 
@@ -673,104 +669,10 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     });
   } finally {
     await pool.end();
+    mock.reset();
     await admin.query(`DROP SCHEMA ${schema} CASCADE`);
     await admin.end();
   }
-});
-
-test("mobile model API keeps normal selection and authenticates every temporary branch", async () => {
-  mock.reset(); // The preceding database fixture has completed; retire its module mocks.
-  const owner = "model-route-fixture-owner", bot = "10000000-0000-4000-8000-000000000001";
-  const workspace = "10000000-0000-4000-8000-000000000002", option = "10000000-0000-4000-8000-000000000003";
-  const stored = "10000000-0000-4000-8000-000000000004";
-  const calls: { method: string; args: unknown[] }[] = [];
-  const normal = { groups: [], current: { id: option } };
-  let authenticated = true, originAllowed = true, conflict = false, restored = true;
-  let refuseSelection = false;
-  const tokenWorkspace = Symbol("fixture-token-workspace");
-  const { ActionFailureError } = await import("./action-error");
-  const { ModelRouteUnavailable } = await import("./model-route-rejection");
-  const record = (method: string, args: unknown[]) => { calls.push({ method, args }); };
-  const mocks = [
-    mock.module(new URL("./request-log.ts", import.meta.url).href, { namedExports: { noteLogUser: () => {}, withRequestLog: (_name: string, handler: unknown) => handler } }),
-    mock.module(new URL("./mobile-api.ts", import.meta.url).href, { namedExports: {
-      mobileUser: async () => authenticated ? { id: owner, [tokenWorkspace]: workspace } : null,
-      writeAllowed: () => originAllowed, json: (value: unknown, status = 200) => Response.json(value, { status }),
-      unauthorized: () => Response.json({ error: "authRequired" }, { status: 401 }),
-      forbiddenOrigin: () => Response.json({ error: "forbiddenOrigin" }, { status: 403 }),
-    } }),
-    mock.module(new URL("./tokens/principal.ts", import.meta.url).href, { namedExports: { tokenWorkspace } }),
-    mock.module(new URL("./coordinator/coordinator-bot.ts", import.meta.url).href, { namedExports: { openChatBotId: async (_user: unknown, id: string | null) => id ?? bot } }),
-    mock.module(new URL("./db/index.ts", import.meta.url).href, { namedExports: { pool: {} } }),
-    mock.module(new URL("./execution-settings.ts", import.meta.url).href, { namedExports: { ExecutionSettings: class {
-      async setTemporaryBotModel(...args: unknown[]) { record("temporary", args); return conflict ? null : { bindingId: stored, revision: "12345" }; }
-      async restoreTemporaryBotModel(...args: unknown[]) { record("restore", args); return restored; }
-    } } }),
-    mock.module(new URL("./bot-model-menu.ts", import.meta.url).href, { namedExports: {
-      botModelScope: async (ownerId: string, botId: string, onlyWorkspace: string) => {
-        assert.deepEqual([ownerId, onlyWorkspace], [owner, workspace]);
-        if (botId !== bot) throw new ActionFailureError("botNotFound");
-        return { ownerId, workspaceId: workspace };
-      },
-      botModelMenu: async (...args: unknown[]) => { record("menu", args); return { ...normal, ...(args[5] === true ? { preferenceState: "absent" } : {}) }; },
-      chooseBotModel: async (...args: unknown[]) => {
-        record("ordinary", args);
-        if (refuseSelection) throw new ModelRouteUnavailable({ reason: "turned_off", action: "turn_on" });
-        return normal;
-      },
-      refreshBotModelMenu: async () => normal,
-      setChatModelSettings: async (...args: unknown[]) => record("settings", args),
-      setPreferredRoute: async (...args: unknown[]) => { record("preferred", args); return normal; },
-    } }),
-  ];
-  try {
-    const route = await import("../app/api/mobile/model/route");
-    const request = (body: unknown) => new Request("https://example.test/api/mobile/model", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-    assert.deepEqual(await (await route.GET(new Request("https://example.test/api/mobile/model?bot=" + bot))).json(), normal);
-    assert.equal(calls.at(-1)?.args.length, 4, "ordinary GET does not opt into extra fields");
-    assert.equal((await (await route.GET(new Request("https://example.test/api/mobile/model?bot=" + bot + "&choiceState=1"))).json()).preferenceState, "absent");
-    assert.deepEqual(await (await route.PUT(request({ bot, id: option }))).json(), normal);
-    assert.equal(calls.at(-1)?.method, "ordinary");
-    assert.deepEqual(calls.at(-1)?.args.slice(2), [{ ownerId: owner, workspaceId: workspace }, bot, option]);
-    const entryId = `subscription:${option}:gpt-fixture`;
-    assert.deepEqual(await (await route.PUT(request({ bot, id: entryId }))).json(), normal);
-    assert.equal(calls.at(-1)?.args.at(-1), entryId);
-    refuseSelection = true;
-    const unavailable = await route.PUT(request({ bot, id: entryId }));
-    assert.equal(unavailable.status, 409);
-    assert.deepEqual(await unavailable.json(), { error: "modelUnavailable", health: { reason: "turned_off", action: "turn_on" } });
-    refuseSelection = false;
-
-    const settings = { bot, options: { effort: "high" } };
-    const preferred = { bot, modelKey: "openai/gpt-fixture", optionId: option };
-    assert.deepEqual(await (await route.PUT(request(settings))).json(), normal);
-    assert.equal(calls.at(-2)?.method, "settings");
-    assert.deepEqual(await (await route.PUT(request(preferred))).json(), normal);
-    assert.equal(calls.at(-1)?.method, "preferred");
-    const temporary = { bot, id: option, mode: "temporary-if-absent" };
-    const selected = await route.PUT(request(temporary));
-    assert.equal(selected.status, 200);
-    assert.deepEqual((await selected.json()).temporarySelection, { bindingId: stored, revision: "12345" });
-    const restore = { bot, mode: "restore-implicit", bindingId: stored, revision: "12345" };
-    assert.deepEqual(await (await route.PUT(request(restore))).json(), { restored: true, preferenceState: "absent" });
-    conflict = true; assert.equal((await route.PUT(request(temporary))).status, 409); conflict = false;
-    restored = false; assert.equal((await route.PUT(request(restore))).status, 409); restored = true;
-
-    for (const body of [{ ...temporary, workspaceId: workspace }, { ...temporary, bot: null },
-      { ...temporary, id: "apikey:private" }, { ...restore, revision: "PRIVATE_BODY" }, { ...restore, unexpected: true }]) {
-      const before = calls.length;
-      assert.equal((await route.PUT(request(body))).status, 400);
-      assert.equal(calls.length, before, "invalid input never reaches storage");
-    }
-    for (const body of [temporary, restore, settings, preferred]) {
-      authenticated = false; const before = calls.length;
-      assert.equal((await route.PUT(request(body))).status, 401); assert.equal(calls.length, before);
-      authenticated = true; originAllowed = false;
-      assert.equal((await route.PUT(request(body))).status, 403); assert.equal(calls.length, before);
-      originAllowed = true;
-      assert.equal((await route.PUT(request({ ...body, bot: stored }))).status, 404); assert.equal(calls.length, before);
-    }
-  } finally { for (const handle of mocks.reverse()) handle.restore(); }
 });
 
 test("production desktop RPC registry rejects retired model favorite actions and keeps model menu/route/option actions", { skip: !databaseURL }, async () => {

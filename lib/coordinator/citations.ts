@@ -18,7 +18,7 @@ interface IssueSource {
   review?: import('@/lib/coding-workspace/task-review/read').TaskReviewSummary | null
 }
 
-export interface RunSource {
+interface RunSource {
   kind: 'run'
   id: string
   agentName: string

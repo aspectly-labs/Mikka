@@ -10,7 +10,6 @@ import { assertConservation, assertReleaseEvidence, currentWorkerSha, pairEnv, p
 import { reportDigest, templateModelsDigest } from './runtime-report.mjs'
 import * as webRelease from '../release/web-deploy.mjs'
 import { cloudflareRuntimeConfiguration } from './cloudflare-runtime-config.mjs'
-import { applicationEnvironment } from '../../cloudflare/api/ingress/environment.mjs'
 
 const SHA = 'a'.repeat(40), COMMIT = 'b'.repeat(40), OTHER = 'c'.repeat(40)
 const report = harness => ({ harness, installed: true, version: null, models: ['fixture-model'] })
@@ -39,17 +38,6 @@ const mcpTiming = (runId, harness) => ({ version: 1, source: 'mikka_mcp_physical
   rejectedEvents: 0, truncated: false,
   children: [{ child: 1, startedAt: 1020, closedAt: null, lastSequence: 3, sent: 1, completed: 1, lost: 0 }],
   requests: [{ child: 1, sequence: 1, operation: 'decision_catalogue', startedAt: 1040, endedAt: 1050, durationMs: 10, status: 200, outcome: 'ok' }] })
-const bootstrapAcceptance = (runId, harness) => {
-  const base = { version: 1, runIdHash: createHash('sha256').update(runId).digest('hex').slice(0, 16), harness,
-    outcome: 'ok', truncated: false }
-  const source = harness === 'codex' ? 'bootstrap_codex_initialize' : 'bootstrap_claude_start'
-  return { version: 1, runIdHash: base.runIdHash, harness, source, bootstrapSha256: '1'.repeat(64), hintSha256: '2'.repeat(64),
-    startupTiming: { ...base, startedAt: 1200, endedAt: 1600, ms: 400, phases: [] },
-    preparationTiming: { ...base, startedAt: 1000, endedAt: 1500, ms: 500, source,
-      ...(harness === 'claude_code' ? { claimAuthentication: 'oauth_environment', observedAuthSource: 'oauth_environment' } : {}),
-      phases: [{ name: 'daemon.adapter.cli_init.prewarm', startMs: 0, endMs: 300, ms: 300, outcome: 'ok' },
-        { name: 'daemon.adapter.cli_init', startMs: 490, endMs: 500, ms: 10, outcome: 'ok' }] } }
-}
 const EVIDENCE = { sourceCommit: COMMIT, workerSha: SHA, acceptanceScope: { account: 'smoke_owner', workspaceRestored: true,
   requesterHash: OWNER.requesterHash, payerHash: OWNER.payerHash,
   personal: { personalWorkspaceConfirmed: true, personalWorkspaceHash: OWNER.workspaceHash } },
@@ -61,7 +49,6 @@ const EVIDENCE = { sourceCommit: COMMIT, workerSha: SHA, acceptanceScope: { acco
   credentialRoute: 'subscription', replyVerified: true, runId: `run-${kind}`, deviceId: `device-${kind}`,
   replyVerifiedAfterTool: true, toolEvidence: { toolCallHash: 'd'.repeat(16), outcome: 'ok' },
   officialBinarySha256: 'e'.repeat(64), officialCliVersion: 'fixture-version',
-  bootstrapAcceptance: bootstrapAcceptance('run-' + kind, harness),
   agentAcceptance: { runIdHash: createHash('sha256').update(`run-${kind}`).digest('hex').slice(0, 16), harness,
     kind: harness === 'claude_code' ? 'claude_user_ack' : 'codex_turn_start_ack', at: 1100, ms: 100 },
   runtimeAuthorization: { source: 'http_server_link', scope: 'daemon_http_server_link_and_task_fetch', complete: true, truncated: false, extraRemoteCalls: 0,
@@ -94,9 +81,6 @@ test('publication reads complete file evidence and retains independently bound m
   assert.equal(cli.status, 0, cli.stderr)
   assert.deepEqual(JSON.parse(cli.stdout), cloud)
   assert.ok(!cli.stdout.includes('providerManifest') && !cli.stdout.includes('subscriptionAcceptance'))
-  assert.deepEqual(applicationEnvironment({ PUBLIC_ORIGIN: 'https://app.example', ...cloud, E2B_API_KEY: 'platform-only', MIKKA_DECISION_TIMEOUT_MS: '45000' }), {
-    BETTER_AUTH_URL: 'https://app.example', MIKKA_API_INGRESS: 'cloudflare', ...cloud, E2B_API_KEY: 'platform-only', MIKKA_DECISION_TIMEOUT_MS: '45000',
-  })
   assert.throws(() => cloudflareRuntimeConfiguration(path, { ...expectedRelease, runAttempt: '3' }), /attempt_mismatch/)
   assert.throws(() => cloudflareRuntimeConfiguration(path, { ...expectedRelease, sha256: 'c'.repeat(64) }), /digest_mismatch/)
   assert.deepEqual(input.releaseEvidence, evidence)
@@ -128,12 +112,6 @@ test('publication emits every verified task hardware tier and refuses inconsiste
   releaseEvidence.machineVariants.pop()
   releaseEvidence.machineVariants[0].memoryMB = 4096
   assert.throws(() => assertReleaseEvidence(input), /default_variants_missing/)
-})
-
-test('an absent, empty or non-string Decision timeout leaves the runtime default intact', () => {
-  for (const value of [undefined, null, '', 45000]) {
-    assert.equal(Object.hasOwn(applicationEnvironment({ MIKKA_DECISION_TIMEOUT_MS: value }), 'MIKKA_DECISION_TIMEOUT_MS'), false)
-  }
 })
 
 test('the publisher CLI reports a closed parse error without printing the report cause', t => {

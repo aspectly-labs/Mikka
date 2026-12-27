@@ -9,7 +9,7 @@ import { requireWorkspace } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 import { botListChanged } from '@/lib/live/lists'
 import { allActiveMembers, requireTaskWorkspaceLease, withTaskWorkspace } from '@/lib/task-workspace'
-import { assertWorkVisibilityChange } from '@/lib/settings/work-creation'
+import { readWorkCreationPolicy, workCreationVisibility } from '@/lib/settings/work-creation'
 
 /**
  * A Bot's access, members and owner (Capy Captain, decision 2026-11-19-2105).
@@ -86,7 +86,10 @@ export async function setBotVisibility(actor: BotActor, id: string, visibility: 
     const { rows: [current] } = await main.execute<{ visibility: string }>(sql`SELECT visibility FROM resource_access_policies
       WHERE kind='bot' AND id=${id}::uuid AND "workspaceId"=${actor.workspaceId}::uuid FOR UPDATE`)
     if (!current) throw new ActionFailureError('botNotFound')
-    await assertWorkVisibilityChange(main, actor, 'bot', current.visibility, visibility)
+    // Turning off sharing must honor the same policy as creating private work.
+    if (current.visibility === 'shared' && visibility === 'private') {
+      workCreationVisibility(await readWorkCreationPolicy(main, actor), visibility)
+    }
     await main.execute(sql`select set_config('mikka.acl_actor',${actor.userId},true),set_config('mikka.acl_source','owner_access_change',true)`)
     await main.execute(sql`update resource_access_policies set visibility=${visibility} where kind='bot' and id=${id}::uuid and visibility<>${visibility} and visibility<>'quarantined'`)
     await pruneSubscribers(main, actor.workspaceId, id)

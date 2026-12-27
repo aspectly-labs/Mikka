@@ -14,15 +14,7 @@ export const IPC = {
   appRequireUpdate: "mikka:app:require-update",
   /** main -> renderer: a native menu command (DesktopMenuCommand), so ⌘W/⌘T work with focus in a text field. */
   appMenuCommand: "mikka:app:menu-command",
-  settingsGetAll: "mikka:settings:get-all",
-  settingsSet: "mikka:settings:set",
   quotaGet: "mikka:quota:get",
-  authGetState: "mikka:auth:get-state",
-  authSignIn: "mikka:auth:sign-in",
-  authDevSignIn: "mikka:auth:dev-sign-in",
-  authSignOut: "mikka:auth:sign-out",
-  authGetToken: "mikka:auth:get-token",
-  authLinkAccount: "mikka:auth:link-account",
   previewHtml: "mikka:preview:html",
   notificationsShow: "mikka:notifications:show",
   notificationsSetBadge: "mikka:notifications:set-badge",
@@ -52,15 +44,8 @@ export const IPC = {
   /** Once per launch: make this computer a device (install, or restart then install). */
   sshAutoLocal: "mikka:ssh:auto-local",
   deviceStatus: "mikka:device:status",
-  deviceLink: "mikka:device:link",
   devicePickRepo: "mikka:device:pick-repo",
-  deviceRepoEditors: "mikka:device:repo-editors",
-  deviceOpenRepoEditor: "mikka:device:open-repo-editor",
-  deviceRevealRepo: "mikka:device:reveal-repo",
-  deviceOpenRepoTerminal: "mikka:device:open-repo-terminal",
   deviceAgentLogins: "mikka:device:agent-logins",
-  deviceAgentHistory: "mikka:device:agent-history",
-  deviceImportAgentHistory: "mikka:device:import-agent-history",
   /** main -> renderer push of AuthState. */
   authChanged: "mikka:auth:changed",
 } as const

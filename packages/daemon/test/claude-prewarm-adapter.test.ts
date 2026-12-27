@@ -11,7 +11,7 @@ import { createLogger } from '../src/log'
 import { createRunMailbox } from '../src/run-mailbox'
 import { stopGroup } from '../src/process-group'
 import { runIdHash } from '../src/tracing'
-import { cleanupTempDirs, tempDir } from './helpers'
+import { cleanupTempDirs, gatewayCredential, tempDir } from './helpers'
 import type { RunAssignment } from '@mikka/protocol'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -40,9 +40,10 @@ async function fixture(mode = 'normal', diagnostics = false) {
     endpoint, signal: signal.signal, check: () => { if (!live) throw Error('Cancelled') }, fetch: transport })
   const options: StartOptions = { runId, cwd, prompt: 'The complete anonymous task', env: { HOME: home, PATH: process.env.PATH! },
     log: createLogger({ level: 'silent' }), machineEnvironment: true, toolApproval: approval, model: binding.model,
-    kind: 'implement', mailbox }
-  const adapter = new ClaudeAdapter({ stateDir, subscriptionAuth: { automaticRefresh: true, accountId: binding.accountId,
-    token: async () => ({ accountId: binding.accountId, accessToken: 'synthetic-test-token', expiresAt: new Date(Date.now() + 300_000).toISOString() }) },
+    kind: 'implement', modelCredential: gatewayCredential('anthropic'), mailbox,
+    subscriptionBinding: { bindingId: binding.bindingId, ownerId: binding.ownerId, consumerId: binding.consumerId,
+      workspaceId: binding.workspaceId, route: 'claude_code_cli' } }
+  const adapter = new ClaudeAdapter({ stateDir,
     spawnHosted(config) {
       const child = spawn(process.execPath, [resolve(import.meta.dirname, 'fakes/fake-claude-prewarm.mjs'), ...config.args, '--fixture-mode', mode],
         { cwd: config.cwd, env: config.env, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'ipc'] })
@@ -64,7 +65,7 @@ async function fixture(mode = 'normal', diagnostics = false) {
     stop: () => { live = false; approval.revoke(); signal.abort() } }
 }
 
-it('prepares the real SDK before clone, registers the entire mailbox once, then sends the final prompt only after claimed account validation', async () => {
+it('prepares the real SDK before clone, registers the entire mailbox once, then sends the final prompt only after the run gate authorizes the claim', async () => {
   const f = await fixture('normal', true); await f.handle.ready
   expect(existsSync(f.options.cwd)).toBe(false)
   expect(await f.wait(event => event.event === 'spawn')).toMatchObject({ awaitingClaim: true, home: f.options.env.HOME, model: f.options.model })
@@ -109,16 +110,21 @@ it('falls back exactly once only for an actual project-settings claim refusal, a
   await session.cancel()
 })
 
-it.each(['refuse_claim', 'wrong_cwd', 'wrong_session', 'wrong_account'])('does not fallback or send a task on %s', async mode => {
+it.each(['refuse_claim', 'wrong_cwd', 'wrong_session'])('does not fallback or send a task on %s', async mode => {
   const f = await fixture(mode); await f.handle.ready; f.checkout()
   await expect(f.handle.start(f.options)).rejects.toThrow()
   expect(f.children).toHaveLength(1)
   expect(f.events.filter(event => event.event === 'user')).toHaveLength(0)
 })
 
-it('rejects fixed environment drift and stops without a user frame', async () => {
+it.each(['environment', 'credential', 'networkAllow'] as const)('rejects fixed %s drift and stops without a user frame', async drift => {
   const f = await fixture(); await f.handle.ready; f.checkout()
-  await expect(f.handle.start({ ...f.options, env: { ...f.options.env, NEW_ENV: 'changed' } })).rejects.toThrow('options changed')
+  const changed = {
+    environment: { env: { ...f.options.env, NEW_ENV: 'changed' } },
+    credential: { modelCredential: { ...gatewayCredential('anthropic'), key: 'mkg_' + 'p'.repeat(43) } },
+    networkAllow: { networkAllow: ['changed.invalid'] },
+  }[drift]
+  await expect(f.handle.start({ ...f.options, ...changed })).rejects.toThrow('options changed')
   expect(f.events.filter(event => event.event === 'user')).toHaveLength(0)
   expect(f.children).toHaveLength(1)
 })

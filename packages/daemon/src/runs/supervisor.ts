@@ -37,7 +37,7 @@ import { DAEMON_VERSION } from "../paths"
 // agent. An explicitly approved, pushed submission can finish unverified;
 // its report keeps `not_run`, and the server may open only a draft PR.
 import { quotaStopApplies } from "./quota-exhausted"
-import { runApps, runMcp } from '../agents/run-apps'
+import { runMcpOptions } from '../agents/run-apps'
 import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bridge'
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
@@ -90,7 +90,7 @@ import type {
 } from "../adapters/types"
 import { runStageChunk, runStateChunk, type RunChunk, type RunStage } from "../chunks"
 import { buildChildEnv } from "../env"
-import { worktreeGitWritePaths } from "../agents/publish"
+import { assertRunWorktree } from "../agents/publish"
 import {
   HarnessNotSupportedError,
   InvalidIdError,
@@ -345,7 +345,7 @@ export class RunSupervisor {
         const checkpoint = taken?.checkpoint ? masker ? masker.checkpoint(taken.checkpoint) : taken.checkpoint : undefined
         if (checkpoint) await save(runId, checkpoint)
         // Drive changes go up with each checkpoint; a refusal never fails the checkpoint.
-        if (checkpoint) await run.drive?.push()
+        if (!force && checkpoint && run.drive && !await run.drive.push()) this.deps.log.warn({ run_id: runId }, "Drive sync incomplete at checkpoint")
         if (taken) { run.lastCheckpointTree = taken.tree; run.lastCheckpointHead = taken.head }
         run.checkpointDue = false
         run.lastCheckpointAt = now
@@ -371,7 +371,7 @@ export class RunSupervisor {
       if (accepted.success && accepted.data.runId === id) receipt = accepted.data
     }, Date.now(), true)
     // The final Drive changes, whatever the worktree's checkpoint did.
-    if (!this.stopping) await run.drive?.push()
+    if (!this.stopping && run.drive && !await run.drive.push()) this.deps.log.warn({ run_id: runId }, "Drive sync incomplete at finish")
     const checkpoint = ready && receipt
       ? { checkpoint: 'ready' as const, checkpointTakenAt: receipt.takenAt }
       : { checkpoint: 'unavailable' as const }
@@ -1412,8 +1412,7 @@ export class RunSupervisor {
         ? { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId } : undefined,
       githubEnvironment: run.github?.env,
       onCredential: (name: string, value: string) => this.addCredential(runId, name, value),
-      apps: runApps(assignment.mcp),
-      mcp: runMcp(assignment.mcp, traceContext),
+      ...runMcpOptions(assignment.mcp, traceContext),
       runId,
       ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,
@@ -1453,12 +1452,13 @@ export class RunSupervisor {
       effort: assignment.effort,
       ...(assignment.serviceTier ? { serviceTier: assignment.serviceTier } : {}),
       // In memory only: the adapter hands it to the run's CLI environment.
-      credential: assignment.modelCredential,
+      modelCredential: assignment.modelCredential,
+      subscriptionBinding: assignment.subscriptionBinding,
     }
     // A hosted spare can already spawn a CLI. Keep negotiated claims cold
     // until both checkout and mailbox have joined the ordinary start path.
-    const prewarm = !run.prelaunch && !goal && !(planTask && assignment.harness === 'claude_code') &&
-      !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
+    const prewarm = !run.prelaunch && !goal && !planTask &&
+      !startupDirectory && this.deps.prepareSubscription && assignment.harness === 'claude_code'
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom
@@ -1659,9 +1659,9 @@ export class RunSupervisor {
     // Shared Drive folders are on this machine before the agent starts.
     if (!run.drive && this.deps.prepareRunDrive) {
       run.drive = await this.deps.prepareRunDrive(assignment, run.abort.signal).catch(() => undefined)
-      await run.drive?.pull()
+      if (run.drive && !await run.drive.pull()) this.deps.log.warn({ run_id: runId }, "Drive pull incomplete")
     }
-    const driveBrief = run.drive?.folders.length ? `Shared Drive folders on this machine (synced at checkpoints and when you finish; a version conflict keeps your copy beside the newer one):\n${run.drive.folders.map(folder => `- ${folder.scope}: ${folder.path}${folder.write ? '' : ' (read-only)'}`).join('\n')}` : undefined
+    const driveBrief = run.drive?.folders.length ? `Shared Drive folders on this machine (edits sync at checkpoints and when you finish. Removing a local file does not delete it from Drive; use drive_write explicitly for that. A version conflict keeps your copy beside the newer one when possible):\n${run.drive.folders.map(folder => `- ${folder.scope}: ${folder.path}${folder.write ? '' : ' (read-only)'}`).join('\n')}` : undefined
     let prompt = [assignment.prompt, run.secretBridge?.instructions, driveBrief].filter(Boolean).join('\n\n')
     let followUp = assignment.followUp
     if (splitChatFiles(prompt).files.length || followUp && splitChatFiles(followUp).files.length) {
@@ -1671,8 +1671,8 @@ export class RunSupervisor {
       prompt = await materializeChatFiles(prompt, directory, download)
       if (followUp) followUp = await materializeChatFiles(followUp, directory, download)
     }
-    const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox,
-      gitWritePaths: await worktreeGitWritePaths(repo.path, worktree, runId) }
+    await assertRunWorktree(repo.path, worktree, runId)
+    const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox }
 
     const resuming =
       entry.sessionId !== null && adapter.capabilities.supportsResume
@@ -1742,34 +1742,30 @@ export class RunSupervisor {
     // subscription starts which can spawn and then reject without a session.
     run.prelaunch = undefined
     try {
-      session = await this.stage(runId, "agent_start", async () => preparedSession
-      ? await preparedSession.start({ ...options, prompt })
-      : assignment.subscriptionBinding
-      ? this.deps.startSubscription
-        ? await (async () => {
-            if (assignment.requireSessionResume && !resuming)
-              this.deps.journal.update(runId, { questionResumeState: "starting" })
-            return this.deps.startSubscription!(assignment, { ...options, prompt,
-              ...((assignment.requireSessionResume || assignment.issueId === null) && continueSession ? { continueSession } : {}) })
-          })()
-        : (()=>{throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })})()
-      : assignment.modelCredential && this.deps.startCredential
-      ? await this.deps.startCredential(assignment, { ...options, prompt,
-          ...(assignment.issueId === null && continueSession ? { continueSession } : {}) })
-      : resuming
-      ? await adapter.resume(entry.sessionId as string, options)
-      : await (async () => {
-          if (assignment.requireSessionResume)
-            this.deps.journal.update(runId, {
-              questionResumeState: "starting",
-            })
-          return adapter.start({
-            ...options,
-            prompt,
-            continueSession,
-            requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume,
-          })
-        })(), undefined, preparedSession)
+      session = await this.stage(runId, "agent_start", async () => {
+        const start = { ...options, prompt }
+        if (preparedSession) return preparedSession.start(start)
+        if (assignment.subscriptionBinding) {
+          if (!this.deps.startSubscription)
+            throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })
+          if (assignment.requireSessionResume && !resuming)
+            this.deps.journal.update(runId, { questionResumeState: "starting" })
+          const resume = assignment.requireSessionResume || assignment.issueId === null
+          return this.deps.startSubscription(assignment, resume && continueSession ? { ...start, continueSession } : start)
+        }
+        if (assignment.modelCredential && this.deps.startCredential) {
+          return this.deps.startCredential(assignment,
+            assignment.issueId === null && continueSession ? { ...start, continueSession } : start)
+        }
+        if (resuming) return adapter.resume(entry.sessionId as string, options)
+        if (assignment.requireSessionResume)
+          this.deps.journal.update(runId, { questionResumeState: "starting" })
+        return adapter.start({
+          ...start,
+          continueSession,
+          requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume,
+        })
+      }, undefined, preparedSession)
     } catch (error) {
       if (assignment.skillReceipt) this.deps.journal.update(runId, { skillMount: undefined, execution: undefined, runtime: undefined })
       if (assignment.followUpControl?.kind === "compact") {

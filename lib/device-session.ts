@@ -56,8 +56,8 @@ async function sessionConnected(deviceId: string, report: DeviceSessionReport): 
   const { factoryLifecycleEnabled } = await import('./factory/runtime')
   if (factoryLifecycleEnabled()) {
     afterJob('after:factory-dispatch-recovery', async () => {
-      const { factoryDispatchRecovery } = await import('./factory/dispatch-recovery-server')
-      await factoryDispatchRecovery.deviceOnline(device.ownerId, deviceId, !device.wasOnline)
+      const { redispatchQueuedFactoryRuns } = await import('./factory/dispatch-recovery')
+      await redispatchQueuedFactoryRuns(pool, device.ownerId, deviceId, !device.wasOnline)
     }, { orRun: true })
   }
   return { applied: true }

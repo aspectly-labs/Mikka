@@ -50,7 +50,7 @@ const database = drizzle(client as unknown as Pool)
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 let actions: typeof import('../app/actions/task-runs')
 let stateQueries: typeof import('../lib/task-state-query')
-let taskQueries: typeof import('../lib/task-block-runs')
+let taskQueries: typeof import('../lib/task-schedule')
 let schema: typeof import('../lib/db/schema')
 before(async () => {
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers() } })
@@ -82,7 +82,7 @@ before(async () => {
   stub('../lib/live/presence-read.ts', { withDevicePresence: (live: unknown) => live })
   actions = await import('../app/actions/task-runs')
   stateQueries = await import('../lib/task-state-query')
-  taskQueries = await import('../lib/task-block-runs')
+  taskQueries = await import('../lib/task-schedule')
   schema = await import('../lib/db/schema')
 })
 beforeEach(() => {
@@ -221,7 +221,7 @@ test('shared run facts correlate to the outer Run in both single-table and joine
 test('task schedules correlate to the outer Task and Workspace without capturing the schedule id', () => {
   const { issues, agents } = schema
   for (const joined of [false, true]) {
-    const query = database.select({ id: issues.id, schedule: taskQueries.taskSchedule(issues.id, OWNER, WORKSPACE) }).from(issues).$dynamic()
+    const query = database.select({ id: issues.id, schedule: taskQueries.taskSchedule(OWNER, WORKSPACE) }).from(issues).$dynamic()
     if (joined) query.leftJoin(agents, eq(agents.userId, issues.userId))
     const { sql: text, params } = query.where(eq(issues.id, ISSUE)).toSQL()
     assert.ok(text.includes('s.definition->\'task\'->>\'issueId\'="issues"."id"::text'), `schedule must use the outer Task (${joined ? 'joined' : 'single-table'})`)

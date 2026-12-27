@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAbsentMembership, seedAgent, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 
 const uuidFrom = (seed: string) => {
   const hash = createHash('sha256').update(seed).digest('hex')
@@ -157,13 +157,13 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     assert.deepEqual((await members.archivedBots(admin, team.id)).map(row => row.id), [], 'the owner is still here, so this is not §8.3 takeover')
     await assert.rejects(members.takeOverBot(admin, team.id, bot), { code: 'botNotFound' })
     assert.deepEqual((await pool.query('SELECT "ownerId", "archivedAt" IS NOT NULL AS archived FROM bots WHERE id=$1', [bot])).rows[0], { ownerId: owner, archived: true })
-    await members.removeMember(admin, team.id, owner)
+    await seedAbsentMembership(pool, team.id, owner)
     assert.deepEqual((await members.archivedBots(admin, team.id)).map(row => row.id), [bot], 'once they leave, the paused bot is waiting for takeover')
     assert.deepEqual(await members.takeOverBot(admin, team.id, bot), { bots: 1 })
     assert.deepEqual((await pool.query('SELECT "ownerId", "archivedAt" FROM bots WHERE id=$1', [bot])).rows[0], { ownerId: admin, archivedAt: null })
   })
 
-  await t.test('leaving a team pauses the bots there until an admin takes one over', async () => {
+  await t.test('suspension pauses workspace bots until an admin takes one over', async () => {
     const members = await import('../lib/workspace-admin/members')
     const { executionWorkspace } = await import('../lib/execution-settings')
     const admin = await seedUser(pool, 'admin'), leaver = await seedUser(pool, 'leaver')
@@ -172,7 +172,7 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     const bot = randomUUID(), elsewhere = randomUUID()
     await pool.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,$4),($5,$2,$6,$4)', [bot, leaver, team.id, 'Helper', elsewhere, other.id])
     assert.equal(await executionWorkspace(leaver, bot), team.id)
-    await members.removeMember(admin, team.id, leaver)
+    assert.equal((await updateMemberAs(admin, { workspaceId: team.id, userId: leaver, role: 'member', status: 'suspended' })).ok, true)
     assert.ok((await pool.query('SELECT "archivedAt" FROM bots WHERE id=$1', [bot])).rows[0].archivedAt, 'their bot there is paused')
     assert.equal((await pool.query('SELECT "archivedAt" FROM bots WHERE id=$1', [elsewhere])).rows[0].archivedAt, null)
     await assert.rejects(executionWorkspace(leaver, bot), { code: 'botNotFound' }, 'a paused bot runs nothing')
@@ -229,7 +229,6 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
 
   await t.test('withdrawing a credential stops the runs using it at once; credential access then refuses them', async () => {
     const policy = await import('../lib/personal-policy-server')
-    const members = await import('../lib/workspace-admin/members')
     const { stopRunsUsingSubscriptions } = await import('../lib/personal-policy')
     const owner = await seedUser(pool, 'sharer'), peer = await seedUser(pool, 'peer'), admin = await seedUser(pool, 'admin')
     const team = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: owner, role: 'member' }, { userId: peer, role: 'member' }])
@@ -258,9 +257,9 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     assert.equal(await mayUse(), false, 'off: every credential access and renewal refuses the own subscription here')
     await policy.setMemberSubscriptionPolicy({ id: admin, name: 'Admin' }, team.id, true)
     assert.equal(await mayUse(), true, 'on: the owner\'s own subscription serves again')
-    const beforeLeaving = await runOn(owner)
-    await members.removeMember(admin, team.id, owner)
-    assert.equal(await usable(beforeLeaving), false, 'leaving stops what ran on their subscription')
+    const beforeSuspension = await runOn(owner)
+    assert.equal((await updateMemberAs(admin, { workspaceId: team.id, userId: owner, role: 'member', status: 'suspended' })).ok, true)
+    assert.equal(await usable(beforeSuspension), false, 'suspension stops what ran on their subscription')
     const afterDisconnect = await runOn(owner)
     assert.equal(await stopRunsUsingSubscriptions(pool, { ownerId: owner, connectionId: connection }), 1, '断开连接 stops runs on that connection')
     assert.equal(await usable(afterDisconnect), false)
@@ -269,15 +268,13 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
 
   await t.test('every model call checks the subscription is the bot owner\'s own', async () => {
     const { authorizeSubscriptionUse } = await import('../lib/subscription-runtime')
-    const members = await import('../lib/workspace-admin/members')
     const admin = await seedUser(pool, 'admin'), owner = await seedUser(pool, 'owner'), peer = await seedUser(pool, 'peer')
     const team = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: owner, role: 'member' }, { userId: peer, role: 'member' }])
     const ownBot = randomUUID(), peerBot = randomUUID()
     await pool.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,$4),($5,$6,$3,$4)', [ownBot, owner, team.id, 'Bot', peerBot, peer])
     await authorizeSubscriptionUse(owner, team.id, ownBot)
     await assert.rejects(authorizeSubscriptionUse(owner, team.id, peerBot), { code: 'account_unavailable' }, 'a teammate\'s bot never uses it')
-    // The owner leaves: even their own bot there is refused.
-    await members.removeMember(admin, team.id, owner)
+    await seedAbsentMembership(pool, team.id, owner)
     await assert.rejects(authorizeSubscriptionUse(owner, team.id, ownBot))
   })
 
@@ -341,7 +338,6 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     const { defaultModelConfigured } = await import('../lib/default-model-config')
     const { defaultModelAvailable } = await import('../lib/default-model')
     const { ExecutionSettings } = await import('../lib/execution-settings')
-    const { HOSTED_CHOICE } = await import('../lib/bot-model-menu-view')
     const { seedBot } = await import('./support/workspace-admin-db')
     const owner = await seedUser(pool, 'community-chat'), other = await seedUser(pool, 'community-other')
     const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
@@ -386,7 +382,7 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify(quota(0.2, 120_000))])
     assert.equal(await coordinatorEnabled(owner, bot), true, 'a stale official allowance can queue its normal authoritative execution check')
     // 「Mikka 默认」 is gone (decision 2026-11-15-1900), and with no server model Mikka 额度 offers nothing here.
-    await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, HOSTED_CHOICE), { code: 'executionModelUnknown' })
+    await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, '00000000-0000-0000-0000-000000000000'), { code: 'executionModelUnknown' })
     await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, 'credits:deepseek/deepseek-v4.1-flash'), { code: 'executionModelUnknown' })
     assert.equal(await coordinatorEnabled(owner, bot), true, 'the chosen subscription stays chosen')
     await settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, binding)
@@ -397,11 +393,10 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     assert.equal(await coordinatorEnabled(owner, bot), false, 'a suspended member cannot enable this bot')
   })
 
-  await t.test('由我的卡支付这个团队: one member\'s card per team; leaving releases it with a 7-day grace that admins see', async () => {
+  await t.test('由我的卡支付这个团队: admins see the 7-day grace even after the suspended payer leaves', async () => {
     const { designateOwnCard, paymentDesignation, PAYMENT_GRACE_DAYS } = await import('../lib/payment-designation')
     const { hostedUsage } = await import('../lib/abuse/runtime')
     const { ensurePersonalWorkspace } = await import('../lib/personal-workspace')
-    const members = await import('../lib/workspace-admin/members')
     const { WorkspaceError } = await import('../lib/workspace-access')
     const rejects = (promise: Promise<unknown>, code: string) => assert.rejects(promise, (error: unknown) => error instanceof WorkspaceError && error.code === code)
     const admin = await seedUser(pool, 'admin'), payer = await seedUser(pool, 'payer'), other = await seedUser(pool, 'other')
@@ -416,8 +411,8 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     await rejects(designateOwnCard({ id: other, name: 'Oli' }, team.id), 'workspacePaymentTaken')
     await rejects(designateOwnCard({ id: payer, name: 'Pat' }, own), 'validationGeneric')
     assert.equal((await paymentDesignation(admin, team.id)).payerName, 'payer', 'admins see whose card pays')
-    // The payer leaves: the card keeps paying through the grace period, and admins see until when.
-    await members.removeMember(admin, team.id, payer)
+    assert.equal((await updateMemberAs(admin, { workspaceId: team.id, userId: payer, role: 'member', status: 'suspended' })).ok, true)
+    await seedAbsentMembership(pool, team.id, payer)
     const view = await paymentDesignation(admin, team.id)
     assert.equal(view.payerName, 'payer')
     const days = (Date.parse(view.graceUntil!) - Date.now()) / 86_400_000

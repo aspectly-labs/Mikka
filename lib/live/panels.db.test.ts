@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { wireKeys } from './wire-keys.test-support'
+import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
@@ -9,7 +9,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits, databaseCommitScope, captureDatabaseQuery } from '../db/commit-effects'
-import { documentLiveTargets, runLiveTargets, runChanged, threadLiveReferences } from './panels'
+import { issueAudienceTargets, runLiveTargets, runChanged, threadLiveReferences } from './panels'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
@@ -118,15 +118,15 @@ test('panel notifications follow actual committed writes and persisted owner/wor
     const drain = async () => { await coordinator.flush(); await Promise.all(pending.splice(0).map(work => work())) }
 
     await t.test('private document content has one owner; workspace documents notify only active authorized members', async () => {
-      assert.deepEqual(await documentLiveTargets(databasePool, databasePool, personalIssue), [{
+      assert.deepEqual(await issueAudienceTargets(databasePool, databasePool, [personalIssue], 'issue_document'), [{
         scope: { ownerId: 'owner', workspaceId: personal }, events: [{ kind: 'issue_document', id: personalIssue }],
       }], 'even an accidental extra membership cannot publish a private body to a peer')
-      const targets = await documentLiveTargets(databasePool, databasePool, teamIssue)
+      const targets = await issueAudienceTargets(databasePool, databasePool, [teamIssue], 'issue_document')
       assert.deepEqual(new Set(targets.map(value => value.scope.ownerId)), new Set(['owner', 'peer']))
       assert.ok(targets.every(value => value.scope.workspaceId === a))
-      assert.deepEqual(await documentLiveTargets(databasePool, databasePool, teamIssue, 'foreign'), [])
+      assert.deepEqual(await issueAudienceTargets(databasePool, databasePool, [teamIssue], 'issue_document', 'foreign'), [])
       await databasePool.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"deletedAt":"2026-11-04"}}}' WHERE id=$1`, [otherIssue])
-      assert.deepEqual(await documentLiveTargets(databasePool, databasePool, otherIssue), [])
+      assert.deepEqual(await issueAudienceTargets(databasePool, databasePool, [otherIssue], 'issue_document'), [])
     })
 
     await t.test('run keys stay private to their owner and actual scope; continuation edges cannot cross owner or issue', async () => {
@@ -259,10 +259,9 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
       const { exchangeDocument } = await import('../../app/actions/collaboration')
-      const { issueDocumentSeed } = await import('../issue-document-seed')
-      const { serverIssueSchema } = await import('../issue-editor-schema-snapshot')
+      const { issueDocumentBytes } = await import('../../tests/support/issue-document')
       const docId = await issue()
-      const seed = issueDocumentSeed(serverIssueSchema(), { type: 'doc', content: [] }, docId)!
+      const seed = issueDocumentBytes({ type: 'doc', content: [] })
       await scope.run(async () => {
         await assert.rejects(db.transaction(outer => withDatabaseTransaction(outer, async () => {
           await actAs({ id: 'owner', [tokenWorkspace]: personal }, () => exchangeDocument({ id: docId, seed: Buffer.from(seed).toString('base64') }))
@@ -313,12 +312,11 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
       const { exchangeDocument } = await import('../../app/actions/collaboration')
-      const { issueDocumentSeed } = await import('../issue-document-seed')
-      const { serverIssueSchema } = await import('../issue-editor-schema-snapshot')
+      const { issueDocumentBytes } = await import('../../tests/support/issue-document')
       const id = await issue('owner', a)
       await databasePool.query(`UPDATE issues SET "linearSyncPolicy"='explicit',"linearSyncBlocked"=false WHERE id=$1`, [id])
       const before = (await databasePool.query('SELECT revision FROM issues WHERE id=$1', [id])).rows[0].revision
-      const seed = issueDocumentSeed(serverIssueSchema(), { type: 'doc', content: [] }, id)!
+      const seed = issueDocumentBytes({ type: 'doc', content: [] })
       await scope.run(async () => {
         await db.transaction(outer => withDatabaseTransaction(outer, async () => {
           const result = await changeIssueScopeLocally('owner', { id, revision: before, scope: 'personal' }, { allowLinkedPersonal: true })

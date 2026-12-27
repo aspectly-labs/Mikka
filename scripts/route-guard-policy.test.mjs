@@ -8,6 +8,8 @@ import test from 'node:test'
 import {
   BASELINE_PATH,
   auditApiRoutes,
+  buildShrunkRouteGuardBaseline,
+  findStaleBaselineEntries,
   inspectApiRouteSource,
   runRouteGuardPolicy,
 } from './route-guard-policy.mjs'
@@ -28,7 +30,7 @@ function fixture(t) {
     execFileSync('git', ['add', '-A'], { cwd: root })
     execFileSync('git', ['commit', '-q', '-m', message], { cwd: root })
   }
-  const run = () => spawnSync(process.execPath, [policyScript], { cwd: root, encoding: 'utf8' })
+  const run = (args = []) => spawnSync(process.execPath, [policyScript, ...args], { cwd: root, encoding: 'utf8' })
   return { root, write, commit, run }
 }
 
@@ -60,9 +62,9 @@ test('the current repository is permanently locked at 0 unguarded routes and inc
   const guardedFiles = result.scan.guarded.map(entry => entry.file)
   for (const flagship of [
     'app/api/health/route.ts',
-    'app/api/mobile/bots/route.ts',
-    'app/api/mobile/chat-order/route.ts',
-    'app/api/mobile/preferences/route.ts',
+    'app/api/artifacts/[artifactId]/route.ts',
+    'app/api/mobile/chat/image/route.ts',
+    'app/api/mobile/open/route.ts',
   ]) {
     assert.ok(guardedFiles.includes(flagship), `expected ${flagship} to be guarded`)
   }
@@ -147,7 +149,7 @@ test('inspectApiRouteSource flags unguarded methods, partial migrations, spoofed
   assert.match(webhookWithoutVerifier.specErrors[0], /must provide `verifyWebhook`/)
 })
 
-test('auditApiRoutes rejects baseline increases, unlisted unguarded routes, and stale entries', () => {
+test('auditApiRoutes rejects baseline increases and unlisted unguarded routes, and gates stale entries behind strictRatchet', () => {
   const previous = { version: 1, maxUnguardedRoutes: 1, legacyRoutes: ['app/api/legacy/route.ts'] }
   const inflated = {
     version: 1,
@@ -170,9 +172,31 @@ test('auditApiRoutes rejects baseline increases, unlisted unguarded routes, and 
   const errors = auditApiRoutes(scan, inflated, previous)
   assert.ok(errors.some(line => line.includes('maxUnguardedRoutes increased from 1 to 2')))
   assert.ok(errors.some(line => line.includes('cannot add app/api/new/route.ts to legacyRoutes')))
+
+  const migratedScan = {
+    total: 1,
+    guarded: [{ file: 'app/api/legacy/route.ts', status: 'guarded', methods: ['GET'], guardedMethods: ['GET'], unguardedMethods: [], specErrors: [] }],
+    invalid: [],
+    unguarded: [],
+    results: [{ file: 'app/api/legacy/route.ts', status: 'guarded', methods: ['GET'], guardedMethods: ['GET'], unguardedMethods: [], specErrors: [] }],
+  }
+  assert.deepEqual(auditApiRoutes(migratedScan, previous, previous), [])
+  assert.equal(findStaleBaselineEntries(migratedScan, previous).length, 1)
+  assert.ok(auditApiRoutes(migratedScan, previous, previous, { strictRatchet: true }).some(line => line.includes('stale entry app/api/legacy/route.ts is now guarded')))
+
+  const shrunk = buildShrunkRouteGuardBaseline(migratedScan, {
+    ...previous,
+    exemptRoutes: { 'app/api/legacy/route.ts': { reason: 'Temporary exemption for legacy route migration tracking' } },
+  })
+  assert.deepEqual(shrunk.errors, [])
+  assert.deepEqual(shrunk.baseline, { version: 1, maxUnguardedRoutes: 0, legacyRoutes: [] })
+
+  const refused = buildShrunkRouteGuardBaseline(scan, previous)
+  assert.equal(refused.baseline, null)
+  assert.ok(refused.errors.some(line => line.includes('app/api/new/route.ts: unguarded API route')))
 })
 
-test('CLI ratchet blocks new unguarded routes, allows new guarded routes, and enforces downward ratcheting on migrations', t => {
+test('CLI ratchet blocks new unguarded routes, allows unratcheted migrations in default mode, and enforces stale checks under --strict-ratchet', t => {
   const f = fixture(t)
   f.write('app/api/legacy/route.ts', UNGUARDED_SAMPLE)
   f.write(
@@ -186,11 +210,14 @@ test('CLI ratchet blocks new unguarded routes, allows new guarded routes, and en
 
   assert.equal(f.run().status, 0)
 
-  // Adding a new unguarded route fails immediately.
+  // Adding a new unguarded route fails immediately in default mode and --write-baseline refuses to expand debt.
   f.write('app/api/brand-new/route.ts', UNGUARDED_SAMPLE)
   const blockedNew = f.run()
   assert.equal(blockedNew.status, 1)
   assert.match(blockedNew.stderr, /app\/api\/brand-new\/route\.ts: unguarded API route/)
+  const refusedWrite = f.run(['--write-baseline'])
+  assert.equal(refusedWrite.status, 1)
+  assert.match(refusedWrite.stderr, /refusing --write-baseline/)
 
   // Trying to cheat by bumping baseline in the same branch fails against origin/main.
   f.write(
@@ -213,15 +240,22 @@ test('CLI ratchet blocks new unguarded routes, allows new guarded routes, and en
   )
   assert.equal(f.run().status, 0)
 
-  // Migrating the legacy route requires shrinking the baseline (strict downward ratchet).
+  // Migrating the legacy route without editing the shared baseline passes default mode
+  // (preventing cross-PR merge conflicts), while --strict-ratchet flags the stale entry.
   f.write('app/api/legacy/route.ts', GUARDED_SAMPLE)
-  const stale = f.run()
+  const batchFriendlyPass = f.run()
+  assert.equal(batchFriendlyPass.status, 0, batchFriendlyPass.stderr)
+  assert.match(batchFriendlyPass.stdout, /1 ratchetable via --write-baseline/)
+
+  const stale = f.run(['--strict-ratchet'])
   assert.equal(stale.status, 1)
   assert.match(stale.stderr, /stale entry app\/api\/legacy\/route\.ts is now guarded/)
 
-  f.write(BASELINE_PATH, JSON.stringify({ version: 1, maxUnguardedRoutes: 0, legacyRoutes: [] }, null, 2) + '\n')
-  const ratcheted = f.run()
-  assert.equal(ratcheted.status, 0)
+  // Running --write-baseline shrinks the baseline cleanly, passing BOTH default and --strict-ratchet.
+  const wrote = f.run(['--write-baseline'])
+  assert.equal(wrote.status, 0, wrote.stderr)
+  const ratcheted = f.run(['--strict-ratchet', '--base', 'origin/main'])
+  assert.equal(ratcheted.status, 0, ratcheted.stderr)
   assert.match(ratcheted.stdout, /2 guarded, 0 legacy unguarded \(ceiling 0/)
 })
 

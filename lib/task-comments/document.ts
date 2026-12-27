@@ -46,8 +46,7 @@ export type DeletedMessage = { result: 'tombstone' | 'removed'; threadRemoved: b
 
 /**
  * Deletes one message. While another live message stays in its thread the
- * message becomes a tombstone (no body, no files; 「评论已删除」 where the
- * thread needs it, lib/task-comments/contract.ts visibleThreadMessages);
+ * message becomes a tombstone without a body or files,
  * otherwise the whole thread is hidden. `messageIds` are every message that no
  * longer carries content, for their reactions.
  */

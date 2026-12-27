@@ -61,7 +61,6 @@ export const createTokenInput = z.object({
 export const legacyTokenInput = createTokenInput.omit({ scopes: true })
 
 export const revokeTokenInput = z.object({ id: z.uuid() }).strict()
-export const rotateTokenInput = z.object({ id: z.uuid() }).strict()
 
 /** Null for no expiry; throws 'past' or 'tooFar' for an unusable date. */
 export function checkExpiry(expiresAt: string | null | undefined, now: Date): Date | null {

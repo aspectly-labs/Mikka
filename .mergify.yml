@@ -11,8 +11,12 @@ commands_restrictions:
               - sender = devin-ai-integration[bot]
               - author = devin-ai-integration[bot]
 
+# Keep one active merge-queue batch at a time so it gets the full public-repo
+# GitHub Actions 20-runner concurrency budget instead of multiple speculative
+# batches starving each other, and allow up to 3 min for concurrent ready PRs
+# to coalesce into batches of up to 8.
 merge_queue:
-  max_parallel_checks: 3
+  max_parallel_checks: 1
 
 queue_rules:
   - name: default
@@ -20,13 +24,11 @@ queue_rules:
     batch_size:
       min: 1
       max: 8
-    batch_max_wait_time: 2 min
+    batch_max_wait_time: 3 min
     queue_conditions:
       - base = main
       - -draft
       - check-success = @github-actions/UI policy (strict)
-      - check-success = @github-actions/Production build and browser interactions
-      - check-success = @github-actions/Browser tests (before merge)
     merge_conditions:
       - check-success = @github-actions/UI policy (strict)
       - check-success = @github-actions/Production build and browser interactions
@@ -38,6 +40,7 @@ priority_rules:
     conditions:
       - 'label = 优先级: High'
     priority: high
+    allow_checks_interruption: true
   - name: Low priority
     conditions:
       - 'label = 优先级: Low'

@@ -441,32 +441,12 @@
     "test": "tests/organization-join-domains.db.test.ts",
     "suite": "test:organization-join-domains-db"
   },
-  "app/api/mobile/conversations/route.ts": {
+  "app/api/mobile/open/route.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Serve the existing authorized conversation directory to an authenticated native client using the selected installation workspace.",
-    "test": "tests/thread-title.db.test.ts",
-    "suite": "test:run-publication-db"
-  },
-  "app/api/mobile/open/route.ts": {
-    "mode": "operator-configured",
-    "environment": [
-      "MIKKA_OFFICIAL_WEB_URL",
-      "MIKKA_OFFICIAL_WEB_ENABLED",
-      "MIKKA_UI_OVERLAY_SHA"
-    ],
-    "behavior": "Confirm the signed-in native account on its issuing origin. Self-hosted Task destinations use the configured official client, an expiring single-use record in the existing auth database, and a fresh Task access check. Organization settings requires account confirmation for an authorized workspace on a paired cloud deployment.",
+    "behavior": "Confirm the issuing desktop account in a same-origin browser form. Restrict navigation to the desktop account and integration allowlist. Recheck session and selected workspace membership before issuing browser cookies.",
     "test": "tests/mobile-handoff.test.ts",
-    "suite": "test:desktop-auth"
-  },
-  "app/api/mobile/settings/route.ts": {
-    "mode": "built-in",
-    "environment": [
-      "MIKKA_UI_OVERLAY_SHA"
-    ],
-    "behavior": "Community installations keep their usual account and workspace settings. Only a human session on a cloud deployment serving a pinned official UI receives the personal Files and Organization settings entries.",
-    "test": "tests/mobile-service-members.db.test.ts",
-    "suite": "test:web-auth-db"
+    "suite": "test:mobile"
   },
   "drizzle/20261116201620_mobile_push_installation_label.sql": {
     "mode": "built-in",
@@ -479,13 +459,6 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "The active native session can name or unregister its own push installation by ID using the local application database.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/mobile/push-tokens/[id]/test/route.ts": {
-    "mode": "operator-configured",
-    "environment": [],
-    "behavior": "Uses the installation's existing push relay for an explicit test of the current authenticated session's registered installation. A disconnected relay returns unavailable.",
     "test": "tests/mobile-push-workspace.db.test.ts",
     "suite": "test:visibility-db"
   },
@@ -532,16 +505,16 @@
     "suite": "test:drive-db"
   },
   "lib/mobile-push-session.ts": {
-    "mode": "operator-configured",
+    "mode": "built-in",
     "environment": [],
-    "behavior": "Uses the installation's existing push relay for an explicit test of the current authenticated session's registered installation. A disconnected relay returns unavailable.",
+    "behavior": "Rechecks and locks the current session row before reading or removing one of its existing push bindings.",
     "test": "tests/mobile-push-workspace.db.test.ts",
     "suite": "test:visibility-db"
   },
   "app/api/mobile/push-tokens/route.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Use the installation PostgreSQL database and the current authenticated session to list the person's active native push registrations, register a device or remove its current session binding.",
+    "behavior": "The current authenticated session lists or revokes its existing native push bindings in PostgreSQL.",
     "test": "tests/mobile-push-workspace.db.test.ts",
     "suite": "test:visibility-db"
   },
@@ -1466,13 +1439,6 @@
     "test": "lib/factory/checks.db.test.ts",
     "suite": "test:factory-checks-db"
   },
-  "lib/code-review/read-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read authorized Task Review summaries and immutable checkpoint file data from the selected installation, preserving unknown counts and the server-provided permission reasons.",
-    "test": "lib/code-review/client.test.ts",
-    "suite": "test:thread-changes"
-  },
   "lib/coding-workspace/cloudflare-review.ts": {
     "mode": "optional-cloud",
     "environment": [
@@ -1565,26 +1531,12 @@
     "test": "lib/coding-workspace/terminal/wire.test.ts",
     "suite": "test:coding-workspace-review-runtime"
   },
-  "lib/composio-account-state.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Project stored account status and enabled switches locally; expired accounts require reconnection and an enabled usable account keeps its toolkit active.",
-    "test": "tests/mobile-plugin-connections.test.ts",
-    "suite": "test:mobile"
-  },
   "lib/composio-accounts.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Any Composio toolkit is a connectable app without a fixed list; a provider identity lookup is an optional extra for a few apps.",
     "test": "lib/plugins/live-apps.test.ts",
     "suite": "test:plugins"
-  },
-  "lib/computer/anonymous-startup-hint.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Build the selected harness's speculative hint from the frozen run configuration. Unsupported or ineligible self-hosted runs use their ordinary worker claim.",
-    "test": "lib/computer/anonymous-startup-hint.test.ts",
-    "suite": "test:cloud-limits"
   },
   "lib/context-usage.ts": {
     "mode": "built-in",
@@ -1621,13 +1573,6 @@
     "test": "lib/conversation-reads-store.test.ts",
     "suite": "test:conversation-reads"
   },
-  "lib/issue-activity.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Derive a task's activity events (status, priority, description, assignee, parent, relations and pull requests) from its local history.",
-    "test": "lib/issue-activity.test.ts",
-    "suite": "test:issues"
-  },
   "lib/project-access.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1662,13 +1607,6 @@
     "behavior": "Environment transactions use the installation PostgreSQL database and workspace locks. A personal environment is visible to, edited by and admits runs of its owner only; any active member creates one, its owner shares it with the workspace, and its owner or an administrator takes it back. Shared environments are created by administrators and edited by administrators or their owner. Run admission takes the request's environment, else the task's 环境; the workspace repository policy admits repositories outside the environment, recorded as cloned on demand. Setup history and restore are environment-scoped and check the current reach snapshot. Retired Project bindings stay readable for one release.",
     "test": "tests/environment-scope.db.test.ts",
     "suite": "test:project-resources-db"
-  },
-  "lib/thread-artifacts.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Group a thread's plans, pull requests, reports and captures for its Artifact tab from reads the reader is already authorized for.",
-    "test": "lib/thread-artifacts.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/thread-history-read.ts": {
     "mode": "built-in",
@@ -2299,13 +2237,6 @@
     "test": "lib/linear-sync/label-options.test.ts",
     "suite": "test:linear-sync"
   },
-  "lib/task-comments/markdown.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Converts Mikka task content to and from Linear Markdown locally and escapes plain text for comments.",
-    "test": "lib/task-comments/markdown.test.ts",
-    "suite": "test:linear-sync"
-  },
   "lib/live/lists.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2326,43 +2257,6 @@
     "behavior": "Resolve bound, undeleted task IDs in the application database and their active recipients in the workspace database. Personal task notifications reach only the owner.",
     "test": "lib/live/notify-workspace.db.test.ts",
     "suite": "test:live-db"
-  },
-  "lib/mobile-plugin-connections.ts": {
-    "mode": "operator-configured",
-    "environment": [],
-    "behavior": "Read the current account from the installation-configured Composio, GitHub, Linear and Telegram integrations. Unconfigured providers contribute no connected toolkit; a paused Linear service stays paused and partial failures retain confirmed results.",
-    "test": "tests/mobile-plugin-connections.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-task-handoff.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Accept only a validated Task or immutable receipt and an opaque rendezvous on the configured HTTPS server.",
-    "test": "lib/mobile-web-target.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-task-refresh.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Version the existing native task list and validate bounded failure metadata. The list works without an observability exporter.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
-  },
-  "lib/mobile-web-scope.ts": {
-    "mode": "built-in",
-    "environment": [
-      "MIKKA_UI_OVERLAY_SHA"
-    ],
-    "behavior": "Verify the signed-in account can open its selected workspace. The Organization destination also requires a cloud installation paired to its official UI. Community keeps existing destinations.",
-    "test": "tests/mobile-service-members.db.test.ts",
-    "suite": "test:web-auth-db"
-  },
-  "lib/mobile-web-target.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Preserve the allowlist for same-server mobile web handoff. The scoped Members destination requires the official page and current team administrator at exchange and confirmation.",
-    "test": "tests/mobile-service-members.db.test.ts",
-    "suite": "test:web-auth-db"
   },
   "lib/legacy-chat-content.ts": {
     "mode": "built-in",
@@ -2574,19 +2468,12 @@
     "test": "tests/read-cache-scope.db.test.ts",
     "suite": "test:activity-actor-db"
   },
-  "lib/task-activity-timeline.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Web and native clients use the same chronological task history, discussion and run facts.",
-    "test": "lib/task-activity-timeline.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/task-activity-versions.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "The content-authorized reader retrieves recent task history and the original PostgreSQL creation revision.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
+    "test": "tests/read-cache-detail-egress.db.test.ts",
+    "suite": "test:activity-actor-db"
   },
   "lib/task-attachments/contract.ts": {
     "mode": "built-in",
@@ -2742,13 +2629,6 @@
     "test": "lib/coding-workspace/review-authority.db.test.ts",
     "suite": "test:coding-workspace-db"
   },
-  "lib/task-work-pulls.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Projects authorized work outputs to GitHub pull requests without fetching remote repositories.",
-    "test": "lib/task-work-pulls.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/threads/invariants.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2829,20 +2709,6 @@
     "behavior": "Persist scoped run read positions and manual marks in the existing PostgreSQL database.",
     "test": "lib/thread-reads.db.test.ts",
     "suite": "test:conversation-reads"
-  },
-  "lib/thread-reference-search.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Search only readable tasks, conversations and pull requests in the active installation workspace.",
-    "test": "tests/thread-references.db.test.ts",
-    "suite": "test:bot-threads-db"
-  },
-  "lib/thread-references.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Recognize and encode supported conversation citations using installation routes.",
-    "test": "tests/thread-references.db.test.ts",
-    "suite": "test:bot-threads-db"
   },
   "lib/thread-reply-versions.ts": {
     "mode": "built-in",
@@ -2956,20 +2822,6 @@
     "behavior": "Compute schedule times and repeated daylight-saving times with the runtime's time zone data; no I/O.",
     "test": "lib/schedules/time.test.ts",
     "suite": "test:schedules"
-  },
-  "app/api/mobile/threads/[id]/artifacts/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Serve an authenticated native client the Artifact list of one of its own threads in the selected installation workspace.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
-  },
-  "lib/mobile-thread-artifacts.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "List a thread's plans, pull requests, reports and captures from the owner's task work read or run evidence, rechecking task content and Artifact access.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
   },
   "lib/schedules/wall-time.ts": {
     "mode": "built-in",
@@ -3991,6 +3843,13 @@
     "test": "lib/interop/interop.test.ts",
     "suite": "test:interop"
   },
+  "lib/interop/create-thread.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Records a direct thread request and its Bot Home together before waking the coordinator.",
+    "test": "lib/interop/interop.db.test.ts",
+    "suite": "test:interop-db"
+  },
   "lib/interop/artifacts.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4226,41 +4085,6 @@
     "test": "tests/bot-chat-revisions.db.test.ts",
     "suite": "test:activity-actor-db"
   },
-  "app/api/mobile/tasks/[id]/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "An authenticated native client reads one task, optionally with its status, priority and assignee choices, and changes them through the web's own task actions and revision fence in the local application database.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
-  },
-  "app/api/mobile/tasks/[id]/comments/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "An authenticated native client adds a task discussion comment through the web editor's document exchange, attributed to its own account, in the local application database.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
-  },
-  "lib/mobile-task-edit.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Applies native task status, priority, assignee and comment changes by acting as the signed-in person through the existing web actions and their task access checks; no external service.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
-  },
-  "lib/mobile-task-edit-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validates native task edit and comment requests and maps their result codes; pure, with no configuration.",
-    "test": "lib/mobile-task-edit-contract.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-tasks.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Locates a bound task the native caller may read and pins its stored workspace for the task detail and edits, using the local application and workspace databases.",
-    "test": "tests/mobile-tasks.db.test.ts",
-    "suite": "test:workspace-admin-db"
-  },
   "lib/public-env.mjs": {
     "mode": "built-in",
     "environment": [],
@@ -4300,145 +4124,19 @@
     "test": "lib/posthog-server.test.ts",
     "suite": "test:service-config"
   },
-  "app/api/mobile/search/messages/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Authenticated native clients search visible Bot chat, group conversation, and thread messages in one workspace against the local application and workspace databases.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-message-search-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validates native message search parameters, binds opaque pagination cursors to caller/workspace/query context, and slices plain-text snippets; pure, with no external service.",
-    "test": "lib/mobile-api-gaps-contract.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-message-search.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Executes workspace-authorized full-text message search across visible Bot chats, group conversations, and thread messages with keyset pagination against the local databases.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "app/api/mobile/attachments/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Authenticated native clients batch-read ready chat attachment metadata and download paths/grants for visible Bot chats, group chats, and threads against the local database and configured artifact storage.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-attachments-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validates mobile attachment batch-by-id and scope listing query parameters; pure, with no external service.",
-    "test": "lib/mobile-api-gaps-contract.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-attachments.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads ready chat attachments after enforcing chat scope ownership/membership and workspace token bounds against the local database and optional artifact storage.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/reactions.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads and updates per-message emoji reactions on accessible Bot chat and group conversation messages in the local application database.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-thread-pagination.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Parses optional limit/before pagination parameters and slices oldest-first thread items with opaque historyBefore cursors; pure, with no external service.",
-    "test": "lib/mobile-api-gaps-contract.test.ts",
-    "suite": "test:mobile"
-  },
   "lib/tokens/scope.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Enforces personal access token workspace boundaries across runs, messages, pending actions, suggestions, bots, and groups against the local databases.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
+    "behavior": "Enforces personal access token workspace boundaries for runs, captures and artifacts against the local databases.",
+    "test": "tests/personal-access-token-scope.db.test.ts",
+    "suite": "test:pat-api-db"
   },
   "lib/suggestions/handoff.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Claims an owned suggestion and queues it as a Coordinator personal submission in the local application database.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-proactive-cards.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads the signed-in person's daily briefing summary, token-scoped pending actions, and visible suggestions against the local application database.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "app/api/mobile/proactive-cards/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Authenticated native clients read Coordinator proactive cards (briefing, pending actions, suggestions) with an optional side-effect-free readonly mode against the local database.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "app/api/mobile/suggestions/[id]/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Authenticated native clients hand off, start, or dismiss owned proactive suggestions under the mobile origin policy and token workspace bounds.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-profile-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validates mobile display-name patches and reads bounded multipart or binary avatar uploads up to 200 KB; pure, with no external service.",
-    "test": "lib/mobile-api-gaps-contract.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-profile.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads and updates the signed-in person's display name and uploaded avatar through Better Auth and the local avatar store, refusing workspace-scoped PATs.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "app/api/mobile/profile/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Authenticated native clients read their profile and update their display name with a fresh human session under the mobile origin policy.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "app/api/mobile/profile/avatar/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Authenticated native clients upload PNG, JPEG, or WebP profile avatars up to 200 KB with a fresh human session under the mobile origin policy.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-billing-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validates mobile billing scope query selectors and mutation payloads; pure, with no external service.",
-    "test": "lib/mobile-api-gaps-contract.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-billing.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Resolves the caller's workspace or organization billing scope and delegates reads and mutations to the existing billing management service.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
-  },
-  "app/api/mobile/billing/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Authenticated native clients read workspace or organization billing status and invoke billing actions with a fresh session under the mobile origin policy.",
-    "test": "tests/mobile-api-gaps.test.ts",
-    "suite": "test:mobile"
+    "test": "tests/suggestion-claim.integration.test.ts",
+    "suite": "test:suggestion-artifact-db"
   },
   "drizzle/20261127170716_workspace_mcp_servers.sql": {
     "mode": "built-in",
@@ -4605,13 +4303,6 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Replaces ON DELETE CASCADE with ON DELETE SET NULL on agent_runs.\"issueId\" so deleting a Task preserves Thread runs and history.",
-    "test": "lib/interop/interop.test.ts",
-    "suite": "test:interop"
-  },
-  "lib/threads/runtime-wiring.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Ensures the canonical Bot Home before interop wake and reads workspace thread metadata in batches.",
     "test": "lib/interop/interop.test.ts",
     "suite": "test:interop"
   },

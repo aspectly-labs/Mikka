@@ -44,7 +44,7 @@ const binding: BotSubscriptionChoice = {
   ownerId: 'alice', modelId: 'claude-haiku-5-5', provider: 'claude',
 }
 const key: UsableApiKey = {
-  id: '10000000-0000-4000-8000-000000000003', ownerId: 'alice', mine: true,
+  id: '10000000-0000-4000-8000-000000000003', ownerId: 'alice', mine: true, workspace: false,
   provider: 'openai', name: null, baseUrl: null, protocol: 'openai',
   last4: 'test', models: ['gpt-6-luna'], modelsError: null, responsesApi: true,
 }

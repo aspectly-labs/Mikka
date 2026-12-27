@@ -4,7 +4,7 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import { loadEnvironment } from '../scripts/test-accounts/environment.mjs'
 import { TestAccountPool } from '../scripts/test-accounts/pool.mjs'
-import { captureNativeResources } from '../apps/desktop/test/native-resources.mjs'
+import { captureNativeResources } from '@mikka/desktop/test/native-resources'
 
 // The CI pool job supplies an independently attested, disposable PG target.
 // These synthetic rows exercise cleanup, not sign-in or daemon acceptance.

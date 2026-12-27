@@ -1,6 +1,6 @@
 // Grok Build / Cursor adapter (ADR 0003): the user's own signed-in Grok Build
 // (`grok agent stdio`) or legacy Cursor CLI (`agent --sandbox disabled acp`)
-// as an ACP agent, one process per session, inside the run's sandbox, with an
+// as an ACP agent, one process per session, with an
 // isolated `CURSOR_CONFIG_DIR` (its login stays in the Keychain).
 // Shared ACP protocol/chunking/session wiring lives in `./acp.ts`.
 // Chats live in the run's `CURSOR_DATA_DIR`, so a follow-up run copies the
@@ -15,14 +15,7 @@ import {
   runPaths,
   type ComputerSpecProvider,
 } from "../agents/run-context"
-import type { AgentSandbox } from "../agents/sandbox"
-import {
-  AcpChunker,
-  acpAppServers,
-  acpMcpServers,
-  acpPermissionResponse,
-  openAcpSession,
-} from "./acp"
+import { acpMcpServers, openAcpSession } from "./acp"
 import {
   sessionRunContext,
   type AgentAdapter,
@@ -31,13 +24,7 @@ import {
   type StartOptions,
 } from "./types"
 
-export { AcpChunker, acpPermissionResponse }
-
-/** Native ACP configuration contains only this task's authorized connections. */
-export const cursorAppServers = acpAppServers
-
-export interface CursorAdapterOptions {
-  sandbox: AgentSandbox
+interface CursorAdapterOptions {
   /** The daemon's adapter state dir (per-run dirs and homes live under it). */
   stateDir: string
   /** `agent` (or `cursor-agent` / `grok`) on PATH by default. */
@@ -145,7 +132,8 @@ export class CursorAdapter implements AgentAdapter {
       options.policy
     )
     const argv = cursorAcpArgv(this.options.binary ?? "agent", options.model)
-    const child = await spawnCli(this.options.sandbox, argv, {
+    ctx.assertLaunchInputs()
+    const child = await spawnCli(argv, {
       cwd: ctx.worktree,
       env: {
         ...options.env,
@@ -154,7 +142,6 @@ export class CursorAdapter implements AgentAdapter {
         // Its per-project store (MCP approvals, chats) lives here, not in ~/.cursor.
         CURSOR_DATA_DIR: configDir,
       },
-      policy: ctx.policy(),
       pidFile: paths.pidFile,
       marker: ctx.runDir,
     })

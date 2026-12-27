@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { wireKeys } from './wire-keys.test-support'
+import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
@@ -15,7 +15,7 @@ const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
 if (url) assert.ok(disposableDatabase(process.env, url), 'loopback *_e2e only')
 
-// The app's group page read its messages every 2.5–8 s, members every 60 s and reactions every 15 s.
+// The app's group page read its messages every 2.5–8 s, members every 60 s.
 // Now the actual writers push `group_chat` (the group's id) to its current human members only, after COMMIT.
 test('group chat keys reach only current members, after the actual writer commits', { skip: !url, timeout: 180_000 }, async t => {
   const pending: (() => Promise<void>)[] = []
@@ -101,13 +101,13 @@ test('group chat keys reach only current members, after the actual writer commit
     })
 
     await t.test('marking unread wakes only the reader whose open transcript needs the new revision', async () => {
-      const { setGroupPreference } = await import('../chat-preferences')
+      const { markGroupUnread } = await import('../chat-preferences')
       sent.length = 0
-      assert.equal(await scope.run(() => setGroupPreference('owner', groupId, { markedUnread: true })), 'ok')
+      assert.equal(await scope.run(() => markGroupUnread('owner', groupId)), 'ok')
       await drain()
       assert.deepEqual(delivered(), [{ scope: { ownerId: 'owner', workspaceId: team }, events: key }])
       sent.length = 0
-      assert.equal(await scope.run(() => setGroupPreference('outsider', groupId, { markedUnread: true })), 'notFound')
+      assert.equal(await scope.run(() => markGroupUnread('outsider', groupId)), 'notFound')
       await drain()
       assert.deepEqual(delivered(), [])
     })
@@ -117,29 +117,6 @@ test('group chat keys reach only current members, after the actual writer commit
       const refused = await scope.run(() => handleGroup(database, directory, { ...base, userId: 'outsider', method: 'POST', resource: 'messages', body: JSON.stringify({ body: 'Not a member' }) }))
       assert.equal(refused.status, 404)
       await drain(); assert.deepEqual(sent, [])
-    })
-
-    await t.test('a reaction on a group message reaches its current members', async () => {
-      const { setReaction } = await import('../reactions')
-      sent.length = 0
-      assert.equal(await scope.run(() => setReaction('owner', messageId, '👍')), true)
-      await drain()
-      assert.deepEqual(owners(), new Set(['owner', 'peer']))
-      assert.ok(delivered().every(value => JSON.stringify(value.events) === JSON.stringify(key)))
-      sent.length = 0
-      assert.equal(await scope.run(() => setReaction('outsider', messageId, '👍')), false, 'not a member: no reaction')
-      await drain(); assert.deepEqual(sent, [])
-    })
-
-    await t.test('a reaction in a bot chat goes to its owner in the bot tenant as that chat’s key', async () => {
-      const { setReaction } = await import('../reactions')
-      const bot = randomUUID(), botMessage = randomUUID()
-      await database.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,'owner',$2,'Scout')`, [bot, team])
-      await database.query(`INSERT INTO coordinator_messages(id,"userId","botId",position,message) VALUES($1,'owner',$2,1,'{"role":"assistant","content":"Hi"}')`, [botMessage, bot])
-      sent.length = 0
-      assert.equal(await scope.run(() => setReaction('owner', botMessage, '❤️')), true)
-      await drain()
-      assert.deepEqual(sent, [{ scope: { ownerId: 'owner', workspaceId: team }, events: [{ kind: 'bot_chat', id: bot }] }])
     })
 
     await t.test('停止 ends who is answering: pushed after COMMIT, nothing on rollback', async () => {

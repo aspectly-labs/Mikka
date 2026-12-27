@@ -27,20 +27,6 @@ test('same-title evidence retains each immutable version, producing run and cand
   ])
 })
 
-test('the mobile handoff addresses the selected Task and immutable version after reopening', async () => {
-  const { taskEvidenceHref, readTaskEvidenceTarget } = await import('./task-factory-events')
-  const { mobileWebTarget } = await import('./mobile-web-target')
-  const issue = '11000000-0000-4000-8000-000000000001', factory = '21000000-0000-4000-8000-000000000001'
-  const artifact = '31000000-0000-4000-8000-000000000001', attempt = '41000000-0000-4000-8000-000000000001'
-  const receipt = `artifact:${artifact}:v2:${attempt}`
-  const href = taskEvidenceHref(issue, factory, receipt)!
-  assert.equal(mobileWebTarget(href), href)
-  assert.deepEqual(readTaskEvidenceTarget(new URL(href, 'https://mikka.example').searchParams), { issueId: issue, factoryTaskId: factory, receiptId: receipt })
-  assert.equal(taskEvidenceHref(issue, factory, 'https://example.test'), null)
-  assert.equal(taskEvidenceHref(issue, factory, `artifact:${artifact}:v-1:${attempt}`), null)
-  assert.equal(readTaskEvidenceTarget(new URLSearchParams({ issue, factoryTask: factory, evidence: `artifact:${artifact}:latest:${attempt}` })), null)
-})
-
 test('visible gates retain their task, retry revisions and pre-dispatch attempts', () => {
   const at = '2026-11-09T01:00:00Z'
   const attempts = [{ id: 'a', runId: 'run', candidateId: null }, { id: 'b', runId: null, candidateId: null }]

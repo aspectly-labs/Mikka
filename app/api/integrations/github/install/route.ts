@@ -15,28 +15,25 @@ const GITHUB_INSTALL_PATH_RE = /^\/apps\/[a-z0-9](?:[a-z0-9-]{0,98}[a-z0-9])?\/i
 const SAFE_STATE_RE = /^[A-Za-z0-9._-]{1,256}$/
 
 function isTrustedGitHubInstallUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw)
-    if (
-      parsed.protocol !== 'https:'
-      || parsed.origin !== 'https://github.com'
-      || !GITHUB_INSTALL_PATH_RE.test(parsed.pathname)
-      || parsed.username
-      || parsed.password
-      || parsed.hash
-    ) {
-      return false
-    }
-    const keys = [...parsed.searchParams.keys()]
-    if (keys.length === 0) return true
-    if (keys.length === 1 && keys[0] === 'state') {
-      const state = parsed.searchParams.get('state') ?? ''
-      return parsed.searchParams.getAll('state').length === 1 && SAFE_STATE_RE.test(state)
-    }
-    return false
-  } catch {
+  const parsed = URL.parse(raw)
+  if (
+    !parsed
+    || parsed.protocol !== 'https:'
+    || parsed.origin !== 'https://github.com'
+    || !GITHUB_INSTALL_PATH_RE.test(parsed.pathname)
+    || parsed.username
+    || parsed.password
+    || parsed.hash
+  ) {
     return false
   }
+  const keys = [...parsed.searchParams.keys()]
+  if (keys.length === 0) return true
+  if (keys.length === 1 && keys[0] === 'state') {
+    const state = parsed.searchParams.get('state') ?? ''
+    return parsed.searchParams.getAll('state').length === 1 && SAFE_STATE_RE.test(state)
+  }
+  return false
 }
 
 export const GET = defineRoute(

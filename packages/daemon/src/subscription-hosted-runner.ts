@@ -1,5 +1,3 @@
-import type { AnonymousCodexCandidate } from './anonymous-codex-spare'
-import type { AnonymousClaudeCandidate, FreshCandidate } from './anonymous-claude-spare'
 // Each hosted task owns its E2B machine. The owner-bound claim supplies
 // the run-bound gateway credential. Official CLIs use the machine's normal
 // HOME, environment and working directory Git metadata.
@@ -10,7 +8,7 @@ import { existsSync, mkdirSync, realpathSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { SpawnOptions, SpawnedProcess } from '@anthropic-ai/claude-agent-sdk'
-import type { HarnessInfo, RunAssignment } from '@mikka/protocol'
+import type { RunAssignment } from '@mikka/protocol'
 import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
 import type { UserErrorDetail } from '@mikka/protocol/user-error-codes'
 import { ClaudeAdapter, ClaudeInitializationError } from './adapters/claude'
@@ -18,7 +16,6 @@ import { CodexAdapter } from './adapters/codex'
 import type { AgentSession, StartOptions } from './adapters/types'
 import { runPaths } from './agents/run-context'
 import type { spawnCli } from './agents/child'
-import type { AgentSandbox } from './agents/sandbox'
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
 import { requireRunToolApproval } from './agents/tool-approval'
 import { prepareMachineGitHub } from './agents/machine-github'
@@ -39,8 +36,6 @@ const computerProxy = fileURLToPath(new URL('./computer/proxy.mjs', import.meta.
 type Detail = UserErrorDetail<'subscription_hosted_runtime_unavailable'>
 const unavailable = (detail: Detail, cause?: unknown) => cause instanceof ClaudeInitializationError
   ? new Error(cause.code, { cause }) : new CodedError('subscription_hosted_runtime_unavailable', { detail, cause })
-
-const directSpawnOnly: AgentSandbox = { kind: 'none', async wrap() { throw unavailable('host_unsupported') } }
 
 /** Verification owns the same task directory as its CLI. Its entire process
  * group must stop on cancellation, timeout or a shell leader's early exit. */
@@ -96,36 +91,11 @@ export async function createHostedBotRunner(host: {
   binaries?: Partial<Record<'codex' | 'claude_code', string>>
   /** Trusted host diagnostic opt-in; never changes the assignment or its authority. */
   collectCliTiming?: boolean
-  anonymousClaudeCandidate?: AnonymousClaudeCandidate
-  anonymousCodexCandidate?: AnonymousCodexCandidate
-  /** Kept for old trusted worker callers; no inner container is created. */
-  dockerSocket?: 'unix:///run/mikka-container/docker.sock'
   computerBroker?: ComputerBroker
-  /** Optional host model probe; hosted subscription admission does not call it
-   * and requires the exact fresh lease model. */
-  reportedModels?: (harness: 'codex' | 'claude_code') => Promise<Pick<HarnessInfo, 'models' | 'modelSlots'> | null>
 }) {
   if (process.platform !== 'linux' || process.getuid?.() === 0) throw unavailable('host_unsupported')
-  if (host.dockerSocket !== undefined && host.dockerSocket !== 'unix:///run/mikka-container/docker.sock') throw unavailable('host_unsupported')
   const binaries = hostedBinaries(host.binaries)
   if (!binaries.codex && !binaries.claude_code) throw unavailable('cli_missing')
-  const anonymousFor = (assignment: RunAssignment, options: StartOptions) => {
-    const fresh: FreshCandidate = { runId: assignment.runId, deviceId: assignment.deviceId,
-      workspaceId: assignment.subscriptionBinding?.workspaceId ?? '', model: options.model, effort: options.effort,
-      policyHash: options.policyHash, diagnostics: runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming),
-      decisionCatalogue: options.mcp?.decisionCatalogue }
-    const candidate = assignment.harness === 'codex' ? host.anonymousCodexCandidate : host.anonymousClaudeCandidate
-    const offered = candidate?.runId === assignment.runId ? candidate : undefined
-    // The bootstrap spare fixes OAuth at initialization. A gateway run starts
-    // its own spare with the capability delivered by the authorized claim.
-    const anonymous = !assignment.modelCredential && offered && offered.state !== 'closed' && offered.matchesFresh(fresh) &&
-      !options.serviceTier && !assignment.serviceTier && !assignment.codexGoal &&
-      !(assignment.harness === 'claude_code' && options.planTask) &&
-      !assignment.requireSessionResume && !assignment.continuesRunId && !assignment.resumeSessionId && !options.continueSession &&
-      Object.entries(assignment.taskEnv ?? {}).every(([key, value]) => key === 'CLOUD_STARTUP_TIMING' && value === '1') &&
-      !options.apps?.apps.length && !assignment.computer && !options.factoryCheck ? offered : undefined
-    return { anonymous, offered, fresh }
-  }
   const start = async (assignment: RunAssignment, options: StartOptions, preparation?: ClaudePreparation): Promise<AgentSession> => {
       const gate = requireRunToolApproval(options.runId, options.toolApproval)
       const selected = assignment.subscriptionBinding
@@ -160,8 +130,6 @@ export async function createHostedBotRunner(host: {
           throw unavailable('resume_mismatch')
       }
       const trace = { 'mikka.harness': kind, 'mikka.run.id_hash': runIdHash(assignment.runId) }
-      const { anonymous, offered, fresh } = anonymousFor(assignment, options)
-      if (offered && !anonymous) await offered.close()
       const lifetime = new AbortController()
       const children = new Set<ReturnType<typeof spawn>>()
       let cliStarted = 0
@@ -178,9 +146,9 @@ export async function createHostedBotRunner(host: {
         closed = true
         // Publish first: abort callbacks and child exit can re-enter close.
         closing = Promise.resolve().then(async () => {
-          try { await Promise.all([...children].map(child => stopGroup(child))); await anonymous?.close() }
+          try { await Promise.all([...children].map(child => stopGroup(child))) }
           finally {
-            await cliTiming?.close({ cliExitObserved: (cliStarted > 0 || anonymous?.nativeStarted === true) && cliStarted === cliExited && (!anonymous?.nativeStarted || anonymous.nativeExitObserved) })
+            await cliTiming?.close({ cliExitObserved: cliStarted > 0 && cliStarted === cliExited })
             offRevoke()
             // The VM belongs to this task. Keep its last native login for
             // final verification/publication; the VM reclaims it afterwards.
@@ -202,8 +170,6 @@ export async function createHostedBotRunner(host: {
         const cwd = preparation ? resolve(options.cwd) : realpathSync(options.cwd)
         const env = Object.fromEntries(Object.entries({ ...process.env, ...options.env, ...assignment.taskEnv })
           .filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
-        // Anonymous initialization uses this same trusted diagnostic switch.
-        // Keep its child environment equal without changing any other key.
         if (runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming)) env.CLOUD_STARTUP_TIMING = '1'
         const selectedGithub = options.github ?? (assignment.github ? { ...assignment.github, issueId: assignment.issueId, runToken: assignment.mcp?.token } : undefined)
         if (selectedGithub) {
@@ -235,7 +201,6 @@ export async function createHostedBotRunner(host: {
         if (scope && ((existsSync(previousLedger) && (!previous || JSON.stringify(previous.scope) !== JSON.stringify(expectedScope) || typeof previous.sessionId !== 'string')) ||
           ((assignment.requireSessionResume || threadResume) && (!previous || previous.sessionId !== assignment.resumeSessionId)))) throw unavailable('ledger_mismatch')
         if (scope) mkdirSync(dirname(ledger), { recursive: true, mode: 0o700 })
-        const record = async (sessionId: string) => { assertOpen(); if (scope) writeJsonAtomic(ledger, { scope, sessionId }) }
         const computer = assignment.computer
         if (computer && !host.computerBroker) throw unavailable('computer_unavailable')
         computerGrant = computer ? host.computerBroker!.spec(assignment.runId, decide('computer_use', { policy: assignment.policy }), { display: computer.display }) : undefined
@@ -245,7 +210,7 @@ export async function createHostedBotRunner(host: {
         } : undefined
         if (runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming)) {
           try {
-            cliTiming = await anonymous?.takeTiming(fresh) ?? await startCliTimingCollector({ runId: assignment.runId, harness: kind, model: options.model,
+            cliTiming = await startCliTimingCollector({ runId: assignment.runId, harness: kind, model: options.model,
               remoteMcpServerCount: options.apps?.apps.length ?? 0, decisionCatalogue: options.mcp?.decisionCatalogue })
           } catch { /* Missing observation is unavailable evidence, not a business or authorization failure. */ }
           assertOpen()
@@ -268,7 +233,7 @@ export async function createHostedBotRunner(host: {
           else stop.addEventListener('abort', () => { void stopGroup(child) }, { once: true })
           return child
         }
-        const codexSpawn: typeof spawnCli = async (_sandbox, argv, input) => {
+        const codexSpawn: typeof spawnCli = async (argv, input) => {
           const child = spawnHosted({ command: argv[0], args: argv.slice(1), cwd: input.cwd,
             env: input.env, signal: lifetime.signal }) as ReturnType<typeof spawn>
           child.stderr?.resume()
@@ -280,16 +245,15 @@ export async function createHostedBotRunner(host: {
             stderrTail: () => '', kill: async () => { await stopGroup(child); await close() } }
         }
         const adapter = kind === 'codex'
-          ? new CodexAdapter({ stateDir: host.stateDir, binary: binaries.codex, sandbox: directSpawnOnly,
-            spawnCli: codexSpawn, cliTiming, computerMcp, onHostedSession: record,
-            anonymousCodexCandidate: anonymous as AnonymousCodexCandidate | undefined, anonymousCodexFresh: fresh,
+          ? new CodexAdapter({ stateDir: host.stateDir, binary: binaries.codex,
+            spawnCli: codexSpawn, cliTiming, computerMcp,
           })
           : new ClaudeAdapter({ stateDir: host.stateDir, binary: binaries.claude_code,
-            computerMcp, onHostedSession: record, spawnHosted, anonymousClaudeCandidate: anonymous as AnonymousClaudeCandidate | undefined, anonymousClaudeFresh: fresh,
+            computerMcp, spawnHosted,
           })
         const runtimeOptions = { ...options, env, cwd, machineEnvironment: true as const,
           mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl,
-          credential: apiKey, ...(assignment.requireSessionResume || threadResume ? { requireSessionResume: true } : {}) }
+          modelCredential: apiKey, subscriptionBinding: selected, ...(assignment.requireSessionResume || threadResume ? { requireSessionResume: true } : {}) }
         let session: AgentSession
         if (preparation) {
           if (!(adapter instanceof ClaudeAdapter) || !scope || !subscription || continuation || assignment.requireSessionResume)
@@ -298,19 +262,20 @@ export async function createHostedBotRunner(host: {
             if (JSON.stringify(final.env) !== JSON.stringify(options.env) || final.toolApproval !== gate)
               throw unavailable('assignment_invalid')
             return { ...final, env, cwd: realpathSync(final.cwd), machineEnvironment: true as const,
-              mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl, credential: apiKey }
+              mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl, modelCredential: apiKey, subscriptionBinding: selected }
           })
           void finalOptions.catch(() => undefined)
           session = await adapter.startPrepared(runtimeOptions, { ...scope,
-            sessionId: anonymous && anonymous.state !== 'closed' ? (anonymous as AnonymousClaudeCandidate).sessionId : randomUUID(), cwd, deviceId: assignment.deviceId, model: subscription.modelId,
+            sessionId: randomUUID(), cwd, deviceId: assignment.deviceId, model: subscription.modelId,
             policyHash: options.policyHash ?? null,
-          }, { ...preparation, finalOptions }, async () => { await Promise.all([...children].map(child => stopGroup(child))); await anonymous?.close() })
+          }, { ...preparation, finalOptions }, async () => { await Promise.all([...children].map(child => stopGroup(child))) })
         } else session = previous && !continuation
           ? await adapter.resume(previous.sessionId, runtimeOptions) : await adapter.start(runtimeOptions)
         if ((assignment.requireSessionResume || threadResume) && session.sessionId !== assignment.resumeSessionId) {
           await session.cancel(); throw unavailable('session_mismatch')
         }
-        if (scope) await record(session.sessionId)
+        assertOpen()
+        if (scope) writeJsonAtomic(ledger, { scope, sessionId: session.sessionId })
         return {
           sessionId: session.sessionId,
           get runtimeModel() { return session.runtimeModel },
@@ -339,39 +304,13 @@ export async function createHostedBotRunner(host: {
     harnesses: Object.keys(binaries).filter(kind => binaries[kind as keyof typeof binaries]) as ('codex' | 'claude_code')[],
     binaries: { ...binaries }, command: runHostedCommand, start,
     prepare(assignment: RunAssignment, options: StartOptions, signal: AbortSignal) {
-      if (!['claude_code', 'codex'].includes(assignment.harness) || !assignment.subscriptionBinding || !assignment.subscriptionContext ||
+      if (assignment.harness !== 'claude_code' || !assignment.subscriptionBinding || !assignment.subscriptionContext ||
         !assignment.modelCredential || assignment.requireSessionResume || assignment.continuesRunId || assignment.resumeFrom ||
-        assignment.resumeSessionId || options.continueSession || (assignment.harness === 'claude_code' && options.planTask) ||
+        assignment.resumeSessionId || options.continueSession || options.planTask ||
         (assignment.github && !assignment.github.token))
         throw unavailable('assignment_invalid')
-      const { anonymous } = anonymousFor(assignment, options)
-      if (assignment.harness === 'codex') {
-        const candidate = anonymous as AnonymousCodexCandidate | undefined
-        const startCodex = (final: StartOptions) => start(assignment, final)
-        let boundStart: typeof startCodex | undefined
-        const prepared = prepareAgentStart(signal, async control => {
-          const stop = () => { void candidate?.close().catch(() => undefined) }
-          control.signal.addEventListener('abort', stop, { once: true })
-          try {
-            control.parked()
-            const final = await control.finalOptions
-            control.signal.throwIfAborted()
-            return await (boundStart ?? startCodex)(final)
-          } finally { control.signal.removeEventListener('abort', stop) }
-        })
-        return { ready: prepared.ready, start: (final: StartOptions) => {
-          boundStart ??= daemonTracer.bindStartupTiming(startCodex)
-          return prepared.start(final)
-        }, cancel: async () => {
-          await candidate?.close(); await prepared.cancel()
-        }, get preparationTiming() { return candidate?.preparationTiming } }
-      }
-      const prepared = prepareAgentStart(signal, control => {
-        const work = () => start(assignment, options, control)
-        return anonymous ? (anonymous as AnonymousClaudeCandidate).measurePreparation(work) : work()
-      }, runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming) && !anonymous ? { runId: assignment.runId, harness: 'claude_code' } : undefined)
-      return { ready: prepared.ready, start: prepared.start, cancel: prepared.cancel,
-        get preparationTiming() { return anonymous?.preparationTiming ?? prepared.preparationTiming } }
+      return prepareAgentStart(signal, control => start(assignment, options, control),
+        runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming) ? { runId: assignment.runId, harness: 'claude_code' } : undefined)
     },
   }
 }

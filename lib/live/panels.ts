@@ -1,10 +1,10 @@
-import { publishLiveTargets } from './publish'
+import { afterLiveCommit, publishLiveTargets, sendLiveTargets } from './publish'
 import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, threads } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
-import { afterDatabaseCommit, databaseCommitScope } from '../db/commit-effects'
+import { databaseCommitScope } from '../db/commit-effects'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { liveGatewayConfig, type LiveScope } from './scope'
@@ -55,7 +55,7 @@ export async function threadLiveReferences(database: Database, workspaceDatabase
 
 /** Resolve issue ownership in the application DB and its active audience in the workspace DB. */
 export async function issueAudienceTargets(database: Database, workspaceDatabase: Database, issueIds: readonly string[],
-  kind: 'issue_document' | 'issue_relations' | 'pull_request_status', viewerId: string | null = null,
+  kind: 'issue_document' | 'issue_relations' | 'issue_threads' | 'issue_members' | 'pull_request_status', viewerId: string | null = null,
   previous?: { workspaceId: string; readers: Set<string>; events: LiveInvalidation[] }) {
   const { rows } = issueIds.length ? await database.query<{ id: string; workspaceId: string }>(
     `SELECT id,"workspaceId" FROM issues WHERE id=ANY($1::uuid[]) AND "ownershipState"='bound' AND "workspaceId" IS NOT NULL
@@ -74,10 +74,6 @@ export async function issueAudienceTargets(database: Database, workspaceDatabase
   })
 }
 
-export function documentLiveTargets(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string | null = null) {
-  return issueAudienceTargets(database, workspaceDatabase, [issueId], 'issue_document', viewerId)
-}
-
 async function documentScopes(workspaceDatabase: Database, workspaceIds: string[], viewerId: string | null = null) {
   if (!workspaceIds.length) return []
   const { rows } = await workspaceDatabase.query<LiveScope>(
@@ -91,7 +87,7 @@ async function documentScopes(workspaceDatabase: Database, workspaceIds: string[
 
 /** Called after the action's ordinary task authorization, without sending content. */
 export async function documentLiveWorkspace(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string) {
-  const targets = await documentLiveTargets(database, workspaceDatabase, issueId, viewerId)
+  const targets = await issueAudienceTargets(database, workspaceDatabase, [issueId], 'issue_document', viewerId)
   return targets.find(target => target.scope.ownerId === viewerId)?.scope.workspaceId ?? null
 }
 
@@ -133,20 +129,13 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
   return [...targets.values()]
 }
 
-/** An issue's thread list includes teammates' threads, so a run change goes to
- * every member who can see the issue, by the same rule as its body, re-checked
- * when sent. The key carries the issue ID only. */
-export async function issueThreadTargets(database: Database, workspaceDatabase: Database, issueId: string) {
-  const targets = await documentLiveTargets(database, workspaceDatabase, issueId)
-  return targets.map(target => ({ scope: target.scope, events: [{ kind: 'issue_threads', id: issueId }] as LiveInvalidation[] }))
-}
-
 /** A run's panels (its owner) and its issue's thread list (the issue's members), one request per channel. */
-export async function runChangeTargets(database: Database, workspaceDatabase: Database, runId: string) {
+async function runChangeTargets(database: Database, workspaceDatabase: Database, runId: string) {
   const targets = await runLiveTargets(database, workspaceDatabase, runId, 'run')
   const { rows: [run] } = await database.query<{ issueId: string | null }>('SELECT "issueId" FROM agent_runs WHERE id=$1', [runId])
+  if (!run?.issueId) return targets
   const merged = new Map(targets.map(target => [JSON.stringify(target.scope), target]))
-  if (run?.issueId) for (const target of await issueThreadTargets(database, workspaceDatabase, run.issueId)) {
+  for (const target of await issueAudienceTargets(database, workspaceDatabase, [run.issueId], 'issue_threads')) {
     const key = JSON.stringify(target.scope)
     const current = merged.get(key)
     if (current) current.events.push(...target.events); else merged.set(key, target)
@@ -154,29 +143,14 @@ export async function runChangeTargets(database: Database, workspaceDatabase: Da
   return [...merged.values()]
 }
 
-async function changed(executor: object, kind: 'issue_document' | 'issue_threads' | 'run' | 'thread', id: string) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive } = await import('./notify')
-  const databaseScope = databaseCommitScope(executor)
-  const publish = async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const targets = kind === 'issue_document' ? await documentLiveTargets(pool, workspacePool, id)
-        : kind === 'issue_threads' ? await issueThreadTargets(pool, workspacePool, id)
-        : kind === 'run' ? await runChangeTargets(pool, workspacePool, id)
-        : await runLiveTargets(pool, workspacePool, id, kind)
-      await (await import('./publish')).sendLiveTargets(pool, targets)
-    })
-  }
-  afterDatabaseCommit(executor, `${kind}:${id}`, () => scheduleLive(() => kind === 'thread'
-    ? batchStreamInvalidation(databaseScope, id, publish)
-    : publish()))
+function issueChanged(executor: object, kind: 'issue_document' | 'issue_threads', id: string) {
+  return publishLiveTargets(executor, `${kind}:${id}`, (database, workspace) =>
+    issueAudienceTargets(database, workspace, [id], kind))
 }
 
 export const documentChanged = (executor: object, issueId: string) => {
   armDueTimerAfterCommit(executor, 'run-recovery')
-  return changed(executor, 'issue_document', issueId)
+  return issueChanged(executor, 'issue_document', issueId)
 }
 /**
  * A task's comment reactions changed. They ride the document's own key (its
@@ -184,9 +158,9 @@ export const documentChanged = (executor: object, issueId: string) => {
  * a document poll with an unchanged version costs no body. No new wire kind,
  * so no gateway release has to precede this one.
  */
-export const taskCommentsChanged = (executor: object, issueId: string) => changed(executor, 'issue_document', issueId)
+export const taskCommentsChanged = (executor: object, issueId: string) => issueChanged(executor, 'issue_document', issueId)
 /** An issue's thread list changed (for example, a thread was linked, moved or unlinked). */
-export const issueThreadsChanged = (executor: object, issueId: string) => changed(executor, 'issue_threads', issueId)
+export const issueThreadsChanged = (executor: object, issueId: string) => issueChanged(executor, 'issue_threads', issueId)
 /** A semantic run write also wakes the already mounted immediate parent of a new continuation,
  * and its issue's thread list for every member who can see the issue. */
 export const runChanged = (executor: object, runId: string) => {
@@ -195,10 +169,18 @@ export const runChanged = (executor: object, runId: string) => {
   // Publication retries wake on a committed run transition instead of waiting for the next backoff.
   wakeWorkflowAfterCommit(executor, wakeTokens.runPublication(runId))
   armDueTimerAfterCommit(executor, 'run-recovery')
-  return changed(executor, 'run', runId)
+  return publishLiveTargets(executor, `run:${runId}`, (database, workspace) => runChangeTargets(database, workspace, runId))
 }
 /** Stream chunks use a separate key so one final state change need not wait for the text cadence. */
-export const threadChanged = (executor: object, runId: string) => changed(executor, 'thread', runId)
+export async function threadChanged(executor: object, runId: string) {
+  if (!liveGatewayConfig(runtimeEnv())) return
+  const databaseScope = databaseCommitScope(executor)
+  return afterLiveCommit(executor, `thread:${runId}`, (database, workspace) =>
+    batchStreamInvalidation(databaseScope, runId, async () => {
+      const targets = await runLiveTargets(database, workspace, runId, 'thread')
+      await sendLiveTargets(database, targets)
+    }))
+}
 
 /** Capture only from the writer's locked issue, before its scope changes. An
  * invalidation contains the already-known ID, never the old or new body. */
@@ -217,7 +199,7 @@ export async function documentScopesBeforeChange(issue: { id: string; userId: st
  * Membership is rechecked after COMMIT, including for previously allowed keys. */
 export async function documentScopeChanged(executor: object, issueId: string, previous: LiveScope[]) {
   return publishLiveTargets(executor, `issue-scope:${issueId}`, async (pool, workspacePool) => {
-    const current = await documentLiveTargets(pool, workspacePool, issueId)
+    const current = await issueAudienceTargets(pool, workspacePool, [issueId], 'issue_document')
     const { rows } = previous.length ? await workspacePool.query<LiveScope>(
       `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
         JOIN mikka_workspaces w ON w.id=s."workspaceId"
