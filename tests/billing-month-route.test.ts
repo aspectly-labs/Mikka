@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
-import { readFileSync } from 'node:fs'
 import { currentMonth, usageMonth } from '../lib/usage/month'
 
 const WORKSPACE_A = '11111111-1111-4111-8111-111111111111'
@@ -214,13 +213,4 @@ test('billing route enforces defineRoute auth, PAT workspace fencing, and POST o
   assert.equal(badOrigin.status, 403)
   assert.deepEqual(await badOrigin.json(), { error: 'originNotAllowed' })
   assert.equal(mutateCalls.length, 0)
-})
-
-test('Settings.sections.organization aligns nav and title consistently across en and zh-CN catalogs', () => {
-  const en = JSON.parse(readFileSync('messages/en.json', 'utf8'))
-  const zh = JSON.parse(readFileSync('messages/zh-CN.json', 'utf8'))
-  assert.equal(en.Settings.sections.organization.nav, 'Organization')
-  assert.equal(en.Settings.sections.organization.title, 'Organization')
-  assert.equal(zh.Settings.sections.organization.nav, '组织')
-  assert.equal(zh.Settings.sections.organization.title, '组织')
 })

@@ -14,10 +14,8 @@ import {
   createVercelPublicationAdapter,
   MIKKA_VERCEL,
 } from "../../tests/helpers/factory-vercel-publication";
-import {
-  readFactoryPublicationReceiptV2,
-  readFactoryPublicationReceipt,
-} from "./publication-receipt";
+import { monitorPublicationSupported } from "./monitor-probe";
+import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const ci = process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true";
@@ -345,17 +343,7 @@ test(
               receipt.verifiedTarget.provider?.publicationId,
               result.publicationId,
             );
-            assert.equal(
-              (
-                await readFactoryPublicationReceipt(
-                  tx,
-                  actor.userId,
-                  x.task.id,
-                  x.task.candidateId!,
-                )
-              ).version,
-              1,
-            );
+            assert.ok(monitorPublicationSupported(receipt));
             await rejects(
               () =>
                 readFactoryPublicationReceiptV2(
@@ -377,6 +365,7 @@ test(
               x.task.candidateId!,
             );
             assert.equal(historical.publicationId, result.publicationId);
+            assert.equal(monitorPublicationSupported(historical), false, "preview cannot establish production");
           } finally {
             tx.release();
           }
@@ -455,16 +444,7 @@ test(
               Date.parse(receipt.publishedAt) >=
                 Date.parse(receipt.verifiedTarget.observedAt),
             );
-            await rejects(
-              () =>
-                readFactoryPublicationReceipt(
-                  tx,
-                  actor.userId,
-                  x.task.id,
-                  x.task.candidateId!,
-                ),
-              "factoryPublicationReceiptRequired",
-            );
+            assert.ok(monitorPublicationSupported(receipt));
             await pool.query(
               "UPDATE factory_publications SET status='uncertain' WHERE id=$1",
               [result.publicationId],
@@ -490,6 +470,7 @@ test(
               x.task.candidateId!,
             );
             assert.equal(historical.verifiedTarget.provider, undefined);
+            assert.equal(monitorPublicationSupported(historical), false, "production requires its provider binding");
           } finally {
             tx.release();
           }

@@ -161,19 +161,6 @@ export type RunPolicy = z.infer<typeof runPolicySchema>
 export type RunPermissions = RunPolicy["permissions"]
 
 /**
- * The harnesses a person may pick a model for. The mock has none: it replays
- * a fixture and never calls a model API.
- */
-export const MODEL_HARNESSES = ["claude_code", "codex", "cursor"] as const
-export type ModelHarness = (typeof MODEL_HARNESSES)[number]
-
-export const modelHarnessSchema = z.enum(MODEL_HARNESSES)
-
-export function isModelHarness(harness: string): harness is ModelHarness {
-  return (MODEL_HARNESSES as readonly string[]).includes(harness)
-}
-
-/**
  * One model name as the harness's own CLI takes it (`sonnet`,
  * `claude-sonnet-4-5`, `gpt-5-codex`). It reaches the CLI as a single argv
  * entry, never through a shell, so the only rule is that it is short and not
@@ -184,44 +171,6 @@ export const modelNameSchema = z
   .trim()
   .min(1)
   .max(MAX_MODEL_NAME_LENGTH)
-
-/** A person's model per harness; a harness left out uses the CLI's default. */
-export const modelByHarnessSchema = z
-  .strictObject({
-    claude_code: modelNameSchema,
-    codex: modelNameSchema,
-    cursor: modelNameSchema,
-  })
-  .partial()
-export type ModelByHarness = z.infer<typeof modelByHarnessSchema>
-
-/**
- * The stored `model_by_harness` jsonb narrowed to what the schema accepts: a
- * row written by an older build may hold anything, so each entry is checked
- * on its own and a bad one is dropped rather than taking the good ones with
- * it. Unknown harnesses are never read back.
- */
-export function resolveModelByHarness(stored: unknown): ModelByHarness {
-  const record =
-    stored && typeof stored === "object"
-      ? (stored as Record<string, unknown>)
-      : {}
-  const out: ModelByHarness = {}
-  for (const harness of MODEL_HARNESSES) {
-    const parsed = modelNameSchema.safeParse(record[harness])
-    if (parsed.success) out[harness] = parsed.data
-  }
-  return out
-}
-
-/** The model a run on `harness` was asked to use; null means the CLI's own. */
-export function modelForHarness(
-  stored: unknown,
-  harness: string
-): string | null {
-  if (!isModelHarness(harness)) return null
-  return resolveModelByHarness(stored)[harness] ?? null
-}
 
 /**
  * A per-person or per-scope "approval mode" (`ask` / `read_only`) an older
@@ -266,30 +215,6 @@ export function isNoLooserThan(base: RunPolicy, next: RunPolicy): boolean {
       DECISION_RANK[next.permissions[action] ?? "allow"] <=
       DECISION_RANK[base.permissions[action] ?? "allow"]
   )
-}
-
-/**
- * One person's `user_agent_preference` row as stored (ADR 0060). Personal
- * where `StoredAgentSettings` is shared; every field may be missing, and the
- * resolvers below narrow the raw columns rather than trusting them.
- */
-export interface StoredUserAgentPreference {
-  instructions?: string | null
-  defaultHarness?: string | null
-  modelByHarness?: unknown
-  /** Legacy (`LEGACY_APPROVAL_MODES`): read and ignored. */
-  approvalMode?: string | null
-}
-
-/** The instructions to append to a brief, trimmed; null when there are none. */
-export function resolveInstructions(stored: unknown): string | null {
-  const text = typeof stored === "string" ? stored.trim() : ""
-  return text.length > 0 ? text : null
-}
-
-/** The harness a new issue is delegated to by default, or null for none. */
-export function resolveDefaultHarness(stored: unknown): ModelHarness | null {
-  return typeof stored === "string" && isModelHarness(stored) ? stored : null
 }
 
 /** A settings row as stored; null fields inherit (team rows) or default. */

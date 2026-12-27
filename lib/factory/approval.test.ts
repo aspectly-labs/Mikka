@@ -27,7 +27,7 @@ import { type FactoryTask } from "./store";
 import { redactArtifact } from "./evidence";
 import { factoryBrowserHuman } from "./browser-human";
 import { createLocalPublicationAdapter } from "./local-publication";
-import { readFactoryPublicationReceipt } from "./publication-receipt";
+import { monitorPublicationSupported } from "./monitor-probe";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
 import {
@@ -535,12 +535,13 @@ test(
           );
           const tx = await pool.connect();
           try {
-            const handoff = await readFactoryPublicationReceipt(
+            const handoff = await readFactoryPublicationReceiptV2(
               tx,
               actor.userId,
               s.task.id,
               s.task.candidateId!,
             );
+            assert.equal(handoff.version, 2);
             assert.equal(handoff.candidate.environment, deviceEnvironment);
             assert.equal(handoff.targetEnvironment, req.targetEnvironment);
             assert.equal(
@@ -910,7 +911,7 @@ test(
           const tx = await pool.connect();
           try {
             await tx.query("BEGIN");
-            const handoff = await readFactoryPublicationReceipt(
+            const handoff = await readFactoryPublicationReceiptV2(
               tx,
               actor.userId,
               s.task.id,
@@ -928,7 +929,7 @@ test(
             );
             await rejects(
               () =>
-                readFactoryPublicationReceipt(
+                readFactoryPublicationReceiptV2(
                   tx,
                   "foreign",
                   s.task.id,
@@ -1296,17 +1297,7 @@ test(
                     receipt.verifiedTarget.provider?.publicationId,
                     operation.id,
                   );
-                  if (environment === "production")
-                    await rejects(
-                      () =>
-                        readFactoryPublicationReceipt(
-                          tx,
-                          actor.userId,
-                          s.task.id,
-                          p.binding.candidateId!,
-                        ),
-                      "factoryPublicationReceiptRequired",
-                    );
+                  assert.ok(monitorPublicationSupported(receipt));
                 } finally {
                   tx.release();
                 }

@@ -202,7 +202,7 @@ export async function acquireAndRecordSandbox(
   // A fresh bare official image recovered before registration may never have
   // received its worker. Re-run the receipt-verified installer only for that
   // narrow unbound allocation; additive images already carry a pinned worker.
-  if (st.reconnectAllocation && !machine.environmentSnapshotId && isOfficialE2BTemplate(machine.snapshotId)) {
+  if (st.standalone && st.reconnectAllocation && !machine.environmentSnapshotId && isOfficialE2BTemplate(machine.snapshotId)) {
     st.refreshPhase = st.timings.next('bootstrap_worker')
     await bootstrapOfficialInstance(sandbox, machine.snapshotId)
   }

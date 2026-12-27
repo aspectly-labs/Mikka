@@ -1,62 +1,23 @@
 import type { Pool, PoolClient } from 'pg';
-import { isDeviceOnline } from '@mikka/protocol/device';
+import { isDeviceOnline, type DeviceSessionState } from '@mikka/protocol/device';
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit';
-import { dispatchForTask, queuedDispatch, lockResumableDispatches } from '../tenant-data/factory-dispatch';
+import { queuedDispatch, lockResumableDispatches } from '../tenant-data/factory-dispatch';
 import { withPoolTransaction } from '../db/pool-transaction';
 
-/** Why a Factory run cannot start on its assigned device. Frontend (#453) keys copy on these codes. */
-const FACTORY_DISPATCH_FAILURE_REASONS = ['deviceOffline', 'deviceDisabled', 'harnessUnavailable', 'e2bKeyNotConfigured'] as const;
-export type FactoryDispatchFailureReason = (typeof FACTORY_DISPATCH_FAILURE_REASONS)[number];
-
-export interface FactoryDispatchDevice { id: string; name: string; enabled: boolean; lastSeenAt: Date | null; sessionOpenedAt: Date | null; sessionClosedAt: Date | null; harnesses: unknown; online?: boolean }
-
-/** Same rule as lib/mcp/actions.ts deviceOnline: enabled and its device session open. */
-export function factoryDeviceOnline(device: Pick<FactoryDispatchDevice, 'enabled' | 'sessionOpenedAt' | 'sessionClosedAt' | 'online'>) {
-  return device.enabled && (device.online ?? isDeviceOnline(device));
-}
+type FactoryDispatchFailureReason = 'deviceOffline' | 'deviceDisabled' | 'harnessUnavailable';
+type DispatchDevice = DeviceSessionState & { enabled: boolean; harnesses: unknown };
 
 function harnessInstalled(harnesses: unknown, harness: string) {
   return Array.isArray(harnesses) && harnesses.some(info => info && typeof info === 'object' && (info as { harness?: unknown }).harness === harness && (info as { installed?: unknown }).installed === true);
 }
 
 /** Null when the device can take the run now. Order: disabled, offline, harness. */
-export function factoryDispatchFailureReason(device: FactoryDispatchDevice, harness: string | null): FactoryDispatchFailureReason | null {
+function factoryDispatchFailureReason(device: DispatchDevice, harness: string | null): FactoryDispatchFailureReason | null {
   if (!device.enabled) return 'deviceDisabled';
-  if (!factoryDeviceOnline(device)) return 'deviceOffline';
+  if (!isDeviceOnline(device)) return 'deviceOffline';
   if (harness && !harnessInstalled(device.harnesses, harness)) return 'harnessUnavailable';
   return null;
 }
-
-/** #453 clarification option: value 1-80, label 1-200, description <=300, action only for the cloud key link. */
-interface FactoryClarificationOption { value: 'wait' | 'cloud'; label: string; description: string; action?: 'cloudKeySettings' }
-export interface FactoryClarification { id: string; title: string; options: FactoryClarificationOption[]; multiple: false; allowCustom: false; task: string }
-
-/** Structured "wait or cloud" choice for a dispatch failure, in #453's question format. */
-export function factoryDispatchClarification(taskId: string, runId: string, reason: FactoryDispatchFailureReason, cloudKeyConfigured: boolean): FactoryClarification {
-  return {
-    id: `dispatch:${runId}`,
-    title: reason === 'e2bKeyNotConfigured' ? 'Cloud computer needs an E2B key' : 'The assigned device cannot start this task',
-    options: [
-      { value: 'wait', label: 'Wait for the device', description: 'Start automatically when the device comes back online.' },
-      cloudKeyConfigured
-        ? { value: 'cloud', label: 'Switch to cloud computer', description: 'Run on a cloud computer with your E2B key.' }
-        : { value: 'cloud', label: 'Switch to cloud computer', description: 'Add your E2B key in Settings first.', action: 'cloudKeySettings' },
-    ],
-    multiple: false, allowCustom: false, task: taskId,
-  };
-}
-
-export interface FactoryDispatchStatus {
-  /** Frontend hides/disables "Switch to cloud computer" when false. */
-  cloudDispatchAvailable: boolean;
-  taskId: string; runId: string | null; runStatus: string | null;
-  device: { id: string; name: string; online: boolean; lastSeenAt: string | null } | null;
-  failure: { reasonCode: FactoryDispatchFailureReason } | null;
-  clarification: FactoryClarification | null;
-}
-
-/** The person's BYO E2B key presence. Never reads the platform key or the key value. */
-export type CloudKeyConfigured = (tx: PoolClient, userId: string) => Promise<boolean>;
 
 async function insertEvent(tx: PoolClient, row: { userId: string; botId: string | null; kind: string; dedupeKey: string; issueId: string | null; runId: string; payload: Record<string, unknown> }) {
   const { rowCount } = await tx.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId","runId",payload)
@@ -79,57 +40,20 @@ export async function recordFactoryDispatchFailure(tx: PoolClient, userId: strin
   return reason;
 }
 
-export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured?: CloudKeyConfigured) {
-  /** Strictly read-only (BE-16): failure.reasonCode is computed from the device state right now; nothing is written. */
-  async function status(userId: string, taskId: string): Promise<FactoryDispatchStatus | null> {
-    const { rows: [row] } = await dispatchForTask(pool, userId, taskId);
-    if (!row) return null;
-    const device: FactoryDispatchDevice | null = row.id ? row : null;
-    const reason = device && row.runStatus === 'queued' ? factoryDispatchFailureReason(device, row.harness) : null;
-    let configured = false;
-    if (reason && cloudKeyConfigured) {
-      const client = await pool.connect();
-      try { configured = await cloudKeyConfigured(client, userId); }
-      finally { client.release(); }
+/**
+ * A new session can resume queued runs once their selected CLI is installed.
+ * A refresh only recovers runs with a recorded failure. The event's unique
+ * dedupe key decides the winner when reports race. The daemon claims the run.
+ */
+export async function redispatchQueuedFactoryRuns(pool: Pool, userId: string, deviceId: string, wasUnavailable: boolean): Promise<string[]> {
+  return withPoolTransaction(pool, async tx => {
+    const { rows } = await lockResumableDispatches(tx, userId, deviceId, wasUnavailable);
+    const resumed: string[] = [];
+    for (const run of rows) {
+      if (factoryDispatchFailureReason(run, run.harness)) continue;
+      if (await insertEvent(tx, { userId, botId: run.botId, kind: 'run_redispatched', dedupeKey: `run_redispatched:${run.runId}`, issueId: run.issueId, runId: run.runId, payload: { taskId: run.taskId, deviceId } }))
+        resumed.push(run.runId);
     }
-    return {
-      cloudDispatchAvailable: false,
-      taskId, runId: row.runId ?? null, runStatus: row.runStatus ?? null,
-      device: device ? { id: device.id, name: device.name, online: factoryDeviceOnline(device), lastSeenAt: device.lastSeenAt?.toISOString() ?? null } : null,
-      failure: reason ? { reasonCode: reason } : null,
-      clarification: reason ? factoryDispatchClarification(taskId, row.runId, reason, configured) : null,
-    };
-  }
-
-  /**
-   * The device is online again: every still-queued Factory run on it that could not be dispatched
-   * just before this session opened (`wasUnavailable`) or that recorded `run_dispatch_failed` gets one
-   * `run_redispatched` event once its selected harness is available.
-   * The run row stays queued, so the daemon's next claim starts it; nothing is queued twice.
-   *
-   * Single-dispatch guarantee: `ON CONFLICT ("dedupeKey") DO NOTHING` in insertEvent, and only a
-   * caller whose insert actually wrote a row (rowCount 1) counts the run as resumed. `FOR UPDATE OF r`
-   * and `SKIP LOCKED` only reduce contention between concurrent session reports.
-   */
-  async function deviceOnline(userId: string, deviceId: string, wasUnavailable = false): Promise<string[]> {
-    return withPoolTransaction(pool, async tx => {
-      const { rows } = await lockResumableDispatches(tx, userId, deviceId, wasUnavailable);
-      const resumed: string[] = [];
-      for (const run of rows) {
-        if (factoryDispatchFailureReason(run, run.harness)) continue;
-        if (await insertEvent(tx, { userId, botId: run.botId, kind: 'run_redispatched', dedupeKey: `run_redispatched:${run.runId}`, issueId: run.issueId, runId: run.runId, payload: { taskId: run.taskId, deviceId } }))
-          resumed.push(run.runId);
-      }
-      return resumed;
-    });
-  }
-
-  /** Preserve the ownership check before reporting the disabled capability. */
-  async function switchToCloud(userId: string, taskId: string): Promise<{ status: number; body: Record<string, unknown> }> {
-    const { rowCount } = await pool.query('SELECT 1 FROM factory_tasks WHERE id=$1 AND "userId"=$2', [taskId, userId]);
-    if (!rowCount) return { status: 404, body: { error: 'factoryNotFound' } };
-    return { status: 409, body: { error: 'cloudDispatchUnavailable' } };
-  }
-
-  return { status, deviceOnline, switchToCloud };
+    return resumed;
+  });
 }

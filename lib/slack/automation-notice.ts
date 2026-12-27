@@ -1,5 +1,5 @@
 import 'server-only'
-import { createTranslator } from '@/lib/intl/i18n-server'
+import { getTranslations } from '@/lib/intl/i18n-server'
 import { pool } from '@/lib/db'
 import { BASE_PATH } from '@/lib/base-path'
 import { runtimeEnv, type EnvMap } from '@/lib/env/server'
@@ -35,9 +35,7 @@ export async function postRunNotice(notice: RunNotice, env: EnvMap = runtimeEnv(
   const app = env.SLACK_APP_ID
   if (!app) throw new Error('slackNotConfigured')
   // Written outside a request, in the locale saved with the automation.
-  const messages = (notice.locale === 'en' ? await import('@/messages/en.json') : await import('@/messages/zh-CN.json')).default
-  const t = createTranslator({ locale: notice.locale, messages, namespace: 'AutomationSlack' })
-  const errors = createTranslator({ locale: notice.locale, messages, namespace: 'Errors' })
+  const t = await getTranslations({ locale: notice.locale, namespace: 'AutomationSlack' })
   const title = escape(notice.title)
   let text: string
   if (notice.status === 'succeeded') {
@@ -45,6 +43,7 @@ export async function postRunNotice(notice: RunNotice, env: EnvMap = runtimeEnv(
     const name = notice.task ? escape(notice.task.identifier ?? notice.task.title) : null
     text = name ? t('succeeded', { title, task: link ? `<${link}|${name}>` : name }) : t('succeededNoTask', { title })
   } else {
+    const errors = await getTranslations({ locale: notice.locale, namespace: 'Errors' })
     const reason = notice.error && errors.has(notice.error as never) ? errors(notice.error as never) : t('failedUnknown')
     text = t('failed', { title, reason: escape(reason) })
   }

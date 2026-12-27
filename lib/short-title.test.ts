@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cleanShortTitle, compactTaskTitle, isCjk, parseShortTitle, shortTitlePrompt, SHORT_TITLE_CJK_MAX, SHORT_TITLE_PROMPT_MAX_BYTES } from './short-title'
+import { cleanShortTitle, isCjk, parseShortTitle, shortTitlePrompt, SHORT_TITLE_CJK_MAX, SHORT_TITLE_PROMPT_MAX_BYTES, threadTitle } from './short-title'
 
 test('the prompt holds the model to the task language and limit, and treats the task as evidence', () => {
   const zh = shortTitlePrompt({ title: 'ALEX-1408: iOS 按 Comma 的布局重做线程页', body: '把线程页改成一行一个' })
@@ -63,11 +63,11 @@ test('the language follows the task', () => {
 
 test('compact navigation preserves existing stored-title and citation fallback bounds', () => {
   const task = { title: '完整的任务要求应该仍然保存在详情里面不能被改掉' }
-  assert.equal(compactTaskTitle(task), '完整的任务要求应该仍然保')
+  assert.equal(threadTitle({ issue: task }), '完整的任务要求应该仍然保')
   assert.equal(task.title, '完整的任务要求应该仍然保存在详情里面不能被改掉')
-  assert.equal(compactTaskTitle({ title: 'one two three four five six seven eight' }), 'one two three four five six')
-  assert.equal([...compactTaskTitle({ title: 'x'.repeat(100) })].length, 60)
-  assert.equal([...compactTaskTitle({ title: '修复😀😀😀😀😀😀😀😀😀😀😀😀😀😀' })].length, SHORT_TITLE_CJK_MAX)
-  assert.equal(compactTaskTitle({ title: 'ALEX-12: Fix callback 2026-11-10' }), 'Fix callback')
-  assert.equal(compactTaskTitle({ title: 'Fix the login bug that drops authentication' }), 'Fix the login bug that drops')
+  assert.equal(threadTitle({ title: 'one two three four five six seven eight' }), 'one two three four five six')
+  assert.equal([...threadTitle({ title: 'x'.repeat(100) })].length, 60)
+  assert.equal([...threadTitle({ title: '修复😀😀😀😀😀😀😀😀😀😀😀😀😀😀' })].length, SHORT_TITLE_CJK_MAX)
+  assert.equal(threadTitle({ title: 'ALEX-12: Fix callback 2026-11-10' }), 'Fix callback')
+  assert.equal(threadTitle({ title: 'Fix the login bug that drops authentication' }), 'Fix the login bug that drops')
 })

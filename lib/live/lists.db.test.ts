@@ -12,7 +12,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedTeam, updateMemberAs } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { captureDatabaseQuery, observePoolCommits } from '../db/commit-effects'
-import { botGroupListTargets, groupListTargets, issueListTargets, issueListScopesBeforeChange, issueListScopeChanged, ownerListTargets, ownerSettingsTargets, ownerWorkspaceSettingsTargets, runListChanged, runListTargets, workspaceListTargets } from './lists'
+import { botGroupsChanged, groupListChanged, issueListTargets, issueListScopesBeforeChange, issueListScopeChanged, ownerListChanged, ownerSettingsChanged, ownerWorkspaceSettingsChanged, runListChanged, workspaceListChanged } from './lists'
 import { liveChannelId, type LiveScope } from './scope'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
@@ -81,6 +81,13 @@ test('real PG: lists retain their reader scope and publish only the originating 
   process.env.DEVICE_GATEWAY_PUSH_SECRET = 'fixture-only-list-live'
   const drain = async () => { await coordinator.flush(); while (scheduled.length) await scheduled.shift()!(); assert.deepEqual(errors, []) }
   const clear = async () => { await drain(); received.length = 0 }
+  const requests = () => received.map(({ scope, events }) => [scope.ownerId, scope.workspaceId, ...events.map(event => event.kind)]).sort()
+  const deliveries = async (write: () => Promise<unknown>) => {
+    await clear()
+    await scope.run(write)
+    await wrongScope.run(drain)
+    return requests()
+  }
   try {
     const directory = new URL('../../drizzle/', import.meta.url)
     for (const name of orderMigrations((await readdir(directory)).filter(name => name.endsWith('.sql')))) {
@@ -118,65 +125,77 @@ test('real PG: lists retain their reader scope and publish only the originating 
     await database.query(`INSERT INTO conversation_members("conversationId","memberType","memberId",role) VALUES($1,'user','owner','owner'),($1,'user','peer','member')`, [groupId])
 
     await t.test('run lists use their persisted tenant; account-wide lists retain the verified home', async () => {
-      assert.deepEqual(await runListTargets(database, database, runId), [{ scope: { ownerId: 'owner', workspaceId: team }, events: [{ kind: 'thread_list', id: team }, { kind: 'task_run_list', id: team }] }])
-      assert.deepEqual(await runListTargets(database, database, foreignRunId), [{ scope: { ownerId: 'foreign', workspaceId: team }, events: [{ kind: 'thread_list', id: team }, { kind: 'task_run_list', id: team }] }])
+      for (const [id, owner] of [[runId, 'owner'], [foreignRunId, 'foreign']]) {
+        assert.deepEqual(await deliveries(() => runListChanged(pool, id)), [[owner, team, 'thread_list', 'task_run_list']])
+      }
+      const lists = await deliveries(() => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+        await ownerListChanged(tx, 'owner', ['thread_list'])
+        await ownerListChanged(tx, 'owner', ['thread_list', 'thread_list'])
+      })))
+      assert.deepEqual(lists, [['owner', home, 'thread_list']])
+      const revisions = async () => (await database.query('SELECT kind, id, revision FROM live_revisions ORDER BY kind, id')).rows
+      const previous = await revisions()
+      assert.ok(previous.length > 0)
       await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='owner'`, [team])
-      try { assert.deepEqual(await runListTargets(database, database, runId), [], 'revoked membership never falls back to the owner personal channel') }
+      try { assert.deepEqual(await deliveries(() => runListChanged(pool, runId)), [], 'revoked membership never falls back to the owner personal channel') }
       finally { await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='owner'`, [team]) }
       const before = (await database.query('SELECT count(*)::integer AS n FROM mikka_workspaces')).rows[0].n
-      assert.deepEqual(await ownerListTargets(database, 'no-home', ['thread_list']), [])
-      assert.deepEqual(await ownerListTargets(database, 'inactive', ['bot_chat_list']), [])
-      assert.deepEqual(await ownerListTargets(database, 'peer', ['thread_list']), [], 'Shared workspace membership never substitutes for an owned Personal workspace')
+      assert.deepEqual(await deliveries(() => ownerListChanged(pool, 'no-home', ['thread_list'])), [])
+      assert.deepEqual(await deliveries(() => ownerListChanged(pool, 'inactive', ['bot_chat_list'])), [])
+      assert.deepEqual(await deliveries(() => ownerListChanged(pool, 'peer', ['thread_list'])), [], 'team membership never substitutes for an owned home')
+      assert.deepEqual(await revisions(), previous, 'an ineligible scope cannot advance a list revision before delivery')
       assert.equal((await database.query('SELECT count(*)::integer AS n FROM mikka_workspaces')).rows[0].n, before, 'notifications never create a workspace')
     })
 
-    await t.test('a Bot\'s look reaches the group lists it stands in, for their members only', async () => {
-      const bot = randomUUID(), lone = randomUUID()
-      await database.query(`INSERT INTO conversation_members ("conversationId","memberType","memberId",role) VALUES ($1,'bot',$2,'member')`, [groupId, bot])
-      try {
-        const targets = await botGroupListTargets(database, database, bot)
-        assert.deepEqual(targets, await groupListTargets(database, database, groupId), 'the group\'s own list audience, nobody else')
-        assert.ok(targets.length > 0 && targets.every(value => value.events.every(event => event.kind === 'group_list' && event.id === team)))
-        assert.deepEqual(await botGroupListTargets(database, database, lone), [], 'a Bot in no group wakes no list')
-        await database.query(`UPDATE conversation_members SET "leftAt"=now() WHERE "conversationId"=$1 AND "memberId"=$2`, [groupId, bot])
-        assert.deepEqual(await botGroupListTargets(database, database, bot), [], 'a Bot that left no longer stands in the group\'s avatar')
-      } finally { await database.query(`DELETE FROM conversation_members WHERE "conversationId"=$1 AND "memberId"=$2`, [groupId, bot]) }
+    await t.test('restoring and deleting an owned Bot refresh the same workspace lists and private home chat', async () => {
+      const { setOwnedBotArchived, deleteOwnedBot } = await import('../bot-lifecycle')
+      const id = randomUUID(), owner = { ownerId: 'owner', workspaceId: team }
+      await database.query(`INSERT INTO bots(id,"ownerId","workspaceId",name,"archivedAt") VALUES($1,'owner',$2,'List fixture',now())`, [id, team])
+      const expected = [['owner', team, 'bot_list', 'thread_list', 'task_run_list'], ['owner', home, 'bot_chat_list']].sort()
+      assert.deepEqual(await deliveries(() => setOwnedBotArchived(owner, id, false)), expected)
+      assert.deepEqual(await deliveries(() => deleteOwnedBot(owner, id)), expected)
+    })
+
+    const activeMembers = ['foreign', 'no-home', 'owner', 'peer']
+    const groupMembers = [['owner', team, 'group_list'], ['peer', team, 'group_list']]
+    await t.test('a Bot’s look reaches its groups’ members once each', async () => {
+      const bot = randomUUID(), other = randomUUID()
+      await database.query(`INSERT INTO conversations(id,"workspaceId",kind,title,"createdBy") VALUES($1,$2,'group','Other','owner')`, [other, team])
+      await database.query(`INSERT INTO conversation_members ("conversationId","memberType","memberId",role) VALUES
+        ($1,'bot',$3,'member'),($2,'bot',$3,'member'),($2,'user','owner','owner')`, [groupId, other, bot])
+      assert.deepEqual(await deliveries(() => botGroupsChanged(pool, bot)), groupMembers)
+      assert.deepEqual(await deliveries(() => botGroupsChanged(pool, randomUUID())), [], 'a Bot in no group wakes no list')
+      await database.query(`UPDATE conversation_members SET "leftAt"=now() WHERE "memberType"='bot' AND "memberId"=$1`, [bot])
+      assert.deepEqual(await deliveries(() => botGroupsChanged(pool, bot)), [], 'a Bot that left no longer appears in the group avatar')
     })
 
     await t.test('workspace lists use active members; a private group does not notify unrelated members', async () => {
-      const workspace = await workspaceListTargets(database, team, ['workspace_settings'])
-      assert.deepEqual(new Set(workspace.map(value => value.scope.ownerId)), new Set(['owner', 'peer', 'foreign', 'no-home']))
-      assert.deepEqual(new Set((await groupListTargets(database, database, groupId)).map(value => value.scope.ownerId)), new Set(['owner', 'peer']))
+      assert.deepEqual(await deliveries(() => workspaceListChanged(pool, team, ['workspace_settings'])),
+        activeMembers.map(id => [id, team, 'workspace_settings']))
+      const group = (removed?: string) => deliveries(() => groupListChanged(pool, groupId, removed))
+      assert.deepEqual(await group(), groupMembers)
       await database.query(`UPDATE conversation_members SET "leftAt"=now() WHERE "conversationId"=$1 AND "memberId"='peer'`, [groupId])
-      assert.deepEqual((await groupListTargets(database, database, groupId)).map(value => value.scope.ownerId), ['owner'])
-      const clearing = await groupListTargets(database, database, groupId, 'peer')
-      assert.deepEqual(new Set(clearing.map(value => value.scope.ownerId)), new Set(['owner', 'peer']))
-      assert.ok(clearing.every(value => value.events.every(event => event.kind === 'group_list' && event.id === team)))
-      assert.deepEqual((await groupListTargets(database, database, groupId, 'foreign')).map(value => value.scope.ownerId), ['owner'], 'a caller cannot invent prior group membership')
+      assert.deepEqual(await group(), [['owner', team, 'group_list']])
+      assert.deepEqual(await group('peer'), groupMembers)
+      assert.deepEqual(await group('foreign'), [['owner', team, 'group_list']], 'a caller cannot invent prior group membership')
     })
 
-    await t.test('owner-specific integrations push workspace_settings only to the account in its active workspaces', async () => {
-      const audience = async () => (await ownerWorkspaceSettingsTargets(database, database, 'owner')).map(value => `${value.scope.ownerId}@${value.scope.workspaceId === home ? 'home' : 'team'}:${value.events.map(event => event.kind).join(',')}`).sort()
-      assert.deepEqual(await audience(), ['owner@home:workspace_settings', 'owner@team:workspace_settings'])
-      assert.deepEqual(await ownerWorkspaceSettingsTargets(database, database, 'no-such-account'), [])
-    })
-
-    await t.test('model and subscription pushes remain owner-only model_settings, not workspace settings', async () => {
-      const audience = async () => (await ownerSettingsTargets(database, database, 'owner')).map(value => `${value.scope.ownerId}@${value.scope.workspaceId === home ? 'home' : 'team'}:${value.events.map(event => event.kind).join(',')}`).sort()
-      assert.deepEqual(await audience(), ['owner@home:model_settings', 'owner@team:model_settings'])
-      assert.deepEqual(await ownerSettingsTargets(database, database, 'no-such-account'), [])
-    })
+    for (const [change, kind] of [[ownerWorkspaceSettingsChanged, 'workspace_settings'], [ownerSettingsChanged, 'model_settings']] as const) {
+      await t.test(`${kind} reaches only its owner in active workspaces`, async () => {
+        assert.deepEqual(await deliveries(() => change(pool, 'owner')), [['owner', home, kind], ['owner', team, kind]].sort())
+        assert.deepEqual(await deliveries(() => change(pool, 'no-such-account')), [])
+      })
+    }
 
     await t.test('issue lists follow the task tenant without a Team link; body saves do not invalidate unrelated chat/run summaries', async () => {
-      const linked = await issueListTargets(database, database, issueId)
-      assert.deepEqual(new Set(linked.filter(value => value.events.some(event => event.kind === 'issue_list')).map(value => value.scope.ownerId)), new Set(['owner', 'peer', 'foreign', 'no-home']))
-      assert.ok(linked.every(value => value.events.every(event => event.kind === 'issue_list')))
+      for (const id of [issueId, unlinkedIssueId]) {
+        const targets = await issueListTargets(database, database, id)
+        assert.deepEqual(targets.sort((a, b) => a.scope.ownerId.localeCompare(b.scope.ownerId)),
+          activeMembers.map(ownerId => ({ scope: { ownerId, workspaceId: team }, events: [{ kind: 'issue_list', id: team }] })))
+      }
       assert.deepEqual(await issueListTargets(database, database, personalIssueId), [
         { scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_list', id: home }] },
       ])
-      const unlinked = await issueListTargets(database, database, unlinkedIssueId)
-      assert.deepEqual(new Set(unlinked.map(value => value.scope.ownerId)), new Set(['owner', 'peer', 'foreign', 'no-home']))
-      assert.ok(unlinked.every(value => value.scope.workspaceId === team && value.events.every(event => event.kind === 'issue_list' && event.id === team)))
       const renamed = await issueListTargets(database, database, issueId, true)
       assert.deepEqual(new Set(renamed.filter(value => value.events.some(event => event.kind === 'task_run_list')).map(value => value.scope.ownerId)), new Set(['owner', 'foreign']))
       assert.deepEqual(new Set(renamed.filter(value => value.events.some(event => event.kind === 'bot_chat_list')).map(value => value.scope.ownerId)), new Set(['owner', 'foreign']), 'only actual owned personal scopes route the derived previews')
@@ -230,8 +249,7 @@ test('real PG: lists retain their reader scope and publish only the originating 
         assert.equal(scheduled.length, 2, 'list and project-map invalidations each defer until COMMIT')
       } finally { client.release() }
       await wrongScope.run(drain)
-      assert.equal(received.length, 1)
-      assert.deepEqual(received[0].scope, { ownerId: 'owner', workspaceId: team })
+      assert.deepEqual(requests(), [['owner', team, 'thread_list', 'task_run_list']])
       assert.equal(received[0].committedStatus, 'waiting_input', 'a different PG connection observes the committed change before HTTP delivery')
     })
 
@@ -271,8 +289,7 @@ test('real PG: lists retain their reader scope and publish only the originating 
         assert.equal(scheduled.length, 1)
       })
       await drain()
-      assert.equal(received.length, 1)
-      assert.deepEqual(received[0].events, [{ kind: 'thread_list', id: team }])
+      assert.deepEqual(requests(), [['owner', team, 'thread_list']])
       assert.ok((await database.query('SELECT "lastReply" FROM agent_runs WHERE id=$1', [runId])).rows[0].lastReply.startsWith('First'))
     })
 
@@ -292,11 +309,8 @@ test('real PG: lists retain their reader scope and publish only the originating 
       assert.equal(scheduled.length, 2, 'list and project-map invalidations retain independent after-COMMIT work')
       assert.ok((await database.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [runId])).rows[0].stopRequestedAt)
       await drain()
-      assert.deepEqual(received.map(value => ({ scope: value.scope, events: value.events })), [{
-        scope: { ownerId: 'owner', workspaceId: team }, events: [{ kind: 'thread_list', id: team }, { kind: 'task_run_list', id: team }],
-      }])
-      await clear(); await scope.run(() => stopOwnedRun(db, 'owner', runId)); await drain()
-      assert.equal(received.length, 0, 'an already-recorded stop is not a new list mutation')
+      assert.deepEqual(requests(), [['owner', team, 'thread_list', 'task_run_list']])
+      assert.deepEqual(await deliveries(() => stopOwnedRun(db, 'owner', runId)), [], 'an already-recorded stop is not a new list mutation')
     })
 
     await t.test('an actual unclaimed startup failure publishes its terminal lists once even when the completion event is already present', async () => {
@@ -385,16 +399,15 @@ test('real PG: lists retain their reader scope and publish only the originating 
       const messageId = (sent.body as { id: string }).id
       assert.equal((await database.query('SELECT id FROM conversation_messages WHERE id=$1', [messageId])).rowCount, 1)
       await drain()
-      assert.deepEqual(new Set(received.map(value => value.scope.ownerId)), new Set(['owner', 'peer']))
-      assert.ok(received.every(value => value.events.every(event => event.kind === 'group_list' && event.id === team)))
+      assert.deepEqual(requests(), groupMembers)
       await clear()
       const markRead = () => scope.run(() => handleGroup(database, directory, { ...base, method: 'POST', resource: 'read', body: JSON.stringify({ messageId }) }))
       assert.equal((await markRead()).status, 200); await drain()
-      assert.deepEqual(received.map(value => value.scope), [{ ownerId: 'owner', workspaceId: team }])
+      assert.deepEqual(requests(), [['owner', team, 'group_list']])
       await clear(); await markRead(); await drain(); assert.equal(received.length, 0, 'the same read position is not a new summary')
       const removed = await scope.run(() => handleGroup(database, directory, { ...base, method: 'DELETE', resource: 'members', body: JSON.stringify({ memberType: 'user', memberId: 'peer' }) }))
       assert.equal(removed.status, 200); await drain()
-      assert.deepEqual(new Set(received.map(value => value.scope.ownerId)), new Set(['owner', 'peer']), 'the removed actual participant receives only the known list key')
+      assert.deepEqual(requests(), groupMembers, 'the removed actual participant receives only the known list key')
       await clear()
       const denied = await scope.run(() => handleGroup(database, directory, { ...base, userId: 'peer', method: 'GET', resource: 'messages' }))
       assert.equal(denied.status, 404); await drain(); assert.equal(received.length, 0)
