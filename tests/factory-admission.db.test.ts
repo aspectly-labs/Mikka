@@ -51,7 +51,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
   const { questionReference } = await import('../lib/factory/questions/store')
   const { recordPushGrant } = await import('./support/github-app-stub')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
-  const { previewPersonalScope, changeIssueScopeLocally } = await import('../lib/issue-scope-store')
+  const { disableIssueSync } = await import('../lib/issue-scope-store')
   const fixtures: Fixture[] = []
 
   async function transaction<T>(f: Fixture, work: (tx: PoolClient) => Promise<T>) {
@@ -125,12 +125,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
     // task tenancy. Keep publication blocked, then use the real local disable
     // action; the test performs no provider I/O and never moves the tenant.
     await pool.query('UPDATE issues SET "linearSyncPolicy"=\'explicit\',"linearSyncBlocked"=true WHERE id=$1', [f.issueId])
-    const preview = await previewPersonalScope(f.userId, f.issueId)
-    assert.ok('preview' in preview && preview.preview)
-    assert.equal(preview.preview.externalCopyPossible, false, 'no external publication was recorded')
-    // Use the exact store contract behind confirmIssuePersonalScope, including
-    // its preview digest and linked-publication rejection. No trigger override.
-    const retired = await changeIssueScopeLocally(f.userId, { id: f.issueId, revision: preview.preview.revision, scope: 'personal' }, { allowLinkedPersonal: false, confirmation: preview.preview.confirmation })
+    const retired = await disableIssueSync({ id: f.userId }, f.workspaceId, { id: f.issueId, revision: current.revision })
     assert.ok('issue' in retired && retired.issue?.linearSyncPolicy === 'disabled', JSON.stringify(retired))
     assert.deepEqual((await pool.query('SELECT "workspaceId",scope FROM issues WHERE id=$1', [f.issueId])).rows,
       [{ workspaceId: f.workspaceId, scope: 'workspace' }], 'publication policy changes retain the task tenant')

@@ -53,7 +53,7 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
   const { actAs } = await import('../lib/acting-user')
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { agentActor } = await import('../lib/activity-actor')
-  const { saveIssue, listIssueVersions, setIssueScope, promoteIssueToTeam, previewIssuePersonalScope, confirmIssuePersonalScope } = await import('../app/actions/issues')
+  const { saveIssue, listIssueVersions, setIssueScope, promoteIssueToTeam } = await import('../app/actions/issues')
   const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
   const { readIssueMetadata } = await import('../lib/issue-metadata')
   const { createLinkedIssue, updateIssueRelation } = await import('../app/actions/issue-operations')
@@ -139,9 +139,7 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
     await history(root.id, 'user', owner)
     // Scope changes only the Linear publication policy. History remains in the
     // frozen workspace until authoritative workspace membership is revoked.
-    const personalPreview = await actInWorkspace(owner, () => previewIssuePersonalScope(root.id))
-    assert.ok('preview' in personalPreview && personalPreview.preview)
-    saved = expectIssue(await actInWorkspace(owner, async () => confirmIssuePersonalScope({ id: root.id, revision: (await latest(root.id)).revision, confirmation: personalPreview.preview.confirmation })))
+    saved = expectIssue(await actInWorkspace(owner, async () => setIssueScope({ id: root.id, revision: (await latest(root.id)).revision, scope: 'personal' })))
     await history(root.id, 'user', owner)
     assert.equal(saved.workspaceId, workspace)
     assert.ok((await actInWorkspace(member, () => listIssueVersions(root.id))).length > 0)

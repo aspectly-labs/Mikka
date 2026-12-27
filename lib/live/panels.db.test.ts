@@ -308,7 +308,7 @@ test('panel notifications follow actual committed writes and persisted owner/wor
     })
 
     await t.test('disabling sync preserves the tenant; a committed document change rechecks members and never publishes in the personal workspace', async () => {
-      const { changeIssueScopeLocally } = await import('../issue-scope-store')
+      const { disableIssueSync } = await import('../issue-scope-store')
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
       const { exchangeDocument } = await import('../../app/actions/collaboration')
@@ -319,7 +319,7 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const seed = issueDocumentBytes({ type: 'doc', content: [] })
       await scope.run(async () => {
         await db.transaction(outer => withDatabaseTransaction(outer, async () => {
-          const result = await changeIssueScopeLocally('owner', { id, revision: before, scope: 'personal' }, { allowLinkedPersonal: true })
+          const result = await disableIssueSync({ id: 'owner' }, a, { id, revision: before })
           assert.ok('issue' in result && result.issue)
           assert.equal(result.issue.workspaceId, a)
           assert.equal(result.issue.scope, 'workspace')

@@ -8,7 +8,7 @@ const files = new Map([
   ['/lib/server-runtime/headers.ts', 'export async function headers(){return new Headers()} export async function cookies(){return {get(){return undefined},set(){}}}'],
   ['/lib/acting-user.ts', 'export async function currentUser(){return {id:"owner",name:"Owner",email:"owner@example.invalid"}};export async function requireUser(){return currentUser()};export function actAs(_id,fn){return fn()}'],
   ['/lib/issue-access.ts', 'export async function requireUser(){return {id:"owner",name:"Owner",email:"owner@example.invalid"}};export async function requireIssueAccess(id){return {issue:{id,userId:globalThis.scopeActionProbe.issueOwner},user:{id:"owner"}}};export {requireIssueAccess as requireIssueAccessWithoutBody};export async function issueForUser(){return null}'],
-  ['/lib/issue-scope-store.ts', 'export async function changeIssueScopeLocally(){globalThis.scopeActionProbe.writes++;return {error:"unexpected"}};export async function previewPersonalScope(){throw new Error("unexpected preview")}'],
+  ['/lib/issue-scope-store.ts', 'export async function disableIssueSync(){globalThis.scopeActionProbe.writes++;return {error:"unexpected"}}'],
   ['/lib/coordinator/wake.ts', 'export async function wakeCoordinator(){};export function coordinatorEnabled(){return false}'],
 ])
 registerHooks({

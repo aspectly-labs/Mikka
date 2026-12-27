@@ -17,18 +17,10 @@ const rows = (table, columns, condition) => {
   const p=globalThis.scopeStoreProbe
   if(table===schema.issues) {
     assert.ok(condition.params.includes(p.issue.id))
-    if (!columns?.issue) return [p.issue]
-    // issueForUser and issueVisibility stay real. Apply their bound-tenant
-    // predicate instead of granting every synthetic App read access.
-    assert.match(condition.sql, /"ownershipState"/)
-    assert.ok(condition.params.includes('bound'))
-    if (/\bfalse\b/.test(condition.sql)) return []
-    assert.ok(condition.params.includes(p.workspace.id))
-    return p.issue.ownershipState==='bound' && p.issue.workspaceId===p.workspace.id ? [{issue:p.issue}] : []
+    assert.match(condition.sql, /"workspaceId"/)
+    return condition.params.includes(p.issue.workspaceId) ? [p.issue] : []
   }
   if(table===schema.linearIssueLinks)return p.link?[{id:'link',remoteId:'remote'}]:[]
-  if(table===schema.linearIssuePublications)return p.publication?[{id:'publication'}]:[]
-  if(table===schema.linearSyncOutbox)return p.outgoing?[{id:'job',status:'failed'}]:[]
   throw Error('unexpected model table')
 }
 const tx={

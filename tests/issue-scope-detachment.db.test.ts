@@ -58,14 +58,14 @@ test('provider policy preserves task tenancy and independent membership gates on
   assert.match(migrated.stdout, /applied 20261029043637_personal_scope_detachment.sql/)
   }
   const pool = new Pool({ connectionString: connection, max: 5 })
-  const { changeIssueScopeLocally } = await import('../lib/issue-scope-store')
+  const { disableIssueSync } = await import('../lib/issue-scope-store')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
   const { actAs } = await import('../lib/acting-user')
   const issueScopeActions = await import('../app/actions/issues')
-  const { saveIssue, previewIssuePersonalScope } = issueScopeActions
+  const { saveIssue } = issueScopeActions
   const { collectIssueEffects } = await import('../lib/issue-effects')
   const setIssueScope = (input: Parameters<typeof issueScopeActions.setIssueScope>[0]) => collectIssueEffects([], () => issueScopeActions.setIssueScope(input))
-  const confirmIssuePersonalScope = (input: Parameters<typeof issueScopeActions.confirmIssuePersonalScope>[0]) => collectIssueEffects([], () => issueScopeActions.confirmIssuePersonalScope(input))
+
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { RouteRequest } = await import('../lib/server-runtime/server')
   // Run the request scope and its after queue the way the API dispatcher does,
@@ -155,7 +155,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   }
   const localFlip = async (id: string, revision = 1) => {
     const before=(await pool.query('select "workspaceId",scope,number from issues where id=$1',[id])).rows[0]
-    const result=await changeIssueScopeLocally(owner,{id,revision,scope:'personal'},{allowLinkedPersonal:true})
+    const result=await disableIssueSync({ id: owner }, workspace, {id,revision})
     if('issue' in result && result.issue) {
       assert.equal(result.issue.workspaceId,before.workspaceId,'provider settings cannot transfer a task')
       assert.equal(result.issue.scope,before.scope,'the compatibility scope label is unchanged')
@@ -197,35 +197,28 @@ test('provider policy preserves task tenancy and independent membership gates on
     assert.ok('issue' in await promoteExistingIssueForUser(owner,{requestId:randomUUID(),issueId:id,revision:1,teamId:team,expectedTeamId:team}))
     assert.deepEqual((await pool.query('select scope,"scopeSetBy" from issues where id=$1',[id])).rows[0],{scope:'personal',scopeSetBy:'user'})
   })
-  await scopeSubtest(t, 'owner preview rejects stale external state and confirmation retires linked tasks',async()=>{
-    const id=randomUUID();await seed(id,id,false)
-    const first=await inWorkspace(owner,()=>previewIssuePersonalScope(id))
-    assert.ok('preview' in first && first.preview);assert.equal(first.preview.externalCopyPossible,false)
-    assert.deepEqual(await inWorkspace(member,()=>previewIssuePersonalScope(id)),{error:'issueScopeOwnerOnly'})
-    await pool.query('insert into linear_issue_publications (id,"issueId","ownerId","teamSyncId","scopeVersion","linearIssueId") values ($1,$2,$3,$4,1,$5)',[randomUUID(),id,owner,sync,randomUUID()])
-    assert.deepEqual(await inWorkspace(owner,()=>confirmIssuePersonalScope({id,revision:first.preview.revision,confirmation:first.preview.confirmation})),{error:'issueStale'})
-    const next=await inWorkspace(owner,()=>previewIssuePersonalScope(id))
-    assert.ok('preview' in next && next.preview);assert.equal(next.preview.externalCopyPossible,true);assert.equal(next.preview.hasLinearLink,false)
-    assert.ok('issue' in await inWorkspace(owner,()=>confirmIssuePersonalScope({id,revision:next.preview.revision,confirmation:next.preview.confirmation})))
-    assert.deepEqual((await pool.query('select scope,"workspaceId","linearSyncPolicy" from issues where id=$1',[id])).rows[0],{scope:'workspace',workspaceId:workspace,linearSyncPolicy:'disabled'})
-    assert.equal((await pool.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1 and operation=\'archive\'',[id])).rows[0].n,0)
-    const linkedId=randomUUID();await seed(linkedId)
-    const linked=await inWorkspace(owner,()=>previewIssuePersonalScope(linkedId))
-    assert.ok('preview' in linked && linked.preview);assert.equal(linked.preview.hasLinearLink,true);assert.equal(linked.preview.externalCopyPossible,true)
-    assert.ok('issue' in await inWorkspace(owner,()=>confirmIssuePersonalScope({id:linkedId,revision:linked.preview.revision,confirmation:linked.preview.confirmation})))
-    const safe=randomUUID();await seed(safe,safe,false)
-    const safePreview=await inWorkspace(owner,()=>previewIssuePersonalScope(safe))
-    assert.ok('preview' in safePreview && safePreview.preview);assert.equal(safePreview.preview.externalCopyPossible,false)
-    const accepted=await inWorkspace(owner,()=>confirmIssuePersonalScope({id:safe,revision:safePreview.preview.revision,confirmation:safePreview.preview.confirmation}))
-    assert.ok('issue' in accepted && accepted.issue);assert.equal(accepted.issue.scope,'workspace');assert.equal(accepted.issue.workspaceId,workspace);assert.equal(accepted.issue.linearSyncPolicy,'disabled')
+  await scopeSubtest(t, 'the owner disables synchronization without moving the task or archiving a provider copy', async () => {
+    for (const kind of ['publication', 'linked', 'local']) {
+      const id = randomUUID()
+      await seed(id, id, kind === 'linked')
+      if (kind === 'publication') {
+        await pool.query('insert into linear_issue_publications (id,"issueId","ownerId","teamSyncId","scopeVersion","linearIssueId") values ($1,$2,$3,$4,1,$5)', [randomUUID(), id, owner, sync, randomUUID()])
+      }
+      const disable = () => setIssueScope({ id, revision: 1, scope: 'personal' })
+      assert.deepEqual(await inWorkspace(member, disable), { error: 'issueScopeOwnerOnly' })
+      assert.ok('issue' in await inWorkspace(owner, disable))
+      assert.deepEqual(await inWorkspace(owner, disable), { error: 'issueStale' })
+      assert.deepEqual((await pool.query('select scope,"workspaceId","linearSyncPolicy" from issues where id=$1', [id])).rows[0],
+        { scope: 'workspace', workspaceId: workspace, linearSyncPolicy: 'disabled' })
+      assert.equal((await pool.query("select count(*)::int n from linear_sync_outbox where \"issueId\"=$1 and operation='archive'", [id])).rows[0].n, 0)
+    }
   })
-  await scopeSubtest(t, 'restricted internal callers, owner checks and stale revisions leave no partial state', async () => {
+  await scopeSubtest(t, 'owner checks and stale revisions leave no partial state', async () => {
     assert.ok(await issueForUser(member,issue))
     assert.ok(await readRun(member,memberRun))
     assert.ok(await verifyRunToken(new Request('http://127.0.0.1/'),memberToken))
     assert.deepEqual(await inWorkspace(member,()=>setIssueScope({id:issue,revision:1,scope:'personal'})),{error:'issueScopeOwnerOnly'})
-    assert.deepEqual(await changeIssueScopeLocally(owner,{id:issue,revision:1,scope:'personal'},{allowLinkedPersonal:false}),{error:'issueScopeInLinear'})
-    assert.deepEqual(await changeIssueScopeLocally(member,{id:issue,revision:1,scope:'personal'},{allowLinkedPersonal:true}),{error:'issueScopeOwnerOnly'})
+    assert.deepEqual(await disableIssueSync({ id: member }, workspace, {id:issue,revision:1}),{error:'issueScopeOwnerOnly'})
     assert.deepEqual(await localFlip(issue,99),{error:'issueStale'})
     assert.equal((await pool.query('select count(*)::int n from linear_issue_detachments where "issueId"=$1',[issue])).rows[0].n,0)
   })
@@ -258,10 +251,9 @@ test('provider policy preserves task tenancy and independent membership gates on
           responsePromise=fetch(`${origin}/claim`,{method:'POST',headers:{'x-mikka-device-session': '1', 'x-mikka-client-version':'0.0.456',authorization:`Bearer ${deviceToken}`,[REPO_ORIGIN_HEADER]:'1'}})
           await waitFor(async()=>Boolean((await pool.query("select 1 from pg_stat_activity a where a.wait_event_type='Lock' and $1=any(pg_blocking_pids(a.pid))",[pid])).rowCount),'claim did not pause before token issuance')
           assert.equal((await pool.query('select status from agent_runs where id=$1',[run])).rows[0].status,'preparing')
-          const preview=await inWorkspace(owner,()=>previewIssuePersonalScope(id))
-          assert.ok('preview' in preview && preview.preview)
-          // A claimed run can advance the task to doing. Confirm the revision the owner actually previewed.
-          const changed=await inWorkspace(owner,()=>confirmIssuePersonalScope({id,revision:preview.preview.revision,confirmation:preview.preview.confirmation}))
+          // Claiming can advance the task to doing. Read the current revision as the owner.
+          const { revision } = (await pool.query('select revision from issues where id=$1', [id])).rows[0]
+          const changed = await inWorkspace(owner, () => setIssueScope({ id, revision, scope: 'personal' }))
           assert.ok('issue' in changed)
           await blocker.query('select pg_advisory_unlock($1)',[barrier]);held=false
           const response=await responsePromise
@@ -480,7 +472,7 @@ test('provider policy preserves task tenancy and independent membership gates on
       (select count(*)::int from factory_attempts a join factory_tasks t on t.id=a."taskId" where t."issueId"=$1) attempts,
       (select count(*)::int from factory_events e join factory_tasks t on t.id=e."taskId" where t."issueId"=$1) events,
       (select count(*)::int from agent_runs where "issueId"=$1) runs`,[id])).rows[0]
-    const retired = await changeIssueScopeLocally(owner, {id,revision:original.issue.revision,scope:'personal'}, {allowLinkedPersonal:false})
+    const retired = await disableIssueSync({ id: owner }, workspace, {id,revision:original.issue.revision})
     assert.ok('issue' in retired && retired.issue)
     assert.equal((await factoryStore.read(member,memberTask.id)).task.id,memberTask.id)
     assert.equal((await factoryStore.read(owner,ownerTask.id)).task.id,ownerTask.id)
@@ -540,7 +532,7 @@ test('provider policy preserves task tenancy and independent membership gates on
     const completed=await persistRunCompletion(owner,fixture.run,{stopReason:'submitted',report:passedReport},ownerDevice)
     assert.ok(completed?.review)
     const saved=(await pool.query('select revision from issues where id=$1',[fixture.id])).rows[0]
-    assert.ok('issue' in await changeIssueScopeLocally(member,{id:fixture.id,revision:saved.revision,scope:'personal'},{allowLinkedPersonal:true}))
+    assert.ok('issue' in await disableIssueSync({ id: member }, workspace, {id:fixture.id,revision:saved.revision}))
     const before=(await pool.query('select status,revision,content from issues where id=$1',[fixture.id])).rows[0]
     const replay=await persistRunCompletion(owner,fixture.run,{stopReason:'error'},ownerDevice)
     assert.ok(replay && !replay.publicationPending && !replay.review)
@@ -576,7 +568,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   }
   async function retirePublicationFixture(fixture: { id: string }, repromote: boolean) {
     const current = (await pool.query('select revision from issues where id=$1', [fixture.id])).rows[0]
-    const retired = await changeIssueScopeLocally(owner, { id: fixture.id, revision: current.revision, scope: 'personal' }, { allowLinkedPersonal: true })
+    const retired = await disableIssueSync({ id: owner }, workspace, { id: fixture.id, revision: current.revision})
     assert.ok('issue' in retired && retired.issue)
     await pool.query('update issues set title=\'Private later title\' where id=$1', [fixture.id])
     if (repromote) assert.ok('issue' in await promoteExistingIssueForUser(owner, { requestId: randomUUID(), issueId: fixture.id, revision: retired.issue.revision, teamId: team, expectedTeamId: team }))
@@ -706,7 +698,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   await scopeSubtest(t, 'completion and review commit before retirement; replay preserves republished status', async()=>{
     const fixture=await completionFixture(member,owner)
     const locker=await pool.connect()
-    let finishing:ReturnType<typeof persistRunCompletion>|undefined,privatizing:ReturnType<typeof changeIssueScopeLocally>|undefined
+    let finishing:ReturnType<typeof persistRunCompletion>|undefined,privatizing:ReturnType<typeof disableIssueSync>|undefined
     try {
       await locker.query('begin');await locker.query('select id from agent_runs where id=$1 for update',[fixture.run])
       const lockerPid=(await locker.query('select pg_backend_pid() pid')).rows[0].pid
@@ -717,7 +709,7 @@ test('provider policy preserves task tenancy and independent membership gates on
         if(waiting.rows[0]) {completionPid=waiting.rows[0].pid;break}
         if(n===199) assert.fail('completion did not acquire the task before waiting for the run')
       }
-      privatizing=changeIssueScopeLocally(member,{id:fixture.id,revision:1,scope:'personal'},{allowLinkedPersonal:true})
+      privatizing=disableIssueSync({ id: member }, workspace, {id:fixture.id,revision:1})
       for(let n=0;n<200;n++) {
         const waiting=await pool.query('select exists(select 1 from pg_stat_activity where $1=any(pg_blocking_pids(pid))) waiting',[completionPid])
         if(waiting.rows[0].waiting) break
@@ -728,11 +720,8 @@ test('provider policy preserves task tenancy and independent membership gates on
       // Completing the run commits review as a task revision. A concurrent edit that observed revision 1
       // must be rejected before the owner can retire synchronization on the fresh revision.
       assert.deepEqual(await privatizing, { error: 'issueStale' })
-      const observed = await inWorkspace(member, () => previewIssuePersonalScope(fixture.id))
-      assert.ok('preview' in observed && observed.preview)
-      const retired = await inWorkspace(member, () => confirmIssuePersonalScope({
-        id: fixture.id, revision: observed.preview.revision, confirmation: observed.preview.confirmation,
-      }))
+      const { revision } = (await pool.query('select revision from issues where id=$1', [fixture.id])).rows[0]
+      const retired = await inWorkspace(member, () => setIssueScope({ id: fixture.id, revision, scope: 'personal' }))
       assert.ok('issue' in retired && retired.issue)
       assert.equal((await pool.query('select status from agent_runs where id=$1',[fixture.run])).rows[0].status,'succeeded')
       assert.deepEqual((await pool.query('select status,scope from issues where id=$1',[fixture.id])).rows[0],{status:'review',scope:'workspace'})
@@ -910,9 +899,7 @@ test('provider policy preserves task tenancy and independent membership gates on
           response = action(() => inWorkspace(member, invoke)).then(value => ({value}), error => ({error}))
           await waitFor(async () => Boolean((await pool.query("select 1 from pg_stat_activity a where datname=current_database() and wait_event_type='Lock' and $1=any(pg_blocking_pids(a.pid))",[pid])).rowCount), `${caller} did not reach the held task lock`)
           await withDatabaseTransaction(tx, () => inWorkspace(owner, async () => {
-            const preview = await issueActions.previewIssuePersonalScope(target)
-            assert.ok('preview' in preview && preview.preview)
-            const retired = await collectIssueEffects([], () => issueActions.confirmIssuePersonalScope({id:target,revision:1,confirmation:preview.preview.confirmation}))
+            const retired = await setIssueScope({ id: target, revision: 1, scope: 'personal' })
             assert.ok('issue' in retired && retired.issue)
             await collaboration.exchangeDocument({id:target,update:privateState})
             const saved = await issueActions.saveIssue({id:target,revision:2,title:privateText,content:JSON.parse(doc),status:'todo',priority:'normal'})
