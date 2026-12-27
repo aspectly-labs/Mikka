@@ -5,13 +5,13 @@ import { z } from 'zod'
 import { TerminalError } from '@mikka/protocol/coding-terminal'
 import { getApiSession, apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
+import { writeTransaction } from '@/lib/operations/write-transaction'
 import { ReviewAuthorityError, credentialOf, lockCredential, type TaskReviewAuthority, type ReviewAuthorityExpectation } from '@/lib/coding-workspace/review-authority'
 import { beginReviewSession, readReviewSession, closeReviewSession, revokeReviewSession, listReviewSessions } from '@/lib/coding-workspace/review-sessions'
 import { prepareTerminal, existingTerminal, terminalRequest } from '@/lib/coding-workspace/terminal/runtime'
 import { terminalGrant } from '@/lib/coding-workspace/terminal/wire'
 import { HEADERS, origin, body, failure, relayTerminal } from '@/lib/coding-workspace/terminal/http'
 import { hostedSnapshot } from './sponsored-task'
-import { rollbackAfterError } from './machine-types'
 
 /** #2940: an owner's terminal on the thread's own machine. Unlike a task-review
  * terminal it runs beside the executor — the ticket carries control:'thread',
@@ -69,22 +69,15 @@ async function loadScope(client: PoolClient, session: ApiSession, workspaceId: s
 }
 
 async function resolve<T>(pool: Pool, request: Request, runId: string, expected: ReviewAuthorityExpectation,
-  work?: (scope: ThreadTerminalScope, client: PoolClient) => Promise<T>): Promise<T | ThreadTerminalScope> {
+  work: (scope: ThreadTerminalScope, client: PoolClient) => Promise<T>): Promise<T> {
   if (!z.uuid().safeParse(runId).success) throw new ReviewAuthorityError('review_not_found')
   const { session, workspaceId } = await authenticated(request)
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  return writeTransaction(pool, async client => {
     await client.query("SET LOCAL lock_timeout='5s'; SET LOCAL statement_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='20s'")
     const scope = await loadScope(client, session, workspaceId, runId)
     if (expected.bindingId && expected.bindingId !== scope.bindingId) throw new ReviewAuthorityError('review_binding_changed')
-    const value = work ? await work(scope, client) : scope
-    await client.query('COMMIT')
-    return value
-  } catch (error) {
-    await rollbackAfterError(client)
-    throw error
-  } finally { client.release() }
+    return work(scope, client)
+  })
 }
 
 type Dependencies = {
@@ -96,15 +89,10 @@ type Dependencies = {
   request: typeof terminalRequest; grant: typeof terminalGrant
 }
 
-export function threadTerminalHandlers(deps: Dependencies): {
-  stream: (request: Request, runId: string) => Promise<Response>
-  list: (request: Request, runId: string) => Promise<Response>
-  input: (request: Request, runId: string) => Promise<Response>
-  resize: (request: Request, runId: string) => Promise<Response>
-  close: (request: Request, runId: string) => Promise<Response>
-} {
+export function threadTerminalHandlers(deps: Dependencies) {
   const expectOf = (scope: ThreadTerminalScope): ReviewAuthorityExpectation => ({ runId: scope.runId, bindingId: scope.bindingId })
   const nameOf = (request: Request) => new URL(request.url).searchParams.get('name') ?? ''
+  const route = (fn: () => Promise<Response>) => fn().catch(failure)
 
   const stream = async (request: Request, runId: string) => {
     let opened: { scope: ThreadTerminalScope; lease: { id: string; expiresAt: string } } | undefined
@@ -135,35 +123,33 @@ export function threadTerminalHandlers(deps: Dependencies): {
     }
   }
 
-  const list = async (request: Request, runId: string) => {
-    try {
+  const control = (request: Request, runId: string, operation: 'input' | 'resize') => route(async () => {
+    origin(request)
+    const { value, requestId } = await body(request, operation)
+    const scope = await deps.authority(request, runId)
+    const name = nameOf(request)
+    const prepared = await deps.existing(scope, request.signal)
+    const payload = JSON.stringify(value)
+    const admitted = await deps.authorized(request, runId, async (current, client) => {
+      const lease = await deps.read(current, { kind: 'terminal', name }, client)
+      if (!lease) throw new TerminalError('terminal_ended')
+      return { scope: current, lease, ticket: deps.grant(prepared, current, lease, operation, payload) }
+    }, expectOf(scope))
+    const response = await deps.request(prepared, operation, admitted.ticket, payload, request.signal)
+    await response.body?.cancel()
+    return new Response(null, { status: 204, headers: { ...HEADERS, ...(requestId ? { 'X-Terminal-Request-Id': requestId } : {}) } })
+  })
+
+  return {
+    stream,
+    list: (request: Request, runId: string) => route(async () => {
       origin(request)
       const scope = await deps.authority(request, runId)
       return Response.json({ terminals: await deps.list(scope) }, { headers: HEADERS })
-    } catch (error) { return failure(error) }
-  }
-
-  const control = async (request: Request, runId: string, operation: 'input' | 'resize') => {
-    try {
-      origin(request)
-      const { value, requestId } = await body(request, operation)
-      const scope = await deps.authority(request, runId)
-      const name = nameOf(request)
-      const prepared = await deps.existing(scope, request.signal)
-      const payload = JSON.stringify(value)
-      const admitted = await deps.authorized(request, runId, async (current, client) => {
-        const lease = await deps.read(current, { kind: 'terminal', name }, client)
-        if (!lease) throw new TerminalError('terminal_ended')
-        return { scope: current, lease, ticket: deps.grant(prepared, current, lease, operation, payload) }
-      }, expectOf(scope))
-      const response = await deps.request(prepared, operation, admitted.ticket, payload, request.signal)
-      await response.body?.cancel()
-      return new Response(null, { status: 204, headers: { ...HEADERS, ...(requestId ? { 'X-Terminal-Request-Id': requestId } : {}) } })
-    } catch (error) { return failure(error) }
-  }
-
-  const close = async (request: Request, runId: string) => {
-    try {
+    }),
+    input: (request: Request, runId: string) => control(request, runId, 'input'),
+    resize: (request: Request, runId: string) => control(request, runId, 'resize'),
+    close: (request: Request, runId: string) => route(async () => {
       origin(request)
       const name = nameOf(request)
       const current = await deps.authorized(request, runId, async (scope, client) => ({ scope,
@@ -173,17 +159,14 @@ export function threadTerminalHandlers(deps: Dependencies): {
         if (result.pending) throw new TerminalError('terminal_unavailable', { detail: 'runtime' })
       }
       return new Response(null, { status: 204, headers: HEADERS })
-    } catch (error) { return failure(error) }
+    }),
   }
-
-  return { stream, list, input: (request, runId) => control(request, runId, 'input'),
-    resize: (request, runId) => control(request, runId, 'resize'), close }
 }
 
 export function threadTerminalRuntime(pool: Pool): Dependencies {
   return {
-    authority: (request, runId) => resolve(pool, request, runId, {}) as Promise<ThreadTerminalScope>,
-    authorized: (request, runId, work, expected = {}) => resolve(pool, request, runId, expected, work) as Promise<Awaited<ReturnType<typeof work>>>,
+    authority: (request, runId) => resolve(pool, request, runId, {}, async scope => scope),
+    authorized: (request, runId, work, expected = {}) => resolve(pool, request, runId, expected, work),
     begin: beginReviewSession, read: readReviewSession, close: closeReviewSession, revoke: revokeReviewSession,
     list: listReviewSessions, prepare: prepareTerminal, existing: existingTerminal, request: terminalRequest, grant: terminalGrant,
   }
