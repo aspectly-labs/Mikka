@@ -112,7 +112,7 @@ export function prepareMachineGitHub(github: RunGitHub, host: {
 }
 
 /** Non-secret native Git configuration; credentials stay in the ordinary HOME file. */
-export const MACHINE_GITHUB_ENV = {
+const MACHINE_GITHUB_ENV = {
       GH_HOST: 'github.com', GH_TOKEN: '', GITHUB_TOKEN: '', GIT_TERMINAL_PROMPT: '0',
       // These normal git overrides contain no token and use the normal gh
       // login file. The real provider credential is read locally by gh.

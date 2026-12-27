@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { prepareMikkaMcpBridge } from '../src/agents/mikka-mcp-bridge'
 import { prepareRunContextFiles, runMcpBackendContext } from '../src/agents/run-context'
-import { runMcp } from '../src/agents/run-apps'
+import { runMcpOptions } from '../src/agents/run-apps'
 
 const sdkRequire = createRequire(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'))
 const { Client } = sdkRequire('@modelcontextprotocol/sdk/client/index.js')
@@ -115,7 +115,7 @@ async function tracedBridge(parent?: string) {
   const address = server.address()
   if (!address || typeof address === 'string') throw Error('fixture listener')
   const options = { harness: 'claude_code' as const, worktree: f.root, runDir: join(f.root, 'run'), privateDir: f.root,
-    mcp: runMcp({ url: `http://127.0.0.1:${address.port}/api/mcp`, token: 'mkw_' + 'A'.repeat(43),
+    ...runMcpOptions({ url: `http://127.0.0.1:${address.port}/api/mcp`, token: 'mkw_' + 'A'.repeat(43),
       decisionCatalogue: JSON.parse(catalogue) }, parent ? { traceparent: parent } : undefined) }
   const files = prepareRunContextFiles(options)
   const context = runMcpBackendContext(options, files, { PATH: process.env.PATH, MIKKA_DECISION_MCP_TRACEPARENT: secondParent })

@@ -36,7 +36,7 @@ mock.module(new URL('../tokens/principal.ts', import.meta.url).href, { namedExpo
 mock.module(new URL('../../workflows/coordinator/agent-kit-steps.ts', import.meta.url).href, { namedExports: {
   async beginAgentExecution(...args: unknown[]) {
     reservations.push(args)
-    return preparationEnabled ? { ...execution, snapshot: { runtime: args[5] ?? latestRuntime } } : null
+    return preparationEnabled ? { ...execution, snapshot: { runtime: args[3] ?? latestRuntime } } : null
   },
   async botRuntime() { return latestRuntime },
 } })
@@ -222,7 +222,7 @@ test('planning restricts both discovery and tool execution from the stored turn 
 test('the first action allocates its existing business execution and binds the current running key', async () => {
   const action = { sessionId: binding.sessionId, turnId: binding.turnId }
   assert.equal(await beginProductAction(scope, action), binding.executionId)
-  assert.deepEqual(reservations, [[scope.ownerId, scope.botId, `${binding.sessionId}:${binding.turnId}`, 0, { harness: 'ai_sdk' }, undefined]])
+  assert.deepEqual(reservations, [[scope.ownerId, scope.botId, `${binding.sessionId}:${binding.turnId}:0`, undefined]])
   assert.equal(reads.length, 0)
   assert.equal(allocationQueries.length, 2)
   assert.equal(await beginProductAction(scope, action), binding.executionId)
@@ -238,7 +238,7 @@ test('a mid-turn model change leaves the Eve action allocation and metered Web S
     latestRuntime = { harness: 'ai_sdk', model: 'switched-managed-model' }
     const action = (await evaluate(context)).list_issues.binding
     await beginProductAction(scope, action, action.runtime)
-    assert.equal((reservations[0] as unknown[])[5], byokRuntime)
+    assert.equal((reservations[0] as unknown[])[3], byokRuntime)
     assert.equal(action.runtime.model, 'frozen-model')
   })
   const saved = { ...execution, snapshot: { ...execution.snapshot, runtime: latestRuntime } }

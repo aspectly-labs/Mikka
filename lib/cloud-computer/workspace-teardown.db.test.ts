@@ -109,7 +109,7 @@ test('workspace and account deletion kill their machines\' sandboxes and retry a
   await t.test('account deletion kills the machines left in its solo workspaces, never a shared workspace\'s, and retries a failed kill', async () => {
     kills.length = 0
     const subject = await seedUser(database, 'teardown-subject'), former = await seedUser(database, 'teardown-former'), peer = await seedUser(database, 'teardown-peer')
-    // A member removed earlier left their Bot computer and thread machine behind (removeMember keeps them).
+    // The former member’s Bot computer and thread machine still belong to this workspace.
     const solo = await seedWorkspace(database, subject, [{ userId: subject, role: 'admin' }])
     const shared = await seedWorkspace(database, peer, [{ userId: peer, role: 'admin' }, { userId: subject, role: 'member' }])
     const left = await seedMachines(former, solo.id), peers = await seedMachines(peer, shared.id)

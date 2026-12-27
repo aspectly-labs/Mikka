@@ -46,13 +46,6 @@ export function codexPlanQuestion(params: unknown, threadId: string, turnId: str
 type SandboxMode = "read-only" | "workspace-write" | "danger-full-access"
 type AskForApproval = "untrusted" | "on-request" | "never"
 
-/** Experimental official app-server host-managed auth. Private runner RPC only. */
-export interface ChatGPTAuthTokens {
-  accessToken: string
-  chatgptAccountId: string
-  chatgptPlanType?: string
-}
-
 export type UserInput = {
   type: "text"
   text: string

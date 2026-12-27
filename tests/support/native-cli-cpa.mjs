@@ -45,26 +45,25 @@ export async function runNativeCliThroughGateway({ provider, directory, service,
     const cwd = join(directory, 'native-cli-' + provider)
     await mkdir(cwd)
     await exec('git', ['init', '-q', cwd])
-    const [{ createLocalSubscriptionRunner }, { ToolApprovalGate }, { NoSandbox }, { createLogger }, { buildChildEnv }] = await Promise.all([
-      import('@mikka/daemon/subscription-local-runner'),
+    const [{ createLocalAdapters }, { ToolApprovalGate }, { NoSandbox }, { createLogger }, { buildChildEnv }] = await Promise.all([
+      import('@mikka/daemon/local-adapters'),
       import('@mikka/daemon/tool-approval'),
       import('@mikka/daemon/sandbox'),
       import('@mikka/daemon/log'),
       import('@mikka/daemon/env'),
     ])
     const stateDir = join(cwd, 'daemon')
-    const runner = createLocalSubscriptionRunner({ stateDir,
-      claude: { stateDir, sandbox: new NoSandbox(), ...(provider === 'claude' ? { binary: path } : {}) },
-      codex: { stateDir, sandbox: new NoSandbox(), ...(provider === 'codex' ? { binary: path } : {}) },
-    })
     const harness = provider === 'claude' ? 'claude_code' : 'codex'
+    const { startSubscription } = createLocalAdapters({
+      stateDir, store: { root: join(cwd, 'harness') }, sandbox: new NoSandbox(), binaries: { [harness]: path },
+    })
     const protocol = provider === 'claude' ? 'anthropic' : 'openai'
     const assignment = {
       runId, deviceId, harness, model, subscriptionContext: metadata,
       subscriptionBinding: { bindingId, ownerId: 'alice', workspaceId, consumerId, route: metadata.route },
       modelCredential: { kind: 'provider', protocol, baseUrl: origin + '/api/model-gateway/' + (provider === 'claude' ? 'anthropic' : 'openai/v1'), key: token },
     }
-    const session = await runner.start(assignment, {
+    const session = await startSubscription(assignment, {
       cwd, runId, model, prompt: 'Reply with a short marker.', log: createLogger({ level: 'silent' }),
       env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: cwd } }),
       toolApproval: new ToolApprovalGate(runId, { isLive: async () => (await verifyGatewayToken(pool, token))?.runId === runId }),

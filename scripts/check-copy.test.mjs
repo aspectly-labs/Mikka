@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import test from 'node:test'
-import { applyBaseline, findCopyProblems, labelShapeProblems } from './check-copy.mjs'
+import { fileURLToPath } from 'node:url'
+import { applyBaseline, buildShrunkCopyBaseline, findCopyProblems, labelShapeProblems } from './check-copy.mjs'
 
 const rules = (key, value) => labelShapeProblems(key, value).map(problem => problem.rule)
 
@@ -35,12 +39,61 @@ test('the C-11 ratchet fails only new hits and reports fixed baseline lines', ()
   const { fresh, stale } = applyBaseline(hits, ['a C-11-paren', 'c C-11-paren'])
   assert.deepEqual(fresh.map(hit => hit.id), ['b C-11-period'])
   assert.deepEqual(stale, ['c C-11-paren'])
+  assert.deepEqual(buildShrunkCopyBaseline(hits, ['c C-11-paren', 'a C-11-paren']), ['a C-11-paren'])
 })
 
 test('the C-11 baseline is sorted, unique and only names C-11 rules', () => {
   const { c11 } = JSON.parse(readFileSync(new URL('./check-copy-baseline.json', import.meta.url), 'utf8'))
   assert.deepEqual(c11, [...new Set(c11)].sort())
   for (const id of c11) assert.match(id, /^messages\/(zh-CN|en)\.json \S+ C-11-(period|paren)$/)
+})
+
+test('check-copy CLI passes default mode on stale C-11 reductions, catches stale under --strict-ratchet, and tightens via --write-baseline', t => {
+  const root = mkdtempSync(join(tmpdir(), 'mikka-check-copy-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const repoRoot = fileURLToPath(new URL('..', import.meta.url))
+  const scriptPath = fileURLToPath(new URL('./check-copy.mjs', import.meta.url))
+  mkdirSync(join(root, 'messages'), { recursive: true })
+  mkdirSync(join(root, 'scripts'), { recursive: true })
+  copyFileSync(join(repoRoot, 'messages/zh-CN.json'), join(root, 'messages/zh-CN.json'))
+  copyFileSync(join(repoRoot, 'messages/en.json'), join(root, 'messages/en.json'))
+  copyFileSync(join(repoRoot, 'scripts/check-copy-baseline.json'), join(root, 'scripts/check-copy-baseline.json'))
+
+  execFileSync('git', ['init', '-q'], { cwd: root })
+  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: root })
+  execFileSync('git', ['config', 'user.name', 'Copy Fixture'], { cwd: root })
+  execFileSync('git', ['add', '-A'], { cwd: root })
+  execFileSync('git', ['commit', '-q', '-m', 'base'], { cwd: root })
+  execFileSync('git', ['branch', '-M', 'main'], { cwd: root })
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/main', 'main'], { cwd: root })
+
+  const run = (args = []) => spawnSync(process.execPath, [scriptPath, ...args], { cwd: root, encoding: 'utf8' })
+
+  // Fix one baselined C-11 label in en.json without touching check-copy-baseline.json.
+  const en = JSON.parse(readFileSync(join(root, 'messages/en.json'), 'utf8'))
+  en.Artifact.frameTitle = 'Artifact preview'
+  writeFileSync(join(root, 'messages/en.json'), `${JSON.stringify(en, null, 2)}\n`, 'utf8')
+
+  const defaultPass = run()
+  assert.equal(defaultPass.status, 0, defaultPass.stderr)
+  assert.match(defaultPass.stdout, /1 ratchetable via --write-baseline/)
+
+  const strictFail = run(['--strict-ratchet'])
+  assert.equal(strictFail.status, 1)
+  assert.match(strictFail.stderr, /stale C-11 baseline entry is fixed/)
+
+  // --write-baseline shrinks the baseline cleanly and passes --strict-ratchet --base origin/main.
+  const wrote = run(['--write-baseline'])
+  assert.equal(wrote.status, 0, wrote.stderr)
+  const strictPass = run(['--strict-ratchet', '--base', 'origin/main'])
+  assert.equal(strictPass.status, 0, strictPass.stderr)
+
+  // Adding a new C-11 violation still fails immediately in default mode and --write-baseline refuses.
+  en.Artifact.frameTitle = 'Artifact preview (extra note)'
+  writeFileSync(join(root, 'messages/en.json'), `${JSON.stringify(en, null, 2)}\n`, 'utf8')
+  const regressed = run()
+  assert.equal(regressed.status, 1)
+  assert.equal(run(['--write-baseline']).status, 1)
 })
 
 test('findCopyProblems catches Artifact leaks, half-EN review/crew, colloquialisms, API leaks, vague buttons/errors, and typography drift', () => {

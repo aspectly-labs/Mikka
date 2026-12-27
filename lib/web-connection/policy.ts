@@ -12,13 +12,12 @@ const path = /^(?:\/[A-Za-z0-9._~-]{1,100}){0,5}$/
  * user information. Web connections always require HTTPS, including loopback. */
 export function canonicalWebServer(value: unknown): string | null {
   if (typeof value !== 'string' || !value || value.length > 2048 || /[\s\\%]/.test(value)) return null
-  try {
-    const url = new URL(value)
-    const rawPath = value.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '').replace(/\/+$/, '')
-    if (url.protocol !== 'https:' || !host.test(url.hostname) || url.username || url.password || url.search || url.hash
-      || !path.test(rawPath) || rawPath.split('/').some(part => part === '.' || part === '..')) return null
-    return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
-  } catch { return null }
+  const url = URL.parse(value)
+  if (!url) return null
+  const rawPath = value.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]+/i, '').replace(/\/+$/, '')
+  if (url.protocol !== 'https:' || !host.test(url.hostname) || url.username || url.password || url.search || url.hash
+    || !path.test(rawPath) || rawPath.split('/').some(part => part === '.' || part === '..')) return null
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`
 }
 
 export function webConnectionURL(env: WebConnectionEnvironment = runtimeEnv()): string | null {
