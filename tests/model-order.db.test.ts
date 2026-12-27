@@ -300,6 +300,8 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const scope = await person('order-default')
     const claude = await subscribe(scope, 'claude', ['acct-sonnet-a', 'acct-opus-a'])
     await subscribe(scope, 'codex', ['acct-codex-top', 'acct-codex-next'])
+    // A later binding for the second Claude model interleaves the two accounts.
+    await pool.query(`UPDATE byos_bindings SET "createdAt"=now() + interval '1 second' WHERE "connectionId"=$1 AND "modelId"=$2`, [claude, 'acct-opus-a'])
     const view = await order.orderView(pool, scope)
     assert.equal(view.customized, false)
     // Decision 2026-11-15-1630: no lighter models are added for automatic routing.
