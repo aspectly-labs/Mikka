@@ -9,7 +9,7 @@ import { SERVICE_NAME, type TraceEnvironment } from './config'
 import { sanitizeAttributes, sanitizeSpanName } from './sanitize'
 
 /** After a failed export, spans and logs are dropped for this long instead of retried. */
-export const EXPORT_PAUSE_MS = 60_000
+const EXPORT_PAUSE_MS = 60_000
 
 /** Sanitizes items before export and pauses exporting after collector failures. */
 export class PausedExporter<T> {

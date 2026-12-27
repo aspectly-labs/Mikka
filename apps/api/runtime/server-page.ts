@@ -1,6 +1,7 @@
 import { isCloudEdition } from '../../../lib/edition'
 import { serverPageKind } from '../../../lib/server-pages'
-import { applySecurityHeaders, isPagePath, pageResponse, prefersServerHtml } from './http-policy.mjs'
+import { applySecurityHeaders, isPagePath } from '@mikka/protocol/http-policy'
+import { pageResponse, prefersServerHtml } from './http-policy.mjs'
 import { runtimeEnv, type EnvMap } from '../../../lib/env/server'
 
 type Environment = EnvMap
