@@ -402,7 +402,7 @@ describe('daemon-owned clone cache', () => {
     writeFileSync(join(first.worktree!, 'draft.txt'), 'uncommitted')
     const continuation = { ...work, continuesRunId: first.runId, resumeSessionId: first.sessionId!, followUp: 'Continue' }
     const next = await finish(server.queueRun(deviceId, continuation))
-    expect(next).toMatchObject({ state: 'succeeded', sessionId: first.sessionId, worktree: first.worktree })
+    expect(next).toMatchObject({ issueId: null, threadId, state: 'succeeded', sessionId: first.sessionId, worktree: first.worktree })
     expect(readFileSync(join(next.worktree!, 'draft.txt'), 'utf8')).toBe('uncommitted')
     const other = crypto.randomUUID()
     const refused = await finish(server.queueRun(deviceId, { ...continuation, threadId: other }))
@@ -410,7 +410,6 @@ describe('daemon-owned clone cache', () => {
     const isolated = await finish(server.queueRun(deviceId, { ...work, threadId: other }))
     expect(git(isolated.worktree!, 'rev-parse', '--git-common-dir')).not.toBe(git(first.worktree!, 'rev-parse', '--git-common-dir'))
     expect(existsSync(join(isolated.worktree!, 'draft.txt'))).toBe(false)
-    expect(server.issueStatus.size).toBe(0)
-    expect(server.issueOwner.size).toBe(0)
+    expect(isolated).toMatchObject({ issueId: null, threadId: other })
   }, 45000)
 })
