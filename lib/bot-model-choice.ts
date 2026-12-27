@@ -25,7 +25,7 @@ export interface BotSubscriptionChoice {
 }
 export async function hostedModels(pool: Pick<Pool, 'query'>, ownerId: string, catalogue?: Promise<CatalogModel[]>) {
   if (!await hostedModelEnabled(pool, ownerId)) return []
-  return (await import('./credits-models')).creditsModels(ownerId, await catalogue)
+  return (await import('./credits-models')).creditsModels(await catalogue)
 }
 
 type FallbackReason = 'preference' | 'points' | 'quota'
@@ -139,12 +139,5 @@ export async function resolveBotModelChoice(
   // No silent default (decision 2026-11-15-1900): the person's own 优先使用的模型 may still name one; else they choose.
   const next = await alternative('preference')
   if (next) return next
-  // A self-hosted server offers exactly the one model its administrator
-  // configured: there is nothing to choose, so a chat with no choice uses it.
-  // Mikka Cloud keeps no silent default (decision 2026-11-15-1900).
-  if (!isCloudEdition()) {
-    const models = await offered()
-    if (models.length === 1) return { kind: 'hosted', model: models[0], ...state }
-  }
   return { kind: 'none', ...state }
 }

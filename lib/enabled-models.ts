@@ -18,11 +18,11 @@ export interface EnabledModelsSource {
   refreshedAt: string | null; refreshError: 'invalid' | 'unavailable' | null
 }
 type SourceRow = { id: string; kind: ModelSourceKind; ids: string[]; settings: ModelSettings | null; refreshedAt: string | null; refreshError: EnabledModelsSource['refreshError'] }
-async function settingsCatalogue(ownerId: string) {
+async function settingsCatalogue() {
   const { modelCatalog } = await import('./model-catalog-server')
   const { creditsModels } = await import('./credits-models')
   const models = await modelCatalog()
-  const hosted = await creditsModels(ownerId, models)
+  const hosted = await creditsModels(models)
   return { hostedIds: hosted.map(model => model.id), known: new Set(models.map(model => model.id)) }
 }
 const project = (row: SourceRow, known: ReadonlySet<string>): EnabledModelsSource => {
@@ -52,7 +52,7 @@ async function sources(query: Pick<Pool | PoolClient, 'query'>, scope: Scope, ho
     refreshedAt: null, refreshError: null }]
 }
 export async function readEnabledModels(query: Pick<Pool | PoolClient, 'query'>, scope: Scope) {
-  const { hostedIds, known } = await settingsCatalogue(scope.ownerId)
+  const { hostedIds, known } = await settingsCatalogue()
   const rows = await sources(query, scope, hostedIds)
   return { sources: rows.map(row => project(row, known)) }
 }
@@ -69,7 +69,7 @@ const changeInput = z.discriminatedUnion('kind', [
 export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: string, input: ModelSettingsChange) {
   const change = changeInput.parse(input)
   if (sourceId !== 'hosted') z.uuid().parse(sourceId)
-  const { hostedIds, known } = await settingsCatalogue(scope.ownerId)
+  const { hostedIds, known } = await settingsCatalogue()
   const client = await pool.connect()
   try {
     await client.query('BEGIN')

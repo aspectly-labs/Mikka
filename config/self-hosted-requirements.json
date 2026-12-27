@@ -3162,10 +3162,28 @@
     "test": "lib/cloud-computer/machine-billing.test.ts",
     "suite": "test:cloud-limits"
   },
+  "lib/operations/write-planning-model.ts": {
+    "mode": "operator-configured",
+    "environment": [
+      "MIKKA_WRITE_PLANNING_MODEL"
+    ],
+    "behavior": "Only the dedicated planner alias and the exact operator allocation on a managed run can plan writes.",
+    "test": "lib/operations/write-planning-model.test.ts",
+    "suite": "test:approved-writes"
+  },
+  "lib/search/managed-byok.ts": {
+    "mode": "operator-configured",
+    "environment": [
+      "MIKKA_NATIVE_RESPONSES_MODEL"
+    ],
+    "behavior": "Opted-in search needs a priced native search offer for the deployed Responses model.",
+    "test": "lib/search/managed-byok.test.ts",
+    "suite": "test:coordinator-native-scope"
+  },
   "lib/credits-models.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Lists the models Mikka credits can run: on a self-hosted server only its own configured model, never the hosted catalogue; a chat with nothing chosen uses that one model.",
+    "behavior": "Self-hosted installations accept only their operator alias when the Gateway quotes it. Empty catalogues offer no models.",
     "test": "lib/enabled-models-hosted.test.ts",
     "suite": "test:execution-rules"
   },
@@ -3184,16 +3202,19 @@
     "suite": "test:workspace-admin-db"
   },
   "lib/model-catalog-server.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads the public model catalogue when reachable and otherwise uses the shipped snapshot; works offline.",
+    "mode": "operator-configured",
+    "environment": [
+      "MIKKA_LITELLM_URL",
+      "MIKKA_LITELLM_MASTER_KEY"
+    ],
+    "behavior": "Reads offers and pricing from the operator Gateway. Concurrent readers share a request. A failed read yields no offers.",
     "test": "lib/model-catalog-server.test.ts",
     "suite": "test:agent-kit-model"
   },
   "lib/model-catalog.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Pure catalogue ids, vendors and harness choice with a shipped snapshot; no service or environment input.",
+    "behavior": "Parses the Gateway response and matches provider IDs exactly for prices and capabilities.",
     "test": "lib/model-catalog.test.ts",
     "suite": "test:issues"
   },
@@ -3666,11 +3687,14 @@
     "suite": "test:subscription-usability"
   },
   "lib/model-gateway/provider-config.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Provides trusted preset endpoint metadata for LiteLLM request routing and read-only credential/model discovery; it does not make model requests or hold provider keys.",
-    "test": "lib/model-api-key-providers.test.ts",
-    "suite": "test:execution-rules"
+    "mode": "operator-configured",
+    "environment": [
+      "MIKKA_NATIVE_RESPONSES_MODEL",
+      "MIKKA_NATIVE_MESSAGES_MODEL"
+    ],
+    "behavior": "Selects the deployed native search protocols. An unset allocation disables that protocol for managed models.",
+    "test": "lib/model-gateway/litellm-client.test.ts",
+    "suite": "test:agent-kit-model"
   },
   "app/api/integrations/github/repositories/pulls/detail/route.ts": {
     "mode": "built-in",

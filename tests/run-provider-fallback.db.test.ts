@@ -593,9 +593,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(await children(runId), [])
   })
 
-  await t.test('a new Pro route on fallback retains only the settings admitted for that exact model', async () => {
-    const { setChatModelSettings } = await import('../lib/bot-model-menu')
-    const { resolveModelCapabilities } = await import('../lib/model-capabilities')
+  await t.test('a retired Pro choice cannot authorize a provider switch', async () => {
     const p = await person('provider-pro')
     const model = 'gpt-6.2-astra'
     const key = await addKey(p.id, 'openai', [model])
@@ -605,20 +603,13 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       entry('codex', model, key.id),
     ])
     await keys.setBotApiKeyChoice(pool, scope(p), p.botId, key.id, model)
-    const modes = { pro: true, fast: false, ultrafast: false, daybreak: false as const }
-    await setChatModelSettings(pool, scope(p), p.botId, { modes }, resolveModelCapabilities({ modelId: model, pro: true }))
+    await pool.query('UPDATE bot_model_choices SET pro=true WHERE "botKey"=$1', [p.botId])
     const runId = await running(p, 'codex')
     const before = (await row(runId)).agentDefinition.modelDispatch
     assert.equal(before.entry.source.kind, 'subscription')
     assert.equal(before.pro, undefined)
     await end(p, runId, balance)
-    const [continuation] = await children(runId)
-    const after = continuation.agentDefinition.modelDispatch
-    assert.equal(after.entry.source.keyId, key.id)
-    assert.equal(after.pro, true)
-    assert.equal(after.effort, undefined)
-    assert.equal(after.serviceTier, undefined)
-    assert.ok(providerContinuationMatches(await row(runId), continuation))
+    assert.deepEqual(await children(runId), [])
   })
 
   await t.test('an explicit model pick never switches automatically', async () => {

@@ -36,7 +36,7 @@ let selectedSource: 'subscription' | 'api_key' = 'subscription'
 let selectedHarness: 'codex' | 'claude_code' = 'codex'
 let selectedModel = model
 let deviceId = 'device', repoId = 'repo'
-let previous: { id: string; status: string; stopRequestedAt: null; agentId: string; readOnly: boolean } | null = null
+let previous: { id: string; status: string; stopRequestedAt: null; agentId: string; readOnly: boolean; localDeviceId?: string | null } | null = null
 let pendingSpec = false
 const selectedStages: (string | undefined)[] = []
 const selectedProfiles: (string | undefined)[] = []
@@ -74,7 +74,11 @@ async function query(sql: string, values: unknown[] = []) {
       : requestSource
     return { rows: projected ? [projected] : [], rowCount: Number(Boolean(projected)) }
   }
-  if (sql.includes('EXISTS (SELECT 1 FROM computer_run_bindings')) return { rows: [{ cloud: true }], rowCount: 1 }
+  if (sql.includes('EXISTS (SELECT 1 FROM computer_run_bindings')) return { rows: [{ cloud: previous?.localDeviceId === undefined, deviceId: previous?.localDeviceId, name: 'Computer' }], rowCount: 1 }
+  if (sql.startsWith('SELECT a."deviceId",a.harness FROM agents a')) {
+    assert.deepEqual(values, [agentId, owner])
+    return { rows: previous?.localDeviceId ? [{ deviceId: previous.localDeviceId, harness: 'codex' }] : [] }
+  }
   if (sql.startsWith('SELECT "agent_runs"."thread_id" AS "threadId" FROM "agent_runs"')) {
     assert.deepEqual(values, [runId, owner, issueId])
     return { rows: [{ threadId: durableThreadId }], rowCount: 1 }
@@ -87,7 +91,8 @@ async function query(sql: string, values: unknown[] = []) {
     assert.match(sql, /b\."runId"=r\.id AND b\."ownerId"=r\."userId"/)
     assert.match(sql, /WHERE r\."userId"=\$1 AND r\."issueId"=\$2/)
     assert.deepEqual(values, [owner, issueId])
-    return { rows: previous ? [{ ...previous, threadId: durableThreadId, remoteUrl: null, harness: 'codex', cloudWorkspaceId: workspaceId, cloudBotId: botId }] : [], rowCount: Number(Boolean(previous)) }
+    const placement = previous?.localDeviceId === undefined ? { cloudWorkspaceId: workspaceId, cloudBotId: botId } : { remoteUrl: 'owner/repository' }
+    return { rows: previous ? [{ ...previous, threadId: durableThreadId, harness: 'codex', ...placement }] : [], rowCount: Number(Boolean(previous)) }
   }
   if (sql.includes('FROM factory_tasks')) { factoryReadCalls++; return { rows: pendingSpec ? [{ stage: 'spec', status: 'pending' }] : [], rowCount: Number(pendingSpec) } }
   // The dispatching chat saved no model, so the task keeps its own placement (decision 2026-11-15-1630).
@@ -111,7 +116,12 @@ stub('../lib/auth.ts', { auth: { api: {} } })
 stub('../lib/cloud-computer-flag.ts', { cloudComputerRunsEnabled: () => true, cloudComputerTasksEnabled: () => true, byosEnabled: () => true, byosEnrollmentEnabled: () => true })
 stub('../lib/db/index.ts', { db: { execute: unused }, pool, withDatabaseClient: unused, withDatabaseTransaction: unused })
 stub('../lib/agent-runs.ts', { queueRun: unused, queueFactoryRun: unused, addRunMessage: unused, readRun: unused, requestRunStop: unused, visibleRuns: unused })
-stub('../lib/factory/queue-local.ts', { queueTaskRun: async () => {
+stub('../lib/factory/queue-local.ts', { queueTaskRun: async (_user: string, input: Record<string, unknown>) => {
+  if (input.threadRunId === priorRunId) {
+    calls.push('local-queue')
+    queued.set(runId, input)
+    return { runId }
+  }
   calls.push('local-queue-refused')
   throw new ActionFailureError('runInvalid', { reason: 'taskDestinationMismatch' })
 } })
@@ -135,8 +145,14 @@ stub('../lib/threads/read.ts', {
 stub('../lib/run-control.ts', { sendOwnedRunMessage: async () => { calls.push('message') } })
 stub('../lib/model-dispatch.ts', {
   modelNotAllowed: async () => null,
-  resolveModelDispatch: async () => {
+  resolveModelDispatch: async (_db: unknown, scope: unknown, asked: unknown, location?: string, device?: string) => {
     modelResolutions++
+    if (location === 'local') {
+      assert.deepEqual(scope, { ownerId: owner, workspaceId, botId })
+      assert.equal(device, deviceId)
+      assert.deepEqual(asked, { harness: 'codex', model: 'removed-model' })
+      return { kind: 'none', reason: 'notOffered' }
+    }
     return { kind: 'cloud', harness: selectedHarness, model: selectedModel, entry: { source: selectedSource === 'subscription' ? { kind: 'subscription', connectionId: subscription.connectionId } : { kind: 'api_key', keyId } } }
   },
   bindAgentToConnection: async (_pool: unknown, _scope: unknown, selectedAgent: string, _harness: string, connectionId: string, selected: string) => {
@@ -498,6 +514,24 @@ test('a repeated dispatch keeps its queue key and one run after waking once', as
   assert.equal(calls.filter(call => call === 'wake').length, 1)
   assert.equal(queued.size, 1)
   assert.equal([...queued.keys()][0], 'coordinator:same-call')
+})
+
+for (const localDeviceId of ['device', null]) test(`a local continuation refuses a replacement when the ${localDeviceId ? 'model' : 'device'} is gone`, async () => {
+  previous = { id: priorRunId, status: 'succeeded', stopRequestedAt: null, agentId, readOnly: true, localDeviceId }
+  const result = await dispatchRun(owner, { issueId, model: { harness: 'codex', model: 'removed-model' } }, undefined, botId)
+  assert.deepEqual(result, { error: 'threadModelUnavailable', issueId, threadRunId: priorRunId })
+  assert.equal(modelResolutions, localDeviceId ? 1 : 0)
+  assert.deepEqual(calls, [])
+  assert.equal(queued.size, 0)
+})
+
+test('a local continuation without a replacement keeps its frozen model and binding', async () => {
+  previous = { id: priorRunId, status: 'succeeded', stopRequestedAt: null, agentId, readOnly: true, localDeviceId: deviceId }
+  const result = await dispatchRun(owner, { issueId, model: { harness: 'codex' } }, undefined, botId)
+  assert.equal('thread' in result && result.thread, 'continued')
+  assert.equal(modelResolutions, 0)
+  assert.equal(queued.get(runId)?.model, model)
+  assert.equal(queued.get(runId)?.subscriptionBindingId, bindingId)
 })
 
 test('a completed thread retains its model, binding, ancestry and read-only policy through wake', async () => {

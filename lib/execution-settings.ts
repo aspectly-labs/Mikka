@@ -6,7 +6,7 @@ import { stableIdentity } from "@/lib/stable-identity";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { HOSTED_CHOICE, creditsOptionId, parseCreditsOption } from "./bot-model-menu-view";
-import { creditsModelOffered } from "./credits-models";
+import { creditsModel } from "./credits-models";
 import { subscriptionRouteReady } from "./subscription-routes";
 import { executionBinding, executionModelOptions } from "./execution-model-options";
 import { afterJob } from "./background";
@@ -237,7 +237,7 @@ export class ExecutionSettings {
     // A model run on Mikka 额度 (decision 2026-11-15-1900): `credits:<vendor/model>`, no binding or key behind it.
     const credits = parseCreditsOption(bindingId ?? "");
     if (credits) {
-      if (!(await creditsModelOffered(credits, scope.ownerId))) throw new ActionFailureError("executionModelUnknown");
+      if (!(await creditsModel(credits))) throw new ActionFailureError("executionModelUnknown");
       await this.pool.query(
         // The pick replaces a subscription or API key model saved before.
         'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","creditsModel") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=EXCLUDED."creditsModel"',

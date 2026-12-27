@@ -206,8 +206,6 @@ export async function hostedModel(
   }
   const doStream: Model['doStream'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()
-    const search = nativeWebSearchBackendForTools(args.tools)
-    if (search && managedSearchRoute(modelId)?.backend !== search) throw new Error('model_native_web_search_unavailable')
     return execute(id, args, async (selected, prepared) =>
       wrapHostedStream(hostedUsage, id, await selected.doStream(prepared)))
   }

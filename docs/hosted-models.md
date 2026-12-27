@@ -22,7 +22,11 @@ Third-party API keys and Managed Models use LiteLLM. The native search route fol
 
 Third-party API keys use their provider's native search when available. The account-wide Mikka Web Search setting authorizes the managed fallback and starts disabled. A completed fallback with a cost receipt appears as Web Search under external accounts. Pending or interrupted calls with an unknown cost retain an unknown receipt. Managed Model native search settles with the model call, and official subscriptions record usage against the subscription.
 
-The approved Managed Model search routes are GPT-6 Luna over Responses and Claude Haiku 5.5 over Vercel Gateway TypeSafe. LiteLLM forwards Haiku's native Anthropic search using the existing Gateway credential. Haiku settlement reads the actual generation total, including native search charges. A pending receipt is retried briefly. If the receipt remains unavailable or the stream ends early, usage remains unknown and retains any Gateway generation ID received. [Vercel Gateway generation receipt](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#look-up-a-generation)
+The Business API and Eve read the same operator allocations. Set `MIKKA_NATIVE_RESPONSES_MODEL` and `MIKKA_NATIVE_MESSAGES_MODEL` to the exact Gateway IDs provisioned on the respective LiteLLM native routes. Leave a setting empty to disable that route. Both routes require a current catalogue entry with a price and the web search tag. Set `MIKKA_WRITE_PLANNING_MODEL` only for the managed allocation approved for tool and image planning. The dedicated `mikka-planning` alias remains available.
+
+Chat model selection uses the Gateway catalogue. A self-hosted deployment must advertise its `mikka/default` alias with a price before anyone can select it. A failed catalogue read gives an empty list.
+
+Anthropic settlement reads the actual generation total, including native search charges. A pending receipt is retried briefly. If the receipt remains unavailable or the stream ends early, usage remains unknown and retains any Gateway generation ID received. [Vercel Gateway generation receipt](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#look-up-a-generation)
 
 Firecrawl remains available on the remaining existing Coordinator search path until migration and acceptance finish.
 

@@ -37,11 +37,6 @@ export function presetCatalogId(provider: string, model: string): string | undef
   return isCatalogId(id) ? id : undefined
 }
 
-/** Who makes a model, for its mark: the catalogue's own vendor prefix first, then the name. */
-export function vendorOf(id: string): ModelVendor {
-  return modelVendor(id)
-}
-
 const ANTHROPIC = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$/
 /**
  * A display hint for grouping related names. Dates and punctuation may be

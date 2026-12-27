@@ -4,9 +4,10 @@ import { GatewayError } from '@ai-sdk/gateway'
 import { withModelOptions } from '../model-effort'
 import { createLiteLLMModel, createLiteLLMTranscriptionModel, liteLLMCost, liteLLMGenerationId, liteLLMResponseCost } from './litellm-client'
 
-const original = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
+const original = { MIKKA_NATIVE_MESSAGES_MODEL: process.env.MIKKA_NATIVE_MESSAGES_MODEL, MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
 
 async function atProxy(t: TestContext, receiver: typeof fetch, run: () => Promise<void>) {
+  process.env.MIKKA_NATIVE_MESSAGES_MODEL = haiku
   process.env.MIKKA_LITELLM_URL = 'https://proxy.example/v1'
   process.env.MIKKA_LITELLM_MASTER_KEY = 'test-proxy-key'
   t.after(() => {

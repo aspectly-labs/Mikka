@@ -11,7 +11,7 @@ const eligible = target && isE2eTarget(target) && process.env.MIKKA_DATABASE_URL
 if (!eligible && process.env.REQUIRE_DB === '1') throw new Error('Rule regression requires matching isolated loopback *_e2e databases')
 
 mock.module(new URL('../default-model.ts', import.meta.url).href, { namedExports: {
-  defaultModelTarget: async () => ({ kind: 'hosted' }), defaultModelAvailable: async () => true,
+  defaultModelAvailable: () => true,
 } })
 let refuseDelivery = true
 const handedOff: string[] = []

@@ -43,7 +43,16 @@ mock.module(new URL('../abuse/model.ts', import.meta.url).href, { namedExports: 
   },
 } })
 
-test('paid BYOK search needs live opt-in, Bot scope, a usable key and no native route', async () => {
+test('paid BYOK search needs live opt-in, Bot scope, a usable key and no native route', async t => {
+  const searchModel = 'openai/search-fixture'
+  t.mock.property(process, 'env', { ...process.env, MIKKA_LITELLM_URL: 'https://proxy.example',
+    MIKKA_LITELLM_MASTER_KEY: 'fixture', MIKKA_NATIVE_RESPONSES_MODEL: searchModel })
+  const offer = { id: searchModel, type: 'language', tags: ['tool-use', 'web-search'] }
+  let data: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    assert.equal(url, 'https://proxy.example/v1/mikka/catalog')
+    return Response.json({ data })
+  })
   const { managedByokSearch } = await import('./managed-byok')
   const input = { query: 'fixture' }
   const request = { ownerId, botId, selection, execution: 'fixture-execution', callId: 'tool-call' }
@@ -59,13 +68,21 @@ test('paid BYOK search needs live opt-in, Bot scope, a usable key and no native 
   assert.equal((await managedByokSearch(input, request)).ok, false)
   currentWorkspace = workspaceId
   assert.equal((await managedByokSearch(input, { ...request, signal: AbortSignal.abort() })).ok, false)
+  assert.equal((await managedByokSearch(input, request)).ok, false, 'no offer')
+  data = [offer]
+  assert.equal((await managedByokSearch(input, request)).ok, false, 'no price')
+  const pricing = { input: '0.000001', output: '0.000003' }
+  data = [{ ...offer, pricing, tags: ['tool-use'] }]
+  assert.equal((await managedByokSearch(input, request)).ok, false, 'no native tool')
+  data = [{ ...offer, pricing, id: 'openai/other' }]
+  assert.equal((await managedByokSearch(input, request)).ok, false, 'different allocation')
   assert.equal(calls.length, 0)
-
+  data = [{ ...offer, pricing }]
   const results = await managedByokSearch(input, request)
   assert.ok(results.ok)
   assert.deepEqual(results.results, [{ url: 'https://example.com/result', title: 'Public source', snippet: '' }])
   await assert.rejects(managedByokSearch(input, request), /usage_in_progress/)
   assert.equal(calls.length, 1)
   assert.match(calls[0].id ?? '', /^[a-f0-9-]{36}$/)
-  assert.equal(calls[0].model, 'openai/gpt-6-luna')
+  assert.equal(calls[0].model, searchModel)
 })

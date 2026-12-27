@@ -82,22 +82,18 @@ for (const model of ['mikka-title', 'neon/gpt-5-mini']) {
   })
 }
 
+const managedResponses = 'openai/gpt-6-luna'
 function setLiteLLMEnvironment(t: import('node:test').TestContext) {
-  const previousUrl = process.env.MIKKA_LITELLM_URL, previousKey = process.env.MIKKA_LITELLM_MASTER_KEY
-  process.env.MIKKA_LITELLM_URL = url
-  process.env.MIKKA_LITELLM_MASTER_KEY = masterKey
-  t.after(() => {
-    if (previousUrl === undefined) delete process.env.MIKKA_LITELLM_URL
-    else process.env.MIKKA_LITELLM_URL = previousUrl
-    if (previousKey === undefined) delete process.env.MIKKA_LITELLM_MASTER_KEY
-    else process.env.MIKKA_LITELLM_MASTER_KEY = previousKey
+  t.mock.property(process, 'env', {
+    ...process.env, MIKKA_LITELLM_URL: url, MIKKA_LITELLM_MASTER_KEY: masterKey,
+    MIKKA_NATIVE_RESPONSES_MODEL: managedResponses, MIKKA_NATIVE_MESSAGES_MODEL: managedHaiku,
   })
 }
 
 for (const byok of [true, false]) test(`LiteLLM keeps ${byok ? 'BYOK' : 'Managed'} Responses search, citations and usage intact`, { skip }, async t => {
   setLiteLLMEnvironment(t)
   const { createLiteLLMModel, liteLLMCost, liteLLMGenerationId } = await import('../lib/model-gateway/litellm-client')
-  const modelId = byok ? 'gpt-5.5' : 'openai/gpt-6-luna'
+  const modelId = byok ? 'gpt-5.5' : managedResponses
   const model = createLiteLLMModel(modelId, byok ? {
     credential: { modelId, provider: 'openai', apiKey: 'sk-person-search-fixture', baseUrl: provider!, nativeResponses: true },
   } : {})
@@ -170,8 +166,7 @@ test('LiteLLM routes nonstreaming Managed Haiku search to its actual generation 
 test('LiteLLM keeps standalone managed search and its actual cost on one response', { skip }, async t => {
   setLiteLLMEnvironment(t)
   const { createLiteLLMModel, liteLLMCost, liteLLMGenerationId } = await import('../lib/model-gateway/litellm-client')
-  const { MANAGED_WEB_SEARCH_MODEL } = await import('../lib/model-gateway/provider-config')
-  const result = await createLiteLLMModel(MANAGED_WEB_SEARCH_MODEL).doGenerate({
+  const result = await createLiteLLMModel(managedResponses).doGenerate({
     prompt: [{ role: 'user', content: [{ type: 'text', text: 'fixture' }] }],
     toolChoice: { type: 'required' },
     tools: [{ type: 'provider', id: 'openai.web_search', name: 'web_search', args: { searchContextSize: 'low' } }],

@@ -6,9 +6,9 @@ import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
-import { creditsModels } from './credits-models'
+import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
-import { catalogModel, isCatalogId, presetCatalogId, type CatalogModel } from './model-catalog'
+import { isCatalogId, presetCatalogId, type CatalogModel } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
 import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
@@ -123,7 +123,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // Only a current credits offer can supply a route outside the connected credentials.
   // Keep that same offer for speed and effort, including the configured self-hosted alias.
   const offer = explicit && !picked && allowedAgent(explicit) && isCatalogId(explicit.model) && await hostedModelEnabled(pool, scope.ownerId)
-    ? catalogModel(explicit.model, await creditsModels(scope.ownerId)) : undefined
+    ? await creditsModel(explicit.model) : undefined
   const chosen = picked ?? (explicit && offer
     ? { id: `credits:${explicit.harness}:${offer.id}`, harness: explicit.harness, model: offer.id, source: { kind: 'credits' as const } } : undefined)
   const named = explicit ? { agent: HARNESS_NAMES[explicit.harness], model: explicit.model } : null

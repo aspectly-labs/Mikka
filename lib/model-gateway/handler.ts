@@ -8,9 +8,8 @@ import { requestGatewayToken, verifyGatewayToken, type GatewayGrant } from './to
 import { upstreamRequest, type GatewayOperation, type GatewayUpstream } from './upstream'
 import { gatewayCostMicroUsd, readGatewayReceipt, type GatewayProtocol, type GatewayUsage } from './usage'
 import { withoutDisabledFeatures } from './features'
-import { isCloudEdition } from '@/lib/edition'
 import { runtimeEnv } from '@/lib/env/server'
-import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
+import { gatewayLiteLlm } from './config'
 import { readExecutionThreadId } from '@/lib/thread-lifecycle-owner'
 import { executionBillingScope } from '@/lib/billing/execution-scope'
 import { claimSubscriptionUsage, finishSubscriptionUsage, recordExternalModelUsage, type ModelReceipt } from './ledger'
@@ -84,8 +83,8 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
       throw new Error('model_gateway_upstream_unavailable', { cause: error })
     }
   }
-  const metered = grant.source.kind === 'credits' && operation !== 'count_tokens'
-  const priced = grant.source.kind === 'credits' && (grant.model !== SELF_HOSTED_DEFAULT_CATALOG_ID || isCloudEdition())
+  const priced = grant.source.kind === 'credits'
+  const metered = priced && operation !== 'count_tokens'
   const model = priced ? catalogModel(grant.model, await dependencies.catalogue()) : undefined
   if (priced && !model?.pricing) return errorResponse(protocol, 503, 'model_gateway_model_unpriced')
   const holdId = randomUUID()
@@ -202,7 +201,7 @@ export function modelGatewayDependencies(): GatewayDependencies {
         runId: grant.runId, model: grant.model, threadId })
       return async (receipt, complete) => { if (claimed) await finishSubscriptionUsage(db, id, receipt, complete) }
     },
-    catalogue: async () => (await import('@/lib/model-catalog-server')).modelCatalog(),
+    catalogue: async () => (await import('@/lib/credits-models')).creditsModels(),
     async refused(grant, code) {
       const stopped = await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"stopReason"=COALESCE("stopReason",$2),
           error=COALESCE(error,$2),"updatedAt"=now() WHERE id=$1 AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`, [grant.runId, code])

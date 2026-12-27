@@ -5,10 +5,10 @@ import { gatewayCostMicroUsd, readGatewayUsage } from './usage'
 import { upstreamRequest } from './upstream'
 import { parseGatewayFeatures, withoutDisabledFeatures } from './features'
 import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
-import { parseCreditsOption, creditsOptionId } from '../bot-model-menu-view'
+import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 import { liteLlmByokRoute } from '../model-api-key-providers'
 import { WorkerRefusal } from '../subscription-worker-client'
-import { forwardNativeSubscription, GatewayRefusal, handleModelGateway, type GatewayDependencies } from './handler'
+import { forwardNativeSubscription, GatewayRefusal, handleModelGateway, modelGatewayDependencies, type GatewayDependencies } from './handler'
 import type { GatewayGrant } from './token'
 import { PaidResourceError } from '@/lib/abuse/policy'
 
@@ -63,9 +63,6 @@ test('credits and BYOK reach only LiteLLM; credentials and routing come from the
   assert.equal(credits.headers['x-api-key'], undefined, 'the run token never leaves Mikka')
   assert.equal(credits.headers.authorization, undefined)
   assert.deepEqual(credits.body, { max_tokens: 10, messages: [], metadata: { user_id: 'cli-user' }, model: 'mikka-credits/anthropic/claude-small' })
-  const defaultChoice = parseCreditsOption(creditsOptionId(SELF_HOSTED_DEFAULT_CATALOG_ID))
-  assert.equal(defaultChoice, SELF_HOSTED_DEFAULT_CATALOG_ID)
-  assert.equal(upstreamRequest({ protocol: 'anthropic', operation: 'messages', model: defaultChoice, body, clientHeaders, upstream }).body.model, 'mikka-default')
   const credential = { key: 'person-key', provider: 'anthropic' as const, apiBase: 'https://provider.test/' }
   const counted = upstreamRequest({ protocol: 'anthropic', operation: 'count_tokens', model: 'claude-small', body, clientHeaders, upstream: { ...upstream, credential } })
   assert.equal(counted.url, 'http://litellm:4000/v1/messages/count_tokens')
@@ -217,6 +214,24 @@ test('Mikka 额度: the gateway holds credit, streams the answer through, then s
   assert.equal(reads, 1)
   assert.equal((await handleModelGateway(post({ messages: [] }), 'anthropic', 'messages', dependencies)).status, 503)
   assert.deepEqual([reads, calls.reserved.length, calls.fetched.length], [2, 1, 1])
+})
+
+test('the self-hosted alias requires a fresh quote before any credits are reserved', async t => {
+  const ids = [SELF_HOSTED_DEFAULT_CATALOG_ID]
+  gatewayCatalog(t, ids)
+  const { calls, dependencies } = harness({
+    verify: async () => grant({ model: SELF_HOSTED_DEFAULT_CATALOG_ID }),
+    catalogue: modelGatewayDependencies().catalogue,
+  })
+  const send = () => handleModelGateway(post({ messages: [] }), 'anthropic', 'messages', dependencies)
+  assert.equal((await send()).status, 503, 'the alias is unavailable on Cloud')
+  process.env.MIKKA_EDITION = 'community'
+  await (await send()).text()
+  assert.equal(JSON.parse(String(calls.fetched[0].init.body)).model, 'mikka-default')
+  assert.deepEqual(calls.settled.map(([, cost]) => cost), [1200])
+  ids.length = 0
+  assert.equal((await send()).status, 503)
+  assert.deepEqual([calls.reserved.length, calls.fetched.length], [1, 1])
 })
 
 test('a request is refused without a valid token, on the wrong protocol, or when nothing can pay', async () => {

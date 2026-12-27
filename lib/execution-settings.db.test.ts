@@ -143,6 +143,7 @@ test(
       await pool.query(
         await readFile(new URL("../drizzle/20261115204738_model_gateway_tokens.sql", import.meta.url), "utf8"),
       );
+      await pool.query(await readFile(new URL("../drizzle/20261102140000_model_order.sql", import.meta.url), "utf8"));
       // The Bot's reasoning effort beside its model choice (freezeBotModel reads it).
       await pool.query(await readFile(new URL("../drizzle/20261120044916_bot_settings.sql", import.meta.url), "utf8"));
       // A key is a person's or a workspace's (the schema part of 20261127173719_model_api_keys_personal_or_workspace).

@@ -114,7 +114,7 @@ for (const transport of ['generic', 'slack'] as const) test(`${transport}: after
     const payload = { ...(transport === 'slack' ? { channel: 'C12345678' } : { page_id: page }), text: 'Controlled local recovery effect' }
     const ownerId = 'recovery-owner', actor = { userId: ownerId, sessionId: 'recovery-session' }
     const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
-    const snapshot = makeSnapshot(revision, 1, definition, 'controlled local fixture', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
+    const snapshot = makeSnapshot(revision, 1, definition, 'controlled local fixture', { harness: 'ai_sdk', model: 'mikka-planning' })
     await f.pool.query('INSERT INTO "session" VALUES($1,$2,now()+interval \'1 hour\')', [actor.sessionId, ownerId])
     await f.pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,active_version,external_write_permissions) VALUES($1,\'coordinator\',$2,$3)', [ownerId, revision, { [action]: 'allow' }])
     await f.pool.query('INSERT INTO agent_kit_versions VALUES($1,\'coordinator\',$2,$3,$4)', [ownerId, revision, definition, digest(definition)])
@@ -174,7 +174,7 @@ for (const transport of ['generic', 'slack'] as const) test(`${transport}: after
     const payload = { ...(transport === 'slack' ? { channel: 'C12345678' } : { page_id: page }), text: 'Controlled local recovery effect' }
     const ownerId = 'recovery-owner', actor = { userId: ownerId, sessionId: 'recovery-session' }
     const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
-    const snapshot = makeSnapshot(revision, 1, definition, 'controlled local fixture', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
+    const snapshot = makeSnapshot(revision, 1, definition, 'controlled local fixture', { harness: 'ai_sdk', model: 'mikka-planning' })
     await f.pool.query('INSERT INTO "session" VALUES($1,$2,now()+interval \'1 hour\')', [actor.sessionId, ownerId])
     await f.pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,active_version,external_write_permissions) VALUES($1,\'coordinator\',$2,$3)', [ownerId, revision, { [action]: 'allow' }])
     await f.pool.query('INSERT INTO agent_kit_versions VALUES($1,\'coordinator\',$2,$3,$4)', [ownerId, revision, definition, digest(definition)])
@@ -238,7 +238,7 @@ async function sentAndEnded(f: Awaited<ReturnType<typeof fixture>>, transport: '
   const action = transport === 'slack' ? 'send_slack_message' : 'append_notion_paragraph'
   const ownerId = 'recovery-owner', actor = { userId: ownerId, sessionId: `recovery-session-${run}` }, key = workspace?.botId ?? 'coordinator'
   const definition = { ...DEFAULT_AGENT_DEFINITION, tools: [action] }
-  const snapshot = makeSnapshot(revision, 1, definition, 'controlled local fixture', { harness: 'ai_sdk', model: 'openai/gpt-6-luna' })
+  const snapshot = makeSnapshot(revision, 1, definition, 'controlled local fixture', { harness: 'ai_sdk', model: 'mikka-planning' })
   await f.pool.query('INSERT INTO "session" VALUES($1,$2,now()+interval \'1 hour\')', [actor.sessionId, ownerId])
   await f.pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,workspace_id,active_version) VALUES($1,$2,$3,$4)', [ownerId, key, workspace?.workspaceId ?? null, revision])
   await f.pool.query('INSERT INTO agent_kit_versions VALUES($1,$2,$3,$4,$5)', [ownerId, key, revision, definition, digest(definition)])

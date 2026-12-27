@@ -1,14 +1,15 @@
-import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
+import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 
 const valid = disposableDatabase() && process.env.E2E_DATABASE_URL === process.env.MIKKA_DATABASE_URL && process.env.E2E_DATABASE_URL === process.env.DATABASE_URL
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Eve schedule tests require matching isolated loopback _e2e databases')
 
 test('eve scheduled turns retain the persisted read-only authority and original chat', { skip: !valid }, async t => {
-  gatewayCatalog(t, ['acme/chat'])
+  const model = 'acme/chat'
+  gatewayCatalog(t, [model])
   const { pool } = await import('../db')
   const { loadScheduledRead, completeScheduledRead, failScheduledRead } = await import('./scheduled-read')
   const ownerId = `eve-schedule-${randomUUID()}`, botId = randomUUID(), workspaceId = randomUUID()
@@ -22,7 +23,7 @@ test('eve scheduled turns retain the persisted read-only authority and original 
     await pool.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role) VALUES($1,$2,'Owner',$3,'admin')`, [workspaceId, ownerId, `${ownerId}@example.invalid`])
     await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,'Eve schedule test')`, [botId, ownerId, workspaceId])
     // A chat runs only on a model the person chose (no 「Mikka 默认」, decision 2026-11-15-1900).
-    await pool.query(`INSERT INTO bot_model_choices("ownerId","workspaceId","botKey","creditsModel") VALUES($1,$2,$3,'acme/chat')`, [ownerId, workspaceId, botId])
+    await pool.query(`INSERT INTO bot_model_choices("ownerId","workspaceId","botKey","creditsModel") VALUES($1,$2,$3,$4)`, [ownerId, workspaceId, botId, model])
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'run_report',$5,$4,'attention')`, [eventId, ownerId, botId, { source: 'schedule_due', allowedActions: ['dispatch_run'], text: 'Forged payload is not authority' }, eventId])
     await pool.query(`INSERT INTO user_schedules(id,owner_id,workspace_id,bot_id,source_event_id,request_id,definition,request_definition,status) VALUES($1,$2,$3,$4,$5,$7,$6,$6,'active')`, [scheduleId, ownerId, workspaceId, botId, eventId, definition, scheduleId])
     await pool.query(`INSERT INTO schedule_occurrences(id,schedule_id,version,due_at,definition,status,execution_decision,operation_id,event_id,attempts,next_retry_at,lease_token,lease_until) VALUES($1,$2,1,now(),$3,'running','execute',$4,$5,1,now(),$6,now()+interval '5 minutes')`, [occurrenceId, scheduleId, definition, randomUUID(), eventId, leaseToken])
@@ -69,7 +70,12 @@ test('eve scheduled turns retain the persisted read-only authority and original 
       })
       const childContext = { session: { id: childId, parent: { sessionId: rootId, turn: { id: 'root-turn' } }, auth: { current: scopeAuth(nativeScope) } }, view: emptySessionView() }
       const fetch = globalThis.fetch
-      t.mock.property(process, 'env', { ...process.env, BETTER_AUTH_SECRET: 'isolated-eve-schedule-host-key-thirty-two-characters' })
+      const previousSecret = process.env.BETTER_AUTH_SECRET
+      process.env.BETTER_AUTH_SECRET = randomUUID()
+      t.after(() => {
+        if (previousSecret === undefined) delete process.env.BETTER_AUTH_SECRET
+        else process.env.BETTER_AUTH_SECRET = previousSecret
+      })
       t.mock.method(globalThis, 'fetch', (url: RequestInfo | URL, init?: RequestInit) =>
         url instanceof URL && url.pathname === '/mikka/api/internal/eve/tools'
           ? handleEveProductRequest(new Request(url, init)) : fetch(url, init))

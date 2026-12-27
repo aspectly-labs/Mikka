@@ -18,14 +18,15 @@ mock.module(new URL('../edition.ts', import.meta.url).href, { namedExports: {
 mock.module(new URL('../model-gateway/config.ts', import.meta.url).href, { namedExports: {
   ...await import('../model-gateway/config'), gatewayLiteLlm: () => configured ? { url: 'https://gateway.invalid', masterKey: 'test' } : null,
 } })
+const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../model-gateway/config')
 mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
   if (String(url) !== 'https://gateway.invalid/v1/mikka/catalog') {
     providerCalls++
     throw new Error('unexpected provider HTTP')
   }
   gatewayReads++
-  return Response.json({ data: ['openai/future', 'openai/gpt-6-luna', 'openai/unpriced'].map(id => ({
-    id, owned_by: 'openai', type: 'language', tags: ['tool-use'],
+  return Response.json({ data: ['openai/future', 'openai/gpt-6-luna', 'openai/unpriced', SELF_HOSTED_DEFAULT_CATALOG_ID].map(id => ({
+    id, owned_by: id.split('/')[0], type: 'language', tags: ['tool-use'],
     pricing: id === 'openai/unpriced' ? null : { input: '0.000001', output: '0.000002' },
     reasoning_options: [{ values: ['high'] }], speed_modes: ['fast'],
   })) })
@@ -303,14 +304,14 @@ test('credits require an enabled, priced Cloud offer or the configured self-host
   f.hosted.enabled = true
   cloud = false
   t.after(() => { cloud = true; configured = true })
-  const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../model-gateway/config')
+  assert.equal(gatewayReads, before)
   assert.equal((await resolve('openai/future')).kind, 'none')
   const alias = await resolve(SELF_HOSTED_DEFAULT_CATALOG_ID)
   assert.equal(alias.kind, 'cloud')
   assert.equal(alias.entry.source.kind, 'credits')
   configured = false
   assert.equal((await resolve(SELF_HOSTED_DEFAULT_CATALOG_ID)).kind, 'none')
-  assert.equal(gatewayReads, before)
+  assert.equal(gatewayReads, before + 2)
 })
 
 test('a harness-only dispatch keeps its preference model even with a conflicting exact source', async () => {

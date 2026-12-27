@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, mock, test } from 'node:test'
 import type { Pool } from 'pg'
-let kind = 'hosted'
-mock.module(new URL('./default-model.ts', import.meta.url).href, { namedExports: {
-  defaultModelTarget: async () => kind === 'none' ? null : { kind },
-} })
-
 import type { BotSubscriptionChoice } from './bot-model-choice'
 import type { UsableApiKey } from './model-api-keys'
 import { creditsOptionId } from './bot-model-menu-view'
@@ -15,8 +10,10 @@ import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
 const CREDITS_MODEL = 'deepseek/deepseek-v4-pro'
 const CREDITS = creditsOptionId(CREDITS_MODEL)
 const offer = { id: CREDITS_MODEL, pricing: { input: 1, output: 2 } }
+const local = { ...offer, id: SELF_HOSTED_DEFAULT_CATALOG_ID, name: 'Administrator model' }
+let offers: { id: string; pricing: typeof offer.pricing | null }[] = [offer, local]
 mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedExports: {
-  modelCatalog: async () => [offer],
+  modelCatalog: async () => offers,
 } })
 
 type Fallback = { kind: 'api_key'; keyId: string; model: string } | { kind: 'subscription'; bindingId: string; model: string } | null
@@ -40,7 +37,7 @@ after(() => {
   if (previousEdition === undefined) delete process.env.MIKKA_EDITION
   else process.env.MIKKA_EDITION = previousEdition
 })
-beforeEach(() => { fallback = null; fallbackReads = 0 })
+beforeEach(() => { fallback = null; fallbackReads = 0; offers = [offer, local]; process.env.MIKKA_EDITION = 'cloud' })
 
 const binding: BotSubscriptionChoice = {
   bindingId: '10000000-0000-4000-8000-000000000001',
@@ -88,12 +85,14 @@ test('hosted settings list the models offered by the configured LiteLLM source',
   const { readEnabledModels } = await import('./enabled-models')
   const query = { query: async (sql: string) => ({ rows: sql.includes('FROM "user"') ? [{ enabled: true }] : [] }) } as unknown as Pool
   const scope = { ownerId: 'fixture-owner', workspaceId: '10000000-0000-4000-8000-000000000001' }
+  const ids = async () => (await readEnabledModels(query, scope)).sources.find(source => source.id === 'hosted')!.models.map(model => model.id)
+  assert.deepEqual(await ids(), [offer.id])
   process.env.MIKKA_EDITION = 'community'
-  try {
-    assert.deepEqual((await readEnabledModels(query, scope)).sources.find(source => source.id === 'hosted')!.models.map(model => model.id), [SELF_HOSTED_DEFAULT_CATALOG_ID])
-    kind = 'none'
-    assert.deepEqual((await readEnabledModels(query, scope)).sources.find(source => source.id === 'hosted')!.models, [])
-  } finally { kind = 'hosted'; process.env.MIKKA_EDITION = 'cloud' }
+  assert.deepEqual(await ids(), [local.id])
+  offers = [offer, { ...local, pricing: null }]
+  assert.deepEqual(await ids(), [])
+  offers = []
+  assert.deepEqual(await ids(), [])
 })
 
 for (const source of ['selected', 'default'] as const) test(`a valid ${source} subscription does not query unrelated hosted policy`, async () => {
@@ -136,21 +135,16 @@ for (const kind of ['subscription', 'api_key'] as const) test(`no choice takes t
   assert.equal(fallbackReads, 1)
 })
 
-test('no choice and nothing to fill in is no model, never a silent Mikka 额度 default', async () => {
-  const f = fixture('alice', [new Error('no Mikka 额度 is involved')])
-  assert.deepEqual(await choose(f), { kind: 'none', chosen: false })
-  assert.equal(f.calls.filter(call => call === 'hosted').length, 0)
-  process.env.MIKKA_EDITION = 'community'
-  const configured = kind
-  try {
-    // A self-hosted server offers only its administrator's model: with nothing to choose, a chat uses it.
-    const local = await choose(fixture('alice', [true]))
-    assert.ok(local.kind === 'hosted' && !local.chosen)
-    assert.equal(local.model.id, SELF_HOSTED_DEFAULT_CATALOG_ID)
-    // A server with no model of its own still has no model to run.
-    kind = 'none'
-    assert.deepEqual(await choose(fixture('alice', [true])), { kind: 'none', chosen: false })
-  } finally { process.env.MIKKA_EDITION = 'cloud'; kind = configured }
+test('neither edition invents a default and a saved alias needs a current self-hosted offer', async () => {
+  const pick = { selected: creditsOptionId(local.id) }
+  assert.deepEqual(await choose(fixture(), pick), { kind: 'none', chosen: true })
+  for (const edition of ['cloud', 'community']) {
+    process.env.MIKKA_EDITION = edition
+    assert.deepEqual(await choose(fixture('alice', [new Error('no hosted read')])), { kind: 'none', chosen: false })
+  }
+  assert.deepEqual(await choose(fixture(), pick), { kind: 'hosted', model: local, chosen: true })
+  offers = []
+  assert.deepEqual(await choose(fixture(), pick), { kind: 'none', chosen: true })
 })
 
 test('actual hosted policy failure on a Mikka 额度 pick propagates and the next invocation can recover', async () => {
@@ -170,6 +164,5 @@ test('concurrent owners do not share hosted policy and community servers still r
   assert.equal(alice.calls.filter(call => call === 'hosted').length, 1)
   assert.equal(bob.calls.filter(call => call === 'hosted').length, 1)
   process.env.MIKKA_EDITION = 'community'
-  try { assert.equal((await choose(fixture('alice', [false]), { selected: CREDITS })).kind, 'none') }
-  finally { process.env.MIKKA_EDITION = 'cloud' }
+  assert.equal((await choose(fixture('alice', [false]), { selected: creditsOptionId(local.id) })).kind, 'none')
 })

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { catalogIdFor, gatewayEntryFor, parseGatewayModel, vendorOf } from './model-catalog'
+import { catalogIdFor, gatewayEntryFor, parseGatewayModel } from './model-catalog'
+import { modelVendor } from './model-display-name'
 import { creditsOptionId, parseCreditsOption } from './bot-model-menu-view'
 
 test('a Gateway entry becomes a catalogue model with prices per million tokens; non-chat models are left out', () => {
@@ -23,13 +24,13 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
 })
 
 test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source', () => {
-  assert.equal(vendorOf('deepseek/deepseek-v4-pro'), 'deepseek')
-  assert.equal(vendorOf('deepseek-v4-pro'), 'deepseek')
-  assert.equal(vendorOf('moonshotai/kimi-k3'), 'moonshot')
-  assert.equal(vendorOf('zai/glm-5.3'), 'zhipu')
-  assert.equal(vendorOf('spacexai/grok-4.7'), 'xai')
-  assert.equal(vendorOf('minimax/minimax-m3'), 'minimax')
-  assert.equal(vendorOf('acme/some-model'), 'other')
+  assert.equal(modelVendor('deepseek/deepseek-v4-pro'), 'deepseek')
+  assert.equal(modelVendor('deepseek-v4-pro'), 'deepseek')
+  assert.equal(modelVendor('moonshotai/kimi-k3'), 'moonshot')
+  assert.equal(modelVendor('zai/glm-5.3'), 'zhipu')
+  assert.equal(modelVendor('spacexai/grok-4.7'), 'xai')
+  assert.equal(modelVendor('minimax/minimax-m3'), 'minimax')
+  assert.equal(modelVendor('acme/some-model'), 'other')
 })
 
 test('display grouping can normalize model names', () => {
