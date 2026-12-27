@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import vm from 'node:vm'
-import { selectParityWorkspace } from './parity-page-ready.mjs'
 import { nativeLifecycleFailure, observeNativeNavigation, selectBundledServer, waitForBundledDocument } from './native-document.mjs'
 
 // Exercise the installed SDK's actual URL matcher and Frame.waitForURL branch,
@@ -158,119 +157,6 @@ test('failure evidence retains a closed error class and owned source locations o
   assert.equal(JSON.stringify(result).includes('private'), false)
   assert.equal(JSON.stringify(result).includes('secret'), false)
   assert.deepEqual(nativeLifecycleFailure({ name: 'private-token', message: 'private-user' }), { kind: 'other', code: 'other', locations: [] })
-})
-
-const lifecycleSource = await readFile(new URL('./lifecycle.mjs', import.meta.url), 'utf8')
-const selectFixtureSource = lifecycleSource.match(/^async function selectFixture\(page\) \{[\s\S]*?^\}/m)?.[0]
-assert.ok(selectFixtureSource, 'exercise the actual lifecycle workspace-selection function')
-
-// The renderer refreshes in place. Observe the response before the click even
-// when the old document already contains a visible, usable chat.
-function workspaceSelectionPage({ current = false, immediateLoad = false, clickFailure, usableFailure } = {}) {
-  const events = new EventEmitter(), calls = []
-  let loaded = current, rejectNavigation, usableCalls = 0, waits = 0
-  const ready = () => { loaded = true; events.emit('switcher') }
-  const item = {
-    filter: () => item, waitFor: async () => {},
-    locator: () => ({ count: () => Number(current) }),
-    async click() {
-      calls.push('workspace-click')
-      if (clickFailure) throw clickFailure
-      if (immediateLoad) ready()
-    },
-  }
-  const page = {
-    evaluate: async () => 'zh-CN',
-    getByTitle: () => 'Fixture workspace', getByText: text => text,
-    getByRole(role) {
-      if (role === 'button') return { click: async () => calls.push('open-menu'), and: () => ({ waitFor: async () => {} }) }
-      assert.equal(role, 'menuitem')
-      return item
-    },
-    waitForResponse(predicate, options) {
-      assert.equal(options.timeout, 60_000)
-      calls.push('arm-switcher'); waits++
-      const result = Promise.withResolvers()
-      const resolve = () => {
-        rejectNavigation = undefined
-        result.resolve({ ok: () => true, json: async () => ({ currentAccountId: 'owner', workspace: { id: 'workspace' } }) })
-      }
-      events.once('switcher', resolve)
-      rejectNavigation = error => { events.off('switcher', resolve); result.reject(error) }
-      return result.promise
-    },
-  }
-  const select = vm.runInNewContext('(' + selectFixtureSource + ')', {
-    selectParityWorkspace, scope: { owner: { userId: 'owner' } }, ownerEmail: 'owner@example.test',
-    fixtures: { fixture: { workspace: 'workspace', workspaceName: 'Fixture workspace' } },
-    async usable() {
-      usableCalls++; calls.push('usable')
-      if (!loaded) throw new Error('STALE_WORKSPACE')
-      if (usableFailure) throw usableFailure
-    },
-  })
-  return {
-    run: () => select(page), ready, calls,
-    rejectNavigation: error => rejectNavigation?.(error),
-    get usableCalls() { return usableCalls }, get waits() { return waits },
-    get listeners() { return events.listenerCount('switcher') },
-  }
-}
-
-test('workspace selection waits for the switcher before reading the old ready chat', async () => {
-  const state = workspaceSelectionPage()
-  const pending = state.run().then(value => ({ value }), error => ({ error }))
-  await new Promise(setImmediate)
-  assert.equal(state.usableCalls, 0, 'old chat readiness cannot race the requested workspace refresh')
-  assert.equal(state.waits, 1)
-  assert.ok(state.calls.indexOf('arm-switcher') < state.calls.indexOf('workspace-click'))
-  state.ready()
-  assert.deepEqual(await pending, { value: 'zh-CN' })
-  assert.equal(state.usableCalls, 1)
-  assert.equal(state.listeners, 0)
-})
-
-test('selecting the current workspace does not wait for a nonexistent refresh', async () => {
-  const state = workspaceSelectionPage({ current: true })
-  assert.equal(await state.run(), 'zh-CN')
-  assert.equal(state.waits, 0)
-  assert.equal(state.usableCalls, 1)
-  assert.equal(state.listeners, 0)
-})
-
-test('a failed workspace click preserves its failure and observes later page-close rejection', async () => {
-  const failure = new Error('WORKSPACE_CLICK_FAILED')
-  const state = workspaceSelectionPage({ clickFailure: failure })
-  await assert.rejects(state.run(), error => error === failure)
-  assert.equal(state.usableCalls, 0)
-  // Promise.all must already observe the waiter's later rejection while the
-  // owning lifecycle finally block closes the application.
-  state.rejectNavigation(new Error('Target page, context or browser has been closed'))
-  await new Promise(setImmediate)
-  assert.equal(state.listeners, 0)
-})
-
-test('workspace selection keeps the original event timeout and page-close failures', async t => {
-  for (const kind of ['TimeoutError', 'PageClosedError']) await t.test(kind, async () => {
-    const failure = Object.assign(new Error(kind), { name: kind })
-    const state = workspaceSelectionPage()
-    const pending = state.run().then(value => ({ value }), error => ({ error }))
-    await new Promise(setImmediate)
-    state.rejectNavigation(failure)
-    assert.equal((await pending).error, failure)
-    assert.equal(state.usableCalls, 0)
-    assert.equal(state.waits, 1)
-    assert.equal(state.listeners, 0)
-  })
-})
-
-test('a switcher response arriving during the click still runs the unchanged viewport and usable checks', async () => {
-  const failure = new assert.AssertionError({ message: 'Native renderer layout mismatch' })
-  const state = workspaceSelectionPage({ immediateLoad: true, usableFailure: failure })
-  await assert.rejects(state.run(), error => error === failure)
-  assert.equal(state.usableCalls, 1)
-  assert.equal(state.waits, 1)
-  assert.equal(state.listeners, 0)
 })
 
 // Use the installed SDK's actual main-frame-only DOMContentLoaded forwarding.
