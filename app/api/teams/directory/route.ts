@@ -1,4 +1,3 @@
-import { withRequestLog } from '@/lib/request-log'
 import { getTranslations } from '@/lib/intl/i18n-server'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
@@ -24,13 +23,12 @@ async function handleGET(request: Request) {
   }
 }
 
-const GETBody = withRequestLog('/api/teams/directory', handleGET)
-
 export const GET = defineRoute<'public', 'none'>(
   {
+    route: '/api/teams/directory',
     auth: 'public',
     origin: 'any',
     workspace: 'none',
   },
-  ({ request }) => GETBody(request),
+  ({ request }) => handleGET(request),
 )

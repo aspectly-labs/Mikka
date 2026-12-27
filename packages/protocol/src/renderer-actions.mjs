@@ -2,15 +2,24 @@ import assert from 'node:assert/strict'
 
 export const rendererActionName = /^[a-z][a-z0-9-]*\.[A-Za-z][A-Za-z0-9]*$/
 
-// The six measured read operations published by the production Web renderer.
-// This is wire contract, not RPC registry implementation.
-export const readRpcActions = Object.freeze({
+// The cache probe targets the versioned server API independently of UI releases.
+export const cacheReadActions = Object.freeze({
   syncCoordinatorChat: 'coordinator.syncCoordinatorChat',
   syncIssueList: 'issues.syncIssueList',
   syncThreadList: 'task-runs.syncThreadList',
   pollIssue: 'issues.pollIssue',
   pollIssueActivityPage: 'issues.pollIssueActivityPage',
   loadEarlierIssueActivity: 'issues.loadEarlierIssueActivity',
+})
+
+// Each action must have a real caller in the shared Web and Electron client.
+export const readRpcActions = Object.freeze({
+  syncCoordinatorChat: 'coordinator.syncCoordinatorChat',
+  listWorkspaceTaskPage: 'issues.listWorkspaceTaskPage',
+  listConversations: 'task-runs.listConversations',
+  getIssue: 'issues.getIssue',
+  getIssueThread: 'agents.getIssueThread',
+  getOlderIssueThread: 'agents.getOlderIssueThread',
 })
 
 export function publishedActions(manifest) {
@@ -24,7 +33,7 @@ export function publishedActions(manifest) {
 
 export function publishedReadActions(manifest) {
   const published = publishedActions(manifest)
-  assert.ok(Object.values(readRpcActions).every(name => published.has(name)), 'Every measured read must be used by this real web build')
+  assert.ok(Object.values(readRpcActions).every(name => published.has(name)), 'Every required renderer read must be used by this real web build')
   return { ...readRpcActions }
 }
 

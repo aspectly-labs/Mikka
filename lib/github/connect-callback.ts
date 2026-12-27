@@ -17,7 +17,10 @@ export const GITHUB_SETTINGS_RETURN_COOKIE = 'mikka-github-settings-return'
 export function githubSettingsReturnPath(value: string | null): string | null {
   if (!value || value.length > 512) return null
   let path: string
-  try { path = safeAuthReturn(value) } catch { return null }
+  try { path = safeAuthReturn(value) } catch {
+    // boundary-fallback: untrusted returnTo query or cookie strings can make new URL() throw TypeError; fail closed to null
+    return null
+  }
   const prefix = '/settings?'
   if (!path.startsWith(prefix)) return null
   const query = new URLSearchParams(path.slice(prefix.length))
@@ -30,9 +33,10 @@ function cookieValue(request: Request, name: string) {
     const [key, ...rest] = part.trim().split('=')
     if (key === name) {
       try { return decodeURIComponent(rest.join('=')) }
-      // Malformed browser cookies cannot block the shared Better Auth callback.
-      // Fail closed on the first matching cookie rather than picking a duplicate.
-      catch { return undefined }
+      catch {
+        // boundary-fallback: malformed browser Cookie percent-encoding must fail closed to undefined instead of blocking the shared Better Auth callback
+        return undefined
+      }
     }
   }
   return undefined

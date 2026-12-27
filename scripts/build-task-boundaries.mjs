@@ -3,7 +3,7 @@ import { posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 
-export const PURE_BUILD_SCRIPTS = ['build:app', 'build:server', 'build:installation']
+export const PURE_BUILD_SCRIPTS = ['build', 'build:app', 'build:server', 'build:installation']
 export const SIDE_EFFECT_TOKENS = ['scripts/migrate.mjs', 'db:migrate', 'drizzle-kit migrate']
 export const SOURCE_SIDE_EFFECT_TOKENS = [...SIDE_EFFECT_TOKENS, 'migrate.mjs']
 export const BUILD_ENTRYPOINTS = [
@@ -70,7 +70,6 @@ export function buildClosure(entrypoints, sources) {
 export function buildBoundaryViolations(packageJson, buildSources) {
   const scripts = packageJson.scripts ?? {}
   const violations = []
-  if (!scripts.build?.includes('scripts/migrate.mjs')) violations.push('build must explicitly compose the migration side effect')
   for (const key of PURE_BUILD_SCRIPTS) {
     const command = scripts[key] ?? ''
     if (!command) violations.push(`${key} is missing`)

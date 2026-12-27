@@ -97,6 +97,7 @@ import {
 } from "@mikka/protocol/slash-commands"
 import {
   normalizeSendOptions,
+  sessionRunContext,
   type AgentAdapter,
   type AgentSession,
   type ExitEvent,
@@ -182,7 +183,7 @@ export function claudeMailboxServer(mailbox: RunMailbox) {
 const SUBSCRIPTION_EXECUTION_ERROR = "Claude subscription execution failed"
 
 /** Claude Code's folder name for a project dir under `~/.claude/projects`. */
-export function claudeProjectDirName(cwd: string): string {
+function claudeProjectDirName(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/g, "-")
 }
 
@@ -416,7 +417,7 @@ function toolResultText(content: unknown): { text: string; truncated: boolean } 
 }
 
 /** Normalize only failed SDK results, before their diagnostics become display strings. */
-export function captureClaudeRunFailure(error: unknown, context: RunFailureContext): RunFailure {
+function captureClaudeRunFailure(error: unknown, context: RunFailureContext): RunFailure {
   if (failureFrom(error) || !error || typeof error !== "object") return captureRunFailure(error, context)
   const value = error as Record<string, unknown>
   if (value.type !== "result" || value.is_error !== true) return captureRunFailure(error, context)
@@ -564,6 +565,7 @@ function claudePrewarmOptionsKey(options: SessionOptions) {
   const { cwd, env, credential, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
     kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume } = options
   return JSON.stringify({ cwd, env, credential, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
+    standaloneThread: options.standaloneThread,
     kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume,
     mailbox: options.mailbox?.tools })
 }
@@ -722,18 +724,10 @@ export class ClaudeAdapter implements AgentAdapter {
       childPath: options.env.PATH,
       mailboxEnabled: Boolean(options.mailbox),
       harness: "claude_code",
-      kind: options.kind,
+      ...sessionRunContext(options),
+      standaloneThread: options.standaloneThread,
       factoryCheck: options.factoryCheck,
       verifyCommand: options.verifyCommand,
-      worktree: options.cwd,
-      gitWritePaths: options.gitWritePaths,
-      networkAllow: options.networkAllow,
-      policy: options.policy,
-      policyHash: options.policyHash,
-      skills: options.skills,
-      skillReceipt: options.skillReceipt,
-      profileSkills: options.profileSkills,
-      repositorySkills: options.repositorySkills,
       runDir,
       privateDir: paths.privateDir,
       // Its session store, so `resume` works; keyed by the cwd it sees.

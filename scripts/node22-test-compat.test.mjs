@@ -3,12 +3,12 @@
 // has no --test-isolation flag (only --experimental-test-isolation).
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
 const root = new URL('../', import.meta.url)
 const tracked = execFileSync('git', ['ls-files', '-z', '--', '*.ts', '*.tsx', '*.mts', '*.mjs', '*.js', 'package.json'], { cwd: root, encoding: 'utf8' })
-  .split('\0').filter(Boolean).filter((path) => !path.startsWith('node_modules/') && path !== 'scripts/node22-test-compat.test.mjs')
+  .split('\0').filter(Boolean).filter((path) => !path.startsWith('node_modules/') && path !== 'scripts/node22-test-compat.test.mjs' && existsSync(new URL(path, root)))
 
 test('mock.module never uses the Node 24-only exports option', () => {
   const found = []

@@ -1,3 +1,4 @@
+import { connectForCommitEffects } from '../db/commit-effects'
 import { withFactoryBackgroundWorkspace, type FactoryWorkspaceBoundary } from './background-workspace'
 import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
@@ -6,12 +7,11 @@ import { agentRuns } from '../db/schema'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
-import { FactoryError } from './contract'
+import { factoryBinding, FactoryError } from './contract'
 import { ActionFailureError } from '../action-error'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 import { factoryEventId } from './event-id'
-import { factoryBinding } from './dispatch'
 import { persistFactoryHandoff } from './handoff'
 import type { FactoryTask, createFactoryStore } from './store'
 
@@ -142,7 +142,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       if (wake) await host.wake(candidate.userId, candidate.botId)
     }
     const transact = async () => {
-    const tx = await pool.connect()
+    const tx = await connectForCommitEffects(pool)
     try {
       await beginFactoryTransaction(tx)
       const task = await runtime.store.lockTask(tx, candidate.userId, candidate.id)

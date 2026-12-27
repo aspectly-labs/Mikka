@@ -79,7 +79,7 @@ function builtinKey(modelId: string): string {
 }
 
 /** The CLI family whose built-in list describes a model. */
-export function capabilityHarness(modelId: string, provider?: string): OrderHarness {
+function capabilityHarness(modelId: string, provider?: string): OrderHarness {
   return catalogProviderHarness(provider) ?? (/(^|\/)(gpt|o\d)/i.test(modelId) ? 'codex' : 'claude_code')
 }
 
@@ -115,16 +115,6 @@ export function resolveModelCapabilities(input: {
   }
   const builtin = supportedModelEfforts(builtinKey(input.modelId), capabilityHarness(input.modelId, input.provider))
   return { efforts: [...builtin], effortSource: builtin.length ? 'builtin' : 'none', speedModes, ...context }
-}
-
-/** A saved level this model can run, else null (the model's own default). */
-export function effortFor(capabilities: Pick<ModelCapabilities, 'efforts'>, saved: string | null | undefined): ModelRoutingEffort | null {
-  return capabilities.efforts.find(level => level === saved) ?? null
-}
-
-/** A saved speed this model's route advertises, else null (standard). */
-export function speedFor(capabilities: Pick<ModelCapabilities, 'speedModes'>, saved: string | null | undefined): ModelSpeedMode | null {
-  return capabilities.speedModes.find(mode => mode === saved) ?? null
 }
 
 /** Capy's modes on a model: at most one of fast, ultrafast and pro; daybreak beside any of them. */
@@ -205,7 +195,6 @@ export function daybreakTierFor(access: DaybreakAccess | null | undefined, model
   if (!named(access.granted)) return undefined
   return DAYBREAK_TIERS.find(tier => access.tiers?.includes(tier))
 }
-
 
 export function modesFromTier(tier: string | null | undefined): ModelModes {
   return { ...NO_MODES, fast: tier === 'fast', ultrafast: tier === 'ultrafast' }

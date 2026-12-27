@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import type { Actor } from './subagents'
 import { ComputerError } from '@/lib/computer/store'
 import { activeTaskWorkspaces } from '@/lib/task-workspace'
@@ -35,9 +36,7 @@ export async function resolveSuggestionStartWorkspace(
 /** An idempotent click commits the visible card and full instruction before
  * waking the existing orchestrator. Work kind is chosen by that orchestrator. */
 export async function startSuggestion(pool: Pool, actor: Actor, suggestionId: string) {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  return withPoolTransaction(pool, async client => {
     const suggestion = (await client.query('SELECT * FROM suggestions WHERE id=$1 AND "userId"=$2 AND shown=true AND "dismissedAt" IS NULL FOR UPDATE', [suggestionId, actor.userId])).rows[0]
     if (!suggestion) throw new ComputerError(404, 'Suggestion unavailable')
     if (suggestion.botId) {
@@ -47,7 +46,7 @@ export async function startSuggestion(pool: Pool, actor: Actor, suggestionId: st
     const prior = (await client.query('SELECT * FROM suggestion_executions WHERE "suggestionId"=$1 AND "ownerId"=$2 ', [suggestionId, actor.userId])).rows[0]
     if (prior) {
       if (prior.workspaceId !== actor.workspaceId) throw new ComputerError(404, 'Suggestion unavailable')
-      await client.query('COMMIT'); return { suggestionId, botId: null, state: prior.status }
+      return { suggestionId, botId: null, state: prior.status }
     }
     // The execution names no bot until one takes it; the suggestion starts in the chat it stored (its Coordinator's).
     const botId: string | null = null
@@ -58,7 +57,6 @@ export async function startSuggestion(pool: Pool, actor: Actor, suggestionId: st
     const position = Number((await client.query('SELECT coalesce(max(position),0) AS n FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NOT DISTINCT FROM $2::uuid', [actor.userId, chat])).rows[0].n)
     await client.query('INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,$3,$4,$5),($6,$2,$3,$7,$8)', [randomUUID(), actor.userId, chat, position + 1, JSON.stringify({ role: 'user', content: suggestion.actionTitle ?? suggestion.title, suggestion: { id: suggestionId, source: suggestion.source } }), randomUUID(), position + 2, JSON.stringify({ role: 'user', content: instruction })])
     await client.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload) VALUES ($1,$2,$3,'user_message',$4,$5) ON CONFLICT DO NOTHING`, [randomUUID(), actor.userId, chat, `suggestion:start:${suggestionId}`, JSON.stringify({ text: instruction, suggestionId, postedToChat: true })])
-    await client.query('COMMIT')
     return { suggestionId, botId, state: 'starting' }
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  })
 }

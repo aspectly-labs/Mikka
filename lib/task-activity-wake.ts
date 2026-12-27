@@ -3,7 +3,7 @@ import type * as Y from 'yjs'
 import type { ThreadRecord } from './task-discussion'
 
 /** A mention chip's id for a Bot in a task's description (`bot:<id>`); a person's chip keeps their user id. */
-export const BOT_MENTION_PREFIX = 'bot:'
+const BOT_MENTION_PREFIX = 'bot:'
 
 /** A task document's discussions (the `threads` map the editor writes), as the server reads them. */
 export function readDocumentThreads(doc: Y.Doc): ThreadRecord[] {

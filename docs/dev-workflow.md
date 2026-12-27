@@ -42,7 +42,7 @@ application, a real isolated database and, when the flow uses one, a real
 daemon. Ordinary acceptance goes through the API and CLI
 (`pnpm test:local-loop`, [local-runtime.md](local-runtime.md)), and a UI change
 is checked with screenshots of a local production build of the official UI
-(this repository plus `mikka-hosted-ui`, [one UI](design/decisions/2026-11-08-2133-one-ui.md)) under
+(this repository plus [Mikka-frontend](ui-overlay.md)) under
 [1520](design/decisions/2026-11-01-1520-no-browser-tests-in-ci.md) and
 [2225](design/decisions/2026-11-01-2225-api-cli-acceptance-and-backend-owner.md).
 The general browser suite is retired. Retained targeted Desktop, Analytics and
@@ -87,7 +87,8 @@ with the isolated database configured. The build
 emits the Vite frontend and Nitro Node server into `.output`. Startup validates
 `.output/mikka-build.json` and serves the compiled application. Node 22 (latest
 22.x) and Node 24 are supported; the manifest records the build runtime. `pnpm build` also builds the subscription worker, generates the Agent
-UI, runs type checks and invokes migrations. The official Web release is built
+UI and runs type checks. Build commands leave databases untouched. Use
+`pnpm migrate` to initialize the isolated local database. The official Web release is built
 by `cloudflare-api-image.yml` and deployed to Cloudflare
 ([build source of truth](operations/build-source-of-truth.md)); Vercel is retired.
 
@@ -230,12 +231,11 @@ old module owners (backend was Codex's).
    post-merge regression and links its CI. For an official hosted change,
    link the merged public source and the pinned UI Overlay when applicable to
    the [existing release owner and window](https://github.com/alexj11324/Mikka/issues/1954).
-   Public GitHub Actions builds the product, and the release owner stages and
-   promotes its verified immutable artifacts following the
-   [build and release contract](operations/build-source-of-truth.md). A
-   promoter's dispatched `pipeline-stage` of current `main` is promotable like a
-   merge-triggered one, and is how a staging run that failed before any write is
-   retried ([2026-12-01-0900](design/decisions/2026-12-01-0900-dispatched-staging-promotable.md)).
+   Merging runs source checks. A promoter can start a hosted release
+   by dispatching a build of `main` under the
+   [build and release contract](operations/build-source-of-truth.md).
+   A promoter can retry staging after a failure before any write with
+   `pipeline-stage` for the current commit ([2026-12-01-0900](design/decisions/2026-12-01-0900-dispatched-staging-promotable.md)).
    Pending production migrations use the reviewed database window and the
    `production-migrate-database` phase. Record code delivery while a change
    awaits promotion. Record production acceptance after the serving release,
@@ -302,7 +302,7 @@ safe changes out of main.
 
 Before any merge, verify the affected API/CLI flow and required CI checks.
 UI changes also need screenshots of a production build of the official UI
-(`pnpm build:app`, `pnpm start`, with `mikka-hosted-ui`) in a cloud Linux or Docker sandbox, against its
+(`pnpm build:app`, `pnpm start`, with [Mikka-frontend](ui-overlay.md)) in a cloud Linux or Docker sandbox, against its
 own isolated PostgreSQL database (`mikka_e2e`). Isolated screenshot harnesses
 use their leased owner/peer fixtures ([`test-accounts.md`](test-accounts.md)).
 Shared-team and external-service acceptance follows the shared SMOKE account
@@ -312,6 +312,16 @@ GitHub Actions artifacts, automatic staging and protected production promotion;
 follow the [current build and release contract](operations/build-source-of-truth.md).
 
 ## 6. Rule IDs and migrations
+
+For development, start with a disposable local PostgreSQL database. Apply the current
+schema, seed only the cases under test and verify the client against the server. A
+development cutover ends at a verified merge. Leave hosted databases, manual deployment
+workflows and release pins alone unless the owner requests a release.
+
+The owner confirmed that Mikka's old pre-launch fixtures can be discarded. Replace them
+instead of building readers or backfills just to preserve them. Keep fixture cleanup
+out of shipped migrations. For real or unclassified data, supported self-hosted installs
+and released client contracts, follow the upgrade procedure below.
 
 The coordinator assigns rule IDs (`R-xx`) when it writes the issue. Migration
 IDs are generated automatically, following the

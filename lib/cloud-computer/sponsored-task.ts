@@ -1,5 +1,6 @@
 import 'server-only'
 import type { Pool, PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
 import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import type { TaskMachineGrant } from '@/lib/eve/cloudflare-task-connection'
@@ -189,21 +190,10 @@ export async function withSponsoredTaskGrant<T>(
   const first = await readSponsoredTaskGrant(pool, actor, runId)
   const { withRunProjectResources } = await import('@/lib/project-resources/run-lease')
   const { revalidateExecutionIdentity } = await import('@/lib/execution-identity')
-  return withRunProjectResources(pool, first.run, async () => {
-    const tx = await pool.connect()
-    try {
-      await tx.query('BEGIN')
-      const current = await readSponsoredTaskGrant(tx, actor, runId, true)
-      if (current.grant.operationId !== first.grant.operationId) throw denied()
-      await revalidateExecutionIdentity(tx, current.run)
-      const result = await work(current.grant)
-      await tx.query('COMMIT')
-      return result
-    } catch (error) {
-      await tx.query('ROLLBACK')
-      throw error
-    } finally {
-      tx.release()
-    }
-  })
+  return withRunProjectResources(pool, first.run, () => withPoolTransaction(pool, async tx => {
+    const current = await readSponsoredTaskGrant(tx, actor, runId, true)
+    if (current.grant.operationId !== first.grant.operationId) throw denied()
+    await revalidateExecutionIdentity(tx, current.run)
+    return work(current.grant)
+  }))
 }
