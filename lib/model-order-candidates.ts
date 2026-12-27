@@ -17,7 +17,6 @@ import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import {
   defaultOrderByAgent,
   entryKey,
-  latestDefaultCandidates,
   sourceId as entrySourceId,
   type OrderCandidate,
   type OrderEntry,
@@ -292,11 +291,8 @@ export async function readOrderWith(
 ): Promise<{ location: RunLocation; customized: boolean; preferredHarness: OrderHarness; autoModelRouting: boolean; defaultEffort: ModelRoutingEffort; defaultServiceTier: ModelServiceTier; entries: StoredEntry[] }> {
   const settings = await settingsRow(query, scope)
   if (!settings.customized) {
-    const available = latestDefaultCandidates(candidates ?? await orderCandidatesWith(query, scope, matchGatewayEntry))
-    const defaults = defaultOrderByAgent(available, settings.preferredHarness)
-    // Each Agent's default list. The lighter models it once added for the
-    // retired difficulty routing are no longer included (decision 2026-11-15-1630).
-    const list = [...new Map(defaults.map(item => [entryKey(item), item])).values()]
+    const available = candidates ?? await orderCandidatesWith(query, scope, matchGatewayEntry)
+    const list = defaultOrderByAgent(available, settings.preferredHarness)
     // The entry is also frozen in a run's JSONB definition. Keep the NUL-separated
     // identity key in memory, but give its opaque row id a stable JSONB-safe form.
     return { ...settings, entries: list.map(item => ({ id: `default:${encodeURIComponent(entryKey(item))}`, harness: item.harness, model: item.model, source: item.source })) }

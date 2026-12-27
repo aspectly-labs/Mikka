@@ -296,6 +296,23 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await assert.rejects(order.checkOrderQuota(pool, scope, foreign, async () => { throw new Error('foreign retry reached quota probe') }), { code: 'executionAccountUnavailable' })
   })
 
+  await t.test('a refresh follows reported order, availability and explicit opt-outs', async () => {
+    const { ExecutionSettings } = await import('../lib/execution-settings')
+    const { changeEnabledModels } = await import('../lib/enabled-models')
+    const scope = await person('order-refresh')
+    const id = await subscribe(scope, 'codex', [])
+    const settings = new ExecutionSettings(pool)
+    const refresh = async (models: string[]) => {
+      await settings.refreshBotModels(scope, id, async () => models.map(id => ({ id })))
+      return (await order.readOrder(pool, scope)).entries.map(entry => entry.model)
+    }
+    assert.deepEqual(await refresh(['gpt-5', 'gpt-6', 'unknown-tier']), ['gpt-5'])
+    assert.deepEqual(await refresh(['unknown-tier', 'gpt-6', 'gpt-5']), ['unknown-tier'])
+    await changeEnabledModels(pool, scope, id, { kind: 'model', modelId: 'unknown-tier', enabled: false })
+    assert.deepEqual(await refresh(['unknown-tier', 'gpt-5']), ['gpt-5'])
+    assert.deepEqual(await refresh(['unknown-tier']), [], 'a stale binding offers no model')
+  })
+
   await t.test('an untouched list is each Agent\'s default, with no extra models, whatever the old routing column says; nothing is stored', async () => {
     const scope = await person('order-default')
     const claude = await subscribe(scope, 'claude', ['acct-sonnet-a', 'acct-opus-a'])

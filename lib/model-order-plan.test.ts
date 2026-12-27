@@ -1,22 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentsByOffer, defaultOrderByAgent, deviceModel, displayModelOrder, effectiveAgentHarness, entriesForAgent, latestDefaultCandidates, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
+import { agentsByOffer, defaultOrderByAgent, deviceModel, displayModelOrder, effectiveAgentHarness, entriesForAgent, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
 
 // Model names here are fixtures standing for what a CLI or provider reported.
 const sub = (id: string, harness: OrderEntry['harness'], model: string, connectionId = `conn-${harness}`): StoredEntry => ({ id, harness, model, source: { kind: 'subscription', connectionId } })
-
-test('untouched defaults keep the newest release per account and family while retaining the full catalogue', () => {
-  const models = ['claude-opus-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'claude-fable-5', 'claude-3-5-sonnet-20241022', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna']
-  const catalogue = models.map((model, index) => ({ ...sub(String(index), model.startsWith('gpt-') ? 'codex' : 'claude_code', model), name: model }))
-  assert.deepEqual(latestDefaultCandidates(catalogue).map(item => item.model), ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-6-luna'])
-  assert.deepEqual(catalogue.map(item => item.model), models, 'manual choices retain every release')
-  const future = [...catalogue, { ...sub('future', 'claude_code', 'claude-opus-5-10'), name: 'new Opus' }]
-  assert.deepEqual(latestDefaultCandidates(future).filter(item => item.model.includes('opus')).map(item => item.model), ['claude-opus-5-10'], 'versions compare numerically and replace old defaults')
-  const otherAccount = { ...sub('other', 'claude_code', 'claude-opus-5', 'other-account'), name: 'other' }
-  assert.ok(latestDefaultCandidates([...future, otherAccount]).includes(otherAccount), 'another account has its own catalogue')
-  const unknown = { ...sub('unknown', 'claude_code', 'reported-new-family'), name: 'unknown' }
-  assert.ok(latestDefaultCandidates([...future, unknown]).includes(unknown), 'unversioned or unfamiliar IDs are not guessed obsolete')
-})
 
 test('device readiness is independent of the credential model catalogue and CLI shortcuts', () => {
   const entry = sub('historical', 'claude_code', 'claude-sonnet-5', 'own-connection')

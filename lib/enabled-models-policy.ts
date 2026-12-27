@@ -1,4 +1,3 @@
-import { latestDefaultCandidates } from './model-order-plan'
 import type { ModelSpeedMode } from './model-routing'
 
 interface ModelToggle { enabled: boolean; fresh: boolean; manual: boolean }
@@ -10,17 +9,14 @@ export interface ModelSettings {
   speedModes?: Record<string, readonly ModelSpeedMode[]>
 }
 
-/** Same release/family selection as #1515; no second version parser. */
 export function reconcileSubscriptionModels(ids: string[], previous?: ModelSettings | null): ModelSettings {
-  const latest = new Set(latestDefaultCandidates(ids.map(model => ({ model, name: model,
-    harness: 'claude_code' as const, source: { kind: 'subscription' as const, connectionId: 'catalogue' } }))).map(item => item.model))
   const autoEnable = previous?.autoEnable ?? true
-  const models: Record<string, ModelToggle> = Object.create(null)
-  // Retain choices for temporarily absent models, including explicit disabled choices.
-  for (const [id, value] of Object.entries(previous?.models ?? {})) models[id] = value
+  // Keep choices during a temporary absence. Only reported ids are offered.
+  const models: Record<string, ModelToggle> = Object.assign(Object.create(null), previous?.models)
   for (const id of ids) {
-    const prior = previous?.models[id]
-    models[id] = prior?.manual ? prior : { enabled: previous && !autoEnable ? prior?.enabled ?? false : latest.has(id), fresh: false, manual: false }
+    const prior = models[id]
+    if (prior?.manual) continue
+    models[id] = { enabled: autoEnable || prior?.enabled === true, fresh: false, manual: false }
   }
   return { ...previous, autoEnable, models }
 }

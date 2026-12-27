@@ -272,40 +272,6 @@ export function planDispatch(input: {
 
 export interface OrderCandidate { harness: OrderHarness; model: string; name: string; source: CredentialSource }
 
-/** A catalogue may include historical releases. Only untouched defaults collapse
- * those releases; the complete catalogue remains available for manual choices.
- * Compare versions within a family and credential, never across accounts or tiers
- * (a new Opus does not retire Haiku, nor does a new Sol retire Luna). Catalogue
- * order breaks ties, so its recommended alias wins over an equivalent snapshot. */
-export function latestDefaultCandidates<T extends OrderCandidate>(candidates: readonly T[]): T[] {
-  const release = (model: string): { family: string; version: number[] } | undefined => {
-    const id = model.toLowerCase().replace(/^(?:anthropic|openai)\//, '').replace(/-\d{8}$/, '').replace(/-\d{4}-\d{2}-\d{2}$/, '')
-    const claude = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[.-](\d+))?$/.exec(id)
-    if (claude) return { family: `claude:${claude[1]}`, version: [Number(claude[2]), Number(claude[3] ?? 0)] }
-    const legacyClaude = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable)$/.exec(id)
-    if (legacyClaude) return { family: `claude:${legacyClaude[3]}`, version: [Number(legacyClaude[1]), Number(legacyClaude[2] ?? 0)] }
-    const gpt = /^gpt-(\d+)(?:\.(\d+))?(?:-([a-z][a-z0-9-]*))?$/.exec(id)
-    if (gpt) return { family: `gpt:${gpt[3] ?? 'default'}`, version: [Number(gpt[1]), Number(gpt[2] ?? 0)] }
-  }
-  const selected = new Map<string, { candidate: T; version: number[] }>()
-  const families = new Map<T, string>()
-  for (const candidate of candidates) {
-    const current = release(candidate.model)
-    if (!current) continue
-    const source = sourceId(candidate.source)
-    const key = `${candidate.harness}\u0000${candidate.source.kind}\u0000${source}\u0000${current.family}`
-    families.set(candidate, key)
-    const previous = selected.get(key)
-    if (!previous || current.version[0] > previous.version[0] || (current.version[0] === previous.version[0] && current.version[1] > previous.version[1])) {
-      selected.set(key, { candidate, version: current.version })
-    }
-  }
-  return candidates.filter(candidate => {
-    const family = families.get(candidate)
-    return family === undefined || selected.get(family)?.candidate === candidate
-  })
-}
-
 /**
  * Each Agent starts with its first eligible subscription offer, then its first
  * key offer if no subscription is available. Preserve catalogue order within

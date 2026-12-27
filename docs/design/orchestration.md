@@ -99,7 +99,10 @@ Rules that hold everywhere:
 
 Before the person edits the list, each Agent takes the first eligible model
 in the subscription catalogue's order. If no subscription offers an eligible
-model, it takes the first eligible API key offer. Model names carry no priority.
+model, it takes the first eligible API key offer. A model's name and version
+carry no priority. Automatic enablement includes every reported subscription
+model unless the person explicitly disabled it. Turning automatic enablement
+off preserves existing choices and leaves new models disabled.
 
 An explicit thread choice takes precedence over the bot's chat preference
 and still requires an authorized credential

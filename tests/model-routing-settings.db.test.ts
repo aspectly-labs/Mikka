@@ -52,15 +52,13 @@ test('the retired routing column is stored per owner and workspace, never expand
   await changeOrder(pool, scope, { kind: 'autoRouting', enabled: true })
   assert.deepEqual((await readOrder(pool, scope, candidates)).entries, initial.entries, 'default IDs and order survive the toggle')
 
-  const catalogue = ['claude-opus-5', 'claude-sonnet-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1']
-    .map(model => ({ harness: 'claude_code' as const, model, name: model, source, provider: 'claude' }))
+  const ids = ['claude-opus-5', 'claude-opus-5-5', 'reported-new-family']
+  const catalogue = ids.map(model => ({ harness: 'claude_code' as const, model, name: model, source, provider: 'claude' }))
   const defaults = async (reported: typeof catalogue) => (await readOrder(pool, scope, reported)).entries.map(entry => entry.model)
-  assert.deepEqual(await defaults(catalogue), ['claude-opus-5-5'])
-  const release = { ...catalogue[0], model: 'claude-opus-6', name: 'claude-opus-6' }
-  const futureCatalogue = [...catalogue, release]
-  assert.deepEqual(await defaults(futureCatalogue), ['claude-sonnet-5-5'], 'after older releases drop out, the first eligible offer wins')
-  assert.deepEqual(await defaults([release, ...catalogue]), [release.model], 'the same offers follow a changed server order')
-  assert.equal(catalogue.length, 6, 'the complete manual catalogue is untouched')
+  assert.deepEqual(await defaults(catalogue), ['claude-opus-5'], 'the server can list an older release first')
+  const futureCatalogue = [...catalogue].reverse()
+  assert.deepEqual(await defaults(futureCatalogue), ['reported-new-family'], 'the same offers follow a changed server order')
+  assert.deepEqual(catalogue.map(entry => entry.model), ids, 'the manual catalogue is untouched')
 
   const entryId = randomUUID()
   await pool.query('UPDATE model_order_settings SET customized=true WHERE "ownerId"=$1 AND "workspaceId"=$2', [ownerId, first.id])
@@ -68,7 +66,7 @@ test('the retired routing column is stored per owner and workspace, never expand
     VALUES ($1,$2,$3,0,'claude_code','claude-opus-5','subscription',$4)`, [entryId, ownerId, first.id, connectionId])
   const customized = await readOrder(pool, scope, candidates)
   assert.deepEqual(customized.entries.map(entry => entry.model), ['claude-opus-5'])
-  assert.deepEqual((await readOrder(pool, scope, futureCatalogue)).entries, customized.entries, 'a new release never rewrites a manual historical choice')
+  assert.deepEqual((await readOrder(pool, scope, futureCatalogue)).entries, customized.entries, 'a catalogue reorder never rewrites a saved choice')
   await changeOrder(pool, scope, { kind: 'autoRouting', enabled: false })
   await changeOrder(pool, scope, { kind: 'location', location: 'local' })
   await changeOrder(pool, scope, { kind: 'autoRouting', enabled: true })
