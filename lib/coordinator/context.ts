@@ -1,5 +1,5 @@
 import { modelMessage, summaryMessage, type SwitchNotice, type SourcedMessage, type SummaryTrust } from './message-safety'
-import { pruneMessages, type ModelMessage } from 'ai'
+import { pruneMessages, type ModelMessage, type ToolResultPart } from 'ai'
 import { HANDOFF_PREFIX, QUIET_REPLY } from '@/lib/attention/handoff'
 import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
 import { splitQuote, type ArtifactQuote } from '@/lib/artifacts/quote'
@@ -168,12 +168,10 @@ export interface ChatItem {
 }
 
 /** The run id a successful local or Bot-computer dispatch carries. */
-function dispatchedRun(part: { type: string; toolName?: string; output?: unknown }): string | null {
-  if (part.type !== 'tool-result' || (part.toolName !== 'dispatch_run' && part.toolName !== 'dispatch_bot_computer')) return null
-  const output = part.output as { type?: string; value?: unknown } | undefined
+function dispatchedRun({ toolName, output }: ToolResultPart): string | null {
+  if (toolName !== 'dispatch_run' && toolName !== 'dispatch_bot_computer') return null
   const value = output?.type === 'json' ? output.value : null
-  const runId = value && typeof value === 'object' ? (value as { runId?: unknown }).runId : null
-  return typeof runId === 'string' ? runId : null
+  return value && typeof value === 'object' && 'runId' in value && typeof value.runId === 'string' ? value.runId : null
 }
 
 const ARTIFACT_CITATION = /\[\[artifact:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\]\]/gi
