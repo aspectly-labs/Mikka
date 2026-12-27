@@ -128,8 +128,6 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
     }
     if (path === '/api/integrations/github') return Response.json({ viewerId: ownerId, connected: true,
       repositories: [{ fullName: 'alexj11324/Mikka', private: 'PRIVATE_REPOSITORY_EXTRA' }] })
-    if (path === '/api/settings/api-keys') return Response.json({ apiKeyAfterQuota: paidFallback,
-      keys: keyCatalog ?? [{ ...apiKey(paidFallback ? [CASES[0].model] : undefined, paidFallback ? 'anthropic' : undefined), token: 'PRIVATE_API_KEY' }] })
     if (path === '/api/factory/agent-profiles') {
       if (!body) return Response.json(management())
       assert.equal(body.workspaceId, workspaceId)
@@ -233,6 +231,8 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
       if (action === 'workspace.switchWorkspace') { workspace = args[0]; return rpc({ ok: true, data: { workspaceId: workspace } }) }
       if (action === 'project-resources.listProjectResources') return rpc(resources())
       if (action === 'bots.listBots') return rpc([{ id: botId, name: 'PRIVATE_BOT_NAME' }])
+      if (action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback,
+        keys: keyCatalog ?? [{ ...apiKey(paidFallback ? [CASES[0].model] : undefined, paidFallback ? 'anthropic' : undefined), token: 'PRIVATE_API_KEY' }] })
       if (action === 'model-order.getModelOrder') return rpc({ candidates: CASES.filter(item => item.id !== missingSource).map(item => ({ harness: item.harness, model: item.model,
         source: fixed(item).source, credentialOwnerId: ownerId })), entries: [] })
       if (action === 'execution-settings.getBotModelMenu') return rpc({ current: { kind: 'subscription', chosen: true,
@@ -446,7 +446,7 @@ test('enabled quota fallback with unrelated owner keys cannot reroute fixed smal
   assert.equal(report.preflight.apiKeyFallbackDisabled, false)
   assert.equal(report.preflight.ownChatKeyFallbackReachable, false)
   assert.equal(f.runs.length, 2)
-  assert.ok(!f.calls.some(call => /Fallback|ApiKey|chooseBotModel/i.test(call.body?.action ?? '')))
+  assert.deepEqual([...new Set(f.calls.map(call => call.body?.action).filter(action => /Fallback|ApiKey|chooseBotModel/i.test(action)))], ['model-api-keys.getApiKeys'])
 })
 
 test('same-model owner chat keys block before payment while a custom Anthropic-only key has no chat fallback path', async () => {

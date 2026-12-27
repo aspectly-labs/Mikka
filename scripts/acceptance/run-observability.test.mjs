@@ -19,7 +19,8 @@ const candidates = CASES.map((item, index) => ({ id: id(20 + index), harness: it
 const selected = index => ({ ...options[index], chosen: true, kind: 'subscription', available: true })
 const original = selected(0)
 const smokeBots = CASES.map((item, index) => ({ id: index ? id(4) : botId, name: 'Mikka observability ' + item.id, ownerId, workspaceId }))
-const mutations = call => call.method !== 'GET' && !['execution-settings.getBotModelMenu', 'coordinator.syncCoordinatorChat', 'task-runs.pollThreads'].includes(call.body?.action)
+const metadata = ['bots.listWorkspaceBots', 'model-order.getModelOrder', 'model-api-keys.getApiKeys']
+const mutations = call => call.method !== 'GET' && ![...metadata, 'execution-settings.getBotModelMenu', 'coordinator.syncCoordinatorChat', 'task-runs.pollThreads'].includes(call.body?.action)
 function inventory() {
   return { ownerId, menu: { current: original, groups: options.map(option => ({ kind: 'subscription', provider: option.provider, options: [option] })) },
     order: { entries: candidates, candidates, location: 'cloud', cloudReady: true, cloudModels: Object.fromEntries(candidates.map(value => [value.id, 'ready'])) },
@@ -91,18 +92,8 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
       if (refused) return response({ error: 'workspaceAccessDenied' }, refused)
     }
     if (path === '/api/bots') return response(bots)
-    if (path === '/api/settings/workspace-bots') return response({ bots: [{ status: 'idle', runningThreads: failure === 'busy' ? 1 : 0 }] })
     if (path === '/api/issues/search') return response({ items: [...(historical ? [historical] : []), ...submissions].map(value => ({ id: value.issueId, revision: 1, updatedAt: '2026-11-06T00:00:00.000Z' })), nextCursor: null, truncated: false })
-    if (path === '/api/settings/model-order') {
-      const order = inventory().order
-      if (failure === 'claude_blocked') order.entries = order.entries.map(value => value.harness === 'claude_code' ? { ...value, block: 'quota' } : value)
-      return response(order)
-    }
     if (path === '/api/subscriptions') return response(inventory().connections)
-    if (path === '/api/settings/api-keys') {
-      if (failure === 'concurrent_fallback' && submissions.length) fallback = true
-      return response({ apiKeyAfterQuota: fallback, keys: [{ name: 'PRIVATE_KEY_NAME' }] })
-    }
     if (path === '/api/factory/agent-profiles' && method === 'GET') {
       const active = [...profiles.values()].filter(value => !value.archivedAt)
       return response({ ...inventory().profiles, profiles: active,
@@ -144,6 +135,17 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
     if (path === '/api/rpc') {
       const args = decode(body.args)
       const result = value => response({ ok: true, result: encode(value) })
+      if (metadata.includes(body.action)) assert.deepEqual(args, [workspaceId])
+      if (body.action === 'bots.listWorkspaceBots') return result({ bots: [{ status: 'idle', runningThreads: failure === 'busy' ? 1 : 0 }] })
+      if (body.action === 'model-order.getModelOrder') {
+        const order = inventory().order
+        if (failure === 'claude_blocked') order.entries = order.entries.map(value => value.harness === 'claude_code' ? { ...value, block: 'quota' } : value)
+        return result(order)
+      }
+      if (body.action === 'model-api-keys.getApiKeys') {
+        if (failure === 'concurrent_fallback' && submissions.length) fallback = true
+        return result({ apiKeyAfterQuota: fallback, keys: [{ name: 'PRIVATE_KEY_NAME' }] })
+      }
       if (body.action === 'coordinator.syncCoordinatorChat') {
         botId = args[0]
         assert.ok(bots.some(bot => bot.id === botId))

@@ -52,13 +52,11 @@ export function readOptions(env = process.env) {
 async function pinnedSources(expected) {
   const { stdout } = await promisify(execFile)('git', ['rev-parse', 'HEAD'], { cwd: ROOT, timeout: 5000, maxBuffer: 200, encoding: 'utf8' })
   assert(stdout.trim() === expected, 'checkout_source_mismatch')
-  const path = 'lib/cloud-computer/thread-lifecycle.ts'
+  const path = 'lib/cloud-computer/thread-lifecycle-decision.ts'
   const source = await readFile(resolve(ROOT, path), 'utf8')
   const from = source.indexOf('export function threadMachineLifecycleDecision(')
-  const to = source.indexOf('\nasync function requestLifecycleStop(', from)
-  assert(from >= 0 && to > from && to - from < 10000, 'source_excerpt_unavailable')
-  const excerpt = source.slice(from, to)
-  return { path, sha256: sha(source), excerpt }
+  assert(from >= 0 && source.length - from < 10000, 'source_excerpt_unavailable')
+  return { path, sha256: sha(source), excerpt: source.slice(from) }
 }
 
 /** Static lookup only. A foreign-account 404 is not deletion or pause proof. */
@@ -554,7 +552,7 @@ async function archiveOwnedProfile(client, receipt, workspaceId) {
 }
 
 export async function runThreadLifecycle(options, { env = process.env, fetchImpl = fetch, WebSocketImpl = globalThis.WebSocket,
-  now = Date.now, signal, readSource = pinnedSources, getInfo = async (...args) => (await import('e2b')).Sandbox.getInfo(...args),
+  now = Date.now, signal, getInfo = async (...args) => (await import('e2b')).Sandbox.getInfo(...args),
   createClient = createSessionClient, runCase = runLifecycleCase } = {}) {
   const report = { schemaVersion: 1, issue: 1593, sourceCommit: options.sourceCommit, origin: ORIGIN, fixtureId: randomUUID(),
     startedAt: iso(now()), status: 'running', issueAcceptance: 'incomplete', cases: [], cleanup: { status: 'running', errors: [] },
@@ -579,7 +577,7 @@ export async function runThreadLifecycle(options, { env = process.env, fetchImpl
   try {
     assert(SHA.test(options.sourceCommit ?? '') && typeof WebSocketImpl === 'function', 'runtime_invalid')
     phase = 'source_pin'
-    const source = await readSource(options.sourceCommit)
+    const source = await pinnedSources(options.sourceCommit)
     report.source = { path: source.path, sha256: source.sha256 }
     phase = 'account_validation'
     const account = smokeAcceptanceAccount(env)

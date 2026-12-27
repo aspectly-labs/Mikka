@@ -270,7 +270,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
     await checkpoint()
     const [threads, tasks, keys, github, order] = await Promise.all([
       client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
-      client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`), client.json('/api/integrations/github'),
+      client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]), client.json('/api/integrations/github'),
       client.rpc('model-order.getModelOrder', [scope.workspaceId]),
     ])
     check(Array.isArray(threads?.items) && Array.isArray(tasks?.items), 'response')
@@ -354,7 +354,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
         await pin()
         // Read the existing preference again at each independent dispatch;
         // never mutate a shared account preference to make an acceptance pass.
-        check((await client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+        check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])).apiKeyAfterQuota === false, 'paid_fallback_enabled')
         if (canary && !revocation) check(rotations.has(item.harness), 'canary_revocation')
         const state = canary ? await canary.prepareCase(fixture, caseId, item.phase) : await fixture.createCase(caseId)
         fixtureCaseCreated = true

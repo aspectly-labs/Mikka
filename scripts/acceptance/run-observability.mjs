@@ -13,7 +13,7 @@
  * No endpoint provides a hard dollar cap or synchronous native-attempt fence.
  * PostHog/APM ingestion and real browser replay require independent verification.
  */
-import { AcceptanceError as EvidenceError, SUBSCRIPTION_CASES as CASES, assertRunEvidence, assertWorkspaceBotsIdle, entryKey, modelId, ownedSource, ownRunIdentity, runStatuses, subscriptionOptions } from './model-order-cases.mjs'
+import { AcceptanceError as EvidenceError, SUBSCRIPTION_CASES as CASES, WORKSPACE_READS, assertRunEvidence, assertWorkspaceBotsIdle, entryKey, modelId, ownedSource, ownRunIdentity, runStatuses, subscriptionOptions } from './model-order-cases.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, open, rename, unlink, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -353,7 +353,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     return value
   }
   async function rpc(action, args, options = {}) {
-    check(['issues.getIssue', 'agents.getIssueThread', 'task-runs.pollThreads',
+    check([...Object.values(WORKSPACE_READS), 'issues.getIssue', 'agents.getIssueThread', 'task-runs.pollThreads',
       'task-runs.pollTaskRuns', 'execution-settings.getBotModelMenu', 'agents.stopThread', 'agents.getThreadMachine',
       'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn', 'model-api-keys.updateApiKeyAfterQuota', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
     const value = await read('/api/rpc', { ...options, body: { version: DESKTOP_RPC_VERSION, action, args: encode(args) },
@@ -380,6 +380,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       && matches[0].workspaceId === workspaceId, 'bot_configuration')
     return matches[0].id
   }
+  const readKeys = options => rpc(WORKSPACE_READS.getApiKeys, [workspaceId], options)
   const menuRead = (id, options) => rpc('execution-settings.getBotModelMenu', [id, workspaceId], options)
   async function readBot(id, options) {
     const [{ chat }, page] = await Promise.all([
@@ -396,7 +397,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
   }
   async function quiet(botId) {
     const [bots, { threads, chat }, tasks] = await Promise.all([
-      read('/api/settings/workspace-bots'), readBot(botId), issueInventory(read, workspaceId),
+      rpc(WORKSPACE_READS.listWorkspaceBots, [workspaceId]), readBot(botId), issueInventory(read, workspaceId),
     ])
     assertWorkspaceBotsIdle(bots)
     check(threads.every(thread => nativeTerminal.has(thread.status)), 'workspace_busy')
@@ -423,8 +424,8 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
   }
   async function inventory() {
     const [order, connections, keys, profiles] = await Promise.all([
-      read('/api/settings/model-order?workspace=' + workspaceId), read('/api/subscriptions?workspace=' + workspaceId),
-      read('/api/settings/api-keys?workspace=' + workspaceId), profileRead(),
+      rpc(WORKSPACE_READS.getModelOrder, [workspaceId]), read('/api/subscriptions?workspace=' + workspaceId),
+      readKeys(), profileRead(),
     ])
     return { ownerId, order, connections, keys, profiles }
   }
@@ -517,7 +518,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     if (gates.every(Boolean)) throw gates[0]
     if (state.keys.apiKeyAfterQuota) {
       await ownerIdle()
-      check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === true, 'preparation_conflict')
+      check((await readKeys()).apiKeyAfterQuota === true, 'preparation_conflict')
       const journal = recovery.preparation.fallback = { before: true, intended: false, write: 'intent', restored: false }
       await checkpoint()
       preparation.fallback = { before: true, acknowledged: false, journal }
@@ -588,7 +589,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     if (preparation.fallback) {
       try {
         await ownerIdle(true)
-        const current = (await read('/api/settings/api-keys?workspace=' + workspaceId, { cleanup: true })).apiKeyAfterQuota
+        const current = (await readKeys({ cleanup: true })).apiKeyAfterQuota
         if (current !== preparation.fallback.before) {
           // This existing boolean setting has no version/CAS API. Compare its
           // last acknowledged value immediately before restoring, never guess.
@@ -808,7 +809,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       const available = await profileRead()
       check(available.profiles.filter(value => value.enabled && !value.archivedAt).every(value => value.id === fixture.profileId)
         && available.availability?.[fixture.profileId]?.available === true, 'profile_changed')
-      check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+      check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
       check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
       const deadline = now() + timeoutMs
       if (browserSubmit) {
@@ -842,7 +843,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         check(profiles.profiles.filter(value => value.enabled && !value.archivedAt).length === 1
           && profiles.profiles.some(value => value.id === fixture.profileId && value.version === 1 && value.enabled), 'profile_changed')
         check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
-        check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+        check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
         if (task) {
           check([...proofs.values()].every(proof => !['failed', 'stopped', 'cancelled', 'paused', 'waiting_input'].includes(proof.status)), 'run_failed')
           const reviewed = factoryReviewProof(task, proofs)

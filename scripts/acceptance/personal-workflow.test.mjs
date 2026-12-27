@@ -24,7 +24,6 @@ function fixture(change = {}) {
     assert.match(init.headers.cookie ?? '', /session=fixture-only/)
     if (path === '/api/auth/get-session') return json({ user: { id: change.sessionChanged ? 'other' : ownerId, email: env.SMOKE_OWNER_EMAIL } })
     if (path === '/api/auth/sign-out') return json({})
-    if (path === '/api/settings/api-keys') return json({ ...(change.unknownFallback ? {} : { apiKeyAfterQuota: change.paidFallback === true }), keys: [{ name: 'PRIVATE_KEY_METADATA' }] })
     if (path === '/api/workspace') {
       const selected = url.searchParams.get('workspace') ?? (/mikka-workspace=([^;]+)/.exec(init.headers.cookie)?.[1] ?? (change.noTeam ? workspace : team))
       return json({ currentUserId: ownerId, workspace: { id: selected, kind: selected === workspace && !change.wrongKind ? 'personal' : 'team' }, role: 'admin',
@@ -40,6 +39,10 @@ function fixture(change = {}) {
     if (action === 'workspace.switchWorkspace') return Response.json({ version: 1, ok: true, result: { workspaceId: args[0] } }, {
       headers: change.dropCookie ? {} : { 'set-cookie': `mikka-workspace=${args[0]}; Path=/` },
     })
+    if (action === 'model-api-keys.getApiKeys') {
+      assert.deepEqual(args, [workspace])
+      return rpc({ ...(change.unknownFallback ? {} : { apiKeyAfterQuota: change.paidFallback === true }), keys: [{ name: 'PRIVATE_KEY_METADATA' }] })
+    }
     if (action === 'agents.listDevices') return rpc(change.noDevice ? [] : [{ id: deviceId, online: !change.offline, enabled: !change.disabled,
       name: 'PRIVATE_DEVICE_METADATA', harnesses: Object.keys(PERSONAL_MODELS).map(harness => ({ harness, installed: true,
         version: change.oldCli ? '0.0.1' : pins.harnesses[harness].version, subscriptionBroker: !change.noBroker,
@@ -100,7 +103,7 @@ test('metadata readiness restores the original Workspace and never creates work 
   assert.equal(report.cleanup.workspaceRestored, true)
   assert.deepEqual(report.samples, [])
   assert.deepEqual([...new Set(io.calls.filter(call => call.method === 'POST').map(call => call.action ?? call.path))].sort(),
-    ['/api/auth/sign-in/email', '/api/auth/sign-out', 'agents.listAgents', 'agents.listDevices', 'model-order.getModelOrder', 'workspace.switchWorkspace'].sort())
+    ['/api/auth/sign-in/email', '/api/auth/sign-out', 'agents.listAgents', 'agents.listDevices', 'model-api-keys.getApiKeys', 'model-order.getModelOrder', 'workspace.switchWorkspace'].sort())
   for (const value of ['fixture-only', env.SMOKE_OWNER_EMAIL, 'PRIVATE_ACCOUNT_METADATA', 'PRIVATE_DEVICE_METADATA', 'PRIVATE_AGENT_METADATA', 'PRIVATE_KEY_METADATA']) {
     assert.equal(JSON.stringify(report).includes(value), false)
   }
@@ -143,7 +146,7 @@ test('an API-key quota fallback setting stops personal execution before any Bot/
   assert.ok(report.readiness.checks[0].codes.includes('startup_personal_paid_fallback_enabled'))
   assert.deepEqual(report.samples, [])
   assert.equal(io.calls.some(call => call.action === 'bots.createBot' || call.path.includes('agent-profiles')), false)
-  assert.equal(io.calls.filter(call => call.path === '/api/settings/api-keys').every(call => call.method === 'GET'), true)
+  assert.ok(io.calls.some(call => call.action === 'model-api-keys.getApiKeys'))
 })
 
 test('personal subscription evidence requires requester ownership and owner access, preserving the shared proof fence', async () => {
@@ -174,11 +177,11 @@ test('personal cases select the own subscription menu for each fixed harness bef
       acceptanceEmailHash: createHash('sha256').update(env.SMOKE_OWNER_EMAIL).digest('hex'), evidence: { personalWorkspaceConfirmed: true } }
     const client = { request() { throw Error('unexpected request') },
       json: async path => {
-        if (path.startsWith('/api/settings/api-keys?')) return { apiKeyAfterQuota: paidFallback }
         if (path === '/api/auth/get-session') return { user: { id: ownerId, email: env.SMOKE_OWNER_EMAIL } }
         if (path === '/api/workspace') return { currentUserId: ownerId, workspace: { id: workspace, kind: 'personal' }, role: 'admin' }
         assert.equal(path, '/api/bots/' + botId); return { id: botId, name: '测试1505 personal' }
       }, rpc: async (action, args) => {
+        if (action === 'model-api-keys.getApiKeys') return { apiKeyAfterQuota: paidFallback }
         if (action === 'execution-settings.getBotModelMenu') return { groups: [
           { kind: 'subscription', provider, options: [{ id: ownOption, provider, modelId, route }] },
           { kind: 'subscription', provider, owner: 'foreign member', options: [{ id: sharedOption, provider, modelId, route }] },

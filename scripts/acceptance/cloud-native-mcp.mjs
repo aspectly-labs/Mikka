@@ -153,7 +153,7 @@ export async function run(config, env = process.env, { fetchImpl = fetch, readWo
     scope = await selectOwnedCodexWorkspace(client, { ownerId }, value => { originalWorkspace = value })
     report.workspace = scope.evidence
     const verifyPolicy = async () => {
-      const keys = await client.json('/api/settings/api-keys?workspace=' + scope.workspaceId)
+      const keys = await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])
       check(keys.apiKeyAfterQuota === false, 'paid_fallback_enabled')
     }
     await verifyPolicy()

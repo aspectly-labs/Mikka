@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import {
-  AcceptanceError as ProviderAcceptanceError, assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle,
+  AcceptanceError as ProviderAcceptanceError, WORKSPACE_READS, assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle,
   SUBSCRIPTION_CASES, caseOrderPlan, entryKey, orderFingerprint, ownedSource, providerReceipt, subscriptionOptions, verifyCheckRuns,
 } from './model-order-cases.mjs'
 import { discoverRpcActions, ownedThreadId, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
@@ -21,11 +21,12 @@ import { assertReportIdentity, downloadReleaseReport, readReleaseArtifact, TEMPL
 export const ORIGIN = 'https://app.aspectlylabs.com'
 export const REPOSITORY = 'aspectly-labs/Mikka'
 export const CASES = Object.freeze(SUBSCRIPTION_CASES.map(item => ({ ...item, id: 'official_' + item.id, kind: 'subscription' })))
-const ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
+const UI_ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
   moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
   getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
   syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
   pollThreads: 'task-runs.pollThreads', listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' })
+const ACTIONS = Object.freeze({ ...UI_ACTIONS, ...WORKSPACE_READS })
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value)
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
 const digest = value => createHash('sha256').update(value).digest('hex')
@@ -302,7 +303,7 @@ const ACTION_PAGES = ['/en', '/en?section=projects', '/en/settings?section=model
 /** Only actions this deployment's web UI publishes, named as its RPC registry names them.
  * diagnostics.deploymentId names the release that published them. */
 export async function discoverActions(request, diagnostics = {}) {
-  const { refs, diagnostics: found } = await discoverRpcActions(request, { origin: ORIGIN, pages: ACTION_PAGES, actions: ACTIONS })
+  const { refs, diagnostics: found } = await discoverRpcActions(request, { origin: ORIGIN, pages: ACTION_PAGES, actions: UI_ACTIONS })
   Object.assign(diagnostics, found)
   return refs
 }
@@ -428,15 +429,17 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
   const pin = async () => check(sameRelease(await json('/api/version')), 'build_mismatch')
   async function action(name, args) {
     check(Object.hasOwn(ACTIONS, name), 'action_not_allowed')
-    check(guard.mode === 'active' || ['getBotModelMenu', 'pollThreads'].includes(name), 'action_not_allowed')
-    check(refs[name] === ACTIONS[name], 'action_missing')
-    const response = await request('/api/rpc', rpcBody(refs[name], args), 'POST', RPC_HEADERS)
+    if (!Object.hasOwn(WORKSPACE_READS, name)) {
+      check(guard.mode === 'active' || ['getBotModelMenu', 'pollThreads'].includes(name), 'action_not_allowed')
+      check(refs[name] === ACTIONS[name], 'action_missing')
+    }
+    const response = await request('/api/rpc', rpcBody(ACTIONS[name], args), 'POST', RPC_HEADERS)
     check(response.ok, 'action_refused', 'blocked', { httpStatus: response.status })
     return actionResult(await response.json().catch(() => null), name)
   }
-  const readOrder = () => json('/api/settings/model-order?workspace=' + workspaceId)
+  const readOrder = () => action('getModelOrder', [workspaceId])
   async function assertWorkspaceIdle() {
-    const [workspace, threads] = await Promise.all([json('/api/settings/workspace-bots'), action('pollThreads', [])])
+    const [workspace, threads] = await Promise.all([action('listWorkspaceBots', [workspaceId]), action('pollThreads', [])])
     assertWorkspaceBotsIdle(workspace)
     assertOwnerThreadsIdle(threads, { ownerId, workspaceId })
   }
@@ -488,9 +491,9 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
     try {
       check(safeWorkspace, 'cleanup_incomplete')
       await pin()
-      check(Object.keys(ACTIONS).every(name => refs[name]), 'action_missing')
+      check(Object.keys(UI_ACTIONS).every(name => refs[name]), 'action_missing')
       originalOrder = await readOrder()
-      check((await json('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+      check((await action('getApiKeys', [workspaceId])).apiKeyAfterQuota === false, 'paid_fallback_enabled')
       const source = ownedSource(item, { order: originalOrder, connections: await json('/api/subscriptions?workspace=' + workspaceId), ownerId })
       item = { ...item, model: source.model }
       result.model = source.model
