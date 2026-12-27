@@ -96,11 +96,13 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
     const { mergeTaskReview, taskReviewMergeRequest } = await import('./merge')
     const { readTaskReviewSummary } = await import('./read')
     const { githubDiffProvider } = await import('../diff/github')
-    const { summarySchema } = await import('../../code-review/read-contract')
     const { TaskReviewDenied } = await import('./http')
     const { POST: mergeHttp } = await import('../../../app/api/tasks/[taskId]/review/merge/route')
-    const { mergeNativeReview, mergeReview, ReviewRequestError } = await import('../../code-review/client')
     const { createRequestScope, runRequestScope } = await import('../../../apps/api/src/context')
+    const postMerge = async (taskId: string, body: unknown) => {
+      const response = await fetch(`/api/tasks/${taskId}/review/merge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      return { status: response.status, body: await response.json() as Projection & { binding?: unknown } }
+    }
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
     type MergeInput = Extract<z.infer<typeof taskReviewMergeRequest>, { reviewRef: TaskReviewRef }>
     async function user() {
@@ -270,7 +272,10 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
           actor: who, taskId: issueId, input: {} })
         assert.ok(result.context)
         return withReviewTransaction(pool, pool, who, result.context.scope.identity.runId, result.context.scope.identity.repoId,
-          async (client, fresh) => summarySchema.parse((await result.render(client, fresh)).body))
+          async (client, fresh) => (await result.render(client, fresh)).body as {
+            reviewRef: unknown; mergeTarget: unknown; permissions: { canMerge: boolean }; pr: { headSha?: string } | null
+            nativeMergeTarget: { pullRef: unknown; binding: unknown; expectedHeadSha: string } | null
+          })
       }
       const merge = async (value: Record<string, unknown>, person = who) => {
         const request: TaskReviewHttpInput = { request: new Request(`http://127.0.0.1:3199/api/tasks/${issueId}/review/merge`, { method: 'POST' }),
@@ -430,70 +435,70 @@ test('Task review merge uses the real Factory receipt and exact source on Postgr
       await merged(f, result, { pullRef: input.pullRef }); assert.equal(f.puts().length, 1)
     })
 
-    await t.test('the native client reaches the real authenticated HTTP route with a full intent; the old boolean request is refused', async t => {
+    await t.test('the authenticated HTTP route accepts a full native intent and refuses the old boolean request', async t => {
       const f = await fixture(t), wire = await clientHttp(t, f)
       await pool.query('DELETE FROM coding_workspace_snapshots WHERE "boardId"=$1', [f.scope.boardId])
-      await assert.rejects(mergeReview(f.issueId, { confirm: false }), (error: unknown) => error instanceof ReviewRequestError && error.status === 400)
+      assert.equal((await postMerge(f.issueId, { confirmFailedChecks: false })).status, 400)
       await unclaimed(f)
       const summary = await f.summary(); assert.ok(summary.nativeMergeTarget)
       const intent = { ...summary.nativeMergeTarget, idempotencyKey: randomUUID(), confirmFailedChecks: false as const }
-      const result = await mergeNativeReview(f.issueId, intent)
-      assert.equal(result.kind, 'merged'); assert.ok('receipt' in result && result.receipt)
-      await merged(f, { status: 200, body: result.receipt }, { pullRef: intent.pullRef })
-      assert.deepEqual(await mergeNativeReview(f.issueId, intent), result)
+      const result = await postMerge(f.issueId, intent)
+      assert.equal(result.status, 200); assert.equal(result.body.state, 'merged')
+      await merged(f, result, { pullRef: intent.pullRef })
+      assert.deepEqual(await postMerge(f.issueId, intent), result)
       assert.deepEqual(wire.map(value => value.status), [400, 200, 200])
       assert.deepEqual(wire[1]!.body, intent); assert.deepEqual(wire[2]!.body, intent)
       assert.equal(f.puts().length, 1); assert.equal((await f.rows()).receipts.length, 1)
     })
 
-    await t.test('native client retries a pending HTTP receipt with the same intent and never calls PUT twice', async t => {
+    await t.test('retrying a pending HTTP receipt with the same intent never calls PUT twice', async t => {
       const f = await fixture(t), intent = f.nativeInput(), wire = await clientHttp(t, f)
       f.state.putMode = 'timeout'
-      const pending = await mergeNativeReview(f.issueId, intent)
-      assert.equal(pending.kind, 'pending'); assert.ok('receipt' in pending && pending.receipt)
-      assert.equal(pending.receipt.reviewedHeadMerged, false)
+      const pending = await postMerge(f.issueId, intent)
+      assert.equal(pending.status, 202); assert.equal(pending.body.state, 'pending')
+      assert.equal(pending.body.reviewedHeadMerged, false)
       f.state.merged = true; f.state.head = otherHeadSha; f.state.mergeCommit = mergeSha
-      assert.deepEqual(await mergeNativeReview(f.issueId, intent), pending, 'an active claim remains pending before the existing readback interval')
+      assert.deepEqual(await postMerge(f.issueId, intent), pending, 'an active claim remains pending before the existing readback interval')
       // Use the established stale-claim fixture boundary, without waiting or changing the production interval.
-      await pool.query('UPDATE factory_merges SET "createdAt"=now()-interval \'61 seconds\' WHERE id=$1', [pending.receipt.mergeId])
-      const completed = await mergeNativeReview(f.issueId, intent)
-      assert.equal(completed.kind, 'merged_elsewhere'); assert.ok('receipt' in completed && completed.receipt)
-      assert.equal(completed.receipt.mergeId, pending.receipt.mergeId)
-      assert.equal(completed.receipt.reviewedHeadMerged, false); assert.equal(completed.receipt.actualHeadSha, otherHeadSha)
+      await pool.query('UPDATE factory_merges SET "createdAt"=now()-interval \'61 seconds\' WHERE id=$1', [pending.body.mergeId])
+      const completed = await postMerge(f.issueId, intent)
+      assert.equal(completed.status, 409); assert.equal(completed.body.state, 'merged_elsewhere')
+      assert.equal(completed.body.mergeId, pending.body.mergeId)
+      assert.equal(completed.body.reviewedHeadMerged, false); assert.equal(completed.body.actualHeadSha, otherHeadSha)
       assert.deepEqual(wire.map(value => value.status), [202, 202, 409]); assert.equal(f.puts().length, 1)
       assert.equal((await f.rows()).receipts.length, 1)
     })
 
-    await t.test('native client preserves live check gates and sends only an explicit fingerprint-bound confirmation', async t => {
+    await t.test('the HTTP route preserves live check gates and accepts only an explicit fingerprint-bound confirmation', async t => {
       const f = await fixture(t), intent = f.nativeInput(); await clientHttp(t, f)
       f.state.check = 'pending'
-      const pending = await mergeNativeReview(f.issueId, intent)
-      assert.equal(pending.kind, 'checks_pending'); await unclaimed(f)
+      const pending = await postMerge(f.issueId, intent)
+      assert.equal(pending.status, 409); assert.equal(pending.body.state, 'checks_pending'); await unclaimed(f)
       f.state.check = 'failed'
-      const challenge = await mergeNativeReview(f.issueId, intent)
-      assert.equal(challenge.kind, 'needs_confirm'); assert.ok(challenge.kind === 'needs_confirm')
-      assert.deepEqual(challenge.binding, intent.binding); assert.deepEqual(challenge.pullRef, intent.pullRef)
+      const challenge = await postMerge(f.issueId, intent)
+      assert.equal(challenge.status, 409); assert.equal(challenge.body.state, 'needs_confirm')
+      assert.deepEqual(challenge.body.binding, intent.binding); assert.deepEqual(challenge.body.pullRef, intent.pullRef)
       await unclaimed(f)
       f.state.check = 'passed'
-      const changed = await mergeNativeReview(f.issueId, { ...intent, idempotencyKey: randomUUID(), confirmFailedChecks: true,
-        confirmedChecksFingerprint: challenge.checksFingerprint })
-      assert.equal(changed.kind, 'checks_changed'); await unclaimed(f)
+      const changed = await postMerge(f.issueId, { ...intent, idempotencyKey: randomUUID(), confirmFailedChecks: true,
+        confirmedChecksFingerprint: challenge.body.checksFingerprint })
+      assert.equal(changed.status, 409); assert.equal(changed.body.state, 'checks_changed'); await unclaimed(f)
       f.state.check = 'failed'
-      const confirmed = await mergeNativeReview(f.issueId, { ...intent, idempotencyKey: randomUUID(), confirmFailedChecks: true,
-        confirmedChecksFingerprint: challenge.checksFingerprint })
-      assert.equal(confirmed.kind, 'merged'); assert.equal(f.puts().length, 1)
+      const confirmed = await postMerge(f.issueId, { ...intent, idempotencyKey: randomUUID(), confirmFailedChecks: true,
+        confirmedChecksFingerprint: challenge.body.checksFingerprint })
+      assert.equal(confirmed.status, 200); assert.equal(confirmed.body.state, 'merged'); assert.equal(f.puts().length, 1)
     })
 
-    await t.test('native client preserves the real forbidden receipt and refuses a stale HEAD before any native write', async t => {
+    await t.test('the HTTP route preserves the real forbidden receipt and refuses a stale HEAD before any native write', async t => {
       const f = await fixture(t), intent = f.nativeInput(); await clientHttp(t, f)
       f.state.head = otherHeadSha
-      await assert.rejects(mergeNativeReview(f.issueId, intent), (error: unknown) => error instanceof ReviewRequestError && error.status === 409)
+      assert.equal((await postMerge(f.issueId, intent)).status, 409)
       await unclaimed(f)
       f.state.head = headSha; f.state.putMode = 'forbidden'
-      const denied = await mergeNativeReview(f.issueId, intent)
-      assert.ok(denied.kind === 'denied'); assert.equal(denied.reason, 'github_permission')
-      assert.ok(denied.receipt); assert.equal(denied.receipt.state, 'rejected'); assert.equal(denied.receipt.reviewedHeadMerged, false)
-      assert.equal(denied.receipt.mergeId, (await f.rows()).merges[0]!.id); assert.equal(f.puts().length, 1)
+      const denied = await postMerge(f.issueId, intent)
+      assert.equal(denied.status, 403); assert.equal(denied.body.reason, 'github_permission')
+      assert.equal(denied.body.state, 'rejected'); assert.equal(denied.body.reviewedHeadMerged, false)
+      assert.equal(denied.body.mergeId, (await f.rows()).merges[0]!.id); assert.equal(f.puts().length, 1)
     })
 
     await t.test('native locators cannot substitute another Task, repository, publication, producer or candidate', async t => {

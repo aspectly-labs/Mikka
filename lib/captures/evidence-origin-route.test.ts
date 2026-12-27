@@ -24,7 +24,7 @@ mock.module(new URL('../tokens/scope.ts', import.meta.url).href, { namedExports:
   runOutsideToken: async () => outside,
 } })
 const { GET } = await import('../../app/api/runs/[runId]/evidence/route')
-const call = () => GET(new Request(`https://app.example/mikka/api/runs/${runId}/evidence`), { params: Promise.resolve({ runId }) })
+const call = (query = '') => GET(new Request(`https://app.example/mikka/api/runs/${runId}/evidence${query}`), { params: Promise.resolve({ runId }) })
 beforeEach(() => {
   signedIn = true; outside = false; reads = 0
   evidence = { run: { id: runId, origin: 'slack', originRef: slackRef }, recording: false, captures: [], artifacts: [] }
@@ -34,6 +34,19 @@ test('the owner receives the opaque entry provenance and ref', async () => {
   const response = await call()
   assert.equal(response.status, 200)
   assert.deepEqual(await response.json(), evidence)
+  assert.equal(reads, 1)
+})
+
+test('retired bootstrap queries expose only ordinary evidence under the same owner scope', async () => {
+  const query = '?' + new URLSearchParams({ bootstrap: '1', deviceId: randomUUID(), workspaceId: randomUUID(), bootstrapSha256: 'a'.repeat(64) })
+  const response = await call(query)
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.deepEqual(await response.json(), evidence)
+  outside = true
+  assert.equal((await call(query)).status, 404)
+  signedIn = false
+  assert.equal((await call(query)).status, 401)
   assert.equal(reads, 1)
 })
 

@@ -160,7 +160,7 @@ dbTest('stored failure with invalid tool evidence surfaces only valid receipts t
 })
 
 dbTest('real tool failures and bounded full-input metadata survive the database projection', async t => {
-  const [{ createRequestDatabaseScope, db, pool }, schema, { createCoordinatorRegistry }, { chatItems }, { compactChatMessage }, { asc, eq, and, sql }] = await Promise.all([
+  const [{ createRequestDatabaseScope, db, pool }, schema, { coordinatorTools }, { chatItems }, { compactChatMessage }, { asc, eq, and, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('../../workflows/coordinator/tools'), import('./context'), import('./chat-projection'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
@@ -178,7 +178,7 @@ dbTest('real tool failures and bounded full-input metadata survive the database 
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Metadata bot' })
     // Execute the actual registered read tool against this isolated PostgreSQL,
     // then pass its receipt through the persisted chat contract. No provider stub.
-    const registry = createCoordinatorRegistry(owner, botId, undefined, { switches: { issueTools: true, factoryRouting: true, factoryLifecycle: true } })
+    const registry = coordinatorTools(owner, botId, undefined, { switches: { issueTools: true, factoryRouting: true, factoryLifecycle: true } })
     const execute = registry.get_factory_task.execute as unknown as (input: { taskId: string }, options: { toolCallId: string; messages: [] }) => Promise<unknown>
     const failure = await execute({ taskId: randomUUID() }, { toolCallId: 'factory', messages: [] })
     assert.deepEqual(failure, { error: 'factoryNotFound' })
