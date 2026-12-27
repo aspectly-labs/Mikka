@@ -88,7 +88,7 @@ test('a transient missing decision must remain recoverable through the same auth
   }
   const old = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]))
   Object.assign(process.env, overrides)
-  const [{ pool }, { workspacePool }, { sealSecret }, { POST }, { failedDeliveries }] = await Promise.all([
+  const [{ db, pool }, { workspacePool }, { sealSecret }, { POST }, { failedDeliveries }] = await Promise.all([
     import('../../lib/db'),
     import('../../lib/workspace-db'),
     import('../../lib/secrets/crypto'),
@@ -212,10 +212,9 @@ test('a transient missing decision must remain recoverable through the same auth
   const partialRetryCalls = attentionCalls - beforePartialRetry
   assert.equal((await state(deliveries[5])).suggestions, 2, 'the first owner retains its own rows')
 
-  const [{ writeSuggestionSource }, { ingestNotifications }] = await Promise.all([
-    import('../../lib/suggestions/source-settings'), import('../../lib/suggestions/store'),
-  ])
-  await writeSuggestionSource(userId, 'gmail', false)
+  const { userPreferences } = await import('../../lib/db/schema')
+  const { ingestNotifications } = await import('../../lib/suggestions/store')
+  await db.insert(userPreferences).values({ userId, suggestionSources: { gmail: false } })
   const beforeDisabled = attentionCalls
   answerLevel = null
   await ingestNotifications([{ userId, source: 'gmail', externalId: randomUUID(), matterKey: 'synthetic-disabled-mail', action: 'read',
