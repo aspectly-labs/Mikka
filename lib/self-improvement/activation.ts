@@ -7,7 +7,10 @@ import {
   publicationBindingHash,
   type PublicationInput,
 } from "../factory/publication-operation";
-import type { PublicationAdapterReceipt } from "../factory/publication-receipt";
+import type {
+  FactoryPublicationReceiptV2,
+  PublicationAdapterReceipt,
+} from "../factory/publication-receipt";
 import { digest } from "./contract";
 import { isModelEvaluationResult } from "./evaluation-comparison";
 import { lockSkillScope, resolveSkillVersion } from "./registry";
@@ -221,36 +224,6 @@ export function createSkillActivationAdapters(dependencies: SkillActivationDepen
   }));
 }
 
-/** Caller holds the Factory task and issue locks; withdrawal and approval revocation commit together. */
-export async function withdrawSkillApproval(
-  tx: PoolClient,
-  task: FactoryTask,
-  approvalId: string,
-) {
-  const {
-    rows: [activation],
-  } = await tx.query(
-    `SELECT l.* FROM improvement_skill_lifecycle l JOIN factory_publications p ON p.id=l."publicationId"
-    WHERE l."approvalId"=$1 AND l.operation='activate' AND l."userId"=$2 AND p."taskId"=$3 AND p.action='activate_skill'`,
-    [approvalId, task.userId, task.id],
-  );
-  if (!activation) return;
-  await lockSkillScope(tx, task.userId, task.issueId, activation.repoId);
-  await tx.query(
-    `INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
-    VALUES($1,$2,$3,$4,$5,'withdraw',$6,$7) ON CONFLICT ("publicationId",operation) DO NOTHING`,
-    [
-      randomUUID(),
-      task.userId,
-      task.issueId,
-      activation.repoId,
-      activation.versionId,
-      activation.publicationId,
-      approvalId,
-    ],
-  );
-}
-
 export async function lockSkillPublication(
   tx: PoolClient,
   receipt: {
@@ -278,11 +251,7 @@ export async function lockSkillPublication(
 /** Host receipt and persisted mount establish adoption; the model's summary cannot. */
 export async function probeSkillActivation(
   tx: PoolClient,
-  receipt: Awaited<
-    ReturnType<
-      typeof import("../factory/publication-receipt").readFactoryPublicationReceiptV2
-    >
-  >,
+  receipt: FactoryPublicationReceiptV2,
   runId: string,
   userId: string,
   completionReport?: unknown,

@@ -5,6 +5,10 @@ import type { RunDetail } from '../lib/agent-runs'
 import { workspaceRunView } from '../lib/run-visibility'
 import { FactoryError } from '../lib/factory/contract'
 import { actingContext } from '../lib/activity-actor'
+import { makeSnapshot } from '../lib/agent-kit/definition'
+import { DEFAULT_AGENT_DEFINITION } from '../lib/agent-kit/builtin'
+import { WRITE_PLANNING_MODEL } from '../lib/operations/write-planning-model'
+import { appWriteExamples } from './support/app-write-examples'
 
 const WORKSPACE = '40100000-0000-4000-8000-000000000001'
 
@@ -56,7 +60,7 @@ stub('../lib/search/index.ts',{webSearch:effect})
 stub('../lib/device-link.ts',{DEVICE_ONLINE_WINDOW_MS:60_000})
 stub('../lib/composio.ts',{runComposioAction:effect})
 stub('../lib/app-policy/store.ts',{botMayUseApp:policyChecks})
-stub('../lib/composio-actions.ts',{COMPOSIO_ACTIONS:{fetch_recent_gmail:{toolkit:'gmail'},send_email:{toolkit:'gmail'}},createComposioAITools:()=>({}),createGoogleAITools:()=>({})})
+stub('../workflows/coordinator/agent-kit-steps.ts', { beforeAgentTool: async () => {}, afterAgentTool: async () => {} })
 stub('../lib/operations/write-runtime.ts',{personalWriteFromRun:effect})
 stub('../lib/pending-action-store.ts',{writeAccountAction:effect,proposeRepositoryPush:effect})
 stub('../lib/issue-access.ts',{issueForUser:effect})
@@ -256,18 +260,22 @@ test('getRun preserves the restricted teammate projection with no host evidence'
 
 
 test('workspace app denies block reads, account writes and personal writes before provider effects', async () => {
-  appAllowed=false
-  const calls = [
-    () => steps.composioAction(user,'fetch_recent_gmail',{query:'is:unread'},scope,undefined,'owned-bot'),
-    () => steps.accountWrite(user,'send_email',{},scope,undefined,'owned-bot'),
-    () => steps.personalWrite(user,'owned-bot','execution',{action:'send_slack_message',input:{},toolCallId:'call'},scope),
-  ]
-  for(const call of calls) assert.deepEqual(await call(),{error:'integrationBlockedByWorkspace'})
-  assert.equal(effect.mock.callCount(),0)
-  assert.equal(checks.mock.callCount(),3)
-  appAllowed=true
-  for(const call of calls) await call()
-  assert.equal(effect.mock.callCount(),3)
+  const { coordinatorTools } = await import('../workflows/coordinator/tools')
+  const cases = { search_gmail: { app: 'gmail', input: { query: 'is:unread' } }, ...appWriteExamples }
+  const snapshot = makeSnapshot('revision', 1, { ...DEFAULT_AGENT_DEFINITION, tools: Object.keys(cases) },
+    'host', { harness: 'ai_sdk', model: WRITE_PLANNING_MODEL })
+  const tools = coordinatorTools(user, 'owned-bot', scope, { execution: { id: 'execution', status: 'running', snapshot }, writeEnabled: true })
+  for (const [name, { app, input }] of Object.entries(cases)) {
+    for (const allowed of [false, true]) {
+      appAllowed = allowed
+      for (const fn of [effect, checks, policyChecks]) fn.mock.resetCalls()
+      const result = await tools[name].execute!(input, { toolCallId: name, messages: [], context: {} })
+      assert.deepEqual(result, allowed ? { ok: true } : { error: 'integrationBlockedByWorkspace' }, name)
+      assert.deepEqual(policyChecks.mock.calls.map(call => call.arguments), [['owned-bot', app, user]], name)
+      assert.equal(checks.mock.callCount(), 1, name)
+      assert.equal(effect.mock.callCount(), allowed ? 1 : 0, name)
+    }
+  }
 })
 
 // The Coordinator's own exemption is botMayUseApp's (tests/coordinator-bot.db.test.ts); here, work with no bot.

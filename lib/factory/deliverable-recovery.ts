@@ -68,7 +68,7 @@ export interface RetainedDeliverableSnapshot {
 
 /** The observer restores the exact VM to paused before returning. Its lease
  * stays owned until the final task CAS transaction, or release on any failure. */
-export interface ObservedRetainedDeliverable {
+interface ObservedRetainedDeliverable {
   snapshot: RetainedDeliverableSnapshot
   leaseId: string
   release(): Promise<void>

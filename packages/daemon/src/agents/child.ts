@@ -1,4 +1,4 @@
-// Process plumbing shared by the real adapters: one sandboxed CLI child per
+// Process plumbing shared by the real adapters: one CLI child per
 // session, and the single-consumer event queue a session's `events()` reads.
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process"
 import {
@@ -15,7 +15,6 @@ import { execa } from "execa"
 import type { AgentEvent, AgentSession, ExitEvent } from "../adapters/types"
 import type { RunChunk } from "../chunks"
 import { ownDir } from "./harness-home"
-import type { AgentSandbox, SandboxPolicy } from "./sandbox"
 
 /** Push-based queue behind `AgentSession.events()`; ends after `exit`. */
 export class EventQueue {
@@ -82,7 +81,7 @@ export interface CliChild {
   readonly process: ChildProcessWithoutNullStreams
   /** Resolves with the exit code (or signal) once the process is gone. */
   readonly exited: Promise<{ code: number | null; signal: string | null }>
-  /** Last part of stderr plus any sandbox violations, for error messages. */
+  /** Last part of stderr for error messages. */
   stderrTail(): string
   /** SIGTERM to the whole process group, SIGKILL after `graceMs`; resolves once the CLI is gone. */
   kill(graceMs?: number): Promise<void>
@@ -103,9 +102,8 @@ function signalGroup(pgid: number | undefined, signal: NodeJS.Signals) {
 
 /**
  * Kills what an earlier daemon left running for this run (a crash skips
- * `kill`). The group is only signalled while its leader still carries
- * `marker` (the run dir, part of its sandbox profile), so a reused pid is
- * never touched.
+ * `kill`). The group is only signalled while a member still carries
+ * this run's marker in its command line, so a reused pid is never touched.
  */
 async function reapStale(pidFile: string, marker: string) {
   let pgid: number
@@ -143,35 +141,35 @@ export async function claimRunDir(paths: {
   return runDir
 }
 
+/** POSIX single-quote quoting: safe for any byte string in `/bin/sh`. */
+function shellQuote(arg: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(arg)) return arg
+  return `'${arg.replaceAll("'", `'"'"'`)}'`
+}
+
 /**
- * Starts `argv` inside the sandbox, in its own process group so `kill`
+ * Starts `argv` in its own process group so `kill`
  * reaches the CLI and everything it started (shells, MCP servers). The
  * group id is kept in `pidFile` until the group is gone.
  */
 export async function spawnCli(
-  sandbox: AgentSandbox,
   argv: string[],
   options: {
     cwd: string
     env: Record<string, string>
-    policy: SandboxPolicy
-    /** Daemon-only file for the group id (outside the sandbox's reach). */
+    /** Daemon file for the group id. */
     pidFile: string
     /** Text only this run's CLI command carries (its run dir). */
     marker: string
-    /** Refuse a launch cancelled while its wrapper was being prepared. */
+    /** Cancellation also covers the asynchronous stale-process check. */
     signal?: AbortSignal
   }
 ): Promise<CliChild> {
   options.signal?.throwIfAborted()
   await reapStale(options.pidFile, options.marker)
   options.signal?.throwIfAborted()
-  const wrapped = await sandbox.wrap(argv, options.policy)
-  if (options.signal?.aborted) {
-    wrapped.release()
-    options.signal.throwIfAborted()
-  }
-  const child = spawn("/bin/sh", ["-c", wrapped.command], {
+  const command = `exec ${argv.map(shellQuote).join(" ")}`
+  const child = spawn("/bin/sh", ["-c", command], {
     cwd: options.cwd,
     env: options.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -200,7 +198,6 @@ export async function spawnCli(
     // Nothing of a session outlives its CLI.
     signalGroup(pgid, "SIGKILL")
     rmSync(options.pidFile, { force: true })
-    wrapped.release()
   })
   // A closed stdin (the CLI exited) must not crash the daemon.
   child.stdin.on("error", () => undefined)
@@ -208,7 +205,7 @@ export async function spawnCli(
   return {
     process: child,
     exited,
-    stderrTail: () => wrapped.annotate(stderr.slice(-STDERR_TAIL)).trim(),
+    stderrTail: () => stderr.slice(-STDERR_TAIL).trim(),
     async kill(graceMs = 3000) {
       signalGroup(pgid, "SIGTERM")
       let timer: NodeJS.Timeout | undefined

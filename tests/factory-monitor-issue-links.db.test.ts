@@ -75,7 +75,7 @@ test('monitor mappings use actual owner/scope authorization, GitHub readback and
   }
   const {saveGitHubConnection}=await import('../lib/github/connection')
   await saveGitHubConnection(owner,{githubAccountId:'42',githubLogin:'monitor-fixture'},{access_token:credential})
-  const {recordMonitorIncidentState}=await import('../lib/factory/monitor-incidents')
+  const {recordMonitorFailure}=await import('../lib/factory/monitor-incidents')
   const {withTaskWorkspace}=await import('../lib/task-workspace')
   const routes=await import('../app/api/factory/monitor-incidents/[incidentId]/links/route')
   const urlFor=(number=7)=>`https://github.com/mikka-ci/followup/issues/${number}`
@@ -97,7 +97,7 @@ test('monitor mappings use actual owner/scope authorization, GitHub readback and
       await tx.query('INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES($1,$2,repeat(\'a\',40),\'https://github.com/mikka-ci/followup.git\',\'device:fixture\',\'fixture\',$3)',[candidateId,taskId,randomUUID()])
       await tx.query('INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason) VALUES($1,$2,\'monitor\',1,1,\'running\',$3,\'Trusted monitor fixture\')',[attemptId,taskId,candidateId])
       await tx.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1',[taskId,candidateId])
-      const incident=await recordMonitorIncidentState(tx,{ownerId:owner,workspaceKey:imported?.workspaceKey??(workspace?`workspace:${workspaceId}`:`personal:${owner}`),fingerprint:createHash('sha256').update(randomUUID()).digest('hex'),checkKey:'c'.repeat(64),issueId,taskId,candidateId,outcome:'unhealthy'})
+      const incident=await recordMonitorFailure(tx,{ownerId:owner,workspaceKey:imported?.workspaceKey??(workspace?`workspace:${workspaceId}`:`personal:${owner}`),fingerprint:createHash('sha256').update(randomUUID()).digest('hex'),checkKey:'c'.repeat(64),issueId,taskId,candidateId})
       await tx.query('COMMIT')
       incidentWorkspaces.set(String(incident.id),workspaceId)
       return {incidentId:String(incident.id),sourceIssueId:issueId,issueId:String(incident.followupIssueId??incident.issueId),workspaceId,taskId}

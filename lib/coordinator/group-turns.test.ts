@@ -6,29 +6,21 @@ import test, { type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { Client, Pool, type PoolClient } from 'pg'
 import { handleGroup, type GroupRequest } from '../group-conversations-store'
-import { closeGroupTurnSession, groupGenerationFailure, GroupJudgmentPendingError, groupsWithPendingTurns, hasPendingGroupTurn, processGroupTurn, runGroupRounds, trackGroupGeneration, untilStopped, type GroupAgent, type GroupRuntime } from './group-turns'
-import { checkedCorrection, checkedRoute } from './group-correction'
+import { groupGenerationFailure, groupsWithPendingTurns, processGroupTurn, untilStopped, type GroupRuntime } from './group-turns'
+import { closeGroupTurnSession, runGroupRounds, trackGroupGeneration } from './group-turn-rounds'
+import { checkedCorrection, GroupJudgmentPendingError } from './group-correction'
 import { createGroupJudgment } from './group-judgment'
 import { DECISION_MODEL, type DecisionAnswer } from './decision'
 import type { DecisionExecution } from './decide'
-import { UnknownMentionError, routingInput } from './group-routing'
+import { UnknownMentionError, type RoutingMember } from './group-routing'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { groupTurnSessionOptions, openGroupTurnSession } from './group-turn-session'
 import { GROUP_TURN_STOP_CHANNEL, listenOn } from '../db/listen'
 
 const a = randomUUID(), b = randomUUID(), outsider = randomUUID()
-const members: GroupAgent[] = [a,b].map((id,i) => ({ id, name: `Agent ${i}`, description: `role ${i}` }))
+const members: RoutingMember[] = [a,b].map((id,i) => ({ id, name: `Agent ${i}`, description: `role ${i}` }))
 const message = { text: 'everyone', mentions: [] }
 const receipt: DecisionExecution = {executionId:'synthetic-execution',modelId:DECISION_MODEL,providerGenerationId:'synthetic-generation',startedAt:'2026-01-01T00:00:00.000Z',completedAt:'2026-01-01T00:00:01.000Z',requestDigest:'a'.repeat(64),imageDigests:[],vision:'no-image-input'}
-test('group history reads do not start a worker; only a successful send schedules one', async () => {
-  const source = await readFile(new URL('../group-conversations-route.ts', import.meta.url), 'utf8')
-  const start = source.indexOf("if (resource === 'messages' && id")
-  assert.notEqual(start, -1)
-  const after = source.slice(start, source.indexOf('return RouteResponse.json(result.body', start))
-  assert.match(after, /request\.method === 'POST'/)
-  assert.match(after, /afterJob\('after:group-turn'/)
-  assert.doesNotMatch(after, /request\.method === 'GET'|hasPendingGroupTurn/)
-})
 
 test('group session uses the same database/role/TLS and only bypasses the documented Neon transaction pooler',()=>{
   const source=new URL('postgresql://ep-group-pooler.c-7.us-east-2.aws.neon.tech/app?sslmode=require')
@@ -374,8 +366,7 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
       async route(input,_,__,corrections) {
         routeCalls.push(input.text)
         if (input.text === 'later') {
-          assert.equal(corrections.length,1); assert.equal(corrections[0].wrongId,a); assert.equal(corrections[0].rightId,b)
-          assert.match(routingInput(input,members,corrections), /Past routing mistakes/)
+          assert.deepEqual(corrections, [{ message: 'first', wrongId: a, rightId: b }])
         }
         return {by:'model',responders:[a],confidence:1}
       },
@@ -421,13 +412,10 @@ test('PG17: API atomic queue, migration repeat/concurrency, group lock, FIFO, ro
     const status = await handleGroup(scoped,directory,{...base,method:'GET',resource:'messages',id},true)
     assert.equal((status.body as {agentStatus:{agentId:string}}).agentStatus.agentId,a)
     assert.equal((await handleGroup(scoped,directory,{...base,userId:'outsider',method:'GET',resource:'messages',id},true)).status,404)
-    // The minute sweep and a history read see a group's pending turn; once it ran, neither does.
-    assert.equal(await hasPendingGroupTurn(scoped,other),false)
+    assert.equal((await groupsWithPendingTurns(scoped)).includes(other),false)
     await send(other,'independent',[a])
-    assert.equal(await hasPendingGroupTurn(scoped,other),true)
     assert.ok((await groupsWithPendingTurns(scoped)).includes(other))
     assert.equal(await processGroupTurn(scoped,other,runtime),true)
-    assert.equal(await hasPendingGroupTurn(scoped,other),false)
     assert.equal((await groupsWithPendingTurns(scoped)).includes(other),false)
     unblock(); assert.equal(await running,true)
     assert.deepEqual(await listActiveAgents(db, 'owner'), [])
@@ -1156,27 +1144,29 @@ test('correction facts come from model judgment and reject uncertain or invalid 
   assert.deepEqual(checkedCorrection({ kind: 'correction', rightId: b }, prior, members), { message: 'previous', wrongId: a, rightId: b })
 })
 
-
-test('model route preserves its choice and rejects uncertain or non-member output', () => {
-  assert.deepEqual(checkedRoute({kind:'route',responders:[b,a],confidence:0.42},members), {by:'model',responders:[b,a],confidence:0.42})
-  assert.throws(() => checkedRoute({kind:'uncertain',responders:[],confidence:0},members), GroupJudgmentPendingError)
-  assert.throws(() => checkedRoute({kind:'route',responders:[outsider],confidence:1},members), GroupJudgmentPendingError)
-  assert.throws(() => checkedRoute({kind:'route',responders:[a,a],confidence:1},members), GroupJudgmentPendingError)
-})
-
-
 test('decision adapter retains each sequential host receipt and refuses missing, inconsistent or invalid answers', async () => {
   const seen: { purpose: string; text: string; names: string[] }[] = []
   let calls=0
   const invoke=async (purpose:string,input:import('./decision').DecisionInput,questions:import('./decision').DecisionQuestion[]) => {
     seen.push({purpose,text:typeof input === 'string' ? input : input.text,names:questions.map(q=>q.name)})
-    const values:Record<string,string>={responder_0:b,responder_1:'end',correction:'yes',target:b}
-    const entries=questions.map(q=>[q.name,{type:'choice' as const,name:q.name,choice:values[q.name]}] as const)
+    const values: Record<string, string> = { responder_0: b, responder_1: a, correction: 'yes', target: b }
+    const entries = questions.map(({ name }) => [name, {
+      type: 'choice' as const, name, choice: values[name], confidence: name === 'responder_0' ? 0.42 : 1,
+    }] as const)
     return {answers:new Map(entries),execution:{...receipt,executionId:`adapter-${++calls}`,providerGenerationId:`adapter-generation-${calls}`}}
   }
   const judge = createGroupJudgment(invoke,'group-route-v0')
-  const route=await judge.route(message,members,a,[])
-  assert.equal(route.action,'reply');assert.equal(route.policyVersion,'group-route-v0');assert.deepEqual(route.responders,[b])
+  const current = { ...message, recent: [{ author: 'Alex', text: 'shipping today' }] }
+  const corrections = [{ message: 'CI broke', wrongId: a, rightId: b }]
+  const route = await judge.route(current, members, a, corrections)
+  const supplied = JSON.parse(seen[0].text)
+  assert.deepEqual(supplied.message, current)
+  assert.deepEqual(supplied.corrections, corrections)
+  assert.ok(route.by === 'model')
+  assert.equal(route.confidence, 0.42)
+  assert.equal(route.action, 'reply')
+  assert.equal(route.policyVersion, 'group-route-v0')
+  assert.deepEqual(route.responders, [b, a])
   assert.equal(route.decisions?.length,2);assert.equal(route.execution?.executionId,'adapter-1')
   assert.deepEqual(seen.slice(0,2).map(call=>call.names),[['responder_0'],['responder_1']])
   const input = {previous:{message:'earlier',responderId:a},current:message,members}

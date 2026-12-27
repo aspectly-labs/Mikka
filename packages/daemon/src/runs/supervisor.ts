@@ -90,7 +90,7 @@ import type {
 } from "../adapters/types"
 import { runStageChunk, runStateChunk, type RunChunk, type RunStage } from "../chunks"
 import { buildChildEnv } from "../env"
-import { worktreeGitWritePaths } from "../agents/publish"
+import { assertRunWorktree } from "../agents/publish"
 import {
   HarnessNotSupportedError,
   InvalidIdError,
@@ -345,7 +345,7 @@ export class RunSupervisor {
         const checkpoint = taken?.checkpoint ? masker ? masker.checkpoint(taken.checkpoint) : taken.checkpoint : undefined
         if (checkpoint) await save(runId, checkpoint)
         // Drive changes go up with each checkpoint; a refusal never fails the checkpoint.
-        if (checkpoint) await run.drive?.push()
+        if (!force && checkpoint && run.drive && !await run.drive.push()) this.deps.log.warn({ run_id: runId }, "Drive sync incomplete at checkpoint")
         if (taken) { run.lastCheckpointTree = taken.tree; run.lastCheckpointHead = taken.head }
         run.checkpointDue = false
         run.lastCheckpointAt = now
@@ -371,7 +371,7 @@ export class RunSupervisor {
       if (accepted.success && accepted.data.runId === id) receipt = accepted.data
     }, Date.now(), true)
     // The final Drive changes, whatever the worktree's checkpoint did.
-    if (!this.stopping) await run.drive?.push()
+    if (!this.stopping && run.drive && !await run.drive.push()) this.deps.log.warn({ run_id: runId }, "Drive sync incomplete at finish")
     const checkpoint = ready && receipt
       ? { checkpoint: 'ready' as const, checkpointTakenAt: receipt.takenAt }
       : { checkpoint: 'unavailable' as const }
@@ -1659,9 +1659,9 @@ export class RunSupervisor {
     // Shared Drive folders are on this machine before the agent starts.
     if (!run.drive && this.deps.prepareRunDrive) {
       run.drive = await this.deps.prepareRunDrive(assignment, run.abort.signal).catch(() => undefined)
-      await run.drive?.pull()
+      if (run.drive && !await run.drive.pull()) this.deps.log.warn({ run_id: runId }, "Drive pull incomplete")
     }
-    const driveBrief = run.drive?.folders.length ? `Shared Drive folders on this machine (synced at checkpoints and when you finish; a version conflict keeps your copy beside the newer one):\n${run.drive.folders.map(folder => `- ${folder.scope}: ${folder.path}${folder.write ? '' : ' (read-only)'}`).join('\n')}` : undefined
+    const driveBrief = run.drive?.folders.length ? `Shared Drive folders on this machine (edits sync at checkpoints and when you finish. Removing a local file does not delete it from Drive; use drive_write explicitly for that. A version conflict keeps your copy beside the newer one when possible):\n${run.drive.folders.map(folder => `- ${folder.scope}: ${folder.path}${folder.write ? '' : ' (read-only)'}`).join('\n')}` : undefined
     let prompt = [assignment.prompt, run.secretBridge?.instructions, driveBrief].filter(Boolean).join('\n\n')
     let followUp = assignment.followUp
     if (splitChatFiles(prompt).files.length || followUp && splitChatFiles(followUp).files.length) {
@@ -1671,8 +1671,8 @@ export class RunSupervisor {
       prompt = await materializeChatFiles(prompt, directory, download)
       if (followUp) followUp = await materializeChatFiles(followUp, directory, download)
     }
-    const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox,
-      gitWritePaths: await worktreeGitWritePaths(repo.path, worktree, runId) }
+    await assertRunWorktree(repo.path, worktree, runId)
+    const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox }
 
     const resuming =
       entry.sessionId !== null && adapter.capabilities.supportsResume

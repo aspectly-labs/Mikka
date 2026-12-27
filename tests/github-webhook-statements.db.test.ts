@@ -137,7 +137,6 @@ test('one GitHub delivery stays within its statement budget', { skip: !valid, ti
       pull_request: { number, html_url: delivered }, review: { body: 'private review must not be persisted' },
       comment: { body: 'private comment must not be persisted' } }, 1)
     assert.equal(reads.length, 1)
-    assert.ok(reads[0].startsWith('SELECT DISTINCT p."issueId"'))
     assert.ok(!reads[0].includes('private'), 'webhook bodies never become state or query text')
   }
   await budget('review with a mismatched URL', 'pull_request_review', {

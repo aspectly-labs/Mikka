@@ -1,4 +1,6 @@
 import 'server-only'
+import { THREAD_CHAIN_LIMIT } from './thread-history'
+import { threadHistoryKey } from './thread-history-read'
 import { and, asc, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
@@ -12,7 +14,7 @@ import { chainChunks } from '@/lib/issue-run-conversation'
  * forces a full read); `count` how many chunks precede the cursor.
  */
 export const threadChunkCursor = z.object({
-  chain: z.string().max(4000),
+  chain: z.string().max(THREAD_CHAIN_LIMIT),
   runId: z.uuid().nullable(),
   // Negative too: a fork's copied history holds negative seqs (#2936).
   seq: z.number().int(),
@@ -30,7 +32,7 @@ type Row = { runId: string; seq: number; chunk: Record<string, unknown>; at: Dat
  * so the caller's copy plus these equals a full read. Otherwise the full read.
  */
 export async function readThreadChunks(runIds: string[], after: ThreadChunkCursor | null) {
-  const chain = runIds.join(',')
+  const chain = threadHistoryKey(runIds)
   const select = { runId: runChunks.runId, seq: runChunks.seq, chunk: runChunks.chunk, at: runChunks.createdAt }
   if (after && after.chain === chain && (after.runId === null || runIds.includes(after.runId))) {
     const later = after.runId === null

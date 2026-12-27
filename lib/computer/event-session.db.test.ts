@@ -127,6 +127,8 @@ test('computer events authorize real sessions and read bounded owner/workspace p
     await t.test('100-row pages resume exclusively after the last visible event without losing global-sequence gaps', async () => {
       const first = await page(await request(alice))
       assert.deepEqual(first, { events: expected.slice(0, 100), cursor: expected[99].id, hasMore: true })
+      const exact = await page(await request(alice, workspaceId, expected[2].id))
+      assert.deepEqual(exact, { events: expected.slice(3), cursor: expected[102].id, hasMore: false })
       const second = await page(await request(alice, workspaceId, first.cursor))
       assert.deepEqual(second, { events: expected.slice(100), cursor: expected[102].id, hasMore: false })
       assert.deepEqual(await page(await request(alice, workspaceId, second.cursor)), { events: [], cursor: second.cursor, hasMore: false })

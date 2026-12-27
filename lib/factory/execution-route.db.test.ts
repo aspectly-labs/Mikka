@@ -9,7 +9,8 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { createThread } from '../threads/store'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { createFactoryStore } from './store'
-import { createFactoryDispatch, factoryBinding, type FactoryQueue } from './dispatch'
+import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, type FactoryQueue } from './dispatch'
+import { buildFactoryExecutionEnvelope } from './execution-envelope'
 import { factoryCheckIndependent } from './check-independence'
 import { FactoryError } from './contract'
 import { EXECUTION_ROUTE_VERSION } from './execution-route'
@@ -59,12 +60,42 @@ test('dispatch freezes the resolved route on the attempt; the execution view rea
       await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued','Fixture')`, [runId, userId, input.issueId, input.agentId, deviceId, input.deviceRepoId, botId])
       return { runId }
     }
-    const routeIssue = async () => {
+    const routeInput = async (payload: object = { text: 'synthetic' }) => {
       const issueId = randomUUID(), sourceEventId = randomUUID()
       await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Fixture','{}','todo','normal',$2,'bound')`, [issueId, await seedFixtureWorkspace(pool, 'owner')])
-      await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"synthetic"}')`, [sourceEventId, sourceEventId])
-      return (await store.route('owner', { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Task requested', missingInformation: [], missingPermissions: [], needsSpec: false })).task
+      await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,$3)`, [sourceEventId, sourceEventId, payload])
+      return { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Task requested' }
     }
+    const routeIssue = async () => (await store.route('owner', await routeInput())).task
+
+    await t.test('a read-only review stays sealed through routing, queue admission and dispatch', async () => {
+      const factoryExecution = buildFactoryExecutionEnvelope({
+        entrypoint: 'automation', taskKind: 'dispatch_task', codeReview: true, readOnly: true, hasRepository: true,
+      })
+      const input = { ...await routeInput({ factoryExecution, schedule: { codeReview: true } }), needsSpec: true }
+      await assert.rejects(store.route('owner', { ...input, outcome: 'pull_request' }),
+        error => error instanceof FactoryError && error.code === 'factoryTransition')
+      assert.equal((await pool.query('SELECT id FROM factory_tasks WHERE "issueId"=$1', [input.issueId])).rowCount, 0)
+      const { task } = await store.route('owner', input)
+      assert.equal(task.stage, 'execute')
+      assert.equal(task.route.outcome, 'answer')
+      assert.equal('readOnly' in task.route && task.route.readOnly, true)
+      const dispatch = createFactoryDispatch(pool, store, async (tx, owner, request, botId, context) => {
+        assert.equal(context.outcome, 'answer')
+        assert.equal(context.readOnly, true)
+        assert.equal(context.allowGitHubWrite, false)
+        const queued = await queueOn(cloudDevice)(tx, owner, request, botId, context)
+        await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [queued.runId, {
+          harness: 'codex', instructions: '', repositoryAdmission: { branch: 'mikka/forged-1' },
+        }])
+        return queued
+      }, { ...defaultFactoryDispatchAdapters, configure: { execute: async () => ({ preservePrompt: true }) } })
+      const { runId } = await dispatch('owner', { binding: factoryBinding(task), agentId, deviceRepoId: cloudRepo })
+      const { rows: [{ agentDefinition }] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])
+      assert.equal(agentDefinition.readOnly, true)
+      assert.equal(agentDefinition.repositoryAdmission, undefined)
+      assert.equal(agentDefinition.factoryExecution.githubWriteAllowed, false)
+    })
 
     // Local codex run → declared device.codex route, recorded on the attempt.
     const task = await routeIssue()

@@ -19,6 +19,7 @@ import { assertRecoveredCheck } from './check-start-recovery'
 import { candidateRecheckRound, candidateRecheckDispatchSource, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { withDatabaseClient } from '@/lib/db'
 import { codeReviewConfiguration } from '@/lib/code-review/settings-storage'
+import type { PausedPlanner } from './approved-spec-handoff'
 
 /** Provider I/O boundary; no model input selects these callbacks. */
 export const factoryAutomaticRuntime = {
@@ -29,7 +30,8 @@ export const factoryAutomaticRuntime = {
   },
   // The durable Factory workflow owns its lifecycle; do not spawn a second,
   // non-idempotent child workflow from its retried handoff step.
-  start: async (actor: { userId: string; workspaceId: string }, runId: string) => (await import('@/lib/run-leases')).startThreadMachine(actor, runId, false),
+  start: async (actor: { userId: string; workspaceId: string }, runId: string, planner?: PausedPlanner) =>
+    (await import('@/lib/run-leases')).startThreadMachine(actor, runId, false, planner),
   enqueue: async (_pool: Pool, actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string) => {
     const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
     await start(factoryCloudStageHandoff, [actor, previousRunId, runId])

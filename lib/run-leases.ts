@@ -14,7 +14,7 @@ import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runFinishedEvent, runRetriedEvent } from '@/lib/coordinator-events'
 import { revokeRunTokens } from '@/lib/mcp/worker'
 import { stopRecordingsAfter } from '@/lib/captures/run-end'
-import { DEVICE_STAYED_OFFLINE, LEASED_RUN_STATUSES, lostRunOutcome, MAX_RUN_ATTEMPTS, retryPrompt } from '@/lib/run-retry'
+import { DEVICE_STAYED_OFFLINE, LEASED_RUN_STATUSES, lostRunOutcome, MAX_RUN_ATTEMPTS, retryFields, retryPrompt } from '@/lib/run-retry'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { deviceSessionOpen } from '@/lib/device-presence'
@@ -23,7 +23,7 @@ import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-a
 import { ExecutionIdentityError, rebindExecutionDevice, revalidateExecutionIdentity } from './execution-identity'
 import { machineOwnedRetryPredicate, standaloneRunBinding, standaloneRunBound } from './tenant-data/thread-bindings'
 import { runListChanged } from './live/lists'
-import { runChanged, threadChanged } from './live/panels'
+import { runChanged } from './live/panels'
 import { assertRunProjectResources, isProjectExecutionRefusal } from './project-resources/run-lease'
 import { serverRunFailure } from './run-failure-details'
 import {
@@ -265,7 +265,7 @@ async function reclaimAuthorizedLostRun(run: LeaseRun, outcome: Extract<ReturnTy
       ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
       agentDefinition: retryWorkerDefinition(target ? await rebindExecutionDevice(pool, run, target.deviceId) : run.agentDefinition, recovery.prompt),
       deviceId: target?.deviceId ?? run.deviceId, deviceRepoId: target?.deviceRepoId ?? run.deviceRepoId, status: 'queued', kind: run.kind, baseBranch: run.baseBranch,
-      prompt: recovery.prompt, promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength, attempt: outcome.attempt, retryOf: run.id,
+      prompt: recovery.prompt, promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength, ...retryFields(run, outcome.attempt),
       workspaceId: run.workspaceId, threadId: run.threadId,
     })
     await runListChanged(tx, retryId)
@@ -323,10 +323,10 @@ export async function startThreadMachine(actor: { userId: string; workspaceId: s
     }
     return { state: 'running' as const }
   } catch (error) {
-    // Resource withdrawal is not a failed VM provision. Preserve the queued
-    // receipt and every retained machine/token; the durable handoff stops.
+    // A closed admission leaves the queued receipt with its existing owner.
     if (isProjectExecutionRefusal(error)) return { state: 'unavailable' as const, reason: 'project_resources' as const }
-    const { RetainedTaskMachineUnavailable } = await import('@/lib/cloud-computer/thread-machines')
+    const { FactoryHandoffClosed, RetainedTaskMachineUnavailable } = await import('@/lib/cloud-computer/thread-machines')
+    if (error instanceof FactoryHandoffClosed) return { state: 'unavailable' as const, reason: 'factory_handoff' as const, retryAt: error.retryAt }
     if (error instanceof RetainedTaskMachineUnavailable) return { state: 'unavailable' as const, reason: 'retained_runtime' as const }
     // A concurrent durable handoff owns this run's provisioning lease. Its
     // first VM is not a failed attempt, and only that lease may finish/clean it.
@@ -363,9 +363,9 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
   outcome?: true | { epoch: number; reconcileId: string; sandboxId: string | null; operationId: string }): Promise<boolean> {
   const discardFork = outcome === true
   const missing = outcome === true ? undefined : outcome
-  const { RetainedTaskMachineUnavailable, TaskComputeUnavailable, TaskMachineOccupied, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
+  const { FactoryHandoffClosed, RetainedTaskMachineUnavailable, TaskComputeUnavailable, TaskMachineOccupied, threadMachineAction, threadMachineStartFailure } = await import('@/lib/cloud-computer/thread-machines')
   const { ComputerError, TaskWorkspaceArchiveUnavailable } = await import('@/lib/computer/store')
-  if (error instanceof RetainedTaskMachineUnavailable ||
+  if (error instanceof FactoryHandoffClosed || error instanceof RetainedTaskMachineUnavailable ||
     (error instanceof ComputerError && error.status === 409 && error.message === 'Thread provisioning in progress' &&
       !(discardFork && error instanceof TaskMachineOccupied))) return false
   const provisionFailure = threadMachineStartFailure(error)
@@ -433,9 +433,6 @@ export async function failUnclaimedCloudStart(actor: { userId: string; workspace
     // The terminal row changed even when its durable completion event already exists.
     await runListChanged(tx, ended.id)
     await runChanged(tx, ended.id)
-    if (ended.threadRelation === 'side' && ended.parentRunId) {
-      await threadChanged(tx, ended.parentRunId)
-    }
     return ended
   })
   if (!failed) return false

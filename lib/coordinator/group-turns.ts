@@ -4,7 +4,6 @@ import { groupTurnRef } from '../usage-turn-ref'
 import { hostedBillingScope } from '@/lib/abuse/context'
 import type { Pool, PoolClient } from 'pg'
 import { checkedCorrection, GroupJudgmentPendingError } from './group-correction'
-export { GroupJudgmentPendingError } from './group-correction'
 import { addsNothing, mentionRoute, UnknownMentionError, type GroupMessage, type GroupRoute, type RoutingMember } from './group-routing'
 import type { HostedRuntimeSnapshot } from '@/lib/subscription-model-snapshot'
 import { initializeGroupDecisionTrace, recordGroupDecisionRoute, recordGroupDecisionSteps, recordGroupTraceEvent, finishGroupDecisionTrace } from './group-decision-trace'
@@ -25,9 +24,8 @@ import {
   type QueuedTurnRow,
 } from './group-turn-rounds'
 
-export { closeGroupTurnSession, GROUP_TURN_STOPPED, runGroupRounds, trackGroupGeneration, type GroupReply, type GroupRuntime } from './group-turn-rounds'
+export { GROUP_TURN_STOPPED, type GroupReply, type GroupRuntime } from './group-turn-rounds'
 
-export type GroupAgent = RoutingMember
 /** How often a generation checks whether the turn was stopped when no stop push is available. */
 const STOP_CHECK_MS = 1000
 /** Slow fallback for best-effort subscriptions or a failed reliable-push read. */
@@ -140,12 +138,6 @@ export async function groupsWithPendingTurns(client: Pick<PoolClient, 'query'>, 
   return rows.map(row => row.conversationId)
 }
 
-/** Whether a group has a turn to run, so a history read starts the worker only then. */
-export async function hasPendingGroupTurn(client: Pick<PoolClient, 'query'>, conversationId: string): Promise<boolean> {
-  const { rows } = await client.query<{ pending: boolean }>(`SELECT EXISTS (SELECT 1 FROM group_turns WHERE "conversationId"=$1 AND (status IN ('queued','running') OR (status='failed' AND error='group_judgment_pending' AND "nextDecisionAt"<=now()))) AS pending`, [conversationId])
-  return Boolean(rows[0]?.pending)
-}
-
 export async function enqueueGroupTurn(client: PoolClient, conversationId: string, messageId: string, userId: string) {
   await client.query('INSERT INTO group_turns ("messageId","conversationId","userId") VALUES ($1,$2,$3)', [messageId, conversationId, userId])
   // Its sender drains it at once; the due timer resumes it if that request ends first.
@@ -170,8 +162,8 @@ async function recordRoutingCorrectionIfNeeded(
   conversationId: string,
   root: QueuedTurnRow,
   input: GroupMessage,
-  members: GroupAgent[],
-  eligible: () => Promise<GroupAgent[]>,
+  members: RoutingMember[],
+  eligible: () => Promise<RoutingMember[]>,
   modelScope: <T>(work: () => Promise<T>, replyId?: string) => Promise<T>,
   runtime: GroupRuntime,
 ): Promise<void> {
@@ -199,7 +191,7 @@ function createTurnStatusWriter(
   client: PoolClient,
   conversationId: string,
   root: QueuedTurnRow,
-  eligible: () => Promise<GroupAgent[]>,
+  eligible: () => Promise<RoutingMember[]>,
 ) {
   let wakeCount = 0
   return async (id: string | null) => {

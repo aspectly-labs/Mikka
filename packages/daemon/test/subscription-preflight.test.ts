@@ -2,7 +2,6 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSy
 import { dirname, join } from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { CodedError } from "@mikka/protocol/coded-error"
-import { NoSandbox } from "../src/agents/sandbox"
 import { buildChildEnv } from "../src/env"
 import { HARNESS_PINS, harnessBinaryPath, platformKey, type HarnessStore, type ManagedHarness } from "../src/harness-install"
 import { createLogger } from "../src/log"
@@ -140,7 +139,7 @@ describe("daemon subscription capability", () => {
     link.prepareRunToolApproval = approval
     const daemon = new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "fixture",
       harnesses: [{ harness: "codex", installed: true, version: "unchecked", subscriptionBroker: true, subscriptionPreflight: "env_not_clean" }],
-      agentSandbox: new NoSandbox(), harnessBinaries: { codex: binary }, modelProbe: false, log: createLogger({ level: "silent" }) })
+      harnessBinaries: { codex: binary }, modelProbe: false, log: createLogger({ level: "silent" }) })
     daemons.push(daemon)
     await daemon.start()
     return { daemon, context, approval }
@@ -178,7 +177,7 @@ describe("daemon subscription capability", () => {
     link.nativeContext = vi.fn(async () => { throw new Error("no subscription login in preflight") })
     link.prepareRunToolApproval = vi.fn(async () => { throw new Error("no run in preflight") })
     const daemon = new Daemon({ dataDir: tempDir(), flavor: "dev", link, credential: "fixture",
-      agentSandbox: new NoSandbox(), modelProbe: false, log: createLogger({ level: "silent" }) })
+      modelProbe: false, log: createLogger({ level: "silent" }) })
     daemons.push(daemon)
     await daemon.start()
     for (const harness of ["codex", "claude_code"] as const) {

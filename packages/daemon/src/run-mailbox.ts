@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { mailboxCatalogueSchema, mailboxInputs, type MailboxToolName } from '@mikka/protocol/mailbox'
 import { isTerminalRunState, type RunAssignment, type RunState } from '@mikka/protocol'
 import { personalMessagePacket, PERSONAL_MESSAGE_INSTRUCTIONS } from '@mikka/protocol/personal-agent-message'
-import { trustedServerEndpoint } from './trusted-endpoint'
+import { runMcp } from './run-mcp'
 
 /** Fixed host notice, without peer text or a claim of user authorization. */
 export function mailboxNoticeText(runId: string, ids: readonly string[]): string {
@@ -38,28 +38,6 @@ export function mailboxToolResult(result: unknown): { isError: boolean; content:
   return { isError: value.isError === true, content: value.content.map(part => ({ type: 'text', text: part.text })) }
 }
 
-async function boundedJson(response: Response) {
-  if (!response.body) throw unavailable()
-  const reader = response.body.getReader(), parts: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      size += value.length
-      if (size > 1048576) throw unavailable()
-      parts.push(value)
-    }
-  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
-  const text = Buffer.concat(parts).toString('utf8')
-  if (response.headers.get('content-type')?.split(';')[0] === 'text/event-stream') {
-    const packets = text.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => JSON.parse(line.slice(5)))
-    if (packets.length !== 1) throw unavailable()
-    return packets[0]
-  }
-  return JSON.parse(text)
-}
-
 export async function createRunMailbox(host: {
   assignment: RunAssignment
   /** Exact endpoint derived from the daemon's configured server, not claim/model JSON. */
@@ -73,44 +51,12 @@ export async function createRunMailbox(host: {
   // A present invalid catalogue must never silently use the legacy handshake.
   const catalogue = assigned?.mailboxCatalogue === undefined ? undefined : mailboxCatalogueSchema.parse(assigned.mailboxCatalogue)
   if (assigned?.mailbox !== true) return undefined
-  let endpoint: URL
-  try { endpoint = new URL(assigned.url) } catch (error) { throw Object.assign(unavailable(), { cause: error }) }
-  if (endpoint.href !== host.endpoint.href || !trustedServerEndpoint(endpoint) ||
-      !/^mkw_[A-Za-z0-9_-]{43}$/.test(assigned.token)) throw unavailable()
-  let nextId = 0, session: string | null = null, version = '2025-03-26', closed = false, inFlight = 0
-  const pending = new Set<AbortController>()
-  const active = () => { if (closed || host.signal.aborted) throw unavailable(); host.check() }
-  const rpc = async (method: string, params: unknown, signal?: AbortSignal, notification = false) => {
-    active()
-    const abort = new AbortController(); pending.add(abort)
-    try {
-      const id = ++nextId
-      const response = await host.fetch(endpoint, { method: 'POST', redirect: 'error',
-        headers: { ...host.headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: `Bearer ${assigned.token}`, 'MCP-Protocol-Version': version, ...(session ? { 'Mcp-Session-Id': session } : {}) },
-        signal: AbortSignal.any([host.signal, abort.signal, AbortSignal.timeout(15000), ...(signal ? [signal] : [])]),
-        body: JSON.stringify({ jsonrpc: '2.0', ...(!notification ? { id } : {}), method, params }),
-      })
-      if (!response.ok) { if (response.status === 401 || response.status === 403) closed = true; await response.body?.cancel(); throw unavailable() }
-      const sid = response.headers.get('mcp-session-id')
-      if (sid) { if (sid.length > 256 || /[\r\n]/.test(sid)) throw unavailable(); session = sid }
-      if (notification) { await response.body?.cancel(); active(); return null }
-      const packet = await boundedJson(response)
-      active()
-      if (packet.jsonrpc !== '2.0' || packet.id !== id || packet.error || !packet.result) throw unavailable()
-      return packet.result
-    } catch (error) { throw Object.assign(unavailable(), { cause: error }) } finally { pending.delete(abort) }
-  }
-  active()
+  const { rpc, active, close } = await runMcp(host, assigned, 'mailbox', Boolean(catalogue))
+  let inFlight = 0
   let allowed: string[]
   if (catalogue) {
-    version = '2025-06-18'
     allowed = catalogue.tools
   } else {
-    // Older servers do not declare stateless transport or a canonical set.
-    const initialized = await rpc('initialize', { protocolVersion: version, capabilities: {}, clientInfo: { name: 'mikka-run-mailbox', version: '1' } })
-    if (!['2025-03-26', '2025-06-18', '2025-11-25'].includes(initialized.protocolVersion)) throw unavailable()
-    version = initialized.protocolVersion
-    await rpc('notifications/initialized', {}, undefined, true)
     const offered = await rpc('tools/list', {})
     if (!Array.isArray(offered.tools)) throw unavailable()
     allowed = Object.keys(mailboxInputs).filter(name => offered.tools.some((tool: { name?: unknown }) => tool.name === name))
@@ -134,9 +80,5 @@ export async function createRunMailbox(host: {
       finally { inFlight-- }
     } catch { return uncertain }
   }
-  const onAbort = () => { void close() }
-  const close = async () => { closed = true; host.signal.removeEventListener('abort', onAbort); for (const abort of pending) abort.abort() }
-  host.signal.addEventListener('abort', onAbort, { once: true })
-  if (host.signal.aborted) { await close(); throw unavailable() }
   return { tools, request: invoke, close }
 }

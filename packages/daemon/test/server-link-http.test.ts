@@ -463,9 +463,10 @@ describe("HttpServerLink", () => {
     expect(redirected).not.toBeInstanceOf(SessionRejectedError)
     expect(calls).toHaveLength(1)
     expect(calls[0]).toMatchObject({ path: "/mikka/v1/devices/register", redirect: "manual" })
-    await expect(link.claimCoordinator("dev-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
+    await expect(link.claimRun("dev-1", "run-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
+    expect(calls[1]).toMatchObject({ method: "POST", path: "/mikka/v1/devices/dev-1/runs/run-1/claim", redirect: "manual" })
     directRejection = true
-    await expect(link.registerDevice("valid-device-session", INFO)).rejects.toBeInstanceOf(SessionRejectedError)
+    await expect(link.claimRun("dev-1", "run-1")).rejects.toBeInstanceOf(SessionRejectedError)
     expect(calls.every(call => call.auth === "Bearer valid-device-session")).toBe(true)
     const ssoResponse = json({ error: "Deployment SSO required" }, 401)
     Object.defineProperty(ssoResponse, "redirected", { value: true })
@@ -502,7 +503,7 @@ describe("HttpServerLink", () => {
       const { fetch } = scripted(() => json(body, 401))
       const link = new HttpServerLink("https://preview.example.test/mikka", fetch)
       await expect(link.registerDevice("valid-device-session", INFO)).rejects.toBeInstanceOf(ServerUnreachableError)
-      await expect(link.claimCoordinator("dev-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
+      await expect(link.claimRun("dev-1", "run-1", new AbortController().signal)).rejects.toBeInstanceOf(ServerUnreachableError)
     },
   )
 
@@ -526,21 +527,24 @@ describe("HttpServerLink", () => {
 
 describe('machine run control without remote permission checks (#1505)', () => {
   afterEach(() => vi.useRealTimers())
-  it('makes no auth request on idle or on a push; a gate has no timer', async () => {
+  it('checks the local lease on demand and needs no timer or auth request', async () => {
     vi.useFakeTimers()
     const fetcher = vi.fn(async () => { throw new Error('no per-operation or idle HTTP') })
     const link = new HttpServerLink('http://server.test', fetcher)
     const controller = new AbortController()
-    const gate = await link.prepareRunToolApproval({ ...assignment('run-1'), harness: 'codex', policy: defaultRunPolicy(), policyRevision: 'a'.repeat(64) }, controller.signal, () => {})
+    const check = vi.fn()
+    const gate = await link.prepareRunToolApproval({ ...assignment('run-1'), harness: 'codex', policy: defaultRunPolicy(), policyRevision: 'a'.repeat(64) }, controller.signal, check)
     try {
       await vi.advanceTimersByTimeAsync(600_000)
-      link.invalidateRunControls()
-      await vi.advanceTimersByTimeAsync(60_000)
       expect(vi.getTimerCount()).toBe(0)
+      expect(check).not.toHaveBeenCalled()
       expect(await gate.checkLive()).toBe(true)
+      check.mockImplementationOnce(() => { throw Error('lease expired') })
+      expect(await gate.checkLive()).toBe(false)
       controller.abort()
       expect(gate.revoked).toBe(true)
       expect(await gate.checkLive()).toBe(false)
+      expect(check).toHaveBeenCalledTimes(2)
       expect(fetcher).not.toHaveBeenCalled()
     } finally { gate.revoke() }
   })

@@ -5,7 +5,6 @@ import {
   CODEX_CURATED_COMMANDS,
   EVE_AVAILABLE_COMMANDS,
   availableCommandSchema,
-  groupAvailableCommands,
   isBlockedClaudeCommand,
   mergeAvailableCommands,
   mikkaHostCommands,
@@ -13,7 +12,6 @@ import {
   normalizeCodexCommands,
   normalizeEveCommands,
   parseLeadingSlashCommand,
-  rankAvailableCommands,
   resolveSkillMentionsForHarness,
   structuredMentionsSchema,
   systemEventDataSchema,
@@ -192,16 +190,16 @@ describe('slash-commands protocol contract', () => {
     const botHost = mikkaHostCommands({ threadSurface: 'bot', canStop: false })
     const botMerged = mergeAvailableCommands(botHost, [
       ...normalizeEveCommands([{ name: 'daily-brief', description: 'Summarize inbox' }]),
-      // Even if a runtime emits a legacy `/clear`, `/new`'s `clear` alias prevents duplicates.
       { name: 'clear', description: 'Legacy clear', _meta: { source: 'eve' as const } },
+      { name: 'models', description: 'Runtime models', _meta: { source: 'eve' as const } },
     ])
     const botNames = botMerged.map(c => c.name)
     expect(botNames).toEqual(['new', 'model', 'compact', 'daily-brief'])
     for (const removed of ['help', 'clear', 'web-search', 'dispatch', 'memory', 'schedules', 'subagents', 'changes', 'task']) {
       expect(botNames).not.toContain(removed)
     }
-    expect(rankAvailableCommands(botMerged, 'clear')[0]?.name).toBe('new')
-    expect(rankAvailableCommands(botMerged, 'models')[0]?.name).toBe('model')
+    expect(botMerged.find(c => c.name === 'new')?._meta.aliases).toEqual(['clear'])
+    expect(botMerged.find(c => c.name === 'model')?._meta.aliases).toEqual(['models'])
   })
 
   it('advertises the Bot Plan command to clients that support its queued send', () => {
@@ -214,7 +212,7 @@ describe('slash-commands protocol contract', () => {
     ])
   })
 
-  it('merges host and runtime commands with host winning duplicates, ranks matches, and groups into 4 sections', () => {
+  it('keeps host commands and aliases ahead of runtime duplicates', () => {
     const host = mikkaHostCommands({
       threadSurface: 'coding',
       hasTask: true,
@@ -223,6 +221,7 @@ describe('slash-commands protocol contract', () => {
     const runtime = [
       { name: 'model', description: 'CLI model', _meta: { source: 'claude-code' as const } },
       { name: 'effort', description: 'CLI effort', _meta: { source: 'claude-code' as const } },
+      { name: 'btw', description: 'CLI aside', _meta: { source: 'claude-code' as const } },
       { name: 'compact', description: 'Compact context', _meta: { source: 'claude-code' as const } },
       { name: 'audit-ui', description: 'Run UI audit', _meta: { source: 'skill' as const } },
       { name: 'mcp:github:pr', description: 'Review PR', _meta: { source: 'mcp' as const, server: 'github' } },
@@ -230,15 +229,12 @@ describe('slash-commands protocol contract', () => {
     const merged = mergeAvailableCommands(host, runtime)
     expect(merged.find(c => c.name === 'model')?._meta.source).toBe('mikka')
     expect(merged.find(c => c.name === 'effort')).toBeUndefined()
-    expect(merged.find(c => c.name === 'compact')?._meta.source).toBe('claude-code')
-
-    const grouped = groupAvailableCommands(merged)
-    expect(grouped.map(g => g.section)).toEqual(['mikka', 'harness', 'skill', 'mcp'])
-
-    const ranked = rankAvailableCommands(merged, 'btw')
-    expect(ranked[0]?.name).toBe('side')
-    const rankedCompact = rankAvailableCommands(merged, 'comp')
-    expect(rankedCompact[0]?.name).toBe('compact')
+    expect(merged.find(c => c.name === 'side')?._meta.aliases).toEqual(['btw'])
+    expect(merged.filter(c => c._meta.source !== 'mikka').map(c => [c.name, c._meta.source])).toEqual([
+      ['compact', 'claude-code'],
+      ['audit-ui', 'skill'],
+      ['mcp:github:pr', 'mcp'],
+    ])
   })
 
   it('resolves $skill mentions per harness without corrupting shell vars', () => {

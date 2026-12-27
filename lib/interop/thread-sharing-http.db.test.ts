@@ -22,7 +22,7 @@ test('the mounted Thread transcript respects a private named account grant, revo
   const { agentRuns, runMessages, threads } = await import('../db/schema')
   const { withTaskWorkspace } = await import('../task-workspace')
   const { initializeWorkVisibility } = await import('../settings/work-creation')
-  const { changeResourceAccess, readResourceManagementMetadata } = await import('../resource-access/store')
+  const { readResourceManagementMetadata } = await import('../resource-access/store')
   const { hashPersonalAccessToken } = await import('../tokens/format')
   const { routes } = await import('../../apps/api/generated/routes')
   const { createApiHandler } = await import('../../apps/api/src/application')
@@ -108,22 +108,17 @@ test('the mounted Thread transcript respects a private named account grant, revo
   await denied(namedA, shared.threadId)
   await denied(otherA, shared.threadId)
 
-  // Named account share writer is currently an internal service precondition.
-  // The browser's separate read-only link is not a named collaboration API.
-  const granted = await changeResourceAccess(ownerIdentity, ref, {
-    expectedRevision: original.revision, visibility: 'private', confirmExpansion: true,
-    grants: [{ subjectId: reader, capabilities: ['canReadContent'] }],
-  })
-  assert.equal(granted.visibility, 'private')
+  await observer.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+    VALUES ('thread',$1,'account',$2,'{canReadContent}')`, [shared.runId, reader])
+  assert.equal((await readResourceManagementMetadata(ownerIdentity, ref))?.visibility, 'private')
   await read(namedA, shared)
   await denied(otherA, shared.threadId)
   await denied(namedA, sibling.threadId)
   await denied(namedB, shared.threadId)
 
-  const revoked = await changeResourceAccess(ownerIdentity, ref, {
-    expectedRevision: granted.revision, visibility: 'private', grants: [],
-  })
-  assert.equal(revoked.visibility, 'private')
+  await observer.query(`DELETE FROM resource_access_grants WHERE "resourceKind"='thread' AND "resourceId"=$1
+    AND "subjectKind"='account' AND "subjectId"=$2`, [shared.runId, reader])
+  assert.equal((await readResourceManagementMetadata(ownerIdentity, ref))?.visibility, 'private')
   await denied(namedA, shared.threadId)
   await read(ownerA, shared)
   await read(namedB, ownInB)

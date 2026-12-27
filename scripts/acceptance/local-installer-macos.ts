@@ -5,8 +5,8 @@ import { once } from 'node:events'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, open, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { SshInstaller, runProcess, quote, type SshInstallState } from '../../apps/desktop/src/main/ssh-install'
-import { InstallProcessError, nodeDiscoveryScript, redactInstallLog } from '../../apps/desktop/src/main/local-install'
+import { SshInstaller, runProcess, quote, type SshInstallState } from '@mikka/desktop/test/ssh-install'
+import { InstallProcessError, nodeDiscoveryScript, redactInstallLog } from '@mikka/desktop/test/local-install'
 
 assert.equal(process.platform, 'darwin')
 assert.equal(process.arch, 'arm64')

@@ -3,44 +3,21 @@ import { execFileSync } from 'node:child_process'
 import { beforeEach, test } from 'node:test'
 import {
   clearRuntimeConfigOverrides,
-  createPostHogRuntimeConfigAdapter,
   ensureRuntimeConfigLoaded,
   evaluateRuntimeConfigDefinition,
   evaluateRuntimeConfigPayload,
   getRuntimeConfig,
   operationalCapsPayloadSchema,
   overrideRuntimeConfig,
-  refreshRuntimeConfig,
   resetRuntimeConfig,
   RUNTIME_CONFIG_DEFINITIONS,
-  RUNTIME_CONFIG_DISTINCT_ID,
   RUNTIME_CONFIG_FLAG_PATTERN,
-  RUNTIME_CONFIG_REFRESH_MS,
   runtimeConfigEnvironment,
   setRuntimeConfigAdapter,
-  type RuntimeConfigAdapter,
   type RuntimeConfigDefinition,
 } from './index'
 
-const posthogFetcher = (
-  body: Record<string, unknown>,
-  status = 200,
-) => {
-  const requests: Array<{ url: string; init: RequestInit; parsedBody: unknown }> = []
-  const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
-    const resolvedUrl = typeof url === 'string' ? url : url instanceof URL ? url.toString() : url.url
-    requests.push({
-      url: resolvedUrl,
-      init: init ?? {},
-      parsedBody: init?.body ? JSON.parse(String(init.body)) : undefined,
-    })
-    return new Response(JSON.stringify(body), {
-      status,
-      headers: { 'content-type': 'application/json' },
-    })
-  }) as unknown as typeof fetch
-  return { fetcher, requests }
-}
+const REFRESH_INTERVAL_MS = 60_000
 
 const VALID_OFFER = {
   id: 'launch-2026-q4',
@@ -316,29 +293,14 @@ test('environment mapping and definition environment scoping', () => {
   )
 })
 
-test('refreshRuntimeConfig fails closed without fetching when MIKKA_DEPLOYMENT_STAGE is malformed', async () => {
-  let called = false
-  const adapter: RuntimeConfigAdapter = {
-    name: 'spy-malformed-stage',
-    async fetchPayloads() {
-      called = true
-      return {
-        'mikka-config-operational-caps': { maxWorkspaceBudgets: 999, maxConcurrentRunsOverride: 10 },
-      }
-    },
+test('PostHog refresh reads v2 payloads, keeps cached values on outages and clears them on recovery', async t => {
+  let now = Date.parse('2026-11-26T12:00:00Z')
+  const env = {
+    MIKKA_DEPLOYMENT_STAGE: 'production',
+    MIKKA_PUBLIC_POSTHOG_KEY: 'phc_runtime_test',
+    POSTHOG_HOST: 'https://eu.i.posthog.com/',
   }
-
-  const ok = await refreshRuntimeConfig({
-    adapter,
-    env: { MIKKA_DEPLOYMENT_STAGE: 'staging' },
-  })
-  assert.equal(ok, false)
-  assert.equal(called, false)
-})
-
-test('PostHog adapter reads flags[k].metadata.payload and flagPayloads, parses stringified JSON, and preserves cache on outages', async () => {
-  const now = Date.parse('2026-11-26T12:00:00Z')
-  const { fetcher, requests } = posthogFetcher({
+  let reply = () => Response.json({
     errorsWhileComputingFlags: false,
     flags: {
       'mikka-config-announcement-banner': {
@@ -377,30 +339,22 @@ test('PostHog adapter reads flags[k].metadata.payload and flagPayloads, parses s
     },
   })
 
-  const adapter = createPostHogRuntimeConfigAdapter({
-    token: 'phc_runtime_test',
-    apiHost: 'https://eu.i.posthog.com/',
-    fetcher,
-    timeoutMs: 1_500,
-  })
-
-  const refreshed = await refreshRuntimeConfig({
-    adapter,
-    env: { MIKKA_DEPLOYMENT_STAGE: 'production' },
-    now,
-  })
-  assert.equal(refreshed, true)
-
-  // Verify request contract
-  assert.equal(requests.length, 1)
-  assert.equal(requests[0].url, 'https://eu.i.posthog.com/flags?v=2')
-  assert.equal(requests[0].init.method, 'POST')
-  assert.equal(requests[0].init.cache, 'no-store')
-  assert.equal(requests[0].init.redirect, 'manual')
-  assert.ok(requests[0].init.signal instanceof AbortSignal)
-  assert.deepEqual(requests[0].parsedBody, {
+  const respond: typeof fetch = async () => reply()
+  const http = t.mock.method(globalThis, 'fetch', respond)
+  assert.equal(await ensureRuntimeConfigLoaded({ env: { ...env, MIKKA_PUBLIC_POSTHOG_KEY: '   ' }, now }), false)
+  assert.equal(http.mock.callCount(), 0)
+  assert.equal(await ensureRuntimeConfigLoaded({ env, now }), true)
+  assert.equal(http.mock.callCount(), 1)
+  const [url, init] = http.mock.calls[0].arguments
+  assert.equal(url, 'https://eu.i.posthog.com/flags?v=2')
+  assert.ok(init)
+  assert.equal(init.method, 'POST')
+  assert.equal(init.cache, 'no-store')
+  assert.equal(init.redirect, 'manual')
+  assert.ok(init.signal instanceof AbortSignal)
+  assert.deepEqual(JSON.parse(String(init.body)), {
     api_key: 'phc_runtime_test',
-    distinct_id: RUNTIME_CONFIG_DISTINCT_ID,
+    distinct_id: 'mikka-deployment',
     flag_keys_to_evaluate: Object.values(RUNTIME_CONFIG_DEFINITIONS).map(d => d.flag),
     person_properties: { deployment: 'production' },
   })
@@ -422,65 +376,23 @@ test('PostHog adapter reads flags[k].metadata.payload and flagPayloads, parses s
   // Disabled flag (enabled: false) is ignored even when metadata.payload exists
   assert.equal(getRuntimeConfig('planEntitlementOverrides', { env: {}, now }), null)
 
-  // Outages preserve previously cached answers
-  const outageCases: Array<{ label: string; adapter: RuntimeConfigAdapter }> = [
-    {
-      label: 'HTTP 503',
-      adapter: createPostHogRuntimeConfigAdapter({
-        token: 'phc_runtime_test',
-        fetcher: posthogFetcher({ errorsWhileComputingFlags: false, flags: {} }, 503).fetcher,
-      }),
-    },
-    {
-      label: 'HTTP 302 manual redirect',
-      adapter: createPostHogRuntimeConfigAdapter({
-        token: 'phc_runtime_test',
-        fetcher: posthogFetcher({}, 302).fetcher,
-      }),
-    },
-    {
-      label: 'errorsWhileComputingFlags=true',
-      adapter: createPostHogRuntimeConfigAdapter({
-        token: 'phc_runtime_test',
-        fetcher: posthogFetcher({ errorsWhileComputingFlags: true, flags: {} }).fetcher,
-      }),
-    },
-    {
-      label: 'quotaLimited feature_flags',
-      adapter: createPostHogRuntimeConfigAdapter({
-        token: 'phc_runtime_test',
-        fetcher: posthogFetcher({ errorsWhileComputingFlags: false, quotaLimited: ['feature_flags'], flags: {} }).fetcher,
-      }),
-    },
-    {
-      label: 'network error',
-      adapter: createPostHogRuntimeConfigAdapter({
-        token: 'phc_runtime_test',
-        fetcher: (async () => { throw new Error('ECONNRESET') }) as unknown as typeof fetch,
-      }),
-    },
-    {
-      label: 'empty token',
-      adapter: createPostHogRuntimeConfigAdapter({
-        token: '   ',
-        fetcher: (async () => { throw new Error('should not fetch') }) as unknown as typeof fetch,
-      }),
-    },
+  const outages: [string, () => Response][] = [
+    ['HTTP 503', () => Response.json({ errorsWhileComputingFlags: false, flags: {} }, { status: 503 })],
+    ['HTTP 302', () => Response.json({}, { status: 302 })],
+    ['flag evaluation error', () => Response.json({ errorsWhileComputingFlags: true, flags: {} })],
+    ['quota limit', () => Response.json({ errorsWhileComputingFlags: false, quotaLimited: ['feature_flags'], flags: {} })],
+    ['malformed flags', () => Response.json({ errorsWhileComputingFlags: false, flags: [] })],
+    ['network error', () => { throw new Error('ECONNRESET') }],
   ]
-
-  for (const outage of outageCases) {
-    const ok = await refreshRuntimeConfig({ adapter: outage.adapter, env: {}, now })
-    assert.equal(ok, false, outage.label)
-    assert.equal(
-      getRuntimeConfig('announcementBanner', { env: {}, now }).id,
-      'banner-from-metadata',
-      `${outage.label} must preserve cached banner`,
-    )
-    assert.equal(
-      getRuntimeConfig('operationalCaps', { env: {}, now }).maxWorkspaceBudgets,
-      350,
-      `${outage.label} must preserve cached caps`,
-    )
+  for (const [label, outage] of outages) {
+    reply = outage
+    now += REFRESH_INTERVAL_MS
+    const calls = http.mock.callCount()
+    assert.equal(await ensureRuntimeConfigLoaded({ env, now }), false, label)
+    assert.equal(await ensureRuntimeConfigLoaded({ env, now: now + 1 }), true, 'cached values remain available during backoff')
+    assert.equal(http.mock.callCount(), calls + 1, label)
+    assert.equal(getRuntimeConfig('announcementBanner', { env, now }).id, 'banner-from-metadata', label)
+    assert.equal(getRuntimeConfig('operationalCaps', { env, now }).maxWorkspaceBudgets, 350, label)
   }
 
   // Dynamic expiry on cached payload without needing another refresh
@@ -490,15 +402,10 @@ test('PostHog adapter reads flags[k].metadata.payload and flagPayloads, parses s
   )
 
   // Recovery with empty flagPayloads clears previous remote values cleanly
-  const recovered = await refreshRuntimeConfig({
-    adapter: createPostHogRuntimeConfigAdapter({
-      token: 'phc_runtime_test',
-      fetcher: posthogFetcher({ errorsWhileComputingFlags: false, flagPayloads: {} }).fetcher,
-    }),
-    env: {},
-    now,
-  })
-  assert.equal(recovered, true)
+  reply = () => Response.json({ errorsWhileComputingFlags: false, flagPayloads: {} })
+  now += REFRESH_INTERVAL_MS
+  assert.equal(await ensureRuntimeConfigLoaded({ env, now }), true)
+  assert.equal(http.mock.callCount(), outages.length + 2)
   assert.deepEqual(
     getRuntimeConfig('operationalCaps', { env: {}, now }),
     RUNTIME_CONFIG_DEFINITIONS.operationalCaps.fallback,
@@ -507,19 +414,16 @@ test('PostHog adapter reads flags[k].metadata.payload and flagPayloads, parses s
 
 test('overrideRuntimeConfig wins over remote, supports explicit null, clears cleanly, validates schema, and is unreachable in production', async () => {
   const now = Date.parse('2026-11-26T12:00:00Z')
-  await refreshRuntimeConfig({
-    adapter: {
-      name: 'fixture',
-      async fetchPayloads() {
-        return {
-          'mikka-config-operational-caps': { maxWorkspaceBudgets: 300, maxConcurrentRunsOverride: 5 },
-          'mikka-config-billing-active-offer': VALID_OFFER,
-        }
-      },
+  setRuntimeConfigAdapter({
+    name: 'fixture',
+    async fetchPayloads() {
+      return {
+        'mikka-config-operational-caps': { maxWorkspaceBudgets: 300, maxConcurrentRunsOverride: 5 },
+        'mikka-config-billing-active-offer': VALID_OFFER,
+      }
     },
-    env: {},
-    now,
   })
+  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now }), true)
 
   overrideRuntimeConfig('operationalCaps', { maxWorkspaceBudgets: 50, maxConcurrentRunsOverride: 2 })
   overrideRuntimeConfig('billingActiveOffer', null)
@@ -685,24 +589,21 @@ test('overrideRuntimeConfig respects [startAt, endAt) windows and falls back to 
   const end = Date.parse('2026-12-01T00:00:00Z')
 
   // Seed cached remote payloads to verify expired overrides fall back to definition.fallback (not stale remote cache)
-  await refreshRuntimeConfig({
-    adapter: {
-      name: 'fixture',
-      async fetchPayloads() {
-        return {
-          'mikka-config-announcement-banner': {
-            enabled: true,
-            id: 'remote-banner',
-            message: 'Cached remote banner',
-            tone: 'info',
-          },
-          'mikka-config-billing-active-offer': VALID_OFFER,
-        }
-      },
+  setRuntimeConfigAdapter({
+    name: 'fixture',
+    async fetchPayloads() {
+      return {
+        'mikka-config-announcement-banner': {
+          enabled: true,
+          id: 'remote-banner',
+          message: 'Cached remote banner',
+          tone: 'info',
+        },
+        'mikka-config-billing-active-offer': VALID_OFFER,
+      }
     },
-    env: {},
-    now: mid,
   })
+  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: mid }), true)
 
   overrideRuntimeConfig('billingActiveOffer', VALID_OFFER)
   assert.equal(getRuntimeConfig('billingActiveOffer', { env: {}, now: start - 1 }), null)
@@ -776,20 +677,56 @@ test('getRuntimeConfig schedules throttled background refresh only for default r
     maxWorkspaceBudgets: 201,
     maxConcurrentRunsOverride: 1,
   })
-  // Still within RUNTIME_CONFIG_REFRESH_MS -> no second call
   assert.equal(calls, 1)
 
-  // Once RUNTIME_CONFIG_REFRESH_MS elapses, next read schedules a refresh
   assert.equal(
-    getRuntimeConfig('operationalCaps', { now: 1_000 + RUNTIME_CONFIG_REFRESH_MS }).maxWorkspaceBudgets,
+    getRuntimeConfig('operationalCaps', { now: 1_000 + REFRESH_INTERVAL_MS }).maxWorkspaceBudgets,
     201,
   )
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(calls, 2)
   assert.equal(
-    getRuntimeConfig('operationalCaps', { now: 1_000 + RUNTIME_CONFIG_REFRESH_MS + 10 }).maxWorkspaceBudgets,
+    getRuntimeConfig('operationalCaps', { now: 1_000 + REFRESH_INTERVAL_MS + 10 }).maxWorkspaceBudgets,
     202,
   )
+})
+
+test('a late response after reset cannot overwrite the cache or detach the current refresh', async () => {
+  const started = Promise.withResolvers<void>()
+  const old = Promise.withResolvers<Record<string, unknown>>()
+  const current = Promise.withResolvers<Record<string, unknown>>()
+  const now = 1_000
+  setRuntimeConfigAdapter({
+    name: 'old',
+    fetchPayloads() {
+      started.resolve()
+      return old.promise
+    },
+  })
+  const stale = ensureRuntimeConfigLoaded({ env: {}, now })
+  await started.promise
+  resetRuntimeConfig()
+
+  let calls = 0
+  setRuntimeConfigAdapter({
+    name: 'new',
+    fetchPayloads() {
+      calls++
+      return current.promise
+    },
+  })
+  const fallback = RUNTIME_CONFIG_DEFINITIONS.operationalCaps.fallback
+  assert.deepEqual(getRuntimeConfig('operationalCaps', { now }), fallback)
+  old.resolve({ 'mikka-config-operational-caps': { maxWorkspaceBudgets: 999, maxConcurrentRunsOverride: null } })
+  assert.equal(await stale, false)
+  assert.equal(calls, 1, 'the synchronous read started a replacement refresh')
+  assert.deepEqual(getRuntimeConfig('operationalCaps', { env: {}, now }), fallback)
+
+  const joined = ensureRuntimeConfigLoaded({ env: {}, now: now + REFRESH_INTERVAL_MS })
+  current.resolve({ 'mikka-config-operational-caps': { maxWorkspaceBudgets: 350, maxConcurrentRunsOverride: null } })
+  assert.equal(await joined, true)
+  assert.equal(calls, 1)
+  assert.equal(getRuntimeConfig('operationalCaps', { env: {}, now }).maxWorkspaceBudgets, 350)
 })
 
 test('ensureRuntimeConfigLoaded performs single-flight cold load, skips when warm or unconfigured, and throttles outages', async () => {
@@ -797,13 +734,12 @@ test('ensureRuntimeConfigLoaded performs single-flight cold load, skips when war
   assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: 1_000 }), false)
 
   let calls = 0
-  let releaseFetch!: () => void
-  const gate = new Promise<void>(resolve => { releaseFetch = resolve })
+  const gate = Promise.withResolvers<void>()
   setRuntimeConfigAdapter({
     name: 'deferred-cold-adapter',
     async fetchPayloads() {
       calls += 1
-      await gate
+      await gate.promise
       return {
         'mikka-config-billing-active-offer': VALID_OFFER,
       }
@@ -813,20 +749,18 @@ test('ensureRuntimeConfigLoaded performs single-flight cold load, skips when war
   const activeNow = Date.parse('2026-11-26T12:00:00Z')
   const first = ensureRuntimeConfigLoaded({ env: {}, now: activeNow })
   const second = ensureRuntimeConfigLoaded({ env: {}, now: activeNow + 5 })
-  releaseFetch()
+  gate.resolve()
   assert.deepEqual(await Promise.all([first, second]), [true, true])
   assert.equal(calls, 1)
   assert.deepEqual(getRuntimeConfig('billingActiveOffer', { env: {}, now: activeNow }), VALID_OFFER)
 
-  // Warm within RUNTIME_CONFIG_REFRESH_MS -> zero additional fetches.
-  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: activeNow + RUNTIME_CONFIG_REFRESH_MS - 1 }), true)
+  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: activeNow + REFRESH_INTERVAL_MS - 1 }), true)
   assert.equal(calls, 1)
 
-  // Past RUNTIME_CONFIG_REFRESH_MS -> refreshes cleanly.
-  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: activeNow + RUNTIME_CONFIG_REFRESH_MS }), true)
+  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: activeNow + REFRESH_INTERVAL_MS }), true)
   assert.equal(calls, 2)
 
-  // Outage throttles retries for RUNTIME_CONFIG_REFRESH_MS even when a concurrent caller passes a slightly earlier now.
+  // Clock skew within the retry window must not schedule a second attempt.
   resetRuntimeConfig()
   let outageCalls = 0
   setRuntimeConfigAdapter({
@@ -840,7 +774,7 @@ test('ensureRuntimeConfigLoaded performs single-flight cold load, skips when war
   assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: 5_010 }), false)
   assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: 4_950 }), false)
   assert.equal(outageCalls, 1)
-  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: 5_000 + RUNTIME_CONFIG_REFRESH_MS }), false)
+  assert.equal(await ensureRuntimeConfigLoaded({ env: {}, now: 5_000 + REFRESH_INTERVAL_MS }), false)
   assert.equal(outageCalls, 2)
 
   // Malformed MIKKA_DEPLOYMENT_STAGE must not poison state.at or throttle a subsequent valid cold-start load.

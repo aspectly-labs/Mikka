@@ -123,9 +123,7 @@ export function bindFactoryStoreWorkspace(pool: Pick<Pool, 'query'>, store: Stor
     read: (...args: Parameters<Store['read']>) => task(args[0], args[1], () => store.read(...args)),
     apply: async (...args: Parameters<Store['apply']>) => task(args[0], bindingTaskId(args[1]), () => store.apply(...args), args[4]),
     recheckCandidate: async (...args: Parameters<Store['recheckCandidate']>) => task(args[0], bindingTaskId(args[1]), () => store.recheckCandidate(...args)),
-    retryCheckStart: async (...args: Parameters<Store['retryCheckStart']>) => task(args[0], bindingTaskId(args[1]), () => store.retryCheckStart(...args)),
-    retryCompletion: async (...args: Parameters<Store['retryCompletion']>) => task(args[0], bindingTaskId(args[1]), () => store.retryCompletion(...args)),
-    retryDeliverableSnapshot: async (...args: Parameters<Store['retryDeliverableSnapshot']>) => task(args[0], bindingTaskId(args[1]), () => store.retryDeliverableSnapshot(...args)),
+    retry: async (...args: Parameters<Store['retry']>) => task(args[0], bindingTaskId(args[1]), () => store.retry(...args)),
     listForIssue: (...args: Parameters<Store['listForIssue']>) => withFactoryBackgroundWorkspace(pool, args[0],
       { kind: 'issue', id: args[1], ...(args[2]?.anyBot ? {} : { botId }) }, () => store.listForIssue(...args)),
     listPublicForIssue: (...args: Parameters<Store['listPublicForIssue']>) => withFactoryBackgroundWorkspace(pool, args[0],
@@ -135,8 +133,8 @@ export function bindFactoryStoreWorkspace(pool: Pick<Pool, 'query'>, store: Stor
 
 type Questions = ReturnType<typeof createFactoryQuestions>
 export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questions: Questions, botId: string | null): Questions {
-  const question = <T>(userId: string, id: string, work: () => Promise<T>) =>
-    withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id, botId }, work)
+  const question = <T>(userId: string, id: string, work: () => Promise<T>, existing?: PoolClient) =>
+    withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id, botId }, work, existing)
   const run = <T>(userId: string, id: string, work: () => Promise<T>, existing?: PoolClient) =>
     withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id }, work, existing)
   return {
@@ -145,7 +143,12 @@ export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questio
     list: (...args: Parameters<Questions['list']>) => withFactoryBackgroundWorkspace(pool, args[0],
       { kind: 'task', id: args[1], ...(args[2] === 'user' ? {} : { botId }) }, () => questions.list(...args)),
     record: (...args: Parameters<Questions['record']>) => run(args[0], args[1], () => questions.record(...args), args[2]),
-    settle: (...args: Parameters<Questions['settle']>) => run(args[0], args[1], () => questions.settle(...args), args[2]),
+    async settle(userId, runId, existing) {
+      const id = uuid(runId)
+      const { rows: [q] } = await (existing ?? pool).query<{ id: string }>(
+        'SELECT id FROM factory_questions WHERE "continuationRunId"=$1 AND "userId"=$2', [id, userId])
+      return q ? question(userId, q.id, () => questions.settle(userId, id, existing), existing) : null
+    },
     escalate: async (...args: Parameters<Questions['escalate']>) => question(args[0], factoryBackgroundReference(args[1], 'questionId'), () => questions.escalate(...args)),
     answer: async (...args: Parameters<Questions['answer']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.answer(...args)),
     recover: async (...args: Parameters<Questions['recover']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.recover(...args)),

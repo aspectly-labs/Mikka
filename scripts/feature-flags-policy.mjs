@@ -58,7 +58,6 @@ export const DIRECT_FLAG_METHODS = new Set([
 /** Where the SDK's flag methods may be called, and why. */
 export const DIRECT_FLAG_OWNERS = {
   'lib/posthog-server.ts': 'the server wrapper; serverFlagEnabled takes a FlagKey',
-  'packages/protocol/src/analytics-client.ts': 'reads only FeatureFlag (packages/protocol/src/flags.ts), its own closed list',
 }
 
 export const MAX_RELEASE_DAYS = 60

@@ -6,10 +6,10 @@
  * Returning `null` signals an outage or unavailable source so callers keep
  * their previously cached values.
  */
-import { DEFAULT_POSTHOG_API_HOST } from '@/lib/env'
+import { getPublicPosthogHost, getPublicPosthogKey, type EnvMap } from '@/lib/env'
 import type { RuntimeConfigEnvironment } from './schema'
 
-export const RUNTIME_CONFIG_DISTINCT_ID = 'mikka-deployment'
+const RUNTIME_CONFIG_DISTINCT_ID = 'mikka-deployment'
 const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 2_000
 
 export interface RuntimeConfigAdapter {
@@ -17,16 +17,7 @@ export interface RuntimeConfigAdapter {
   fetchPayloads(input: {
     flags: readonly string[]
     environment: RuntimeConfigEnvironment
-    timeoutMs?: number
   }): Promise<Record<string, unknown> | null>
-}
-
-export interface PostHogRuntimeConfigAdapterOptions {
-  token: string
-  apiHost?: string
-  distinctId?: string
-  fetcher?: typeof fetch
-  timeoutMs?: number
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -54,26 +45,18 @@ export function parseRuntimeConfigJson(raw: unknown): { ok: true; value: unknown
  * `quotaLimited` containing `'feature_flags'`, malformed envelopes, or network
  * failures so outages preserve previously cached values.
  */
-export function createPostHogRuntimeConfigAdapter(
-  options: PostHogRuntimeConfigAdapterOptions,
-): RuntimeConfigAdapter {
-  const token = options.token.trim()
-  const apiHost = (options.apiHost?.trim() || DEFAULT_POSTHOG_API_HOST).replace(/\/+$/, '')
-  const distinctId = options.distinctId?.trim() || RUNTIME_CONFIG_DISTINCT_ID
-  const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS
+export function createPostHogRuntimeConfigAdapter(env: EnvMap): RuntimeConfigAdapter | null {
+  const token = getPublicPosthogKey(env).trim()
+  if (!token || typeof fetch !== 'function') return null
+  const apiHost = getPublicPosthogHost(env)
 
   return {
     name: 'posthog',
-    async fetchPayloads({ flags, environment, timeoutMs }) {
-      if (!token) return null
+    async fetchPayloads({ flags, environment }) {
       if (flags.length === 0) return {}
-      const fetcher = options.fetcher ?? (typeof fetch === 'function' ? fetch : undefined)
-      if (!fetcher) return null
-
-      const effectiveTimeoutMs = timeoutMs ?? defaultTimeoutMs
       let result: unknown
       try {
-        const response = await fetcher(`${apiHost}/flags?v=2`, {
+        const response = await fetch(`${apiHost}/flags?v=2`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -81,14 +64,14 @@ export function createPostHogRuntimeConfigAdapter(
           },
           body: JSON.stringify({
             api_key: token,
-            distinct_id: distinctId,
+            distinct_id: RUNTIME_CONFIG_DISTINCT_ID,
             flag_keys_to_evaluate: flags,
             person_properties: { deployment: environment },
           }),
           // Never follow a redirect with the project token.
           cache: 'no-store',
           redirect: 'manual',
-          signal: AbortSignal.timeout(effectiveTimeoutMs),
+          signal: AbortSignal.timeout(DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS),
         })
         if (!response.ok) return null
         result = await response.json()
