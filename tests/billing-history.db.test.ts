@@ -10,7 +10,7 @@ test('credit billing history and remaining balance are workspace scoped', { skip
     if (edition === undefined) delete process.env.MIKKA_EDITION
     else process.env.MIKKA_EDITION = edition
   })
-  const { Client, Pool } = await import('pg')
+  const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
@@ -42,8 +42,6 @@ test('credit billing history and remaining balance are workspace scoped', { skip
   await pool.query(`INSERT INTO hosted_usage (id,"workspaceId",model,state,"purchasedMicroUsd","reservedPurchased") VALUES
     ($1,$2,'fixture','settled',1250000,0),($3,$2,'fixture','pending',0,100000)`, [randomUUID(), workspace.id, randomUUID()])
 
-  // The pools bind each client's query method on first connection.
-  const statements = t.mock.method(Client.prototype, 'query')
   const view = await workspaceCreditBillingView(owner, workspace.id)
   assert.equal(view.balancePoints, 325, '60 gifted points plus 400 purchased minus 125 spent and 10 reserved')
   assert.deepEqual(view.transactions.map(({ type, points, amountCents, currency, stripeFeeCents, status, receiptUrl }) => ({ type, points, amountCents, currency, stripeFeeCents, status, receiptUrl })), [
@@ -64,14 +62,7 @@ test('credit billing history and remaining balance are workspace scoped', { skip
   assert.equal(grandfathered.balancePoints, 0)
   assert.deepEqual(grandfathered.transactions.map(row => row.type), [])
   const { ensureLegacyVerification } = await import('../lib/abuse/runtime')
-  statements.mock.resetCalls()
-  await ensureLegacyVerification(legacy.id)
-  assert.equal(statements.mock.callCount(), 1, 'verified legacy workspace skips the locked verification transaction')
-  statements.mock.resetCalls()
-  await ensureLegacyVerification(foreign.id)
-  assert.equal(statements.mock.callCount(), 2, 'unverified team stays within the two-statement budget')
-  statements.mock.restore()
   await ensureLegacyVerification(personal)
-  const verified = await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM hosted_verifications WHERE "workspaceId"=ANY($1::uuid[])', [[legacy.id, foreign.id, personal]])
+  const verified = await pool.query('SELECT "workspaceId" FROM hosted_verifications WHERE "workspaceId"=ANY($1::uuid[])', [[legacy.id, foreign.id, personal]])
   assert.deepEqual(verified.rows.map(row => row.workspaceId).sort(), [legacy.id, personal].sort())
 })

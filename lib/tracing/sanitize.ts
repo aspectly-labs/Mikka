@@ -15,7 +15,7 @@ export { scrubString }
 // status messages (which can echo user input or SQL values) are dropped.
 
 /** Longest SQL text kept on a span. */
-export const STATEMENT_TEXT_LIMIT = 200
+const STATEMENT_TEXT_LIMIT = 200
 
 /** Same hash as the `statement` field of the db_sample log line (lib/db/egress-sample.ts). */
 export function statementId(text: string): string {

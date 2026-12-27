@@ -4,7 +4,9 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { createThread } from '../lib/threads/store'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
 test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => {
   const { Pool } = await import('pg')
@@ -23,11 +25,13 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
   const agent = await seedAgent(pool, owner)
   const task = await seedIssue(pool, owner, workspace.id)
   await pool.query(`UPDATE issues SET title='Rebuild the loading state' WHERE id=$1`, [task])
-  const run = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task })
+  const { id: threadId } = await createThread(drizzle(pool), { ownerId: owner, workspaceId: workspace.id, issueId: task })
+  const work = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task, threadId }
+  const run = await seedRun(pool, work)
   const elsewhere = await seedIssue(pool, owner, other.id)
   const outsiderAgent = await seedAgent(pool, outsider)
   const outsiderTask = await seedIssue(pool, outsider, foreign.id)
-  const outsiderRun = await seedRun(pool, { userId: outsider, agentId: outsiderAgent, workspaceId: foreign.id })
+  const outsiderRun = await seedWorkRun(pool, { userId: outsider, agentId: outsiderAgent, workspaceId: foreign.id })
   const chat = randomUUID(), closed = randomUUID()
   for (const [id, title] of [[chat, 'Design review'], [closed, 'Private chat']]) {
     await pool.query(`INSERT INTO conversations (id,"workspaceId",kind,title,"createdBy","creationPurpose") VALUES ($1,$2,'group',$3,$4,'conversation')`, [id, workspace.id, title, owner])
@@ -66,11 +70,9 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
     assert.deepEqual(resolved.filter(item => !item.unavailable).map(item => item.type), ['pr'])
   })
 
-  await t.test('thread markers keep their ID and read the latest turn across a partial backfill', async () => {
-    const threadId = randomUUID()
-    const next = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task, status: 'running' })
-    await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspace.id, owner, task])
-    await pool.query('UPDATE agent_runs SET thread_id=$1,"continuesRunId"=$2 WHERE id=$3', [threadId, run, next])
+  await t.test('thread and run markers keep their IDs and read the latest bound turn', async () => {
+    const continuation = { ...work, status: 'running', continuesRunId: run }
+    await seedRun(pool, continuation)
     const reader = { userId: owner, workspaceId: workspace.id }
     const marker = `[[run:${threadId}]]`
     const both = await resolveMessageReferences(reader, `${marker} [[run:${run}]]`)
@@ -82,8 +84,7 @@ test('typed message references', { skip: !dbUrl, timeout: 120_000 }, async t => 
     assert.equal(resolved.state, 'ok')
     assert.equal(resolved.detail, 'running')
     assert.equal((await resolveThreadReferences(pool, teammate, workspace.id, [reference]))[0].state, 'broken')
-    const split = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: task })
-    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, split])
+    await seedRun(pool, work) // Two roots make this binding ambiguous.
     assert.equal((await unavailableReferences(reader, marker)).length, 1)
   })
 

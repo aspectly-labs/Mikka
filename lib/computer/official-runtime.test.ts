@@ -12,10 +12,11 @@ test('official templates are explicit, and missing/invalid releases cannot run a
   for (const value of [{}, { ...env, MIKKA_CLOUD_WORKER_SOURCE_COMMIT: 'main' }, { ...env, MIKKA_CLOUD_WORKER_SHA: 'x; exit' }])
     await assert.rejects(bootstrapOfficialInstance(sandbox, 'codex', value), /not configured/)
 })
-test('a bootstrap names the immutable source and checks a receipt instead of trusting an exit code', async () => {
+test('a bootstrap bounds the remote command, names the immutable source and checks a receipt', async () => {
   const calls: string[] = []
   const sandbox = { commands: { run: async (command: string) => { calls.push(command); return { stdout: calls.length === 1 ? '' : env.MIKKA_CLOUD_WORKER_SHA } } } } as never
   await bootstrapOfficialInstance(sandbox, 'codex', env, async () => 'printf controlled-fixture')
+  assert.match(calls[0], /^timeout --signal=TERM --kill-after=3s 295s /)
   assert.ok(calls[0].includes(`bash -s -- ${env.MIKKA_CLOUD_WORKER_SOURCE_COMMIT} ${env.MIKKA_CLOUD_WORKER_SHA} codex`))
   assert.equal(calls[1], 'python3 /opt/mikka/runtime/ingress-v1/guard.py verify >/dev/null && cat /opt/mikka/worker-source-sha')
   await assert.rejects(bootstrapOfficialInstance({ commands: { run: async () => ({ stdout: 'wrong receipt' }) } } as never, 'desktop', env, async () => ''), /receipt mismatch/)

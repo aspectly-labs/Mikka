@@ -43,17 +43,16 @@ async function serve(request: Request, toolkit: string) {
   }, { serverInfo: { name: `mikka-${toolkit}`, version: '1.0.0' } })(request)
 }
 
-async function route(request: Request, context: { params: Promise<{ toolkit: string }> }) {
-  const { toolkit } = await context.params
-  return withMcpAuth(authed => serve(authed, toolkit), verifyRunToken, { required: true, resourceMetadataPath: withBasePath('/.well-known/oauth-protected-resource') })(request)
-}
+// MCP run tokens are verified by withMcpAuth/verifyRunToken.
+const route = defineRoute<'public', 'none', { toolkit: string }>(
+  { auth: 'public', origin: 'any', workspace: 'none' },
+  ({ request, params: { toolkit } }) => withMcpAuth(
+    authed => serve(authed, toolkit),
+    verifyRunToken,
+    { required: true, resourceMetadataPath: withBasePath('/.well-known/oauth-protected-resource') },
+  )(request),
+)
 
-const spec = { auth: 'public', origin: 'any', workspace: 'none' } as const
-
-// MCP run tokens are verified by withMcpAuth/verifyRunToken inside `route`.
-export const GET = defineRoute<'public', 'none', { toolkit: string }>(spec, ({ request, params }) =>
-  route(request, { params: Promise.resolve(params) }))
-export const POST = defineRoute<'public', 'none', { toolkit: string }>(spec, ({ request, params }) =>
-  route(request, { params: Promise.resolve(params) }))
-export const DELETE = defineRoute<'public', 'none', { toolkit: string }>(spec, ({ request, params }) =>
-  route(request, { params: Promise.resolve(params) }))
+export const GET = route
+export const POST = route
+export const DELETE = route

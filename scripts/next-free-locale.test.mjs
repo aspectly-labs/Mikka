@@ -58,3 +58,13 @@ test('only the locale-cookie module uses the legacy constant; readers and writer
   const users = new Set(grep('\\bLEGACY_LOCALE_COOKIE\\b').map(hit => hit.slice(0, hit.indexOf(':'))))
   assert.deepEqual([...users].sort(), [...OWNER_FILES].sort())
 })
+
+test('the installed renderer locale-cookie entry uses the same Protocol writer', async () => {
+  const [compatibility, protocol] = await Promise.all([
+    import('../i18n/locale-cookie.mjs'),
+    import('@mikka/protocol/locale-cookie'),
+  ])
+  assert.deepEqual(Object.keys(compatibility), ['localeCookies'])
+  assert.equal(compatibility.localeCookies, protocol.localeCookies)
+  assert.deepEqual(compatibility.localeCookies('en'), protocol.localeCookies('en', '/mikka'))
+})

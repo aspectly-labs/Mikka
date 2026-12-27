@@ -1,4 +1,4 @@
-import type { RunChainQueryable } from './run-chain'
+import type { ThreadQueryable as RunChainQueryable } from './threads/read'
 import { threadProfile } from './issue-threads'
 import type { SubagentFacts } from './subagent-card'
 
@@ -12,11 +12,11 @@ import type { SubagentFacts } from './subagent-card'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** The most children one parent thread lists; a crew larger than this is not drawn in one reply. */
-export const SUBAGENT_LIST_LIMIT = 50
-export const SUBAGENT_BRIEF_MAX = 280
+const SUBAGENT_LIST_LIMIT = 50
+const SUBAGENT_BRIEF_MAX = 280
 
 /** One line: whitespace folded, bounded to the column. Empty is none. */
-export function normalizeBrief(text: string | null | undefined): string | null {
+function normalizeBrief(text: string | null | undefined): string | null {
   const line = text?.replace(/\s+/g, ' ').trim() ?? ''
   return line ? [...line].slice(0, SUBAGENT_BRIEF_MAX).join('') : null
 }
@@ -113,12 +113,10 @@ export async function readSubagentRuns(q: RunChainQueryable, input: { ownerId: s
       latest.status, latest.outcome, latest."stopReason", c."createdAt", latest."finishedAt", ${SUBAGENT_FACTS_SQL('latest')} AS facts, c.brief AS "rootBrief"
     FROM agent_runs c
     CROSS JOIN LATERAL (
-      WITH RECURSIVE chain AS (
-        SELECT r.id, r."createdAt", 0 AS depth FROM agent_runs r WHERE r.id=c.id
-        UNION ALL SELECT n.id, n."createdAt", chain.depth+1 FROM chain JOIN agent_runs n
-          ON chain.id IN (n."continuesRunId", n."retryOf") AND n."userId"=c."userId" AND n."workspaceId"=c."workspaceId"
-          AND n."issueId" IS NOT DISTINCT FROM c."issueId" WHERE chain.depth<64
-      ) SELECT r.* FROM chain JOIN agent_runs r ON r.id=chain.id ORDER BY chain."createdAt" DESC, chain.id DESC LIMIT 1
+      SELECT r.* FROM agent_runs r
+      WHERE r.thread_id=c.thread_id AND r."userId"=c."userId" AND r."workspaceId"=c."workspaceId"
+        AND r."issueId" IS NOT DISTINCT FROM c."issueId"
+      ORDER BY r."createdAt" DESC, r.id DESC LIMIT 1
     ) latest
     LEFT JOIN agents a ON a.id=latest."agentId"
     WHERE c."parentRunId"=$1 AND c."userId"=$2 AND c."workspaceId"=$3 AND c."deletedAt" IS NULL

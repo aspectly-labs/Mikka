@@ -201,9 +201,11 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
   const personalIssue = randomUUID(), teamIssue = randomUUID(), bobIssue = randomUUID()
   const personalFile = `task-files/${personalIssue}/${randomUUID()}`, teamFile = `task-files/${teamIssue}/${randomUUID()}`
   const group = randomUUID(), dm = randomUUID(), connection = randomUUID(), artifact = randomUUID()
+  const retainedThread = randomUUID(), unusedThread = randomUUID()
   const soloBot = randomUUID(), soloRun = randomUUID(), coordinator = randomUUID(), coordinatorRun = randomUUID(), liveRun = randomUUID()
   t.after(async () => {
     await scope.run(async () => {
+      await pool.query('delete from threads where id in ($1,$2)', [retainedThread, unusedThread])
       // The kept bot and its threads have no owner left to cascade from.
       await pool.query('delete from artifacts where id = $1', [artifact])
       await pool.query('delete from agent_runs where "botId" = any($1::uuid[])', [[bot, coordinator]])
@@ -255,7 +257,10 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     for (const iid of [personalIssue, teamIssue]) await pool.query(`insert into issue_documents ("issueId", "userId", state) values ($1, $2, 'doc')`, [iid, alice])
     await pool.query(`insert into issue_members ("issueId", "userId", "memberId") values ($1, $2, $3)`, [bobIssue, bob, alice])
     await pool.query(`insert into mikka_team_issues ("issueId", "teamId", "workspaceId", "userId") values ($1, $2, $3, $4)`, [teamIssue, team, shared, alice])
-    await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", "issueId", status) values ($1, $2, $3, $4, $5, 'done')`, [run, alice, agent, bot, teamIssue])
+    await pool.query(`insert into threads (id, workspace_id, owner_id, issue_id, title)
+      values ($1,$3,$4,$5,'Personal label'), ($2,$3,$4,$5,'Unused')`, [retainedThread, unusedThread, shared, alice, teamIssue])
+    await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", "issueId", status, thread_id, "workspaceId")
+      values ($1, $2, $3, $4, $5, 'done', $6, $7)`, [run, alice, agent, bot, teamIssue, retainedThread, shared])
     await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", status) values ($1, $2, $3, $4, 'running'), ($5, $2, $3, $6, 'succeeded'), ($7, $2, $3, $8, 'succeeded')`,
       [liveRun, alice, agent, bot, soloRun, soloBot, coordinatorRun, coordinator])
     await pool.query(`insert into run_messages (id, "runId", "userId", text) values ($1, $2, $3, 'hi')`, [randomUUID(), run, alice])
@@ -388,6 +393,12 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     assert.equal((await pool.query('select 1 from agent_runs where "botId" = $1', [bot])).rowCount, 2)
     await updateOwnedBot({ ownerId: bob, workspaceId: shared }, { botId: bot, name: 'Helper 2' })
 
+    const history = await pool.query(`select r.thread_id, t.owner_id, t.title,
+      mikka_resource_acl_allowed('account',$2,t.workspace_id,'thread',r.id,'canReadContent') as allowed
+      from agent_runs r join threads t on t.id=r.thread_id where r.id=$1`, [run, bob])
+    assert.deepEqual(history.rows, [{ thread_id: retainedThread, owner_id: null, title: null, allowed: false }])
+    assert.equal((await pool.query('select 1 from threads where id=$1', [unusedThread])).rowCount, 0)
+
     // Her solo workspace went; the shared one, its team issue and group chat stay for Bob.
     assert.equal((await pool.query('select 1 from mikka_workspaces where id = $1', [solo])).rowCount, 0)
     assert.deepEqual((await pool.query<{ userId: string }>('select "userId" from mikka_workspace_members where "workspaceId" = $1', [shared])).rows, [{ userId: bob }])
@@ -414,7 +425,7 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     assert.equal((await pool.query('select 1 from workspace_deletions where id = $1', [shared])).rowCount, 0)
     assert.equal((await pool.query('select 1 from bots where id = $1', [formerBot])).rowCount, 0)
     // The shared workspace keeps its own rows, and her team bot stays there without an owner (「待接管」).
-    assert.deepEqual(await keyedBy(shared), ['agent_runs', 'artifacts', 'bots', 'conversations', 'hosted_allowances', 'issues', 'mikka_task_identifier_aliases', 'resource_access_policies', 'resource_access_workspace_epochs', 'task_identifier_aliases', 'workspace_e2b_keys', 'workspace_issue_states', 'workspace_secrets', 'workspace_settings', 'workspace_task_identifier_counters'])
+    assert.deepEqual(await keyedBy(shared), ['agent_runs', 'artifacts', 'bots', 'conversations', 'hosted_allowances', 'issues', 'mikka_task_identifier_aliases', 'resource_access_policies', 'resource_access_workspace_epochs', 'task_identifier_aliases', 'threads', 'workspace_e2b_keys', 'workspace_issue_states', 'workspace_secrets', 'workspace_settings', 'workspace_task_identifier_counters'])
     // Bob's own things are untouched.
     assert.equal((await pool.query('select 1 from issues where id = $1', [bobIssue])).rowCount, 1)
     assert.equal((await pool.query('select 1 from "user" where id = $1', [bob])).rowCount, 1)

@@ -25,8 +25,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   const caller = await authenticateDevice(request)
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { runId } = await params
-  const parsed = runCompleteRequest.safeParse(await request.json().catch(() => null))
-  if (!parsed.success) {
+  const invalidCompletion = async () => {
     // A malformed replay cannot change a completed run. Preserve the daemon's
     // idempotent acknowledgement without skipping valid publication retries.
     const [ended] = await db.select({ status: agentRuns.status }).from(agentRuns).innerJoin(devices, eq(devices.id, agentRuns.deviceId))
@@ -34,6 +33,10 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
     if (ended && !(UNFINISHED_RUN_STATUSES as readonly string[]).includes(ended.status)) return new RouteResponse(null, { status: 204 })
     return RouteResponse.json({ error: 'Invalid completion.' }, { status: 400 })
   }
+  let rawBody: unknown
+  try { rawBody = await request.json() } catch { return invalidCompletion() }
+  const parsed = runCompleteRequest.safeParse(rawBody)
+  if (!parsed.success) return invalidCompletion()
   let result: Awaited<ReturnType<typeof persistRunCompletion>>
   // 4e2 ②: report / error text from a cloud worker is masked before it is stored.
   const failureDetails = completionFailureDetails(parsed.data, runId)
@@ -52,7 +55,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   } else {
     afterJob('after:coordinator-wake', () => wakeCoordinator(result.userId))
     // How it came out, for the right column (R-52); a run still publishing is judged by the minute sweep.
-    afterJob('after:run-outcome-judge', () => judgeRunOutcome(runId).catch(() => null))
+    afterJob('after:run-outcome-judge', () => judgeRunOutcome(runId))
   }
   return new RouteResponse(null, { status: 204 })
 }

@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { workspaceDb } from '@/lib/workspace-db'
 import type { ResourceExecutor } from './store'
-import { audienceChange, readableAccounts, rechain, type AccessLink, type AudienceChange } from './audience'
+import { audienceChange, rechain, type AccessLink, type AudienceChange } from './audience'
 import { requireAccessConfirmation } from './confirm-gate'
 
 /**
@@ -19,7 +19,7 @@ type ChainRow = { root: string; kind: string; id: string; ownerId: string | null
  * The ancestor chain of each reference, resource first and root last, in one
  * statement. A missing policy yields no chain, which reads for nobody.
  */
-export async function readAccessChains(executor: ResourceExecutor, references: readonly { kind: string; id: string }[]): Promise<Map<string, AccessLink[]>> {
+async function readAccessChains(executor: ResourceExecutor, references: readonly { kind: string; id: string }[]): Promise<Map<string, AccessLink[]>> {
   const chains = new Map<string, AccessLink[]>()
   if (!references.length) return chains
   const roots = sql.join(references.map(({ kind, id }) => sql`(${kind}::text,${id}::uuid)`), sql`, `)
@@ -46,7 +46,7 @@ export async function readAccessChains(executor: ResourceExecutor, references: r
 }
 
 /** The tenant's active members: a shared link admits exactly these accounts. */
-export async function activeWorkspaceMemberIds(workspaceId: string): Promise<string[]> {
+async function activeWorkspaceMemberIds(workspaceId: string): Promise<string[]> {
   const rows = await workspaceDb.select({ userId: workspaceMembers.userId }).from(workspaceMembers)
     .where(sql`${workspaceMembers.workspaceId}=${workspaceId}::uuid and ${workspaceMembers.status}='active'`)
   return rows.map(row => row.userId)
@@ -74,12 +74,6 @@ export async function observeAudienceChanges(executor: ResourceExecutor, workspa
     const parentChain = parent ? chains.get(`${parent.kind}:${parent.id}`) ?? [] : null
     return [`${reference.kind}:${reference.id}`, audienceChange(before, rechain(before, parentChain), members)]
   }))
-}
-
-/** The accounts that can read a reference now, for a caller that reports a change. */
-export async function readableAccountIds(executor: ResourceExecutor, workspaceId: string, reference: { kind: string; id: string }): Promise<string[]> {
-  const members = await activeWorkspaceMemberIds(workspaceId)
-  return [...readableAccounts((await readAccessChains(executor, [reference])).get(`${reference.kind}:${reference.id}`) ?? [], members)].sort()
 }
 
 /**

@@ -7,7 +7,7 @@
  * when no bucket is configured.
  */
 export const AVATAR_MAX_BYTES = 200 * 1024
-export const AVATAR_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
+const AVATAR_CONTENT_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const
 export type AvatarContentType = (typeof AVATAR_CONTENT_TYPES)[number]
 
 export function isAvatarContentType(value: string): value is AvatarContentType {
@@ -43,9 +43,8 @@ export type AvatarCheck =
 /** Checks an uploaded file: one of the three image types (declared and actual agree) and at most 200 KB. */
 export function checkAvatarFile(declaredType: string, bytes: Uint8Array): AvatarCheck {
   if (!isAvatarContentType(declaredType)) return { ok: false, reason: 'type' }
-  if (bytes.length === 0) return { ok: false, reason: 'type' }
   if (bytes.length > AVATAR_MAX_BYTES) return { ok: false, reason: 'size' }
   const actual = sniffAvatarType(bytes)
-  if (!actual || actual !== declaredType) return { ok: false, reason: 'type' }
+  if (actual !== declaredType) return { ok: false, reason: 'type' }
   return { ok: true, contentType: actual, bytes }
 }
