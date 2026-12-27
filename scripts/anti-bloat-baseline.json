@@ -7,10 +7,10 @@
   },
   "summary": {
     "filesScanned": 2359,
-    "totalProductionLines": 218428
+    "totalProductionLines": 218389
   },
   "fileLines": {
-    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
+    "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 830,
     "lib/db/schema.ts": 1841,
     "lib/factory/approval.ts": 988,
     "lib/factory/checks.ts": 796,
@@ -321,13 +321,9 @@
     "app/actions/_internal/agents-workspace.ts": 1,
     "app/actions/account.ts": 1,
     "app/actions/link-preview.ts": 1,
-    "app/v1/devices/[deviceId]/report/route.ts": 1,
     "app/v1/devices/[deviceId]/repos/route.ts": 1,
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 1,
-    "app/v1/mailbox/route.ts": 1,
-    "app/v1/runs/[runId]/complete/route.ts": 2,
     "app/v1/runs/[runId]/route.ts": 1,
-    "app/v1/runs/[runId]/tool-approval/route.ts": 2,
     "lib/account/export-files.ts": 1,
     "lib/agent-runs-dispatch.ts": 1,
     "lib/artifacts/storage.ts": 2,
