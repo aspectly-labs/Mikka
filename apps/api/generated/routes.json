@@ -3126,7 +3126,7 @@
         "PATCH"
       ],
       "maxDuration": 60,
-      "sourceHash": "f4a6f83745bf6bc440aac7831e590acb0b82aa232d4c457e790ffe0bd2cd180f"
+      "sourceHash": "94403a3e4dae75051061933c5a42205ad3b5982aaa33022eaa08ad7ae644ec32"
     },
     {
       "path": "/mikka/api/threads/[runId]/automation",
@@ -3994,7 +3994,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "61865b8038b987f88adea0f82b59533f98c920f496632affb69dd65e1746159c"
+      "sourceHash": "064f60b09889a24a992b26ee445b5b4e79e01fa7637109c472dcae57a2dbd0fc"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",

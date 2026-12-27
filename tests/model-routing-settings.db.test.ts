@@ -20,7 +20,7 @@ test('the retired routing column is stored per owner and workspace, never expand
   const scope = { ownerId, workspaceId: first.id }
   const connectionId = randomUUID(), keyId = randomUUID()
   const source = { kind: 'subscription' as const, connectionId }
-  const candidates: (OrderCandidate & { provider: string })[] = ['reported-opus', 'reported-light', 'reported-standard']
+  const candidates: (OrderCandidate & { provider: string })[] = ['reported-standard', 'reported-light', 'reported-opus']
     .map(model => ({ harness: 'claude_code', model, name: model, source, provider: 'claude' }))
   candidates.push({ harness: 'claude_code', model: 'reported-other-key', name: 'reported-other-key', source: { kind: 'api_key', keyId }, provider: 'custom' })
   t.after(async () => {
@@ -37,7 +37,7 @@ test('the retired routing column is stored per owner and workspace, never expand
   assert.equal(initial.autoModelRouting, true)
   assert.equal(initial.customized, false)
   // Decision 2026-11-15-1630: the default list is each Agent's default model only.
-  assert.deepEqual(initial.entries.map(entry => entry.model), ['reported-opus'])
+  assert.deepEqual(initial.entries.map(entry => entry.model), ['reported-standard'])
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_order_settings WHERE "ownerId"=$1', [ownerId])).rows[0].n, 0)
   assert.equal((await orderView(pool, { ownerId: otherId, workspaceId: first.id })).autoModelRouting, true)
 
@@ -52,12 +52,13 @@ test('the retired routing column is stored per owner and workspace, never expand
   await changeOrder(pool, scope, { kind: 'autoRouting', enabled: true })
   assert.deepEqual((await readOrder(pool, scope, candidates)).entries, initial.entries, 'default IDs and order survive the toggle')
 
-  const catalogue = ['claude-opus-5', 'claude-sonnet-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1']
-    .map(model => ({ harness: 'claude_code' as const, model, name: model, source, provider: 'claude' }))
-  assert.deepEqual((await readOrder(pool, scope, catalogue)).entries.map(entry => entry.model), ['claude-opus-5-5'])
-  const futureCatalogue = [...catalogue, { ...catalogue[0], model: 'claude-opus-6', name: 'claude-opus-6' }]
-  assert.deepEqual((await readOrder(pool, scope, futureCatalogue)).entries.map(entry => entry.model), ['claude-opus-6'])
-  assert.equal(catalogue.length, 6, 'the complete manual catalogue is untouched')
+  const ids = ['claude-opus-5', 'claude-opus-5-5', 'reported-new-family']
+  const catalogue = ids.map(model => ({ harness: 'claude_code' as const, model, name: model, source, provider: 'claude' }))
+  const defaults = async (reported: typeof catalogue) => (await readOrder(pool, scope, reported)).entries.map(entry => entry.model)
+  assert.deepEqual(await defaults(catalogue), ['claude-opus-5'], 'the server can list an older release first')
+  const futureCatalogue = [...catalogue].reverse()
+  assert.deepEqual(await defaults(futureCatalogue), ['reported-new-family'], 'the same offers follow a changed server order')
+  assert.deepEqual(catalogue.map(entry => entry.model), ids, 'the manual catalogue is untouched')
 
   const entryId = randomUUID()
   await pool.query('UPDATE model_order_settings SET customized=true WHERE "ownerId"=$1 AND "workspaceId"=$2', [ownerId, first.id])
@@ -65,7 +66,7 @@ test('the retired routing column is stored per owner and workspace, never expand
     VALUES ($1,$2,$3,0,'claude_code','claude-opus-5','subscription',$4)`, [entryId, ownerId, first.id, connectionId])
   const customized = await readOrder(pool, scope, candidates)
   assert.deepEqual(customized.entries.map(entry => entry.model), ['claude-opus-5'])
-  assert.deepEqual((await readOrder(pool, scope, futureCatalogue)).entries, customized.entries, 'a new release never rewrites a manual historical choice')
+  assert.deepEqual((await readOrder(pool, scope, futureCatalogue)).entries, customized.entries, 'a catalogue reorder never rewrites a saved choice')
   await changeOrder(pool, scope, { kind: 'autoRouting', enabled: false })
   await changeOrder(pool, scope, { kind: 'location', location: 'local' })
   await changeOrder(pool, scope, { kind: 'autoRouting', enabled: true })

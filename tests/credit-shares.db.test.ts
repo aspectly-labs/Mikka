@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import { useTestUsageContract } from './support/usage-meter'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 /*
@@ -10,6 +11,7 @@ import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
  * suspension ends it; a personal workspace cannot take shares.
  */
 test('credit shares: opt in, pay order, leave, scope', { skip: !dbUrl }, async t => {
+  useTestUsageContract(t)
   const edition = process.env.MIKKA_EDITION
   process.env.MIKKA_EDITION = 'cloud'
   t.after(() => {

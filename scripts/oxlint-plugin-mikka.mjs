@@ -77,7 +77,6 @@ export const RULE_ALLOWLISTS = Object.freeze({
     'lib/model-catalog.ts',
     'lib/model-catalog-metadata.ts',
     'lib/model-catalog-server.ts',
-    'lib/model-catalog-snapshot.json',
     'lib/model-display-name.ts',
     'scripts/**',
     'tests/**',

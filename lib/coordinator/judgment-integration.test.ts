@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import {createHash} from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { before, beforeEach, after, mock, test } from 'node:test'
@@ -23,10 +24,7 @@ stub('../abuse/alerts.ts',{checkAbuseAlerts:async()=>{}})
 stub('../credit-shares.ts',{withSharedCredits:async(workspaceId:string,attempt:(payer:string)=>unknown)=>attempt(workspaceId)})
 stub('../model-admission/runtime.ts',{assertLiteLLMModelTransport:async()=>{}})
 stub('./run-completion-delivery.ts',{deliverRunCompletion:async()=>false})
-stub('../abuse/context.ts',{hostedBillingScope:{
- getStore:()=>({workspaceId:'fixture-workspace',ownerId:'synthetic'}),
- run:(scope:unknown,work:()=>unknown)=>{assert.deepEqual(scope,{workspaceId:'fixture-workspace',ownerId:'synthetic'});return work()},
-}})
+mock.method(hostedBillingScope, 'getStore', () => ({ workspaceId: 'fixture-workspace', ownerId: 'synthetic' }))
 stub('./store.ts',{
  untriagedEvents:async(_userId:string,botId:string|null,priorityEventId?:string)=>events.filter(e=>e.tier===null&&(e.botId??null)===botId).sort((a,b)=>Number(b.id===priorityEventId)-Number(a.id===priorityEventId)).slice(0,50),
  claimTriageAttempt:async(event:typeof events[number],scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});event.lastTriageAttemptAt=new Date();return event.lastTriageAttemptAt},

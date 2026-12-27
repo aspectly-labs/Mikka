@@ -17,15 +17,12 @@ export async function apiKeyNativeSearchBackend(frozen: HostedApiKeySnapshot): P
   if (!key || key.provider === 'custom' || !key.models.includes(frozen.modelId)) return undefined
   const backend = API_KEY_PRESET_ENDPOINTS[key.provider].nativeWebSearch
   if (!backend || (backend === 'openai' && !key.responsesApi)) return undefined
-  const [{ catalogIdFor }, { modelCatalog }] = await Promise.all([import('./model-catalog'), import('./model-catalog-server')])
-  const id = catalogIdFor(frozen.modelId)
-  const model = (await modelCatalog()).find(entry => entry.id === id && entry.vendor === backend)
-  return model?.tags.includes('web-search') ? backend : undefined
+  return key.modelInfo?.[frozen.modelId]?.webSearch ? backend : undefined
 }
 
 async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<V4Model> {
-  const { apiKey, baseUrl, provider, protocol, modelSpeedModes, daybreak, customHeaders } = await openApiKeyForChat(pool, frozen.ownerId, frozen.workspaceId, frozen.keyId)
-  if (pro && provider !== 'openai') throw new Error('model_pro_unavailable')
+  const { apiKey, baseUrl, provider, protocol, modelSpeedModes, modelInfo, daybreak, customHeaders } = await openApiKeyForChat(pool, frozen.ownerId, frozen.workspaceId, frozen.keyId)
+  if (pro && (provider !== 'openai' || !modelInfo?.[frozen.modelId]?.pro)) throw new Error('model_pro_unavailable')
   if (cyberAccessProgram) {
     const grantedTier = provider === 'openai' ? daybreakTierFor(daybreak, frozen.modelId) : undefined
     if (!grantedTier || wireCyberProgram(grantedTier) !== cyberAccessProgram) throw new Error('model_daybreak_unavailable')
@@ -46,21 +43,7 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
       ...(customHeaders ? { customHeaders } : {}),
     },
   })
-  if (!serviceTier) return model
-  // Verify server-advertised speed support against the exact authorized key and model before encoding the tier.
-  const advertised = modelSpeedModes && Object.hasOwn(modelSpeedModes, frozen.modelId) ? modelSpeedModes[frozen.modelId] : undefined
-  let supported: readonly ModelSpeedMode[] = advertised ?? []
-  if (advertised === undefined) {
-    const { gatewayLiteLlm } = await import('./model-gateway/config')
-    if (gatewayLiteLlm()) {
-      const directMatch = provider === 'openai' || provider === 'anthropic' || (provider === 'custom' && frozen.modelId.includes('/'))
-      if (directMatch) {
-        const { creditsModelSpeedModes } = await import('./model-order')
-        supported = await creditsModelSpeedModes(frozen.modelId)
-      }
-    }
-  }
-  return supported.includes(serviceTier) ? withModelOptions(model, { serviceTier }) : model
+  return serviceTier && modelSpeedModes?.[frozen.modelId]?.includes(serviceTier) ? withModelOptions(model, { serviceTier }) : model
 }
 
 /**

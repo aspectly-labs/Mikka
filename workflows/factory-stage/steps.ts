@@ -1,5 +1,5 @@
 import { withThreadWorkflowAuthority } from '@/lib/enterprise/execution-authority'
-import type { QuestionWake } from '@/lib/factory/questions/wake'
+import type { QuestionWake } from '@/lib/factory/questions/schema'
 import type { PausedPlanner } from '@/lib/factory/approved-spec-handoff'
 
 export async function handoffStage(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake, workflowRunId?: string, planner?: PausedPlanner) {

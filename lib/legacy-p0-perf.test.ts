@@ -36,7 +36,6 @@ let liveInvalidations: string[] = []
 let citationCalls: Array<{ userId: string; citations: string[] }> = []
 let conversationQueryCalls: Array<{ chatIds: string[]; userId: string; workspaceId: string }> = []
 let authSession: { user: { id: string; [tokenWorkspace]?: string } } | null = null
-let attentionOpenRows: Array<{ id: string; userId: string; title: string; level: 'high' | 'medium' | 'low'; state: 'handed'; reason: string | null; personAsked: boolean; recheck: boolean; updatedAt: Date }> = []
 
 function compact(text: string): string {
   return text.replace(/\s+/g, ' ').trim()
@@ -282,7 +281,6 @@ beforeEach(() => {
   conversationQueryCalls = []
   scheduleCommands = []
   authSession = { user: { id: OWNER, [tokenWorkspace]: WORKSPACE } }
-  attentionOpenRows = []
   dbQueryHandler = null
 })
 
@@ -301,10 +299,10 @@ test('P0 #4: spawnThread runs insert + bounded message/chunk copy inside one tra
   assert.match(clientQueries[3]!.sql, /^INSERT INTO "agent_runs" \(id,thread_id/)
   assert.match(clientQueries[4]!.sql, /INSERT INTO run_messages/)
   assert.match(clientQueries[4]!.sql, /ORDER BY "createdAt" DESC LIMIT \$4/)
-  assert.equal(clientQueries[4]!.params[3], lifecycle.SPAWN_MESSAGE_COPY_LIMIT)
+  assert.equal(clientQueries[4]!.params[3], 500)
   assert.match(clientQueries[5]!.sql, /INSERT INTO run_chunks/)
   assert.match(clientQueries[5]!.sql, /ORDER BY "createdAt" DESC,seq DESC LIMIT \$4/)
-  assert.equal(clientQueries[5]!.params[3], lifecycle.SPAWN_CHUNK_COPY_LIMIT)
+  assert.equal(clientQueries[5]!.params[3], 5_000)
   assert.equal(clientQueries[6]?.sql, 'COMMIT')
   assert.deepEqual(notifiedDevices, [DEVICE_ID])
   assert.equal(liveInvalidations.length, 2)
@@ -496,47 +494,33 @@ test('P1 CTE dedup: queryVersionFromRowSignatures matches Postgres empty and sor
   assert.equal(queryVersionMod.queryVersionFromRowSignatures([b, c, a]), expected)
 })
 
-test('P1 N+1: attentionStore.settleTurn batches updates & logs instead of issuing per-matter UPDATE loops', async () => {
+test('P1 N+1: releaseAttention batches stale handoff decisions and their logs', async () => {
   const now = new Date('2026-11-24T12:00:00.000Z')
-  attentionOpenRows = [
-    { id: MATTER_1, userId: OWNER, title: 'M1', level: 'medium', state: 'handed', reason: null, personAsked: false, recheck: false, updatedAt: now },
-    { id: MATTER_2, userId: OWNER, title: 'M2', level: 'low', state: 'handed', reason: null, personAsked: true, recheck: false, updatedAt: now },
-    { id: MATTER_3, userId: OWNER, title: 'M3', level: 'high', state: 'handed', reason: null, personAsked: false, recheck: false, updatedAt: now },
-  ]
+  const ids = [MATTER_1, MATTER_2, MATTER_3]
   dbQueryHandler = (q, params, rowMode) => {
     const asRows = (objs: Record<string, unknown>[], cols: string[]) =>
       rowMode === 'array' ? objs.map(obj => cols.map(c => obj[c])) : objs
-    if (q.startsWith('select "id", "userId", "matterKey"') && q.includes('from "attention_matters"')) {
-      const full = attentionOpenRows.map(row => ({
-        id: row.id, userId: row.userId, matterKey: row.id, source: 'gmail', suggestionId: null,
-        title: row.title, url: null, level: row.level, assessment: {}, evidence: { latest: { occurredAt: now.toISOString(), summary: 'ping' } },
-        state: row.state, reason: row.reason, runAt: null, recheck: row.recheck, personAsked: row.personAsked,
-        handoffs: 1, handedAt: now, createdAt: now, updatedAt: row.updatedAt,
+    if (q.includes('from "attention_settings"')) return asRows([{ enabled: true }], ['enabled'])
+    if (q.includes('from "attention_matters"') && q.includes('"handedAt"')) {
+      assert.ok(params.includes(OWNER))
+      assert.match(q, /"deliveredAt" is not null/)
+      const stale = ids.map(id => ({
+        id, userId: OWNER, title: id, level: 'high', state: 'handed', reason: null,
+        personAsked: id === MATTER_2, recheck: false, updatedAt: new Date('2026-11-24T11:00:00.000Z'),
       }))
-      return asRows(full, ['id', 'userId', 'matterKey', 'source', 'suggestionId', 'title', 'url', 'level', 'assessment', 'evidence', 'state', 'reason', 'runAt', 'recheck', 'personAsked', 'handoffs', 'handedAt', 'createdAt', 'updatedAt'])
+      return asRows(stale, ['id', 'title', 'level', 'state', 'reason', 'personAsked', 'recheck', 'updatedAt', 'userId'])
     }
     if (q.startsWith('update "attention_matters"') && q.includes('returning "id"')) {
-      const ids = params.filter((p): p is string => p === MATTER_1 || p === MATTER_2 || p === MATTER_3)
-      const unique = [...new Set(ids)]
-      return asRows(unique.map(id => ({ id })), ['id'])
-    }
-    if (q.includes('from "attention_settings"')) {
-      return asRows([{ enabled: false }], ['enabled'])
+      return asRows(ids.filter(id => params.includes(id)).map(id => ({ id })), ['id'])
     }
     return []
   }
 
-  await attentionStore.settleTurn(OWNER, [MATTER_1, MATTER_2, MATTER_3], true, now)
-  const updates = sqlLog.filter(entry => entry.sql.startsWith('update "attention_matters"'))
-  const logInserts = sqlLog.filter(entry => entry.sql.startsWith('insert into "attention_log"'))
-  assert.equal(updates.length, 1, 'toldPerson settleTurn must batch all handed matters into 1 UPDATE')
-  assert.equal(logInserts.length, 1, 'toldPerson settleTurn must batch all attention_log rows into 1 INSERT')
-
-  // Also test Decisions settlement path (1 quiet + 2 snoozed with distinct windows)
-  sqlLog = []
   let callIndex = 0
   type Answer = Exclude<DecisionAnswer, { type: 'refusal' }>
-  await attentionStore.settleTurn(OWNER, [MATTER_1, MATTER_2, MATTER_3], false, now, async () => {
+  const handed = await attentionStore.releaseAttention(OWNER, now, async (owner, purpose) => {
+    assert.equal(owner, OWNER)
+    assert.equal(purpose, 'attention-settle')
     callIndex++
     if (callIndex === 1) return new Map<string, Answer>([['settle', { type: 'choice', name: 'settle', choice: 'quiet' }]])
     if (callIndex === 2) {
@@ -547,11 +531,17 @@ test('P1 N+1: attentionStore.settleTurn batches updates & logs instead of issuin
     }
     return null
   })
+  assert.equal(handed, false)
+  assert.equal(callIndex, ids.length)
   const settleUpdates = sqlLog.filter(entry => entry.sql.startsWith('update "attention_matters"'))
   const settleLogs = sqlLog.filter(entry => entry.sql.startsWith('insert into "attention_log"'))
-  assert.equal(settleUpdates.length, 2, '1 batched UPDATE for quiet + 1 batched CASE UPDATE for 2 snoozed matters')
+  assert.equal(settleUpdates.length, 3, 'one quiet batch, one snooze batch and one due-snooze sweep')
+  assert.ok(settleUpdates[0]!.params.includes(MATTER_1))
   assert.match(settleUpdates[1]!.sql, /case when/, 'multi-matter snooze settlement uses single CASE UPDATE')
+  assert.ok(settleUpdates[1]!.params.includes('2026-11-24T14:00:00.000Z'), 'two-hour snooze')
+  assert.ok(settleUpdates[1]!.params.includes('2026-11-24T12:30:00.000Z'), 'retry after no answer')
   assert.equal(settleLogs.length, 1, 'all settlement logs must insert in 1 batched INSERT')
+  for (const id of ids) assert.equal(settleLogs[0]!.params.filter(value => value === id).length, 1)
 })
 
 test('P0 #5: readRunMessages defaults to bounded newest tail and supports explicit unbounded cursor mode', async () => {

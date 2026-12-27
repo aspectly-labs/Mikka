@@ -146,7 +146,7 @@ test('isolated PG: direct question recovery exposes historical native observatio
       await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='blocked',"sessionId"='old-independent-review',"startedAt"=now()-interval '5 minutes',"finishedAt"=now()-interval '3 minutes',report=$2 WHERE id=$1`,
       [oldReviewId, JSON.stringify({ summary: 'Artifact inspection refused or unavailable.', blockedOn: 'mikka.inspect_artifact_unavailable', check: { sha: base, readOnly: true }, verify: { status: 'not_run' }, filesChanged: [] })])
       const checkDispatch = createFactoryDispatch(pool, store, queue, defaultFactoryDispatchAdapters)
-      const questions = createFactoryQuestions(pool, authorize, store, checkDispatch)
+      const questions = createFactoryQuestions(pool, store, checkDispatch)
       const question = await questions.record('owner', oldReviewId)
       await pool.query(`INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId") VALUES($1,$2,'owner',$3,$4,$5,'desktop',$6,'paused',$7,$8)`, [oldReviewId, workspaceId, botId, issueId, sandboxId, randomUUID(), deviceId, repoId])
       const state = await store.read('owner', pending.id)

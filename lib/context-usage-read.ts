@@ -1,3 +1,5 @@
+import type { Pool } from 'pg'
+import { readRunModelSource } from './tenant-data/thread-bindings'
 import { CONTEXT_CHARS_SQL, contextUsageFromCounts, type ContextUsage } from './context-usage'
 
 /**
@@ -28,4 +30,26 @@ export async function readContextUsage(
     } } : {}),
     model: typeof counted?.model === 'string' ? counted.model : null,
   })
+}
+
+/** Only thread summaries resolve the window of the latest attempt's own model. */
+export async function readSummaryContext(
+  pool: Pick<Pool, 'query'>, runIds: readonly string[], rootRunId: string, latestRunId: string,
+  ownerId: string, workspaceId: string | null,
+) {
+  const [usage, route] = await Promise.all([
+    readContextUsage(pool, runIds, rootRunId, latestRunId),
+    readRunModelSource(pool, ownerId, workspaceId, latestRunId),
+  ])
+  const model = usage.composerModel?.served ?? usage.composerModel?.selected
+  let windowTokens: number | null = null
+  if (model && route?.source === 'credits') {
+    const { modelCatalog } = await import('./model-catalog-server')
+    windowTokens = (await modelCatalog()).find(entry => entry.id === model)?.contextWindow ?? null
+  } else if (model && route?.source === 'api_key' && route.keyId && workspaceId) {
+    const { usableApiKeys } = await import('./model-api-keys')
+    const [key] = await usableApiKeys(pool, ownerId, workspaceId, route.keyId)
+    windowTokens = key?.modelInfo?.[model]?.contextWindow ?? null
+  }
+  return { ...usage, windowTokens }
 }

@@ -1,6 +1,7 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
 import { defineRoute } from '@/lib/primitives/define-route'
+import { normalizeThreadFolder } from '@/lib/thread-lifecycle-owner'
 import { deleteThread, patchThread } from '@/lib/thread-lifecycle'
 
 export const maxDuration = 60
@@ -8,7 +9,7 @@ export const maxDuration = 60
 const patchSchema = z.object({
   taskId: z.uuid().nullable().optional(),
   tags: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
-  folder: z.string().trim().max(60).nullable().optional(),
+  folder: z.string().trim().max(60).nullable().transform(normalizeThreadFolder).pipe(z.string().nullable()).optional(),
 }).strict()
 
 const spec = {
