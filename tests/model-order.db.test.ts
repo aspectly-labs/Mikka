@@ -264,14 +264,33 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await assert.rejects(order.checkOrderQuota(pool, scope, foreign, async () => { throw new Error('foreign retry reached quota probe') }), { code: 'executionAccountUnavailable' })
   })
 
+  await t.test('a refresh follows reported order, availability and explicit opt-outs', async () => {
+    const { ExecutionSettings } = await import('../lib/execution-settings')
+    const { changeEnabledModels } = await import('../lib/enabled-models')
+    const scope = await person('order-refresh')
+    const id = await subscribe(scope, 'codex', [])
+    const settings = new ExecutionSettings(pool)
+    const refresh = async (models: string[]) => {
+      await settings.refreshBotModels(scope, id, async () => models.map(id => ({ id })))
+      return (await order.readOrder(pool, scope)).entries.map(entry => entry.model)
+    }
+    assert.deepEqual(await refresh(['gpt-5', 'gpt-6', 'unknown-tier']), ['gpt-5'])
+    assert.deepEqual(await refresh(['unknown-tier', 'gpt-6', 'gpt-5']), ['unknown-tier'])
+    await changeEnabledModels(pool, scope, id, { kind: 'model', modelId: 'unknown-tier', enabled: false })
+    assert.deepEqual(await refresh(['unknown-tier', 'gpt-5']), ['gpt-5'])
+    assert.deepEqual(await refresh(['unknown-tier']), [], 'a stale binding offers no model')
+  })
+
   await t.test('an untouched list is each Agent\'s default, with no extra models, whatever the old routing column says; nothing is stored', async () => {
     const scope = await person('order-default')
     const claude = await subscribe(scope, 'claude', ['acct-sonnet-a', 'acct-opus-a'])
     await subscribe(scope, 'codex', ['acct-codex-top', 'acct-codex-next'])
+    // A later binding for the second Claude model interleaves the two accounts.
+    await pool.query(`UPDATE byos_bindings SET "createdAt"=now() + interval '1 second' WHERE "connectionId"=$1 AND "modelId"=$2`, [claude, 'acct-opus-a'])
     const view = await order.orderView(pool, scope)
     assert.equal(view.customized, false)
     // Decision 2026-11-15-1630: no lighter models are added for automatic routing.
-    assert.deepEqual(view.entries.map(entry => [entry.harness, entry.model]), [['claude_code', 'acct-opus-a'], ['codex', 'acct-codex-top']])
+    assert.deepEqual(view.entries.map(entry => [entry.harness, entry.model]), [['claude_code', 'acct-sonnet-a'], ['codex', 'acct-codex-top']])
     assert.deepEqual(view.entries[0].source, { kind: 'subscription', connectionId: claude })
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_order_entries WHERE "ownerId"=$1', [scope.ownerId])).rows[0].n, 0)
     assert.equal(view.candidates.length, 4)
@@ -279,7 +298,6 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       await order.changeOrder(pool, scope, { kind: 'autoRouting', enabled })
       assert.deepEqual((await order.readOrder(pool, scope)).entries, view.entries.map(({ id, harness, model, source }) => ({ id, harness, model, source })), 'the retired switch changes nothing')
     }
-    // Each Agent still gets its own default when Claude reports no Opus model.
     const noOpus = await person('order-default-per-agent')
     await subscribe(noOpus, 'claude', ['acct-sonnet-only', 'acct-haiku-only'])
     await subscribe(noOpus, 'codex', ['acct-codex-only'])
@@ -312,7 +330,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(await pointsFallback(pool, scope), { kind: 'subscription', bindingId: binding, model: 'acct-opus-p' }, 'the first allowed model')
     // The subscription is out of quota: the next one, the key.
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [claude, allowance('claude', 1)])
-    // The untouched list holds only opus here (decision 2026-11-02-1400): the key is not allowed, so nothing runs.
+    // The subscription supplies this Agent's default. No key has been added to the list.
     assert.equal(await pointsFallback(pool, scope), null, 'a key not in 优先使用的模型 is never used')
     const candidate = (await order.orderView(pool, scope)).candidates.find(item => item.source.kind === 'api_key')!
     await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: candidate.harness, model: candidate.model, source: candidate.source }] })

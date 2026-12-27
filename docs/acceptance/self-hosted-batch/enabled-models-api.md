@@ -34,18 +34,16 @@ interface EnabledModelsSource {
 
 The existing `model_settings` live invalidation refreshes both settings and bot
 pickers after the transaction commits, including authorized shared users.
-The family field reuses the existing model-display-name classification (Opus,
-Sonnet, Haiku, Fable, GPT, DeepSeek). Unrecognized IDs return null. Model display
-names and ordering remain the frontend's existing responsibility; the backend
-does not invent a second family parser or return a formatted model name.
+The models array preserves the credential's reported order. The family
+field is a display label from the existing model-display-name classification.
+Unrecognized IDs return null. The frontend formats display names.
 
-Subscription settings are account-scoped, just like their credential: a toggle
-applies wherever the owner shares that source. Automatic release selection
-reuses `latestDefaultCandidates`, independently within each model family/tier.
-Explicit on/off overrides survive catalogue refreshes and temporary model
-absence. Turning automatic enablement off keeps existing choices and leaves
-new models off. Legacy migrations retain all previously available models as
-explicit on choices, prioritizing continuity over retiring old releases.
+Subscription settings follow the account wherever its owner shares it.
+Automatic enablement includes every model the subscription reports. Family
+labels and version numbers have no effect on eligibility or priority.
+Explicit choices survive catalogue refreshes and temporary model absence.
+Turning automatic enablement off keeps existing choices and leaves new models
+off. Legacy migrations keep previously available models explicitly enabled.
 
 Existing API-key catalogue models remain enabled. A newly reported model on
 refresh is off/fresh; opening the panel clears fresh without enabling it, and
