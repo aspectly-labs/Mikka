@@ -242,7 +242,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const originalRequest = 'ORIGINAL_IMPLEMENTATION_REQUEST: implement the backend; do not reinterpret this as the current review assignment.'
     await pool.query('UPDATE issues SET title=$2,content=$3 WHERE id=$1', [f.issueId, 'Build the requested backend deliverable', JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: originalRequest }] }] })])
     const profileId = explicitDefault
-      ? await (await import('./profile-request')).requestedAgentProfile(pool, f.scope, f.sourceEventId, f.implement!.id)
+      ? (await (await import('./profile-request')).requestedTaskSelection(pool, f.scope, f.sourceEventId, f.implement!.id)).profileId
       : f.implement?.id
     if (explicitDefault) assert.equal(profileId, 'default')
     const selected = withProfiles ? await profiles.resolveAgentProfileDispatch(pool, f.scope, { issueId: f.issueId, profileId, location: 'cloud', cloudPurpose: 'desktop', ...(explicitDefault ? { asked: { harness: 'claude_code' as const, model: model.claude_code } } : {}) }) : null
@@ -1570,7 +1570,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(f.queued.length, 1)
   })
   await t.test('task-form Default reaches real queue and claim, then the owner answer resumes the same frozen native Profile', async () => {
-    const [{ requestedAgentProfile }, { createFactoryQuestions }, { queueCloudQuestionContinuation }, { createFactoryClaim }, { factoryEventId }] = await Promise.all([
+    const [{ requestedTaskSelection }, { createFactoryQuestions }, { queueCloudQuestionContinuation }, { createFactoryClaim }, { factoryEventId }] = await Promise.all([
       import('./profile-request'), import('./questions/store'), import('./questions/queue-continuation'), import('./claim'), import('./event-id'),
     ])
     const f = await fixture(true, false, false, 'default'), beforeDecisions = decisionCounts()
@@ -1579,7 +1579,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [f.issueId, JSON.stringify(contractDocument)])
     const originalEvent = (await pool.query('SELECT * FROM coordinator_events WHERE id=$1', [f.sourceEventId])).rows[0]
     assert.equal(originalEvent.kind, 'user_message'); assert.equal(originalEvent.payload.profileId, 'default')
-    const profileId = await requestedAgentProfile(pool, f.scope, f.sourceEventId, f.review!.id)
+    const profileId = (await requestedTaskSelection(pool, f.scope, f.sourceEventId, f.review!.id)).profileId
     assert.equal(profileId, 'default', 'the model cannot replace the actual task-form choice with the eligible review role')
     const selected = await profiles.resolveAgentProfileDispatch(pool, f.scope, {
       issueId: f.issueId, stage: 'execute', profileId, location: 'cloud', cloudPurpose: 'desktop',
@@ -1597,7 +1597,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     let firstQueues = 0, nativeQueues = 0
     const dispatch = createFactoryDispatch(pool, f.store, async (tx, owner, input, bot, context) => {
       assert.equal(context.sourceEventId, f.sourceEventId)
-      assert.equal(await requestedAgentProfile(tx, f.scope, context.sourceEventId, input.profileId), 'default')
+      assert.equal((await requestedTaskSelection(tx, f.scope, context.sourceEventId, input.profileId)).profileId, 'default')
       if (context.questionOriginRunId) {
         const continued = await queueCloudQuestionContinuation(tx, owner, input, bot, context)
         assert.ok(continued, 'the answer must use the original native session adapter')

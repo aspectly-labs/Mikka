@@ -184,7 +184,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const context = await order.orderView(tracked(contextStatements), scope, async () => [], 'context')
     const { location, preferredHarness, entries, candidates, cloudReady, cloudModels } = full
     assert.ok(candidates.every(candidate => candidate.capabilities), 'Settings receives populated route capabilities')
-    const promptCandidates = candidates.map(({ capabilities: _capabilities, ...candidate }) => candidate)
+    const promptCandidates = candidates.map(({ capabilities: _capabilities, speedModes: _speedModes, ...candidate }) => candidate)
     assert.deepEqual(context, { location, preferredHarness, entries, candidates: promptCandidates, cloudReady, cloudModels })
     // 团队权限 › 订阅与 API Key off (decision 2026-11-27-1740): the own key no longer serves here; the connected subscription is still counted.
     assert.equal(full.credentials, allowed ? 2 : 1, 'the page counts the connected subscription and the keys usable here')
@@ -797,6 +797,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
          'revision','1',
          'models',jsonb_build_array('gpt-5.3-codex','gpt-fast-only','gpt-no-priority'),
          'priorityVersion',1,
+         'effortSupport',jsonb_build_object('gpt-5.3-codex',jsonb_build_array('xhigh')),
          'prioritySupport',jsonb_build_object('gpt-5.3-codex',true,'gpt-fast-only',true,'gpt-no-priority',false),
          'ultrafastSupport',jsonb_build_object('gpt-5.3-codex',true,'gpt-fast-only',false,'gpt-no-priority',false)
        ) WHERE id=$1`,
@@ -836,6 +837,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await device(scope.ownerId, [{ harness: 'codex', installed: true }], true, { name: 'codex-speed-runner' })
     const ultraRun = await resolveModelDispatch(pool, { ...scope, botId: null }, { harness: 'codex', model: 'gpt-5.3-codex' }, 'local')
     assert.equal(ultraRun.kind === 'device' && ultraRun.serviceTier, 'ultrafast')
+    assert.equal(ultraRun.kind === 'device' && ultraRun.effort, 'xhigh')
     const fastOnlyRun = await resolveModelDispatch(pool, { ...scope, botId: null }, { harness: 'codex', model: 'gpt-fast-only' }, 'local')
     assert.equal(fastOnlyRun.kind === 'device' && fastOnlyRun.serviceTier, undefined, 'ultrafast preference must not dispatch on a model advertising only fast')
     await order.changeOrder(pool, scope, { kind: 'serviceTier', serviceTier: 'standard' })

@@ -3,13 +3,21 @@ import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import type { Pool } from 'pg'
 import type { OrderEntry } from '../model-order-plan'
+import type { TaskRunSettings } from '../task-run-settings-schema'
 import { agentProfileDigest, agentProfileInstructions, builtinAgentProfileSelection, parseAgentProfile, type AgentProfileSelection } from './agent-profile-definition'
 
 // This is a query-boundary test, not a PostgreSQL emulator. Real SQL predicates,
 // row locks and membership commit fences are covered by agent-profile.db.test.ts.
 const memberships: string[] = []
 const inactive = new Set<string>()
-let providerCalls = 0
+let providerCalls = 0, gatewayReads = 0
+mock.module(new URL('../model-gateway/config.ts', import.meta.url).href, { namedExports: {
+  ...await import('../model-gateway/config'), gatewayLiteLlm: () => ({ url: 'https://gateway.invalid', masterKey: 'test' }),
+} })
+mock.module(new URL('../model-catalog-server.ts', import.meta.url).href, { namedExports: { modelCatalog: async () => {
+  gatewayReads++
+  return ['openai/future', 'openai/gpt-6-luna'].map(id => ({ id, vendor: 'openai', reasoning: ['high'], speedModes: ['fast'] }))
+} } })
 mock.method(globalThis, 'fetch', async () => { providerCalls++; throw new Error('unexpected provider HTTP') })
 mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { namedExports: {
   authorizeSubscriptionWorkspace: async (ownerId: string) => {
@@ -37,11 +45,11 @@ mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports:
 const { assertFrozenModelTarget, assertProfileTarget, assertProfileSelection } = await import('./agent-profile')
 const { resolveModelDispatch } = await import('../model-dispatch')
 
-type Connection = { id: string; ownerId: string; provider: 'claude' | 'codex'; models: string[]; state: string; paused: boolean; removed: boolean; epoch: string; bindingEpoch: string; quota: unknown }
-type Key = { id: string; ownerId: string | null; workspaceId: string | null; provider: 'custom' | 'deepseek'; name: null; baseUrl: string; protocol: 'openai' | 'anthropic'; last4: string; models: string[]; modelsError: string | null; responsesApi: boolean }
+type Connection = { id: string; ownerId: string; provider: 'claude' | 'codex'; models: string[]; state: string; paused: boolean; removed: boolean; epoch: string; bindingEpoch: string; quota: unknown; revision?: string; effortSupport?: Record<string, string[]> }
+type Key = { modelSettings?: import('../enabled-models-policy').ModelSettings; id: string; ownerId: string | null; workspaceId: string | null; provider: 'custom' | 'deepseek'; name: null; baseUrl: string; protocol: 'openai' | 'anthropic'; last4: string; models: string[]; modelsError: string | null; responsesApi: boolean }
 type Call = { kind: string; params: unknown[]; rows: number }
 const quota = (used = .1, age = 0) => ({ vendor: 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date(Date.now() - age).toISOString(), windows: [{ kind: 'five_hour', used, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })
-function fixture() {
+function fixture(settings: { pro?: boolean; defaultEffort?: string; defaultServiceTier?: string } = {}) {
   const connection = (ownerId: string): Connection => ({ id: randomUUID(), ownerId, provider: 'codex', models: ['fixed-model', 'other-model'], state: 'connected', paused: false, removed: false, epoch: '1', bindingEpoch: '1', quota: quota() })
   // A key is a person's or a workspace's, never shared (decision 2026-11-27-1740).
   const key = (ownerId: string | null, workspaceId: string | null = null): Key => ({ id: randomUUID(), ownerId, workspaceId, provider: 'deepseek', name: null, baseUrl: 'https://example.invalid', protocol: 'openai', last4: 'fake', models: ['fixed-model', 'other-model'], modelsError: null, responsesApi: true })
@@ -56,7 +64,7 @@ function fixture() {
   const query = async (sql: string, params: unknown[] = []) => {
     let kind: string, rows: unknown[]
     if (sql.includes('FROM model_order_settings')) {
-      kind = 'settings'; rows = [{ location: 'cloud', customized: false, preferredHarness: 'codex', autoModelRouting: false }]
+      kind = 'settings'; rows = [{ location: 'cloud', customized: false, preferredHarness: 'codex', autoModelRouting: false, ...settings }]
     } else if (sql.includes('FROM factory_agent_profiles')) {
       kind = 'profile_lock'
       rows = profile && params[0] === profile.profileId && params[1] === (profileState.ownerId ?? scope.ownerId) && params[2] === (profileState.workspaceId ?? scope.workspaceId)
@@ -72,6 +80,9 @@ function fixture() {
     } else if (sql.includes('"modelCatalog"->\'models\' AS models')) {
       kind = 'catalogue_rank'
       rows = connections.filter(row => (params[0] as string[]).includes(row.id)).map(row => ({ id: row.id, models: row.models }))
+    } else if (sql.includes('AS "effortSupport"')) {
+      kind = 'capabilities'
+      rows = connections.filter(row => (params[0] as string[]).includes(row.id))
     } else if (sql.startsWith('SELECT subscriptions FROM workspace_personal_policies')) {
       kind = 'share_policy'; rows = [{ subscriptions: allowed }]
     } else if (sql.startsWith('SELECT CASE WHEN sh."allowOthers" THEN NOT EXISTS')) {
@@ -87,7 +98,7 @@ function fixture() {
     } else if (sql.includes('WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)')) {
       kind = 'usable_keys'; rows = keys.filter(row => (row.ownerId === params[0] || row.workspaceId === params[1]) && (params.length === 2 || row.id === params[2]))
     } else if (sql.includes('FROM bot_model_choices c')) {
-      kind = 'daybreak_choice'; rows = []
+      kind = 'daybreak_choice'; rows = settings.pro && sql.includes('c.pro') ? [{}] : []
     } else assert.fail(`Unrecognized query: ${sql}`)
     calls.push({ kind, params: structuredClone(params), rows: rows.length })
     return { rows, rowCount: rows.length }
@@ -110,9 +121,9 @@ const result = async (fn: () => Promise<void>) => {
 const reset = () => { memberships.length = 0; inactive.clear(); providerCalls = 0 }
 
 // A subscription serves its owner only (decision 2026-11-17): no shared subscription variant.
-for (const shared of [false]) test(`fixed ${shared ? 'shared' : 'own'} dispatch avoids unrelated sources while retaining fresh credential refusal`, async () => {
+test('fixed subscription dispatch avoids unrelated sources while retaining fresh credential refusal', async () => {
   reset()
-  const f = fixture(), entry = f.source('subscription', shared)
+  const f = fixture({ defaultEffort: 'high' }), entry = f.source('subscription')
   assert.ok(entry.source.kind === 'subscription')
   const connectionId = entry.source.connectionId
   const resolve = () => resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, undefined, 'cloud', undefined,
@@ -123,9 +134,65 @@ for (const shared of [false]) test(`fixed ${shared ? 'shared' : 'own'} dispatch 
   assert.equal(f.calls.some(call => ['pooled_owners', 'catalogue_rank', 'usable_keys'].includes(call.kind)), false)
   assert.equal(f.calls.filter(call => call.kind === 'catalogue').length, 1)
   assert.ok(f.calls.filter(call => call.kind === 'catalogue').every(call => call.params[6] === connectionId && call.params[7] === entry.model))
-  f.connections[shared ? 2 : 0].paused = true
+  f.connections[0].paused = true
   assert.equal((await resolve()).kind, 'none', 'the next call cannot reuse the prior positive source snapshot')
+  assert.deepEqual(f.calls.filter(call => call.kind === 'capabilities').map(call => call.params), [[[connectionId]]])
   assert.equal(providerCalls, 0)
+})
+
+test('dispatch uses only the selected account’s current, exact effort list for requests and preferences', async () => {
+  const before = gatewayReads, f = fixture({ defaultEffort: 'high' }), entry = f.source('subscription')
+  const seat = f.connections[0]
+  seat.revision = seat.epoch
+  seat.effortSupport = { [entry.model]: ['high', 'medium', 'ultra'] }
+  const effort = async (requestedModel?: TaskRunSettings['model']) => {
+    const target = await resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, undefined, 'cloud', undefined,
+      { exactEntry: entry, requestedModel, skipCatalogueRefresh: true, probeQuota: false })
+    assert.equal(target.kind, 'cloud')
+    return target.effort
+  }
+  assert.equal(await effort(), 'high')
+  assert.equal(await effort({ id: entry.model, effort: 'medium' }), 'medium')
+  assert.equal(await effort({ id: entry.model, effort: 'low' }), undefined)
+  assert.equal(await effort({ id: 'other-model', effort: 'medium' }), 'high')
+  seat.revision = '0'
+  assert.equal(await effort(), undefined)
+  seat.revision = seat.epoch
+  seat.models.push('gpt-6-luna')
+  entry.model = 'gpt-6-luna'
+  assert.equal(await effort(), undefined)
+  seat.effortSupport[entry.model] = []
+  assert.equal(await effort({ id: entry.model, effort: 'low' }), undefined)
+  assert.equal(gatewayReads, before)
+})
+
+test('key speeds override the exact Gateway route, credits read it once, and Pro excludes effort and speed', async () => {
+  const settings = { defaultEffort: 'high', defaultServiceTier: 'fast', pro: true }
+  const f = fixture(settings)
+  const model = 'openai/future', key = f.keys[0]
+  const resolve = async (id = model, reads = 1) => {
+    const before = gatewayReads
+    const target = await resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, { harness: 'codex', model: id }, 'cloud', undefined,
+      { skipCatalogueRefresh: true, probeQuota: false })
+    assert.equal(target.kind, 'cloud')
+    assert.equal(gatewayReads - before, reads)
+    return [target.entry.source.kind, target.effort, target.serviceTier, target.pro]
+  }
+  key.provider = 'custom'
+  key.models = [model]
+  assert.deepEqual(await resolve(), ['api_key', 'high', 'fast', undefined])
+  key.modelSettings = { autoEnable: true, models: {}, speedModes: { [model]: [] } }
+  assert.deepEqual(await resolve(), ['api_key', 'high', undefined, undefined])
+  key.provider = 'deepseek'
+  key.modelSettings.speedModes = { [model]: ['fast'] }
+  assert.deepEqual(await resolve(), ['api_key', undefined, 'fast', undefined])
+  key.models = []
+  assert.deepEqual(await resolve(), ['credits', 'high', 'fast', undefined])
+  assert.deepEqual(await resolve('openai/gpt-5.3-codex'), ['credits', undefined, undefined, undefined])
+  assert.deepEqual(await resolve('openai/gpt-6-luna', 0), ['credits', undefined, undefined, true])
+  key.models = [model]
+  settings.defaultEffort = 'medium'
+  assert.deepEqual(await resolve(model, 0), ['api_key', undefined, 'fast', undefined])
 })
 
 test('a harness-only dispatch keeps its preference model even with a conflicting exact source', async () => {

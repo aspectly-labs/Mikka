@@ -23,6 +23,7 @@ export interface AgentProfileDispatchRequest {
   note?: string
   profileId?: string
   asked?: { harness: OrderHarness; model?: string } | null
+  requestedModel?: import('../task-run-settings-schema').TaskRunSettings['model']
   location?: RunLocation
   deviceId?: string
   agentId?: string
@@ -240,7 +241,7 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   const constraints = await requestConstraints(pool, scope, request)
   // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
   // points refuse one without (agentRequired) before reaching this resolver.
-  let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, request.asked?.model ? request.asked : undefined, request.location, constraints.deviceId, { withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness: constraints.harness ?? request.defaultHarness, agentId: request.agentId, bindSubscription: false })
+  let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, request.asked?.model ? request.asked : undefined, request.location, constraints.deviceId, { requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness: constraints.harness ?? request.defaultHarness, agentId: request.agentId, bindSubscription: false })
   let agentProfile: AgentProfileSelection | undefined
   if (row) {
     if (target.kind === 'none') throw new AgentProfileError('agentProfileModelUnavailable')

@@ -7,6 +7,8 @@ type Trace = { sql: string; args: unknown[] }
 type FixtureQuery = ReturnType<typeof fixture>
 const unused = () => { throw new Error('unexpected external effect in order projection test') }
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
+let gatewayReads = 0
+stub('./model-catalog-server.ts', { modelCatalog: async () => { gatewayReads++; return [] } })
 stub('./execution-settings.ts', { ExecutionSettings: class {
   constructor(readonly query: FixtureQuery) {}
   async modelCandidates(scope: OrderScope) {
@@ -44,7 +46,7 @@ function fixture(allowed: boolean, ownerId = 'owner-a') {
   const scope = { ownerId, workspaceId: `workspace-${ownerId}` }
   policyWorkspaces.add(scope.workspaceId)
   const connectionId = `connection-${ownerId}`
-  const key = { id: `key-${ownerId}`, ownerId, provider: 'deepseek', name: null, baseUrl: 'https://example.invalid', protocol: 'openai', last4: 'test', models: ['deepseek-flash'], modelsError: null, responsesApi: false }
+  const key = { id: `key-${ownerId}`, ownerId, provider: 'deepseek', name: null, baseUrl: 'https://example.invalid', protocol: 'openai', last4: 'test', models: ['deepseek-flash'], modelSettings: { models: {}, speedModes: { 'deepseek-flash': ['fast'] } }, modelsError: null, responsesApi: false }
   const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null, observedAt: new Date(Date.now() - 1000).toISOString(), windows: [{ kind: 'five_hour', used: 0.1, resetsAt: new Date(Date.now() + 3600000).toISOString() }] }
   const trace: Trace[] = []
   const failure = new Error('synthetic query refusal')
@@ -90,17 +92,21 @@ const queryType = (query: FixtureQuery) => query as unknown as Parameters<typeof
 // regression demonstrates the real redundant reads before the overload exists.
 const context = (query: FixtureQuery) => Reflect.apply(orderView, undefined, [queryType(query), query.scope, async () => devices, 'context']) as Promise<Partial<OrderView>>
 // Settings' per-model controls (capabilities) are not part of the prompt's projection.
-const fields = (view: Partial<OrderView>) => ({ location: view.location, preferredHarness: view.preferredHarness, entries: view.entries, candidates: view.candidates?.map(({ capabilities: _controls, ...candidate }) => candidate), cloudReady: view.cloudReady, cloudModels: view.cloudModels })
+const fields = (view: Partial<OrderView>) => ({ location: view.location, preferredHarness: view.preferredHarness, entries: view.entries, candidates: view.candidates?.map(({ capabilities: _controls, speedModes: _speeds, ...candidate }) => candidate), cloudReady: view.cloudReady, cloudModels: view.cloudModels })
 
 for (const allowed of [false, true]) test(`prompt projection skips only unused credential counts when sharing is ${allowed}`, async t => {
   const fullQuery = fixture(allowed), promptQuery = fixture(allowed)
+  gatewayReads = 0
   const full = await orderView(queryType(fullQuery), fullQuery.scope, async () => devices)
+  assert.deepEqual(full.candidates.find(row => row.source.kind === 'api_key')?.speedModes, ['fast'])
+  assert.equal(gatewayReads, 1)
   // The capability read serves Settings' controls only; the prompt never needs it.
   const capabilityRead = (row: { sql: string }) => row.sql.includes('"effortSupport"')
   assert.equal(fullQuery.trace.filter(capabilityRead).length, 1)
   assert.equal(promptQuery.trace.some(capabilityRead), false)
   fullQuery.trace.splice(0, fullQuery.trace.length, ...fullQuery.trace.filter(row => !capabilityRead(row)))
   const prompt = await context(promptQuery)
+  assert.equal(gatewayReads, 1, 'the prompt never loads Gateway metadata')
   // The full view counts connected subscriptions and the usable key rows (the
   // person's own and the workspace's, one read since decision 2026-11-27-1740).
   const saved = 2

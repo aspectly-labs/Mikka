@@ -22,7 +22,6 @@ import { threadRunModel, type RunModel } from '@/lib/computer/run-model'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudReady } from '@/lib/rule-dispatch'
 import { bindAgentToConnection, resolveModelDispatch } from '@/lib/model-dispatch'
-import { withRequestedEffort } from '@/lib/task-run-settings'
 import { selectTaskProvider, taskComputeSku, taskMachinePlanLimit } from '@/lib/cloud-computer/task-provider-admission'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { repositorySeed } from '@/lib/project-resources/environment-snapshot-contract'
@@ -56,7 +55,7 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   const model = input.model?.id
   const asked = model ? { harness: await preferredThreadHarness(client, scope, model), model } : null
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
-    cloudPurpose: repositoryKey ? 'task' : 'desktop', skipCatalogueRefresh: true, probeQuota: false,
+    cloudPurpose: repositoryKey ? 'task' : 'desktop', requestedModel: input.model, skipCatalogueRefresh: true, probeQuota: false,
   })
   if (target.kind !== 'cloud' || (model && target.model !== model)) throw new ActionFailureError('threadModelUnavailable')
   const dispatch = workerModelDispatchFromTarget(target, { mode: asked ? 'picked' : 'preference', location: 'cloud' })
@@ -64,7 +63,7 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
     harness: target.harness,
     async select(agentId: string): Promise<RunModel> {
       const source = target.entry.source
-      const selection: RunModel = { model: target.model, modelDispatch: withRequestedEffort(dispatch, { model: input.model }, target.model) }
+      const selection: RunModel = { model: target.model, modelDispatch: dispatch }
       if (source.kind === 'api_key') selection.apiKeyId = source.keyId
       if (source.kind === 'subscription') selection.subscriptionBindingId = await bindAgentToConnection(
         client, scope, agentId, target.harness, source.connectionId, target.model)

@@ -35,7 +35,7 @@ import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { resolveRunOrigin, type RunOrigin, type RunOriginRef } from '@/lib/run-origin'
 import type { ProjectExecutionSnapshot } from '@/lib/project-resources/contracts'
-import { requestedRunSettings, storedRunSettings, withRequestedEffort } from '@/lib/task-run-settings'
+import { requestedRunSettings, storedRunSettings } from '@/lib/task-run-settings'
 import { assertProjectExecutionTarget, requireProjectResourceLease } from '@/lib/project-resources/store'
 import { initializeWorkVisibility } from '@/lib/settings/work-creation'
 
@@ -246,7 +246,6 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
     const sponsored = request?.destination?.kind === 'cloud' && request.destination.provider === 'cloudflare'
     // The request's run settings apply to the thread it starts, not to a continuation.
     const settings = !input.threadRunId && request ? storedRunSettings(request.run, input.sourceEventId) : {}
-    if (input.modelDispatch) input = { ...input, modelDispatch: withRequestedEffort(input.modelDispatch, settings, model) }
     const allowLocalRecovery = input.allowLocalRecovery === true && request && request.destination == null ? true as const : undefined
     // Absent stays byte-compatible with historical fingerprints; a replay
     // cannot upgrade an old cloud-only run to a newly inferred permission.

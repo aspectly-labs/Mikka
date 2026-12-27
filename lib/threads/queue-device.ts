@@ -11,7 +11,6 @@ import { localExecutionHarnesses } from '../device-agents'
 import { rethrowIdentityFailure, revalidateExecutionIdentity } from '../execution-identity'
 import { resolveModelDispatch } from '../model-dispatch'
 import { runCredentialSource } from '../run-credential-source'
-import { withRequestedEffort } from '../task-run-settings'
 import { admitStandaloneExecution, preferredThreadHarness, sealStandaloneRun, withStandaloneAdmission } from './queue-admission'
 import { deviceThreadRepository, lockDeviceThread } from './queue-device-target'
 import type { StandaloneAdmission } from './standalone-input'
@@ -40,7 +39,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const { userId, workspaceId, model } = input, { harness, deviceId } = agent
   const scope = { ownerId: userId, workspaceId, botId: null }
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
-    'local', deviceId, { harness, agentId: agent.id, skipCatalogueRefresh: true })
+    'local', deviceId, { harness, agentId: agent.id, requestedModel: model, skipCatalogueRefresh: true })
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
       (model && target.model !== model.id)) throw new ActionFailureError('threadModelUnavailable')
@@ -58,7 +57,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const dispatch = workerModelDispatchFromTarget(target, { mode: model ? 'picked' : 'preference', location: 'local' })
   return freezeWorkerDefinition({
     harness, instructions: agent.instructions, prompt: input.message, parent: null, executionId: null,
-    model: target.model, modelDispatch: withRequestedEffort(dispatch, { model }, target.model), pinnedDeviceId: deviceId, ...credential,
+    model: target.model, modelDispatch: dispatch, pinnedDeviceId: deviceId, ...credential,
   })
 }
 

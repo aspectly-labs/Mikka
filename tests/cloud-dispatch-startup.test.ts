@@ -40,6 +40,7 @@ let previous: { id: string; status: string; stopRequestedAt: null; agentId: stri
 let pendingSpec = false
 const selectedStages: (string | undefined)[] = []
 const selectedProfiles: (string | undefined)[] = []
+const selectedModels: unknown[] = []
 const selectedLocations: (string | undefined)[] = []
 let preferLocal = false
 const hostSourceQueries: string[] = []
@@ -60,11 +61,11 @@ async function query(sql: string, values: unknown[] = []) {
   if (sql.includes('FROM coordinator_events')) {
     // Profile selection now joins the creation receipt in the same source read.
     // Its qualified payload projection is separate from destination admission.
-    if (sql.startsWith('SELECT payload') || sql.startsWith('SELECT e.payload,c."taskId" AS "commandIssueId" FROM coordinator_events e')) {
+    if (sql.startsWith('SELECT payload') || sql.startsWith('SELECT e.payload,e."issueId",c."taskId" AS "commandIssueId" FROM coordinator_events e')) {
       profileSourceQueries.push(sql)
       assert.deepEqual(values, [sourceEventId, owner, botId, workspaceId])
       const ownSource = requestSource?.userId === values[1] && requestSource?.botId === values[2] && requestSource?.kind === 'user_message'
-      return { rows: ownSource ? [{ payload: requestSource!.payload, commandIssueId: null }] : [], rowCount: Number(ownSource) }
+      return { rows: ownSource ? [{ payload: requestSource!.payload, issueId: requestSource!.issueId, commandIssueId: null }] : [], rowCount: Number(ownSource) }
     }
     hostSourceQueries.push(sql)
     const projected = requestSource && sql.includes('"hasTaskDestination"')
@@ -145,9 +146,10 @@ stub('../lib/model-dispatch.ts', {
   },
 })
 stub('../lib/factory/agent-profile.ts', { ...profileDefinitions, assertProfileTarget: unused, assertProfileSelection: unused,
-  resolveAgentProfileDispatch: async (db: unknown, scope: unknown, request: { stage?: string; profileId?: string; location?: string; asked?: { harness: string; model?: string } }) => {
+  resolveAgentProfileDispatch: async (db: unknown, scope: unknown, request: import('../lib/factory/agent-profile').AgentProfileDispatchRequest) => {
     selectedStages.push(request.stage)
     selectedProfiles.push(request.profileId)
+    selectedModels.push(request.requestedModel)
     selectedLocations.push(request.location)
     const { resolveModelDispatch } = await import('../lib/model-dispatch')
     const selected = await resolveModelDispatch(db as never, scope as never, request.asked as never)
@@ -218,7 +220,7 @@ beforeEach(() => {
   permission = undefined; awake = credentialAvailable = true; switchedCredential = moveDevice = replaceAgent = revokeDuringWake = revokeWorkspaceDuringWake = false
   selectedSource = 'subscription'; selectedHarness = 'codex'; selectedModel = model; deviceId = 'device'; repoId = 'repo'
   previous = null; pendingSpec = false; requestSource = null; preferLocal = false
-  selectedStages.length = selectedProfiles.length = selectedLocations.length = hostSourceQueries.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
+  selectedStages.length = selectedModels.length = selectedProfiles.length = selectedLocations.length = hostSourceQueries.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
 })
 
 const cloudTaskSource = (): RequestSource => ({ userId: owner, botId, issueId, kind: 'user_message', deliveredAt: new Date(),
@@ -267,10 +269,12 @@ for (const refusal of ['missing', 'owner', 'bot', 'issue', 'unbound', 'kind', 'u
 }
 
 test('ordinary existing-issue chat retains automatic placement and its selected Profile', async () => {
-  requestSource = { ...cloudTaskSource(), issueId: null, payload: { profileId } }
+  const requested = { id: model, effort: 'high' }
+  requestSource = { ...cloudTaskSource(), issueId: null, payload: { profileId, threadRunSettings: { model: requested } } }
   const result = await dispatchRepository()
   assert.ok('runId' in result, JSON.stringify(result))
   assert.deepEqual(selectedProfiles, [profileId])
+  assert.deepEqual(selectedModels, [requested])
   const input = queued.get('coordinator:rule:cloud-form-call')
   assert.equal((input?.modelDispatch as { location?: string })?.location, undefined)
   assert.equal(input?.allowLocalRecovery, true)

@@ -6,12 +6,15 @@ import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
-import { credentialStates, creditsModelSpeedModes, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
+import { credentialStates, liveCatalogIndex, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
 import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
-import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
+import type { ModelRoutingEffort, ModelSpeedMode } from './model-routing'
+import { modelCapabilityReader } from './model-capabilities-server'
+import { candidateTarget } from './model-order-candidates'
+import type { TaskRunSettings } from './task-run-settings-schema'
 
 /**
  * Where a new run goes and on which model (decision 2026-11-02-1400): the
@@ -68,7 +71,8 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   agentId?: string
   /** The cloud already failed to start this run: a server or a computer only. */
   withoutCloud?: boolean
-  /** Actual task dispatch only. Catalogue/settings/availability reads omit it. */
+  /** Host-verified request, never a model tool argument. */
+  requestedModel?: TaskRunSettings['model']
 } = {}): Promise<ModelDispatch> {
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
@@ -114,7 +118,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // later source. Keep the dispatch spending fence through that pending entry.
   const pendingAt = deferStaleQuota ? entries.findIndex(entry => states.get(entry.id)?.quotaCheckPending) : -1
   const plannedEntries = pendingAt < 0 ? entries : entries.slice(0, pendingAt + 1)
-  let plan = planDispatch({ entries: chosen ? [] : plannedEntries, harness: targetHarness, explicit: chosen ?? null, location: order.location, devices, credential: entry => {
+  const plan = planDispatch({ entries: chosen ? [] : plannedEntries, harness: targetHarness, explicit: chosen ?? null, location: order.location, devices, credential: entry => {
     const state = states.get(entry.id)
     return deferStaleQuota && state?.quotaCheckPending ? { usable: true } : state?.credential ?? { usable: false, reason: 'missing' }
   }, cloudReady: ready, cloudModel: entry => cloudModelSupport(entry, dependencies.cloudPurpose) })
@@ -177,23 +181,32 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     if (tier) cyberProgram = cyberAccessProgram(tier)
   }
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
-  const resolvedSpeedModes = plan.entry.source.kind === 'credits'
-    ? (stored.defaultServiceTier !== 'standard' ? await creditsModelSpeedModes(plan.model) : [])
-    : (candidates.find(candidate => entryKey(candidate) === entryKey(plan.entry))?.speedModes ?? [])
-  const serviceTier = pro ? { pro: true as const } : stored.defaultServiceTier !== 'standard' && resolvedSpeedModes.includes(stored.defaultServiceTier)
-    ? { serviceTier: stored.defaultServiceTier as ModelSpeedMode }
-    : {}
-  const bareModel = plan.model.includes('/') ? plan.model.split('/').pop()! : plan.model
-  const effortModelId = /^claude-(?:fable|opus|sonnet|haiku)-\d+\.\d+$/.test(bareModel) ? bareModel.replace('.', '-') : bareModel
-  const effort = !pro && stored.defaultEffort !== 'medium' && supportedModelEfforts(effortModelId, plan.entry.harness).includes(stored.defaultEffort)
-    ? { effort: stored.defaultEffort }
-    : {}
-  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key', ...effort, ...serviceTier, ...daybreak, ...quotaCheckPending }
+  const options = pro ? { pro: true as const } : await dispatchOptions(pool, plan.entry, candidates, stored, dependencies.requestedModel)
+  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key', ...options, ...daybreak, ...quotaCheckPending }
   const { rows: [agent] } = await pool.query<{ id: string }>('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness=$3 AND ($4::text IS NULL OR id::text=$4) ORDER BY "createdAt",id LIMIT 1',
     [scope.ownerId, plan.deviceId, plan.entry.harness, dependencies.agentId ?? null])
   if (!agent) return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice') }
   const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
-  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...effort, ...serviceTier, ...daybreak, ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
+  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...options, ...daybreak, ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
+}
+
+async function dispatchOptions(pool: Pool, entry: OrderEntry, candidates: Awaited<ReturnType<typeof orderCandidates>>,
+  { defaultEffort, defaultServiceTier }: Awaited<ReturnType<typeof readOrder>>, requested?: TaskRunSettings['model']) {
+  const effort = (requested?.id === entry.model ? requested.effort : undefined) ?? (defaultEffort !== 'medium' ? defaultEffort : undefined)
+  const serviceTier = defaultServiceTier === 'standard' ? undefined : defaultServiceTier
+  if (!effort && !serviceTier) return {}
+  // Only an authorized route can reach this point. A seat advertises efforts itself.
+  const target = entry.source.kind === 'credits' ? { source: 'credits' as const, modelId: entry.model }
+    : candidateTarget(candidates.find(candidate => entryKey(candidate) === entryKey(entry))!)
+  const needsGateway = target.source === 'subscription' ? target.provider !== 'codex' && serviceTier
+    : target.source === 'credits' || effort || target.advertisedSpeedModes === undefined
+  const capabilityOf = await modelCapabilityReader(pool, target.source === 'subscription' ? [target.connectionId] : [],
+    needsGateway ? await liveCatalogIndex() : new Map())
+  const capabilities = capabilityOf(target)
+  return {
+    ...(effort && capabilities.effortSource === 'provider' && capabilities.efforts.includes(effort) ? { effort } : {}),
+    ...(serviceTier && capabilities.speedModes.includes(serviceTier) ? { serviceTier } : {}),
+  }
 }
 
 /**

@@ -9,7 +9,6 @@ import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { ActionFailureError } from '@/lib/action-error'
 import { queueFactoryTask } from './task-dispatch'
 import { continuedRunPolicyCeiling } from '@/lib/computer/run-model'
-import { requestedRunSettings, withRequestedEffort } from '@/lib/task-run-settings'
 
 export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; codexGoal?: CodexGoalIntent }, botId: string | null = null,
   execution?: Parameters<typeof queueRun>[3], sourceEventId?: string, dispatch: RunDispatchOrigin = {}) {
@@ -21,9 +20,6 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
   const origin = dispatch.origin ?? 'web'
   if (await (await import('@/lib/code-review/request-authority')).requestedCodeReviewReadOnly(userId, sourceEventId)) input = { ...input, readOnly: true }
   input = { ...input, policyCeiling: await continuedRunPolicyCeiling(pool, userId, input.issueId, input.threadRunId, input.policyCeiling) }
-  // A new thread takes the effort its request asked for (an automation's), when its model takes one.
-  if (input.modelDispatch && sourceEventId && !input.threadRunId && typeof input.model === 'string')
-    input = { ...input, modelDispatch: withRequestedEffort(input.modelDispatch, await requestedRunSettings(pool, userId, sourceEventId), input.model) }
   const { rows: [agent] } = await pool.query('SELECT "deviceId" FROM agents WHERE id=$1 AND "userId"=$2', [input.agentId, userId])
   if (!agent?.deviceId) throw new ActionFailureError('agentNoDevice')
   const repo = await ensureDeviceRepository(userId, agent.deviceId, input.repo)
