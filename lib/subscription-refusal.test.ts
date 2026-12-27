@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { subscriptionRefusal } from './subscription-refusal'
+import { subscriptionRefusal } from './primitives/error-input'
 
 test('a subscription refusal maps to its notice, never the raw step error', () => {
   assert.equal(subscriptionRefusal('binding_required'), 'selectionChanged')

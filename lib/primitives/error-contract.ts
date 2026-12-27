@@ -11,9 +11,11 @@
  *   caller strings ever leak into any field of `MikkaErrorContract`.
  * - `primaryAction` is a single object (never an array); `actions` and
  *   `secondaryActions` are forbidden at both type and runtime boundaries.
- * - Pure TypeScript with zero runtime imports so Web, Desktop, iOS, Workers,
+ * - Pure TypeScript with no external runtime dependencies so Web, Desktop, iOS, Workers,
  *   and API routes share one authoritative primitive.
  */
+
+import { isResetTime, parseRefusalString, resetTime } from './error-input'
 
 const MIKKA_ERROR_CODES = [
   'QUOTA_EXHAUSTED',
@@ -144,7 +146,6 @@ const HTTP_STATUS_SET = new Set<number>(MIKKA_ERROR_HTTP_STATUSES)
 const ACTION_KIND_SET = new Set<string>(MIKKA_ERROR_ACTION_KINDS)
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const SAFE_RELATIVE_TARGET_RE = /^\/[a-z0-9/_-]{0,120}(?:\?[a-z0-9_=&-]{1,160})?$/i
 const SAFE_SOURCE_CODE_RE = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/
 
@@ -440,74 +441,6 @@ function settingsTarget(section: 'billing' | 'models', workspaceId?: string | nu
   return `/settings?section=${section}${workspace ? `&workspace=${workspace}` : ''}`
 }
 
-/**
- * Normalize a timestamp or Retry-After hint into a strict ISO-8601 UTC string.
- * Rejects arbitrary/untrusted strings so secrets or prose can never pass through.
- */
-function normalizeResetAt(
-  value: unknown,
-  options: { retryAfter?: unknown; now?: number } = {},
-): string | null {
-  const fromAbsolute = parseAbsoluteResetAt(value)
-  if (fromAbsolute) return fromAbsolute
-  const fromRetryAfter = parseRetryAfter(options.retryAfter, options.now)
-  if (fromRetryAfter) return fromRetryAfter
-  return null
-}
-
-function parseAbsoluteResetAt(value: unknown): string | null {
-  if (value === null || value === undefined) return null
-  if (value instanceof Date) {
-    const ms = value.getTime()
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    // Codex RateLimitWindow uses Unix epoch seconds; JS timestamps use milliseconds.
-    if (value >= 1_000_000_000 && value < 1_000_000_000_000) {
-      return new Date(Math.trunc(value * 1000)).toISOString()
-    }
-    if (value >= 1_000_000_000_000 && value < 100_000_000_000_000) {
-      return new Date(Math.trunc(value)).toISOString()
-    }
-    return null
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (trimmed.length > 64 || !ISO_DATETIME_RE.test(trimmed)) return null
-    const ms = Date.parse(trimmed)
-    return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-  }
-  return null
-}
-
-function parseRetryAfter(value: unknown, now = Date.now()): string | null {
-  if (value === null || value === undefined) return null
-  const base = Number.isFinite(now) ? now : Date.now()
-  if (typeof value === 'number') {
-    if (!Number.isFinite(value) || value <= 0 || value > 365 * 86_400) return null
-    return new Date(base + Math.round(value * 1000)).toISOString()
-  }
-  if (typeof value === 'string') {
-    const trimmed = value.trim()
-    if (!trimmed || trimmed.length > 64) return null
-    if (/^\d{1,8}$/.test(trimmed)) {
-      const seconds = Number.parseInt(trimmed, 10)
-      if (!Number.isSafeInteger(seconds) || seconds <= 0 || seconds > 365 * 86_400) return null
-      return new Date(base + seconds * 1000).toISOString()
-    }
-    if (ISO_DATETIME_RE.test(trimmed)) {
-      const ms = Date.parse(trimmed)
-      return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-    }
-    // RFC 9110 IMF-fixdate (e.g. "Wed, 21 Oct 2026 07:28:00 GMT")
-    if (/^[A-Za-z]{3},\s+\d{2}\s+[A-Za-z]{3}\s+\d{4}\s+\d{2}:\d{2}:\d{2}\s+GMT$/.test(trimmed)) {
-      const ms = Date.parse(trimmed)
-      return Number.isFinite(ms) ? new Date(ms).toISOString() : null
-    }
-  }
-  return null
-}
-
 function makeAction<K extends MikkaErrorActionKind>(
   kind: K,
   target?: string,
@@ -565,11 +498,7 @@ export function isMikkaErrorContract(value: unknown): value is MikkaErrorContrac
   if (!constraint.statuses.includes(httpStatus as MikkaErrorHttpStatus)) return false
   if (typeof retryable !== 'boolean') return false
   if (constraint.retryable !== undefined && retryable !== constraint.retryable) return false
-  if (resetAt !== undefined && resetAt !== null) {
-    if (typeof resetAt !== 'string' || !ISO_DATETIME_RE.test(resetAt) || !Number.isFinite(Date.parse(resetAt))) {
-      return false
-    }
-  }
+  if (resetAt !== undefined && resetAt !== null && !isResetTime(resetAt)) return false
   if (sourceCode !== undefined) {
     if (typeof sourceCode !== 'string' || !SAFE_SOURCE_CODE_RE.test(sourceCode)) return false
     if (!KNOWN_SAFE_SOURCE_CODES.has(sourceCode)) return false
@@ -655,50 +584,6 @@ const KNOWN_SAFE_SOURCE_CODES = new Set<string>([
 ])
 
 // ---------------------------------------------------------------------------
-// Strict string-envelope parsing (mirrors lib/chat-failure.ts & lib/chat-balance.ts
-// so tool outputs and arbitrary prose can never spoof a billing/cloud refusal).
-// ---------------------------------------------------------------------------
-
-const REF_SUFFIX_RE = /\s*·\s*ref\s+[A-Za-z0-9_-]{1,128}$/
-const KNOWN_ERROR_PREFIX_RE =
-  /^(?:Error|PaidResourceError|SubscriptionRefusal|CodedError|WorkspaceError|ActionFailureError|CloudServiceError|GovernanceError|ModelAdmissionError|RunFailureError|APIError):\s*/
-const AI_SDK_STREAM_STEP_RE =
-  /^Step "step\/\/@ai-sdk\/workflow@\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?\/\/doStreamStep" failed after \d+ retries:\s*/i
-const COORDINATOR_STEP_RE =
-  /^Step "step\/\/\.\/workflows\/coordinator\/[A-Za-z0-9_./-]+" failed after \d+ retries:\s*/
-const HOOK_FAILED_RE = /^Hook "[a-z][a-z0-9_.-]*" failed:\s*/
-const BALANCE_REFUSAL_RE =
-  /^Insufficient Balance(?: \(request_id:\s*[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\))?$/i
-const CODE_WITH_DETAIL_RE = /^([A-Za-z][A-Za-z0-9_.:-]{0,63})(?: \(([a-z][a-z0-9_]{0,63})\))?$/
-
-interface ParsedStringCode {
-  code: string
-  detail?: string
-  isApiBalance?: boolean
-}
-
-function parseRefusalString(raw: string): ParsedStringCode | null {
-  const firstLine = raw.split('\n').find((part) => part.trim())?.trim()
-  if (!firstLine || firstLine.length > 512) return null
-  const withoutRef = firstLine.replace(REF_SUFFIX_RE, '').trim()
-  // Check exact AI SDK stream step balance refusal first (never loose substring match).
-  const afterStreamStep = withoutRef.replace(AI_SDK_STREAM_STEP_RE, '').trim()
-  if (BALANCE_REFUSAL_RE.test(afterStreamStep)) {
-    return { code: 'insufficient_balance', isApiBalance: true }
-  }
-  const stripped = afterStreamStep
-    .replace(COORDINATOR_STEP_RE, '')
-    .replace(HOOK_FAILED_RE, '')
-    .replace(KNOWN_ERROR_PREFIX_RE, '')
-    .trim()
-  const match = CODE_WITH_DETAIL_RE.exec(stripped)
-  if (!match) return null
-  const candidate = match[1]
-  if (!KNOWN_SAFE_SOURCE_CODES.has(candidate)) return null
-  return { code: candidate, ...(match[2] ? { detail: match[2] } : {}) }
-}
-
-// ---------------------------------------------------------------------------
 // Context extraction & canonical code classification
 // ---------------------------------------------------------------------------
 
@@ -737,10 +622,7 @@ function resolveContext(input: unknown, options: MikkaErrorContractOptions = {})
     own(input, 'retryAfter') ??
     own(input, 'retryAfterSeconds')
 
-  const resetAt = normalizeResetAt(rawReset, {
-    retryAfter: rawRetryAfter,
-    now: options.now,
-  })
+  const resetAt = resetTime(rawReset, rawRetryAfter, options.now)
 
   const status =
     options.status ??
@@ -1220,7 +1102,6 @@ function normalizeLegacyRefusalInternal(
   if (typeof input === 'string') {
     const parsed = parseRefusalString(input)
     if (!parsed) return null
-    if (parsed.isApiBalance) return classifyKnownCode('insufficient_balance', undefined, ctx)
     return classifyKnownCode(parsed.code, parsed.detail, ctx)
   }
 
@@ -1323,7 +1204,6 @@ function normalizeLegacyRefusalInternal(
   if (message) {
     const parsedMessage = parseRefusalString(message)
     if (parsedMessage) {
-      if (parsedMessage.isApiBalance) return classifyKnownCode('insufficient_balance', undefined, ctx)
       const mapped = classifyKnownCode(parsedMessage.code, detail ?? parsedMessage.detail, ctx)
       if (mapped) return mapped
     }

@@ -2,7 +2,7 @@ import { parts, calls, turn, failure as eveFailure, type SessionView, type TurnO
 import type { sessions } from 'eve/server'
 import type { EveScope } from './scope'
 import { eveStreamId } from './stream-id'
-import { subscriptionRefusal } from '../subscription-refusal'
+import { subscriptionRefusal } from '../primitives/error-input'
 
 export { eveStreamId }
 

@@ -174,6 +174,22 @@ test('preserves and normalizes resetAt from ISO strings, Dates, Codex epoch seco
   assertSingleCtaContract(quotaPaused, 'quotaPaused')
 })
 
+test('out-of-range reset hints preserve a valid rate limit contract', () => {
+  const now = Date.parse('2026-11-24T20:00:00Z')
+  const lastSecond = Date.parse('9999-12-31T23:59:59Z') / 1000
+  assert.equal(toMikkaErrorContract('RATE_LIMITED', { resetAt: lastSecond }).resetAt, '9999-12-31T23:59:59.000Z')
+  for (const resetAt of [lastSecond + 1, 999_999_999_999, new Date(8.64e15), '9999-12-31T23:59:59-01:00']) {
+    const omitted = toMikkaErrorContract('RATE_LIMITED', { resetAt })
+    assertSingleCtaContract(omitted, String(resetAt))
+    assert.equal(omitted.resetAt, undefined)
+    const relative = toMikkaErrorContract('RATE_LIMITED', { resetAt, now, retryAfter: 12 })
+    assert.equal(relative.resetAt, '2026-11-24T20:00:12.000Z')
+  }
+  const overflow = toMikkaErrorContract('RATE_LIMITED', { now: Number.MAX_VALUE, retryAfter: '12' })
+  assertSingleCtaContract(overflow, 'overflow')
+  assert.equal(overflow.resetAt, undefined)
+})
+
 test('zero raw stack traces, secrets, PII, URLs, or hostile getter payloads leak into MikkaErrorContract', () => {
   const secrets = [
     'sk-proj-superSecretKeyValue1234567890',
