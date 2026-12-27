@@ -193,15 +193,13 @@ export async function hostedModel(
   }
   const doGenerate: Model['doGenerate'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()
-    return execute(id, args, async (selected, prepared) => {
-      const result = await selected.doGenerate(prepared)
-      const { cost, settlement } = settleReceipt(hostedUsage, id, result)
-      await settlement
-      if (hostedUsage.metered !== false) await checkAbuseAlerts()
-      if (hostedUsage.metered !== false && cost === null)
-        throw new PaidResourceError('usage_cost_unavailable')
-      return result
-    })
+    const result = await execute(id, args, async (selected, prepared) => selected.doGenerate(prepared))
+    const { cost, settlement } = settleReceipt(hostedUsage, id, result)
+    await settlement
+    if (hostedUsage.metered !== false) await checkAbuseAlerts()
+    if (hostedUsage.metered !== false && cost === null)
+      throw new PaidResourceError('usage_cost_unavailable')
+    return result
   }
   const doStream: Model['doStream'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()

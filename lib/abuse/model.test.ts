@@ -215,7 +215,7 @@ test('missing provider cost is held for reconciliation, never silently free', as
     ),
     /usage_cost_unavailable/,
   )
-  assert.equal(settlements[0].cost, null)
+  assert.deepEqual(settlements, [{ id: reservations[0], cost: null }])
 })
 
 test('caller routing and credential overrides never reach LiteLLM', async () => {
