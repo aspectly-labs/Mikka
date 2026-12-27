@@ -26,7 +26,7 @@ import {
   endedSession,
   EventQueue,
   errorMessage,
-  spawnCli,
+  type spawnCli,
   untilReady,
 } from "../agents/child"
 import {
@@ -34,7 +34,7 @@ import {
   prepareCodexHome,
   wipeRunCredentials,
 } from "../agents/harness-home"
-import { codexCredential, credentialDomain, credentialSource } from "../agents/run-credential"
+import { codexCredential, credentialSource } from "../agents/run-credential"
 import { jsonlConnection } from "../agents/jsonl-rpc"
 import {
   MCP_SERVER_NAME,
@@ -45,7 +45,6 @@ import {
   type McpServerSpec,
   type ComputerSpecProvider,
 } from "../agents/run-context"
-import type { AgentSandbox } from "../agents/sandbox"
 import { requireRunToolApproval } from "../agents/tool-approval"
 import { codexMcpServer, nativeMcpProcess, registeredRunAppServer, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
@@ -82,14 +81,13 @@ import {
 } from "./types"
 
 interface CodexAdapterOptions {
-  sandbox: AgentSandbox
   /** The daemon's adapter state dir (per-run dirs and homes live under it). */
   stateDir: string
   binary?: string
   /** The daemon's pinned Codex, installed on first need. */
   ensureBinary?: () => Promise<string>
-  /** Trusted hosted transport, retaining the existing app-server adapter. */
-  spawnCli?: typeof spawnCli
+  /** The host supplies its own process transport for every session. */
+  spawnCli: typeof spawnCli
   /** Trusted acceptance-only logs configuration, applied before native traces. */
   cliTiming?: { env: Record<string, string>; args: string[] }
   /** Supplied only by trusted hosted infrastructure for this run. */
@@ -462,9 +460,7 @@ export class CodexAdapter implements AgentAdapter {
     // Only an absolute host-selected CLI directory enters the filtered PATH.
     const childPath = isAbsolute(binary) ? dirname(binary) + delimiter + (options.env.PATH ?? '') : options.env.PATH
     const credential = codexCredential(options.modelCredential)
-    const providerDomain = credentialDomain(options.modelCredential)
     const ctx = new RunContext({
-      harnessDomains: providerDomain ? [providerDomain] : undefined,
       github: options.github,
       githubEnvironment: options.githubEnvironment,
       mcp: options.mcp,
@@ -536,11 +532,11 @@ export class CodexAdapter implements AgentAdapter {
       ]),
       ...(this.options.cliTiming?.args ?? []),
     ]
+    ctx.assertLaunchInputs()
     const spawnOptions = {
       cwd: ctx.worktree,
       env: { ...options.env, ...(childPath ? { PATH: childPath } : {}), ...ctx.tempEnv(), ...ctx.decisionMcpEnv(), ...credential.env, CODEX_HOME: codexHome.home,
         ...this.options.cliTiming?.env },
-      policy: ctx.policy(),
       pidFile: paths.pidFile,
       marker: ctx.runDir,
     }
@@ -563,7 +559,7 @@ export class CodexAdapter implements AgentAdapter {
       }
     }
     let child: Awaited<ReturnType<typeof spawnCli>>
-    try { child = await (this.options.spawnCli ?? spawnCli)(this.options.sandbox, argv, spawnOptions) }
+    try { child = await this.options.spawnCli(argv, spawnOptions) }
     catch (error) { closeNativeGenerations(false); throw error }
     // Existing owned-child shutdown determines the deadline. The receiver
     // stays live through native exporter shutdown and drains in the background.

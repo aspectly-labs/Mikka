@@ -4,7 +4,6 @@ import { join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
 import type { RunAssignment } from '@mikka/protocol'
 import { cleanupTempDirs, makeRepo, tempDir } from '../test/helpers'
-import { NoSandbox } from './agents/sandbox'
 import { ToolApprovalGate } from './agents/tool-approval'
 import { buildChildEnv } from './env'
 import { createLogger } from './log'
@@ -19,7 +18,7 @@ const runId = 'local-subscription'
 async function fixture() {
   const stateDir = join(tempDir(), 'adapters')
   const host = createLocalAdapters({
-    stateDir, store: { root: join(stateDir, 'harness') }, sandbox: new NoSandbox(),
+    stateDir, store: { root: join(stateDir, 'harness') },
     binaries: { claude_code: resolve(import.meta.dirname, '../test/fakes/fake-claude-subscription.mjs') },
   })
   const assignment = {

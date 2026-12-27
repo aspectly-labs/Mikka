@@ -50,6 +50,11 @@ link.report = async (id, fields) => {
   mcpReceipts.push(...(fields.mcpChecks ?? []))
   return reportCommands(id, fields)
 }
+// A caller requiring a custom launcher must never get a direct CLI instead.
+const { createLocalAdapters } = await import(pathToFileURL(join(installed, 'local-adapters.js')).href)
+const sandbox = { kind: 'none', async wrap() { throw new Error('launch denied') } }
+assert.throws(() => new Daemon({ dataDir: temporary, flavor: 'dev', link, agentSandbox: sandbox }), /Custom agent launchers/)
+assert.throws(() => createLocalAdapters({ stateDir: temporary, store: { root: temporary }, sandbox }), /Custom agent launchers/)
 const daemon = new Daemon({
   dataDir: join(temporary, 'data'), flavor: 'dev', link,
   harnesses: [{ harness: 'mock', installed: true, version: 'package-test' }],

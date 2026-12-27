@@ -6,11 +6,15 @@ report support for its adapter. Node.js 22 or newer and Git are required. Runs u
 the selected subscription or model credentials. Repository setup uses the task's
 authorized GitHub credential or existing machine Git credentials.
 
-On Linux the agent sandbox also needs `bwrap`, `socat` and `rg`. No root is
-required: on Debian and Ubuntu the daemon fetches any that are missing from the
-machine's signed apt sources into its data directory. On other distributions,
-install them with the system package manager and the daemon picks them up by
-itself. Settings > Devices names anything it could not resolve.
+Local agent CLIs run directly with the daemon user's host permissions.
+Each hosted task runs on its own machine.
+
+If you embed the daemon, the `@aspectlylabs/mikka/sandbox` entrypoint and
+`RunContext.policy()` method have been removed. For direct execution, remove
+the `NoSandbox` import and omit `agentSandbox` on `Daemon` and `sandbox` on
+`createLocalAdapters`. Both entrypoints reject custom launchers. If yours
+enforced restrictions, provide equivalent host isolation before upgrading.
+Keep `agentSandbox: null` to disable local harnesses.
 
 The published `@aspectlylabs/mikka` package contains the `mikka` command and its
 daemon subcommands. The workspace package has `private: true`.

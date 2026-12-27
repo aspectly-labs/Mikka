@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
 import { afterEach, expect, it } from 'vitest'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { CodexAdapter } from '../src/adapters/codex'
@@ -17,7 +17,19 @@ const output = async (session: Awaited<ReturnType<CodexAdapter['start']>>) => {
   for await (const event of session.events()) if (event.type === 'chunk' && event.chunk.type === 'text-delta') text += event.chunk.delta
   return JSON.parse(text)
 }
-const adapter = (extra = {}) => new CodexAdapter({ sandbox: new NoSandbox(), stateDir: tempDir(), binary: resolve(import.meta.dirname, 'fakes/fake-codex.mjs'), ...extra })
+const adapter = (extra = {}) => new CodexAdapter({ spawnCli, stateDir: tempDir(), binary: resolve(import.meta.dirname, 'fakes/fake-codex.mjs'), ...extra })
+
+it('rejects malformed MCP endpoints before starting a CLI for an embedded host', async () => {
+  const cwd = await makeRepo()
+  const gate = new ToolApprovalGate('run-1', { isLive: () => true })
+  for (const invalid of [
+    { mcp: { url: 'invalid', token: 'fixture' } },
+    { apps: { apps: [{ name: 'mail', url: 'invalid' }], token: 'fixture' } },
+  ]) {
+    await expect(adapter().start({ runId: 'run-1', cwd, prompt: 'test', env: {}, log: createLogger(),
+      toolApproval: gate, ...invalid })).rejects.toThrow('Invalid URL')
+  }
+})
 
 it.each([true, false])('accepts a native command request only for its own live turn (live: %s)', async live => {
   const cwd = await makeRepo()

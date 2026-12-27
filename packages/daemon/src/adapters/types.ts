@@ -110,10 +110,8 @@ export interface SessionOptions extends ModelAccess, RunMcpOptions {
   /** Supervisor-created loopback SDK endpoints; no raw protected values. */
   taskSecretEnv?: Record<string, string>
   log: Logger
-  /** Domains the repo lets this run reach, on top of the harness's own. */
+  /** Repository domains bound to Claude's prepared options. */
   networkAllow?: readonly string[]
-  /** Validated cache git directories for this run, supplied by the daemon. */
-  gitWritePaths?: readonly string[]
   /**
    * The workspace's agent policy from the assignment (ADR 0028): domains,
    * the CLI's own permission rules where it has them, the agent's rules.
@@ -155,8 +153,6 @@ export function sessionRunContext(options: SessionOptions) {
   return {
     kind: options.kind,
     worktree: options.cwd,
-    gitWritePaths: options.gitWritePaths,
-    networkAllow: options.networkAllow,
     policy: options.policy,
     policyHash: options.policyHash,
     skills: options.skills,

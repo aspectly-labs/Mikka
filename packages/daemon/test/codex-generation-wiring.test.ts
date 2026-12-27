@@ -2,7 +2,6 @@ import { afterEach, expect, it } from 'vitest'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
 import { CodexAdapter } from '../src/adapters/codex'
-import { NoSandbox } from '../src/agents/sandbox'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { daemonTracer } from '../src/tracing'
 import { createLogger } from '../src/log'
@@ -20,9 +19,9 @@ it.each(['off', 'spans_only', 'generations'] as const)('starts a native receiver
   const home = tempDir('native-generation-home-'), stateDir = tempDir('native-generation-state-')
   const failure = new Error('PRIVATE_SETUP_FAILURE')
   let argv: string[] = [], childEnv: Record<string, string> = {}
-  const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary: '/synthetic/codex',
+  const adapter = new CodexAdapter({ stateDir, binary: '/synthetic/codex',
     cliTiming: { args: ['-c', 'otel.trace_exporter="none"'], env: { OTEL_TRACES_EXPORTER: 'none' } },
-    spawnCli: async (_sandbox, input, options) => { argv = input; childEnv = options.env; throw failure },
+    spawnCli: async (input, options) => { argv = input; childEnv = options.env; throw failure },
   })
   const traceContext = { traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', runId: 'wiring_run' }
   await expect(adapter.start({ runId: 'wiring_run', cwd: await makeRepo(), prompt: 'PRIVATE_PROMPT',
