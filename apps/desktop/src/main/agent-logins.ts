@@ -17,14 +17,6 @@ const MAX_OUTPUT = 65_536
 
 interface Probe { missing: boolean; stdout: string; stderr: string }
 
-/** GUI apps start with a short PATH; add where these CLIs usually install. */
-export function agentSearchPath(current = process.env.PATH ?? '', platform = process.platform, home = homedir()): string {
-  const extra = platform === 'win32'
-    ? []
-    : [join(home, '.local', 'bin'), join(home, '.claude', 'local'), join(home, '.opencode', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
-  return [...new Set([...current.split(delimiter), ...extra])].filter(Boolean).join(delimiter)
-}
-
 function run(command: string, args: string[], path: string): Promise<Probe> {
   return new Promise(resolve => {
     execFile(command, args, {
@@ -41,7 +33,7 @@ function run(command: string, args: string[], path: string): Promise<Probe> {
 const PLAN = /^[A-Za-z0-9 ._-]{1,60}$/
 
 /** `claude auth status --json`: { loggedIn, authMethod, subscriptionType }. */
-export function parseClaudeStatus(probe: Probe): AgentLogin {
+function parseClaudeStatus(probe: Probe): AgentLogin {
   if (probe.missing) return { login: 'missing', plan: null }
   try {
     const value = JSON.parse(probe.stdout.trim()) as { loggedIn?: unknown; authMethod?: unknown; subscriptionType?: unknown }
@@ -56,7 +48,7 @@ export function parseClaudeStatus(probe: Probe): AgentLogin {
 }
 
 /** `codex login status` prints a sentence; it names no plan. */
-export function parseCodexStatus(probe: Probe): AgentLogin {
+function parseCodexStatus(probe: Probe): AgentLogin {
   if (probe.missing) return { login: 'missing', plan: null }
   const text = `${probe.stdout}\n${probe.stderr}`
   if (text.includes('Logged in using ChatGPT')) return { login: 'subscription', plan: null }
@@ -65,25 +57,10 @@ export function parseCodexStatus(probe: Probe): AgentLogin {
   return { login: 'unknown', plan: null }
 }
 
-function loginToLocalStatus(login: AgentLogin['login']): LocalAgentStatusKind {
-  if (login === 'subscription' || login === 'api-key') return 'ready'
-  if (login === 'signed-out') return 'signed-out'
-  if (login === 'missing') return 'missing'
-  return 'installed'
-}
-
-/** Read-only presence check for an official CLI that manages its own login state. */
-export function parseCliPresence(
-  id: LocalAgentId,
-  transport: LocalAgentTransport,
-  candidates: readonly { command: string; probe: Probe }[],
-): LocalAgentProbe {
-  for (const candidate of candidates) {
-    if (!candidate.probe.missing) {
-      return { id, status: 'installed', transport, command: candidate.command, plan: null }
-    }
-  }
-  return { id, status: 'missing', transport, command: null, plan: null }
+function localLogin(id: LocalAgentId, transport: LocalAgentTransport, command: string, { login, plan }: AgentLogin): LocalAgentProbe {
+  const status: LocalAgentStatusKind = login === 'subscription' || login === 'api-key' ? 'ready'
+    : login === 'unknown' ? 'installed' : login
+  return { id, status, transport, command: login === 'missing' ? null : command, plan }
 }
 
 const PRESENCE_SPECS: readonly {
@@ -116,35 +93,29 @@ const PRESENCE_SPECS: readonly {
 ]
 
 export async function agentLogins(): Promise<AgentLogins> {
-  const path = agentSearchPath()
+  // GUI apps start with a short PATH. Add where these CLIs usually install.
+  const home = homedir()
+  const extra = process.platform === 'win32'
+    ? []
+    : [join(home, '.local', 'bin'), join(home, '.claude', 'local'), join(home, '.opencode', 'bin'), '/opt/homebrew/bin', '/usr/local/bin']
+  const path = [...new Set([...(process.env.PATH ?? '').split(delimiter), ...extra])].filter(Boolean).join(delimiter)
   const [claude, codex, ...presenceResults] = await Promise.all([
     run('claude', ['auth', 'status', '--json'], path),
     run('codex', ['login', 'status'], path),
-    ...PRESENCE_SPECS.map(async spec => {
-      const probes = await Promise.all(spec.commands.map(async command => ({
-        command,
-        probe: await run(command, ['--version'], path),
-      })))
-      return parseCliPresence(spec.id, spec.transport, probes)
+    ...PRESENCE_SPECS.map(async ({ id, transport, commands }): Promise<LocalAgentProbe> => {
+      const available = await Promise.all(commands.map(async command => {
+        const probe = await run(command, ['--version'], path)
+        return probe.missing ? null : command
+      }))
+      const command = available.find(name => name !== null) ?? null
+      return { id, status: command === null ? 'missing' : 'installed', transport, command, plan: null }
     }),
   ])
   const claudeCode = parseClaudeStatus(claude)
   const codexLogin = parseCodexStatus(codex)
-  const localAgents: LocalAgentProbe[] = [
-    {
-      id: 'claude_code',
-      status: loginToLocalStatus(claudeCode.login),
-      transport: 'sdk',
-      command: claudeCode.login === 'missing' ? null : 'claude',
-      plan: claudeCode.plan,
-    },
-    {
-      id: 'codex',
-      status: loginToLocalStatus(codexLogin.login),
-      transport: 'rpc',
-      command: codexLogin.login === 'missing' ? null : 'codex',
-      plan: codexLogin.plan,
-    },
+  const localAgents = [
+    localLogin('claude_code', 'sdk', 'claude', claudeCode),
+    localLogin('codex', 'rpc', 'codex', codexLogin),
     ...presenceResults,
   ]
   return { claudeCode, codex: codexLogin, localAgents }
